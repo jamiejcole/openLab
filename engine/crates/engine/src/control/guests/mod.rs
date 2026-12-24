@@ -306,13 +306,6 @@ impl Guests {
         }
     }
 
-    /// Whether something guests sent waits for their turn that may change whether a stop is allowed: an
-    /// edit, or a guest's leaving.
-    pub(super) fn edits_wait(&self) -> bool {
-        let edit = |w: &Waiting| !matches!(w.message, ClientMessage::Transport { .. });
-        !self.left.is_empty() || self.seats.iter().any(|s| s.effects.iter().any(edit))
-    }
-
     /// The seats in turn, the one after the last served first.
     fn in_turn(&self) -> Vec<GuestId> {
         let mut ids: Vec<GuestId> = self.seats.iter().map(|s| s.id).collect();

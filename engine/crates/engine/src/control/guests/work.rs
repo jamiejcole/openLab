@@ -27,7 +27,6 @@ use openlab_core::{
 };
 
 use super::super::docs::folder_of;
-use super::super::hush::stops_all;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{rest_after, stopped_cues};
@@ -134,24 +133,6 @@ fn started(action: &TransportAction) -> Vec<CueId> {
 }
 
 impl Control {
-    /// The stop of the whole show in `mail`, if the guest may make it.
-    pub(in super::super) fn guest_stop_in(
-        &self,
-        mail: &GuestMail,
-    ) -> Option<(DocId, TransportAction)> {
-        let GuestMail::ShowStop { guest, stop, .. } = mail else {
-            return None;
-        };
-        let action = Some(stop.action()).filter(stops_all)?;
-        let message = ClientMessage::Transport {
-            id: RequestId(0),
-            action: action.clone(),
-        };
-        self.admit_guest_message(*guest, message, u64::MAX).ok()?;
-        let seat = self.eng.guests.seats.iter().find(|s| s.id == *guest)?;
-        Some((seat.doc, action))
-    }
-
     /// What came from the guests' links. A stop of the whole show is carried out in its place among
     /// all messages; the rest waits for the guests' turn in the tick.
     pub(in super::super) fn guest_mail(&mut self, mail: GuestMail) {

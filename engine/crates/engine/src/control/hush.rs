@@ -6,16 +6,14 @@
 //! as they would have without it, and so does the stop, which is allowed or refused, and carried out,
 //! once, in its turn.
 //!
-//! So a stop that may be refused then is not hushed: nothing could bring back what it silenced. The
-//! show computer's own never is. A guest's (its rights, Show Mode) and one by MIDI (the show's
-//! controls) may be, if anything waits before it that can change the answer: it waits unheard.
+//! So only a stop nobody can refuse is hushed: one from the app on the show computer. Nothing could
+//! bring back what another had silenced, and whether it will be allowed cannot be told before its
+//! turn. Closing the show or the engine meanwhile stops everything itself.
 
 use openlab_audio::Fade;
 use openlab_core::protocol::{ClientMessage, LogLevel, TransportAction};
-use openlab_core::{CueKind, PANIC_CURVE, SampleTime};
+use openlab_core::{Action, CueKind, PANIC_CURVE, SampleTime};
 
-use super::guests::GuestMail;
-use super::midi::MidiNews;
 use super::voices::{Hush, to_curve};
 use super::{Control, DocCx, DocId, Flow, Inbox};
 
@@ -28,9 +26,10 @@ pub(super) struct Hushes {
     waiting: usize,
     /// Of the message under way, those not carried out yet.
     due: usize,
-    /// What was sent for them. One hush is enough while they wait, however many they are, unless one
-    /// asks for more.
+    /// What the last hush for them was. Another is sent only if it asks for more, or something has
+    /// started since: a flood of stops costs one.
     sent: Option<Heard>,
+    started: bool,
 }
 
 /// How much a hush took, the least first.
@@ -55,38 +54,31 @@ pub(super) fn stops_all(action: &TransportAction) -> bool {
     )
 }
 
-impl Inbox {
-    /// Whether no stop that comes after it is refused, or asked for, because of it.
-    pub(super) fn leaves_stops_as_they_are(&self) -> bool {
-        match self {
-            Inbox::Client { message, .. }
-            | Inbox::Conn { message, .. }
-            | Inbox::BesideRemote { message, .. } => matches!(
-                message,
-                ClientMessage::Panic { .. } | ClientMessage::Transport { .. }
-            ),
-            Inbox::Guest(GuestMail::Message { message, .. }) => {
-                matches!(**message, ClientMessage::Transport { .. })
-            }
-            Inbox::Midi(MidiNews::Input(_)) | Inbox::Guest(GuestMail::ShowStop { .. }) => true,
-            Inbox::Trigger { .. } | Inbox::OscReceived { .. } | Inbox::Log { .. } => true,
-            _ => false,
-        }
-    }
-}
-
 impl Control {
-    /// Hushes what the stops of a whole show in `msg` would stop now, for [`Self::handle_hushed`].
-    /// `settled`: nothing in line before it changes whether it is allowed.
-    pub(super) fn hush(&mut self, msg: &Inbox, settled: bool) -> Hushed {
-        let refusable = matches!(msg, Inbox::Guest(_) | Inbox::Midi(_));
-        if refusable && (!settled || self.eng.guests.edits_wait()) {
+    /// Hushes what the stop of a whole show in `msg` would stop now, for [`Self::handle_hushed`].
+    pub(super) fn hush(&mut self, msg: &Inbox) -> Hushed {
+        // Over OSC it is an [`Inbox::Osc`].
+        let Inbox::Conn { doc, message, .. } = msg else {
             return Hushed::new();
-        }
-        let stops = self.stops_in(msg);
-        let hushed = stops.into_iter().filter_map(|(doc, action)| {
-            self.cx_of(doc)?.hush(&action);
-            Some(doc)
+        };
+        let (docs, action) = match (message, *doc) {
+            (ClientMessage::Transport { action, .. }, Some(doc)) if stops_all(action) => {
+                (vec![doc], action)
+            }
+            // Every show's, from any connection of the app.
+            (ClientMessage::Panic { .. }, _)
+            | (
+                ClientMessage::Transport {
+                    action: TransportAction::Panic,
+                    ..
+                },
+                None,
+            ) => (self.doc_ids(), &TransportAction::Panic),
+            _ => return Hushed::new(),
+        };
+        let hushed = docs.into_iter().filter(|doc| {
+            let cx = self.cx_of(*doc);
+            cx.map(|mut cx| cx.hush(action)).is_some()
         });
         hushed.collect()
     }
@@ -134,10 +126,10 @@ impl DocCx<'_> {
             }
             _ => (Hush::Cut, Heard::Cut),
         };
-        if hushes.sent.is_some_and(|sent| sent >= heard) {
+        if !hushes.started && hushes.sent.is_some_and(|sent| sent >= heard) {
             return;
         }
-        hushes.sent = Some(heard);
+        (hushes.sent, hushes.started) = (Some(heard), false);
         let seen = if fades { frames } else { 0 };
         let shown = self.eng.hush_pictures(self.doc.id, now, seen);
         let mut auditioned = Vec::new();
@@ -161,6 +153,14 @@ impl DocCx<'_> {
             Hush::Cut => self.silence_outputs(Fade::NONE, now),
         }
         self.eng.outputs.pump();
+    }
+
+    /// Notes whether `action` has something sound or show that did not.
+    pub(super) fn note_start(&mut self, action: &Action) {
+        self.doc.hushes.started |= matches!(
+            action,
+            Action::StartVoice { .. } | Action::PreviewStart { .. } | Action::ResumeVoice { .. }
+        );
     }
 
     /// A stop of the whole show was carried out.

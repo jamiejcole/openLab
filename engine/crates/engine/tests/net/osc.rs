@@ -284,7 +284,9 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 c.answer_or_hold(&c.hold_second, reply, answer);
                 c.changed.notify_one();
             }
-            Inbox::Client { message, reply } | Inbox::Conn { message, reply, .. } => {
+            Inbox::Client { message, reply }
+            | Inbox::Conn { message, reply, .. }
+            | Inbox::Osc { message, reply, .. } => {
                 c.seen.lock().unwrap().push(message.clone());
                 match message {
                     ClientMessage::Request {

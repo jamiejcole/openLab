@@ -228,37 +228,6 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// The stops of a whole show among received messages: the workspace's controls and MSC's.
-    pub(super) fn midi_stops_in(&self, packet: &Packet) -> Vec<(super::DocId, TransportAction)> {
-        let off = self.eng.midi.overrides;
-        let mut stops = Vec::new();
-        for event in &packet.events {
-            // A capture takes the message.
-            for doc in self.docs.iter().filter(|d| d.midi_capture.is_none()) {
-                let controls = &doc.model.ws().settings.midi_controls;
-                let actions = match event {
-                    MidiEvent::Voice(message) if !off.voice_input_disabled => {
-                        controls.actions_for(message)
-                    }
-                    MidiEvent::Msc(m) if !off.msc_input_disabled && controls.hears_msc(m) => {
-                        match (m.command, &m.number) {
-                            (MscCommand::AllOff, _) => vec![OscControlAction::PanicAll],
-                            (MscCommand::Reset, None) => vec![OscControlAction::ResetAll],
-                            _ => Vec::new(),
-                        }
-                    }
-                    _ => continue,
-                };
-                stops.extend(actions.iter().filter_map(|action| match action {
-                    OscControlAction::PanicAll => Some((doc.id, TransportAction::Panic)),
-                    OscControlAction::ResetAll => Some((doc.id, TransportAction::ResetAll)),
-                    _ => None,
-                }));
-            }
-        }
-        stops
-    }
-
     /// Logs how many received messages were dropped, each tick.
     pub(super) fn report_lost_midi(&mut self) {
         let dropped = self.eng.midi.io.dropped();

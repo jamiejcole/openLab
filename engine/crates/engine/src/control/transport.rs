@@ -6,14 +6,13 @@
 use std::collections::HashSet;
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::{ClientMessage, TransportAction};
+use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
 use super::hush::stops_all;
-use super::midi::MidiNews;
 use super::voices::Effects;
-use super::{Control, DocCx, DocId, Inbox, voices};
+use super::{Control, DocCx, voices};
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
@@ -213,29 +212,6 @@ impl DocCx<'_> {
 }
 
 impl Control {
-    /// The stops of a whole show that `msg` asks for, in order.
-    pub(super) fn stops_in(&mut self, msg: &Inbox) -> Vec<(DocId, TransportAction)> {
-        let (doc, message) = match msg {
-            Inbox::Conn { doc, message, .. } => (*doc, message),
-            Inbox::Client { message, .. } => (self.docs.first().map(|d| d.id), message),
-            Inbox::BesideRemote { message, .. } => (None, message),
-            Inbox::Guest(mail) => return self.guest_stop_in(mail).into_iter().collect(),
-            Inbox::Midi(MidiNews::Input(packet)) => return self.midi_stops_in(packet),
-            _ => return Vec::new(),
-        };
-        let action = match message {
-            ClientMessage::Panic { .. } => TransportAction::Panic,
-            ClientMessage::Transport { action, .. } if stops_all(action) => match doc {
-                Some(doc) => return vec![(doc, action.clone())],
-                // On the app connection only a panic is one of every show.
-                None if *action == TransportAction::Panic => TransportAction::Panic,
-                None => return Vec::new(),
-            },
-            _ => return Vec::new(),
-        };
-        (self.docs.iter()).map(|d| (d.id, action.clone())).collect()
-    }
-
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
     pub fn panic_all(&mut self) {

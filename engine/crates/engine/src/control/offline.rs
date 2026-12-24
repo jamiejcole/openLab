@@ -185,24 +185,18 @@ impl OfflineShow {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
 
-    /// Test support: these actions arrive together, as at the device loop ([`super::runner`]).
+    /// Test support: `messages` arrive together, as at the device loop ([`super::runner`]).
     #[cfg(feature = "test-support")]
-    pub fn arrive_together(&mut self, actions: Vec<TransportAction>) {
+    pub fn arrive_together(&mut self, messages: Vec<Inbox>) {
         self.pump_inbox();
-        let line: Vec<_> = (actions.into_iter())
-            .map(|action| {
-                let id = openlab_core::protocol::RequestId(0);
-                let message = ClientMessage::Transport { id, action };
-                let msg = Inbox::Client {
-                    message,
-                    reply: reply_channel().0,
-                };
-                let hushed = self.control.hush(&msg, true);
-                (msg, hushed)
-            })
-            .collect();
-        for (msg, hushed) in line {
-            let _ = self.control.handle_hushed(msg, hushed);
+        let line = messages
+            .into_iter()
+            .map(|msg| (self.control.hush(&msg), msg));
+        for (hushed, msg) in line.collect::<Vec<_>>() {
+            if self.control.handle_hushed(msg, hushed) == super::Flow::Shutdown {
+                self.control.shutdown();
+                return;
+            }
         }
     }
 

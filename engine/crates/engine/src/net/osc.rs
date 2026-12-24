@@ -2340,9 +2340,9 @@ impl Actor {
                 ),
             });
         }
-        // To the doc it is for, as a connection bound to it would send it.
-        let sent = self.post(Inbox::Conn {
-            doc: Some(doc),
+        // To the doc it is for, as on a connection bound to it.
+        let sent = self.post(Inbox::Osc {
+            doc,
             message,
             reply: self.reply_tx.clone(),
         });

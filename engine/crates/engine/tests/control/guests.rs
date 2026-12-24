@@ -715,8 +715,8 @@ fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
             reply: reply.clone(),
         })
         .unwrap();
-    let osc = |n: u128| Inbox::Conn {
-        doc: Some(doc),
+    let osc = |n: u128| Inbox::Osc {
+        doc,
         message: ClientMessage::Transport {
             id: RequestId(n as u64),
             action: start_cue(n),

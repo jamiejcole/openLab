@@ -31,7 +31,7 @@ use openlab_core::{
     Workspace, WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{Control, ControlConfig, DocSource};
+use openlab_engine::control::{Control, ControlConfig, DocSource, Inbox, reply_channel};
 use openlab_engine::stage::{StageHostConfig, WriterGate};
 use serde_json::json;
 use uuid::Uuid;
@@ -827,7 +827,20 @@ fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
             cue: id(3),
             audition: false,
         };
-        rig.s.arrive_together([vec![begin], stops.clone()].concat());
+        let doc = Some(rig.s.control().doc_ids()[0]);
+        rig.s.arrive_together(
+            std::iter::once(&begin)
+                .chain(&stops)
+                .map(|action| Inbox::Conn {
+                    doc,
+                    message: ClientMessage::Transport {
+                        id: openlab_core::protocol::RequestId(0),
+                        action: action.clone(),
+                    },
+                    reply: reply_channel().0,
+                })
+                .collect(),
+        );
         rig.s.run(BLOCK);
         rig.written();
         for host in [&rig.show, &rig.trial] {

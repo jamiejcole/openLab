@@ -255,7 +255,10 @@ impl DocCx<'_> {
         // The active list may be gone since: GO is on the main list then, and stays there.
         self.doc.active_list = self.active_list();
         self.log_playback(actions);
-        actions.iter().for_each(|a| self.doc.voices.follow_hush(a));
+        for action in actions {
+            self.doc.voices.follow_hush(action);
+            self.note_start(action);
+        }
         // A Video cue's picture is a voice of the stage host's, not the mixer's.
         let pictures: Vec<bool> = actions.iter().map(|a| self.is_picture_action(a)).collect();
         // Sound starts of a call that starts a picture wait with it (one GO's sequence).

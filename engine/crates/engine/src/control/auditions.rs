@@ -81,6 +81,7 @@ impl DocCx<'_> {
             let (outputs, action) = match action {
                 Action::Audition { outputs, action } => {
                     self.doc.auditions.follow_hush(action);
+                    self.note_start(action);
                     (outputs, action)
                 }
                 Action::AuditionStateChanged { cue, state, at } => {

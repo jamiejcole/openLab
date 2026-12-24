@@ -47,10 +47,13 @@ enum Msg {
     MayRun(bool),
     /// The guest's.
     Guest(TransportAction),
+    Osc(TransportAction),
+    /// What follows arrives three ticks later.
+    Later,
     Undo,
     Redo,
 }
-use Msg::{Delete, Do, Guest, MayRun, Note, NoteOff, Redo, ShowMode, Undo, Unmap};
+use Msg::{Delete, Do, Guest, Later, MayRun, Note, NoteOff, Osc, Redo, ShowMode, Undo, Unmap};
 
 const GO: u8 = 100;
 const PANIC: u8 = 101;
@@ -295,6 +298,20 @@ fn perceived(
                     .send(ClientMessage::Transport { id, action }, Some(0))
                     .unwrap();
             }
+            Osc(action) => {
+                let message = ClientMessage::Transport {
+                    id,
+                    action: action.clone(),
+                };
+                let reply = reply.clone();
+                return inbox_tx
+                    .send(Inbox::Osc {
+                        doc,
+                        message,
+                        reply,
+                    })
+                    .unwrap();
+            }
             ShowMode(on) => request(Request::SetShowMode { on: *on }),
             MayRun(may) => request(Request::SetGuestRights {
                 key: guest(),
@@ -320,6 +337,7 @@ fn perceived(
                 }),
                 coalesce: None,
             },
+            Later => return,
             Undo => ClientMessage::Undo { id },
             Redo => ClientMessage::Redo { id },
         };
@@ -331,14 +349,14 @@ fn perceived(
             })
             .unwrap();
     };
-    let of_midi = |msg: &&Msg| matches!(msg, Note(_) | NoteOff(_));
+    let unanswered = |msg: &&Msg| matches!(msg, Note(_) | NoteOff(_) | Later);
     // Five messages a wake.
     let mut ms = 0;
     let clock = || {
         ms += 1;
         Duration::from_millis(ms)
     };
-    let (mut sent, mut answered, mut quiet) = (None, 0, 0);
+    let (mut sent, mut answered, mut quiet, mut since) = (None, 0, 0, 0);
     let mut left = None;
     let mut seen = Vec::new();
     let mut blocks_seen = Vec::new();
@@ -388,22 +406,27 @@ fn perceived(
             sent = ready.then_some(0);
             return;
         };
-        let due = script[..done].iter().filter(|m| !of_midi(m)).count();
+        let due = script[..done].iter().filter(|m| !unanswered(m)).count();
         let idle = answered == due && !c.midi_input_waiting();
         quiet = if idle { quiet + 1 } else { 0 };
         // A panic's fade is over at the end.
         let rests = if done == script.len() && moves { 30 } else { 2 };
-        if quiet < rests || left.is_some() {
+        since += 1;
+        let more = done > ahead && done < script.len() && how != OneByOne && since >= 3;
+        if (quiet < rests && !more) || left.is_some() {
             return;
         }
-        quiet = 0;
+        (quiet, since) = (0, 0);
         if done == script.len() {
             left = Some((cues, c.engine().playhead(list_id())));
             inbox_tx.send(Inbox::Shutdown).unwrap();
             return;
         }
         let end = match how {
-            Together | Unhushed if done >= ahead => script.len(),
+            Together | Unhushed if done >= ahead => {
+                let later = script[done..].iter().position(|m| matches!(m, Later));
+                later.map_or(script.len(), |k| done + k + 1)
+            }
             _ => done + 1,
         };
         script[done..end].iter().for_each(|m| send(m, &desk));
@@ -508,7 +531,6 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
         Do(TransportAction::HardStopAll),
         Do(TransportAction::ResetAll),
         Do(TransportAction::Panic),
-        Note(PANIC),
     ];
     for stop_all in &stops {
         for touch in [
@@ -518,7 +540,7 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
             vec![fade.clone(), seek(0.2), Delete(2), Undo],
         ] {
             let (left, levels) = heard(&first, &script(&touch, stop_all));
-            let fades = matches!(stop_all, Do(TransportAction::Panic) | Note(PANIC));
+            let fades = matches!(stop_all, Do(TransportAction::Panic));
             assert!(levels[0] > 0.4, "{levels:?}");
             if !fades {
                 assert!(
@@ -569,18 +591,35 @@ fn a_stop_refused_in_its_turn_is_never_heard() {
         }
         assert!(levels.iter().all(|x| *x == 0.5), "{script:?} {levels:?}");
     }
-    // Allowed, behind what cannot change that, it is heard at once.
-    let backlog = vec![next(); 1000];
-    for stop in [Note(PANIC), stop_all()] {
-        let (_, levels) = heard(
-            &first,
-            &[&backlog[..], std::slice::from_ref(&stop)].concat(),
+    // Whoever may yet be refused is heard in its turn.
+    for stop in [Note(PANIC), stop_all(), Osc(TransportAction::StopAll)] {
+        let script = [&vec![next(); 1000][..], std::slice::from_ref(&stop)].concat();
+        let (_, levels) = heard(&first, &script);
+        assert!(
+            levels[..190].iter().all(|x| *x == 0.5),
+            "{stop:?} {levels:?}"
         );
         assert!(
-            levels[20..].iter().all(|x| *x == 0.0),
+            levels[210..].iter().all(|x| *x < 0.5),
             "{stop:?} {levels:?}"
         );
     }
+}
+
+/// A second stop that comes while the first waits is heard at once too, by what has started since.
+#[test]
+fn a_second_stop_silences_what_started_since_the_first() {
+    let stop_all = Do(TransportAction::StopAll);
+    let backlog = vec![next(); 1000];
+    let script = [
+        &[start(1)],
+        &backlog[..],
+        &[stop_all.clone(), Later, stop_all],
+    ]
+    .concat();
+    let (_, levels) = heard(&[start(4)], &script);
+    assert!(levels[..3].contains(&0.5), "{levels:?}");
+    assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
 }
 
 fn messages() -> impl Strategy<Value = Msg> {
@@ -609,6 +648,7 @@ fn messages() -> impl Strategy<Value = Msg> {
         2 => Just(Undo),
         1 => Just(Redo),
         1 => Just(Unmap),
+        2 => Just(Later),
         1 => any::<bool>().prop_map(ShowMode),
         1 => any::<bool>().prop_map(MayRun),
         2 => prop::sample::select(vec![TransportAction::Panic, TransportAction::StopAll]).prop_map(Guest),

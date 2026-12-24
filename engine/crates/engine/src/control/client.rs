@@ -68,6 +68,11 @@ impl Control {
                 doc: Some(doc),
                 message,
                 reply: to,
+            }
+            | Inbox::Osc {
+                doc,
+                message,
+                reply: to,
             } => return self.client(Addr::Doc(Some(doc)), message, &to),
             Inbox::Conn {
                 doc: None,
