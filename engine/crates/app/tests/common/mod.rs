@@ -441,10 +441,10 @@ impl Screen {
 
     /// As [`Screen::until`], while the engine moves device time: `done` is also told whether the
     /// last wait passed with no message. What the engine says meanwhile is that it gets on, the
-    /// more of it the slower the machine, and it ends with the frames asked for: so only waits
-    /// with no message count.
+    /// more of it the slower the machine, and it ends with the frames asked for: so waits with no
+    /// message count, and turns only far past any advance, for news that never ends.
     fn until_stepped(&mut self, what: &str, mut done: impl FnMut(&mut Self, bool) -> bool) {
-        let (mut waited, mut quiet) = (0, false);
+        let (mut waited, mut turns, mut quiet) = (0, 0, false);
         loop {
             self.frame();
             if done(self, quiet) {
@@ -452,7 +452,12 @@ impl Screen {
                 self.frame();
                 return;
             }
-            assert!(waited < WAITS, "never came: {what}");
+            turns += 1;
+            let goes_on = waited < WAITS && turns < 50 * TURNS;
+            assert!(
+                goes_on,
+                "never came: {what} ({waited} waits, {turns} turns)"
+            );
             quiet = self.woken.recv_timeout(WAIT).is_err();
             waited += u32::from(quiet);
         }
