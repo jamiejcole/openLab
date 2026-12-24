@@ -493,8 +493,8 @@ impl<G: Graphics> Picture<G> {
     /// a frame to show, if the first still stands still then; the last frame stays up meanwhile.
     /// The two share the disk, at worst halving the first's speed for the half of its limit left:
     /// with a second started it has half the limit more ([`Mail::frame_limit`]), so a read that
-    /// would have come through alone still does. Neither by then: the picture fails, as on a
-    /// stalled volume. One that took the place is itself replaced only after
+    /// would have come through alone still does. Neither by then, counted from the last frame
+    /// read: the picture fails, as on a stalled volume. One that took the place is itself replaced only after
     /// [`REOPEN_SETTLE`] of frames.
     fn unstick(&mut self) {
         let Some((file, start)) = &self.again else {
@@ -528,8 +528,13 @@ impl<G: Graphics> Picture<G> {
             return;
         };
         let mut new = spare.shared.lock();
-        // Another movie put there since is not this picture's: its sound is the old one's.
-        if new.opened.is_none() || new.opened != old.opened || new.file != old.file {
+        if new.opened.is_none() && new.failed.is_none() {
+            return;
+        }
+        // Another movie put there since is not this picture's: its sound is the old one's. With
+        // none to take its place the first is alone again, and has its own limit.
+        if new.failed.is_some() || new.opened != old.opened || new.file != old.file {
+            old.beside = false;
             return;
         }
         new.want = old.want;
@@ -2295,6 +2300,42 @@ mod tests {
         ));
         assert!(matches!(waited(&mut p, 1.5), Some(Polled::Failed(_))));
         at_gate(&file, |_| true, |g| g.reads_to = vec![100.0; 2]);
+    }
+
+    /// The movie is gone, or another is in its place, when the second decode thread opens it: the
+    /// stuck one is alone again, so the picture fails at the plain frame limit.
+    #[test]
+    fn a_second_decoder_with_nothing_to_show_leaves_the_plain_limit() {
+        for gone in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut p, file) = stuck(dir.path(), 100.0);
+            if gone {
+                std::fs::remove_file(&file).unwrap();
+            } else {
+                let other = dir.path().join("other.mov");
+                std::fs::write(&other, "another movie").unwrap();
+                std::fs::rename(&other, &file).unwrap();
+            }
+            assert!(matches!(
+                waited(&mut p, 0.6),
+                None | Some(Polled::Opened(_))
+            ));
+            let second = Arc::clone(&p.spare.as_ref().unwrap().shared);
+            mail(
+                &second,
+                |m| m.opened.is_some() || m.failed.is_some(),
+                |_| (),
+            );
+            assert!(
+                waited(&mut p, 0.9).is_none(),
+                "gone {gone}: its limit is not up"
+            );
+            assert!(
+                matches!(waited(&mut p, 1.0), Some(Polled::Failed(_))),
+                "gone {gone}: failed at the limit"
+            );
+            at_gate(&file, |_| true, |g| g.reads_to[0] = 100.0);
+        }
     }
 
     /// A movie opened again has its allowance back only after `REOPEN_SETTLE` of frames read.

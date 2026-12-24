@@ -3107,8 +3107,7 @@ fn a_decoder_standing_still_never_gives_way_to_another_movie_put_in_its_place() 
         on_stage(&mut s, "its first frame stays up");
     }
     expect_state(&s, 1, CueState::Running, "not at its limit");
-    // Half the limit more than its own, while a second decoder was tried.
-    s.control().advance_stage_media_clock(400);
+    s.control().advance_stage_media_clock(250);
     assert!(wait_broken(&mut s, 1), "the cue breaks at the limit");
     assert_eq!(reopened(s.control()), Vec::<String>::new());
 }
