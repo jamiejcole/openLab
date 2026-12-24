@@ -378,7 +378,7 @@ impl Control {
         };
         let file = match self.still_file(doc, cue) {
             Ok(Some(file)) => file,
-            // Another file is there and is being read.
+            // It is being read.
             Ok(None) => return Outlook::Wait(None),
             Err((code, why)) => return answer(refused(id, code, why)),
         };
@@ -420,8 +420,8 @@ impl Control {
         }
     }
 
-    /// The file of a Video cue, as it was read: one that a still can be made of. `None`: it was
-    /// replaced, and is being read again.
+    /// The file of a Video cue, as it was read: one that a still can be made of. `None`: it is being
+    /// read, for the first time, or again as it was replaced.
     fn still_file(
         &self,
         doc: DocId,
@@ -441,11 +441,11 @@ impl Control {
         let Some(media) = media else {
             return none("the cue has no file");
         };
-        if doc.media.picture_changing(media.as_str()) {
+        if doc.media.picture_awaited(media.as_str()) {
             return Ok(None);
         }
         let Some(file) = doc.media.picture(media.as_str()) else {
-            return none("the file is missing, cannot be played or was not read yet");
+            return none("the file is missing or cannot be played");
         };
         let (width, height) = match &file.report {
             ProbeReport::Video {

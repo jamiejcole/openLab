@@ -503,6 +503,70 @@ fn carry(mut from: TcpStream, mut to: TcpStream, let_through: impl Fn(usize) -> 
     let _ = to.shutdown(Shutdown::Both);
 }
 
+/// A picture is asked for just as the cue has no file for a moment on the host, and the app hears of
+/// all of it at once: the refusal, and that the file is back → it asks again, and the picture
+/// appears. What really has no picture is asked for once.
+#[test]
+fn a_file_taken_away_and_put_back_shows_its_picture() {
+    let (mut pair, address, code) = Pair::to_join();
+    let cable = Cable::default();
+    pair.join_at(&cable.to(&address), &code, false, false);
+    let picture = colour_of(75);
+    pair.file("moon.png", &png(640), &picture);
+    pair.add_video(10, "moon.png");
+    let mut hap = movie();
+    if let ProbeReport::Video { codec, .. } = &mut hap {
+        *codec = VideoCodec::Hap;
+    }
+    pair.file("none.mov", &hap, &picture);
+    pair.add_video(11, "none.mov");
+    pair.until_read(10..=11);
+    let media = |value| Command::SetCueProperty {
+        id: cue_id(10),
+        property: openlab_core::CueProperty::Media { value },
+    };
+    cable.set_room(Some(0));
+    pair.booth.edit(media(None));
+    // As `geometry` does, with no answer to wait for.
+    let key = pair.laptop.window().key;
+    let app = pair.laptop.h.state_mut();
+    app.window_mut(key).unwrap().selection.set(cue_id(10));
+    pair.laptop.frame();
+    let tab = pair.laptop.by_role(Role::Tab, strings::GEOMETRY).unwrap();
+    pair.laptop.click_at(tab, NONE);
+    let asked = |s: &Screen| remote_stills::counts(&s.h.ctx).1;
+    assert_eq!(asked(&pair.laptop), 1);
+    // The host has answered it by the time it has done these.
+    for n in 0..20 {
+        let property = openlab_core::CueProperty::Notes {
+            value: format!("{n}"),
+            runs: Vec::new(),
+        };
+        pair.booth.edit(Command::SetCueProperty {
+            id: cue_id(1),
+            property,
+        });
+    }
+    pair.booth
+        .edit(media(Some(MediaRef::new("video/moon.png"))));
+    pair.booth.until("it is read again", |s| {
+        let read = s.store().durations.get(&cue_id(10));
+        read.is_some_and(|d| d.picture.is_some())
+    });
+    cable.set_room(None);
+    pair.laptop.wait_unframed("all of it", |_| true);
+    pair.until_drawn(&picture);
+
+    pair.geometry(11);
+    pair.until("it is refused", |_, l| asked(l) == 0);
+    for _ in 0..20 {
+        pair.laptop.wait();
+        pair.laptop.frame();
+        assert_eq!(asked(&pair.laptop), 0, "asked again");
+    }
+    assert!(outlined(&pair.laptop, "none.mov"));
+}
+
 /// Flow 8: The link drops while a picture is on its way: the outline and the banner, no half picture;
 /// once it is back the picture appears.
 #[test]

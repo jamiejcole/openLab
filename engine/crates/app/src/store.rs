@@ -171,6 +171,12 @@ pub struct Store {
     pub durations: HashMap<CueId, CueMediaDuration>,
     /// Counts the changes to `durations`.
     pub durations_changed: u64,
+    /// For the Video cues whose file changed, or what the engine says of it: when, as
+    /// [`Self::file_news`] counts.
+    files_changed: HashMap<CueId, u64>,
+    /// When all of them did, with a new whole state.
+    files_from: u64,
+    file_changes: u64,
     /// Workspace notices in force.
     pub warnings: Vec<WireWarning>,
     /// What went wrong while running, oldest first.
@@ -298,6 +304,9 @@ impl Store {
             patch_levels: HashMap::new(),
             durations: HashMap::new(),
             durations_changed: 0,
+            files_changed: HashMap::new(),
+            files_from: 0,
+            file_changes: 0,
             warnings: snapshot.warnings,
             runtime_warnings: VecDeque::new(),
             go_protected: false,
@@ -395,6 +404,8 @@ impl Store {
         new.tail_stands = std::mem::take(&mut self.tail_stands);
         new.edits = self.edits + 1;
         new.durations_changed = self.durations_changed + 1;
+        new.file_changes = self.file_changes + 1;
+        new.files_from = new.file_changes;
         new.go_blocked = self.go_blocked;
         new.status = self.status.take();
         new.log = std::mem::take(&mut self.log);
@@ -977,6 +988,11 @@ impl Store {
         if revision != self.revision + 1 {
             return Applied::Gap;
         }
+        for upsert in upserts {
+            if let Upsert::Cue { cue, .. } = upsert {
+                self.note_files(cue);
+            }
+        }
         let in_place = deletes.is_empty() && upserts.iter().all(|u| self.fits_in_place(u));
         if in_place {
             for upsert in upserts {
@@ -993,6 +1009,32 @@ impl Store {
         self.revision = revision;
         self.edits += 1;
         Applied::Yes
+    }
+
+    /// A number that is another one whenever the file of Video cue `cue` changed, or what the engine
+    /// says of it, though it is by now as it was before.
+    pub fn file_news(&self, cue: CueId) -> u64 {
+        let own = self.files_changed.get(&cue);
+        own.copied().unwrap_or(self.files_from)
+    }
+
+    fn file_changed(&mut self, cue: CueId) {
+        self.file_changes += 1;
+        self.files_changed.insert(cue, self.file_changes);
+    }
+
+    /// Notes which Video cues of `cue` and those in it come with another file than they have here.
+    fn note_files(&mut self, cue: &Cue) {
+        if let CueKind::Video { media, .. } = &cue.kind
+            && self.cue(cue.id).map(|held| held.kind.media()) != Some(media.as_ref())
+        {
+            self.file_changed(cue.id);
+        }
+        if let CueKind::Group { children, .. } = &cue.kind {
+            for child in children {
+                self.note_files(child);
+            }
+        }
     }
 
     /// Whether `upsert` only gives new values to what stands where it says: a cue's edit, which
@@ -1131,6 +1173,10 @@ impl Store {
             RuntimeChange::GoProtection { active } => self.go_protected = active,
             RuntimeChange::Warning { warning } => self.warned(warning),
             RuntimeChange::MediaDuration(duration) => {
+                let held = self.durations.get(&duration.cue);
+                if held.and_then(|d| d.picture.as_ref()) != duration.picture.as_ref() {
+                    self.file_changed(duration.cue);
+                }
                 self.durations.insert(duration.cue, duration);
                 self.durations_changed += 1;
             }

@@ -1467,6 +1467,12 @@ impl MediaCatalog {
             .is_some_and(|e| e.changed && e.asking && !e.timed_out)
     }
 
+    /// Whether what Video file `key` is will be known soon: it was not read yet, as when a cue was
+    /// given it just now, or [`Self::picture_changing`]. A probe given up on is an answer.
+    pub fn picture_awaited(&self, key: &str) -> bool {
+        matches!(self.picture_state(key), Some(Probe::Pending)) || self.picture_changing(key)
+    }
+
     /// The probe of a Video cue's file `key`, if it plays.
     pub fn picture(&self, key: &str) -> Option<&Arc<PictureReady>> {
         match self.picture_state(key)? {

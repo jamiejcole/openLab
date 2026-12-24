@@ -205,6 +205,14 @@ extension WorkspaceStore {
 }
 
 extension InspectorViewController {
+    /// The pictures shown of another computer's files are asked about again as they are drawn next: their tab
+    /// came into view, or a whole new state came, which does not say what happened to their files before it.
+    func forgetRemoteStillsAsked() {
+        guard store.isRemote else { return }
+        geometry.shownMedia = nil
+        fadeGeometry.shownMedia = nil
+    }
+
     /// The picture of a cue's file on the show computer for a Geometry preview: the one that is here at once,
     /// asked about when a cue comes into view and when what stood in its way (the link, Show Mode, a missing
     /// file) changes. Until it is whole the preview draws the outline, named by the file.
