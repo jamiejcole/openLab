@@ -1131,7 +1131,7 @@ fn an_imported_key_map_leaves_a_cues_hotkey_to_the_cue_and_brings_the_rest() {
     let file = s.dir.path().join("keys.openlabsettings");
     s.picks.borrow_mut().push_back(file.clone());
     s.click(words::EXPORT);
-    s.until("the file", |s| s.shows(words::EXPORTED));
+    s.until("the file", |_| file.is_file());
     let set = |key, value| Command::SetWorkspaceSetting {
         setting: WorkspaceSetting::Hotkey { key, value },
     };
@@ -1147,6 +1147,7 @@ fn an_imported_key_map_leaves_a_cues_hotkey_to_the_cue_and_brings_the_rest() {
     });
     s.picks.borrow_mut().push_back(file);
     s.click(words::IMPORT);
+    s.choose_in_menu(&[words::FROM_FILE]);
     s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
     s.click(words::group(
         openlab_app::ui::settings::transfer::Group::Keys,

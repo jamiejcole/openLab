@@ -854,7 +854,10 @@ impl App {
                 list: !window.inspector.has_keys(&ctx),
             };
             let (place, _) = front.place(doing).unwrap_or_default();
+            // Drawn inside this window, the settings' Import sheet has the keys it would have in its own.
+            let sheet = ctx.embed_viewports() && window.settings.import.is_some();
             let place = Place {
+                sheet: place.sheet || sheet,
                 page_takes_new: ctx.embed_viewports()
                     && window.settings_open
                     && matches!(
@@ -919,7 +922,20 @@ impl App {
         } else {
             None
         };
+        // Import's menu names them as it opens.
+        let others = self
+            .windows
+            .get(at)
+            .is_some_and(|w| w.settings_open)
+            .then(|| {
+                let others = self.client.docs().iter();
+                others
+                    .filter(|d| d.key != key && !d.is_remote())
+                    .map(|d| (d.key, d.name().to_owned()))
+                    .collect()
+            });
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
+            window.settings.others = others.unwrap_or_default();
             window.asking = question;
             controls::set_asking(&ctx, question);
             window.tool_has_keys = false;

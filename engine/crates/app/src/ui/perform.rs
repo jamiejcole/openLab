@@ -112,6 +112,7 @@ impl App {
                     let call = self.client.request(key, request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
+                Do::With(then) => then(self, key),
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
                     refused = true;

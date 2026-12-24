@@ -77,6 +77,9 @@ pub enum Do {
     Tell(Request),
     /// A request, and what to do with its answer.
     Ask(Request, Then),
+    /// What only the app can do for a window: it asks more than one thing of the engine, or of
+    /// another workspace.
+    With(ByApp),
     /// A line for the footer.
     Say(String),
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
@@ -105,6 +108,9 @@ pub enum Do {
 
 /// What to do with the answer to a request of a window.
 pub type Then = Box<dyn FnOnce(&mut App, DocKey, Answer)>;
+
+/// What is done with the whole app at hand.
+pub type ByApp = Box<dyn FnOnce(&mut App, DocKey)>;
 
 /// What to do with a file or folder chosen for a window.
 pub type PathThen = Box<dyn FnOnce(&mut App, DocKey, std::path::PathBuf)>;
