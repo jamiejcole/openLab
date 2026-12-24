@@ -6198,6 +6198,56 @@ extension PlayheadFlowTests {
         XCTAssertEqual(store.engineHeads[Self.effects], Self.thunder)
     }
 
+    /// S13: an audition GO on a Start aimed at the list marks its cue as auditioning in the tree, and Main stays
+    /// on screen; what plays there in the show keeps its mark.
+    func testS13AnAuditionedStartMarksTheListsCueAsAuditioning() async throws {
+        try await showWithEffects([(.start, "Storm"), (.start, "Heard")])
+        let main = list
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running")])
+        let before = goes()
+        XCTAssertNil(app.handleKeyDown(try key(" ", code: 49, [.option])), "Audition GO")
+        await assertEventually { self.goes() == before + 1 }
+        await sync()
+        try await play(0.1)
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, "cue.auditioning")])
+        XCTAssertEqual(list, main)
+    }
+
+    /// P6: a Load of five seconds aimed at the list marks the cue standing by there as loaded, and no other; with
+    /// the list on screen its Duration cell reads the point it is loaded to.
+    func testP6TheListsCueReadsTheTimeItIsLoadedTo() async throws {
+        try await showWithEffects([(.load, "Ready")])
+        await order(.setProperty(Self.act(0), .loadToTime(5)))
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.loaded"), (Self.thunder, nil)])
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.rain)
+        wc.cueList.showList(Self.effects)
+        await assertEventually("it stands at five seconds") {
+            guard let node = self.wc.cueList.node(Self.rain) else { return false }
+            return self.wc.cueList.durationText(node) == CueTime.running(5)
+        }
+        XCTAssertEqual(status(Self.rain, 1), loc("cue.state.loaded"))
+    }
+
+    /// D6: Revert with two Fades selected is asked for each of them, with a cue of another kind selected beside a
+    /// Fade for the Fade alone, and the engine takes every one.
+    func testD6RevertIsAskedForEachFadeSelected() async throws {
+        try await showWithEffects([(.start, "Storm"), (.fade, "Down"), (.fade, "Lower")])
+        let (down, lower) = (Self.act(1), Self.act(2))
+        for fade in [down, lower] { await setFade(fade, master: -20, outputs: []) }
+        for _ in 0..<3 { try await space() }
+        try await play(0.5)
+        for (selected, wanted) in [([down, lower], [1, 1]), ([Self.act(0), lower], [1, 2])] {
+            wc.cueList.select(selected)
+            listDelegate.revertFade(nil)
+            await assertEventually { self.revertsSent(down) == wanted[0] && self.revertsSent(lower) == wanted[1] }
+            await sync()
+        }
+        XCTAssertFalse(store.logEntries.contains { $0.level == .error }, "none is refused")
+        await assertMarks([(Self.rain, "cue.state.running")])
+    }
+
     /// X1: in Show Mode GO on a Start aimed at the list runs as in Edit Mode and Main stays on screen.
     func testX1InShowModeGoOnAStartStillStartsTheListsCue() async throws {
         try await showWithEffects([(.start, "Storm")])
