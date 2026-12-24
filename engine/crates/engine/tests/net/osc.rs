@@ -459,6 +459,10 @@ async fn fixture_with(ws: Workspace, tune: impl FnOnce(&mut OscConfig)) -> Fix {
     fixture_held(ws, false, tune).await
 }
 
+/// Input ages out by the real clock, and a machine too busy to run the engine's threads for that long
+/// loses a test's GO or edit as an operator's of long ago: the tests about age set a limit of their own.
+pub(crate) const NEVER_TOO_OLD: Duration = Duration::from_secs(3600);
+
 /// `hold`: the first snapshot request is not answered until [`Stand::release`].
 async fn fixture_held(ws: Workspace, hold: bool, tune: impl FnOnce(&mut OscConfig)) -> Fix {
     let udp = big_udp();
@@ -468,6 +472,7 @@ async fn fixture_held(ws: Workspace, hold: bool, tune: impl FnOnce(&mut OscConfi
         reply_port: udp.local_addr().unwrap().port(),
         // Most tests send the same message again and again; the one about repeats turns it on.
         duplicate_window: Duration::ZERO,
+        max_input_age: NEVER_TOO_OLD,
         ..OscConfig::default()
     };
     tune(&mut osc);
@@ -1939,6 +1944,7 @@ impl RealLoop {
                     overrides_off: Arc::clone(&overrides_off),
                     // Reads repeat within the real clock's 100 ms.
                     duplicate_window: Duration::ZERO,
+                    max_input_age: NEVER_TOO_OLD,
                     ..OscConfig::default()
                 }),
                 ..ServerConfig::default()
@@ -3284,12 +3290,7 @@ async fn tcp_flooders_cannot_starve_udp() {
     // An unauthenticated TCP peer that streams requests as fast as the server reads them (a
     // runaway script) used to fill the one shared queue and make the console's datagrams find
     // it full.
-    // An hour of age limit: how long a runner takes to serve a datagram is not the subject, only
-    // whether the flood keeps datagrams from being taken at all.
-    let f = fixture_with(with_passcode("sesame"), |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture(with_passcode("sesame")).await;
     let frame = slip_encode(&encode_message(&msg("/cue/1/name", vec![])).unwrap());
     let burst: Vec<u8> = frame
         .iter()
@@ -4842,11 +4843,7 @@ async fn a_close_waits_behind_its_connections_held_input() {
 /// what does not fit, counted. Once the copy is in, what was held goes.
 #[tokio::test]
 async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
-    // No input ages out while the test runs, however slow the machine.
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5771,10 +5768,7 @@ async fn osc_sets_a_network_cues_rate_and_refuses_one_out_of_range() {
 /// datagram: its held reads are capped, and the rest dropped and counted.
 #[tokio::test]
 async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_of_it() {
-    let f = fixture_held(with_passcode("sesame"), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(with_passcode("sesame"), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5828,10 +5822,7 @@ async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_o
 #[tokio::test]
 async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_after_them_is_carried_out()
  {
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5867,6 +5858,22 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
     // After the gap: a start the peer sent that must not be carried out.
     let _ = tcp.try_write_all(&start(3)).await;
     while tcp.recv().await.is_some() {}
+    f.wait_stats("the close to be handled", |s| s.tcp_connections == 0)
+        .await;
+    // A GO sent now comes to the control loop after all that was held, and all the peer sent.
+    f.udp_send(&msg("/go", vec![])).await;
+    let go = |m: &ClientMessage| {
+        matches!(
+            m,
+            ClientMessage::Transport {
+                action: TransportAction::Go { .. },
+                ..
+            }
+        )
+    };
+    f.control
+        .wait_seen("the GO after the close", |seen| seen.iter().any(go))
+        .await;
     let starts: Vec<_> = f
         .control
         .seen
@@ -5909,10 +5916,7 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
 /// may not ask yet may send is still dropped when it is handled, and what follows is handled.
 #[tokio::test]
 async fn a_large_frame_from_a_stranger_held_while_a_workspace_is_read_is_dropped_when_handled() {
-    let f = fixture_held(with_passcode("sesame"), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(with_passcode("sesame"), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5937,10 +5941,7 @@ async fn a_large_frame_from_a_stranger_held_while_a_workspace_is_read_is_dropped
 /// copy is read is cut off by their count times their cost, not after 64 KiB of payload.
 #[tokio::test]
 async fn a_peer_sending_many_tiny_frames_while_a_workspace_is_read_is_cut_off_at_their_cost() {
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5967,10 +5968,7 @@ async fn a_peer_sending_many_tiny_frames_while_a_workspace_is_read_is_cut_off_at
 /// after the copy is in, it still meets the limit of a peer that may not ask yet.
 #[tokio::test]
 async fn a_strangers_large_frame_begun_while_held_and_finished_live_is_dropped() {
-    let f = fixture_held(with_passcode("sesame"), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(with_passcode("sesame"), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -6005,10 +6003,7 @@ async fn a_strangers_large_frame_begun_while_held_and_finished_live_is_dropped()
 #[tokio::test]
 async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_whole_with_what_follows()
  {
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
