@@ -57,6 +57,11 @@ fn looks(watch: &mut WallClockWatch, ws: &Workspace, times: &[i64]) -> Vec<Vec<C
         .collect()
 }
 
+/// The cues a step passed over.
+fn cues(step: &WallClockStep) -> Vec<CueId> {
+    step.missed.iter().map(|(cue, _)| *cue).collect()
+}
+
 #[test]
 fn monday_is_day_20458() {
     assert_eq!(Weekday::of_day(MONDAY / DAY), Weekday::Monday);
@@ -197,7 +202,7 @@ fn a_step_of_up_to_two_seconds_fires_what_it_crossed_and_a_longer_one_fires_noth
     w.advance(&ws, wt(t - 1));
     let step = w.advance(&ws, wt(t + 2));
     assert!(step.start.is_empty());
-    assert_eq!(step.missed, vec![id(1)]);
+    assert_eq!(cues(&step), vec![id(1)]);
     assert_eq!(
         step.jump,
         Some(WallClockJump {
@@ -222,7 +227,7 @@ fn a_trigger_missed_while_asleep_does_not_fire_later() {
     let woke = at(MONDAY, 11, 0, 0);
     let step = w.advance(&ws, wt(woke));
     assert!(step.start.is_empty());
-    assert_eq!(step.missed, vec![id(1)]);
+    assert_eq!(cues(&step), vec![id(1)]);
     let got = looks(&mut w, &ws, &[woke + 1, woke + 2]);
     assert!(got.iter().all(Vec::is_empty));
     // Cue 2 still fires at its time.
@@ -240,7 +245,7 @@ fn a_sleep_of_days_reports_each_missed_cue_once() {
     w.advance(&ws, wt(MONDAY));
     let step = w.advance(&ws, wt(MONDAY + 30 * DAY));
     assert!(step.start.is_empty());
-    assert_eq!(step.missed, vec![id(1)]);
+    assert_eq!(cues(&step), vec![id(1)]);
 }
 
 #[test]
@@ -311,7 +316,7 @@ fn daylight_saving_start_fires_the_first_second_after_the_skip_and_misses_the_sk
     w.advance(&ws, real(utc, at(MONDAY, 1, 59, 59)));
     let step = w.advance(&ws, real(utc + 1, at(MONDAY, 3, 0, 0)));
     assert_eq!(step.start, vec![id(2)]);
-    assert_eq!(step.missed, vec![id(1), id(4)]);
+    assert_eq!(cues(&step), vec![id(1), id(4)]);
     assert_eq!(step.jump.map(|j| j.real), Some(1));
     let next = w.advance(&ws, real(utc + 2, at(MONDAY, 3, 0, 1)));
     assert_eq!(next.start, vec![id(3)]);
@@ -332,7 +337,7 @@ fn a_change_at_midnight_fires_01_00_00_and_misses_the_skipped_hour() {
     w.advance(&ws, real(utc, MONDAY + DAY - 1));
     let step = w.advance(&ws, real(utc + 1, at(MONDAY + DAY, 1, 0, 0)));
     assert_eq!(step.start, vec![id(2)]);
-    assert_eq!(step.missed, vec![id(1), id(3)]);
+    assert_eq!(cues(&step), vec![id(1), id(3)]);
 }
 
 /// The operator changes the computer's zone while the show runs: five hours on fires only the
@@ -353,7 +358,7 @@ fn a_zone_changed_while_running_fires_only_the_seconds_lived() {
     w.advance(&ws, real(utc + 1, ten));
     let on = w.advance(&ws, real(utc + 2, ten + 5 * 3600));
     assert_eq!(on.start, vec![id(2)], "15:00:00 is the second lived");
-    assert_eq!(on.missed, vec![id(1), id(3)]);
+    assert_eq!(cues(&on), vec![id(1), id(3)]);
     let back = w.advance(&ws, real(utc + 3, ten + 1));
     assert!(back.start.is_empty() && back.missed.is_empty());
     assert!(back.jump.is_some());
@@ -383,7 +388,7 @@ fn a_held_up_look_over_a_daylight_saving_start_fires_nothing() {
     w.advance(&ws, real(utc, at(MONDAY, 1, 59, 59)));
     let step = w.advance(&ws, real(utc + 3, at(MONDAY, 3, 0, 2)));
     assert!(step.start.is_empty());
-    assert_eq!(step.missed, vec![id(1)]);
+    assert_eq!(cues(&step), vec![id(1)]);
 }
 
 /// The clock set forward by hand an hour (real time and local time jump together): nothing
@@ -396,7 +401,7 @@ fn the_clock_set_forward_by_hand_fires_nothing_and_reports_the_cue() {
     w.advance(&ws, wt(t));
     let step = w.advance(&ws, wt(t + 3600));
     assert!(step.start.is_empty());
-    assert_eq!(step.missed, vec![id(1)]);
+    assert_eq!(cues(&step), vec![id(1)]);
 }
 
 #[test]
@@ -546,6 +551,6 @@ fn a_lists_own_time_starts_it_once_and_a_time_slept_through_is_missed() {
     own.wall_clock.hours = 11;
     ws.cue_lists[0].settings.triggers = own;
     let step = w.advance(&ws, wt(t + 2 * 3600));
-    assert_eq!(step.missed_lists, vec![list_id(1)]);
+    assert_eq!(step.missed_lists, vec![(list_id(1), at(MONDAY, 11, 31, 0))]);
     assert!(step.start_lists.is_empty());
 }

@@ -209,7 +209,7 @@ extension InspectorViewController {
     /// Fills a Fade cue's Audio FX tab.
     func renderFadeRate(_ cue: Cue, model: WorkspaceModel) {
         guard cue.kindType == "fade" else { return }
-        let target = cue.raw["kind"]?["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
+        let target = cue.raw["kind"]?["target"]?.stringValue.flatMap { model.targetCue(ModelID($0)) }
         for rate in [fadeRate.rate, fadeVideoFx.rate] {
             rate.show(kind: cue.raw["kind"] ?? .null, applies: FadeRatePanel.fadesRate(of: target))
         }

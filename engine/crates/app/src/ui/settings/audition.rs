@@ -248,7 +248,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.end(ui);
 
     if windows {
-        tell(view, Request::SetAuditionWindows { open: true });
+        tell(
+            view,
+            Request::SetAuditionWindows {
+                open: true,
+                every: false,
+            },
+        );
     }
     if let Some(row) = picked {
         let setting = WorkspaceSetting::Audition { row };

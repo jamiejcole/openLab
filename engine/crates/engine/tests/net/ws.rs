@@ -1022,23 +1022,26 @@ async fn goodbye_ends_the_session_and_only_shutdown_reaches_the_control_loop() {
 #[tokio::test]
 async fn the_server_pings_and_a_reading_client_stays_connected() {
     let ping = Arc::new(tokio::sync::Notify::new());
+    let heard = Arc::new(tokio::sync::Notify::new());
     let f = fixture_with(ServerConfig {
+        // One ping left unanswered as the next is due, and the client is dead.
         ping_interval: Duration::from_nanos(1),
-        // Ten pings: more than the server can send before it reads an answer already on its
-        // socket, fewer than the test asks for.
-        dead_after: Duration::from_nanos(10),
+        dead_after: Duration::from_nanos(1),
         ping_on: Some(ping.clone()),
+        heard: Some(heard.clone()),
         ..ServerConfig::default()
     });
     let mut c = f.client().await;
     guard("waiting for 15 pings", async {
         for _ in 0..15 {
             ping.notify_one();
-            // Reading the next frame also writes the pong for the ping before.
+            // Reading a ping makes its pong, and the flush writes it.
             match c.next().await {
-                Some(Ok(Message::Ping(_))) => {}
+                Some(Ok(Message::Ping(_))) => c.flush().await.unwrap(),
                 other => panic!("{other:?}"),
             }
+            // The server's threads may read it long after it is on the socket.
+            heard.notified().await;
         }
     })
     .await;

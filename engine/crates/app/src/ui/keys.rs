@@ -243,6 +243,10 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
             }
         }
     });
+    let of_list = |p: &Press| matches!(p, Press::Arrow { .. } | Press::Fold { .. });
+    if out.iter().any(of_list) {
+        super::spoken::list_moved(ctx);
+    }
     out
 }
 

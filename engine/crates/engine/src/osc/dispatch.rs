@@ -11,7 +11,8 @@ use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, Transport
 use openlab_core::{
     Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_FADE_VALUE,
     MAX_PLAYBACK_RATE, MAX_SEND_RATE, MAX_TIME, MIN_PLAYBACK_RATE, MIN_SEND_RATE, NumberAssignment,
-    OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight, PatchId, TargetType, WorkspaceId,
+    OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight, OscRights, PatchId, TargetType,
+    WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -107,6 +108,19 @@ pub trait OscShow {
     fn live_fade_preview(&self) -> bool {
         false
     }
+    /// Whether the workspace's always audition is on (what `/alwaysAudition` reads).
+    fn always_audition(&self) -> bool {
+        false
+    }
+    /// Whether the audition window of every stage is open (what `/auditionMonitors` reads);
+    /// `None` where there is no video output, so there are none to open.
+    fn audition_windows(&self) -> Option<bool> {
+        Some(false)
+    }
+    /// Whether a cue in the list or cart `list` is auditioning.
+    fn list_auditions(&self, _list: CueListId) -> bool {
+        false
+    }
     /// The workspace action whose custom OSC address is exactly `path` (Workspace Settings,
     /// Controls, OSC).
     fn osc_control(&self, _path: &str) -> Option<OscControlAction> {
@@ -186,6 +200,10 @@ pub enum CueField {
     IsRunning,
     IsPaused,
     IsBroken,
+    /// Running or previewing on the audition outputs (PB-09); for a group, list or cart, whether a
+    /// cue inside it is.
+    IsAuditioning,
+    IsChildAuditioning,
     /// A Video cue's geometry (VID-04; QLab 5's video cue messages, manual pp. 518-526):
     /// opacity 0 to 1, layer 0 to 1000, fill stage and its style (0 fit, 1 fill, 2 stretch),
     /// smoothing, the scale lock, and the crop of each edge in pixels.
@@ -357,6 +375,9 @@ pub enum Verb {
     Load,
     Reset,
     Preview,
+    /// GO and preview on the audition outputs (PB-09).
+    AuditionGo,
+    AuditionPreview,
     /// Reads the field with no argument, writes it with one.
     Field(CueField),
 }
@@ -374,6 +395,8 @@ impl Verb {
             Self::Load => "load",
             Self::Reset => "reset",
             Self::Preview => "preview",
+            Self::AuditionGo => "auditionGo",
+            Self::AuditionPreview => "auditionPreview",
             Self::Field(field) => field.name(),
         }
     }
@@ -395,6 +418,8 @@ impl CueField {
             Self::IsRunning => "isRunning",
             Self::IsPaused => "isPaused",
             Self::IsBroken => "isBroken",
+            Self::IsAuditioning => "isAuditioning",
+            Self::IsChildAuditioning => "isChildAuditioning",
             Self::Opacity => "opacity",
             Self::Layer => "layer",
             Self::FillStage => "fillStage",
@@ -456,6 +481,19 @@ pub enum Address {
     LiveFadePreview,
     /// `/toggleLiveFadePreview`: no argument flips the setting, a flag sets it.
     ToggleLiveFadePreview,
+    /// `/auditionGo` and `/auditionGo/{number}`: `/go` on the audition outputs.
+    AuditionGo(Option<String>),
+    /// `/alwaysAudition`: no argument reads the switch, a flag or "toggle" sets it.
+    AlwaysAudition,
+    /// `/auditionMonitors`: the same for the audition windows of every stage.
+    AuditionMonitors,
+    /// `/alwaysAudition/toggle` flips the switch.
+    ToggleAlwaysAudition,
+    /// `/auditionMonitors/toggle` flips the windows, and `/toggleAuditionMonitors`, which has a
+    /// right of its own.
+    ToggleAuditionMonitors {
+        own_word: bool,
+    },
     /// `/overrides/{switch}Enabled`: no argument reads the switch, a flag sets it.
     Override(OverrideSwitch),
     /// `/overrides/toggle{Switch}`: flips it.
@@ -559,6 +597,15 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
                 }
             })
             .unwrap_or_else(other),
+        ["auditionGo", number] => Address::AuditionGo(Some((*number).to_owned())),
+        ["alwaysAudition", "toggle"] => Address::ToggleAlwaysAudition,
+        ["auditionMonitors", "toggle"] => Address::ToggleAuditionMonitors { own_word: false },
+        ["listen" | "ignore", "auditionGo"]
+        | [
+            "listen" | "ignore",
+            "auditionGo",
+            "number" | "name" | "uniqueID",
+        ] => Address::Unsupported(NO_EVENTS),
         ["playhead", target] => Address::Playhead(target_of(target)),
         ["select", target] => Address::Select(target_of(target)),
         ["cue", number, verb] => match verb_of(verb) {
@@ -600,6 +647,12 @@ fn target_of(part: &str) -> PlayheadTarget {
     }
 }
 
+/// Why `/listen/auditionGo` and its like are refused.
+const NO_EVENTS: &str = "openLab does not broadcast show control events (/listen, /ignore), \
+     so no audition GO is reported; use /updates and ask isAuditioning";
+/// Why the audition windows are neither shown nor hidden.
+const NO_WINDOWS: &str = "there is no video output, so there are no audition windows";
+
 /// The addresses of one word. With [`CUE_VERBS`] and the forms `parse_rest` spells out
 /// (`/playhead/...`, `/select/...`, `/cue/...`, `/cue_id/...`), every address OSC answers;
 /// the user's OSC reference must list each (a test checks).
@@ -618,6 +671,13 @@ pub const WORDS: &[(&str, Address)] = &[
     ("reset", Address::ResetAll),
     ("liveFadePreview", Address::LiveFadePreview),
     ("toggleLiveFadePreview", Address::ToggleLiveFadePreview),
+    ("auditionGo", Address::AuditionGo(None)),
+    ("alwaysAudition", Address::AlwaysAudition),
+    ("auditionMonitors", Address::AuditionMonitors),
+    (
+        "toggleAuditionMonitors",
+        Address::ToggleAuditionMonitors { own_word: true },
+    ),
     ("runningCues", Address::Query(Query::RunningCues)),
     (
         "runningOrPausedCues",
@@ -651,6 +711,8 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Load,
     Verb::Reset,
     Verb::Preview,
+    Verb::AuditionGo,
+    Verb::AuditionPreview,
     Verb::Field(CueField::Name),
     Verb::Field(CueField::Number),
     Verb::Field(CueField::Notes),
@@ -664,6 +726,8 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::IsRunning),
     Verb::Field(CueField::IsPaused),
     Verb::Field(CueField::IsBroken),
+    Verb::Field(CueField::IsAuditioning),
+    Verb::Field(CueField::IsChildAuditioning),
     Verb::Field(CueField::Opacity),
     Verb::Field(CueField::Layer),
     Verb::Field(CueField::FillStage),
@@ -712,8 +776,10 @@ fn verb_of(part: &str) -> Option<Verb> {
 /// - Edit: writing any other cue property (name, number, pre-wait, post-wait, duration, armed,
 ///   flagged), and `/select`.
 /// - Control: transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, the cue
-///   verbs `start` ... `preview`, `/playhead`), and an address nothing answers to (a peer
+///   verbs `start` ... `auditionPreview`, `/playhead`), and an address nothing answers to (a peer
 ///   without Control is told `denied` for it, as for any transport).
+///
+/// [`is_allowed`] is what judges a message: one address may be sent with either of two rights.
 pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
     Some(match address {
         // QLab: `/updates` works at any access level; what an update carries is filtered by the
@@ -726,6 +792,12 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         // A read is a read; setting it is a Control action (it is a view option, not an edit).
         Address::LiveFadePreview if args.is_empty() => OscRight::View,
         Address::LiveFadePreview | Address::ToggleLiveFadePreview => OscRight::Control,
+        // QLab 5's own table: these are Edit's to set.
+        Address::AlwaysAudition | Address::AuditionMonitors if args.is_empty() => OscRight::View,
+        Address::AlwaysAudition
+        | Address::ToggleAlwaysAudition
+        | Address::AuditionMonitors
+        | Address::ToggleAuditionMonitors { .. } => OscRight::Edit,
         // As live fade preview: a switch of the engine's, not an edit.
         Address::Override(_) if args.is_empty() => OscRight::View,
         Address::Override(_) | Address::ToggleOverride(_) => OscRight::Control,
@@ -736,6 +808,7 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         | Address::PauseAll
         | Address::ResumeAll
         | Address::ResetAll
+        | Address::AuditionGo(_)
         | Address::Playhead(_)
         | Address::Control(_)
         | Address::Other(_)
@@ -748,6 +821,17 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
             _ => OscRight::Control,
         },
     })
+}
+
+/// Whether a peer with `rights` may send the message. QLab 5 lets Edit or Control set
+/// `/auditionMonitors`, and Edit alone `/toggleAuditionMonitors`.
+pub fn is_allowed(rights: OscRights, address: &Address, args: &[OscType]) -> bool {
+    let either = matches!(
+        address,
+        Address::AuditionMonitors | Address::ToggleAuditionMonitors { own_word: false }
+    );
+    required_right(address, args)
+        .is_none_or(|right| rights.allows(right) || (either && rights.allows(OscRight::Control)))
 }
 
 /// Reply status strings.
@@ -841,6 +925,13 @@ impl Resolved {
     fn error() -> Self {
         Self::reply(Reply::error())
     }
+
+    /// An error reply that says why, for what QLab 5 does and this cannot.
+    fn refused(why: &str) -> Self {
+        let mut reply = Reply::error();
+        reply.extra.push(("warning", json!(why)));
+        Self::reply(reply)
+    }
 }
 
 /// What the endpoint serves about itself, for `/version` and `/workspaces`.
@@ -904,8 +995,8 @@ pub fn resolve(
         | Address::Updates
         | Address::UdpReplyPort
         | Address::Version
-        | Address::Workspaces
-        | Address::Unsupported(_) => Resolved::error(),
+        | Address::Workspaces => Resolved::error(),
+        Address::Unsupported(why) => Resolved::refused(why),
         Address::Pattern(_) | Address::Other(_) => Resolved {
             replies: vec![Reply::error()],
             unknown: true,
@@ -922,6 +1013,11 @@ pub fn resolve(
         Address::Override(_) | Address::ToggleOverride(_) => Resolved::error(),
         Address::LiveFadePreview => live_fade_preview(show, args, false),
         Address::ToggleLiveFadePreview => live_fade_preview(show, args, true),
+        Address::AuditionGo(number) => audition_go(show, number.as_deref(), args),
+        Address::AlwaysAudition => always_audition(show, args, false),
+        Address::ToggleAlwaysAudition => always_audition(show, args, true),
+        Address::AuditionMonitors => audition_monitors(show, args, false),
+        Address::ToggleAuditionMonitors { .. } => audition_monitors(show, args, true),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
         Address::Query(query) => query_reply(show, *query),
         Address::Cue { cue, verb } => cue_message(show, cue, *verb, args, budget),
@@ -975,7 +1071,9 @@ fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Re
 fn auditioned(mut resolved: Resolved) -> Resolved {
     resolved.inputs.retain_mut(|input| match input {
         OscInput::Transport(
-            TransportAction::Go { audition, .. } | TransportAction::Preview { audition, .. },
+            TransportAction::Go { audition, .. }
+            | TransportAction::GoFrom { audition, .. }
+            | TransportAction::Preview { audition, .. },
         ) => {
             *audition = true;
             true
@@ -1007,6 +1105,79 @@ fn live_fade_preview(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Reso
         inputs: vec![OscInput::Request(Request::SetLiveFadePreview { on })],
         ..Resolved::default()
     }
+}
+
+/// What a switch address asks for: `None`, to read it; else the state to set. `Err`: neither.
+fn switch_arg(args: &[OscType], now: bool, toggle: bool) -> Result<Option<bool>, ()> {
+    match args {
+        [] => Ok(toggle.then_some(!now)),
+        // The toggle addresses take no argument.
+        [OscType::String(word)] if !toggle && word == "toggle" => Ok(Some(!now)),
+        [arg] if !toggle => flag_arg(arg).map(Some).ok_or(()),
+        _ => Err(()),
+    }
+}
+
+/// `/alwaysAudition` and its toggle. A set is sent whatever the copy says (the engine ignores one
+/// that changes nothing): on and off sent back to back must end off, though the copy still has the
+/// state before both. It changes what the app's own GO does; `/go` plays in the show either way.
+fn always_audition(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Resolved {
+    let now = show.always_audition();
+    match switch_arg(args, now, toggle) {
+        Ok(None) => Resolved::reply(Reply::ok(json!(now))),
+        Ok(Some(on)) => Resolved {
+            inputs: vec![OscInput::Request(Request::SetAlwaysAudition { on })],
+            ..Resolved::default()
+        },
+        Err(()) => Resolved::error(),
+    }
+}
+
+/// `/auditionMonitors` and its toggles: the audition window of every stage.
+fn audition_monitors(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Resolved {
+    let windows = show.audition_windows();
+    let now = windows.unwrap_or(false);
+    match switch_arg(args, now, toggle) {
+        Ok(None) => Resolved::reply(Reply::ok(json!(now))),
+        Ok(Some(_)) if windows.is_none() => Resolved::refused(NO_WINDOWS),
+        Ok(Some(open)) => Resolved {
+            inputs: vec![OscInput::Request(Request::SetAuditionWindows {
+                open,
+                every: open,
+            })],
+            ..Resolved::default()
+        },
+        Err(()) => Resolved::error(),
+    }
+}
+
+/// `/auditionGo {number}` and `/auditionGo/{number}`: what `/go` does, on the audition outputs. A
+/// number no cue has may be a cue list's, which then GOes (QLab 5).
+fn audition_go(show: &dyn OscShow, number: Option<&str>, args: &[OscType]) -> Resolved {
+    let given = number.or(match args.first() {
+        Some(OscType::String(number)) => Some(number),
+        _ => None,
+    });
+    let Some(number) = given else {
+        return auditioned(go(show, &[]));
+    };
+    if show.cue_by_number(number).is_none()
+        && let Some(list) = show.list_by_number(number)
+    {
+        return audition_list(show, list);
+    }
+    auditioned(go(show, &[OscType::String(number.to_owned())]))
+}
+
+/// An audition GO of the list `list`. A cart has no playhead, so GO means nothing to it.
+fn audition_list(show: &dyn OscShow, list: CueListId) -> Resolved {
+    if show.cart_grid(list).is_some() {
+        return Resolved::error();
+    }
+    Resolved::input(TransportAction::Go {
+        list,
+        audition: true,
+    })
 }
 
 /// The override addresses, against `off`, the engine's switches that are off
@@ -1293,6 +1464,10 @@ fn list_verb(
                 out.replies.push(Reply::ok(json!(grid.columns)));
             }
         }
+        Verb::Field(CueField::IsChildAuditioning) => {
+            let on = show.list_auditions(list);
+            out.replies.push(Reply::ok(json!(on)));
+        }
         _ => {}
     }
 }
@@ -1312,6 +1487,7 @@ fn named_list_verb(
             let action = TransportAction::StartList { list };
             out.inputs.push(OscInput::Transport(action));
         }
+        (Verb::AuditionGo, []) => out.inputs.extend(audition_list(show, list).inputs),
         (Verb::Field(field), []) => {
             if let Some(value) = show.list_property(list, field) {
                 out.replies.push(Reply::ok(value));
@@ -1345,6 +1521,8 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
         | Verb::Resume
         | Verb::Reset
         | Verb::Preview
+        | Verb::AuditionGo
+        | Verb::AuditionPreview
             if has_args =>
         {
             bad(out);
@@ -1375,6 +1553,30 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
                 audition: false,
             },
         ),
+        Verb::AuditionPreview => transport(
+            out,
+            TransportAction::Preview {
+                cue,
+                audition: true,
+            },
+        ),
+        // The playhead goes to the cue, as QLab's GO of one cue has it. One no playhead rests on
+        // (in a group or a cart) is auditioned where it is.
+        Verb::AuditionGo => {
+            let list = (show.top_level_list(cue)).filter(|list| show.cart_grid(*list).is_none());
+            let audition = true;
+            transport(
+                out,
+                match list {
+                    Some(list) => TransportAction::GoFrom {
+                        list,
+                        cue,
+                        audition,
+                    },
+                    None => TransportAction::Start { cue, audition },
+                },
+            );
+        }
         Verb::Load => match args {
             [] => transport(out, TransportAction::Load { cue, at: 0.0 }),
             [one] => match number_arg(one).filter(|t| *t >= 0.0) {
@@ -1565,6 +1767,8 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         | CueField::IsRunning
         | CueField::IsPaused
         | CueField::IsBroken
+        | CueField::IsAuditioning
+        | CueField::IsChildAuditioning
         | CueField::CartPosition
         | CueField::CartRows
         | CueField::CartColumns => return None,

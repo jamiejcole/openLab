@@ -328,7 +328,7 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
 }
 
 /// A missed time of day of a list has our words, then the engine's, which name the list; a cue's is
-/// under the cue's title and names no list.
+/// under the cue's title. Both say when it was due.
 #[test]
 fn a_missed_time_of_day_of_a_list_names_the_list() {
     use openlab_app::ui::warnings::rows;
@@ -337,7 +337,8 @@ fn a_missed_time_of_day_of_a_list_names_the_list() {
     let missed = |cue| RuntimeChange::Warning {
         warning: WireWarning::Notice {
             code: "wall_clock_missed".to_owned(),
-            message: "time of day: list \"Doors\" was not started: its time passed".to_owned(),
+            message: "due at 19:30:00 on Monday, list \"Doors\" was not started: its time passed"
+                .to_owned(),
             cue,
             device: None,
             patch: None,
@@ -350,7 +351,10 @@ fn a_missed_time_of_day_of_a_list_names_the_list() {
     assert!(list.title.contains("a cue list or cart"), "{list:?}");
     assert!(list.detail.contains("\u{201c}Doors\u{201d}"), "{list:?}");
     let cue = all.iter().find(|r| r.cue == Some(first)).unwrap();
-    assert!(!cue.detail.contains("Doors"), "{cue:?}");
+    assert!(!cue.title.contains("list or cart"), "{cue:?}");
+    for row in [list, cue] {
+        assert!(row.detail.contains("Due at 19:30:00 on Monday"), "{row:?}");
+    }
 }
 
 /// The Warnings list says each thing once (WarningRows): refusals count on their cue's row, a late
@@ -447,10 +451,10 @@ fn the_warnings_list_coalesces_repeats_and_devices() {
     assert_eq!(all.len(), 5, "{titles:?}");
 }
 
-/// A display that cannot keep up is one row of the workspace's however often it comes; effects
-/// not drawn for one cue are that cue's row. The words are the app's, never the engine's.
+/// Effects not drawn for a cue, and its audition ended for the graphics card, are that cue's rows, one for each reason however often it comes. The
+/// words are the app's, never the engine's.
 #[test]
-fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
+fn video_effects_not_drawn_are_rows_of_their_cue() {
     use openlab_app::ui::warnings::rows;
     let (mut held, ..) = small_show();
     let first = held.workspace().cue_lists[0].cues[0].id;
@@ -464,12 +468,14 @@ fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
             "are off because the video output failed",
         ),
         ("video_effects_failed", "are not all drawn"),
+        (
+            "video_effects_overloaded",
+            "The graphics card cannot keep up",
+        ),
+        ("audition_overloaded", "Its audition was ended"),
     ];
     let mut changes: Vec<_> = own.iter().map(|(c, _)| notice(c, Some(first))).collect();
-    changes.extend([
-        notice("video_effects_overloaded", None),
-        notice("video_effects_overloaded", None),
-    ]);
+    changes.push(notice("video_effects_overloaded", Some(first)));
     runtime(&mut held, changes);
     let all = rows(&held);
     let of = |words: &str| -> Vec<Option<openlab_core::CueId>> {
@@ -478,7 +484,6 @@ fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
             .map(|r| r.cue)
             .collect()
     };
-    assert_eq!(of("A display cannot keep up"), [None], "{all:?}");
     for (code, words) in own {
         assert_eq!(of(words), [Some(first)], "{code}: {all:?}");
     }
@@ -808,4 +813,51 @@ fn always_audition_is_shown_as_switched_and_put_back_when_refused() {
         s.apply(told(!on));
         assert_eq!(s.always_audition(), !on, "the engine's word again");
     }
+}
+
+/// Records missed while the log was being read are asked for again; what the records of a new
+/// connection hold (perhaps a new engine's, counted from 1) never stands behind the old one's.
+#[test]
+fn the_log_asks_again_for_what_a_read_missed_and_starts_anew_with_a_new_connection() {
+    use openlab_core::protocol::{LogEntry, LogKind, LogLevel};
+    let entry = |n: u64| LogEntry {
+        time_ms: 0,
+        show_time: None,
+        level: LogLevel::Info,
+        kind: LogKind::Engine,
+        source: None,
+        cue: None,
+        message: format!("record {n}"),
+    };
+    let mut store = store(&workspace());
+    let push = |store: &mut Store, seq: u64| {
+        store.apply(ServerMessage::LogEntry {
+            seq,
+            entry: entry(seq),
+        });
+    };
+    let newest = |store: &Store| store.log.back().map(|(_, e)| e.message.clone());
+    push(&mut store, 1);
+    push(&mut store, 4);
+    assert!(store.log_gap);
+    // 6 is missed after the answer was made; 5 came.
+    push(&mut store, 5);
+    push(&mut store, 7);
+    store.set_log((1..=4).map(entry).collect(), 4);
+    assert!(store.log_gap, "6 is still missing");
+    store.set_log((1..=7).map(entry).collect(), 7);
+    assert!(!store.log_gap);
+    assert_eq!(store.log.len(), 7);
+
+    let run = store.log_run;
+    store.apply(ServerMessage::Welcome {
+        protocol_version: 0,
+        doc: None,
+        workspaces: None,
+        snapshot: Some(Box::new(snapshot(&workspace()))),
+        effects: None,
+    });
+    assert_ne!(store.log_run, run);
+    store.set_log((1..=2).map(entry).collect(), 2);
+    assert_eq!(newest(&store).as_deref(), Some("record 2"));
 }

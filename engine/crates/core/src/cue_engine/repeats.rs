@@ -219,7 +219,7 @@ impl CueEngine {
                     || match self.changed_since(act, cue.id, ws) {
                         Some(some) => some
                             .iter()
-                            .any(|c| is(c) && self.groups_of(ws, *c).contains(&cue.id)),
+                            .any(|c| is(c) && self.groups_around(ws, *c).contains(&cue.id)),
                         None => crate::tree::descendants(cue.children()).any(|c| is(&c.id)),
                     }
             }
@@ -242,7 +242,7 @@ impl CueEngine {
         if let Some(by) = done.by {
             cues.insert(by);
             if matches!(act, Act::Others | Act::ListOthers | Act::Peers) {
-                cues.extend(self.groups_of(ws, by));
+                cues.extend(self.groups_around(ws, by));
                 let inside = self.cue_in(ws, by).map(super::group::descendants);
                 cues.extend(inside.unwrap_or_default());
             }
@@ -268,7 +268,6 @@ impl CueEngine {
             self.repeats.acts.clear();
             self.repeats.loads.clear();
             self.repeats.members.clear();
-            self.note_ducked();
             self.slots.forget_changes();
         }
         let before = self.changed_since(act, target, ws);

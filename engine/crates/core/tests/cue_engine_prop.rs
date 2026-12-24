@@ -82,6 +82,9 @@
 //!   loops until stopped, or a group around one — never stuck pre-waiting, post-waiting,
 //!   stopping or running on nothing (Timing and continue modes; Devamp). And stopping every cue
 //!   ends everything, resetting every cue clears everything but static problems.
+//! - What the engine keeps of its runs together (their deadlines in order, the runs of each group)
+//!   is what a look at each of them gives, after every call; `the_deadlines_kept_in_order_are_those_of_a_plain_look`
+//!   holds it on shows edited, undone and redone while they run.
 //! - Previews are invisible to the show: the same run without them gives the same show actions
 //!   (Preview), and a preview and its mixer voice exist together.
 //! - Determinism: the same case twice gives identical actions (Shape).
@@ -1916,6 +1919,10 @@ impl Run {
             _ => None,
         };
         let actions = handle_as_binary(&mut self.engine, &self.ws, &mut self.last, input, now);
+        prop_assert!(
+            self.engine.runs_match(),
+            "what is kept of the runs is stale"
+        );
         // Reset All: the workspace as just opened (only static problems remain).
         if is_reset_all {
             prop_assert!(self.engine.next_deadline().is_none());
@@ -2855,7 +2862,10 @@ impl Run {
                 )
             });
             let mut previewed = self.engine.previewing();
-            let fading = previewed.any(|cue| !self.engine.is_previewing(cue));
+            // A cue previewed afresh since counts as previewing: that one's fade shows by its voice.
+            let mut voices = self.sim.voices.values();
+            let fading = previewed.any(|cue| !self.engine.is_previewing(cue))
+                || voices.any(|v| v.preview && (v.has_pending_stop() || v.stop_end.is_some()));
             prop_assert!(
                 owner || fading || self.lets_ring(false) || self.lets_ring(true),
                 "a deadline with no cue to own it"
@@ -4324,6 +4334,14 @@ effects: Default::default(),
     }
 
     #[test]
+    fn the_deadlines_kept_in_order_are_those_of_a_plain_look(
+        case in case(),
+        edits in prop::collection::vec((0u8..14, any::<u8>(), any::<u8>()), 40),
+    ) {
+        deadlines_in_order(&case, &edits)?;
+    }
+
+    #[test]
     fn engine_invariants(case in case()) {
         invariants(&case)?;
     }
@@ -4730,6 +4748,95 @@ fn acts_done_again(shape: &[(u8, u8)], inputs: &[(u8, u8, bool)]) -> Result<(), 
     same(&one, &many)
 }
 
+/// Between the starts, stops and pauses of `case`: waits changed, cues deleted, moved and put in
+/// groups, with undo and redo, through the commands an operator's edits are.
+fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
+    // No duplicate ids, which commands refuse.
+    let mut specs = case.specs.clone();
+    specs.iter_mut().for_each(|s| s.dup = false);
+    let mut ws = workspace(build(&specs));
+    ws.settings.panic_duration = f64::from(case.panic) * 0.3;
+    let config = EngineConfig::new(1000, case.lookahead, 1).unwrap();
+    let (mut engine, mut last) = (CueEngine::new(config), None);
+    let mut history = History::new();
+    let mut now = 0;
+    for (step, (edit, a, b)) in case.steps.iter().zip(edits) {
+        now += step.dt;
+        let all = all_ids(&ws);
+        let Some(cue) = all.get(usize::from(*a) % all.len().max(1)).copied() else {
+            history.undo(&mut ws).unwrap();
+            continue;
+        };
+        let seconds = f64::from(*b % 40) * 0.05;
+        let set = |property| Some(Command::SetCueProperty { id: cue, property });
+        let command = match edit {
+            0 | 1 => set(CueProperty::PreWait { value: seconds }),
+            // A Wait cue's duration.
+            2..=4 => set(CueProperty::PostWait { value: seconds }),
+            5 => Some(Command::RemoveCue { id: cue }),
+            6 => Some(Command::MoveCue { id: cue, index: 0 }),
+            7 => Some(Command::ReparentCue {
+                id: cue,
+                to: Position {
+                    list: list_id(1),
+                    parent: all.get(usize::from(*b) % all.len()).copied(),
+                    index: 0,
+                },
+            }),
+            _ => None,
+        };
+        let touched = match (command, edit) {
+            (Some(command), _) => {
+                let before = command.footprint();
+                let done = history.execute(&mut ws, command) == Ok(true);
+                done.then_some(before)
+            }
+            (None, 8 | 9) => {
+                let undone = history.peek_undo().map(|c| c.footprint());
+                history.undo(&mut ws).unwrap();
+                undone
+            }
+            (None, 10) => {
+                let redone = history.peek_redo().map(|c| c.footprint());
+                history.redo(&mut ws).unwrap();
+                redone
+            }
+            (None, _) => None,
+        };
+        if let Some(touched) = touched {
+            engine.model_changed_cues(&touched);
+            last = Some(ws.clone());
+        }
+        let input = match step.op % 12 {
+            0..=3 => Input::Start { cue },
+            4 => Input::Go { list: list_id(1) },
+            5 | 6 => Input::Pause { cue },
+            7 => Input::Resume { cue },
+            8 => Input::Stop {
+                cue,
+                fade_out: (step.a % 2 == 0).then(|| fade_of(seconds)),
+            },
+            9 => Input::PauseAll,
+            10 => Input::ResumeAll,
+            _ if step.a < 40 => Input::Panic,
+            _ => Input::Tick,
+        };
+        for input in [Input::Tick, input] {
+            let actions = handle_as_binary(&mut engine, &ws, &mut last, input.clone(), now);
+            prop_assert!(engine.runs_match(), "after {:?}: {:?}", input, actions);
+            prop_assert!(!engine.is_due(now), "left due after {:?}", input);
+        }
+    }
+    Ok(())
+}
+
+fn fade_of(duration: f64) -> FadeSpec {
+    FadeSpec {
+        duration,
+        curve: FadeCurve::Linear,
+    }
+}
+
 /// A cue of a show whose lists are aimed at each other: its kind, what it is aimed at, its pre-wait
 /// and continue, and whether it sits in a Group.
 type Aimed = (u8, u8, u8, u8, bool);
@@ -4890,6 +4997,7 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
             engine.set_cart_room(ROOM, ROOM);
             let loaded = engine.loaded_count();
             let out = handle_all(engine, ws, input.clone(), now);
+            prop_assert!(engine.runs_match(), "after {:?}", input);
             let limit = CHAIN_WORK;
             let started = out.iter().filter(|a| {
                 matches!(
@@ -6709,4 +6817,72 @@ fn a_playlist_loaded_again_before_its_span_marks_its_child() {
     if let Err(e) = invariants(&case) {
         panic!("{e}");
     }
+}
+/// The operator previews a cue, panics, and previews the cue again while its first preview fades out:
+/// the end of that fade is a deadline of the engine's though the cue counts as previewing.
+#[test]
+fn a_cue_previewed_again_while_a_panic_fades_its_first_preview_out() {
+    let step = |op, a| Step { dt: 0, op, a, b: 0 };
+    let sound = Spec {
+        kind: 27,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    invariants(&Case {
+        specs: vec![sound],
+        steps: vec![step(25, 84), step(20, 0), step(25, 0)],
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    })
+    .unwrap();
+}
+
+/// A cue with effects is previewed twice and played, and stopped with a fade: its panic is pressed as
+/// the show's sound of it dies away in that fade and a preview's still rings. The press is a second one
+/// for the show's, which it cuts, as with no preview.
+#[test]
+fn what_a_preview_still_sounds_does_not_change_what_a_cues_panic_does_to_the_show() {
+    let step = |dt, op, b| Step { dt, op, a: 0, b };
+    let sound = Spec {
+        kind: 14,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: true,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let steps = [
+        (0, 25, 0),
+        (50, 1, 0),
+        (250, 1, 0),
+        (34, 25, 0),
+        (16, 2, 0),
+        (0, 3, 179),
+        (700, 0, 0),
+        (0, 35, 0),
+    ];
+    invariants(&Case {
+        specs: vec![sound],
+        steps: steps.map(|(dt, op, b)| step(dt, op, b)).to_vec(),
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    })
+    .unwrap();
 }

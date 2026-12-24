@@ -31,6 +31,8 @@ struct Effects {
     mode: f32,
     // Where the copy of what is below begins on the target, in pixels.
     origin: vec2<f32>,
+    // Where the picture is in its texture: x, y, width and height, in fractions of it.
+    place: vec4<f32>,
     ops: array<Op, 8>,
 }
 
@@ -333,7 +335,8 @@ fn blend(mode: i32, b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
 // is already blended with the backdrop, so "over" gives below + (B - below) x alpha x opacity.
 @fragment
 fn effects_fragment(in: Varying) -> @location(0) vec4<f32> {
-    let uv = in.uv / max(quad.covers, vec2<f32>(0.000001));
+    let of_texture = in.uv / max(quad.covers, vec2<f32>(0.000001));
+    let uv = (of_texture - effects.place.xy) / max(effects.place.zw, vec2<f32>(0.000001));
     let c = apply_effects(premultiplied(sample_picture(in.uv)), uv);
     let mode = i32(effects.mode);
     if (mode == MODE_NORMAL) {

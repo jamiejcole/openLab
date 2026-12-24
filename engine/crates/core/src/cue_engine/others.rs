@@ -296,8 +296,7 @@ impl CueEngine {
         {
             return;
         }
-        self.note_ducked();
-        let look = std::mem::take(&mut self.duck_look);
+        let look: Vec<CueId> = self.slots.news().iter().copied().collect();
         let all = std::mem::take(&mut self.duck_all);
         let gone = |cue: &&CueId| self.ducks.contains_key(*cue) && !self.ducking(**cue);
         let over: Vec<CueId> = match all {
@@ -364,13 +363,6 @@ impl CueEngine {
             .into_iter()
             .chain(by_list)
             .reduce(|a, b| if b.0 < a.0 { b } else { a })
-    }
-
-    /// Notes whose ducks the part of a moment that is done may have changed.
-    pub(super) fn note_ducked(&mut self) {
-        if self.duck_live || !self.ducks.is_empty() || !self.list_ducks.is_empty() {
-            self.duck_look.extend(self.slots.changes(0));
-        }
     }
 
     /// The gain the ducks in force make of the voice of `cue`, and over how long, where that is not

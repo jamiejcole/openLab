@@ -490,11 +490,11 @@ final class ProtocolFixtureTests: XCTestCase {
             effects.kinds.map(\.kind),
             [
                 "eq", "compressor", "delay", "reverb", "colour", "exposure", "gamma", "tint", "invert",
-                "temperature", "key", "shutter",
+                "temperature", "key", "shutter", "blur", "sharpen", "bloom", "shadow",
             ])
         XCTAssertEqual(
             effects.kinds.map(\.medium),
-            Array(repeating: "sound", count: 4) + Array(repeating: "picture", count: 8))
+            Array(repeating: "sound", count: 4) + Array(repeating: "picture", count: 12))
         let tint = try XCTUnwrap(effects.kinds.first { $0.kind == "tint" }).params
         XCTAssertEqual(tint.filter { $0.group == "colour" }.map(\.key), ["red", "green", "blue"])
         let eq = try XCTUnwrap(effects.kinds.first).params
@@ -545,6 +545,12 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_always_audition"))
         else { return XCTFail("document_always_audition") }
         XCTAssertTrue(on.alwaysAudition)
+        let windows = try Fixtures.text("client", "request_set_audition_windows_every")
+        guard
+            case .request(_, .setAuditionWindows(let open, let every)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(windows.utf8))
+        else { return XCTFail("request_set_audition_windows_every") }
+        XCTAssertTrue(open && every)
         let runtime = try Fixtures.text("server", "runtime_auditioning")
         guard case .runtime(_, let changes) = try ServerMessage.decode(runtime),
             case .auditioning(_, let active)? = changes.first
@@ -714,6 +720,41 @@ final class ProtocolFixtureTests: XCTestCase {
         )
         guard case .runtime(_, let changes) = m else { return XCTFail() }
         XCTAssertEqual(changes.count, 2)
+    }
+
+    /// A cue state, a reason and a wait of another version cost themselves and not the message: the other
+    /// cues' states and times beside them are taken, and a show in which one is so opens.
+    func testAnUnknownStateLeavesOutThatCueAlone() throws {
+        let m = try ServerMessage.decode(
+            #"{"type":"runtime","seq":1,"changes":[{"type":"cue_state","cue":"a","state":"hovering"},"#
+                + #"{"type":"cue_state","cue":"b","state":"broken","reason":"beam_lost"},"#
+                + #"{"type":"playhead","list":"l","cue":"b"}]}"#)
+        guard case .runtime(1, let changes) = m, changes.count == 2,
+            case .cueState("b", .broken, nil, false) = changes[0], case .playhead(let list, let head, _) = changes[1]
+        else { return XCTFail("\(m)") }
+        XCTAssertEqual(list, "l")
+        XCTAssertEqual(head, "b")
+
+        let times = try ServerMessage.decode(
+            #"{"type":"progress","items":[{"cue":"b","elapsed":1,"remaining":2}],"waits":["#
+                + #"{"cue":"a","wait":"beam_wait","elapsed":1,"remaining":2},"#
+                + #"{"cue":"b","wait":"post_wait","elapsed":1,"remaining":2}]}"#)
+        guard case .progress(let items, let waits, let patches) = times else { return XCTFail("progress") }
+        XCTAssertEqual(items.map(\.cue), ["b"])
+        XCTAssertEqual(waits.map(\.cue), ["b"])
+        XCTAssertEqual(patches, [])
+
+        var golden = try XCTUnwrap(JSONValue.parse(try Fixtures.text("server", "welcome")))
+        var snapshot = try XCTUnwrap(golden["snapshot"])
+        snapshot.set(
+            "cue_states",
+            .array([
+                .object(["cue": .string("a"), "state": .string("hovering")]),
+                .object(["cue": .string("b"), "state": .string("running")]),
+            ]))
+        golden.set("snapshot", snapshot)
+        guard case .welcome(_, let shown, _) = try ServerMessage.decode(try golden.text()) else { return XCTFail("welcome") }
+        XCTAssertEqual(shown.cueStates.map(\.cue), ["b"])
     }
 
     func testNonJSONFrameThrows() {

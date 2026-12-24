@@ -23,6 +23,7 @@ struct Effects {
     float count;
     float mode;
     float2 origin;
+    float4 place;
     Op ops[8];
 };
 
@@ -549,27 +550,30 @@ float4 effects_fragment(FragmentInput_effects_fragment fragmentinput_effects_fra
     float3 s = (0.0).xxx;
 
     float2 _e4 = quad.covers;
-    float2 uv_6 = (in_.uv / max(_e4, (1e-6).xx));
-    const float4 _e10 = sample_picture(in_.uv);
-    const float4 _e11 = premultiplied(_e10);
-    const float4 _e12 = apply_effects(_e11, uv_6);
-    float _e15 = effects.mode;
-    int mode_2 = naga_f2i32(_e15);
+    float2 of_texture = (in_.uv / max(_e4, (1e-6).xx));
+    float4 _e11 = effects.place;
+    float4 _e16 = effects.place;
+    float2 uv_6 = ((of_texture - _e11.xy) / max(_e16.zw, (1e-6).xx));
+    const float4 _e23 = sample_picture(in_.uv);
+    const float4 _e24 = premultiplied(_e23);
+    const float4 _e25 = apply_effects(_e24, uv_6);
+    float _e28 = effects.mode;
+    int mode_2 = naga_f2i32(_e28);
     if ((mode_2 == MODE_NORMAL)) {
-        float _e21 = quad.opacity;
-        return (_e12 * _e21);
+        float _e34 = quad.opacity;
+        return (_e25 * _e34);
     }
-    if ((_e12.w > 0.0)) {
-        s = saturate((_e12.xyz / (_e12.w).xxx));
+    if ((_e25.w > 0.0)) {
+        s = saturate((_e25.xyz / (_e25.w).xxx));
     }
     int2 size_2 = int2(NagaDimensions2D(below));
-    float2 _e41 = effects.origin;
-    int2 at_2 = naga_f2i32(floor((in_.pos.xy - _e41)));
-    float4 _e53 = below.Load(int3(clamp(at_2, (int(0)).xx, asint(asuint(size_2) - asuint((int(1)).xx))), int(0)));
-    float3 b_6 = saturate(_e53.xyz);
-    float _e59 = quad.opacity;
-    float a_1 = (_e12.w * _e59);
-    float3 _e61 = s;
-    const float3 _e62 = blend(mode_2, b_6, _e61);
-    return float4((_e62 * a_1), a_1);
+    float2 _e54 = effects.origin;
+    int2 at_2 = naga_f2i32(floor((in_.pos.xy - _e54)));
+    float4 _e66 = below.Load(int3(clamp(at_2, (int(0)).xx, asint(asuint(size_2) - asuint((int(1)).xx))), int(0)));
+    float3 b_6 = saturate(_e66.xyz);
+    float _e72 = quad.opacity;
+    float a_1 = (_e25.w * _e72);
+    float3 _e74 = s;
+    const float3 _e75 = blend(mode_2, b_6, _e74);
+    return float4((_e75 * a_1), a_1);
 }

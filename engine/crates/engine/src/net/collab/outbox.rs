@@ -233,6 +233,14 @@ impl Outbox {
         let Some(message) = with_id(message, RequestId(ticket)) else {
             return Err((asked, GuestRefusal::HostOnly.into()));
         };
+        // Written again it would no longer show, and the show computer would take the rest of
+        // the effects for all there is.
+        if let ClientMessage::Command { command, .. } = &message
+            && let Some(e) = command.damaged_effects()
+        {
+            let error = ErrorBody::new(ErrorCode::CommandRefused, e.to_string());
+            return Err((asked, error));
+        }
         let text = match encode_client(&message) {
             Ok(text) => text,
             Err(e) => {

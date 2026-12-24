@@ -79,7 +79,11 @@ impl DocCx<'_> {
         let mut states = Vec::new();
         for action in actions {
             let (outputs, action) = match action {
-                Action::Audition { outputs, action } => (outputs, action),
+                Action::Audition { outputs, action } => {
+                    self.doc.auditions.follow_hush(action);
+                    self.note_start(action);
+                    (outputs, action)
+                }
                 Action::AuditionStateChanged { cue, state, at } => {
                     let (cue, state, at) = (*cue, *state, *at);
                     states.push(Action::StateChanged { cue, state, at });

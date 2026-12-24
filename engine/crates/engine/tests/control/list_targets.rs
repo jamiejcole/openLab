@@ -311,6 +311,34 @@ fn reorder_lists() {
     assert_eq!(state(&s, 12), RUNS);
 }
 
+/// The list GO is on is deleted, which gives GO to the main list: another list put before that one
+/// leaves GO where it is.
+#[test]
+fn reorder_lists_once_the_list_go_was_on_is_gone() {
+    let mut s = show(with(vec![long(1)], three()));
+    let active = |s: &OfflineShow| {
+        let doc = s.control().doc(openlab_engine::control::DocId(0));
+        doc.unwrap().snapshot().active_list
+    };
+    let third = CueListId(Uuid::from_u128(952));
+    let add = Command::AddCueList {
+        index: 3,
+        id: third,
+        name: "Third".into(),
+    };
+    ok(&mut s, add);
+    s.transport(TransportAction::SetPlayhead {
+        list: effects(),
+        cue: Some(id(12)),
+    });
+    assert_eq!(active(&s), Some(effects()));
+    ok(&mut s, Command::RemoveCueList { id: effects() });
+    let id = third;
+    ok(&mut s, Command::MoveCueList { id, index: 0 });
+    s.run(BLOCK);
+    assert_eq!(active(&s), Some(list_id()));
+}
+
 /// "Delete the list, and Undo": its cue stops, the cues aimed at it are broken as their target is
 /// gone and say so to the clients, and an undo puts it right.
 #[test]
@@ -902,6 +930,27 @@ fn go_to_a_list() {
     assert!(s.control().is_idle());
     // As a MIDI or OSC GO goes: to the list the engine calls active.
     assert_eq!(s.control().snapshot().active_list, Some(effects()));
+}
+
+/// A GoTo cue whose target stands by already takes GO to the target's list, as one that moves the
+/// playhead does.
+#[test]
+fn go_to_a_cue_that_stands_by_already() {
+    let main = vec![
+        aimed(1, "go_to", id(12)),
+        aimed(2, "go_to", id(12)),
+        long(3),
+    ];
+    let mut s = show(with(main, three()));
+    let active = |s: &OfflineShow| s.control().snapshot().active_list;
+    go(&mut s);
+    assert_eq!(active(&s), Some(effects()), "the playhead moved");
+    s.transport(TransportAction::PlayheadNext { list: list_id() });
+    s.transport(TransportAction::PlayheadPrevious { list: list_id() });
+    assert_eq!(active(&s), Some(list_id()));
+    go(&mut s);
+    assert_eq!(active(&s), Some(effects()), "it stood there");
+    assert!(s.control().is_idle());
 }
 
 /// "Disarm and Arm": the list's own box, told to the clients as a change of the list; a GO on it

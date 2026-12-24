@@ -34,6 +34,26 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(ok)
     }
 
+    /// A test that reads a window that is not there fails, once however often it asks, and the run goes on:
+    /// it reads a stand-in that shows no workspace.
+    func testAMissingWindowFailsTheTestOnceInsteadOfEndingTheRun() {
+        var failures = 0
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = {
+            guard $0.compactDescription.contains("no window for the workspace") else { return false }
+            failures += 1
+            return true
+        }
+        XCTExpectFailure("no window", options: options) {
+            for _ in 0..<3 {
+                let wc = openWindow(nil)
+                XCTAssertNil(wc.store.model)
+                XCTAssertEqual(shownList(of: wc), "none")
+            }
+        }
+        XCTAssertEqual(failures, 1)
+    }
+
     private func msg(_ json: String) throws -> ServerMessage { try ServerMessage.decode(json) }
 
     private func cueUpsert(
@@ -594,6 +614,24 @@ final class WorkspaceStoreTests: XCTestCase {
         guard case .success = await s.panicCue(cueA) else { return XCTFail("panic_cue") }
         try await rig.advance(1)  // past the show's 0.5 s panic fade
         await assertEventually("panic_cue fades it out and stops it") { !playing() }
+    }
+
+    /// The engine dies and a GO fails: the app's own log line about it is not a word from the engine, or a time
+    /// of day that came in between would not be told by the next one. `Rig.offline` hands its welcome to
+    /// `receive` itself, so this store has heard from no engine yet.
+    func testTheAppsOwnLogLineIsNoWordFromTheEngine() throws {
+        let line = ServerMessage.log(.error, "GO was not sent")
+        let gone = try Rig.offline()
+        _ = gone.store.receive(line)
+        gone.store.keepStandby()
+        let unheard = try XCTUnwrap(gone.store.standbyBefore)
+        XCTAssertNil(unheard.lastHeardMs)
+
+        let heard = try Rig.offline()
+        _ = heard.store.engineClient(heard.store.client, didReceive: line)
+        heard.store.keepStandby()
+        let kept = try XCTUnwrap(heard.store.standbyBefore)
+        XCTAssertNotNil(kept.lastHeardMs)
     }
 
     func testEngineRefusalComesBackAsATypedError() async throws {

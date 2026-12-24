@@ -15,6 +15,7 @@ mod effects;
 mod event;
 mod fade;
 mod feedback;
+mod find;
 mod go;
 mod group;
 mod level;
@@ -37,6 +38,7 @@ mod second;
 mod seek;
 mod send;
 mod shape;
+mod slot_index;
 mod slots;
 mod tails;
 mod time;
@@ -101,13 +103,13 @@ pub struct CueEngine {
     played: BTreeSet<CueId>,
     /// Each Playlist group's next child, as last reported (`playlist_mark.rs`).
     playlist_marks: BTreeMap<CueId, CueId>,
+    marks_near: playlist_mark::MarksNear,
     /// Output patches' live levels, set by Fade cues aimed at them (`patch_fade.rs`).
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
     duck_order: others::DuckOrder,
-    /// Whose ducks may have changed in the moment under way: these cues', or every one's (an edit).
-    duck_look: BTreeSet<CueId>,
+    /// An edit may have changed every voice's duck.
     duck_all: bool,
     /// The playheads somebody moved in the last call, and who (`event.rs`).
     moved_by: BTreeMap<CueListId, PlayheadMove>,
@@ -305,6 +307,7 @@ impl CueEngine {
             random_cycles: BTreeMap::new(),
             played: BTreeSet::new(),
             playlist_marks: BTreeMap::new(),
+            marks_near: playlist_mark::MarksNear::default(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
             moved_by: BTreeMap::new(),
@@ -315,7 +318,6 @@ impl CueEngine {
             duck_held: 0,
             duck_owed: others::OwedDucks::default(),
             duck_order: others::DuckOrder::new(),
-            duck_look: BTreeSet::new(),
             duck_all: false,
             ended_ahead: BTreeMap::new(),
             continued: BTreeSet::new(),
@@ -571,13 +573,11 @@ impl CueEngine {
         if self.how != queue::How::Aside && !self.short {
             self.end_moment(&mut cx);
         } else {
-            self.note_ducked();
             if self.side.is_none() {
                 self.note_reported(&cx);
             }
         }
         self.end_part(&cx);
-        self.slots.settle();
         let out = cx.out;
         self.cross_check_edits(ws, signalled, counted_at_start);
         out
@@ -592,7 +592,8 @@ impl CueEngine {
         if self.go_protect_until.is_some() {
             self.go_protect_until = Some(now);
         }
-        for (_, slot) in self.slots.iter_mut() {
+        let mut walk = self.slots.walk(|_, _| true);
+        while let Some((_, slot)) = walk.next() {
             let Slot::Active(run) = slot else { continue };
             run.committed = run.committed.min(now);
             run.paused_on_old_clock |= run.paused_at.is_some_and(|at| at > now);
@@ -619,8 +620,7 @@ impl CueEngine {
             self.sync_playlist_marks(edit, cx);
         } else {
             // Marks, and what they go by, are the show's.
-            self.lengths_changed.clear();
-            self.loaded_now.clear();
+            self.skip_marks();
             self.forget_failed(cx.ws);
         }
         // Last: whatever this moment went on to do, its protection is judged on its horizon.
@@ -655,12 +655,19 @@ impl CueEngine {
 
     /// The earliest sample at which a timer of a cue expires or a tail is over, if any.
     pub fn next_deadline(&self) -> Option<SampleTime> {
-        (self.slots.first_due().map(|(at, _)| at).into_iter())
+        (self.slots.next_deadline().into_iter())
+            .map(|(at, _)| at)
             .chain(self.next_preview_end())
             .chain(self.next_preview_point())
             .chain(self.next_tail_end())
             .chain(self.awake().and_then(Self::next_deadline))
             .min()
+    }
+
+    /// Whether what is kept of all runs together (their deadlines in order, which run in which group,
+    /// ...) is what a look at each of them gives: the reference, for tests.
+    pub fn runs_match(&self) -> bool {
+        self.slots.index_matches() && self.awake().is_none_or(Self::runs_match)
     }
 
     /// Whether a `Tick` at `now` has a deadline to carry out: the control loop's wake rule. A

@@ -59,6 +59,8 @@ pub enum Kind {
         cues: usize,
         /// Another person can edit the show now, so it cannot be undone for sure.
         last: bool,
+        /// Its cues are copied before it goes.
+        cut: bool,
     },
     /// Cues to delete that nobody could bring back, as another person can edit the show now, and
     /// the list window they were chosen in.

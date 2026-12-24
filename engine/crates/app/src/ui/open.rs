@@ -311,6 +311,7 @@ impl App {
             workspace_id: entry.workspace_id,
             path_hash: entry.path_hash.clone(),
             modified_ms: entry.modified_ms,
+            standby: None,
         });
         self.opening += 1;
         self.then(call, |app, answer| {

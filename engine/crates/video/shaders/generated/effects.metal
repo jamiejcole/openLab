@@ -36,6 +36,7 @@ struct Effects {
     float count;
     float mode;
     metal::float2 origin;
+    metal::float4 place;
     type_5 ops;
 };
 struct Varying {
@@ -591,27 +592,30 @@ fragment effects_fragmentOutput effects_fragment(
     const Varying in = { pos, varyings_1.uv_4 };
     metal::float3 s = metal::float3(0.0);
     metal::float2 _e4 = quad_.covers;
-    metal::float2 uv_4 = in.uv / metal::max(_e4, metal::float2(0.000001));
-    metal::float4 _e10 = sample_picture(in.uv, quad_, picture);
-    metal::float4 _e11 = premultiplied(_e10, quad_);
-    metal::float4 _e12 = apply_effects(_e11, uv_4, effects);
-    float _e15 = effects.mode;
-    int mode_2 = naga_f2i32(_e15);
+    metal::float2 of_texture = in.uv / metal::max(_e4, metal::float2(0.000001));
+    metal::float4 _e11 = effects.place;
+    metal::float4 _e16 = effects.place;
+    metal::float2 uv_4 = (of_texture - _e11.xy) / metal::max(_e16.zw, metal::float2(0.000001));
+    metal::float4 _e23 = sample_picture(in.uv, quad_, picture);
+    metal::float4 _e24 = premultiplied(_e23, quad_);
+    metal::float4 _e25 = apply_effects(_e24, uv_4, effects);
+    float _e28 = effects.mode;
+    int mode_2 = naga_f2i32(_e28);
     if (mode_2 == MODE_NORMAL) {
-        float _e21 = quad_.opacity;
-        return effects_fragmentOutput { _e12 * _e21 };
+        float _e34 = quad_.opacity;
+        return effects_fragmentOutput { _e25 * _e34 };
     }
-    if (_e12.w > 0.0) {
-        s = metal::saturate(_e12.xyz / metal::float3(_e12.w));
+    if (_e25.w > 0.0) {
+        s = metal::saturate(_e25.xyz / metal::float3(_e25.w));
     }
     metal::int2 size_2 = static_cast<metal::int2>(metal::uint2(below.get_width(), below.get_height()));
-    metal::float2 _e41 = effects.origin;
-    metal::int2 at_2 = naga_f2i32(metal::floor(in.pos.xy - _e41));
-    metal::float4 _e53 = below.read(metal::uint2(metal::clamp(at_2, metal::int2(0), as_type<metal::int2>(as_type<metal::uint2>(size_2) - as_type<metal::uint2>(metal::int2(1))))), 0);
-    metal::float3 b_6 = metal::saturate(_e53.xyz);
-    float _e59 = quad_.opacity;
-    float a_1 = _e12.w * _e59;
-    metal::float3 _e61 = s;
-    metal::float3 _e62 = blend(mode_2, b_6, _e61);
-    return effects_fragmentOutput { metal::float4(_e62 * a_1, a_1) };
+    metal::float2 _e54 = effects.origin;
+    metal::int2 at_2 = naga_f2i32(metal::floor(in.pos.xy - _e54));
+    metal::float4 _e66 = below.read(metal::uint2(metal::clamp(at_2, metal::int2(0), as_type<metal::int2>(as_type<metal::uint2>(size_2) - as_type<metal::uint2>(metal::int2(1))))), 0);
+    metal::float3 b_6 = metal::saturate(_e66.xyz);
+    float _e72 = quad_.opacity;
+    float a_1 = _e25.w * _e72;
+    metal::float3 _e74 = s;
+    metal::float3 _e75 = blend(mode_2, b_6, _e74);
+    return effects_fragmentOutput { metal::float4(_e75 * a_1, a_1) };
 }

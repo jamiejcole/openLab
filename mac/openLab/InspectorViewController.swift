@@ -317,7 +317,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var nextTask = 0
     /// How many entries and edits were refused so far, here or by the engine, or could not be sent: whoever
     /// waits for typed text (`commitPendingEdits`, the Cue Templates page) sees from it that some was not taken.
-    private(set) var refusals = 0
+    /// What was refused in an effect's window counts, an output's too.
+    var refusals: Int { ownRefusals + effectEdits.refusals }
+    private var ownRefusals = 0
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -1258,7 +1260,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var notesTypedFor: ModelID?
 
     /// A refusal shown in a place of its own (the Grid Size tab's line).
-    func countRefusal() { refusals += 1 }
+    func countRefusal() { ownRefusals += 1 }
 
     func showRefusal(_ message: String) {
         countRefusal()
@@ -1401,7 +1403,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let kind = cue.kindType
         // An unnamed cue shows the name it defaults to as a hint (the field stays empty: nothing is stored),
         // its kind when it has none; an Audio cue's file name is the field's text.
-        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.cue($0) }) } ?? ""
+        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.targetCue($0) }) } ?? ""
         nameField.placeholderString = followed.isEmpty ? CueKindStyle.kindLabel(kind) : followed
         // The same drawing and label as the row's type column, so a Group shows its mode's.
         let style = CueKindStyle.typeStyle(kind: cue.raw["kind"])

@@ -349,12 +349,11 @@ impl CueEngine {
         cx: &mut Ctx,
     ) {
         self.note_go_to(by, list, cx.ws);
+        let stands = self.playhead(list);
         match cue {
-            Some(_) => self.move_playhead(list, cue, cx),
-            None => {
-                let cue = self.playhead(list);
-                cx.out.push(Action::PlayheadChanged { list, cue });
-            }
+            Some(_) if cue != stands => self.move_playhead(list, cue, cx),
+            // Told all the same: the binary moves GO to the list on it.
+            _ => cx.out.push(Action::PlayheadChanged { list, cue: stands }),
         }
     }
 

@@ -25,6 +25,45 @@ struct WireVariant: Hashable, Sendable, Decodable {
 typealias WireWarning = WireVariant
 typealias WireProblem = WireVariant
 
+/// A list in an engine message without the items this app cannot read (a cue state or a wait of another
+/// version): one of them must not cost the message, or every row, playhead and time beside it would stand
+/// still while the show runs. What is left out is told in the log, once.
+@propertyWrapper struct Known<Item: Decodable & Sendable>: Decodable, Sendable {
+    var wrappedValue: [Item]
+
+    init(wrappedValue: [Item]) { self.wrappedValue = wrappedValue }
+
+    init(from decoder: Decoder) throws {
+        var list = try decoder.unkeyedContainer()
+        wrappedValue = []
+        while !list.isAtEnd {
+            do { wrappedValue.append(try list.decode(Item.self)) } catch {
+                // An item that failed is still the next one: reading it as it is steps over it.
+                LeftOut.note(try list.decode(JSONValue.self))
+            }
+        }
+    }
+}
+
+private enum LeftOut {
+    private static let lock = NSLock()
+    /// Each told once: a wait's countdown comes many times a second.
+    nonisolated(unsafe) private static var told: Set<String> = []
+
+    static func note(_ item: JSONValue) {
+        let words = ["type", "state", "wait", "level", "kind"].compactMap { key in
+            item[key]?.stringValue.map { "\(key) \($0.prefix(100))" }
+        }
+        let what = words.joined(separator: ", ")
+        lock.lock()
+        let isNew = told.count < 100 && told.insert(what).inserted
+        lock.unlock()
+        if isNew {
+            engineLog.notice("left out of an engine message, not known here: \(what, privacy: .public)")
+        }
+    }
+}
+
 enum WireCueState: String, Hashable, Sendable, Codable, CaseIterable {
     case idle, loaded, running, paused, fading, stopping, broken
     case preWaiting = "pre_waiting"
@@ -77,9 +116,10 @@ enum RuntimeChange: Sendable, Decodable {
         let c = try decoder.container(keyedBy: Key.self)
         switch try c.decode(String.self, forKey: "type") {
         case "cue_state":
+            let reason = try c.decodeIfPresent(String.self, forKey: "reason")
             self = .cueState(
                 cue: try c.decode(ModelID.self, forKey: "cue"), state: try c.decode(WireCueState.self, forKey: "state"),
-                reason: try c.decodeIfPresent(WireBrokenReason.self, forKey: "reason"),
+                reason: reason.flatMap(WireBrokenReason.init(rawValue:)),
                 tailing: try c.decodeIfPresent(Bool.self, forKey: "tailing") ?? false)
         case "problems":
             self = .problems(
@@ -167,6 +207,18 @@ struct CueStateEntry: Sendable, Decodable {
     let tailing: Bool?
 }
 
+extension CueStateEntry {
+    private enum CodingKeys: String, CodingKey { case cue, state, reason, tailing }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cue = try c.decode(ModelID.self, forKey: .cue)
+        state = try c.decode(WireCueState.self, forKey: .state)
+        reason = (try c.decodeIfPresent(String.self, forKey: .reason)).flatMap(WireBrokenReason.init(rawValue:))
+        tailing = try c.decodeIfPresent(Bool.self, forKey: .tailing)
+    }
+}
+
 /// The effects this engine has, of sound (AUD-16) and of pictures (VID-10) (core's `EffectCatalogue`), sent in `welcome`: the only
 /// source of their parameters, ranges, units and defaults. Keys, never words to show.
 struct EffectCatalogue: Hashable, Sendable, Decodable {
@@ -238,9 +290,20 @@ struct PlaylistNextEntry: Sendable, Decodable {
     let cue: ModelID
 }
 
-struct PlayheadEntry: Sendable, Decodable {
+struct PlayheadEntry: Hashable, Sendable, Codable {
     let list: ModelID
+    /// Nil: past the list's last cue.
     let cue: ModelID?
+    enum CodingKeys: String, CodingKey { case list, cue }
+}
+
+extension PlayheadEntry {
+    /// `cue` is written as null when there is none, as the engine writes it.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(list, forKey: .list)
+        try c.encode(cue, forKey: .cue)
+    }
 }
 
 struct Snapshot: Sendable, Decodable {
@@ -248,7 +311,7 @@ struct Snapshot: Sendable, Decodable {
     var runtimeSeq: UInt64
     var document: DocumentState
     var workspace: WorkspaceModel
-    var cueStates: [CueStateEntry]
+    @Known var cueStates: [CueStateEntry]
     var problems: [CueProblems]
     var groupWarnings: [ModelID]
     var playheads: [PlayheadEntry]
@@ -292,6 +355,16 @@ struct ProgressItem: Hashable, Sendable, Decodable {
 struct PatchLiveLevels: Hashable, Sendable, Decodable {
     let patch: ModelID
     let levels: [PatchLiveLevel]
+}
+
+extension PatchLiveLevels {
+    private enum CodingKeys: String, CodingKey { case patch, levels }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        patch = try c.decode(ModelID.self, forKey: .patch)
+        levels = try c.decode(Known<PatchLiveLevel>.self, forKey: .levels).wrappedValue
+    }
 }
 
 /// One moved level of a patch: its main level, a cue output's, a crosspoint's or a device output's
@@ -1290,7 +1363,7 @@ enum ResultData: Sendable, Equatable, Decodable {
         case "qlab_report": self = .qlabReport(try QlabReport(from: decoder))
         case "log_tail":
             self = .logTail(
-                entries: try c.decode([ShowLogEntry].self, forKey: "entries"),
+                entries: try c.decode(Known<ShowLogEntry>.self, forKey: "entries").wrappedValue,
                 dropped: try c.decode(UInt64.self, forKey: "dropped"),
                 seq: try c.decodeIfPresent(UInt64.self, forKey: "seq") ?? 0)
         case "preshow_check": self = .preshowCheck(try PreshowReport(from: decoder))
@@ -1497,6 +1570,9 @@ enum ServerMessage: Sendable, Decodable {
         let c = try decoder.container(keyedBy: Key.self)
         let type = try c.decode(String.self, forKey: "type")
         func d<T: Decodable>(_ key: Key) throws -> T { try c.decode(T.self, forKey: key) }
+        func known<T: Decodable & Sendable>(_ key: Key) throws -> [T] {
+            try c.decode(Known<T>.self, forKey: key).wrappedValue
+        }
         switch type {
         case "welcome":
             if c.contains("snapshot") {
@@ -1510,11 +1586,11 @@ enum ServerMessage: Sendable, Decodable {
         case "model_changed":
             self = .modelChanged(revision: try d("revision"), upserts: try d("upserts"), deletes: try d("deletes"))
         case "document": self = .document(try d("document"))
-        case "runtime": self = .runtime(seq: try d("seq"), changes: try d("changes"))
+        case "runtime": self = .runtime(seq: try d("seq"), changes: try known("changes"))
         case "progress":
             self = .progress(
-                try d("items"), waits: try c.decodeIfPresent([WaitProgress].self, forKey: "waits") ?? [],
-                patches: try c.decodeIfPresent([PatchLiveLevels].self, forKey: "patches") ?? [])
+                try known("items"), waits: try c.contains("waits") ? known("waits") : [],
+                patches: try c.contains("patches") ? known("patches") : [])
         case "meters": self = .meters(outputs: try d("outputs"), cues: try d("cues"))
         case "log": self = .log(try d("level"), try d("message"))
         case "log_entry": self = .logEntry(seq: try d("seq"), try d("entry"))

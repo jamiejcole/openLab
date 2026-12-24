@@ -3563,7 +3563,9 @@ final class AudioEffectsTests: XCTestCase {
     private var names: [String] { rows.map(\.name.stringValue) }
     private var fadeRows: [EffectRowView] { vc.fadeRate.list.rowViews }
     private func effects(_ cue: ModelID) -> [CueEffect] { CueEffect.list(of: store.model?.cue(cue)) }
-    private var undoable: Int { rig.wire.sent.filter { if case .command = $0 { return true } else { return false } }.count }
+    private var undoable: Int {
+        rig.wire.sent.filter { if case .command = $0 { return true } else { return false } }.count
+    }
 
     private func add(_ kind: String) throws {
         let popup = vc.cueEffects.addPopup
@@ -3592,7 +3594,9 @@ final class AudioEffectsTests: XCTestCase {
                 pressure: 1))
     }
 
-    private func press(_ view: NSView, _ at: NSPoint) throws { view.mouseDown(with: try mouse(.leftMouseDown, view, at)) }
+    private func press(_ view: NSView, _ at: NSPoint) throws {
+        view.mouseDown(with: try mouse(.leftMouseDown, view, at))
+    }
     private func move(_ view: NSView, _ at: NSPoint) throws {
         view.mouseDragged(with: try mouse(.leftMouseDragged, view, at))
     }
@@ -4138,7 +4142,8 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertEqual(undoable, sent, "nothing more was sent")
         XCTAssertEqual(effects(Self.full), held)
         for control in [mix.slider.isEnabled, mix.field.isEnabled, window.onCheck.isEnabled] { XCTAssertFalse(control) }
-        XCTAssertEqual(mix.field.stringValue, EffectText.number(held[3].value("mix")?.doubleValue ?? 0, unit: "percent"))
+        XCTAssertEqual(
+            mix.field.stringValue, EffectText.number(held[3].value("mix")?.doubleValue ?? 0, unit: "percent"))
         XCTAssertTrue(rows.allSatisfy { !$0.check.isEnabled && !$0.remove.isEnabled })
         XCTAssertFalse(vc.cueEffects.addPopup.isEnabled)
     }
@@ -4160,7 +4165,9 @@ final class AudioEffectsTests: XCTestCase {
         rows[0].edit.performClick(nil)
         XCTAssertEqual(vc.effectWindows.open.count, 2)
         _ = await store.send(command: .removeCue(Self.full))
-        await assertEventually("the deleted cue's window went") { self.vc.effectWindows.open.map(\.cue) == [Self.short] }
+        await assertEventually("the deleted cue's window went") {
+            self.vc.effectWindows.open.map(\.cue) == [Self.short]
+        }
         wc.window?.close()
         XCTAssertTrue(vc.effectWindows.open.isEmpty)
     }
@@ -4387,10 +4394,12 @@ final class AudioEffectsTests: XCTestCase {
     // MARK: The keys with an effect window in front
 
     /// The whole app on the rig's engine, its windows on the screen; `key` is the window the keys go to.
-    private func startApp() async throws -> WorkspaceWindowController {
+    private func startApp(over wire: any EngineTransport = WebSocketTransport()) async throws
+        -> WorkspaceWindowController
+    {
         let url = try XCTUnwrap(rig.realEngine).infoURL
         let session = EngineSession(
-            transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: url) },
+            transport: wire, infoProvider: { EngineConnectionInfo.load(from: url) },
             scheduler: ManualScheduler())
         let made = AppController(session: session, scheduler: ManualScheduler())
         app = made
@@ -4553,10 +4562,52 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertFalse(front.store.anyPlaying())
     }
 
+    /// A value typed in an output effect's window that is not taken, by the app (no number) or by the engine (the
+    /// effect was removed by another client a moment before, so its window goes before the refusal comes), then
+    /// Save → the window, or the footer, says why and nothing is saved.
+    func testSaveStopsAtAValueRefusedInAnOutputEffectsWindow() async throws {
+        let wire = WireTap()
+        let front = try await startApp(over: wire)
+        let saves = { wire.requestCount { if case .save = $0 { return true } else { return false } } }
+        let holder = EffectHolder.output(Self.patch, .cue(0))
+        XCTAssertNotNil(front.inspector.effectWindows.add("reverb", to: holder))
+        await assertEventually { self.chain(.cue(0)).effects.count == 1 }
+        let window = try XCTUnwrap(front.inspector.effectWindows.open.last)
+        let mix = try XCTUnwrap(window.editor.controls["mix"]?.field)
+
+        try type(mix, "loud", then: nil)
+        let afterNoNumber = await app?.saveWorkspace(front.store)
+        XCTAssertEqual(afterNoNumber, false)
+        XCTAssertFalse(window.messageLabel.stringValue.isEmpty)
+
+        front.footer.showNotice("")
+        wire.holdModel = true
+        vc.effectEdits.send([.remove(chain(.cue(0)).effects[0].id)], to: holder)
+        await assertEventually { self.chain(.cue(0)).effects.isEmpty }
+        try type(mix, "40", then: nil)
+        wire.holdResults = true
+        let saving = Task { await app?.saveWorkspace(front.store) }
+        await assertEventually("the edit is answered") {
+            wire.heldResults { if case .command = $0 { return true } else { return false } } == 1
+        }
+        wire.holdModel = false
+        wire.holdResults = false
+        wire.releaseResults()
+        let afterRefusal = await saving.value
+        XCTAssertEqual(afterRefusal, false)
+        XCTAssertTrue(front.inspector.effectWindows.open.isEmpty, "its window went with the effect")
+        let why = String(format: loc("inspector.refused"), "")
+        XCTAssertTrue(front.footer.noticeLabel.stringValue.hasPrefix(why), front.footer.noticeLabel.stringValue)
+        XCTAssertFalse(front.footer.noticeLabel.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(saves(), 0)
+    }
+
     /// Esc in a value box puts the stored value back, in the box as in the slider, and it stays so.
     func testEscPutsAValueBoxBack() async throws {
         await show(Self.full)
-        for (row, key, text) in [(0, "band_2.freq", "440"), (1, "threshold", "-7"), (2, "time", "900"), (3, "mix", "90")] {
+        for (row, key, text) in [
+            (0, "band_2.freq", "440"), (1, "threshold", "-7"), (2, "time", "900"), (3, "mix", "90"),
+        ] {
             rows[row].edit.performClick(nil)
             let window = try window(Self.full, row)
             let box = try XCTUnwrap(window.editor.controls[key]?.field)
@@ -4582,7 +4633,8 @@ final class AudioEffectsTests: XCTestCase {
     }
 
     func testAThousandsSeparatorIsNotReadAsADecimalPoint() async throws {
-        let english = Locale(identifier: "en_US"), german = Locale(identifier: "de_DE")
+        let english = Locale(identifier: "en_US")
+        let german = Locale(identifier: "de_DE")
         XCTAssertEqual(EffectText.typed("1,500", locale: english), 1500)
         XCTAssertEqual(EffectText.typed("-12,000.5 Hz", locale: english), -12_000.5)
         XCTAssertNil(EffectText.typed("1,500", locale: german), "a thousand and a half are both too likely")
@@ -4619,6 +4671,8 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertTrue(panic.isEnabled)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(panic.action), to: panic.target, from: panic))
         await settle()
+        // The clock moves on another connection: not before the engine has the panic.
+        await assertEventually("the panic is answered") { !front.store.client.awaitsPress }
         try await rig.advance(5)
         await assertEventually("silent") { !front.store.isRingingOut(Self.short) }
     }

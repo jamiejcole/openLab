@@ -28,7 +28,7 @@ mod show;
 use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{
-    ClientMessage, Outcome, ServerMessage, TransportAction, encode_server,
+    ClientMessage, Outcome, RequestId, ServerMessage, TransportAction, encode_server,
 };
 use openlab_core::{
     Command, Cue, CueKind, CueProperty, FadeCurve, FadeLevels, FadeSpec, GroupMode,
@@ -624,7 +624,11 @@ fn performance_budgets() {
     two_doc_budgets(&path);
     copy_budget(&path);
     guest_budget(edit_limit);
+    backlog_budget();
+    stop_flood_budget();
     list_round_budget();
+    stop_behind_edits_budget();
+    start_budget();
     many_cues_budget(edit_limit);
 }
 
@@ -849,6 +853,233 @@ fn many_cues_budget(limit: Duration) {
     });
     eprintln!("10,550 cues, a list disarmed by a cue and the next GO: {took:?} (limit {limit:?})");
     assert!(took < limit, "disarming a list: {took:?}");
+}
+
+/// How soon Esc stops a show of 4,000 cues of which 1,000 run while the loop is at a console's
+/// messages (the first block in which its sound is on its way to silence, which it reaches 5 ms on),
+/// and how long until its own turn behind them, where it is answered. Through the device loop, by the
+/// real clock, the Escape sent from another thread; the worst of three.
+fn backlog_budget() {
+    use openlab_core::{Command, CueProperty};
+    use openlab_engine::control::{
+        Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut ws = scaled_workspace(1);
+    ws.settings.panic_duration = 0.0;
+    let sound = wav(&dc(10 * RATE as usize, 0.5));
+    let file = std::path::Path::new("none.wav");
+    ws.cue_lists[0].cues = (0..4000)
+        .map(|n| match n {
+            0 => audio(700_000, &sound, 0),
+            1..1000 => cue(700_000 + n, CueKind::Wait { duration: 9999.0 }),
+            _ => audio(700_000 + n, file, 0),
+        })
+        .collect();
+    let mut quieter = ws.cue_lists[0].cues[1000].kind.clone();
+    if let CueKind::Audio { levels, .. } = &mut quieter {
+        levels.master_db = -6.0;
+    }
+    let start = |n: u128| TransportAction::Start {
+        cue: id(700_000 + n),
+        audition: false,
+    };
+    let edit = |n: u128, property| ClientMessage::Command {
+        id: RequestId(1),
+        command: Box::new(Command::SetCueProperty {
+            id: id(701_000 + n),
+            property,
+        }),
+        coalesce: None,
+    };
+    type Make<'a> = &'a dyn Fn(u128) -> ClientMessage;
+    let rows: [(&str, u128, Make); 4] = [
+        ("edits of one wildcard", 1024, &|n| {
+            edit(n, CueProperty::Flagged { value: true })
+        }),
+        ("renames", 2048, &|n| {
+            edit(
+                n,
+                CueProperty::Name {
+                    value: format!("n{n}"),
+                },
+            )
+        }),
+        ("level edits", 2048, &|n| {
+            edit(
+                n,
+                CueProperty::Kind {
+                    value: quieter.clone(),
+                },
+            )
+        }),
+        ("starts", 2048, &|n| ClientMessage::Transport {
+            id: RequestId(1),
+            action: start(n % 1000),
+        }),
+    ];
+    for (what, count, make) in rows {
+        let (mut stopped, mut turn) = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..3 {
+            let c = config(&ws);
+            let (ctl, mut mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+            let (tx, inbox) = crossbeam_channel::unbounded();
+            let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+            let offline = Backend::Offline;
+            let control = Control::new(ws.clone(), ctl, offline, c, tx.clone(), out_tx).unwrap();
+            let doc = control.doc_ids()[0];
+            let (reply, mut replies) = reply_channel();
+            let post = |message| {
+                let (doc, reply) = (Some(doc), reply.clone());
+                tx.send(Inbox::Conn {
+                    doc,
+                    message,
+                    reply,
+                })
+                .unwrap();
+            };
+            let actions = (0..1000).map(start).collect();
+            post(ClientMessage::Transport {
+                id: RequestId(1),
+                action: TransportAction::Batch { actions },
+            });
+            let under_way = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&under_way);
+            let (escape, answer) = (tx.clone(), reply.clone());
+            let presser = std::thread::spawn(move || {
+                while !seen.load(Ordering::Acquire) {
+                    std::hint::spin_loop();
+                }
+                let pressed = Instant::now();
+                while pressed.elapsed() < Duration::from_millis(1) {
+                    std::hint::spin_loop();
+                }
+                let sent = Instant::now();
+                let message = ClientMessage::Panic { id: RequestId(2) };
+                let (doc, reply) = (None, answer);
+                escape
+                    .send(Inbox::Conn {
+                        doc,
+                        message,
+                        reply,
+                    })
+                    .unwrap();
+                sent
+            });
+            let mut presser = Some(presser);
+            let (mut ticks, mut flood, mut sent) = (0, None, None);
+            let mut silent = None;
+            let mut block = vec![0.0; BLOCK as usize * 2];
+            runner::run_observed(control, &inbox, |_, _| {
+                ticks += 1;
+                mixer.process(&mut block, BLOCK as usize);
+                let full = block.iter().step_by(2).all(|x| *x > 0.49);
+                if flood.is_none() && full {
+                    (0..count).for_each(|n| post(make(n)));
+                    flood = Some(ticks);
+                } else if flood == Some(ticks - 2) {
+                    under_way.store(true, Ordering::Release);
+                }
+                if flood.is_some() && !full && silent.is_none() {
+                    silent = Some(Instant::now());
+                }
+                while let Ok(m) = replies.try_recv() {
+                    if matches!(
+                        m,
+                        ServerMessage::Result {
+                            id: RequestId(2),
+                            ..
+                        }
+                    ) {
+                        sent = Some(Instant::now());
+                    }
+                }
+                if sent.is_some() && silent.is_some() {
+                    tx.send(Inbox::Shutdown).unwrap();
+                }
+            });
+            let pressed = presser.take().unwrap().join().unwrap();
+            stopped = stopped.max(silent.unwrap() - pressed);
+            turn = turn.max(sent.unwrap() - pressed);
+        }
+        eprintln!("Esc behind {count} {what}: silent after {stopped:?}, its turn after {turn:?}");
+        assert!(stopped < Duration::from_millis(15), "{what}: {stopped:?}");
+    }
+}
+
+/// 8,192 Panics at once in a show with 250 sounds running: no wake takes much longer than messages may
+/// have of one, so the deadlines of every show are kept.
+fn stop_flood_budget() {
+    use openlab_engine::control::{
+        Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    };
+    const PANICS: usize = 8192;
+    let sound = wav(&dc(10 * RATE as usize, 0.01));
+    let cues: Vec<_> = (1..=250).map(|n| audio(n, &sound, 0)).collect();
+    let ws = workspace(cues);
+    let longest = (0..3).map(|_| {
+        let mut mixing = mixer_config();
+        mixing.max_voices = 512;
+        let (ctl, mut mixer) = openlab_audio::Mixer::new(mixing).unwrap();
+        let (tx, inbox) = crossbeam_channel::unbounded();
+        let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+        let control = Control::new(
+            ws.clone(),
+            ctl,
+            Backend::Offline,
+            config(&ws),
+            tx.clone(),
+            out_tx,
+        );
+        let control = control.unwrap();
+        let doc = Some(control.doc_ids()[0]);
+        let post = |message| {
+            let reply = reply_channel().0;
+            tx.send(Inbox::Conn {
+                doc,
+                message,
+                reply,
+            })
+            .unwrap();
+        };
+        let mut block = vec![0.0; BLOCK as usize * 2];
+        let (mut phase, mut longest, mut last) = (0, Duration::ZERO, Instant::now());
+        runner::run_observed(control, &inbox, |c, _| {
+            mixer.process(&mut block, BLOCK as usize);
+            let state = |n| c.engine().state(id(n));
+            if phase == 0 && c.probes_pending() == 0 {
+                let actions = (1..=250).map(|n| TransportAction::Start {
+                    cue: id(n),
+                    audition: false,
+                });
+                let action = TransportAction::Batch {
+                    actions: actions.collect(),
+                };
+                post(ClientMessage::Transport {
+                    id: RequestId(1),
+                    action,
+                });
+                phase = 1;
+            } else if phase == 1 && block[0] > 0.9 {
+                (0..PANICS).for_each(|_| post(ClientMessage::Panic { id: RequestId(2) }));
+                phase = 2;
+            } else if phase == 2 {
+                longest = longest.max(last.elapsed());
+                if inbox.is_empty() && !state(1).is_active() {
+                    tx.send(Inbox::Shutdown).unwrap();
+                    phase = 3;
+                }
+            }
+            last = Instant::now();
+        });
+        longest
+    });
+    let longest = longest.min().unwrap();
+    let limit = 3 * MAX_WAIT;
+    eprintln!("a flood of {PANICS} panics: longest wake {longest:?} (limit {limit:?})");
+    assert!(longest < limit, "{longest:?} over {limit:?}");
 }
 
 /// Two lists that start each other for ever with no waits, in a show of over 10,000 cues, with every
@@ -1252,8 +1483,9 @@ fn guest_budget(limit: Duration) {
     let ws = s.control().workspace().clone();
     let list = s.control().workspace().cue_lists[0].id;
     for round in 1..=RUNS {
-        // What the last round left waiting is done first.
-        for _ in 0..100 {
+        // What the last round left waiting is done first: each stop can wait some wakes for the starts
+        // before it, and one left would stop cues of this round.
+        for _ in 0..1000 {
             s.tick();
             skip(1000);
         }
@@ -1547,6 +1779,7 @@ fn two_docs(
         .open_doc(openlab_engine::control::DocSource::Open {
             path: second.to_path_buf(),
             recovery: None,
+            standby: None,
         })
         .unwrap();
     s.settle_media();
@@ -1771,6 +2004,7 @@ fn install_remove_once(s: &mut OfflineShow, path: &std::path::Path, took: &mut [
         DocSource::Open {
             path: path.to_path_buf(),
             recovery: None,
+            standby: None,
         },
         rid,
         &tx,
@@ -1935,6 +2169,7 @@ fn save_as_elsewhere() -> Option<String> {
         .open_doc(openlab_engine::control::DocSource::Open {
             path: home.clone(),
             recovery: None,
+            standby: None,
         })
         .unwrap();
     s.settle_media();
@@ -2123,4 +2358,253 @@ fn shared_render() -> Option<String> {
     }
     (one / two.max(1e-9) > MAX_RENDER_DOC_SCALING)
         .then(|| format!("two docs render {two:.1}x vs one doc's {one:.1}x"))
+}
+
+/// Shows with every way `n` cues start by one GO, on their first cue.
+fn started_shows(n: u128) -> Vec<(&'static str, openlab_core::Workspace)> {
+    use openlab_core::ContinueMode;
+    let sound = wav(&dc(64, 0.001));
+    let memo = |i: u128| cue(10 + i, CueKind::Memo);
+    let wait = |i: u128| cue(10 + i, CueKind::Wait { duration: 9999.0 });
+    let made = |make: &dyn Fn(u128) -> Cue, mode| -> Vec<Cue> {
+        (0..n)
+            .map(|i| {
+                let mut c = make(i);
+                c.continue_mode = mode;
+                c
+            })
+            .collect()
+    };
+    let group = |mode, children| {
+        workspace(vec![
+            cue(1, CueKind::Group { mode, children }),
+            cue(2, CueKind::Memo),
+        ])
+    };
+    let none = ContinueMode::DoNotContinue;
+    let playlist = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    let shuffled = GroupMode::Playlist {
+        loop_: false,
+        shuffle: true,
+    };
+    vec![
+        (
+            "timeline of Memos",
+            group(GroupMode::Timeline, made(&memo, none)),
+        ),
+        (
+            "timeline of Waits",
+            group(GroupMode::Timeline, made(&wait, none)),
+        ),
+        (
+            "timeline of Audio cues",
+            group(
+                GroupMode::Timeline,
+                made(&|i| audio(10 + i, &sound, 0), none),
+            ),
+        ),
+        ("playlist of Memos", group(playlist, made(&memo, none))),
+        (
+            "shuffled playlist of Memos",
+            group(shuffled, made(&memo, none)),
+        ),
+        (
+            "start-first group, auto-follow",
+            group(
+                GroupMode::StartFirstAndEnter,
+                made(&memo, ContinueMode::AutoFollow),
+            ),
+        ),
+        (
+            "start-first group of Audio cues, auto-continue",
+            group(
+                GroupMode::StartFirstAndGoToNext,
+                made(&|i| audio(10 + i, &sound, 0), ContinueMode::AutoContinue),
+            ),
+        ),
+        (
+            "timeline of Audio cues that wait",
+            group(
+                GroupMode::Timeline,
+                made(
+                    &|i| Cue {
+                        pre_wait: secs(BLOCK * 3 + 7),
+                        ..audio(10 + i, &sound, 0)
+                    },
+                    none,
+                ),
+            ),
+        ),
+        ("ducking timeline of Audio cues", {
+            let mut ws = group(
+                GroupMode::Timeline,
+                made(&|i| audio(10 + i, &sound, 0), none),
+            );
+            ws.cue_lists[0].cues[0].duck_others.enabled = true;
+            ws.cue_lists[0].cues[0].duck_others.db = -6.0;
+            ws
+        }),
+        (
+            "random group of Memos",
+            group(GroupMode::StartRandom, made(&memo, none)),
+        ),
+        (
+            "list, auto-follow",
+            workspace(made(&memo, ContinueMode::AutoFollow)),
+        ),
+        (
+            "list, auto-continue",
+            workspace(made(&memo, ContinueMode::AutoContinue)),
+        ),
+    ]
+}
+
+/// What GO on a group (or chain) of 4,200 cues takes, one message during which the control thread
+/// answers nothing else, and then a Pause All, Resume All, Panic and Stop All of what runs: each
+/// grows with the number of cues, not with its square. Measured on a fast 4-core Linux machine:
+/// 15 to 30 ms for cues without sound (785 ms for a timeline of Memos when each start looked at every
+/// cue that runs and searched the show for its cue) and 65 to 90 ms for Audio cues (4.5 s), of which 256
+/// get a stream.
+fn start_budget() {
+    use openlab_core::protocol::TransportAction;
+    const CUES: u128 = 4_200;
+    const GO_LIMIT: Duration = Duration::from_millis(400);
+    const STOP_LIMIT: Duration = Duration::from_millis(120);
+    /// Linear is 4, quadratic 16.
+    const SCALING: f64 = 9.0;
+    let measure = |ws: &openlab_core::Workspace| {
+        let c = config(ws);
+        let mut s = OfflineShow::new(ws.clone(), mixer_config(), c).unwrap();
+        s.settle_media();
+        s.run(BLOCK * 4);
+        // The message, or the longest wake after it if that is longer: a pre-wait ends in one.
+        let mut time = |action| {
+            let t = Instant::now();
+            s.transport(action);
+            let mut took = t.elapsed();
+            for _ in 0..6 {
+                s.render_only(BLOCK);
+                let t = Instant::now();
+                s.tick();
+                took = took.max(t.elapsed());
+            }
+            took
+        };
+        let go = || TransportAction::Start {
+            cue: ws.cue_lists[0].cues[0].id,
+            audition: false,
+        };
+        let started = time(go());
+        let mut stops = Duration::ZERO;
+        for action in [
+            TransportAction::PauseAll,
+            TransportAction::ResumeAll,
+            TransportAction::Panic,
+        ] {
+            stops = stops.max(time(action));
+        }
+        time(TransportAction::ResetAll);
+        let started = started.min(time(go()));
+        (started, stops.max(time(TransportAction::StopAll)))
+    };
+    let best = |ws: &openlab_core::Workspace| {
+        let runs = (0..3).map(|_| measure(ws));
+        runs.fold((Duration::MAX, Duration::MAX), |best, run| {
+            (best.0.min(run.0), best.1.min(run.1))
+        })
+    };
+    let mut over = Vec::new();
+    for ((what, small), (_, big)) in started_shows(CUES / 4).iter().zip(&started_shows(CUES)) {
+        let ((go_small, _), (go, stops)) = (best(small), best(big));
+        let grows = ratio(go, go_small);
+        eprintln!(
+            "GO on a {what} of {CUES}: {go:?} (limit {GO_LIMIT:?}), {grows:.1}x that of a quarter; \
+             its stops {stops:?} (limit {STOP_LIMIT:?})"
+        );
+        if go >= GO_LIMIT || stops >= STOP_LIMIT || grows >= SCALING {
+            over.push(*what);
+        }
+    }
+    assert!(over.is_empty(), "over budget: {over:?}");
+}
+
+/// A Stop over OSC that comes behind 64 of the app's edits, each of 200 cues in a show of 2,110: it is
+/// carried out after the edit under way and not after them all, which stay in their order behind it.
+fn stop_behind_edits_budget() {
+    use openlab_core::protocol::TransportAction;
+    use openlab_engine::control::{
+        Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    };
+    const EDITS: u64 = 64;
+    const LIMIT: Duration = Duration::from_millis(60);
+    let ws = big_workspace();
+    let ids = first_audio_ids(&ws, 200);
+    let stopped = (0..3).map(|_| {
+        let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+        let (tx, inbox) = crossbeam_channel::unbounded();
+        let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+        let (offline, c) = (Backend::Offline, config(&ws));
+        let control = Control::new(ws.clone(), ctl, offline, c, tx.clone(), out_tx).unwrap();
+        let doc = control.doc_ids()[0];
+        let (reply, mut replies) = reply_channel();
+        let (mut sent, mut answers, mut stopped) = (None, Vec::new(), Duration::ZERO);
+        runner::run_observed(control, &inbox, |c, _| {
+            if sent.is_none() && c.probes_pending() == 0 {
+                for n in 0..EDITS {
+                    let command = Box::new(Command::BatchSet {
+                        ids: ids.clone(),
+                        property: CueProperty::Armed { value: n % 2 == 1 },
+                    });
+                    let (doc, id) = (Some(doc), RequestId(n));
+                    let message = ClientMessage::Command {
+                        id,
+                        command,
+                        coalesce: None,
+                    };
+                    let reply = reply.clone();
+                    let edit = Inbox::Conn {
+                        doc,
+                        message,
+                        reply,
+                    };
+                    tx.send(edit).unwrap();
+                }
+                let message = ClientMessage::Transport {
+                    id: RequestId(EDITS),
+                    action: TransportAction::StopAll,
+                };
+                let reply = reply.clone();
+                let stop = Inbox::Osc {
+                    doc,
+                    message,
+                    reply,
+                };
+                tx.send(stop).unwrap();
+                sent = Some(Instant::now());
+            }
+            while let Ok(m) = replies.try_recv() {
+                if let ServerMessage::Result { id, .. } = m {
+                    answers.push(id.0);
+                    if id.0 == EDITS {
+                        stopped = sent.unwrap().elapsed();
+                    }
+                }
+            }
+            if answers.len() as u64 > EDITS {
+                tx.send(Inbox::Shutdown).unwrap();
+            }
+        });
+        let all = sent.unwrap().elapsed();
+        eprintln!(
+            "a stop over OSC behind {EDITS} edits: done after {stopped:?}, they after {all:?}"
+        );
+        answers.retain(|id| *id != EDITS);
+        assert!(answers.iter().copied().eq(0..EDITS), "{answers:?}");
+        stopped
+    });
+    let stopped = stopped.min().unwrap();
+    assert!(stopped < LIMIT, "{stopped:?} over {LIMIT:?}");
 }

@@ -49,13 +49,12 @@ const PAGES: [Page; 3] = [Page::Basics, Page::Triggers, Page::Timecode];
 const CART_PAGES: [Page; 3] = [Page::Basics, Page::Triggers, Page::GridSize];
 
 impl Page {
-    /// The tab beside this one, round the ends as a cue's.
+    /// The tab beside this one; at an end this one, as a cue's.
     pub fn beside(self, cart: bool, next: bool) -> Self {
         let pages = if cart { CART_PAGES } else { PAGES };
         let now = pages.iter().position(|p| *p == self).unwrap_or(2);
-        let step = if next { 1 } else { pages.len() - 1 };
-        pages
-            .get((now + step) % pages.len())
+        super::step(now, next)
+            .and_then(|at| pages.get(at))
             .copied()
             .unwrap_or(self)
     }
@@ -306,14 +305,11 @@ fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList, chosen: Chosen<'_>) 
                 label(ui, LEFT_LABEL, words::LIST_NUMBER);
                 ui.add_enabled_ui(!locked, |ui| {
                     let now = list.number.clone().unwrap_or_default();
-                    let number = field(
-                        ui,
-                        view,
-                        words::LIST_NUMBER,
-                        list.id,
-                        &now,
-                        Shape::regular(80.0),
-                    );
+                    let shape = Shape {
+                        size: Size::Small,
+                        ..Shape::regular(80.0)
+                    };
+                    let number = field(ui, view, words::LIST_NUMBER, list.id, &now, shape);
                     if let Some(text) = number {
                         let number = (!text.is_empty()).then_some(text);
                         view.edit(Command::SetCueListNumber {
@@ -369,12 +365,12 @@ fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList, chosen: Chosen<'_>) 
             let galley = ctl::truncated(
                 ui,
                 strings::TAKES_NO_TARGET,
-                Size::Regular,
+                Size::Small,
                 middle,
                 look.label_dim,
             );
             let (rect, _) = ui.allocate_exact_size(
-                vec2(galley.size().x, Size::Regular.field_height()),
+                vec2(galley.size().x, Size::Small.line().max(14.0)),
                 Sense::hover(),
             );
             ui.painter().galley(
@@ -430,12 +426,12 @@ fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList, chosen: Chosen<'_>) 
 fn off_field(ui: &mut Ui, view: &View<'_>, text: &str, width: f32) {
     let look = view.look;
     let (rect, response) =
-        ui.allocate_exact_size(vec2(width, Size::Regular.field_height()), Sense::hover());
+        ui.allocate_exact_size(vec2(width, Size::Small.field_height()), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(egui::Role::TextInput, false, text));
     let mut painter = ui.painter().clone();
     painter.set_opacity(0.5);
-    ctl::field_bezel(&painter, rect, Size::Regular, false, &look);
-    let galley = ctl::truncated(ui, text, Size::Regular, width - 12.0, look.faint);
+    ctl::field_bezel(&painter, rect, Size::Small, false, &look);
+    let galley = ctl::truncated(ui, text, Size::Small, width - 12.0, look.faint);
     painter.galley(
         egui::pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -458,6 +454,10 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
     };
     let locked = view.doc.edit_locked();
     let look = view.look;
+    // Built on a size sent and not answered yet: a second step is one more, and columns typed right
+    // after rows keep them.
+    let asked = (view.win.grid_asked.as_ref()).filter(|(_, id, _)| *id == list.id);
+    let shown = asked.map_or(grid, |(_, _, asked)| *asked);
     ui.spacing_mut().item_spacing.y = 10.0;
     // Its words start at the fields' edge, with no label inset.
     let galley = ui.painter().layout_no_wrap(
@@ -468,7 +468,7 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
     let (title, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, strings::GRID_SIZE));
     ui.painter().galley(title.min.round(), galley, look.label);
-    let mut wanted = grid;
+    let mut wanted = shown;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         for (part, name) in [(0, strings::GRID_ROWS), (1, strings::GRID_COLUMNS)] {
@@ -484,7 +484,7 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
                     look.label_dim,
                 );
             }
-            let now = if part == 0 { grid.rows } else { grid.columns };
+            let now = if part == 0 { shown.rows } else { shown.columns };
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 let row = ui.horizontal(|ui| {
@@ -553,7 +553,7 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             .wrap(),
         );
     }
-    if wanted != grid {
+    if wanted != shown {
         view.out.push(Do::CartGrid(list.id, wanted));
     }
 }

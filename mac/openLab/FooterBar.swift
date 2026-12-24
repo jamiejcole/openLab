@@ -329,12 +329,18 @@ final class FooterBar: NSView {
 
     /// Reflects the window's mode in the switch and the indicator (also when set from the menu).
     func setShowMode(_ on: Bool) {
+        isShowMode = on
         modeSwitch.selectedSegment = on ? 1 : 0
     }
+    /// The window's mode, which the switch goes back to when a press on it is not taken.
+    private var isShowMode = false
 
     @objc private func settingsClicked() { onSettings?() }
 
-    @objc private func modeChanged() { onModeChange?(modeSwitch.selectedSegment == 1) }
+    @objc private func modeChanged() {
+        guard !isUnderQuestion else { return setShowMode(isShowMode) }
+        onModeChange?(modeSwitch.selectedSegment == 1)
+    }
 
     @objc private func toggled(_ sender: NSButton) {
         // A click changes the state through the cell, past `FooterToggle.state`'s setter.

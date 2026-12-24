@@ -726,7 +726,7 @@ impl CueEngine {
     }
 
     fn own_work(&self, cx: &Ctx) -> usize {
-        self.slots.touched().saturating_add(cx.out.len())
+        self.slots.work().saturating_add(cx.out.len())
     }
 
     /// Whether the call has done its share: what is still due waits.

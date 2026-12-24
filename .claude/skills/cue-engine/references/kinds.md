@@ -37,6 +37,7 @@ Every targeting cue but a Devamp and a Target cue may be (`can_target`); a list 
 
 ## GoTo
 - Moves the playhead of the target's cue list (any list, not only its own) to the target, at any depth.
+- A target that stands by already is told anew (`PlayheadChanged`), so the binary takes GO to its list as after a move (skill `qlab-behaviour` Q1710).
 - Nothing starts: no GO follows the move (QLab 5's GoTo has no such setting).
 
 ## Target (CT-18)

@@ -19,7 +19,7 @@ use super::State;
 use crate::levels;
 use crate::strings::settings as words;
 use crate::ui::controls;
-use crate::ui::matrix;
+use crate::ui::matrix::{self, Travel, follow};
 use crate::ui::theme::Look;
 
 /// The matrix's measures, as the macOS app's: a row, the header over the rows, the label, level
@@ -614,8 +614,8 @@ fn level_box(
     state.draft.drawn(&response, text, shown)
 }
 
-/// A vertical fader from the least level to the most: a press or a drag puts its knob under the
-/// pointer. Each new level as it moves, and the drag's own name.
+/// A vertical fader from the least level to the most, moved as the Levels tab's are
+/// (`matrix::follow`). Each new level as it moves, and the drag's own name.
 fn fader(
     ui: &mut Ui,
     look: &Look,
@@ -626,31 +626,27 @@ fn fader(
     name: &str,
 ) -> Option<(f64, String)> {
     let response = ui.interact(rect, id, Sense::click_and_drag());
-    let low = limits.min_db;
-    let span = (limits.max_db - low).max(1.0);
     let knob_h = 18.0;
-    let travel = rect.height() - knob_h;
-    let held = ui.data(|d| d.get_temp::<(f64, String)>(id));
-    let at_pointer = |y: f32| {
-        let part = ((rect.bottom() - knob_h / 2.0 - y) / travel).clamp(0.0, 1.0);
-        let db = low + f64::from(part) * span;
-        (db * 10.0).round() / 10.0
+    let travel = Travel {
+        bottom: rect.bottom() - knob_h / 2.0,
+        points: rect.height() - knob_h,
+        low: limits.min_db,
+        high: limits.max_db,
     };
+    // The level the drag has come to and the drag's name, until the engine has said it back.
+    let held = ui.data(|d| d.get_temp::<(f64, String)>(id));
+    let shown = held.as_ref().map_or(db, |(db, _)| *db).max(travel.low);
     let mut moved = None;
-    if (response.is_pointer_button_down_on() || response.drag_stopped() || response.clicked())
-        && let Some(pointer) = response.interact_pointer_pos()
-    {
-        let now = at_pointer(pointer.y);
-        let (was, drag) = held
-            .clone()
-            .unwrap_or_else(|| (db, uuid::Uuid::new_v4().to_string()));
-        moved = (now != was).then(|| (now, drag.clone()));
+    if let Some((now, first)) = follow(ui, &response, travel, Some(shown)) {
+        let drag = held
+            .filter(|_| !first)
+            .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(_, drag)| drag);
+        moved = Some((now, drag.clone()));
         ui.data_mut(|d| d.insert_temp(id, (now, drag)));
     }
     if !response.is_pointer_button_down_on() {
         ui.data_mut(|d| d.remove::<(f64, String)>(id));
     }
-    let shown = held.map_or(db, |(db, _)| db).max(low);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::Slider, true, format!("{name} fader"));
         info.value = Some(shown);
@@ -659,9 +655,8 @@ fn fader(
     let painter = ui.painter();
     let groove = Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 4.0));
     painter.rect_filled(groove, CornerRadius::same(2), controls::tone(look, 0.22));
-    let part = ((shown - low) / span).clamp(0.0, 1.0) as f32;
-    let y = rect.bottom() - knob_h / 2.0 - part * travel;
-    crate::ui::matrix::knob(painter, look, pos2(rect.center().x, y));
+    let y = travel.place(shown);
+    matrix::knob(painter, look, pos2(rect.center().x, y));
     moved
 }
 

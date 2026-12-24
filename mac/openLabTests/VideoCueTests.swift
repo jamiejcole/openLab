@@ -14,7 +14,7 @@ final class VideoCueTests: XCTestCase {
     var engine: TestEngine!
     var doc: ModelID = "none"
     var folder: URL!
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
 
     // The Video test show (mac/TestShows/Video): stages and cues.
@@ -425,6 +425,55 @@ final class VideoCueTests: XCTestCase {
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                 context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         window.sendEvent(enter)
+    }
+
+    /// A movie dropped on an empty tile of a cart is a Video cue there, on the first stage; its start button
+    /// plays it: the tile shows the running mark, its time and bar, the picture is on the stage, and panic
+    /// ends both. The tile then takes no second file.
+    func testAMovieDroppedOnACartTileShowsAndPlaysThere() async throws {
+        try await openVideoShow()
+        let cart = ModelID(UUID().uuidString.lowercased())
+        guard
+            case .success = await store.send(
+                command: .addCart(id: cart, name: "Spots", index: 1, grid: CartGrid(rows: 4, columns: 4)))
+        else { return XCTFail("add cart") }
+        await soon("the cart") { self.store.model?.cueLists.count == 2 }
+        wc.cueList.showList(cart)
+        wc.window?.layoutIfNeeded()
+        let grid = wc.cueList.cartGrid
+        await soon("its tiles") { self.wc.cueList.showsCart && grid.tiles.count == 16 }
+        let at = CartPosition(row: 2, column: 3)
+        let tile = try XCTUnwrap(grid.tile(at: at))
+        let movie = folder.appendingPathComponent("media/clip.mov")
+        XCTAssertTrue(grid.drop(.files([movie]), at: at))
+        await soon("a cue on the tile") { tile.content.id != nil }
+        let id = try XCTUnwrap(tile.content.id)
+        let cue = try XCTUnwrap(store.model?.cue(id))
+        XCTAssertEqual(cue.kindType, "video")
+        XCTAssertEqual(cue.cartPosition, at)
+        XCTAssertEqual(cue.raw["kind"]?["stage"]?.stringValue, Self.stage.raw)
+        XCTAssertTrue(tile.content.title.hasSuffix("clip.mov"), tile.content.title)
+        await soon("the movie's length") { CueTime.parse(tile.content.time) == 4 }
+        XCTAssertNil(tile.content.broken)
+        XCTAssertNotNil(tile.content.kindIcon)
+
+        tile.startButton.onPress?()
+        tile.startButton.onRelease?()
+        await soon("running") { self.store.cueStates[id]?.state == .running }
+        try await play(1)
+        await soon("the tile counts") { abs((CueTime.parse(tile.content.time) ?? -1) - 1) < 0.2 }
+        XCTAssertEqual(tile.content.stateLabel, CueStateStyle.style(for: .running).label)
+        XCTAssertNotNil(tile.content.progress)
+        let shown = await shownFrame()
+        XCTAssertEqual(Double(try XCTUnwrap(shown)), 25, accuracy: 4, "the picture is a second in")
+        XCTAssertFalse(grid.drop(.files([movie]), at: at), "the tile is taken")
+
+        await app.perform(.panic).value
+        try await play(5)
+        await soon("ended") { self.store.cueStates[id]?.state == .idle && tile.content.progress == nil }
+        XCTAssertEqual(CueTime.parse(tile.content.time), 4, "its length again")
+        let after = await shownFrame()
+        XCTAssertNil(after, "the stage is black again")
     }
 
     // MARK: Flow 3: GO and the transport

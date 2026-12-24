@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::lists::GoList;
 use openlab_core::protocol::{
     CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
-    MediaCopyReport, OutputMeter, PatchLiveLevel, ProgressItem, RemoteShowState, RouteEntry,
-    RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus, TimecodeInputState,
-    TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored,
-    WireProblem, WireWait, WireWarning,
+    MAX_STANDBY_LISTS, MediaCopyReport, OutputMeter, PatchLiveLevel, PlayheadEntry, ProgressItem,
+    RemoteShowState, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, Standby,
+    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason,
+    WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
@@ -99,6 +99,8 @@ pub struct Store {
     /// snapshot does not say when its cues started, so they have none and come first.
     started: HashMap<CueId, u64>,
     problems: HashMap<CueId, Vec<WireProblem>>,
+    /// Grows as a cue's problems come, go or change.
+    pub problems_changed: u64,
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
     /// Which list this app's GO fires.
@@ -131,6 +133,8 @@ pub struct Store {
     log_seq: u64,
     /// Records were missed: a log window reads `log_tail` again.
     pub log_gap: bool,
+    /// The connections made so far: each may be a new engine run, whose records count from 1.
+    pub log_run: u64,
     pub meters: Meters,
     pub copying: Copying,
     /// The end of a copy, for the window to take and tell.
@@ -219,6 +223,7 @@ impl Store {
             effects: None,
             started: HashMap::new(),
             problems: HashMap::new(),
+            problems_changed: 0,
             group_warnings: HashSet::new(),
             playheads: HashMap::new(),
             previewing: HashSet::new(),
@@ -240,6 +245,7 @@ impl Store {
             log: VecDeque::new(),
             log_seq: 0,
             log_gap: false,
+            log_run: 0,
             meters: Meters::default(),
             copying: Copying::default(),
             copied: None,
@@ -320,10 +326,12 @@ impl Store {
         new.log = std::mem::take(&mut self.log);
         new.log_seq = self.log_seq;
         new.log_gap = self.log_gap;
+        new.log_run = self.log_run;
         new.meters.count = self.meters.count + 1;
         new.copying = std::mem::take(&mut self.copying);
         new.copied = self.copied.take();
         new.copies_ended = self.copies_ended;
+        new.problems_changed = self.problems_changed + 1;
         new.osc_captured = self.osc_captured.take();
         new.midi_devices = self.midi_devices.take();
         new.input_devices = self.input_devices.take();
@@ -409,6 +417,30 @@ impl Store {
 
     pub fn playhead(&self, list: CueListId) -> Option<CueId> {
         self.playheads.get(&list).copied()
+    }
+
+    /// Where the lists stand by now, for a new engine to open the workspace with. The active one first,
+    /// so that a show with more lists than can be named keeps it. A list with no cues has not run past its
+    /// last: it is left out, or it would stand by on nothing if the show opens with cues in it again (their
+    /// removal was lost).
+    pub fn standby(&self) -> Standby {
+        let active = self.go_list.active();
+        let mut lists: Vec<CueListId> = (self.workspace.cue_lists.iter())
+            .filter(|l| !l.is_cart() && !l.cues.is_empty())
+            .map(|l| l.id)
+            .collect();
+        lists.sort_by_key(|l| Some(*l) != active);
+        lists.truncate(MAX_STANDBY_LISTS);
+        Standby {
+            playheads: (lists.into_iter())
+                .map(|list| PlayheadEntry {
+                    list,
+                    cue: self.playhead(list),
+                })
+                .collect(),
+            active_list: active,
+            last_heard_ms: None,
+        }
     }
 
     /// The operator went to `list` (picked it, or a cue in it, or came to its window): GO goes with
@@ -518,8 +550,10 @@ impl Store {
                 self.replace(*snapshot);
                 self.effects = effects.map(|e| *e);
                 // A new connection's health is not known yet, and the engine run may be another,
-                // counting its records from 1.
+                // counting its records from 1: the old one's would stand after them.
                 self.status = None;
+                self.log.clear();
+                self.log_run += 1;
                 self.log_seq = 0;
                 self.log_gap = true;
                 self.copying = Copying::default();
@@ -565,9 +599,7 @@ impl Store {
                 self.log_gap |= self.log_seq > 0 && seq - self.log_seq > 1;
                 self.log_seq = seq;
                 self.log.push_back((seq, entry));
-                if self.log.len() > MAX_LOG_ENTRIES {
-                    self.log.pop_front();
-                }
+                self.trim_log();
             }
             ServerMessage::VideoOutputs {
                 displays,
@@ -623,14 +655,29 @@ impl Store {
     pub fn set_log(&mut self, entries: Vec<LogEntry>, seq: u64) {
         let first = seq.saturating_sub(u64::try_from(entries.len()).unwrap_or(0));
         let newer: Vec<_> = self.log.drain(..).filter(|(s, _)| *s > seq).collect();
+        // Records missed while the answer was on its way are asked for again.
+        let mut whole = seq;
+        for (s, _) in &newer {
+            if s - whole > 1 {
+                break;
+            }
+            whole = *s;
+        }
+        let newest = self.status.as_ref().map_or(0, |s| s.log_seq);
         self.log = entries
             .into_iter()
             .enumerate()
             .map(|(i, e)| (first + u64::try_from(i).unwrap_or(0) + 1, e))
             .chain(newer)
             .collect();
+        self.trim_log();
         self.log_seq = self.log_seq.max(seq);
-        self.log_gap = false;
+        self.log_gap = whole < self.log_seq.max(newest);
+    }
+
+    fn trim_log(&mut self) {
+        let over = self.log.len().saturating_sub(MAX_LOG_ENTRIES);
+        self.log.drain(..over);
     }
 
     /// With the effects the engine said it has.
@@ -778,6 +825,7 @@ impl Store {
                 self.forget_refusals(cue);
             }
             RuntimeChange::Problems { cue, problems } => {
+                self.problems_changed += 1;
                 if problems.is_empty() {
                     self.problems.remove(&cue);
                     self.forget_refusals(cue);

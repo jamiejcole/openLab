@@ -1615,7 +1615,7 @@ final class ScenarioRunner {
                 wc = WorkspaceWindowController(store: rig.store)
                 wc.presentSheet = { _ in }
                 wc.settingsWindow.presentsEditors = false
-        wc.inspector.effectWindows.presents = false
+                wc.inspector.effectWindows.presents = false
                 wireApp()
                 wc.window?.appearance = appearance
                 wc.window?.setContentSize(scenario.size)

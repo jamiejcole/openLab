@@ -353,8 +353,11 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition."
         }
         "audition_failed" => "Its audition did not start or ended early. The show was not touched.",
+        "audition_overloaded" => {
+            "Its audition was ended: the graphics card cannot keep up with the show and its picture beside it. The show was not touched. You can audition it again."
+        }
         "wall_clock_missed" => {
-            "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late."
+            "Its time-of-day trigger did not start it, and it is not started late. Start it yourself if it is still wanted."
         }
         "midi_send_failed" => {
             "Its MIDI message could not be sent: the device refused it or is gone."
@@ -431,7 +434,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows."
         }
         "video_effects_overloaded" => {
-            "A display cannot keep up, so cues play without their blend modes and video effects for now."
+            "The graphics card cannot keep up, so it plays without some or all of its video effects until it is started again."
         }
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
@@ -473,8 +476,8 @@ pub fn is_of_output_effects(warning: &WireWarning) -> bool {
 }
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
-/// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 16] = [
+/// destination and the system's reason, when a cue was due): shown as a second line under ours.
+const DETAIL_NOTICES: [&str; 17] = [
     "effect_fault",
     "effects_over_budget",
     "effects_failed",
@@ -491,6 +494,7 @@ const DETAIL_NOTICES: [&str; 16] = [
     "audition_failed",
     "always_audition",
     "audition_output_missing",
+    "wall_clock_missed",
 ];
 
 /// Straight double quotes made curly, in pairs.

@@ -4,7 +4,7 @@
 //! open workspace, reconnecting, and the [`Supervisor`] that keeps an engine running. The app
 //! gives orders and takes events; it never waits for this thread except to quit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt as _, StreamExt as _};
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorCode, MAX_SERVER_FRAME_BYTES, PROTOCOL_VERSION, ProtocolError,
-    RequestId, ServerMessage, decode_server, encode_client,
+    RequestId, ServerMessage, decode_server_known, encode_client,
 };
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -225,6 +225,7 @@ async fn run(launch: EngineLaunch, mut inbox: mpsc::UnboundedReceiver<Order>, ou
             outbox: outbox.clone(),
             links: (conn == APP).then(|| links.clone()),
             epoch: 0,
+            told: HashSet::new(),
         };
         (tx, tokio::spawn(task.run()))
     };
@@ -288,7 +289,13 @@ struct Connection {
     outbox: Outbox,
     links: Option<mpsc::UnboundedSender<Link>>,
     epoch: u64,
+    /// What was left out of the engine's messages so far, each told once: a cue's state can come many
+    /// times a second.
+    told: HashSet<String>,
 }
+
+/// How many different things left out are told of.
+const MAX_TOLD: usize = 100;
 
 /// How a connection's socket ended.
 enum End {
@@ -388,7 +395,10 @@ impl Connection {
         self.converse(&mut socket).await
     }
 
-    async fn handshake(&self, info: &EngineInfo) -> Result<(Socket, ServerMessage), LinkFailure> {
+    async fn handshake(
+        &mut self,
+        info: &EngineInfo,
+    ) -> Result<(Socket, ServerMessage), LinkFailure> {
         let transport = |e: &dyn std::fmt::Display| LinkFailure::Transport(e.to_string());
         let stream = timeout(CONNECT_WAIT, TcpStream::connect(("127.0.0.1", info.port)))
             .await
@@ -408,6 +418,8 @@ impl Connection {
             pid: Some(std::process::id()),
         })
         .map_err(|e| transport(&e))?;
+        let told = &mut self.told;
+        let outbox = &self.outbox;
         let shake = async {
             let (mut socket, _) = client_async_with_config(url, stream, Some(config))
                 .await
@@ -423,7 +435,7 @@ impl Connection {
                 let Message::Text(text) = frame.map_err(|e| transport(&e))? else {
                     continue;
                 };
-                return match decode_server(&text) {
+                return match read(&text, told, outbox) {
                     Ok(welcome @ ServerMessage::Welcome { .. }) => Ok((socket, welcome)),
                     Ok(ServerMessage::Error {
                         code: ErrorCode::ProtocolVersionMismatch,
@@ -496,8 +508,8 @@ impl Connection {
     }
 
     /// Passes a frame on; `true`: it closed this connection's workspace.
-    fn receive(&self, text: &str) -> bool {
-        match decode_server(text) {
+    fn receive(&mut self, text: &str) -> bool {
+        match read(text, &mut self.told, &self.outbox) {
             Ok(message) => {
                 let closed = matches!(
                     (&message, &self.bound),
@@ -531,6 +543,23 @@ impl Connection {
             }
         }
     }
+}
+
+/// Reads a frame, and says in the log what this app does not know in it, which is left out.
+fn read(
+    text: &str,
+    told: &mut HashSet<String>,
+    outbox: &Outbox,
+) -> Result<ServerMessage, ProtocolError> {
+    let (message, left) = decode_server_known(text)?;
+    for part in left {
+        if told.len() < MAX_TOLD && told.insert(part.clone()) {
+            outbox.send(Event::Supervisor(Notice::Log(format!(
+                "left out of the engine's messages, as this version does not know it: {part}"
+            ))));
+        }
+    }
+    Ok(message)
 }
 
 /// The id a message's `result` comes with.

@@ -38,9 +38,9 @@ impl CueEngine {
     }
 
     pub(super) fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
-        self.slots.settle();
-        let (at, cue) = self.slots.first_due()?;
-        (at <= horizon).then_some((cue, at))
+        let next = self.slots.due();
+        next.filter(|(at, _)| *at <= horizon)
+            .map(|(at, id)| (id, at))
     }
 
     /// Whether the deadline of `cue` on `at` is a Network cue's next message (before its action
@@ -392,7 +392,7 @@ impl CueEngine {
     /// The cue after `cue` among its siblings, passing over skipped ones (disarmed with "skip
     /// if disarmed": as if they were not there).
     pub(super) fn next_sibling(&self, ws: &Workspace, cue: CueId) -> Option<CueId> {
-        self.after(ws, cue)
+        self.after(ws, cue)?
             .iter()
             .find(|c| !self.is_skipped(c))
             .map(|c| c.id)

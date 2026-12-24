@@ -186,12 +186,22 @@ final class MastheadView: NSView, NSTextViewDelegate {
         goButton.attributedTitle = NSAttributedString(
             string: title,
             attributes: [.font: NSFont.systemFont(ofSize: size, weight: .regular), .foregroundColor: Self.goText])
-        let label = loc(showsCart ? "masthead.preview" : "masthead.go.label")
-        goButton.setAccessibilityLabel(
-            alwaysAudition ? String(format: loc("masthead.go.auditions"), label) : label)
+        nameGo()
         goButton.toolTip = alwaysAudition ? loc("masthead.go.auditions.tip") : nil
         goButton.isHidden = showsCart && isShowMode
     }
+
+    /// What a screen reader calls the GO button: with the cue it fires, a cart's by its word alone.
+    private func nameGo() {
+        let go = String(format: loc("masthead.go.fires"), loc("masthead.go.label"), fires)
+        let label = showsCart ? loc("masthead.preview") : go
+        goButton.setAccessibilityLabel(
+            alwaysAudition ? String(format: loc("masthead.go.auditions"), label) : label)
+    }
+
+    /// The cue GO fires now, by number and name: also while the line above still names another, whose notes
+    /// are being typed.
+    private var fires = loc("masthead.standby.none")
 
     /// Double-GO protection (QLab 5, manual p. 100): a red border around the GO button while a GO
     /// would be ignored.
@@ -333,16 +343,17 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// showing that cue, the text and the focus: a Space typed next must go into the text, not fire
     /// GO. The new standby cue is shown once typing ends.
     func show(standby cue: Cue?, name: String? = nil, goList: String? = nil) {
+        let words = cue.map { cue in
+            [cue.number, name ?? CueKindStyle.kindLabel(cue.kindType)].compactMap { $0 }
+                .filter { !$0.isEmpty }
+                .joined(separator: " \u{00B7} ")
+        }
+        fires = words ?? loc("masthead.standby.none")
+        nameGo()
         if let editing = editingID, editing != cue?.id { return }
         let changed = cueID != cue?.id
         cueID = cue?.id
-        if let cue {
-            standing = [cue.number, name ?? CueKindStyle.kindLabel(cue.kindType)].compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: " \u{00B7} ")
-        } else {
-            standing = loc("masthead.standby.none")
-        }
+        standing = fires
         self.goList = goList
         drawStandby()
         standbyField.toolTip = goList.map { String(format: loc("go.elsewhere"), $0) }

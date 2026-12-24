@@ -96,6 +96,35 @@ func assertUndoNames(
     XCTAssertEqual(store.document?.undoName, step, file: file, line: line)
 }
 
+/// The window a test reads through, or, when there is none, the test's failure and a stand-in: unwrapped by
+/// force, a missing window ends the test process and every test after this one. The stand-in shows no
+/// workspace. One failure and one stand-in serve the whole test, as a wait may ask thousands of times.
+@MainActor
+func openWindow(
+    _ window: WorkspaceWindowController?, file: StaticString = #filePath, line: UInt = #line
+) -> WorkspaceWindowController {
+    if let window { return window }
+    if let made = standInWindow { return made }
+    XCTFail("the app has no window for the workspace the test reads", file: file, line: line)
+    let nowhere = EngineClient(transport: WebSocketTransport(), infoProvider: { .failure(.missing) })
+    let made = WorkspaceWindowController(store: WorkspaceStore(client: nowhere))
+    standInWindow = made
+    return made
+}
+
+/// The running test's stand-in (`openWindow`); the test observer lets it go when the test ends.
+@MainActor private var standInWindow: WorkspaceWindowController?
+
+/// The cue list `window` shows; none fails the test, as `openWindow` does.
+@MainActor
+func shownList(
+    of window: WorkspaceWindowController, file: StaticString = #filePath, line: UInt = #line
+) -> ModelID {
+    if let list = window.cueList.listID { return list }
+    if window !== standInWindow { XCTFail("the window shows no cue list", file: file, line: line) }
+    return "none"
+}
+
 /// Lets queued work run; for asserting that something did NOT happen.
 @MainActor
 func settle() async {
@@ -580,6 +609,7 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
                 done.fulfill()
             }
             _ = XCTWaiter().wait(for: [done], timeout: 20)
+            standInWindow = nil
             checkWindows(after: name)
         }
     }
@@ -929,6 +959,23 @@ final class WireTap: EngineTransport {
 
     func resetDevicePeaks() { devicePeaks = [:] }
 
+    /// Where the engine put each thing fired in a doc's order of events, as its answers name it (`seq`).
+    private(set) var places: [(message: ClientMessage, doc: ModelID, seq: UInt64)] = []
+
+    fileprivate func notePlaces(_ text: String, from c: TapConnection) {
+        guard let v = JSONValue.parse(text), let id = v["id"]?.doubleValue, let data = v["ok"]?["data"],
+            ["transport", "acted"].contains(data["type"]?.stringValue),
+            let message = sentBy.last(where: { $0.0 === c && $0.1.resultID.map { Double($0) } == id })?.1
+        else { return }
+        if data["type"]?.stringValue == "transport", let doc = c.doc, let seq = data["seq"]?.doubleValue {
+            places.append((message, doc, UInt64(seq)))
+        }
+        for each in data["docs"]?.arrayValue ?? [] {
+            guard let doc = each["doc"]?.doubleValue, let seq = each["seq"]?.doubleValue else { continue }
+            places.append((message, ModelID(doc: UInt64(doc)), UInt64(seq)))
+        }
+    }
+
     fileprivate func noteMeters(_ text: String) {
         guard let v = JSONValue.parse(text), v["type"]?.stringValue == "meters" else { return }
         for m in v["outputs"]?.arrayValue ?? [] {
@@ -997,7 +1044,10 @@ final class WireTap: EngineTransport {
     }
 
     /// Forgets what was sent so far (the test's own setup).
-    func forgetSent() { sentOn = [] }
+    func forgetSent() {
+        sentOn = []
+        places = []
+    }
 
     /// How many `request`s of this kind were sent.
     func requestCount(_ matches: (Request) -> Bool) -> Int {
@@ -1028,7 +1078,8 @@ extension ClientMessage {
 @MainActor
 final class TapConnection: EngineConnection {
     private let inner: any EngineConnection
-    private unowned let tap: WireTap
+    /// Nil once the test is over: a connection the app still closes can outlive it.
+    private weak var tap: WireTap?
     fileprivate var doc: ModelID?
     private var queue: [String] = []
     private var failure: Error?
@@ -1052,9 +1103,11 @@ final class TapConnection: EngineConnection {
     }
 
     private func arrived(_ text: String) {
+        guard let tap else { return }
         if tap.holdSnapshots && doc != nil { return tap.held.append((self, text)) }
         let type = JSONValue.parse(text)?["type"]?.stringValue
         if type == "meters" { tap.noteMeters(text) }
+        if type == "result" { tap.notePlaces(text, from: self) }
         if type == "runtime" && tap.holdRuntime { return tap.held.append((self, text)) }
         if type == "model_changed" && tap.holdModel { return tap.held.append((self, text)) }
         if type == "document" && tap.holdDocument { return tap.held.append((self, text)) }
@@ -1084,13 +1137,13 @@ final class TapConnection: EngineConnection {
     }
 
     func send(_ text: String) {
-        tap.record(text, from: self)
+        tap?.record(text, from: self)
         inner.send(text)
     }
 
     func sendAndFlush(_ text: String) async {
-        tap.record(text, from: self)
-        if tap.holdFlush {
+        tap?.record(text, from: self)
+        if let tap, tap.holdFlush {
             inner.send(text)
             await withCheckedContinuation { tap.heldFlushes.append($0) }
             return
@@ -1105,7 +1158,7 @@ final class TapConnection: EngineConnection {
     }
 
     func close() {
-        if doc == nil { tap.appClosesAfterTheEngine.append(failure != nil) }
+        if doc == nil { tap?.appClosesAfterTheEngine.append(failure != nil) }
         inner.close()
         fail(URLError(.networkConnectionLost))
     }
@@ -1140,7 +1193,8 @@ final class LateCloseTransport: EngineTransport {
 private final class LateConnection: EngineConnection {
     let inner: any EngineConnection
     let late: Bool
-    unowned let transport: LateCloseTransport
+    /// Nil once the test is over.
+    private weak var transport: LateCloseTransport?
     init(inner: any EngineConnection, late: Bool, transport: LateCloseTransport) {
         self.inner = inner
         self.late = late
@@ -1150,7 +1204,7 @@ private final class LateConnection: EngineConnection {
     func close() { inner.close() }
     func receive() async throws -> String {
         do { return try await inner.receive() } catch {
-            if late { await transport.wait() }
+            if late { await transport?.wait() }
             throw error
         }
     }

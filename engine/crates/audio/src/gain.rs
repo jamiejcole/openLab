@@ -652,6 +652,11 @@ impl Param {
         self.ramp.is_some()
     }
 
+    /// The samples its ramp still takes.
+    pub(crate) fn left(&self) -> u64 {
+        self.ramp.map_or(0, |r| r.len.saturating_sub(r.pos))
+    }
+
     pub(crate) fn set(&mut self, value: f32) {
         self.value = value;
         self.ramp = None;

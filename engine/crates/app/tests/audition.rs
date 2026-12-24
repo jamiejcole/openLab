@@ -164,7 +164,10 @@ fn said(s: &Screen, title: &str) -> String {
     let own = labels
         .filter_map(|l| {
             let rest = l.strip_prefix(title)?;
-            (rest.is_empty() || rest.starts_with(", ")).then(|| rest.replace(", standing by", ""))
+            // What follows a semicolon is what the cue is, whatever it does.
+            let (state, _) = rest.split_once(';')?;
+            (state.is_empty() || state.starts_with(", "))
+                .then(|| state.replace(", standing by", ""))
         })
         .next();
     own.unwrap_or_else(|| panic!("no row for {title}"))
@@ -652,8 +655,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
 {
     let mut s = show();
     let go_hint = |s: &Screen| {
-        let go = strings::action(Action::Go);
-        let node = s.h.get_by_role_and_label(Role::Button, go);
+        let node = s.go_button();
         node.accesskit_node().value().is_some()
     };
     assert!(!go_hint(&s));
@@ -1050,7 +1052,10 @@ fn flow_13_a_picture_auditions_in_a_window_and_the_audition_pages_button_opens_i
     in_time(&mut s, "its window opens by itself", open);
     assert!(s.store().auditioning.contains(&made));
     let key = s.window().key;
-    let close = Request::SetAuditionWindows { open: false };
+    let close = Request::SetAuditionWindows {
+        open: false,
+        every: false,
+    };
     s.h.state_mut().client.tell(key, close);
     in_time(&mut s, "closed", |s| !open(s));
     assert!(s.store().auditioning.contains(&made), "the cue runs on");
@@ -1131,7 +1136,7 @@ fn an_imported_key_map_leaves_a_cues_hotkey_to_the_cue_and_brings_the_rest() {
     let file = s.dir.path().join("keys.openlabsettings");
     s.picks.borrow_mut().push_back(file.clone());
     s.click(words::EXPORT);
-    s.until("the file", |s| s.shows(words::EXPORTED));
+    s.until("the file", |_| file.is_file());
     let set = |key, value| Command::SetWorkspaceSetting {
         setting: WorkspaceSetting::Hotkey { key, value },
     };
@@ -1147,6 +1152,7 @@ fn an_imported_key_map_leaves_a_cues_hotkey_to_the_cue_and_brings_the_rest() {
     });
     s.picks.borrow_mut().push_back(file);
     s.click(words::IMPORT);
+    s.choose_in_menu(&[words::FROM_FILE]);
     s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
     s.click(words::group(
         openlab_app::ui::settings::transfer::Group::Keys,
@@ -1217,9 +1223,7 @@ fn a_key_let_go_ends_what_it_started_where_audition_go_is_the_same_letter_with_a
 
 /// The GO button reads as auditioning.
 fn go_auditions(s: &Screen) -> bool {
-    let go = strings::action(Action::Go);
-    let node = s.h.get_by_role_and_label(Role::Button, go);
-    node.accesskit_node().value().is_some()
+    s.go_button().accesskit_node().value().is_some()
 }
 
 /// GO pressed right after Always Audition is ticked, with an engine too busy to have answered,

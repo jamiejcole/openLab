@@ -144,6 +144,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var goProtectionSub: AnyCancellable?
     private var alwaysAuditionSub: AnyCancellable?
     private var goBlockedSub: AnyCancellable?
+    /// What VoiceOver is told of this workspace.
+    private(set) lazy var spokenNotices = SpokenNotices(store: store)
+    private var effectRefusedSub: AnyCancellable?
     private var mediaCopySub: AnyCancellable?
     private var statusController: StatusWindowController?
     /// The workspace status window if it was ever made (closing a workspace must not make one just to
@@ -371,6 +374,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             Task { await self.editor.replaceFile(of: id, with: url) }
         }
         inspector.effectWindows.beside = { [weak self] in self?.window }
+        // An output's effect has no line in the inspector, and its own window goes with the effect: said here
+        // too, so that a Save, Close or Quit it stops never stops without a word.
+        effectRefusedSub = inspector.effectEdits.refused.sink { [weak self] refusal in
+            if case .output = refusal.holder { self?.quietNotice(refusal.text, error: true) }
+        }
         inspector.onChooseFile = chooseFile
         inspector.onJumpToTarget = { [weak self] id in self?.jumpToTarget(id) }
         inspector.onEditPatch = { [weak self] id in self?.editPatch(id) }
@@ -483,6 +491,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         showModeSub = store.$showMode.sink { [weak self] on in
             MainActor.assumeIsolated { self?.applyShowMode(on) }
         }
+        _ = spokenNotices
         goProtectionSub = store.$goProtected.sink { [weak self] on in
             MainActor.assumeIsolated { self?.masthead.setGoProtection(on) }
         }
@@ -530,6 +539,19 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
         cueList.choose(id)
         sidebar.syncSelection()
+    }
+
+    /// A cue list or cart chosen as a click on its row in the sidebar chooses it: shown here, GO on it, and the
+    /// inspector on the list; no playhead moves.
+    func choose(list id: ModelID) {
+        cueList.showList(id)
+        inspector.showCueList(id)
+        sidebar.syncSelection()
+    }
+
+    /// Whether the cue target `id` names a cue list or cart, not a cue.
+    private func isTargetList(_ id: ModelID) -> Bool {
+        store.model?.targetCue(id).map(ListAsCue.isList) == true
     }
 
     private static func contains(_ id: ModelID, in cues: [Cue]) -> Bool {
@@ -846,8 +868,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// The inspector's jump button: the target becomes the selection as a click would make it (inspector
-    /// and playhead follow), in its own list if that is another one (QLab 5, manual p. 127).
+    /// and playhead follow), in its own list if that is another one (QLab 5, manual p. 127). A target that is
+    /// a cue list or cart is chosen as its row in the sidebar would be.
     func jumpToTarget(_ id: ModelID) {
+        if isTargetList(id) { return choose(list: id) }
         guard let list = store.model?.cueLists.first(where: { Self.contains(id, in: $0.cues) }) else { return }
         if cueList.listID != list.id { cueList.showList(list.id) }
         cueList.selectAsUser([id])
@@ -1026,9 +1050,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// The targets, that exist in the workspace, of the cues selected in the list the keys are in.
     private var existingTargets: [ModelID] {
-        keyList.selectedTargets.filter { target in
-            store.model?.cueLists.contains { Self.contains(target, in: $0.cues) } == true
-        }
+        keyList.selectedTargets.filter { store.model?.targetCue($0) != nil }
     }
 
     var canJumpToTargets: Bool { !existingTargets.isEmpty }
@@ -1036,10 +1058,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// Tools > Jump to Targets of Selected Cues, in the window of the list the keys are in. The targets
     /// become the selection as a click would make it, so the inspector and the playhead follow; Show Mode
     /// allows it (it fires and edits nothing).
-    /// Targets spread over several lists: the first one's list is shown, the others there are kept.
+    /// Targets spread over several lists: the first one's list is shown, the others there are kept. A first
+    /// target that is a cue list or cart is shown itself; in a list window that has no inspector or sidebar,
+    /// only its list changes.
     func jumpToTargets() {
         let targets = existingTargets
         let shown = keyList
+        if let first = targets.first, isTargetList(first) {
+            return shown === cueList ? choose(list: first) : shown.showList(first)
+        }
         guard let first = targets.first,
             let list = store.model?.cueLists.first(where: { Self.contains(first, in: $0.cues) })
         else { return }
@@ -1056,11 +1083,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         button?.action = action
     }
 
-    @objc private func goClicked() { onGo?() }
-    @objc private func pauseAllClicked() { onPauseAll?() }
-    @objc private func resumeAllClicked() { onResumeAll?() }
+    /// The mouse reaches none of these under a sheet; a screen reader's press does, and is no GO there. Panic
+    /// All stops the show whatever is up.
+    private var isAsking: Bool { masthead.isUnderQuestion }
+    @objc private func goClicked() { if !isAsking { onGo?() } }
+    @objc private func pauseAllClicked() { if !isAsking { onPauseAll?() } }
+    @objc private func resumeAllClicked() { if !isAsking { onResumeAll?() } }
     @objc private func panicClicked() { onPanic?() }
-    @objc private func resetAllClicked() { onResetAll?() }
+    @objc private func resetAllClicked() { if !isAsking { onResetAll?() } }
 
     /// Commits what is typed in the inspector, in the cell being edited in the cue list or in a list window,
     /// and in the masthead notes, and waits for the engine's answers; false when an edit was invalid or

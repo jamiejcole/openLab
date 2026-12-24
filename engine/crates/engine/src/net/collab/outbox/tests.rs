@@ -292,6 +292,53 @@ fn edits_wait_for_room_and_the_queues_are_bounded() {
     assert_eq!(r.told().len(), 3);
 }
 
+/// Effects that could not be read whole are refused here, alone and in a transaction, in the show
+/// computer's words: sent on, they would look whole there and take the place of the cue's own. A
+/// kind's fields go as they were written, so the show computer judges those itself.
+#[test]
+fn an_edit_with_damaged_effects_never_leaves() {
+    let mut r = rig();
+    let edit = |property: &str| {
+        format!(
+            r#"{{"type":"set_cue_property","id":"{}","property":{property}}}"#,
+            id(1).0
+        )
+    };
+    let effects = r#"[{"id":"00000000-0000-0000-0000-000000000001","kind":"eq","params":3}]"#;
+    let alone = edit(&format!(r#"{{"type":"effects","value":{effects}}}"#));
+    let batch = format!(r#"{{"type":"transaction","commands":[{alone}]}}"#);
+    let fields = edit(&format!(
+        r#"{{"type":"kind_fields","value":{{"effects":{effects}}}}}"#
+    ));
+    for (n, command) in (1..).zip([alone, batch, fields]) {
+        let text = format!(r#"{{"type":"command","id":{n},"command":{command}}}"#);
+        let message = decode_client(&text).unwrap();
+        r.ask(n, |_| message);
+    }
+    for n in [1, 2] {
+        let Ok(ServerMessage::Result { id, outcome }) = r.answers.try_recv() else {
+            panic!("no answer to {n}");
+        };
+        let Outcome::Error(e) = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!((id, e.code), (RequestId(n), ErrorCode::CommandRefused));
+        assert!(e.message.contains("its effects are not valid"), "{e:?}");
+    }
+    let sent = r.arrives();
+    let [ClientMessage::Command { command, .. }] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let Command::SetCueProperty {
+        property: CueProperty::KindFields { value },
+        ..
+    } = command.as_ref()
+    else {
+        panic!("{command:?}");
+    };
+    assert_eq!(value["effects"][0]["params"], 3, "as it was written");
+}
+
 /// When the link ends, everyone is told once, and what nobody can know is told apart from what
 /// was never sent. Nothing of it goes out on the next link.
 #[test]

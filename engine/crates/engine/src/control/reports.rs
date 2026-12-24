@@ -648,6 +648,7 @@ impl DocCx<'_> {
             ));
             self.audition_output_warnings(&outputs, &mut list);
         }
+        self.missed_time_warnings(&mut list);
         self.device_warnings(&mut list);
         self.output_chain_warnings(&mut list);
         self.input_warnings(&mut list);

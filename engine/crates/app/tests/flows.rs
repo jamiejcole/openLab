@@ -14,7 +14,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Look, Screen, cue_id, wav};
+use common::{Look, Screen, all_at, cue_id, wav};
 use eframe::egui;
 use eframe::egui::{Event, Key, Modifiers, Rect, Role, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -514,7 +514,7 @@ fn every_cell_is_edited_in_the_list() {
 
 /// A Start aimed at a cue list shows the list's number in its Target cell and field with its name
 /// beside the field, and the name alone once the list has no number; never that the target is gone.
-/// Return in the field without a change leaves the list the target, whatever cue has its number.
+/// Return in the field without a change leaves the list the target.
 #[test]
 fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
     let mut s = Screen::workspace();
@@ -536,8 +536,7 @@ fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
             id: effects,
             name: "Effects".into(),
         },
-        // As the cue's own number.
-        number(Some("1")),
+        number(Some("9")),
         Command::SetCueProperty {
             id: made,
             property: start,
@@ -550,7 +549,7 @@ fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
     s.click_at(s.row(&title(&s)).center(), NONE);
     s.settle();
     let text = |s: &Screen| Field::Target.text(s.store(), s.store().cue(made).unwrap());
-    assert_eq!(text(&s), "1");
+    assert_eq!(text(&s), "9");
     assert!(s.shows("Effects") && !s.shows(strings::TARGET_GONE));
     let at = s.cell(&title(&s), Field::Target);
     s.double_click_at(at);
@@ -558,7 +557,7 @@ fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
     s.settle();
     let target = s.store().cue(made).unwrap().kind.target();
     assert_eq!(target, Some(effects.as_target()));
-    assert_eq!(s.cell_words(&title(&s), Field::Target), "1");
+    assert_eq!(s.cell_words(&title(&s), Field::Target), "9");
     s.edit(number(None));
     s.settle();
     assert_eq!(text(&s), "");
@@ -949,7 +948,7 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
         seen |= s.shows(headline);
         let app = s.h.state();
         let key = app.windows()[0].key;
-        seen && app.client.is_connected() && app.client.is_bound(key)
+        seen && s.has_engine_after(Some(info.pid)) && app.client.is_bound(key)
     });
     assert!(s.h.state().question().is_none(), "the alarm is no dialog");
     s.until("it says what came back", |s| s.shows(strings::RESTARTED));
@@ -962,6 +961,323 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
     assert!(s.store().is_playing());
     s.click(strings::DISMISS);
     assert!(!s.shows(strings::RESTARTED));
+}
+
+/// The engine dies mid-show and the operator goes on pressing GO until something happens: the first GO
+/// the new engine takes fires the cue that stood by, not the top of the show. Each list stands where it
+/// did, one played to its end past its last cue, and a console's GO acts on the same list.
+#[test]
+fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = s.window().list;
+    let done = openlab_core::CueListId(uuid::Uuid::from_u128(78));
+    let add = |list, n, index| Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index,
+        },
+        cue: common::cue(n, CueKind::Wait { duration: 30.0 }),
+        auto_number: false,
+    };
+    s.edit(Command::Transaction {
+        commands: vec![
+            Command::AddCueList {
+                index: 2,
+                id: done,
+                name: "Done".into(),
+            },
+            add(done, 201, 0),
+            add(other, 103, 2),
+        ],
+    });
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    pick_list(&mut s, "Done");
+    s.key(NONE, Key::Space);
+    let name = first_list_name(&s);
+    pick_list(&mut s, &name);
+    s.key(NONE, Key::Space);
+    pick_list(&mut s, "Other");
+    s.key(NONE, Key::Space);
+    let heads = |s: &Screen| [first, other, done].map(|l| s.store().playhead(l));
+    let stood = [Some(cue_id(2)), Some(cue_id(102)), None];
+    assert_eq!(heads(&s), stood);
+    let key = s.window().key;
+    s.h.state_mut().client.tell(
+        key,
+        openlab_core::protocol::Request::SetShowMode { on: true },
+    );
+    s.until("Show Mode", |s| {
+        s.h.state().client.doc(key).unwrap().show_mode()
+    });
+
+    kill_engine(&mut s);
+    s.until("its cues are stopped", |s| !s.store().is_playing());
+    s.until("a GO is taken", |s| {
+        s.key_unanswered(NONE, Key::Space);
+        s.store().is_playing()
+    });
+    s.settle();
+    assert!(playing(&s, cue_id(102)), "the cue that stood by");
+    assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
+    assert_eq!(heads(&s), [stood[0], Some(cue_id(103)), stood[2]]);
+    let on = |s: &Screen| (s.store().go_list.now(), s.store().go_list.active());
+    assert_eq!(on(&s), (Some(other), Some(other)));
+
+    // GO on a list that stood at its first cue, as the new engine opens it.
+    pick_list(&mut s, "Other");
+    let row = s.row("b 1").center();
+    s.click_at(row, NONE);
+    s.settle();
+    assert_eq!(on(&s), (Some(other), Some(other)));
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert_eq!(heads(&s), [stood[0], Some(cue_id(101)), stood[2]]);
+    assert_eq!(on(&s), (Some(other), Some(other)));
+}
+
+/// The engine dies with a cue auditioning and one playing, in a show whose lists, a cart among them, were put
+/// in another order: the new one plays neither, each list stands where the Audition GO left it, and GO fires
+/// the cue standing by, in the show.
+#[test]
+fn an_audition_ends_with_its_engine_and_the_moved_lists_stand_where_they_stood() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = s.window().list;
+    let cart = openlab_core::CueListId(uuid::Uuid::from_u128(79));
+    s.edit(Command::AddCart {
+        index: 2,
+        id: cart,
+        name: "Spots".into(),
+        grid: openlab_core::CartGrid::default(),
+    });
+    for (id, index) in [(cart, 0), (other, 0)] {
+        s.edit(Command::MoveCueList { id, index });
+    }
+    let order = |s: &Screen| -> Vec<_> {
+        let lists = &s.store().workspace().cue_lists;
+        lists.iter().map(|l| l.id).collect()
+    };
+    assert_eq!(order(&s), [other, cart, first]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    let name = s.store().list(first).unwrap().name.clone();
+    pick_list(&mut s, &name);
+    s.key(NONE, Key::Space);
+    pick_list(&mut s, "Other");
+    s.key(Modifiers::ALT, Key::Space);
+    assert!(playing(&s, cue_id(1)));
+    assert!(s.store().auditioning.contains(&cue_id(101)));
+    let heads = |s: &Screen| [other, first].map(|l| s.store().playhead(l));
+    let stood = [Some(cue_id(102)), Some(cue_id(2))];
+    assert_eq!(heads(&s), stood);
+
+    let key = s.window().key;
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert!(s.store().auditioning.is_empty() && !s.store().is_playing());
+    assert_eq!(order(&s), [other, cart, first]);
+    assert_eq!(heads(&s), stood);
+    assert_eq!(s.store().go_list.active(), Some(other));
+    s.key(NONE, Key::Space);
+    assert!(playing(&s, cue_id(102)) && s.store().auditioning.is_empty());
+    assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
+}
+
+/// The list the console's GO is on stood by on a cue made since the last save, and the crash takes that cue
+/// with it: the console stays on its list, whatever the others are put back on.
+#[test]
+fn a_consoles_go_stays_on_its_list_when_the_cue_it_stood_on_was_lost_with_the_engine() {
+    let (mut s, other, port) = saved_lists_and_a_console();
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: other,
+            parent: None,
+            index: 2,
+        },
+        cue: common::cue(103, CueKind::Wait { duration: 30.0 }),
+        auto_number: false,
+    });
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().playhead(other), Some(cue_id(103)));
+    let key = s.window().key;
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert!(s.store().cue(cue_id(103)).is_none(), "its edit was lost");
+    assert_eq!(s.store().go_list.active(), Some(other));
+    let console = Console::on(port);
+    s.until("a GO is taken", |s| s.store().is_playing());
+    drop(console);
+    assert!(playing(&s, cue_id(101)), "its list's first cue");
+    assert!(!playing(&s, cue_id(2)));
+}
+
+/// A list's cues were deleted since the last save, so nothing stood by in it, and the crash takes that edit
+/// with it: the list has its cues again and stands at the first, and GO fires it.
+#[test]
+fn a_list_emptied_since_the_save_stands_at_its_first_cue_in_the_next_engine() {
+    let (mut s, other, _) = saved_lists_and_a_console();
+    let commands = [101, 102].map(|n| Command::RemoveCue { id: cue_id(n) });
+    s.edit(Command::Transaction {
+        commands: commands.to_vec(),
+    });
+    assert_eq!(s.store().playhead(other), None);
+    let key = s.window().key;
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert!(s.store().cue(cue_id(101)).is_some(), "the edit was lost");
+    assert_eq!(s.store().playhead(other), Some(cue_id(101)));
+    assert_eq!(s.store().go_list.active(), Some(other));
+    s.key(NONE, Key::Space);
+    assert!(playing(&s, cue_id(101)));
+}
+
+/// A console on this computer's network sends GO the moment the new engine listens, before the app has a
+/// word with it about the show: the cue that stood by fires.
+#[test]
+fn a_consoles_go_as_early_as_the_new_engine_takes_one_fires_the_cue_that_stood_by() {
+    let (mut s, other, port) = saved_lists_and_a_console();
+    kill_engine(&mut s);
+    let console = Console::on(port);
+    s.until("its cues are stopped", |s| !s.store().is_playing());
+    s.until("its GO is taken", |s| s.store().is_playing());
+    drop(console);
+    s.settle();
+    let plays = [1, 2, 3, 101, 102].map(|n| playing(&s, cue_id(n)));
+    let only = [false, false, false, false, true];
+    assert_eq!(plays, only, "the cue that stood by");
+    assert_eq!(s.store().playhead(other), None, "past its last");
+}
+
+/// A second engine dies as soon as the window is on it, before the app has drawn another frame: the third
+/// has the lists where they stood all the same.
+#[test]
+fn after_two_engines_killed_one_after_the_other_the_lists_stand_where_they_stood() {
+    let (mut s, other, _) = saved_lists_and_a_console();
+    let first = s.store().workspace().cue_lists[0].id;
+    kill_engine(&mut s);
+    let key = s.window().key;
+    let (mut turns, mut began) = (0, false);
+    while !began || s.h.state().client.is_reattaching() {
+        turns += 1;
+        assert!(turns < 1_500, "never taken up again");
+        s.wait();
+        s.frame();
+        began |= s.h.state().client.is_reattaching();
+    }
+    s.wait_unframed("the window's connection", |_| true);
+    let paused = s.pause_engine();
+    s.frame();
+    assert!(s.h.state().client.is_bound(key));
+    kill_engine(&mut s);
+    drop(paused);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert_eq!(s.store().playhead(first), Some(cue_id(2)));
+    assert_eq!(s.store().playhead(other), Some(cue_id(102)));
+    assert_eq!(s.store().go_list.active(), Some(other));
+    s.key(NONE, Key::Space);
+    assert!(playing(&s, cue_id(102)));
+}
+
+/// A saved show whose first list stands by on its second cue and whose list Other, the one GO is on, on its
+/// second too, and the port a console reaches it by.
+fn saved_lists_and_a_console() -> (Screen, openlab_core::CueListId, u16) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    let other = two_lists(&mut s);
+    // Not one the system hands out: connecting to such a port over and over can meet itself there.
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let from = (std::process::id() % 9_000) as u16;
+    let port = (0..1_000)
+        .map(|_| 20_000 + from + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap();
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+    });
+    s.edit(Command::SetOscRights {
+        target: openlab_core::OscRightsTarget::NoPasscode,
+        rights: openlab_core::OscRights::ALL,
+    });
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    s.key(NONE, Key::Space);
+    pick_list(&mut s, "Other");
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().playhead(other), Some(cue_id(102)));
+    assert_eq!(s.store().go_list.active(), Some(other));
+    (s, other, port)
+}
+
+/// A console that sends GO over and over from the moment something listens on `port`, until it is let go.
+struct Console(
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+impl Console {
+    fn on(port: u16) -> Self {
+        use std::io::{Read as _, Write as _};
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = done.clone();
+        let sends = std::thread::spawn(move || {
+            let on = || !told.load(std::sync::atomic::Ordering::Relaxed);
+            let mut socket = None;
+            while on() && socket.is_none() {
+                socket = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+                std::thread::yield_now();
+            }
+            let Some(mut socket) = socket else { return };
+            // The wait for an answer paces it.
+            let pace = std::time::Duration::from_millis(1);
+            socket.set_read_timeout(Some(pace)).unwrap();
+            // A number GO makes nothing of keeps one from being dropped as a repeat of the last.
+            for n in (0..).take_while(|_| on()) {
+                let mut go = b"\xc0/go\0,i\0\0\0\0".to_vec();
+                go.extend([b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, 0xc0]);
+                if socket.write_all(&go).is_err() {
+                    return;
+                }
+                let _ = socket.read(&mut [0; 4096]);
+            }
+        });
+        Self(done, Some(sends))
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(sends) = self.1.take() {
+            let _ = sends.join();
+        }
+    }
+}
+
+/// The engine's process is ended, as a crash ends it, and the app sees it gone.
+fn kill_engine(s: &mut Screen) {
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let key = s.window().key;
+    s.until("the engine is gone", |s| !s.h.state().client.is_bound(key));
 }
 
 /// The computer has no audio output device: the engine starts all the same, so no alarm; a new
@@ -2054,13 +2370,6 @@ fn the_cue_toolbar_fills_its_row_from_go_to_the_notes_field() {
 
 fn key_of(s: &Screen) -> openlab_app::client::DocKey {
     s.window().key
-}
-
-/// Every place a name is drawn, top to bottom.
-fn all_at(s: &Screen, name: &str) -> Vec<eframe::egui::Rect> {
-    let mut found: Vec<_> = s.h.query_all_by_label(name).map(|n| n.rect()).collect();
-    found.sort_by(|a, b| a.top().total_cmp(&b.top()));
-    found
 }
 
 /// The footer's GO-area button hides the GO area and the cue toolbar with it, Ctrl+K shows the
@@ -5492,13 +5801,17 @@ fn a_cut_cue_keeps_its_timecode_trigger_when_pasted_and_a_copy_does_not() {
 /// A new workspace with the sidebar open and a cart made with New Cart, shown.
 fn with_cart() -> Screen {
     let mut s = Screen::workspace();
+    show_new_cart(&mut s);
+    s
+}
+
+fn show_new_cart(s: &mut Screen) {
     s.click(strings::action(
         openlab_app::ui::actions::Action::ToggleSidebar,
     ));
     s.click(strings::NEW_CART);
     s.settle();
     s.until("the cart is shown", |s| shown_is_cart(s));
-    s
 }
 
 fn shown_is_cart(s: &Screen) -> bool {
@@ -5637,6 +5950,134 @@ fn add_a_cue_to_a_tile() {
     s.settle();
     assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), before);
     assert!(s.shows(strings::GROUP_IN_CART));
+}
+
+/// A workspace with a display and a cart shown, a movie of so many frames, 25 a second, dropped on its
+/// tile (2, 3), and that movie. `None`, the test skipped, as
+/// `a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops` is.
+fn with_movie_on_a_tile(frames: u16) -> Option<(Screen, std::path::PathBuf)> {
+    let skip = |why: &str| {
+        common::skip(why);
+        None
+    };
+    let Some(host) = common::stage_host() else {
+        return skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movie = s.dir.path().join("clip.mov");
+    if let Err(why) = common::make_movie(&host, &movie, "h264", frames, 25) {
+        return skip(&format!("no test movie here: {why}"));
+    }
+    match common::decodes_reliably(&host, &movie) {
+        Ok(false) if !common::stage_required() => {
+            return skip("the movie decodes in a virtual machine's hardware");
+        }
+        Ok(_) => {}
+        Err(why) => panic!("the decoder test: {why}"),
+    }
+    show_new_cart(&mut s);
+    let at = tile(&s, 2, 3).center();
+    s.drop_files_at(at, std::slice::from_ref(&movie));
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    Some((s, movie))
+}
+
+/// The words drawn on a tile.
+fn tile_words(s: &Screen, row: u16, column: u16) -> Vec<String> {
+    let shown = tile(s, row, column);
+    let words = s.drawn_words().into_iter();
+    let inside = words.filter(|(_, at, _)| shown.contains(*at));
+    inside.map(|(text, ..)| text).collect()
+}
+
+/// A movie dropped on an empty tile is a Video cue there, on the workspace's stage; its start button
+/// plays it: the tile says so with the movie's time and bar, the picture is on the display, and Esc
+/// ends both.
+#[test]
+fn a_movie_dropped_on_a_tile_shows_and_plays_there() {
+    let Some((mut s, movie)) = with_movie_on_a_tile(100) else {
+        return;
+    };
+    let at = tile(&s, 2, 3).center();
+    let cue = tile_cue(&s, 2, 3).expect("on the tile it was dropped on");
+    let CueKind::Video { stage, .. } = &cue.kind else {
+        panic!("{:?}", cue.kind);
+    };
+    assert_eq!(*stage, Some(s.store().workspace().stages[0].id));
+    let title = tile_title(&s, 2, 3);
+    assert!(title.ends_with("clip.mov"), "{title}");
+    let words = |s: &Screen| tile_words(s, 2, 3);
+    let length = openlab_app::times::running(4.0);
+    assert!(words(&s).contains(&length), "its length: {:?}", words(&s));
+
+    start_tile(&mut s, 2, 3);
+    s.advance(1.0);
+    assert_eq!(tile_state(&s, 2, 3), WireCueState::Running);
+    let playing = strings::state(WireCueState::Running);
+    assert!(s.shows(&format!("{title}, {playing}")));
+    assert!(!words(&s).contains(&length), "it counts: {:?}", words(&s));
+    let frame = display_frame(&mut s).expect("the movie is on V1");
+    assert!((15..=35).contains(&frame), "{frame}");
+    // A second movie is refused on a tile that has one.
+    s.drop_files_at(at, &[movie]);
+    assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), 1);
+    assert!(s.shows(strings::TILE_TAKEN));
+
+    for _ in 0..2 {
+        s.key(NONE, Key::Escape);
+        s.advance(0.1);
+    }
+    assert_eq!(tile_state(&s, 2, 3), WireCueState::Idle);
+    assert!(words(&s).contains(&length), "its length again");
+    assert_eq!(display_frame(&mut s), None, "the picture left V1");
+}
+
+/// A movie on a tile, set to loop: it plays on past its length, the tile saying so and counting;
+/// paused, the tile says that and its time and the picture stand still; resumed, both go on.
+#[test]
+fn a_movie_on_a_tile_shows_it_playing_paused_and_looping() {
+    let Some((mut s, _)) = with_movie_on_a_tile(50) else {
+        return;
+    };
+    let cue = tile_cue(&s, 2, 3).unwrap();
+    let mut kind = cue.kind.clone();
+    if let CueKind::Video { timing, .. } = &mut kind {
+        timing.last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    s.edit(Command::SetCueProperty {
+        id: cue.id,
+        property: openlab_core::CueProperty::Kind { value: kind },
+    });
+    let title = tile_title(&s, 2, 3);
+    let says = |s: &Screen, state| {
+        assert_eq!(tile_state(s, 2, 3), state);
+        assert!(s.shows(&format!("{title}, {}", strings::state(state))));
+    };
+
+    start_tile(&mut s, 2, 3);
+    // Two seconds of movie: a second into its second pass.
+    s.advance(3.0);
+    says(&s, WireCueState::Running);
+    let frame = display_frame(&mut s).expect("the movie is on V1");
+    assert!((15..=35).contains(&frame), "{frame}");
+    let words = tile_words(&s, 2, 3);
+    s.advance(0.4);
+    assert_ne!(tile_words(&s, 2, 3), words, "it counts");
+
+    s.key(NONE, Key::OpenBracket);
+    s.advance(0.2);
+    says(&s, WireCueState::Paused);
+    let (words, frame) = (tile_words(&s, 2, 3), display_frame(&mut s));
+    assert!(frame.is_some(), "the picture stays up");
+    s.advance(1.0);
+    assert_eq!(tile_words(&s, 2, 3), words, "its time stands still");
+    assert_eq!(display_frame(&mut s), frame, "and its picture");
+
+    s.key(NONE, Key::CloseBracket);
+    s.advance(0.4);
+    says(&s, WireCueState::Running);
+    assert_ne!(tile_words(&s, 2, 3), words, "it counts on");
+    assert_ne!(display_frame(&mut s), frame, "from the frame it held");
 }
 
 #[test]
@@ -5828,6 +6269,55 @@ fn second_trigger_on_release() {
     });
     hold_start(&mut s, 1, 1, 1.0);
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+}
+
+/// Two steps of a cart's stepper before a slow engine answers are two (Mac: the stepper counts on),
+/// and the tab key commands stop at the strip's ends, a list's tabs and a cue's
+/// (CueListInspectorView.swift:124-129, NSTabView's next and previous item).
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_carts_steps_add_up_and_the_inspectors_tabs_stop_at_their_ends() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    // The strip draws the chosen tab's name and the rest's alike: which it is, its node says.
+    let shown = |s: &Screen| {
+        let mut tabs = s.h.query_all_by_role(Role::Tab);
+        // The footer's two modes are tabs too.
+        let modes = ["Edit Mode", "Show Mode"];
+        let on = tabs.find(|n| {
+            let n = n.accesskit_node();
+            n.toggled() == Some(egui::accesskit::Toggled::True)
+                && !n.label().is_some_and(|l| modes.contains(&l.as_str()))
+        });
+        on.and_then(|n| n.accesskit_node().label())
+    };
+    let tab = |s: &mut Screen, key| {
+        s.key(CTRL, key);
+        shown(s)
+    };
+    let first = shown(&s);
+    assert!(first.is_some());
+    assert_eq!(tab(&mut s, Key::ArrowLeft), first);
+    let second = tab(&mut s, Key::ArrowRight);
+    assert_ne!(second, first);
+    assert_eq!(tab(&mut s, Key::ArrowRight), second, "a Wait cue has two");
+
+    s.key(CTRL, Key::L);
+    s.click(strings::NEW_CART);
+    s.settle();
+    for _ in 0..4 {
+        s.key(CTRL, Key::ArrowRight);
+    }
+    assert!(s.shows(strings::GRID_SIZE), "the last tab");
+    let size = |s: &Screen| s.store().workspace().cue_lists[1].cart.unwrap();
+    let before = size(&s);
+    let step = s.at(&format!("{} +", strings::GRID_ROWS)).center();
+    let paused = s.pause_engine();
+    s.click_at(step, NONE);
+    s.click_at(step, NONE);
+    drop(paused);
+    s.settle();
+    assert_eq!(size(&s).rows, before.rows + 2);
 }
 
 /// A Memo cue on an empty tile, made from the Cues menu with that tile chosen.
@@ -7161,6 +7651,7 @@ fn flow_12_a_tail_ends_when_its_device_is_lost_and_nothing_sounds_on_its_return(
 // Effects on the outputs of a patch (flows 13 and 14), in the patch editor.
 
 use openlab_app::strings::{effects as fx, settings as patch_words};
+use openlab_app::ui::actions::Action;
 use openlab_core::PatchPlace;
 
 const CUE_OUT_1: PatchPlace = PatchPlace::Output { output: 0 };
@@ -7946,6 +8437,132 @@ fn space_is_go(s: &mut Screen) {
     s.key(NONE, Key::Space);
     s.advance(0.5);
     assert_eq!(run_of(s, 0), WireCueState::Running);
+}
+
+/// A saved workspace with a changed Delay on a cue, or on cue output 1, its window open.
+fn saved_with_a_delay(output: bool) -> Screen {
+    let mut s = if output {
+        outputs_of_patch(&["a"], patch_words::TAB_CUE_OUTPUTS)
+    } else {
+        with_effects(&["a"], 60.0)
+    };
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.settle();
+    if output {
+        add_to_output(&mut s, CUE_OUT_1, EffectKind::Delay);
+    } else {
+        add_effect(&mut s, "Delay");
+    }
+    assert!(window_open(&s, "Delay"));
+    assert!(s.store().document.dirty);
+    s
+}
+
+/// Save and Quit by their keys, Close by the workspace window's button, not waited for.
+fn ask(s: &mut Screen, action: Action) {
+    match action {
+        Action::Save => s.key_unanswered(CTRL, Key::S),
+        Action::Quit => s.key_unanswered(CTRL, Key::Q),
+        _ => {
+            let root = eframe::egui::ViewportId::ROOT;
+            let info = s.h.input_mut().viewports.get_mut(&root).unwrap();
+            info.events.push(eframe::egui::ViewportEvent::Close);
+            s.frame();
+        }
+    }
+}
+
+/// Nothing was saved, closed or quit, and no question asks about it.
+fn held(s: &Screen) -> bool {
+    s.h.state().windows().len() == 1
+        && !s.h.state().has_ended()
+        && s.store().document.dirty
+        && !s.shows(strings::UNSAVED_TEXT)
+}
+
+/// A value that is no number holds Save, Close and Quit back once and is said, typed in a cue's
+/// effect window or an output's.
+#[test]
+fn a_value_refused_in_an_effects_window_holds_back_save_close_and_quit() {
+    for output in [false, true] {
+        let mut s = saved_with_a_delay(output);
+        for action in [Action::Save, Action::Close, Action::Quit] {
+            leave_typed(&mut s, "Mix", "loud");
+            ask(&mut s, action);
+            s.settle();
+            s.settle();
+            assert!(held(&s), "{action:?}, output {output}");
+            let why = fx::not_a_number("Mix");
+            assert_eq!(all_at(&s, &why).len(), 2, "in the window and the footer");
+        }
+        ask(&mut s, Action::Save);
+        s.until("nothing typed holds it", |s| !s.store().document.dirty);
+    }
+}
+
+/// A value the engine refuses, as another computer has taken the effect away meanwhile, holds
+/// them back too: the effect's window is gone, and the footer says it.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_value_the_engine_refuses_in_an_effects_window_holds_back_save_close_and_quit() {
+    for (output, action) in [
+        (false, Action::Save),
+        (false, Action::Close),
+        (true, Action::Save),
+        (true, Action::Quit),
+    ] {
+        let mut s = saved_with_a_delay(output);
+        let of = if output {
+            openlab_app::effects::Holder::Output(s.store().workspace().patches[0].id, CUE_OUT_1)
+        } else {
+            openlab_app::effects::Holder::Cue(cue_at(&s, 0), openlab_core::Medium::Sound)
+        };
+        let id = if output {
+            chain_of(&s, CUE_OUT_1).effects[0].id
+        } else {
+            effects_of(&s, 0)[0].id
+        };
+        leave_typed(&mut s, "Mix", "31");
+        let paused = s.pause_engine();
+        let key = s.window().key;
+        let gone = of.edit(openlab_core::EffectEdit::Remove { id });
+        s.h.state_mut().client.edit(key, gone, None);
+        ask(&mut s, action);
+        s.frame();
+        assert!(held(&s), "it waits for the engine");
+        drop(paused);
+        s.settle();
+        s.settle();
+        assert!(held(&s), "{action:?}, output {output}");
+        assert!(s.window().effect_windows.windows().is_empty());
+        assert!(s.shows("That change was not made"), "it is said");
+        ask(&mut s, Action::Save);
+        s.until("nothing typed holds it", |s| !s.store().document.dirty);
+    }
+}
+
+/// With the engine gone after a value was typed, a Quit is held back once at the most and never
+/// waits for an answer that cannot come.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_quit_with_a_value_typed_and_the_engine_ended_is_not_left_waiting() {
+    let mut s = saved_with_a_delay(false);
+    leave_typed(&mut s, "Mix", "31");
+    let info = common::launch(s.dir.path()).info_path();
+    let pid = read_info(&info).unwrap().pid;
+    let paused = s.pause_engine();
+    ask(&mut s, Action::Quit);
+    s.frame();
+    SystemProcesses::new(common::launch(s.dir.path())).end(pid);
+    drop(paused);
+    s.until("the wait is over", |s| s.h.state().client.waiting() == 0);
+    ask(&mut s, Action::Quit);
+    s.until("it goes on", |s| {
+        s.shows(strings::UNSAVED_TEXT) || s.h.state().has_ended()
+    });
 }
 
 #[test]
@@ -9076,6 +9693,7 @@ fn the_continue_cell_opens_a_menu_of_the_modes() {
         pos2(row.right() - 27.0, row.center().y)
     };
     let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    let offered = |s: &Screen| s.h.query_by_label(follow).is_some();
     s.click_at(cell(&s), NONE);
     s.settle();
     assert_eq!(mode(&s), ContinueMode::DoNotContinue, "nothing chosen yet");
@@ -9085,14 +9703,14 @@ fn the_continue_cell_opens_a_menu_of_the_modes() {
     s.click(follow);
     s.settle();
     assert_eq!(mode(&s), ContinueMode::AutoFollow);
-    assert!(!s.shows(follow), "the menu closes");
+    assert!(!offered(&s), "the menu closes");
     s.key(CTRL, Key::Z);
     assert_eq!(mode(&s), ContinueMode::DoNotContinue);
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.settle();
     s.click_at(cell(&s), NONE);
     s.settle();
-    assert!(!s.shows(follow));
+    assert!(!offered(&s));
 }
 
 /// Where the toolbar's button of a type is.
@@ -9172,7 +9790,10 @@ fn a_dragged_cue_type_is_dropped_nowhere() {
     s.frame();
     s.h.hover_at(row);
     s.frame();
-    assert_eq!(s.window().new_drag, Some("memo"));
+    assert_eq!(
+        s.window().new_drag,
+        Some(openlab_app::ui::carry::Cargo::Kind("memo"))
+    );
     s.key(NONE, Key::Escape);
     assert_eq!(s.window().new_drag, None);
     s.h.drop_at(row);
@@ -10537,6 +11158,10 @@ fn video_flow_1_adding_the_colour_effect_shows_a_ticked_chosen_row_and_its_contr
         "Invert",
         "Temperature",
         "Shutter",
+        "Blur",
+        "Sharpen",
+        "Bloom",
+        "Drop Shadow",
     ] {
         assert!(s.shows(kind), "{kind}");
     }
@@ -11330,6 +11955,162 @@ fn a_carts_hotkey_loads_its_cues() {
     assert_eq!(s.store().state(cue_id(201)).state, WireCueState::Loaded);
 }
 
+/// F7, which no command has, is a list's or a cart's hotkey like any key: with a list window in
+/// front too, in Edit and in Show Mode, and it moves no list on screen.
+#[test]
+fn f7_starts_a_list_or_loads_a_cart_with_a_list_window_in_front_in_edit_and_show_mode() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    s.click(strings::NEW_CART);
+    s.settle();
+    let cart = s.window().list;
+    let mut tile = common::cue(201, CueKind::Wait { duration: 9.0 });
+    tile.cart_position = Some(openlab_core::CartPosition { row: 0, column: 0 });
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: cart,
+            parent: None,
+            index: 0,
+        },
+        cue: tile,
+        auto_number: false,
+    });
+    let first = first_list_name(&s);
+    pick_list(&mut s, &first);
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    // A press in the list window gives it the keys.
+    let title = s.row_names()[2].clone();
+    let rows = all_at(&s, &title);
+    assert_eq!(rows.len(), 2, "the row is in both windows");
+    s.click_at(rows[1].center(), NONE);
+    s.settle();
+    let shown = (s.window().list, s.window().list_windows[0].list);
+    // A list goes on from its playhead, so its second cue starts at the second press.
+    for (owner, cues, does) in [
+        (other, [cue_id(101), cue_id(102)], WireCueState::Running),
+        (cart, [cue_id(201); 2], WireCueState::Loaded),
+    ] {
+        let mut triggers = settings_of(&s, owner).triggers;
+        triggers.hotkey = Some(openlab_core::Hotkey {
+            key: "f7".into(),
+            modifiers: openlab_core::Modifiers::default(),
+        });
+        triggers.hotkey_enabled = true;
+        s.edit(Command::SetCueListProperty {
+            id: owner,
+            property: openlab_core::CueProperty::Triggers { value: triggers },
+        });
+        for (show, cue) in [false, true].into_iter().zip(cues) {
+            let key = s.window().key;
+            s.h.state_mut()
+                .client
+                .tell(key, Request::SetShowMode { on: show });
+            s.settle();
+            assert_eq!(s.store().state(cue).state, WireCueState::Idle);
+            s.key(NONE, Key::F7);
+            s.settle();
+            assert_eq!(s.store().state(cue).state, does, "show mode {show}");
+            assert_eq!(
+                (s.window().list, s.window().list_windows[0].list),
+                shown,
+                "each window keeps its list"
+            );
+            s.key(NONE, Key::Escape);
+            s.key(NONE, Key::Escape);
+            s.until("quiet", |s| {
+                s.store().state(cue).state == WireCueState::Idle
+            });
+        }
+        let key = s.window().key;
+        s.h.state_mut()
+            .client
+            .tell(key, Request::SetShowMode { on: false });
+        s.settle();
+        let mut triggers = settings_of(&s, owner).triggers;
+        triggers.hotkey = None;
+        s.edit(Command::SetCueListProperty {
+            id: owner,
+            property: openlab_core::CueProperty::Triggers { value: triggers },
+        });
+    }
+}
+
+/// The menu of a list in the sidebar is the Mac's: Copy takes all its cues, Paste puts them at
+/// the end of the list clicked, whichever is shown, Cut asks and is one step of undo, Warnings
+/// counts the list's own and opens the page.
+#[test]
+fn a_lists_menu_in_the_sidebar_copies_pastes_cuts_and_counts_its_warnings() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = first_list_name(&s);
+    let main = s.window().list;
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: other,
+            parent: None,
+            index: 2,
+        },
+        cue: common::cue(103, CueKind::Start { target: None }),
+        auto_number: false,
+    });
+    let menu = |s: &mut Screen, list: &str| {
+        let at = s.h.get_by_role_and_label(Role::ListItem, list).rect();
+        s.right_click_at(at.center());
+    };
+    let name = |action| strings::action(action);
+    let off = |s: &Screen, item: &str| s.menu_item(item).accesskit_node().is_disabled();
+    let names = |s: &Screen, list| {
+        let cues = &s.store().list(list).unwrap().cues;
+        cues.iter().map(|c| c.name.clone()).collect::<Vec<_>>()
+    };
+
+    menu(&mut s, "Other");
+    assert!(off(&s, name(Action::Paste)), "nothing copied yet");
+    assert!(off(&s, name(Action::PasteProperties)));
+    assert!(!off(&s, name(Action::Cut)));
+    s.click(name(Action::Copy));
+    s.settle();
+    menu(&mut s, &first);
+    assert!(s.shows(&strings::list_warnings(0)));
+    s.click(name(Action::Paste));
+    s.paste();
+    s.settle();
+    assert_eq!(names(&s, main)[3..5], ["b 1", "b 2"]);
+    assert_eq!(names(&s, main).len(), 6);
+
+    // Cut asks as Delete does; the list goes, its cues are on the clipboard, one undo brings it back.
+    menu(&mut s, "Other");
+    s.click(name(Action::Cut));
+    assert!(s.shows(&strings::delete_list_title("Other")));
+    s.click(strings::CANCEL);
+    s.settle();
+    assert!(s.store().list(other).is_some());
+    menu(&mut s, "Other");
+    s.click(name(Action::Cut));
+    s.click(name(Action::Delete));
+    s.until("the list is gone", |s| s.store().list(other).is_none());
+    s.key(CTRL, Key::Z);
+    s.until("the list is back", |s| s.store().list(other).is_some());
+    assert_eq!(names(&s, other).len(), 3);
+
+    // Show Mode leaves what changes nothing.
+    let key = s.window().key;
+    s.h.state_mut()
+        .client
+        .tell(key, Request::SetShowMode { on: true });
+    s.settle();
+    menu(&mut s, "Other");
+    for action in [Action::Cut, Action::Paste, Action::Delete] {
+        assert!(off(&s, name(action)), "{action:?}");
+    }
+    assert!(!off(&s, name(Action::Copy)));
+    s.click(&strings::list_warnings(1));
+    s.settle();
+    assert!(s.window().warnings_open);
+}
+
 #[test]
 fn a_key_belongs_to_one_cue_list_or_key_map_row() {
     use openlab_app::strings::settings as page;
@@ -11933,4 +12714,622 @@ fn a_tiles_cue_has_its_release_box_on_with_no_key_and_the_button_let_go_stops_it
     s.settle();
     s.advance(0.1);
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+}
+
+// What a screen reader is told (UI-05), read from the tree the toolkit gives it. Each test is a flow:
+// a state, what the operator does, what they hear.
+
+/// What a cue's row or tile says after its title.
+fn said_of(s: &Screen, title: &str) -> String {
+    let rows = s.h.query_all_by_role(Role::ListItem);
+    let mut labels = rows.filter_map(|n| n.accesskit_node().label());
+    let own = labels.find_map(|l| {
+        let rest = l.strip_prefix(title)?.to_owned();
+        rest.starts_with([',', ';']).then_some(rest)
+    });
+    own.unwrap_or_else(|| panic!("no row for {title}"))
+}
+
+/// The node that is `title`'s row or tile.
+fn spoken_row<'t>(s: &'t Screen, title: &str) -> egui_kittest::Node<'t> {
+    let mut rows = s.h.query_all_by_role(Role::ListItem);
+    let is = |n: &egui_kittest::Node<'_>| {
+        let label = n.accesskit_node().label().unwrap_or_default();
+        let rest = label.strip_prefix(title);
+        rest.is_some_and(|r| r.is_empty() || r.starts_with([',', ';']))
+    };
+    rows.find(is)
+        .unwrap_or_else(|| panic!("no row for {title}"))
+}
+
+/// The name of what the reader is told has the focus.
+fn spoken_focus(s: &Screen) -> String {
+    let node = s.h.root().children_recursive();
+    let mut on = node.filter(|n| n.accesskit_node().is_focused());
+    on.next()
+        .and_then(|n| n.accesskit_node().label())
+        .unwrap_or_default()
+}
+
+/// Notes a notice that is not the one last heard: another place, or other words.
+fn listen(s: &Screen, heard: &mut Vec<(egui::accesskit::NodeId, String)>) {
+    for node in s.h.query_all_by_role(Role::Status) {
+        let node = node.accesskit_node();
+        let now = (node.locate().0, node.label().unwrap_or_default());
+        // The place not in use is hidden from the reader.
+        if !node.is_hidden() && heard.last() != Some(&now) {
+            heard.push(now);
+        }
+    }
+}
+
+fn words_of(heard: &[(egui::accesskit::NodeId, String)]) -> Vec<&str> {
+    heard.iter().map(|(_, words)| words.as_str()).collect()
+}
+
+/// Lets the toolkit's time pass, noting the notices.
+fn listen_for(s: &mut Screen, frames: usize, heard: &mut Vec<(egui::accesskit::NodeId, String)>) {
+    for _ in 0..frames {
+        s.frame();
+        listen(s, heard);
+    }
+}
+
+/// A list with a sound, a Fade on it, a Wait that is disarmed and flagged and an Audio cue with no
+/// file: each row says its number, name, state, type, target and the times that are not zero.
+#[test]
+fn a_row_says_its_cue_its_state_type_target_and_times() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["rain"], 62.5);
+    s.drop_files(&files);
+    s.until("its length", |s| {
+        let sound = s.window().rows.all()[0].cue;
+        s.store().durations.contains_key(&sound)
+    });
+    let sound = s.window().rows.all()[0].cue;
+    let title = s.row_names()[0].clone();
+    let set = |id, property| Command::SetCueProperty { id, property };
+    let kind = openlab_app::cues::new_cue("fade", s.store().workspace(), None);
+    let mut fade = common::cue(20, kind.unwrap().kind);
+    fade.kind.set_target(Some(sound));
+    let down = fade.id;
+    fade.name = "down".into();
+    fade.continue_mode = ContinueMode::AutoContinue;
+    fade.post_wait = 1.25;
+    s.add_waits(&[90.0]);
+    let list = s.window().list;
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index: 2,
+        },
+        cue: fade,
+        auto_number: false,
+    });
+    s.edit(set(sound, CueProperty::PreWait { value: 2.0 }));
+    let wait = s.window().rows.all()[1].cue;
+    s.edit(set(wait, CueProperty::Armed { value: false }));
+    s.edit(set(wait, CueProperty::Flagged { value: true }));
+    s.menu(strings::menu::CUES, "Audio");
+    let last = s.selected()[0].clone();
+    let empty = s.window().selection.one().unwrap();
+
+    let said = said_of(&s, &title);
+    for part in [
+        "; Audio, file rain.wav, ",
+        "pre-wait 2 seconds",
+        "duration 1 minute 2.5 seconds",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("post-wait"), "a zero is not said: {said}");
+    assert_eq!(
+        said_of(&s, "2 \u{b7} cue 2"),
+        ", disarmed, flagged; Wait, duration 1 minute 30 seconds"
+    );
+    let said = said_of(&s, "down");
+    assert!(said.contains(&format!("Fade, target {title}")), "{said}");
+    assert!(
+        said.contains("post-wait 1.25 seconds, Auto-continue"),
+        "{said}"
+    );
+    // Aimed at a patch with no name, it is called what the settings call that patch.
+    let patch = s.store().workspace().patches[0].id;
+    let property = openlab_core::PatchProperty::Name {
+        value: String::new(),
+    };
+    s.edit(Command::SetPatchProperty {
+        id: patch,
+        property,
+    });
+    let mut kind = s.store().cue(down).unwrap().kind.clone();
+    if let openlab_core::CueKind::Fade {
+        target_type,
+        target_patch,
+        ..
+    } = &mut kind
+    {
+        (*target_type, *target_patch) = (openlab_core::TargetType::Patch, Some(patch));
+    }
+    s.edit(set(down, CueProperty::Kind { value: kind }));
+    let said = said_of(&s, "down");
+    let untitled = format!("target {}", strings::settings::UNTITLED_PATCH);
+    assert!(said.contains(&untitled), "{said}");
+    let said = said_of(&s, &last);
+    assert!(said.starts_with(", broken"), "{said}");
+    let why = openlab_app::ui::cue_list::state_detail(s.store(), empty);
+    assert!(said.contains(why.unwrap().trim_end_matches('.')), "{said}");
+    assert!(said.contains("Audio, no file"), "{said}");
+}
+
+/// Standing by on the first of three cues, Down and GO: each time the reader is taken to the row chosen,
+/// which says what it is; the cue standing by and the selected ones are told apart.
+#[test]
+fn the_arrow_keys_speak_the_row_they_come_to_and_selected_is_not_standing_by() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(1)).center(), NONE);
+    s.settle();
+    assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(1))));
+    s.key(NONE, Key::ArrowDown);
+    assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(2))));
+    let selected = |s: &Screen, n| spoken_row(s, &row(n)).accesskit_node().is_selected();
+    assert_eq!(
+        (selected(&s, 1), selected(&s, 2)),
+        (Some(false), Some(true))
+    );
+    // GO plays it, and the reader goes on to the next with the playhead.
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert!(said_of(&s, &row(2)).starts_with(", playing;"));
+    assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(3))));
+
+    // Unlocked from it, a choice leaves the playhead: one row is selected, another stands by.
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::LockPlayhead { value: false },
+    });
+    s.key(NONE, Key::ArrowUp);
+    s.key(NONE, Key::ArrowUp);
+    assert!(spoken_focus(&s).starts_with(&format!("{};", row(1))));
+    assert_eq!(
+        (selected(&s, 1), selected(&s, 3)),
+        (Some(true), Some(false))
+    );
+    assert!(said_of(&s, &row(3)).starts_with(", standing by;"));
+    // Typing in a field, the reader is in the field.
+    s.key(NONE, Key::Q);
+    assert!(s.window().editing.is_some());
+    assert!(!spoken_focus(&s).starts_with(&row(1)));
+}
+
+/// A group of two: its row says it is open, those inside how deep they are; closed and opened by the
+/// reader, wherever the pointer is.
+#[test]
+fn a_group_says_whether_it_is_open_and_its_cues_how_deep_they_are() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(2)).center(), NONE);
+    s.click_at(s.row(&row(3)).center(), SHIFT);
+    s.settle();
+    s.menu(strings::menu::CUES, "Group");
+    s.key(NONE, Key::Escape);
+    let group = s.selected()[0].clone();
+    let open = |s: &Screen| spoken_row(s, &group).accesskit_node().data().is_expanded();
+    assert_eq!(open(&s), Some(true));
+    assert!(said_of(&s, &row(2)).ends_with(", level 2"));
+    assert!(!said_of(&s, &row(1)).contains("level"));
+    let fold = |s: &mut Screen, action| {
+        let target_node = spoken_row(s, &group).accesskit_node().locate().0;
+        s.h.event(Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            },
+        ));
+        s.settle();
+    };
+    fold(&mut s, egui::accesskit::Action::Collapse);
+    assert_eq!((open(&s), s.row_names().len()), (Some(false), 2));
+    fold(&mut s, egui::accesskit::Action::Expand);
+    assert_eq!((open(&s), s.row_names().len()), (Some(true), 4));
+    s.key(NONE, Key::ArrowLeft);
+    assert_eq!(open(&s), Some(false), "by the list's own key too");
+}
+
+/// Two thousand cues: the reader gets the rows in view alone, each with its place among them all, and
+/// is on the list itself while the chosen row is scrolled away.
+#[test]
+fn a_long_list_gives_the_reader_only_the_rows_in_view_and_their_places() {
+    let mut s = Screen::workspace();
+    for _ in 0..10 {
+        s.add_waits(&[1.0; 200]);
+    }
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    let rows = s.h.query_all_by_role(Role::ListItem).count();
+    assert!((5..60).contains(&rows), "{rows}");
+    let list = s.h.get_by_role(Role::ListBox);
+    assert_eq!(list.accesskit_node().size_of_set(), Some(2_000));
+    let named = list.accesskit_node().label().unwrap();
+    s.key(NONE, Key::ArrowDown);
+    let node = spoken_row(&s, "2 \u{b7} cue 2");
+    assert_eq!(node.accesskit_node().position_in_set(), Some(1));
+    let at = node.rect().center();
+    s.point(at);
+    for _ in 0..3 {
+        s.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Page,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, -2.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    for _ in 0..30 {
+        s.frame();
+    }
+    assert!(!s.shows("2 \u{b7} cue 2;"), "scrolled away");
+    assert_eq!(spoken_focus(&s), named);
+}
+
+/// The reader presses a row while the pointer rests on another's Target cell: the row is chosen and
+/// stands by, as by a click, and no file is asked for. Putting its own focus on a row chooses nothing,
+/// and Space and the arrows do what they did.
+#[test]
+fn a_readers_press_chooses_the_row_and_its_focus_changes_no_key() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 30.0);
+    s.drop_files(&files);
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let rows = s.row_names();
+    s.point(s.cell(&rows[0], Field::Target));
+    spoken_row(&s, &rows[2]).click_accesskit();
+    s.settle();
+    assert_eq!(s.selected(), [rows[2].clone()]);
+    assert_eq!(s.standby(), Some(rows[2].clone()));
+    spoken_row(&s, &rows[0]).click_accesskit();
+    s.settle();
+    assert_eq!(s.selected(), [rows[0].clone()]);
+    assert!(s.commands.is_empty() || s.h.state().question().is_none());
+
+    spoken_row(&s, &rows[3]).focus();
+    s.settle();
+    assert!(
+        spoken_focus(&s).starts_with(&rows[3]),
+        "the reader is there"
+    );
+    assert_eq!(s.standby(), Some(rows[0].clone()), "GO is where it was");
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(s.selected(), [rows[1].clone()]);
+    assert!(spoken_focus(&s).starts_with(&rows[1]));
+    spoken_row(&s, &rows[3]).focus();
+    s.settle();
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Running);
+    assert_eq!(s.store().active().count(), 1, "one GO");
+    s.key(NONE, Key::Escape);
+    s.advance(10.0);
+    assert!(!s.store().is_playing(), "Escape is the panic");
+}
+
+/// The GO button says what it fires and whether it can; pressed by the reader it is one GO, and the
+/// double-GO protection holds back the next as it does a click.
+#[test]
+fn go_says_the_cue_it_fires_and_a_readers_press_is_a_go_under_the_double_go_protection() {
+    let mut s = Screen::workspace();
+    let name = |s: &Screen| s.go_button().accesskit_node().label().unwrap();
+    assert_eq!(name(&s), format!("GO: {}", strings::NOTHING_STANDING_BY));
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::MinGoInterval { value: 5.0 },
+    });
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    assert_eq!(name(&s), "GO: 1 \u{b7} cue 1");
+    assert!(!s.go_button().accesskit_node().is_disabled());
+    s.go_button().click_accesskit();
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    assert_eq!(name(&s), "GO: 2 \u{b7} cue 2");
+    s.go_button().click_accesskit();
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);
+    assert_eq!(s.store().go_blocked, 1);
+    s.advance(5.0);
+    s.go_button().click_accesskit();
+    s.settle();
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Running);
+}
+
+/// The sidebar's transport buttons say when there is nothing to pause or resume, and a reader's
+/// press on each does what a click does.
+#[test]
+fn the_transport_buttons_say_whether_they_can_be_pressed_and_work_by_a_readers_press() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let [pause, resume, reset] =
+        [Action::PauseAll, Action::ResumeAll, Action::ResetAll].map(strings::action);
+    let on = |s: &Screen| {
+        [pause, resume, reset, strings::PANIC_ALL].map(|name| enabled(s, Role::Button, name))
+    };
+    let press = |s: &mut Screen, name: &str| {
+        s.h.get_by_role_and_label(Role::Button, name)
+            .click_accesskit();
+        s.settle();
+        s.advance(0.5);
+    };
+    let state = |s: &Screen| s.store().state(cue_id(1)).state;
+    assert_eq!(on(&s), [false, false, true, true]);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(on(&s), [true, false, true, true]);
+    press(&mut s, pause);
+    assert_eq!(state(&s), WireCueState::Paused);
+    assert_eq!(on(&s), [false, true, true, true]);
+    assert!(said_of(&s, "1 \u{b7} cue 1").starts_with(", paused;"));
+    press(&mut s, resume);
+    assert_eq!(state(&s), WireCueState::Running);
+    press(&mut s, reset);
+    assert_eq!(state(&s), WireCueState::Idle);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    press(&mut s, strings::PANIC_ALL);
+    s.advance(10.0);
+    assert!(!s.store().is_playing());
+}
+
+/// Show Mode and a file that goes are each told once; many files that go together are one notice; a
+/// cue that plays, is paused, resumed and stopped is none.
+#[test]
+fn a_cue_that_breaks_and_show_mode_are_told_once_and_a_playing_cue_never() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "c", "d"], 3.0);
+    s.drop_files(&files);
+    let cues: Vec<CueId> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    s.until("the files are read", |s| {
+        cues.iter().all(|c| s.store().durations.contains_key(c))
+    });
+    let title = s.row_names()[0].clone();
+    let mut heard = Vec::new();
+    s.key(NONE, Key::Space);
+    for _ in 0..8 {
+        s.advance(0.5);
+        listen(&s, &mut heard);
+    }
+    assert!(!s.store().is_playing(), "it played to its end");
+    assert_eq!(words_of(&heard), [""; 0]);
+
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    listen_for(&mut s, 5, &mut heard);
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    listen_for(&mut s, 5, &mut heard);
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    listen_for(&mut s, 5, &mut heard);
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    listen_for(&mut s, 5, &mut heard);
+    use strings::spoken as words;
+    let modes = [words::SHOW_MODE_ON, words::SHOW_MODE_OFF];
+    assert_eq!(words_of(&heard), [modes, modes].concat());
+
+    let media = |cue: CueId, name: &str| {
+        let value = Some(openlab_core::MediaRef::new(name));
+        Command::SetCueProperty {
+            id: cue,
+            property: CueProperty::Media { value },
+        }
+    };
+    heard.clear();
+    listen(&s, &mut heard);
+    heard.clear();
+    s.edit(media(cues[0], "gone.wav"));
+    s.until("it is broken", |s| !s.store().problems(cues[0]).is_empty());
+    let commands = (1..4).map(|n| media(cues[n], "gone too.wav")).collect();
+    s.edit(Command::Transaction { commands });
+    s.until("so are the others", |s| {
+        cues.iter().all(|c| !s.store().problems(*c).is_empty())
+    });
+    // The list has said it all by the time it is asked again.
+    for _ in 0..300 {
+        s.frame();
+        listen(&s, &mut heard);
+    }
+    let told = words_of(&heard);
+    assert_eq!(
+        told.last(),
+        Some(&words::many_broken(3).as_str()),
+        "{told:?}"
+    );
+    assert!(told.len() <= 2, "{told:?}");
+    assert!(
+        told.iter().all(|t| t.contains("broken")) && !title.is_empty(),
+        "{told:?}"
+    );
+}
+
+/// The engine stops and a new one takes the show up: each is told once, with what the card says.
+#[test]
+fn an_engine_lost_and_back_is_told_once_each() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let mut heard = Vec::new();
+    s.until("it says what came back", |s| {
+        listen(s, &mut heard);
+        s.has_engine_after(Some(info.pid)) && s.shows(strings::RESTARTED)
+    });
+    listen_for(&mut s, 200, &mut heard);
+    let told = words_of(&heard);
+    let (lost, _) =
+        strings::alarm(&openlab_app::supervisor::Alarm::EngineStopped { crashed: true });
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].starts_with(lost), "{told:?}");
+    assert!(told[1].starts_with(strings::RESTARTED), "{told:?}");
+}
+
+/// A cart: a tile says its cue and state, an empty one its place; the reader's press chooses a tile and
+/// its start button plays it.
+#[test]
+fn a_tile_says_its_cue_and_state_and_starts_by_a_readers_press() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    drop_sound(&mut s, "two", 10.0, 1, 2);
+    let (one, two) = (tile_title(&s, 1, 1), tile_title(&s, 1, 2));
+    s.until("its length", |s| said_of(s, &one).contains("duration"));
+    let said = said_of(&s, &one);
+    assert_eq!(said, "; Audio, file one.wav, duration 10 seconds");
+    assert!(s.shows(&strings::empty_tile(2, 1)));
+    spoken_row(&s, &one).click_accesskit();
+    s.settle();
+    assert_eq!(s.selected(), std::slice::from_ref(&one));
+    assert!(spoken_focus(&s).starts_with(&one));
+    s.h.get_by_label(&strings::start_tile(&two))
+        .click_accesskit();
+    s.settle();
+    s.advance(0.5);
+    let said = said_of(&s, &two);
+    assert!(said.starts_with(", playing;"), "{said}");
+    assert!(said_of(&s, &one).starts_with(';'));
+    assert_eq!(s.selected(), [one]);
+}
+
+/// A question is open over the list, then over a cart: a reader's press on a row, on GO, on the
+/// sidebar's Reset and on a tile's start button does nothing, as a mouse's does; the question's own
+/// button works, and then the row is chosen.
+#[test]
+fn a_readers_press_under_a_question_does_nothing() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(1)).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    assert_eq!(s.standby(), Some(row(2)));
+    let ask = |s: &mut Screen| {
+        s.menu(strings::menu::HELP, strings::HELP_ITEM);
+        s.until("the question", |s| s.h.state().question().is_some());
+    };
+    ask(&mut s);
+    spoken_row(&s, &row(3)).click_accesskit();
+    s.settle();
+    s.go_button().click_accesskit();
+    s.settle();
+    let reset = strings::action(Action::ResetAll);
+    let press = |s: &mut Screen, name: &str| {
+        s.h.get_by_role_and_label(Role::Button, name)
+            .click_accesskit();
+        s.settle();
+    };
+    press(&mut s, reset);
+    assert_eq!(s.standby(), Some(row(2)), "GO fires what it did");
+    assert_eq!(
+        s.store().active().count(),
+        1,
+        "nothing fired, nothing reset"
+    );
+    press(&mut s, strings::OK);
+    assert!(
+        s.h.state().question().is_none(),
+        "the question's own button"
+    );
+    spoken_row(&s, &row(3)).click_accesskit();
+    s.settle();
+    assert_eq!(s.standby(), Some(row(3)));
+    press(&mut s, reset);
+
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart is shown", |s| shown_is_cart(s));
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    let start = strings::start_tile(&tile_title(&s, 1, 1));
+    ask(&mut s);
+    press(&mut s, &start);
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+}
+
+/// The reader's focus is on a sound's row and the mouse rests in the Target column: Return is the row's,
+/// and no file is asked for or replaced.
+#[test]
+fn return_on_a_row_the_reader_is_on_asks_for_no_file() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "other"], 3.0);
+    s.drop_files(&files[..2]);
+    let rows = s.row_names();
+    let media = |s: &Screen| {
+        let cue = s.window().rows.all()[1].cue;
+        s.store().cue(cue).unwrap().kind.media().cloned()
+    };
+    let before = media(&s);
+    s.click_at(s.row(&rows[0]).center(), NONE);
+    s.settle();
+    s.picks.borrow_mut().push_back(files[2].clone());
+    s.point(s.cell(&rows[1], Field::Target));
+    spoken_row(&s, &rows[1]).focus();
+    s.settle();
+    s.key(NONE, Key::Enter);
+    assert_eq!(s.picks.borrow().len(), 1, "no file was asked for");
+    assert_eq!(media(&s), before);
+    assert_eq!(s.selected(), [rows[1].clone()], "the row is chosen");
+}
+
+/// The reader's focus is on GO: Down goes to the next cue and takes the reader to its row, never to a
+/// button beside GO, so Return after it makes and fires nothing.
+#[test]
+fn down_with_the_reader_on_go_takes_it_to_the_row_and_to_no_button() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(1)).center(), NONE);
+    s.settle();
+    s.go_button().focus();
+    s.settle();
+    assert!(spoken_focus(&s).starts_with("GO: "));
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(s.standby(), Some(row(2)));
+    assert!(
+        spoken_focus(&s).starts_with(&row(2)),
+        "{}",
+        spoken_focus(&s)
+    );
+    let rows = s.row_names();
+    s.key(NONE, Key::Enter);
+    assert_eq!(s.row_names(), rows, "no group is made");
+    assert_eq!(s.store().active().count(), 0);
+}
+
+/// Everything in a workspace window that can be pressed has a name.
+#[test]
+fn whatever_can_be_pressed_has_a_name() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    let nameless: Vec<String> = (s.h.root().children_recursive())
+        .filter(|n| {
+            let node = n.accesskit_node();
+            let pressed = node.data().supports_action(egui::accesskit::Action::Click);
+            pressed && !node.is_hidden() && node.label().is_none() && node.value().is_none()
+        })
+        .map(|n| format!("{:?} {:?}", n.accesskit_node().role(), n.rect()))
+        .collect();
+    assert_eq!(nameless, [""; 0]);
 }

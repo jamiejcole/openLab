@@ -40,6 +40,7 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - `AuditionChanged` marks a cue that runs or is previewed as an audition, a preview that a panic is fading out too, until it is silent. `audition_runs` lists the auditions' runs with their outputs.
 - A cue an auditioned Load cue has loaded shows nothing and stays loaded until it is auditioned, reset, stopped by Stop All or a panic, or started in the show.
 - A binary that does not start or load a run says so with `AuditionRefused { why }` (no window for its picture, or as many auditions as there may be): the cue is skipped as for `StartFailed`. The notice is `AuditionRefused`.
+- With `AuditionLimit::Card` (the graphics card cannot keep up) it ends a run or preview under way, or its pre-wait, as a lost device does: no continue, follow or next child comes of it. A Fade under way on it, and on nothing else that plays, ends too (`end_fades_of`).
 - `audition_output_problems` tells the rows whose chosen patch cannot play, before anything is auditioned there; the binary warns of them while always audition is on.
 - A failed audition ends (`AuditionFailed`), is not shown broken or left paused by a lost device, and can be tried again. No played colour, playlist mark or problem is reported for one.
 - Live fade preview acts on the show's runs only.

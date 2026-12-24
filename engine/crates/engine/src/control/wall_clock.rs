@@ -4,13 +4,18 @@
 //! into the computer's local time with the zone's offset ([`LocalZone`]), and lets each doc's
 //! [`WallClockWatch`] say which cues to start; they start as a hotkey starts them (a `start`
 //! transport action: second-trigger rules, the playhead does not move). What the watch passes
-//! over (a sleep, a stalled loop, the clock set) is logged, never started late.
+//! over (a sleep, a stalled loop, the clock set) or no engine was there for (this one opened the
+//! workspace after another went) is logged and listed in Warnings, never started late.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
-use openlab_core::{CueId, CueListId, SampleTime, WallClockJump, WallClockWatch, WallTime};
+use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange, WireWarning};
+use openlab_core::{
+    CueId, CueListId, SampleTime, WallClockJump, WallClockTrigger, WallClockWatch, WallTime,
+    Weekday,
+};
 
 use super::fire::Fired;
 use super::{DocCx, Engine, notice};
@@ -21,8 +26,11 @@ use super::{DocCx, Engine, notice};
 const AHEAD_SECS: i64 = 4;
 /// How often the system zone's offsets are worked out again.
 const REFRESH: Duration = Duration::from_millis(250);
-/// Most cues a passed-over step names one by one in the log and notices (the rest are counted).
-const MISSED_LOGGED: usize = 20;
+/// Most cues and lists the log and the Warnings list each name one by one as not started at their
+/// time (the rest are counted).
+const MISSED_NAMED: usize = 20;
+/// How long a time passed over stays in the Warnings list if nothing ends it before.
+const MISSED_SHOWN_SECS: i64 = 86_400;
 /// How long the local time may be unknown before a doc with a trigger on raises a notice (the
 /// zone's first lookup takes a moment at start).
 const UNKNOWN_NOTICE_SECS: i64 = 2;
@@ -143,9 +151,32 @@ impl Engine {
     }
 }
 
+/// What starts itself at a time of day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Missed {
+    Cue(CueId),
+    List(CueListId),
+}
+
+/// A time of day that passed without starting its cue or list, as the Warnings list shows it: until
+/// it is started, its trigger is changed or a day has passed since it was told.
+#[derive(Clone, Debug)]
+pub(super) struct MissedTime {
+    what: Missed,
+    /// The local second it was due, and the one it was told.
+    due: i64,
+    told: i64,
+    trigger: WallClockTrigger,
+    why: &'static str,
+}
+
+const NOT_FOLLOWED: &str = "its time passed while the clock was not followed (asleep, held up, \
+                            set, or skipped by a time change)";
+const NO_ENGINE: &str = "its time passed while the engine was being replaced";
+
 impl DocCx<'_> {
     /// The cues whose wall-clock time this wake reached start; what the clock passed over is
-    /// logged and raised as a notice for each cue missed. While the local time is not known no
+    /// logged and listed in Warnings. While the local time is not known no
     /// trigger fires, the first time known after is a fresh start (nothing caught up), and a
     /// doc with a trigger on raises a notice once the time has been unknown
     /// [`UNKNOWN_NOTICE_SECS`].
@@ -170,18 +201,34 @@ impl DocCx<'_> {
                 Some(SOURCE.to_owned()),
             );
         }
+        let at = WallTime { utc, local };
+        let watched = self.doc.wall_clock_watched.take();
         let step = {
             let ws = self.doc.model.ws();
-            self.doc.wall_clock.advance(ws, WallTime { utc, local })
+            match watched {
+                Some(watched) => self.doc.wall_clock.take_over(ws, watched, at),
+                None => self.doc.wall_clock.advance(ws, at),
+            }
         };
+        let missed = step.missed.len() + step.missed_lists.len();
         if let Some(jump) = step.jump {
-            self.log_jump(&jump, step.missed.len() + step.missed_lists.len());
+            self.log_jump(&jump, missed);
         }
-        for &list in step.missed_lists.iter().take(MISSED_LOGGED) {
-            self.wall_clock_missed(self.list_label(list), None);
+        if missed > 0 {
+            let why = if watched.is_some() {
+                self.log_no_engine(missed);
+                NO_ENGINE
+            } else {
+                NOT_FOLLOWED
+            };
+            let lists = step.missed_lists.iter().map(|&(l, d)| (Missed::List(l), d));
+            let cues = step.missed.iter().map(|&(c, d)| (Missed::Cue(c), d));
+            self.note_missed(lists.chain(cues).collect(), local, why);
         }
-        for &cue in step.missed.iter().take(MISSED_LOGGED) {
-            self.wall_clock_missed(self.cue_label(cue), Some(cue));
+        let old = |m: &MissedTime| local.saturating_sub(m.told) >= MISSED_SHOWN_SECS;
+        if self.doc.missed_times.iter().any(old) {
+            self.doc.missed_times.retain(|m| !old(m));
+            self.doc.warnings_dirty = true;
         }
         if step.start_lists.is_empty() && step.start.is_empty() {
             return;
@@ -226,25 +273,106 @@ impl DocCx<'_> {
         self.runtime(changes);
     }
 
-    /// A cue or list (`label`) whose time the clock passed over: a warning in the log and a notice the operator
-    /// sees.
-    fn wall_clock_missed(&mut self, label: String, cue: Option<CueId>) {
-        let message = format!(
-            "time of day: {label} was not started: its time passed while the clock was not \
-             followed (asleep, held up, set, or skipped by a time change)"
-        );
+    /// Times of day that passed without starting what they start: a warning in the log for each of the
+    /// first, and all of them for the Warnings list.
+    fn note_missed(&mut self, missed: Vec<(Missed, i64)>, told: i64, why: &'static str) {
+        for &(what, due) in missed.iter().take(MISSED_NAMED) {
+            let cue = match what {
+                Missed::Cue(cue) => Some(cue),
+                Missed::List(_) => None,
+            };
+            let message = self.missed_text(what, due, why);
+            self.record(
+                LogKind::Trigger,
+                LogLevel::Warn,
+                message,
+                cue,
+                Some(SOURCE.to_owned()),
+            );
+        }
+        let again: HashSet<Missed> = missed.iter().map(|(what, _)| *what).collect();
+        self.doc.missed_times.retain(|m| !again.contains(&m.what));
+        for (what, due) in missed {
+            if let Some(trigger) = self.time_of_day(what).cloned() {
+                self.doc.missed_times.push(MissedTime {
+                    what,
+                    due,
+                    told,
+                    trigger,
+                    why,
+                });
+            }
+        }
+        self.doc.warnings_dirty = true;
+    }
+
+    /// The trigger of `what`; `None` once it is gone from the workspace.
+    fn time_of_day(&self, what: Missed) -> Option<&WallClockTrigger> {
+        let ws = self.doc.model.ws();
+        match what {
+            Missed::Cue(cue) => (self.doc.media.index().locate(ws, cue))
+                .or_else(|| ws.find_cue(cue))
+                .map(|c| &c.triggers.wall_clock),
+            Missed::List(list) => (ws.cue_lists.iter())
+                .find(|l| l.id == list)
+                .map(|l| &l.settings.triggers.wall_clock),
+        }
+    }
+
+    /// When it was due comes first: a long name is what a notice cut to its length loses.
+    fn missed_text(&self, what: Missed, due: i64, why: &str) -> String {
+        let label = match what {
+            Missed::Cue(cue) => self.cue_label(cue),
+            Missed::List(list) => self.list_label(list),
+        };
+        let day = Weekday::of_day(due.div_euclid(86_400));
+        format!(
+            "due at {} on {day:?}, {label} was not started: {why}",
+            clock_text(due)
+        )
+    }
+
+    /// The times of day passed over that nothing has made up for yet.
+    pub(super) fn missed_time_warnings(&mut self, list: &mut Vec<WireWarning>) {
+        let mut missed = std::mem::take(&mut self.doc.missed_times);
+        missed.retain(|m| self.time_of_day(m.what) == Some(&m.trigger));
+        for m in missed.iter().take(MISSED_NAMED) {
+            let cue = match m.what {
+                Missed::Cue(cue) => Some(cue),
+                Missed::List(_) => None,
+            };
+            let text = self.missed_text(m.what, m.due, m.why);
+            list.push(notice("wall_clock_missed", text, cue));
+        }
+        let more = missed.len().saturating_sub(MISSED_NAMED);
+        if more > 0 {
+            list.push(notice(
+                "wall_clock_missed_more",
+                format!("{more} more cue(s) or list(s) were not started at their time of day"),
+                None,
+            ));
+        }
+        self.doc.missed_times = missed;
+    }
+
+    /// `what` is started, by whatever: that its time of day did not is news no more.
+    pub(super) fn missed_time_made_up(&mut self, what: Missed) {
+        let before = self.doc.missed_times.len();
+        self.doc.missed_times.retain(|m| m.what != what);
+        self.doc.warnings_dirty |= self.doc.missed_times.len() != before;
+    }
+
+    fn log_no_engine(&mut self, missed: usize) {
         self.record(
             LogKind::Trigger,
             LogLevel::Warn,
-            message.clone(),
-            cue,
+            format!(
+                "{missed} time-of-day trigger(s) fell due while the engine was being replaced: \
+                 they are not started late"
+            ),
+            None,
             Some(SOURCE.to_owned()),
         );
-        let changes = vec![RuntimeChange::Warning {
-            warning: notice("wall_clock_missed", message, cue),
-        }];
-        self.observe_changes(&changes);
-        self.runtime(changes);
     }
 
     fn wall_clock_starts_list(&mut self, list: CueListId, local: i64) {

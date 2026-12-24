@@ -334,8 +334,10 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         try await super.setUp()
         keyDoc = try XCTUnwrap(app.windows.keys.first)
         app.menuChords = { [] }
-        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
-        app.isRecordingKey = { [unowned self] in wc.window?.firstResponder is HotkeyRecorder }
+        app.isTextEditing = { [unowned self] in
+            (app.windows.values.first?.window?.firstResponder as? NSText)?.isEditable == true
+        }
+        app.isRecordingKey = { [unowned self] in app.windows.values.first?.window?.firstResponder is HotkeyRecorder }
         second = try await addList("Second")
         wait = try await addWait(to: second)
     }

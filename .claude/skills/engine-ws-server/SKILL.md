@@ -57,7 +57,7 @@ Each client has a bounded queue (`CLIENT_QUEUE`, 1024). The fan-out task encodes
 - A test that must not depend on the machine's speed sends each ping itself (`ServerConfig::ping_on`, `test-support` builds only).
 
 ## Tap for OSC
-The fan-out task also offers every doc's `model_changed`, `runtime`, `document`, `snapshot` and `closed`, tagged by doc, plus the `workspaces` list, to the OSC task through a bounded **tap** (`hub::Tap`). A full tap marks the OSC task lagged; it then rebuilds every copy as a lagged client would. A bind failure for the OSC ports leaves OSC off and the WebSocket server starting normally.
+The fan-out task also offers every doc's `model_changed`, `runtime`, `document`, `video_outputs`, `snapshot` and `closed`, tagged by doc, plus the `workspaces` list, to the OSC task through a bounded **tap** (`hub::Tap`). A full tap marks the OSC task lagged; it then rebuilds every copy as a lagged client would. A bind failure for the OSC ports leaves OSC off and the WebSocket server starting normally.
 
 ## Client contract (lives in `docs/protocol.md`)
 The client-visible rules above (held `result`, `result.revision` ahead of the model means request a `snapshot`, never pipeline snapshot requests, results may reorder, gaps are forwarded, reserved id) are client obligations; if you change one, change `docs/protocol.md` and the Swift client (`EngineClient`) in the same commit.
