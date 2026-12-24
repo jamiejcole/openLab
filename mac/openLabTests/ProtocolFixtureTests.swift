@@ -789,8 +789,9 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
         XCTAssertTrue(state.askFirst)
         XCTAssertEqual(state.asking.map(\.name), ["Production desk"])
-        guard case .joinWaiting(let join, let host) = try ServerMessage.decode(
-            try Fixtures.text("server", "join_waiting"))
+        guard
+            case .joinWaiting(let join, let host) = try ServerMessage.decode(
+                try Fixtures.text("server", "join_waiting"))
         else { return XCTFail("join_waiting") }
         XCTAssertEqual(join, 7)
         XCTAssertEqual(host, "Booth")
@@ -805,8 +806,9 @@ final class ProtocolFixtureTests: XCTestCase {
             if case .playhead(_, _, let rev, _, let by) = change, rev == 9 { return .some(by) } else { return nil }
         }
         XCTAssertEqual(movers, [.you, .person(3)])
-        guard case .transport(_, .goSeen(_, .at(let cue?, let rev), false)) = try JSONDecoder().decode(
-            ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen").utf8)),
+        guard
+            case .transport(_, .goSeen(_, .at(let cue?, let rev), false)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen").utf8)),
             case .transport(_, .goSeen(_, .after(let request), true)) = try JSONDecoder().decode(
                 ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen_audition").utf8))
         else { return XCTFail("go_seen") }
