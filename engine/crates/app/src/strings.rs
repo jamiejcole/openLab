@@ -571,8 +571,11 @@ pub fn copied(copied: u64, failed: u64) -> String {
 
 // The sidebar
 pub const NEW_LIST: &str = "New List";
-pub const RENAME: &str = "Rename...";
-pub const DELETE_LIST: &str = "Delete List...";
+pub const RENAME: &str = "Rename List\u{2026}";
+pub const DELETE_LIST: &str = "Delete";
+pub fn list_warnings(count: usize) -> String {
+    format!("Warnings ({count})")
+}
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const PANIC_CUE: &str = "Fade out and stop";

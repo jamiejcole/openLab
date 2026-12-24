@@ -11273,6 +11273,162 @@ fn a_carts_hotkey_loads_its_cues() {
     assert_eq!(s.store().state(cue_id(201)).state, WireCueState::Loaded);
 }
 
+/// F7, which no command has, is a list's or a cart's hotkey like any key: with a list window in
+/// front too, in Edit and in Show Mode, and it moves no list on screen.
+#[test]
+fn f7_starts_a_list_or_loads_a_cart_with_a_list_window_in_front_in_edit_and_show_mode() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    s.click(strings::NEW_CART);
+    s.settle();
+    let cart = s.window().list;
+    let mut tile = common::cue(201, CueKind::Wait { duration: 9.0 });
+    tile.cart_position = Some(openlab_core::CartPosition { row: 0, column: 0 });
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: cart,
+            parent: None,
+            index: 0,
+        },
+        cue: tile,
+        auto_number: false,
+    });
+    let first = first_list_name(&s);
+    pick_list(&mut s, &first);
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    // A press in the list window gives it the keys.
+    let title = s.row_names()[2].clone();
+    let rows = all_at(&s, &title);
+    assert_eq!(rows.len(), 2, "the row is in both windows");
+    s.click_at(rows[1].center(), NONE);
+    s.settle();
+    let shown = (s.window().list, s.window().list_windows[0].list);
+    // A list goes on from its playhead, so its second cue starts at the second press.
+    for (owner, cues, does) in [
+        (other, [cue_id(101), cue_id(102)], WireCueState::Running),
+        (cart, [cue_id(201); 2], WireCueState::Loaded),
+    ] {
+        let mut triggers = settings_of(&s, owner).triggers;
+        triggers.hotkey = Some(openlab_core::Hotkey {
+            key: "f7".into(),
+            modifiers: openlab_core::Modifiers::default(),
+        });
+        triggers.hotkey_enabled = true;
+        s.edit(Command::SetCueListProperty {
+            id: owner,
+            property: openlab_core::CueProperty::Triggers { value: triggers },
+        });
+        for (show, cue) in [false, true].into_iter().zip(cues) {
+            let key = s.window().key;
+            s.h.state_mut()
+                .client
+                .tell(key, Request::SetShowMode { on: show });
+            s.settle();
+            assert_eq!(s.store().state(cue).state, WireCueState::Idle);
+            s.key(NONE, Key::F7);
+            s.settle();
+            assert_eq!(s.store().state(cue).state, does, "show mode {show}");
+            assert_eq!(
+                (s.window().list, s.window().list_windows[0].list),
+                shown,
+                "each window keeps its list"
+            );
+            s.key(NONE, Key::Escape);
+            s.key(NONE, Key::Escape);
+            s.until("quiet", |s| {
+                s.store().state(cue).state == WireCueState::Idle
+            });
+        }
+        let key = s.window().key;
+        s.h.state_mut()
+            .client
+            .tell(key, Request::SetShowMode { on: false });
+        s.settle();
+        let mut triggers = settings_of(&s, owner).triggers;
+        triggers.hotkey = None;
+        s.edit(Command::SetCueListProperty {
+            id: owner,
+            property: openlab_core::CueProperty::Triggers { value: triggers },
+        });
+    }
+}
+
+/// The menu of a list in the sidebar is the Mac's: Copy takes all its cues, Paste puts them at
+/// the end of the list clicked, whichever is shown, Cut asks and is one step of undo, Warnings
+/// counts the list's own and opens the page.
+#[test]
+fn a_lists_menu_in_the_sidebar_copies_pastes_cuts_and_counts_its_warnings() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = first_list_name(&s);
+    let main = s.window().list;
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: other,
+            parent: None,
+            index: 2,
+        },
+        cue: common::cue(103, CueKind::Start { target: None }),
+        auto_number: false,
+    });
+    let menu = |s: &mut Screen, list: &str| {
+        let at = s.h.get_by_role_and_label(Role::ListItem, list).rect();
+        s.right_click_at(at.center());
+    };
+    let name = |action| strings::action(action);
+    let off = |s: &Screen, item: &str| s.menu_item(item).accesskit_node().is_disabled();
+    let names = |s: &Screen, list| {
+        let cues = &s.store().list(list).unwrap().cues;
+        cues.iter().map(|c| c.name.clone()).collect::<Vec<_>>()
+    };
+
+    menu(&mut s, "Other");
+    assert!(off(&s, name(Action::Paste)), "nothing copied yet");
+    assert!(off(&s, name(Action::PasteProperties)));
+    assert!(!off(&s, name(Action::Cut)));
+    s.click(name(Action::Copy));
+    s.settle();
+    menu(&mut s, &first);
+    assert!(s.shows(&strings::list_warnings(0)));
+    s.click(name(Action::Paste));
+    s.paste();
+    s.settle();
+    assert_eq!(names(&s, main)[3..5], ["b 1", "b 2"]);
+    assert_eq!(names(&s, main).len(), 6);
+
+    // Cut asks as Delete does; the list goes, its cues are on the clipboard, one undo brings it back.
+    menu(&mut s, "Other");
+    s.click(name(Action::Cut));
+    assert!(s.shows(&strings::delete_list_title("Other")));
+    s.click(strings::CANCEL);
+    s.settle();
+    assert!(s.store().list(other).is_some());
+    menu(&mut s, "Other");
+    s.click(name(Action::Cut));
+    s.click(name(Action::Delete));
+    s.until("the list is gone", |s| s.store().list(other).is_none());
+    s.key(CTRL, Key::Z);
+    s.until("the list is back", |s| s.store().list(other).is_some());
+    assert_eq!(names(&s, other).len(), 3);
+
+    // Show Mode leaves what changes nothing.
+    let key = s.window().key;
+    s.h.state_mut()
+        .client
+        .tell(key, Request::SetShowMode { on: true });
+    s.settle();
+    menu(&mut s, "Other");
+    for action in [Action::Cut, Action::Paste, Action::Delete] {
+        assert!(off(&s, name(action)), "{action:?}");
+    }
+    assert!(!off(&s, name(Action::Copy)));
+    s.click(&strings::list_warnings(1));
+    s.settle();
+    assert!(s.window().warnings_open);
+}
+
 #[test]
 fn a_key_belongs_to_one_cue_list_or_key_map_row() {
     use openlab_app::strings::settings as page;

@@ -88,6 +88,10 @@ pub enum Do {
     Reveal(CueId),
     /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
     ChooseCue(CueId),
+    /// Copies every cue of a list, chosen or not.
+    CopyList(CueListId),
+    /// Pastes the copied cues at the end of a list, shown or not.
+    PasteIntoList(CueListId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
     /// Asks for a file or folder, and what to do with it.
@@ -246,6 +250,8 @@ pub struct Window {
     pub grid_refusal: Option<GridRefusal>,
     /// The clipboard was asked for in this frame, at this time, for Paste Properties.
     pub paste_properties: Option<(u64, f64)>,
+    /// As `paste_properties`, for a paste at the end of this list from its menu in the sidebar.
+    pub paste_into: Option<(u64, f64, CueListId)>,
     /// The playhead the selection was last brought to.
     pub(super) followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
@@ -363,6 +369,7 @@ impl Window {
             grid_asked: None,
             grid_refusal: None,
             paste_properties: None,
+            paste_into: None,
             followed: None,
             head_removed: false,
             playhead_asked: HashMap::new(),

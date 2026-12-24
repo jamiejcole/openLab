@@ -10,6 +10,7 @@ use eframe::egui::{
 use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
+use crate::ui::actions::Action;
 use crate::ui::controls::{self, Size};
 use crate::ui::cue_list::{self, clipped, cue_mark};
 use crate::ui::icons;
@@ -363,34 +364,60 @@ pub fn can_remove(store: &Store, list: CueListId) -> bool {
         || lists.iter().any(|l| !l.is_cart() && l.id != list)
 }
 
+/// A list's or cart's menu, as the Mac's: its name, Rename under Edit (its flag, colour and arming
+/// are the inspector's), its window, the clipboard, Delete, and its warnings counted.
 fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, editable: bool) {
-    let removable = can_remove(&view.doc.store, list);
-    if ui.button(strings::OPEN_IN_WINDOW).clicked() {
-        view.win.open_list_window(list);
-        ui.close();
-    }
-    ui.separator();
-    ui.add_enabled_ui(editable, |ui| {
-        if ui.button(strings::RENAME).clicked() {
-            ask(view, Kind::RenameList { list }, name.to_owned());
+    let store = &view.doc.store;
+    let removable = editable && can_remove(store, list);
+    let inside = store.index().list_order(list);
+    let count = inside.len();
+    let warnings = crate::ui::warnings::rows(store)
+        .iter()
+        .filter(|row| row.cue.is_some_and(|cue| inside.contains(&cue)))
+        .count();
+    controls::menu_rows(ui);
+    let item = |ui: &mut Ui, title: &str, on: bool| {
+        let clicked = ui.add_enabled(on, egui::Button::new(title)).clicked();
+        if clicked {
             ui.close();
         }
-        let delete = egui::Button::new(strings::DELETE_LIST);
-        if ui.add_enabled(removable, delete).clicked() {
-            let cues = view.doc.store.index().list_order(list).len();
-            ask(
-                view,
-                Kind::DeleteList {
-                    list,
-                    name: name.to_owned(),
-                    cues,
-                    last: view.doc.shares_editing(),
-                },
-                String::new(),
-            );
-            ui.close();
+        clicked
+    };
+    item(ui, name, false);
+    controls::submenu(ui, strings::ROW_EDIT, |ui| {
+        controls::menu_rows(ui);
+        if item(ui, strings::RENAME, editable) {
+            ask(view, Kind::RenameList { list }, name.to_owned());
         }
     });
+    if item(ui, strings::OPEN_IN_WINDOW, true) {
+        view.win.open_list_window(list);
+    }
+    controls::menu_separator(ui);
+    let cut = item(ui, strings::action(Action::Cut), removable && count > 0);
+    if item(ui, strings::action(Action::Copy), count > 0) {
+        view.out.push(Do::CopyList(list));
+    }
+    if item(ui, strings::action(Action::Paste), view.copied && editable) {
+        view.out.push(Do::PasteIntoList(list));
+    }
+    // A list has no cue properties of its own to paste onto.
+    item(ui, strings::action(Action::PasteProperties), false);
+    if item(ui, strings::DELETE_LIST, removable) || cut {
+        let last = view.doc.shares_editing();
+        let kind = Kind::DeleteList {
+            list,
+            name: name.to_owned(),
+            cues: count,
+            last,
+            cut,
+        };
+        ask(view, kind, String::new());
+    }
+    controls::menu_separator(ui);
+    if item(ui, &strings::list_warnings(warnings), true) {
+        view.act(Action::Warnings);
+    }
 }
 
 fn ask(view: &mut View<'_>, kind: Kind, text: String) {

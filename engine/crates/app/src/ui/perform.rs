@@ -44,6 +44,18 @@ impl App {
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
+                Do::CopyList(list) => {
+                    self.copy_list(ctx, key, list);
+                }
+                Do::PasteIntoList(list) => {
+                    let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+                    let now = self.now();
+                    if let Some(window) = self.window_mut(key) {
+                        window.paste_properties = None;
+                        window.paste_into = Some((frame, now, list));
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                }
                 Do::ActIn(id, action) => self.in_list_window(ctx, key, id, |app, ctx, key| {
                     app.act(ctx, Some(key), action);
                 }),
@@ -356,11 +368,16 @@ impl App {
                 // An empty clipboard sends no text: what was asked of it is not of the next paste.
                 let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
                 let now = self.now();
-                let asked = self.window_mut(key).and_then(|w| w.paste_properties.take());
-                if asked.is_some_and(|(at, since)| {
-                    frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT
-                }) {
+                let (asked, into) = self.window_mut(key).map_or((None, None), |w| {
+                    (w.paste_properties.take(), w.paste_into.take())
+                });
+                let current =
+                    |at: u64, since: f64| frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT;
+                if asked.is_some_and(|(at, since)| current(at, since)) {
                     self.paste_properties(key, &text);
+                } else if let Some((.., list)) = into.filter(|(at, since, _)| current(*at, *since))
+                {
+                    self.paste_into(key, list, &text);
                 } else {
                     self.paste(key, &text);
                 }
@@ -368,6 +385,7 @@ impl App {
             Press::PasteProperties(text) => {
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = None;
+                    window.paste_into = None;
                 }
                 self.paste_properties(key, &text);
             }
@@ -742,6 +760,28 @@ impl App {
         }
     }
 
+    /// Pastes at the end of a list, shown or not: nothing is selected by it, as on the Mac.
+    fn paste_into(&mut self, key: DocKey, list: CueListId, text: &str) {
+        if self.locked(key) {
+            return;
+        }
+        let Some(doc) = self.doc(key) else {
+            return;
+        };
+        if cues::is_foreign_files(&doc.store, text) {
+            self.say(key, strings::collab::PASTE_FILES);
+            return;
+        }
+        // The list may have gone while its cues were asked for.
+        if doc.store.list(list).is_none() {
+            return;
+        }
+        match cues::paste(&doc.store, list, &[], text, None) {
+            Some((command, ..)) => self.edit(key, command, None),
+            None => self.say(key, strings::NOTHING_TO_PASTE),
+        }
+    }
+
     /// Asks which properties of the copied cue go onto the selected cues.
     fn paste_properties(&mut self, key: DocKey, text: &str) {
         if self.locked(key) {
@@ -781,9 +821,18 @@ impl App {
 
     fn copy(&mut self, ctx: &Context, key: DocKey) -> bool {
         let selected = self.selected(key);
-        let text = self
-            .doc(key)
-            .and_then(|doc| cues::copy(&doc.store, &selected));
+        self.copy_cues(ctx, key, &selected)
+    }
+
+    fn copy_list(&mut self, ctx: &Context, key: DocKey, list: CueListId) -> bool {
+        let list = self.doc(key).and_then(|doc| doc.store.list(list));
+        let cues: Vec<CueId> =
+            list.map_or_else(Vec::new, |l| l.cues.iter().map(|c| c.id).collect());
+        self.copy_cues(ctx, key, &cues)
+    }
+
+    fn copy_cues(&mut self, ctx: &Context, key: DocKey, cues: &[CueId]) -> bool {
+        let text = self.doc(key).and_then(|doc| cues::copy(&doc.store, cues));
         let copied = text.is_some();
         if let Some(text) = text {
             ctx.copy_text(text);
@@ -791,6 +840,7 @@ impl App {
             // A paste from now on is of these cues, not the one asked for before.
             if let Some(window) = self.window_mut(key) {
                 window.paste_properties = None;
+                window.paste_into = None;
             }
         }
         copied
@@ -1163,6 +1213,9 @@ impl App {
                 }
             }
             Action::Paste => {
+                if let Some(window) = self.window_mut(key) {
+                    window.paste_into = None;
+                }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),
                     ViewportCommand::RequestPaste,
@@ -1173,6 +1226,7 @@ impl App {
                 let now = self.now();
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = Some((frame, now));
+                    window.paste_into = None;
                 }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),
@@ -1592,8 +1646,9 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Kind::DeleteList { list, .. } => {
-                if let Some(key) = doc {
+            Kind::DeleteList { list, cut, .. } => {
+                // Nothing copied, nothing cut: the list stays.
+                if let Some(key) = doc.filter(|key| !cut || self.copy_list(ctx, *key, *list)) {
                     let command = Command::RemoveCueList { id: *list };
                     self.edit(key, command, None);
                 }
