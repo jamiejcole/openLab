@@ -1074,7 +1074,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let removed = IndexSet(
             activeCues.indices.filter { i in
                 let id = activeCues[i]
-                return store.cueStates[id]?.state.isActive != true || store.model?.cue(id) == nil
+                return store.cueStates[id]?.state.isActive != true || store.cueByID(id) == nil
             })
         if !removed.isEmpty {
             for i in removed.reversed() { activeCues.remove(at: i) }
@@ -1082,7 +1082,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
         let known = Set(activeCues)
         let added = changed.filter {
-            !known.contains($0) && store.cueStates[$0]?.state.isActive == true && store.model?.cue($0) != nil
+            !known.contains($0) && store.cueStates[$0]?.state.isActive == true && store.cueByID($0) != nil
         }
         if !added.isEmpty {
             // Cues that start together go in list order, so the order is the same every time.
@@ -1249,9 +1249,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// state (waiting cues have no progress). A paused or stopping cue keeps its frozen times but
     /// leads with the state name, so a held cue never reads like a running one (QLab marks it paused).
     func fill(_ cell: ActiveCueCell, _ id: ModelID) {
-        let cue = store.model?.cue(id)
+        let cue = store.cueByID(id)
         let state = store.cueStates[id]?.state ?? .idle
-        let name = cue.flatMap { store.model?.listName($0) } ?? ""
+        let name = cue?.listName(lookup: { [store] in store.cueByID($0) }) ?? ""
         cell.title.stringValue = [cue?.number, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
         let paused = state == .paused
         // An audition leads with the word, as a paused cue does: it is not heard in the house.

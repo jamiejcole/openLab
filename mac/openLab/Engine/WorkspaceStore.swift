@@ -35,7 +35,11 @@ enum StoreChange: Sendable {
 /// methods; they never see the socket.
 @MainActor
 final class WorkspaceStore: ObservableObject, EngineClientDelegate {
-    @Published private(set) var model: WorkspaceModel?
+    @Published private(set) var model: WorkspaceModel? {
+        didSet { cuesByID = nil }
+    }
+    /// Every cue of `model` by its id, made at the first look-up after the model changed.
+    private var cuesByID: [ModelID: Cue]?
     /// Counts the patch mappings this app changed (the engine sends nothing for one), so views showing
     /// where a patch plays read it again.
     @Published private(set) var patchMappingRevision = 0
@@ -249,10 +253,27 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         progress[cue] ?? previews[cue]
     }
 
+    /// The cue with `id` anywhere in any list, as `model.cue(_:)` finds it by searching the show: for views
+    /// that look up each running cue at every message about them.
+    func cueByID(_ id: ModelID) -> Cue? {
+        if let cuesByID { return cuesByID[id] }
+        var found: [ModelID: Cue] = [:]
+        func index(_ cues: [Cue]) {
+            for cue in cues {
+                // Ids are unique; were they not, the first in the show is the one, as in a search.
+                if found[cue.id] == nil { found[cue.id] = cue }
+                index(cue.children)
+            }
+        }
+        for list in model?.cueLists ?? [] { index(list.cues) }
+        cuesByID = found
+        return found[id]
+    }
+
     /// The rate `cue` plays its file at now: what its progress shows, or until that is read the rate it
     /// had when its run was first reported; a cue not reported, its own rate (1 for one without).
     func playRate(_ cue: ModelID) -> Double {
-        rateGauges[cue]?.rate ?? PlaybackRate.of(model?.cue(cue)?.raw["kind"]?["rate"])
+        rateGauges[cue]?.rate ?? PlaybackRate.of(cueByID(cue)?.raw["kind"]?["rate"])
     }
 
     /// Reads each reported cue's rate from where its file and its time have moved since the last report.
@@ -261,7 +282,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         for item in items where item.position != nil {
             // A time gone back is a new run (the gauge outlives the last report of the one before).
             let kept = rateGauges[item.cue].flatMap { g in item.elapsed < (g.elapsed ?? 0) ? nil : g }
-            var gauge = kept ?? RateGauge(seed: PlaybackRate.of(model?.cue(item.cue)?.raw["kind"]?["rate"]))
+            var gauge = kept ?? RateGauge(seed: PlaybackRate.of(cueByID(item.cue)?.raw["kind"]?["rate"]))
             gauge.take(elapsed: item.elapsed, position: item.position)
             next[item.cue] = gauge
         }
