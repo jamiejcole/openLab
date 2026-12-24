@@ -180,7 +180,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     var isLocked = false { didSet { applyLock() } }
 
     var checks: [NSButton] { [opacityCheck, translationCheck, scaleCheck, rotationCheck] }
-    var numberFields: [NSTextField] { [opacityField, xField, yField, scaleXField, scaleYField, rotationField] }
+    var numberFields: [GeometryField] { [opacityField, xField, yField, scaleXField, scaleYField, rotationField] }
 
     /// A ticked value's boxes (QLab 5 draws them olive-yellow).
     static let tickedFill = NSColor(srgbRed: 0.52, green: 0.51, blue: 0.13, alpha: 1)
@@ -220,18 +220,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             f.widthAnchor.constraint(equalToConstant: 56).isActive = true
             f.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        // Flat boxes (as QLab 5 draws them), so a ticked value's fill shows; a bezelled box draws
-        // its own background over the fill.
-        for f in numberFields + rotation.fields {
-            f.isBezeled = false
-            f.isBordered = false
-            f.drawsBackground = true
-            // A faint edge, so an unticked box still reads as a box in a light window.
-            f.wantsLayer = true
-            f.layer?.borderWidth = 1
-            f.layer?.cornerRadius = 2
-            f.focusRingType = .exterior
-        }
+        for f in numberFields + rotation.fields { f.makeFlat() }
         durationField.delegate = self
         durationField.alignment = .right
         durationField.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
@@ -369,22 +358,8 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             opacityField: v.fadeOpacity, xField: v.fadeTranslation, yField: v.fadeTranslation,
             scaleXField: v.fadeScale, scaleYField: v.fadeScale, rotationField: v.fadeRotation,
         ]
-        for f in numberFields + rotation.fields {
-            f.effectiveAppearance.performAsCurrentDrawingAppearance {
-                f.layer?.borderColor = NSColor.separatorColor.cgColor
-            }
-        }
-        for f in numberFields {
-            let on = ticked[f] == true
-            f.drawsBackground = true
-            f.backgroundColor = on ? Self.tickedFill : .textBackgroundColor
-            f.textColor = on ? .white : .controlTextColor
-        }
-        for f in rotation.fields {
-            f.drawsBackground = true
-            f.backgroundColor = v.fadeRotation ? Self.tickedFill : .textBackgroundColor
-            f.textColor = v.fadeRotation ? .white : .controlTextColor
-        }
+        for f in numberFields { f.showFlat(ticked: ticked[f] == true) }
+        for f in rotation.fields { f.showFlat(ticked: v.fadeRotation) }
         rotation.show(v.orientation)
         let single = v.axis != nil
         rotation.row.isHidden = single
@@ -497,7 +472,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
 
     /// Ends a drag under way, whatever field holds it.
     func endScrubbing() {
-        for f in numberFields { (f as? GeometryField)?.endScrub() }
+        for f in numberFields { f.endScrub() }
         rotation.endDrag()
     }
 

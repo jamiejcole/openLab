@@ -36,6 +36,7 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         super.init()
         let id = "effect-param-\(param.key)"
         if let fades {
+            field.makeFlat()
             fades.setAX("effect-fades-\(param.key)", label: String(format: loc("fade.videoFx.tick"), name))
             fades.toolTip = String(format: loc("fade.videoFx.tick"), name)
             fades.controlSize = .small
@@ -104,9 +105,7 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
     /// Draws the value as one a Fade moves (`moves`) in a box that stands out; `words` say what it does with one
     /// out of range.
     func mark(moves: Bool, _ words: String?) {
-        field.drawsBackground = true
-        field.backgroundColor = moves ? FadeGeometryPanel.tickedFill : .textBackgroundColor
-        field.textColor = moves ? .white : .controlTextColor
+        field.showFlat(ticked: moves)
         field.toolTip = words ?? loc("effect.value.tip")
     }
 

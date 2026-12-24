@@ -348,7 +348,23 @@ extension VideoCueTests {
         XCTAssertEqual(fadeFx.rate.check.state, .off)
         try typeInto(brightness.field, "-0.4")
         await soon("changed") { self.value(Self.fadeOfGhost, 0, "brightness") == -0.4 }
-        XCTAssertEqual(brightness.field.backgroundColor, FadeGeometryPanel.tickedFill, "its box stands out")
+        // What is drawn beside the number, not only the colour set: a box may paint its own over it.
+        let box = brightness.field
+        let drawn = try XCTUnwrap(box.bitmapImageRepForCachingDisplay(in: box.bounds))
+        box.cacheDisplay(in: box.bounds, to: drawn)
+        let fill = try XCTUnwrap(
+            drawn.colorAt(x: drawn.pixelsWide / 8, y: drawn.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        let wanted = FadeGeometryPanel.tickedFill
+        XCTAssertEqual(fill.redComponent, wanted.redComponent, accuracy: 0.08, "its box stands out: \(fill)")
+        XCTAssertEqual(fill.blueComponent, wanted.blueComponent, accuracy: 0.08, "its box stands out: \(fill)")
+        // Its edge is seen in a light window and a dark one.
+        for look in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: look))
+            wc.window?.appearance = appearance
+            var edge: CGColor?
+            appearance.performAsCurrentDrawingAppearance { edge = NSColor.separatorColor.cgColor }
+            await soon("the edge in \(look.rawValue)") { box.layer?.borderColor == edge }
+        }
         await soon("something to fade") { self.brokenTip(Self.fadeOfGhost) == nil }
         XCTAssertEqual(pictures(Self.ghost), target, "the target's own are untouched")
 
