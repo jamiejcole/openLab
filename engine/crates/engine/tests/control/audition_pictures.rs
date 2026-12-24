@@ -2095,6 +2095,7 @@ fn an_audition_in_a_window_gives_way_to_the_show_step_by_step() {
     rig.audition(6);
     rig.s.run(2 * BLOCK);
     assert_ne!(rig.told_beside(), Some(true));
+    rig.written();
     let before = rig.show.sent();
     for round in 1..=2 {
         rig.audition_in_window(2);

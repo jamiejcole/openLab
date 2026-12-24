@@ -2345,8 +2345,9 @@ async fn an_audition_over_osc_of_a_cue_aimed_at_a_list_auditions_the_list() {
     real.stop();
 }
 
-/// A stand-in stage host that says whether it has video output and answers pings.
-fn stage_host(video: bool) -> StageHostConfig {
+/// A stand-in stage host that says whether it has video output and answers pings; what it says
+/// first is in a file in `dir`.
+fn stage_host(dir: &std::path::Path, video: bool) -> StageHostConfig {
     let hello = encode(&FromStage::Hello {
         version: LINK_VERSION,
         pid: 7,
@@ -2358,14 +2359,16 @@ fn stage_host(video: bool) -> StageHostConfig {
     let script = r#"
 while IFS= read -r line; do
   case "$line" in
-    '{"type":"hello"'*) printf '%s\n' "$1" ;;
+    '{"type":"hello"'*) cat "$1" ;;
     '{"type":"ping"'*) seq=${line#*'"seq":'}; printf '{"type":"pong","seq":%s\n' "$seq" ;;
     '{"type":"quit"'*) exit 0 ;;
   esac
 done
 "#;
     let mut host = StageHostConfig::new(crate::show::process::shell());
-    host.args = ["-c", script, "sh", hello.trim_end()]
+    let said = dir.join(format!("hello-{video}"));
+    std::fs::write(&said, hello).unwrap();
+    host.args = ["-c", script, "sh", said.to_str().unwrap()]
         .map(str::to_owned)
         .to_vec();
     host
@@ -2386,7 +2389,9 @@ async fn the_audition_windows_are_read_and_switched_over_the_wire() {
         .to_vec();
     let ws_id = ws.id.to_string().to_uppercase();
     let changed = format!("/update/workspace/{ws_id}/auditionMonitors");
-    let real = RealLoop::start_on(ws.clone(), None, Some(stage_host(true))).await;
+    let dir = tempfile::tempdir().unwrap();
+    let host = stage_host(dir.path(), true);
+    let real = RealLoop::start_on(ws.clone(), None, Some(host)).await;
     real.send(msg("/updates", vec![OscType::Int(1)])).await;
     let read = async || {
         real.send(msg("/auditionMonitors", vec![])).await;
@@ -2394,18 +2399,29 @@ async fn the_audition_windows_are_read_and_switched_over_the_wire() {
     };
     assert_eq!(read().await, false);
     // Refused until the stage host has said that it has video output; a refusal may be lost to the
-    // peer's reply budget, so the message is sent again after a while.
-    guard("the windows to open", async {
+    // peer's reply budget, so the message is sent again after a while. The stage host is a process:
+    // on a busy machine it may take nearly all the time it is given to start.
+    let mut last = None;
+    let opened = async {
         loop {
             real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
                 .await;
-            let told = real.recv_at(&changed);
+            let told = async {
+                loop {
+                    let m = real.recv().await;
+                    if m.addr == changed {
+                        return;
+                    }
+                    last = Some(m);
+                }
+            };
             if (tokio::time::timeout(Duration::from_millis(200), told).await).is_ok() {
                 return;
             }
         }
-    })
-    .await;
+    };
+    let opened = tokio::time::timeout(3 * GUARD, opened).await.is_ok();
+    assert!(opened, "the windows never opened; last heard: {last:?}");
     assert_eq!(read().await, true);
     real.send(msg("/toggleAuditionMonitors", vec![])).await;
     real.recv_at(&changed).await;
@@ -2422,7 +2438,7 @@ async fn the_audition_windows_are_read_and_switched_over_the_wire() {
     assert_eq!(read().await, false);
     real.stop();
 
-    for stage in [Some(stage_host(false)), None] {
+    for stage in [Some(stage_host(dir.path(), false)), None] {
         let real = RealLoop::start_on(ws.clone(), None, stage).await;
         real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
             .await;
