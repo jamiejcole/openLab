@@ -37,4 +37,4 @@ This skill is the only store of QLab decisions. Every user answer is here: **nev
 - `references/levels-patches.md`: level limits, global master, level boxes, patch changes and clearing, routing matrix, loop/trim floors, video stages and clock, Mic cue inputs (Q1600 to Q1608), effects on patch outputs (Q1840 to Q1857). Read for levels, patches, Audio-cue routing, Mic cues and video outputs.
 - `references/files-modes.md`: name limits, Show Mode saving, autosave and recovery, restore at launch, file references, missing/hung media, device unplug. Read for persistence, media and launch work.
 - `references/windows-app.md`: where the Windows app cannot or need not do as the Mac app does. Read for `engine/crates/app`.
-- `references/mac-ui.md`: keys and hotkeys, playhead/selection/typing focus policy, cue list columns, inspector and notes, Show Mode layout, window frames. Read for any `mac/` change.
+- `references/mac-ui.md`: keys and hotkeys, playhead/selection/typing focus policy, cue list columns, inspector and notes, Show Mode layout, window frames, screen readers in both apps (Q2015 to Q2020). Read for any `mac/` change.

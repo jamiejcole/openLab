@@ -607,7 +607,7 @@ fn renaming_space_and_esc_with_view_only_are_refused_with_the_reason_and_a_flag_
     pair.laptop.key(NONE, Key::N);
     assert_eq!(pair.laptop.strip(), refused(ErrorCode::NeedsEdit));
     assert!(pair.laptop.window().editing.is_none());
-    assert!(!pair.laptop.enabled(Role::Button, "GO"));
+    assert!(pair.laptop.go_button().accesskit_node().is_disabled());
     for key in [Key::Space, Key::Escape] {
         let count = pair.laptop.doc().refused_count;
         pair.laptop.key(NONE, key);
@@ -643,7 +643,7 @@ fn with_edit_a_change_shows_in_both_windows_and_space_is_still_refused() {
 #[test]
 fn with_control_space_starts_the_cue_on_the_host_and_esc_stops_it() {
     let mut pair = Pair::joined(false, true);
-    assert!(pair.laptop.enabled(Role::Button, "GO"));
+    assert!(!pair.laptop.go_button().accesskit_node().is_disabled());
     pair.laptop.key(NONE, Key::Space);
     pair.until("GO on the host", |b, _| {
         b.state_of(1) == WireCueState::Running
@@ -1149,7 +1149,7 @@ fn a_lost_connection_greys_the_remote_window_says_so_and_nothing_pressed_meanwhi
     });
     assert!(pair.laptop.shows("No connection to Booth"));
     assert!(pair.laptop.shows("Not connected"));
-    assert!(!pair.laptop.enabled(Role::Button, "GO"));
+    assert!(pair.laptop.go_button().accesskit_node().is_disabled());
     assert!(pair.laptop.doc().edit_locked() && pair.laptop.doc().notes_locked());
     let waiting = pair.laptop.h.state().client.waiting();
     pair.laptop.key_unanswered(NONE, Key::Space);

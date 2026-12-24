@@ -144,6 +144,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var goProtectionSub: AnyCancellable?
     private var alwaysAuditionSub: AnyCancellable?
     private var goBlockedSub: AnyCancellable?
+    /// What VoiceOver is told of this workspace.
+    private(set) lazy var spokenNotices = SpokenNotices(store: store)
     private var effectRefusedSub: AnyCancellable?
     private var mediaCopySub: AnyCancellable?
     private var statusController: StatusWindowController?
@@ -489,6 +491,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         showModeSub = store.$showMode.sink { [weak self] on in
             MainActor.assumeIsolated { self?.applyShowMode(on) }
         }
+        _ = spokenNotices
         goProtectionSub = store.$goProtected.sink { [weak self] on in
             MainActor.assumeIsolated { self?.masthead.setGoProtection(on) }
         }

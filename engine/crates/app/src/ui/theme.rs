@@ -210,6 +210,7 @@ pub fn install(ctx: &egui::Context) -> bool {
     super::typing::install(ctx);
     // How long and how far a press may go and still act, for every control.
     ctx.add_plugin(super::press::Presses::default());
+    ctx.add_plugin(super::spoken::Speech::default());
     super::cue_fonts::set_base(ctx, &fonts);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {

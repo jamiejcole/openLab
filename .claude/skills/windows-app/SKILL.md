@@ -350,6 +350,9 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 ## Shows on other computers
 - Joining one, its window, its rights and refusals, and the Collaboration page: `references/collaboration.md`, read before any change to them. A lock on editing asks `Doc::edit_locked`, not `show_mode` (which is the window's look), and `Doc::is_remote` where something is the show computer's alone.
 
+## Screen readers
+- What Narrator says of rows, tiles and GO, its notices, and the rules for anything drawn that it should read: `references/screen-reader.md`, read before a change to a row, a tile or what they are named.
+
 ## Alarm, start and end
 - The alarm is a card over each window's middle, drawn as the Mac's alert (`ui/alarm.rs`): the icon, a bold headline, the words and a Dismiss button. It is not a dialog: it takes no keys.
 - A window asks for the Mac's 1200 x 800 plus the in-window menu bar (`window::DEFAULT_SIZE`, `MENU_BAR`); the least is the Mac's 800 x 521 plus the bar (`MIN_SIZE`). The sidebar starts hidden; shown it is 280 wide (least 250); the inspector is 320 high (least 180) and spans the window under the list and sidebar; both keep their size as the window grows and leave the list its least (`LIST_LEAST_*`).

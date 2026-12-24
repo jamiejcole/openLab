@@ -9301,3 +9301,161 @@ extension PlayheadFlowTests {
         await assertEventually { self.cellText(wait, "name") == "wait 00:05.00" }
     }
 }
+
+/// What a screen reader hears (UI-05): each test is a state, what happens, and what is said. The same words
+/// as the Windows app's.
+@MainActor
+final class ScreenReaderTests: XCTestCase {
+    typealias H = CueListHarness
+    private var told: [String] = []
+    private let wasListening = SpokenNotices.isListening
+    private let announced = SpokenNotices.announce
+
+    private func listen(_ on: Bool = true) {
+        SpokenNotices.isListening = { on }
+        SpokenNotices.announce = { [weak self] text, _ in self?.told.append(text) }
+    }
+
+    override func tearDown() async throws {
+        SpokenNotices.isListening = wasListening
+        SpokenNotices.announce = announced
+    }
+
+    private func row(_ h: H, _ id: ModelID) throws -> NSTableRowView {
+        let row = h.spy.row(forItem: try XCTUnwrap(h.vc.node(id)))
+        return try XCTUnwrap(h.spy.rowView(atRow: row, makeIfNecessary: true))
+    }
+
+    private func said(_ h: H, _ id: ModelID) throws -> String { try row(h, id).accessibilityLabel() ?? "" }
+
+    private func problems(_ cue: ModelID, _ types: String...) -> String {
+        let list = types.map { #"{"type":"\#($0)"}"# }.joined(separator: ",")
+        return #"{"type":"problems","cue":"\#(cue)","problems":[\#(list)]}"#
+    }
+
+    /// The demo show mid-show: a row says its cue, state, type, target and the times that are not zero, a
+    /// closed group that a cue inside is flagged, and the cues of an open one how deep they are.
+    func testARowSaysItsCueItsStateTypeTargetAndTimes() async throws {
+        let h = try await H()
+        XCTAssertEqual(try said(h, H.intro), "1 \u{00B7} Intro, playing; Audio, file a.wav, duration 2 minutes")
+        let fade = try said(h, H.fade)
+        XCTAssertTrue(fade.contains(", broken, standing by; "), fade)
+        XCTAssertTrue(fade.contains("Fade, target 1 \u{00B7} Intro, duration 5 seconds"), fade)
+        XCTAssertFalse(fade.contains("wait"), "a zero is not said: \(fade)")
+        let group = try said(h, H.group)
+        XCTAssertTrue(group.hasPrefix("2 \u{00B7} Act One, a cue inside is flagged; "), group)
+        XCTAssertTrue(group.hasSuffix("Group"), group)
+
+        h.spy.expandItem(try XCTUnwrap(h.vc.node(H.group)))
+        XCTAssertFalse(try said(h, H.group).contains("flagged"))
+        XCTAssertTrue(h.spy.isItemExpanded(h.vc.node(H.group)), "AppKit says it is open")
+        XCTAssertEqual(
+            try said(h, H.rain),
+            "2.2 \u{00B7} Rain, paused, flagged; Audio, file r.wav, duration 1 minute 35.5 seconds, "
+                + "Auto-follow, level 2")
+        let radio = try said(h, H.radio)
+        let why = SpokenCue.oneLine(loc("broken.device_lost"))
+        XCTAssertEqual(radio, "2.3 \u{00B7} Radio, broken; \(why), Audio, file o.wav, level 2")
+    }
+
+    /// GO moves the playhead and a cue ends: the rows say so when they are next read; a disarmed cue says it.
+    func testARowSaysWhatIsSoWhenItIsRead() async throws {
+        let h = try await H()
+        try h.runtime(
+            #"{"type":"playhead","list":"\#(H.list)","cue":"\#(H.intro)"},{"type":"cue_state","cue":"\#(H.intro)","state":"idle"}"#
+        )
+        XCTAssertTrue(try said(h, H.intro).hasPrefix("1 \u{00B7} Intro, standing by; "), try said(h, H.intro))
+        XCTAssertFalse(try said(h, H.fade).contains("standing by"))
+        var intro = try XCTUnwrap(h.vc.node(H.intro)).cue.raw
+        intro.set("armed", .bool(false))
+        try h.change(upserts: [try H.upsertJSON(intro, index: 0)])
+        XCTAssertTrue(
+            try said(h, H.intro).hasPrefix("1 \u{00B7} Intro, standing by, disarmed; "), try said(h, H.intro))
+    }
+
+    func testATimeIsSaidInWordsWithoutItsZeros() {
+        let times: [(Double, String)] = [
+            (0, "0 seconds"), (1, "1 second"), (2.5, "2.5 seconds"), (0.05, "0.05 seconds"), (60, "1 minute"),
+            (3723.25, "1 hour 2 minutes 3.25 seconds"), (59.999, "1 minute"),
+        ]
+        for (seconds, words) in times { XCTAssertEqual(SpokenCue.time(seconds), words) }
+    }
+
+    /// GO names the cue it fires, and says when it cannot be pressed.
+    func testGoSaysTheCueItFires() async throws {
+        let store = try Rig.offline(H.demoSnapshot()).store
+        let wc = WorkspaceWindowController(store: store)
+        defer { wc.window?.close() }
+        let go = wc.masthead.goButton
+        func name(_ cue: String) -> String {
+            String(format: loc("masthead.go.fires"), loc("masthead.go.label"), cue)
+        }
+        XCTAssertEqual(go.accessibilityLabel(), name(wc.masthead.standbyField.stringValue))
+        let move = #"{"type":"playhead","list":"\#(H.list)","cue":"\#(H.intro)"}"#
+        let message = #"{"type":"runtime","seq":\#(store.runtimeSeq + 1),"changes":[\#(move)]}"#
+        XCTAssertEqual(store.receive(try ServerMessage.decode(message)), .applied)
+        await assertEventually { go.accessibilityLabel() == name("1 \u{00B7} Intro") }
+        wc.masthead.isGoLocked = true
+        XCTAssertFalse(go.isEnabled)
+    }
+
+    /// A cue that breaks is told once with the reason; those that break in the next two seconds are one
+    /// notice; one mended by then is none; what a playing cue does is never told.
+    func testACueThatBreaksIsToldOnceAndAPlayingCueNever() async throws {
+        listen()
+        let h = try await H()
+        let notices = SpokenNotices(store: h.store)
+        var ends: [DispatchWorkItem] = []
+        notices.schedule = { _, end in ends.append(end) }
+        for state in ["pre_waiting", "running", "paused", "stopping", "idle"] {
+            try h.runtime(#"{"type":"cue_state","cue":"\#(H.intro)","state":"\#(state)"}"#)
+        }
+        XCTAssertEqual(told, [])
+        try h.runtime(problems(H.intro, "no_media"))
+        XCTAssertEqual(told.count, 1)
+        let why = SpokenCue.oneLine(try XCTUnwrap(h.store.displayState(H.intro).detail))
+        XCTAssertEqual(told.first, String(format: loc("spoken.broken"), "1 \u{00B7} Intro", why))
+        // The same cue's problems told again are no news.
+        try h.runtime(problems(H.intro, "no_media", "no_patch"))
+        try h.runtime(problems(H.door, "no_media"))
+        try h.runtime(problems(H.rain, "no_media"))
+        try h.runtime(problems(H.radio, "no_media"))
+        try h.runtime(problems(H.radio))
+        XCTAssertEqual(told.count, 1, "\(told)")
+        XCTAssertEqual(ends.count, 1)
+        ends.first?.perform()
+        XCTAssertEqual(told.last, String(format: loc("spoken.manyBroken"), "2"))
+        XCTAssertEqual(told.count, 2)
+        ends.last?.perform()
+        XCTAssertEqual(told.count, 2, "nothing more to tell")
+    }
+
+    /// Show Mode on and off are told once each; with VoiceOver off nothing is, and what broke meanwhile is
+    /// not told when it comes on.
+    func testShowModeIsToldAndNothingWithoutAScreenReader() async throws {
+        listen(false)
+        let store = try Rig.offline(H.demoSnapshot()).store
+        let wc = WorkspaceWindowController(store: store)
+        defer { wc.window?.close() }
+        func runtime(_ change: String) throws {
+            let message = #"{"type":"runtime","seq":\#(store.runtimeSeq + 1),"changes":[\#(change)]}"#
+            XCTAssertEqual(store.receive(try ServerMessage.decode(message)), .applied)
+        }
+        try runtime(problems(H.intro, "no_media"))
+        wc.setShowMode(true)
+        await assertEventually { store.showMode }
+        wc.setShowMode(false)
+        await assertEventually { !store.showMode }
+        XCTAssertEqual(told, [])
+        listen()
+        wc.setShowMode(true)
+        await assertEventually { store.showMode }
+        wc.setShowMode(false)
+        await assertEventually { !store.showMode }
+        XCTAssertEqual(told, [loc("spoken.showModeOn"), loc("spoken.showModeOff")])
+        try runtime(#"{"type":"cue_state","cue":"\#(H.door)","state":"running"}"#)
+        XCTAssertEqual(told.count, 2, "\(told)")
+        try runtime(problems(H.door, "no_media"))
+        XCTAssertEqual(told.count, 3, "\(told)")
+    }
+}

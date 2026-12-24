@@ -27,7 +27,9 @@ use openlab_app::processes::EngineLaunch;
 use openlab_app::recent_check::Reach;
 use openlab_app::session::{Session, Waker};
 use openlab_app::store::Store;
+use openlab_app::strings;
 use openlab_app::supervisor::Link;
+use openlab_app::ui::actions::Action;
 use openlab_app::ui::files::{Picker, Wanted};
 use openlab_app::ui::window::Window;
 use openlab_app::ui::{self, App, Setup};
@@ -806,22 +808,39 @@ impl Screen {
 
     /// Where something is drawn, by its whole name.
     pub fn at(&self, name: &str) -> egui::Rect {
+        if name == strings::action(Action::Go) {
+            return self.go_button().rect();
+        }
         self.h.get_by_label(name).rect()
     }
 
-    /// Where a cue's row is drawn: its name is the title, then its state.
-    pub fn row(&self, title: &str) -> egui::Rect {
-        let state = format!("{title}, ");
+    /// The GO button: its name goes on with the cue it fires.
+    pub fn go_button(&self) -> egui_kittest::Node<'_> {
+        let go = strings::spoken::go(strings::action(Action::Go), "");
+        let mut all = self.h.query_all_by_role(egui::Role::Button);
+        let named = |n: &egui_kittest::Node<'_>| {
+            let label = n.accesskit_node().label();
+            label.is_some_and(|l| l.starts_with(&go))
+        };
+        all.find(named).expect("the GO button")
+    }
+
+    /// Where a cue's row or tile is drawn, if it is: its name is the title, then its state and what
+    /// it is.
+    pub fn row_drawn(&self, title: &str) -> Option<egui::Rect> {
         let mut rows = self.h.query_all_by_label_contains(title).filter(|n| {
             let node = n.accesskit_node();
-            let named = node
-                .label()
-                .is_some_and(|l| l == title || l.starts_with(&state));
+            let label = node.label().unwrap_or_default();
+            let rest = label.strip_prefix(title);
+            let named = rest.is_some_and(|r| r.is_empty() || r.starts_with([',', ';']));
             named && node.role() == egui::Role::ListItem
         });
-        let row = rows.next();
-        row.unwrap_or_else(|| panic!("no row is drawn for {title}"))
-            .rect()
+        rows.next().map(|n| n.rect())
+    }
+
+    pub fn row(&self, title: &str) -> egui::Rect {
+        self.row_drawn(title)
+            .unwrap_or_else(|| panic!("no row is drawn for {title}"))
     }
 
     pub fn click(&mut self, name: &str) {
@@ -1258,6 +1277,20 @@ fn picker(picks: Rc<RefCell<VecDeque<PathBuf>>>) -> Picker {
         }
         receive
     })
+}
+
+/// Every place a name is drawn, top to bottom, the rows of a cue at rest among them: after a semicolon
+/// a row says what the cue is.
+pub fn all_at(s: &Screen, name: &str) -> Vec<egui::Rect> {
+    let at_rest = format!("{name};");
+    let rows = s.h.query_all_by_label_contains(&at_rest).filter(|n| {
+        let label = n.accesskit_node().label();
+        label.is_some_and(|l| l.starts_with(&at_rest))
+    });
+    let named = s.h.query_all_by_label(name);
+    let mut found: Vec<_> = named.chain(rows).map(|n| n.rect()).collect();
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    found
 }
 
 pub fn cue_id(n: u128) -> CueId {

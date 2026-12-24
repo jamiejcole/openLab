@@ -14,7 +14,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Look, Screen, cue_id, wav};
+use common::{Look, Screen, all_at, cue_id, wav};
 use eframe::egui;
 use eframe::egui::{Event, Key, Modifiers, Rect, Role, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -2053,13 +2053,6 @@ fn the_cue_toolbar_fills_its_row_from_go_to_the_notes_field() {
 
 fn key_of(s: &Screen) -> openlab_app::client::DocKey {
     s.window().key
-}
-
-/// Every place a name is drawn, top to bottom.
-fn all_at(s: &Screen, name: &str) -> Vec<eframe::egui::Rect> {
-    let mut found: Vec<_> = s.h.query_all_by_label(name).map(|n| n.rect()).collect();
-    found.sort_by(|a, b| a.top().total_cmp(&b.top()));
-    found
 }
 
 /// The footer's GO-area button hides the GO area and the cue toolbar with it, Ctrl+K shows the
@@ -12337,4 +12330,492 @@ fn a_tiles_cue_has_its_release_box_on_with_no_key_and_the_button_let_go_stops_it
     s.settle();
     s.advance(0.1);
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+}
+
+// What a screen reader is told (UI-05), read from the tree the toolkit gives it. Each test is a flow:
+// a state, what the operator does, what they hear.
+
+/// What a cue's row or tile says after its title.
+fn said_of(s: &Screen, title: &str) -> String {
+    let rows = s.h.query_all_by_role(Role::ListItem);
+    let mut labels = rows.filter_map(|n| n.accesskit_node().label());
+    let own = labels.find_map(|l| {
+        let rest = l.strip_prefix(title)?.to_owned();
+        rest.starts_with([',', ';']).then_some(rest)
+    });
+    own.unwrap_or_else(|| panic!("no row for {title}"))
+}
+
+/// The node that is `title`'s row or tile.
+fn spoken_row<'t>(s: &'t Screen, title: &str) -> egui_kittest::Node<'t> {
+    let mut rows = s.h.query_all_by_role(Role::ListItem);
+    let is = |n: &egui_kittest::Node<'_>| {
+        let label = n.accesskit_node().label().unwrap_or_default();
+        let rest = label.strip_prefix(title);
+        rest.is_some_and(|r| r.is_empty() || r.starts_with([',', ';']))
+    };
+    rows.find(is)
+        .unwrap_or_else(|| panic!("no row for {title}"))
+}
+
+/// The name of what the reader is told has the focus.
+fn spoken_focus(s: &Screen) -> String {
+    let node = s.h.root().children_recursive();
+    let mut on = node.filter(|n| n.accesskit_node().is_focused());
+    on.next()
+        .and_then(|n| n.accesskit_node().label())
+        .unwrap_or_default()
+}
+
+/// Notes a notice that is not the one last heard: another place, or other words.
+fn listen(s: &Screen, heard: &mut Vec<(egui::accesskit::NodeId, String)>) {
+    for node in s.h.query_all_by_role(Role::Status) {
+        let node = node.accesskit_node();
+        let now = (node.locate().0, node.label().unwrap_or_default());
+        // The place not in use is hidden from the reader.
+        if !node.is_hidden() && heard.last() != Some(&now) {
+            heard.push(now);
+        }
+    }
+}
+
+fn words_of(heard: &[(egui::accesskit::NodeId, String)]) -> Vec<&str> {
+    heard.iter().map(|(_, words)| words.as_str()).collect()
+}
+
+/// Lets the toolkit's time pass, noting the notices.
+fn listen_for(s: &mut Screen, frames: usize, heard: &mut Vec<(egui::accesskit::NodeId, String)>) {
+    for _ in 0..frames {
+        s.frame();
+        listen(s, heard);
+    }
+}
+
+/// A list with a sound, a Fade on it, a Wait that is disarmed and flagged and an Audio cue with no
+/// file: each row says its number, name, state, type, target and the times that are not zero.
+#[test]
+fn a_row_says_its_cue_its_state_type_target_and_times() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["rain"], 62.5);
+    s.drop_files(&files);
+    s.until("its length", |s| {
+        let sound = s.window().rows.all()[0].cue;
+        s.store().durations.contains_key(&sound)
+    });
+    let sound = s.window().rows.all()[0].cue;
+    let title = s.row_names()[0].clone();
+    let set = |id, property| Command::SetCueProperty { id, property };
+    let kind = openlab_app::cues::new_cue("fade", s.store().workspace(), None);
+    let mut fade = common::cue(20, kind.unwrap().kind);
+    fade.kind.set_target(Some(sound));
+    fade.name = "down".into();
+    fade.continue_mode = ContinueMode::AutoContinue;
+    fade.post_wait = 1.25;
+    s.add_waits(&[90.0]);
+    let list = s.window().list;
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index: 2,
+        },
+        cue: fade,
+        auto_number: false,
+    });
+    s.edit(set(sound, CueProperty::PreWait { value: 2.0 }));
+    let wait = s.window().rows.all()[1].cue;
+    s.edit(set(wait, CueProperty::Armed { value: false }));
+    s.edit(set(wait, CueProperty::Flagged { value: true }));
+    s.menu(strings::menu::CUES, "Audio");
+    let last = s.selected()[0].clone();
+    let empty = s.window().selection.one().unwrap();
+
+    let said = said_of(&s, &title);
+    for part in [
+        "; Audio, file rain.wav, ",
+        "pre-wait 2 seconds",
+        "duration 1 minute 2.5 seconds",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("post-wait"), "a zero is not said: {said}");
+    assert_eq!(
+        said_of(&s, "2 \u{b7} cue 2"),
+        ", disarmed, flagged; Wait, duration 1 minute 30 seconds"
+    );
+    let said = said_of(&s, "down");
+    assert!(said.contains(&format!("Fade, target {title}")), "{said}");
+    assert!(
+        said.contains("post-wait 1.25 seconds, Auto-continue"),
+        "{said}"
+    );
+    let said = said_of(&s, &last);
+    assert!(said.starts_with(", broken"), "{said}");
+    let why = openlab_app::ui::cue_list::state_detail(s.store(), empty);
+    assert!(said.contains(why.unwrap().trim_end_matches('.')), "{said}");
+    assert!(said.contains("Audio, no file"), "{said}");
+}
+
+/// Standing by on the first of three cues, Down and GO: each time the reader is taken to the row chosen,
+/// which says what it is; the cue standing by and the selected ones are told apart.
+#[test]
+fn the_arrow_keys_speak_the_row_they_come_to_and_selected_is_not_standing_by() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(1)).center(), NONE);
+    s.settle();
+    assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(1))));
+    s.key(NONE, Key::ArrowDown);
+    assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(2))));
+    let selected = |s: &Screen, n| spoken_row(s, &row(n)).accesskit_node().is_selected();
+    assert_eq!(
+        (selected(&s, 1), selected(&s, 2)),
+        (Some(false), Some(true))
+    );
+    // GO plays it, and the reader goes on to the next with the playhead.
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert!(said_of(&s, &row(2)).starts_with(", playing;"));
+    assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(3))));
+
+    // Unlocked from it, a choice leaves the playhead: one row is selected, another stands by.
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::LockPlayhead { value: false },
+    });
+    s.key(NONE, Key::ArrowUp);
+    s.key(NONE, Key::ArrowUp);
+    assert!(spoken_focus(&s).starts_with(&format!("{};", row(1))));
+    assert_eq!(
+        (selected(&s, 1), selected(&s, 3)),
+        (Some(true), Some(false))
+    );
+    assert!(said_of(&s, &row(3)).starts_with(", standing by;"));
+    // Typing in a field, the reader is in the field.
+    s.key(NONE, Key::Q);
+    assert!(s.window().editing.is_some());
+    assert!(!spoken_focus(&s).starts_with(&row(1)));
+}
+
+/// A group of two: its row says it is open, those inside how deep they are; closed and opened by the
+/// reader, wherever the pointer is.
+#[test]
+fn a_group_says_whether_it_is_open_and_its_cues_how_deep_they_are() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(2)).center(), NONE);
+    s.click_at(s.row(&row(3)).center(), SHIFT);
+    s.settle();
+    s.menu(strings::menu::CUES, "Group");
+    s.key(NONE, Key::Escape);
+    let group = s.selected()[0].clone();
+    let open = |s: &Screen| spoken_row(s, &group).accesskit_node().data().is_expanded();
+    assert_eq!(open(&s), Some(true));
+    assert!(said_of(&s, &row(2)).ends_with(", level 2"));
+    assert!(!said_of(&s, &row(1)).contains("level"));
+    let fold = |s: &mut Screen, action| {
+        let target_node = spoken_row(s, &group).accesskit_node().locate().0;
+        s.h.event(Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            },
+        ));
+        s.settle();
+    };
+    fold(&mut s, egui::accesskit::Action::Collapse);
+    assert_eq!((open(&s), s.row_names().len()), (Some(false), 2));
+    fold(&mut s, egui::accesskit::Action::Expand);
+    assert_eq!((open(&s), s.row_names().len()), (Some(true), 4));
+    s.key(NONE, Key::ArrowLeft);
+    assert_eq!(open(&s), Some(false), "by the list's own key too");
+}
+
+/// Two thousand cues: the reader gets the rows in view alone, each with its place among them all, and
+/// is on the list itself while the chosen row is scrolled away.
+#[test]
+fn a_long_list_gives_the_reader_only_the_rows_in_view_and_their_places() {
+    let mut s = Screen::workspace();
+    for _ in 0..10 {
+        s.add_waits(&[1.0; 200]);
+    }
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    let rows = s.h.query_all_by_role(Role::ListItem).count();
+    assert!((5..60).contains(&rows), "{rows}");
+    let list = s.h.get_by_role(Role::ListBox);
+    assert_eq!(list.accesskit_node().size_of_set(), Some(2_000));
+    let named = list.accesskit_node().label().unwrap();
+    s.key(NONE, Key::ArrowDown);
+    let node = spoken_row(&s, "2 \u{b7} cue 2");
+    assert_eq!(node.accesskit_node().position_in_set(), Some(1));
+    let at = node.rect().center();
+    s.point(at);
+    for _ in 0..3 {
+        s.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Page,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, -2.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    for _ in 0..30 {
+        s.frame();
+    }
+    assert!(!s.shows("2 \u{b7} cue 2;"), "scrolled away");
+    assert_eq!(spoken_focus(&s), named);
+}
+
+/// The reader presses a row while the pointer rests on another's Target cell: the row is chosen and
+/// stands by, as by a click, and no file is asked for. Putting its own focus on a row chooses nothing,
+/// and Space and the arrows do what they did.
+#[test]
+fn a_readers_press_chooses_the_row_and_its_focus_changes_no_key() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 30.0);
+    s.drop_files(&files);
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let rows = s.row_names();
+    s.point(s.cell(&rows[0], Field::Target));
+    spoken_row(&s, &rows[2]).click_accesskit();
+    s.settle();
+    assert_eq!(s.selected(), [rows[2].clone()]);
+    assert_eq!(s.standby(), Some(rows[2].clone()));
+    spoken_row(&s, &rows[0]).click_accesskit();
+    s.settle();
+    assert_eq!(s.selected(), [rows[0].clone()]);
+    assert!(s.commands.is_empty() || s.h.state().question().is_none());
+
+    spoken_row(&s, &rows[3]).focus();
+    s.settle();
+    assert!(
+        spoken_focus(&s).starts_with(&rows[3]),
+        "the reader is there"
+    );
+    assert_eq!(s.standby(), Some(rows[0].clone()), "GO is where it was");
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(s.selected(), [rows[1].clone()]);
+    assert!(spoken_focus(&s).starts_with(&rows[1]));
+    spoken_row(&s, &rows[3]).focus();
+    s.settle();
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Running);
+    assert_eq!(s.store().active().count(), 1, "one GO");
+    s.key(NONE, Key::Escape);
+    s.advance(10.0);
+    assert!(!s.store().is_playing(), "Escape is the panic");
+}
+
+/// The GO button says what it fires and whether it can; pressed by the reader it is one GO, and the
+/// double-GO protection holds back the next as it does a click.
+#[test]
+fn go_says_the_cue_it_fires_and_a_readers_press_is_a_go_under_the_double_go_protection() {
+    let mut s = Screen::workspace();
+    let name = |s: &Screen| s.go_button().accesskit_node().label().unwrap();
+    assert_eq!(name(&s), format!("GO: {}", strings::NOTHING_STANDING_BY));
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::MinGoInterval { value: 5.0 },
+    });
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    assert_eq!(name(&s), "GO: 1 \u{b7} cue 1");
+    assert!(!s.go_button().accesskit_node().is_disabled());
+    s.go_button().click_accesskit();
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    assert_eq!(name(&s), "GO: 2 \u{b7} cue 2");
+    s.go_button().click_accesskit();
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);
+    assert_eq!(s.store().go_blocked, 1);
+    s.advance(5.0);
+    s.go_button().click_accesskit();
+    s.settle();
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Running);
+}
+
+/// The sidebar's transport buttons say when there is nothing to pause or resume, and a reader's
+/// press on each does what a click does.
+#[test]
+fn the_transport_buttons_say_whether_they_can_be_pressed_and_work_by_a_readers_press() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let [pause, resume, reset] =
+        [Action::PauseAll, Action::ResumeAll, Action::ResetAll].map(strings::action);
+    let on = |s: &Screen| {
+        [pause, resume, reset, strings::PANIC_ALL].map(|name| enabled(s, Role::Button, name))
+    };
+    let press = |s: &mut Screen, name: &str| {
+        s.h.get_by_role_and_label(Role::Button, name)
+            .click_accesskit();
+        s.settle();
+        s.advance(0.5);
+    };
+    let state = |s: &Screen| s.store().state(cue_id(1)).state;
+    assert_eq!(on(&s), [false, false, true, true]);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(on(&s), [true, false, true, true]);
+    press(&mut s, pause);
+    assert_eq!(state(&s), WireCueState::Paused);
+    assert_eq!(on(&s), [false, true, true, true]);
+    assert!(said_of(&s, "1 \u{b7} cue 1").starts_with(", paused;"));
+    press(&mut s, resume);
+    assert_eq!(state(&s), WireCueState::Running);
+    press(&mut s, reset);
+    assert_eq!(state(&s), WireCueState::Idle);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    press(&mut s, strings::PANIC_ALL);
+    s.advance(10.0);
+    assert!(!s.store().is_playing());
+}
+
+/// Show Mode and a file that goes are each told once; many files that go together are one notice; a
+/// cue that plays, is paused, resumed and stopped is none.
+#[test]
+fn a_cue_that_breaks_and_show_mode_are_told_once_and_a_playing_cue_never() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "c", "d"], 3.0);
+    s.drop_files(&files);
+    let cues: Vec<CueId> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    s.until("the files are read", |s| {
+        cues.iter().all(|c| s.store().durations.contains_key(c))
+    });
+    let title = s.row_names()[0].clone();
+    let mut heard = Vec::new();
+    s.key(NONE, Key::Space);
+    for _ in 0..8 {
+        s.advance(0.5);
+        listen(&s, &mut heard);
+    }
+    assert!(!s.store().is_playing(), "it played to its end");
+    assert_eq!(words_of(&heard), [""; 0]);
+
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    listen_for(&mut s, 5, &mut heard);
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    listen_for(&mut s, 5, &mut heard);
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    listen_for(&mut s, 5, &mut heard);
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    listen_for(&mut s, 5, &mut heard);
+    use strings::spoken as words;
+    let modes = [words::SHOW_MODE_ON, words::SHOW_MODE_OFF];
+    assert_eq!(words_of(&heard), [modes, modes].concat());
+
+    let media = |cue: CueId, name: &str| {
+        let value = Some(openlab_core::MediaRef::new(name));
+        Command::SetCueProperty {
+            id: cue,
+            property: CueProperty::Media { value },
+        }
+    };
+    heard.clear();
+    listen(&s, &mut heard);
+    heard.clear();
+    s.edit(media(cues[0], "gone.wav"));
+    s.until("it is broken", |s| !s.store().problems(cues[0]).is_empty());
+    let commands = (1..4).map(|n| media(cues[n], "gone too.wav")).collect();
+    s.edit(Command::Transaction { commands });
+    s.until("so are the others", |s| {
+        cues.iter().all(|c| !s.store().problems(*c).is_empty())
+    });
+    // The list has said it all by the time it is asked again.
+    for _ in 0..300 {
+        s.frame();
+        listen(&s, &mut heard);
+    }
+    let told = words_of(&heard);
+    assert_eq!(
+        told.last(),
+        Some(&words::many_broken(3).as_str()),
+        "{told:?}"
+    );
+    assert!(told.len() <= 2, "{told:?}");
+    assert!(
+        told.iter().all(|t| t.contains("broken")) && !title.is_empty(),
+        "{told:?}"
+    );
+}
+
+/// The engine stops and a new one takes the show up: each is told once, with what the card says.
+#[test]
+fn an_engine_lost_and_back_is_told_once_each() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let mut heard = Vec::new();
+    s.until("it says what came back", |s| {
+        listen(s, &mut heard);
+        s.has_engine_after(Some(info.pid)) && s.shows(strings::RESTARTED)
+    });
+    listen_for(&mut s, 200, &mut heard);
+    let told = words_of(&heard);
+    let (lost, _) =
+        strings::alarm(&openlab_app::supervisor::Alarm::EngineStopped { crashed: true });
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0].starts_with(lost), "{told:?}");
+    assert!(told[1].starts_with(strings::RESTARTED), "{told:?}");
+}
+
+/// A cart: a tile says its cue and state, an empty one its place; the reader's press chooses a tile and
+/// its start button plays it.
+#[test]
+fn a_tile_says_its_cue_and_state_and_starts_by_a_readers_press() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    drop_sound(&mut s, "two", 10.0, 1, 2);
+    let (one, two) = (tile_title(&s, 1, 1), tile_title(&s, 1, 2));
+    s.until("its length", |s| said_of(s, &one).contains("duration"));
+    let said = said_of(&s, &one);
+    assert_eq!(said, "; Audio, file one.wav, duration 10 seconds");
+    assert!(s.shows(&strings::empty_tile(2, 1)));
+    spoken_row(&s, &one).click_accesskit();
+    s.settle();
+    assert_eq!(s.selected(), std::slice::from_ref(&one));
+    assert!(spoken_focus(&s).starts_with(&one));
+    s.h.get_by_label(&strings::start_tile(&two))
+        .click_accesskit();
+    s.settle();
+    s.advance(0.5);
+    let said = said_of(&s, &two);
+    assert!(said.starts_with(", playing;"), "{said}");
+    assert!(said_of(&s, &one).starts_with(';'));
+    assert_eq!(s.selected(), [one]);
+}
+
+/// Everything in a workspace window that can be pressed has a name.
+#[test]
+fn whatever_can_be_pressed_has_a_name() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    let nameless: Vec<String> = (s.h.root().children_recursive())
+        .filter(|n| {
+            let node = n.accesskit_node();
+            let pressed = node.data().supports_action(egui::accesskit::Action::Click);
+            pressed && !node.is_hidden() && node.label().is_none() && node.value().is_none()
+        })
+        .map(|n| format!("{:?} {:?}", n.accesskit_node().role(), n.rect()))
+        .collect();
+    assert_eq!(nameless, [""; 0]);
 }

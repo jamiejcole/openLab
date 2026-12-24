@@ -146,13 +146,19 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
     } else {
         strings::action(Action::Go)
     };
-    let said = if cart {
-        title
-    } else {
-        strings::action(Action::Go)
-    };
+    let store = &view.doc.store;
+    let shown = view.win.list;
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::Button, on, said);
+        let mut info = WidgetInfo::labeled(Role::Button, on, title);
+        if !cart {
+            // What a press fires, read as it stands now: GO's list may not be the one shown.
+            let cue = store.playhead(store.go_from(shown));
+            let cue = cue.and_then(|id| store.cue(id));
+            let cue = cue.map(|c| cues::title(store, c));
+            let cue = cue.as_deref().unwrap_or(strings::NOTHING_STANDING_BY);
+            let said = strings::spoken::go(strings::action(Action::Go), cue);
+            info.label = Some(said);
+        }
         info.current_text_value = auditions.then(|| strings::AUDITIONING.to_owned());
         info
     });

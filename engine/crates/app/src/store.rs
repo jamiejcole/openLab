@@ -99,6 +99,8 @@ pub struct Store {
     /// snapshot does not say when its cues started, so they have none and come first.
     started: HashMap<CueId, u64>,
     problems: HashMap<CueId, Vec<WireProblem>>,
+    /// Grows as a cue's problems come, go or change.
+    pub problems_changed: u64,
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
     /// Which list this app's GO fires.
@@ -221,6 +223,7 @@ impl Store {
             effects: None,
             started: HashMap::new(),
             problems: HashMap::new(),
+            problems_changed: 0,
             group_warnings: HashSet::new(),
             playheads: HashMap::new(),
             previewing: HashSet::new(),
@@ -328,6 +331,7 @@ impl Store {
         new.copying = std::mem::take(&mut self.copying);
         new.copied = self.copied.take();
         new.copies_ended = self.copies_ended;
+        new.problems_changed = self.problems_changed + 1;
         new.osc_captured = self.osc_captured.take();
         new.midi_devices = self.midi_devices.take();
         new.input_devices = self.input_devices.take();
@@ -797,6 +801,7 @@ impl Store {
                 self.forget_refusals(cue);
             }
             RuntimeChange::Problems { cue, problems } => {
+                self.problems_changed += 1;
                 if problems.is_empty() {
                     self.problems.remove(&cue);
                     self.forget_refusals(cue);

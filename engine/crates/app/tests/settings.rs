@@ -4265,8 +4265,7 @@ fn closing_keeps_what_is_still_typed_in_a_list_windows_cell() {
     let before = names(&s);
     let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(2)).unwrap());
     // The list window's row is the lower of the two drawn.
-    let mut at: Vec<_> = (s.h.query_all_by_label(&title)).map(|n| n.rect()).collect();
-    at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let at = common::all_at(&s, &title);
     s.click_at(at.last().unwrap().center(), NONE);
     s.settle();
     s.key(NONE, Key::Q);
