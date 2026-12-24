@@ -4640,14 +4640,43 @@ fn preferences_lists_an_output_plugged_in_while_it_is_open() {
 
 /// The settings window dragged to its least width, which is the Mac's.
 fn narrowed(s: &mut Screen) {
-    use openlab_app::ui::tool_window::{Tool, Which};
-    let id = eframe::egui::Id::unique(("tool window", s.window().key.0, Which::of(Tool::Settings)));
+    narrowed_to(s, Which::of(Tool::Settings), 808.0);
+}
+
+/// Window `which` dragged as narrow as it goes, which is `least`.
+fn narrowed_to(s: &mut Screen, which: Which, least: f32) {
+    let id = eframe::egui::Id::unique(("tool window", s.window().key.0, which));
     let frame = s.h.ctx.memory(|m| m.area_rect(id)).unwrap();
     let corner = frame.max - egui::vec2(2.0, 2.0);
-    s.drag(corner, corner - egui::vec2(frame.width() - 808.0, 0.0));
+    s.drag(corner, corner - egui::vec2(frame.width() - least, 0.0));
     s.settle();
     let width = s.h.ctx.memory(|m| m.area_rect(id)).unwrap().width();
-    assert!((width - 808.0).abs() < 2.0, "{width}");
+    assert!((width - least).abs() < 2.0, "{width}");
+}
+
+/// In the least stage editor a region's route menu shows no route, and a short route with its display,
+/// whole, as on the Mac.
+#[test]
+fn a_regions_route_reads_whole_in_the_least_stage_editor() {
+    let mut s = stage_editor();
+    let stage = s.store().workspace().stages[0].id.0.as_u128();
+    let which = Which::part(Tool::StageEditor, stage);
+    narrowed_to(&mut s, which, which.tool.spec().least.x);
+    let route = s.store().workspace().routes[0].clone();
+    let title = s.store().route_title(&route);
+    // As long as "Output 1 (Virtual V1)", there being no display here.
+    assert_eq!(title, "Output 1 (no display)");
+    let on =
+        |s: &Screen, x: f32, y: f32| canvas_point(s, words::CANVAS, (1920.0, 1080.0), 12.0, (x, y));
+    s.click(words::MODE_DRAW);
+    s.settle();
+    let (from, to) = (on(&s, 0.0, 0.0), on(&s, 0.25, 0.5));
+    s.drag(from, to);
+    s.settle();
+    let drawn: Vec<String> = s.drawn().into_iter().map(|(text, _)| text).collect();
+    for whole in [title.as_str(), words::NO_ROUTE] {
+        assert!(drawn.iter().any(|t| t == whole), "{whole}: {drawn:?}");
+    }
 }
 
 /// A patch's name has room for a few words, and one emptied says the patch is untitled: in both
