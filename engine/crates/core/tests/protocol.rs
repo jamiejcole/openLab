@@ -701,7 +701,10 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         ),
         (
             "set_audition_windows",
-            Request::SetAuditionWindows { open: true },
+            Request::SetAuditionWindows {
+                open: true,
+                every: false,
+            },
         ),
     ]
 }
@@ -5702,6 +5705,14 @@ fn runtime(changes: Vec<RuntimeChange>) -> Sample {
 /// One fixture per variant (and per reason) of the nested enums Swift must decode.
 fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     let (c, _, l) = ids();
+    let every = Request::SetAuditionWindows {
+        open: true,
+        every: true,
+    };
+    add(
+        "request_set_audition_windows_every",
+        client(request(310, every)),
+    );
     for (n, (name, action)) in audition_actions().into_iter().enumerate() {
         let name = format!("transport_{name}_audition");
         add(&name, client(transport(300 + n as u64, action)));
@@ -7190,7 +7201,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<bool>().prop_map(|on| Request::SetShowMode { on }),
         any::<bool>().prop_map(|on| Request::SetLiveFadePreview { on }),
         any::<bool>().prop_map(|on| Request::SetAlwaysAudition { on }),
-        any::<bool>().prop_map(|open| Request::SetAuditionWindows { open }),
+        any::<(bool, bool)>().prop_map(|(open, every)| Request::SetAuditionWindows { open, every }),
         any::<bool>().prop_map(|on| Request::SetOscCapture { on }),
         (
             any::<u128>(),

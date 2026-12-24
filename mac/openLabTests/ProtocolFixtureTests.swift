@@ -545,6 +545,12 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_always_audition"))
         else { return XCTFail("document_always_audition") }
         XCTAssertTrue(on.alwaysAudition)
+        let windows = try Fixtures.text("client", "request_set_audition_windows_every")
+        guard
+            case .request(_, .setAuditionWindows(let open, let every)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(windows.utf8))
+        else { return XCTFail("request_set_audition_windows_every") }
+        XCTAssertTrue(open && every)
         let runtime = try Fixtures.text("server", "runtime_auditioning")
         guard case .runtime(_, let changes) = try ServerMessage.decode(runtime),
             case .auditioning(_, let active)? = changes.first

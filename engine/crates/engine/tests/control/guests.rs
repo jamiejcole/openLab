@@ -798,7 +798,10 @@ fn a_guest_auditions_and_moves_neither_the_active_list_nor_always_audition() {
     assert_eq!(snapshot.auditioning, [id(11)]);
     for request in [
         Request::SetAlwaysAudition { on: true },
-        Request::SetAuditionWindows { open: true },
+        Request::SetAuditionWindows {
+            open: true,
+            every: false,
+        },
     ] {
         let id = RequestId(1);
         let message = ClientMessage::Request { id, request };

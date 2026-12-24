@@ -2229,6 +2229,74 @@ async fn a_custom_audition_go_address_auditions_over_the_wire() {
     real.stop();
 }
 
+/// Flow 15, "Always audition ... OSC `/go` plays in the house", in the real control loop: a remote
+/// turns always audition on, is told and reads it back, and its `/go` still starts the cue in the
+/// show; `/auditionGo` tries the next one beside it, which `isAuditioning` says of the cue, and
+/// `isChildAuditioning` of its group and list.
+#[tokio::test]
+async fn always_audition_over_osc_leaves_go_in_the_show_and_audition_go_tries_a_cue() {
+    let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
+    let group = CueKind::Group {
+        mode: GroupMode::StartFirstAndEnter,
+        children: vec![wait(23)],
+    };
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues = vec![wait(21), wait(22), cue(30, group)];
+    let list = ws.cue_lists[0].id;
+    let ws_id = ws.id.to_string().to_uppercase();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    real.send(msg("/alwaysAudition", vec![])).await;
+    let read = real.recv_at("/reply/alwaysAudition").await;
+    assert_eq!(body(&read)["data"], false);
+    real.send(msg("/alwaysAudition", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/alwaysAudition"))
+        .await;
+    assert!(real.snapshot().await.document.always_audition);
+
+    real.send(msg("/go", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(21)))
+        .await;
+    let seen = real.snapshot().await;
+    assert!(seen.auditioning.is_empty(), "OSC GO auditioned");
+    assert_eq!(seen.played, [id(21)]);
+
+    real.send(msg("/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(22)))
+        .await;
+    let seen = real.snapshot().await;
+    assert_eq!(seen.auditioning, [id(22)]);
+    assert_eq!(seen.played, [id(21)], "the audition ran in the show");
+    assert_eq!(real.read("21", "isAuditioning").await["data"], false);
+    assert_eq!(real.read("22", "isAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], false);
+
+    // A cue inside a group: started where it is, the playhead stays.
+    real.send(msg("/cue/23/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isAuditioning").await["data"], false);
+    assert_eq!(
+        real.read("21", "isChildAuditioning").await["status"],
+        "error"
+    );
+    let of_list = format!(
+        "/cue_id/{}/isChildAuditioning",
+        list.to_string().to_uppercase()
+    );
+    real.send(msg(&of_list, vec![])).await;
+    let read = real.recv_at(&format!("/reply{of_list}")).await;
+    assert_eq!(body(&read)["data"], true);
+    // Stopped, it is over for OSC too.
+    real.send(msg("/stop", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("23", "isAuditioning").await["data"], false);
+    real.stop();
+}
+
 /// Flow: live fade preview over OSC in the real control loop. The toggle turns it on and a read
 /// answers so (and the engine's own `document` says the same, which is what the app's menu item
 /// follows); an operator's switch (the app's request) is read back and told to `/updates`

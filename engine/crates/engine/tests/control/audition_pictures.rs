@@ -331,8 +331,12 @@ impl Rig {
     }
 
     fn windows(&mut self, open: bool) -> Outcome {
+        self.windows_of(open, false)
+    }
+
+    fn windows_of(&mut self, open: bool, every: bool) -> Outcome {
         let id = self.s.request_id();
-        let request = Request::SetAuditionWindows { open };
+        let request = Request::SetAuditionWindows { open, every };
         result(&self.s.send(ClientMessage::Request { id, request }))
     }
 
@@ -622,6 +626,10 @@ fn a_closed_window_stops_nothing_and_opens_again() {
         rig.trial.sent().iter().any(raised),
         "one open comes forward"
     );
+    // As OSC asks for them: those of every stage, though one alone was auditioned on.
+    assert!(matches!(rig.windows_of(true, true), Outcome::Ok(_)));
+    rig.written();
+    assert_eq!(rig.trial.windows(), ["Front", "Back"]);
     let gone = |m: &ToStage| matches!(m, ToStage::Unload { .. } | ToStage::Stop { .. });
     assert!(!rig.trial.sent().iter().any(gone));
 }
@@ -957,7 +965,10 @@ fn without_a_stage_host_program_an_audition_in_a_window_says_so() {
         assert!(first_nonzero(&s.channel(PHONES)).is_some(), "{missing}");
         assert!(first_nonzero(&s.channel(HOUSE)).is_none());
         let sent = s.request_id();
-        let request = Request::SetAuditionWindows { open: true };
+        let request = Request::SetAuditionWindows {
+            open: true,
+            every: false,
+        };
         let answer = result(&s.send(ClientMessage::Request { id: sent, request }));
         if missing {
             let Outcome::Error(e) = answer else {

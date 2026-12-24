@@ -337,7 +337,8 @@ enum Request: Hashable, Sendable, Codable {
     /// PB-09: the workspace's always audition; reported in `DocumentState.alwaysAudition`, not saved.
     case setAlwaysAudition(on: Bool)
     /// PB-09: opens or closes the workspace's audition windows, one per stage auditioned in a window.
-    case setAuditionWindows(open: Bool)
+    /// `every`: those of all its stages.
+    case setAuditionWindows(open: Bool, every: Bool = false)
     /// Starts or ends a wait for the next OSC message to the workspace (Controls, OSC, Capture).
     case setOscCapture(on: Bool)
     /// WS-07: sets, or with nil clears, where the workspace's patch plays on this machine. Kept in
@@ -518,7 +519,10 @@ enum Request: Hashable, Sendable, Codable {
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setOscCapture(let on): return ("set_osc_capture", [("on", on)])
         case .setAlwaysAudition(let on): return ("set_always_audition", [("on", on)])
-        case .setAuditionWindows(let open): return ("set_audition_windows", [("open", open)])
+        case .setAuditionWindows(let open, let every):
+            f = [("open", open)]
+            if every { f.append(("every", true)) }
+            return ("set_audition_windows", f)
         case .setPatchMapping(let patch, let mapping):
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
         case .storePatchMapping(let patch, let mapping):
@@ -673,7 +677,10 @@ enum Request: Hashable, Sendable, Codable {
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
         case "set_osc_capture": self = .setOscCapture(on: try c.decode(Bool.self, forKey: "on"))
         case "set_always_audition": self = .setAlwaysAudition(on: try c.decode(Bool.self, forKey: "on"))
-        case "set_audition_windows": self = .setAuditionWindows(open: try c.decode(Bool.self, forKey: "open"))
+        case "set_audition_windows":
+            self = .setAuditionWindows(
+                open: try c.decode(Bool.self, forKey: "open"),
+                every: try c.decodeIfPresent(Bool.self, forKey: "every") ?? false)
         case "set_patch_mapping":
             self = .setPatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),

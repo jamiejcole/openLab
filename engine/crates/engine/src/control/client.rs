@@ -1014,10 +1014,12 @@ impl DocCx<'_> {
                     }
                     reply(to, ok(id, None));
                 }
-                Request::SetAuditionWindows { open } => match self.set_audition_windows(open) {
-                    Ok(()) => reply(to, ok(id, None)),
-                    Err(e) => reply(to, failed(id, e)),
-                },
+                Request::SetAuditionWindows { open, every } => {
+                    match self.set_audition_windows(open, every) {
+                        Ok(()) => reply(to, ok(id, None)),
+                        Err(e) => reply(to, failed(id, e)),
+                    }
+                }
                 Request::SetMidiCapture { on: true } if self.doc.show_mode => {
                     // A wait in a running show would swallow the next GO a desk sends.
                     let message = "a MIDI message cannot be captured in Show Mode";

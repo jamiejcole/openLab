@@ -592,6 +592,10 @@ pub enum Request {
     /// open them where there is no video output. Workspace-bound.
     SetAuditionWindows {
         open: bool,
+        /// Opens those of every stage, auditioned on or not (OSC's `/auditionMonitors`). Absent:
+        /// `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every: bool,
     },
     /// Starts (`on`) or ends a wait for the next OSC message that reaches the connection's
     /// workspace (Workspace Settings, Controls, OSC, Capture): its address goes to the
