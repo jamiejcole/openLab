@@ -22,7 +22,8 @@ extension AppController {
     var connectWindow: ConnectWindowController {
         if let existingConnectWindow { return existingConnectWindow }
         let made = ConnectWindowController(
-            join: { [session] in await session.joinShow(address: $0, code: $1, workspace: $2) },
+            join: { [session] in await session.joinShow(address: $0, code: $1, workspace: $2, found: $3) },
+            findShows: { [session] in await session.findShows() },
             listHosts: { [session] in await session.listHosts() },
             forgetHost: { [session] in await session.forgetHost($0) })
         made.onJoined = { [weak self] doc, wanted in

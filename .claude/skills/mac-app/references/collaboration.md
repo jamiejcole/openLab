@@ -1,6 +1,6 @@
 # Collaboration in the macOS app (NET-06)
 
-The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829.
+The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1986 to Q1992.
 Words here: **ours** is a show open on this Mac's engine; **remote** is one joined on another computer (`WorkspaceStore.isRemote`).
 
 ## Must not break
@@ -23,6 +23,10 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
   - A lost link's message stands whole and the refusal gets the room left, or none; with the link up it takes at most three quarters. A long computer name is cut in its middle, never the words after it (`place`, by frames). The footer has the rights (`rightsLabel`), its mode switch and gear off. A list window shows a refusal in its own footer when it has the keys.
 - `CollaborationPane` (Settings, Collaboration): works in Show Mode, as letting someone go must not wait. Its address and code stand at the page's left edge in a grid with a fixed first column; with a problem and no code, the problem takes the code's row. A port that cannot be had is named out of the engine's words ("port N", "in use"), with what to do. Names in the list take the room the other columns leave (`fitNames`).
 - `ConnectWindowController`: the row of the shows menu keeps its place while hidden, so the fields never move; a computer that does not answer is named by its address with what to check (`connect.noAnswer`). Not modal; off while a show of ours is in Show Mode (`connectBlocked`).
+  - Shows on the network: while the window is up it asks the engine every `lookSeconds` (`startLooking`, `find_shows`), which is what keeps the engine looking; closing it ends that. The engine does the finding, never Network.framework here.
+  - The chosen show is known by its tag (`picked`), never by its row, and goes with any other address typed; its address follows the network. A list that has not changed is not drawn anew, so a click under way stays on its row.
+  - `foundHeight` is the list's whatever is in it, so the fields under it never move. `foundLabel` says how the search goes while there is none.
+  - macOS 15 asks on this Mac the first time (`NSLocalNetworkUsageDescription` and `NSBonjourServices` in `project.yml`, checked by `verify-bundle.sh`); refused, nothing is found, and the line says where to allow it.
 - `AppController+Collaboration`: `leave`, `remoteInFront` (Esc acts there beside every show of ours, by a `transport` panic of its own; its order with other presses: references/press-order.md), `remoteShowEnded` (a floating alert that takes no keys; with a show of ours in Show Mode a footer line there instead).
 - The engine is started with `--collaboration <Mac name>` (`shippingArguments`).
 
@@ -34,4 +38,5 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - Cues with files copied from it are not pasted into another show (`isForeignFiles`).
 
 ## Tests and shots
-`RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store) and the `connect` and `remote-ended` focuses.
+`RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store), the `connect` and `remote-ended` focuses, and `find_state` (Connect to Show finds none, its search in the state named).
+`Computer(name, finder:)` with one port for two lets them find each other over the loopback; without it an engine under test finds nothing.

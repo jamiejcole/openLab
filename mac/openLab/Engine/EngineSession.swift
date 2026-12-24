@@ -22,12 +22,13 @@ enum SessionEvent: Equatable, Sendable {
     case remoteShowEnded(doc: ModelID, show: String, host: String, reason: RemoteLink.End)
 }
 
-/// What `join_show` answered: the show, or the shows to choose one of (the code is used by then).
+/// What `find_shows` answered: the shows announced on the network by now, and how the search goes.
 struct FoundShows: Equatable, Sendable {
     var shows: [FoundShow] = []
     var state = FindState.looking
 }
 
+/// What `join_show` answered: the show, or the shows to choose one of (the code is used by then).
 enum JoinAnswer: Equatable, Sendable {
     case joined(ModelID)
     case choose([SharedShow])

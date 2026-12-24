@@ -20,9 +20,10 @@ private final class Computer {
     /// The engine started after a crash of the first.
     private var next: (processes: SystemEngineProcesses, pid: Int32)?
 
-    init(_ name: String) async throws {
+    /// `finder`: the loopback port by which it finds the shows of the computers that have the same one.
+    init(_ name: String, finder: UInt16? = nil) async throws {
         self.name = name
-        engine = try await TestEngine.start(collaboration: name)
+        engine = try await TestEngine.start(collaboration: name, finder: finder)
         let url = engine.infoURL
         let session = EngineSession(transport: wire, infoProvider: { EngineConnectionInfo.load(from: url) })
         app = AppController(session: session)
@@ -295,10 +296,142 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(name(intro, again), "Intro")
     }
 
+    // MARK: Finding shows on the network
+
+    /// A window whose search is in the test's hands: what is found now, and what was asked for with it.
+    @MainActor private final class Search {
+        var found = FoundShows()
+        var asked: [(address: String, code: String?, found: String?)] = []
+        private(set) var connect: ConnectWindowController!
+
+        init() {
+            connect = ConnectWindowController(
+                join: { [unowned self] address, code, _, found in
+                    asked.append((address, code, found))
+                    return .failure(.engine(code: .codeNeeded, message: ""))
+                },
+                findShows: { [unowned self] in .success(found) },
+                listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
+        }
+
+        func find(_ shows: [FoundShow], _ state: FindState = .looking) async {
+            found = FoundShows(shows: shows, state: state)
+            await connect.lookOnce()
+        }
+    }
+
+    private func shared(_ tag: String, _ name: String, at address: String, known: Bool = false, old: Bool = false)
+        -> FoundShow
+    {
+        FoundShow(tag: tag, name: name, computer: "Booth", address: address, known: known, otherVersion: old)
+    }
+
+    func testASharedShowIsListedWithNothingTypedAndOpensWithItsCodeAndLaterWithNone() async throws {
+        booth.end()
+        laptop.end()
+        // A UDP port nobody has now: both engines share it.
+        let port = try UDPListener().port
+        booth = try await Computer("Booth", finder: port)
+        laptop = try await Computer("Laptop", finder: port)
+        let (address, code) = try await booth.share(try await booth.open("Demo"))
+        let connect = laptop.app.connectWindow
+        func listed(known: Bool) async -> Bool {
+            await eventually {
+                await connect.lookOnce()
+                return connect.found.shows.count == 1 && connect.found.shows[0].known == known
+            }
+        }
+        let found = await listed(known: false)
+        XCTAssertTrue(found, booth.engine.logText)
+        XCTAssertEqual(connect.found.shows.map(\.computer), ["Booth"])
+        XCTAssertEqual(connect.found.shows.map(\.address), [address])
+        connect.foundTable.selectRowIndexes([0], byExtendingSelection: false)
+        XCTAssertEqual(connect.addressField.stringValue, address)
+        connect.codeField.stringValue = code
+        connect.connectButton.performClick(nil)
+        await connect.joining?.value
+        let remote = try await laptop.remoteWindow()
+        XCTAssertEqual(name(intro, remote), "Intro")
+
+        let left = await laptop.app.closeWorkspace(remote.store)
+        XCTAssertTrue(left)
+        let again = await listed(known: true)
+        XCTAssertTrue(again)
+        connect.foundTable.selectRowIndexes([0], byExtendingSelection: false)
+        connect.foundActivated()
+        await connect.joining?.value
+        _ = try await laptop.remoteWindow()
+    }
+
+    func testTheChosenShowStaysChosenAsTheListFollowsTheNetwork() async throws {
+        let search = Search()
+        let connect = search.connect!
+        defer { connect.window?.close() }
+        await search.find([shared("1", "Hamlet", at: "192.168.1.20"), shared("2", "Hamlet (2)", at: "192.168.1.20")])
+        connect.foundTable.selectRowIndexes([1], byExtendingSelection: false)
+        XCTAssertEqual(connect.picked, "2")
+        // The other one goes and it has another address: it is still the one chosen.
+        await search.find([shared("2", "Hamlet", at: "192.168.2.20")])
+        XCTAssertEqual(connect.foundTable.selectedRow, 0)
+        XCTAssertEqual(connect.addressField.stringValue, "192.168.2.20")
+        connect.connectClicked()
+        await connect.joining?.value
+        XCTAssertEqual(search.asked.map { $0.found }, ["2"])
+        // Typing an address of ones own still works, and is about no show in the list.
+        connect.addressField.stringValue = "192.168.1.77"
+        connect.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: connect.addressField))
+        XCTAssertNil(connect.picked)
+        XCTAssertEqual(connect.foundTable.selectedRow, -1)
+        connect.connectClicked()
+        await connect.joining?.value
+        XCTAssertEqual(search.asked.last?.address, "192.168.1.77")
+        XCTAssertNil(search.asked.last?.found)
+    }
+
+    func testAFoundShowSaysWhenNoCodeIsNeededAndWhenItsVersionDiffers() {
+        XCTAssertNil(ConnectWindowController.note(of: shared("1", "Hamlet", at: "192.168.1.20")))
+        XCTAssertEqual(
+            ConnectWindowController.note(of: shared("1", "Hamlet", at: "192.168.1.20", known: true)),
+            loc("connect.found.known"))
+        XCTAssertEqual(
+            ConnectWindowController.note(of: shared("1", "Hamlet", at: "192.168.1.20", known: true, old: true)),
+            loc("connect.found.otherVersion"))
+    }
+
+    func testWithNoNetworkAndWithNothingFoundALineSaysSoAndNothingMoves() async throws {
+        let search = Search()
+        let connect = search.connect!
+        defer { connect.window?.close() }
+        func addressFrame() -> NSRect {
+            connect.window?.layoutIfNeeded()
+            return connect.addressField.convert(connect.addressField.bounds, to: nil)
+        }
+        await search.find([shared("1", "Hamlet", at: "192.168.1.20")])
+        XCTAssertTrue(connect.foundLabel.isHidden)
+        let before = addressFrame()
+        for (state, words) in [
+            (FindState.noNetwork, "connect.found.noNetwork"), (.nothingFound, "connect.found.nothing"),
+            (.unavailable, "connect.found.unavailable"),
+        ] {
+            await search.find([], state)
+            XCTAssertFalse(connect.foundLabel.isHidden)
+            XCTAssertEqual(connect.foundLabel.stringValue, loc(words))
+            XCTAssertEqual(addressFrame(), before)
+            XCTAssertLessThanOrEqual(connect.foundLabel.frame.height, ConnectWindowController.foundHeight)
+        }
+    }
+
+    func testTheAppSaysWhatItLooksForOnTheNetwork() {
+        let services = Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]
+        XCTAssertEqual(services, ["_openlab-show._tcp"])
+        XCTAssertNotNil(Bundle.main.object(forInfoDictionaryKey: "NSLocalNetworkUsageDescription"))
+    }
+
     func testAComputerWithAnotherVersionIsRefusedNamingBoth() async throws {
         let connect = ConnectWindowController(
-            join: { _, _, _ in .failure(.otherVersion("9.8.7")) }, listHosts: { .success([]) },
-            forgetHost: { _ in .success(()) })
+            join: { _, _, _, _ in .failure(.otherVersion("9.8.7")) }, findShows: { .success(FoundShows()) },
+            listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         connect.addressField.stringValue = "192.168.1.20"
         connect.connectClicked()
         await connect.joining?.value
@@ -311,8 +444,8 @@ final class RemoteShowTests: XCTestCase {
         let long = "The rehearsal of the second act with the whole company and the band, on the big stage"
         let several = SharedShow(workspaceId: "00000000-0000-0000-0000-0000000000a1", name: long)
         let connect = ConnectWindowController(
-            join: { _, _, _ in .success(.choose([several])) }, listHosts: { .success([]) },
-            forgetHost: { _ in .success(()) })
+            join: { _, _, _, _ in .success(.choose([several])) }, findShows: { .success(FoundShows()) },
+            listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         defer { connect.window?.close() }
         func frames() -> [NSRect] {
             connect.window?.layoutIfNeeded()
@@ -333,8 +466,8 @@ final class RemoteShowTests: XCTestCase {
 
     func testAComputerThatDoesNotAnswerIsNamedWithWhatToCheck() async throws {
         let connect = ConnectWindowController(
-            join: { _, _, _ in .failure(.engine(code: .hostUnreachable, message: "")) }, listHosts: { .success([]) },
-            forgetHost: { _ in .success(()) })
+            join: { _, _, _, _ in .failure(.engine(code: .hostUnreachable, message: "")) },
+            findShows: { .success(FoundShows()) }, listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         connect.addressField.stringValue = "192.168.1.77"
         connect.connectClicked()
         await connect.joining?.value

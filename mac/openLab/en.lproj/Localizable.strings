@@ -2437,7 +2437,15 @@
 "launcher.connect" = "Connect to Show";
 "launcher.connect.detail" = "Join one on another computer";
 "connect.title" = "Connect to Show";
-"connect.lead" = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Type the address and the code it shows.";
+"connect.lead" = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Choose its show or type its address, then the code it shows.";
+"connect.found" = "Shows on this network";
+"connect.found.detail" = "%1$@, %2$@";
+"connect.found.known" = "No code needed";
+"connect.found.otherVersion" = "Another openLab version";
+"connect.found.looking" = "Looking for shows…";
+"connect.found.nothing" = "No shows found. On the show computer, check that other computers may join and that it is on the same network as this one. From macOS 15 on, openLab must be ticked on this Mac in System Settings, Privacy & Security, Local Network. A show that is not listed can still be joined by its address.";
+"connect.found.noNetwork" = "This computer is not on a network.";
+"connect.found.unavailable" = "This computer cannot look for shows now. Type the address.";
 "connect.address" = "Address:";
 "connect.address.hint" = "192.168.1.20";
 "connect.code" = "Code:";
