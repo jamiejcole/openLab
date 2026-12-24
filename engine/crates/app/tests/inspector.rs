@@ -4800,6 +4800,36 @@ fn a_list_is_dragged_to_another_place_in_the_sidebar() {
     assert_eq!(kept(&s), before);
 }
 
+/// A list's menu acts on the list it came up on once that was put in another place, and a cue aimed
+/// at a list is copied and pasted with that target.
+#[test]
+fn a_moved_lists_menu_copies_and_pastes_a_cue_aimed_at_a_list() {
+    use openlab_app::ui::actions::Action;
+    let mut s = with_lists(&["Start"]);
+    type_target(&mut s, 0, Some("S"));
+    let main = s.window().list;
+    let first = s.store().list(main).unwrap().name.clone();
+    let end = list_row(&s, "Spots") + egui::vec2(0.0, 60.0);
+    carry_list(&mut s, &first, end);
+    assert_eq!(list_order(&s), ["Effects", "Spots", first.as_str()]);
+    let at = list_row(&s, &first);
+    s.right_click_at(at);
+    s.choose_in_menu(&[strings::action(Action::Copy)]);
+    let at = list_row(&s, "Effects");
+    s.right_click_at(at);
+    s.choose_in_menu(&[strings::action(Action::Paste)]);
+    // The system answers the menu's paste with what is on the clipboard.
+    s.paste();
+    s.settle();
+    let targets = |s: &Screen, list| -> Vec<_> {
+        let list = s.store().list(list).unwrap();
+        list.cues.iter().map(|c| c.kind.target()).collect()
+    };
+    assert_eq!(targets(&s, EFFECTS), [Some(SPOTS.as_target())]);
+    assert_eq!(targets(&s, main), [Some(SPOTS.as_target())]);
+    assert_eq!(list_order(&s), ["Effects", "Spots", first.as_str()]);
+}
+
 /// Let go where it stands, outside the lists, after Esc, or with the other button, a list stays;
 /// nothing is an edit. In Show Mode it is not picked up, and one held as Show Mode comes on is
 /// let go.

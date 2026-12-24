@@ -18,9 +18,9 @@ use crate::show::*;
 use crate::video_effects::{stage_id, text_cue};
 use openlab_core::protocol::{ClientMessage, Request, RequestId, ServerMessage, TransportAction};
 use openlab_core::{
-    ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueState,
-    FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand, MidiControl, MidiTrigger,
-    OscControlAction, PictureLook, SecondTrigger, Stage, TriggerChannel, Workspace,
+    ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueListId,
+    CueState, FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand, MidiControl,
+    MidiTrigger, OscControlAction, PictureLook, SecondTrigger, Stage, TriggerChannel, Workspace,
     WorkspaceSetting,
 };
 use openlab_engine::control::guests::{
@@ -60,8 +60,11 @@ const PANIC: u8 = 101;
 const NEXT: u8 = 102;
 /// 1 is a sound that continues to 2; 3 a five second Fade that stops 1; 4 and 5 last; 6 is a Stop
 /// cue aimed at 4; 10 is a group of 11 and 12; 20 is one of 21 and 22 that is entered, and goes on to
-/// 30, before 31; 40 is a text on a stage. The list's second trigger stops it.
-const CUES: [u128; 15] = [1, 2, 3, 4, 5, 6, 10, 11, 12, 20, 21, 22, 30, 31, 40];
+/// 30, before 31; 40 is a text on a stage; 41 starts and 42 stops another list, of the sound 51, which
+/// continues to 52. The list's second trigger stops it.
+const CUES: [u128; 19] = [
+    1, 2, 3, 4, 5, 6, 10, 11, 12, 20, 21, 22, 30, 31, 40, 41, 42, 51, 52,
+];
 
 fn start(n: u128) -> Msg {
     Do(TransportAction::Start {
@@ -105,6 +108,11 @@ fn playhead(n: u128) -> Msg {
         list: list_id(),
         cue: Some(id(n)),
     })
+}
+
+/// The list that 41 and 42 are aimed at.
+fn other_list() -> CueListId {
+    CueListId(uuid::Uuid::from_u128(0x11_0000))
 }
 
 fn the_show(file: &std::path::Path) -> Workspace {
@@ -154,6 +162,7 @@ fn the_show(file: &std::path::Path) -> Workspace {
     let children = vec![lasting(21), lasting(22)];
     let mut entered = cue(20, CueKind::Group { mode, children });
     entered.continue_mode = ContinueMode::AutoContinue;
+    let aim = Some(other_list().as_target());
     let mut ws = workspace(vec![
         sound,
         lasting(2),
@@ -171,7 +180,14 @@ fn the_show(file: &std::path::Path) -> Workspace {
         lasting(30),
         lasting(31),
         text_cue(40, PictureLook::default()),
+        cue(41, CueKind::Start { target: aim }),
+        cue(42, CueKind::Stop { target: aim }),
     ]);
+    let mut aimed_at = ws.cue_lists[0].clone();
+    let mut sound = audio(51, file, 0);
+    sound.continue_mode = ContinueMode::AutoContinue;
+    (aimed_at.id, aimed_at.cues) = (other_list(), vec![sound, lasting(52)]);
+    ws.cue_lists.push(aimed_at);
     ws.stages = vec![Stage::new(stage_id(), "Front", 640, 360)];
     ws.cue_lists[0].settings.second_trigger = SecondTrigger::Stop;
     ws.settings.midi_controls.musical = true;
@@ -477,6 +493,13 @@ fn what_comes_together_is_done_one_after_another() {
     assert_eq!(state(&left, 1), idle);
     let left = assert_same(&[Note(4), Note(PANIC), start(5)]);
     assert_eq!((state(&left, 4), state(&left, 5)), (idle, runs));
+    // A cue aimed at a list starts and stops what is in it, before and after a stop of everything.
+    let left = assert_same(&[start(41), stop_all()]);
+    assert_eq!((state(&left, 51), state(&left, 52)), (idle, idle));
+    let left = assert_same(&[stop_all(), start(41)]);
+    assert_eq!((state(&left, 51), state(&left, 52)), (runs, runs));
+    let left = assert_same(&[start(41), start(42)]);
+    assert_eq!((state(&left, 51), state(&left, 52)), (idle, idle));
 }
 
 /// What a stop of everything takes the sound of is there for the messages before it: the list's second

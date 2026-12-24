@@ -25,6 +25,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - Graphics memory: only while it and all that the show and the auditions have open or ahead take at most a quarter (`AHEAD_PART`) of what the show's stage host may use (`hello`'s `memory`: Metal's recommended working set, Direct3D's budget). Not told, or a software renderer: none. `picture_bytes` is an estimate.
 - Let go with always audition off, the row changed, its cue deleted, or another cue next. Never on the show's stage host (row `unchanged` or a stage): it would take the show's decoders and room.
 - Its sound is not primed: only the picture is there at once.
+- A stop of everything heard before its turn (skill `engine-control`) hushes what is auditioned, never what stands by. A graphics card that cannot keep up (`effects.md`) costs one run its effects, on its own side: what stands by has them at its GO (`an_overload_costs_nothing_on_the_other_side_*`, `a_hushed_stop_leaves_the_picture_standing_by_*`).
 - The stage host stopping takes it. One that was opening then is not opened ahead again, and a crash counts for its file as an audition's does; its Audition GO opens it.
 
 ## The auditions' stage host

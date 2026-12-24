@@ -1873,6 +1873,17 @@ fn audition_outputs_come_from_a_file_and_one_whose_patch_is_not_here_goes_nowher
     import(&mut s, &[Group::Audio, Group::Audition]);
     assert_eq!(audition(&s), exported);
     assert!(s.store().workspace().patches.iter().any(|p| p.id == far.id));
+
+    // The app's defaults have the page too.
+    self::import(&mut s, words::FROM_DEFAULTS);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    let name = words::group(Group::Audition);
+    (s.h.get_by_role_and_label(Role::CheckBox, name)).scroll_to_me();
+    s.settle();
+    tick(&mut s, Group::Audition);
+    s.click(words::IMPORT_GO);
+    s.settle();
+    assert_eq!(audition(&s), AuditionOutputs::default());
 }
 
 /// Both controls pages have a row for each audition action, beside the action it is like.

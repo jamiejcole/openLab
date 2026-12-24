@@ -2306,6 +2306,38 @@ async fn always_audition_over_osc_leaves_go_in_the_show_and_audition_go_tries_a_
     real.stop();
 }
 
+/// A Start cue aimed at a cue list, auditioned over OSC, auditions the cue its GO starts there; so
+/// does an audition GO by the list's number. Nothing of it runs in the show, and OSC says of the list
+/// that a cue inside it auditions.
+#[tokio::test]
+async fn an_audition_over_osc_of_a_cue_aimed_at_a_list_auditions_the_list() {
+    let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
+    let mut ws = test_workspace();
+    let mut other = ws.cue_lists[0].clone();
+    other.id = openlab_core::CueListId(uuid::Uuid::from_u128(0x11_0000));
+    (other.number, other.cues) = (Some("E".into()), vec![wait(51), wait(52)]);
+    let target = Some(other.id.as_target());
+    ws.cue_lists[0].cues = vec![cue(21, CueKind::Start { target })];
+    let list = other.id.to_string().to_uppercase();
+    ws.cue_lists.push(other);
+    let ws_id = ws.id.to_string().to_uppercase();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let inside = format!("/cue_id/{list}/isChildAuditioning");
+    for (address, started) in [("/cue/21/auditionGo", 51), ("/auditionGo/E", 52)] {
+        real.send(msg(address, vec![])).await;
+        real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(started)))
+            .await;
+        let seen = real.snapshot().await;
+        assert!(seen.auditioning.contains(&id(started)), "{address}");
+        assert!(seen.played.is_empty(), "{address} ran in the show");
+        real.send(msg(&inside, vec![])).await;
+        let read = real.recv_at(&format!("/reply{inside}")).await;
+        assert_eq!(body(&read)["data"], true, "{address}");
+    }
+    real.stop();
+}
+
 /// A stand-in stage host that says whether it has video output and answers pings.
 fn stage_host(video: bool) -> StageHostConfig {
     let hello = encode(&FromStage::Hello {
