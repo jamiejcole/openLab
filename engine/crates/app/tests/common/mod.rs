@@ -915,16 +915,12 @@ impl Screen {
     }
 
     /// Stops the engine's process until the guard goes, as an engine too busy to answer looks to
-    /// the app: what the app sends meanwhile waits in the connection, in the order sent. Unix
-    /// only; a test that needs it is ignored elsewhere.
+    /// the app: what the app sends meanwhile waits in the connection, in the order sent.
     pub fn pause_engine(&self) -> PausedEngine {
         let info =
             openlab_app::processes::read_info(&self.dir.path().join("openLab").join("engine.json"))
                 .unwrap();
-        if !cfg!(unix) {
-            panic!("stopping a process needs Unix signals");
-        }
-        assert!(signal(info.pid, "STOP"), "the engine could not be stopped");
+        assert!(hold(info.pid, true), "the engine could not be stopped");
         PausedEngine(info.pid)
     }
 
@@ -1119,15 +1115,53 @@ pub struct PausedEngine(u32);
 impl Drop for PausedEngine {
     fn drop(&mut self) {
         // Not checked: a panic here, while a failed test unwinds, would abort the run.
-        let _ = signal(self.0, "CONT");
+        let _ = hold(self.0, false);
     }
 }
 
-fn signal(pid: u32, name: &str) -> bool {
+/// Stops every thread of process `pid`, or lets them go on. Whether it could.
+#[cfg(not(windows))]
+fn hold(pid: u32, stop: bool) -> bool {
+    let signal = if stop { "-STOP" } else { "-CONT" };
     std::process::Command::new("kill")
-        .args([format!("-{name}"), pid.to_string()])
+        .args([signal, &pid.to_string()])
         .status()
         .is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+fn hold(pid: u32, stop: bool) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    }
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process: *mut c_void) -> i32;
+        fn NtResumeProcess(process: *mut c_void) -> i32;
+    }
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+
+    // SAFETY: takes plain numbers, and gives a new handle or null.
+    let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    // SAFETY: the handle was opened just now and is owned by nothing else.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let raw = process.as_raw_handle();
+    // SAFETY: the handle is open until the end of this function, with the right both calls need.
+    let status = unsafe {
+        if stop {
+            NtSuspendProcess(raw)
+        } else {
+            NtResumeProcess(raw)
+        }
+    };
+    status >= 0
 }
 
 impl std::ops::Drop for Screen {
