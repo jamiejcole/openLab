@@ -81,7 +81,7 @@ Q207 | Unmapped patch makes its cues broken (docs list no causes) | assumed
 Q208 | UI must show the playhead is inside a group | assumed
 
 ## Preview
-C-V1 | Groups can preview (their armed audio cues, all together whatever the mode); Fade cannot | user 2026-10-27
+C-V1 | Groups can preview (their armed audio cues, all together whatever the mode; since then their Video cues, Q843, and Text cues, Q2051, too); Fade cannot | user 2026-10-27
 C-V2 | Preview of a disarmed cue is refused (`disarmed`) | user 2026-10-27
 C-V3 | Preview again while previewing does nothing | user 2026-10-27
 C-V4 | Pause All pauses previews, Resume All resumes them. Panic fades a playing preview over panic time and stops a paused one at once | user 2026-10-27
@@ -90,7 +90,7 @@ C-V6 | Several previews at once allowed; Esc fades them, second Esc stops at onc
 C-Q8 | Preview uses the cue's own levels and built-in fade-in (linear curve) | user 2026-10-27
 Q209 | Preview skips pre-waits, ignores auto-continue/auto-follow; several previews start through normal outputs | manual: auditioning-cues
 Q210 | StopPreview fade is 50 ms | assumed
-Q211 | Audio, Video (and Image) cues preview, and groups of them; other kinds do not (Video: Q843) | manual: auditioning-cues
+Q211 | Audio, Video (and Image) cues preview, Text cues too (Video: Q843; Text: Q2051), and groups of them; a Network or MIDI cue's own preview sends its message (Q1320); other kinds do not | manual: auditioning-cues
 Q2051 | A group's preview plays its armed Text cues too, with its Audio and Video cues, each as it previews by itself, all at once whatever the mode (C-V1). Its Network and MIDI cues send nothing: their preview is a message to other equipment, sent only from the cue itself (Q1320, Q211) | assumed 2026-12-24 (searched: preview, group, text, send)
 Q1720 | Audition (PB-09) is built: outputs of its own for auditioned cues, rows for audio, video, MIDI, timecode, network and cues aimed at a patch; keys Option-Space and Option-V; rows for both in the OSC and MIDI controls | user 2026-12-23 (#692)
 Q1721 | With nothing set, an audition's sound plays on the cue's own patch, its picture in an audition window, and MIDI, timecode and network messages go nowhere; a cue aimed at a patch changes nothing (Q1723). A chosen output that is missing (patch deleted, device gone) skips the cue with a notice, never the show's output | defaults: QLab 5's audition settings page, seen 2026-12-23; a missing output: orchestrator 2026-12-23, told to the user (#692)
