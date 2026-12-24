@@ -679,6 +679,10 @@ pub(super) struct Docs {
     clears: Vec<ClearRx>,
     /// Saves of docs closed while they were being written: answered when they finish.
     orphans: Vec<PendingSave>,
+    /// What this wake let go of ([`Self::discard`]).
+    discarded: Vec<Box<dyn Send>>,
+    /// Times the worker was handed any (a cost measure for tests).
+    discards_handed: u64,
     /// [`ControlConfig::fail_relink_spawn`].
     #[cfg(any(test, feature = "test-support"))]
     fail_relink_spawn: bool,
@@ -834,6 +838,8 @@ impl Docs {
             relink: None,
             clears: Vec::new(),
             orphans: Vec::new(),
+            discarded: Vec::new(),
+            discards_handed: 0,
             #[cfg(any(test, feature = "test-support"))]
             fail_relink_spawn: config.fail_relink_spawn,
         };
@@ -919,13 +925,27 @@ impl Docs {
             .map(|_| ())
     }
 
-    /// Hands a closed doc to the worker to be dropped there; dropped here if it is gone.
-    pub(super) fn discard(&self, doc: Box<dyn Send>) {
-        if let Err(crossbeam_channel::SendError(DocJob::Discard(doc))) =
-            self.jobs.send(DocJob::Discard(doc))
-        {
-            drop(doc);
+    /// Has the worker drop `gone` (a closed doc, a replaced workspace), from the end of this wake on
+    /// ([`Self::hand_over_discarded`]).
+    pub(super) fn discard(&mut self, gone: Box<dyn Send>) {
+        self.discarded.push(gone);
+    }
+
+    /// See [`Control::discards_handed`].
+    pub(super) fn discards_handed(&self) -> u64 {
+        self.discards_handed
+    }
+
+    /// Hands what the wake let go of to the worker, all at once as the wake ends: freed while the
+    /// wake still runs, thousands of strings hold the allocator against it. Dropped here if the
+    /// worker is gone.
+    pub(super) fn hand_over_discarded(&mut self) {
+        if self.discarded.is_empty() {
+            return;
         }
+        self.discards_handed += 1;
+        let gone = std::mem::take(&mut self.discarded);
+        drop(self.jobs.send(DocJob::Discard(Box::new(gone))));
     }
 }
 

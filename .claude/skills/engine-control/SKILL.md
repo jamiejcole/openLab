@@ -318,6 +318,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 
 ## Performance budgets
 Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show built in the test); the CI performance gate runs the timed ones on an Intel runner. NFR-24/25 stay unticked (minimum-spec hardware is not measured).
+Every timed gate (these, the soak's and `cpu_budget.rs`'s) goes through `engine/crates/audio/tests/common/gate.rs`: a fixed number of samples, then one line with best, median, worst, limit, what the requirement asks where the limit is tighter, and what is left. It goes by the best sample, as noise only adds time; Esc behind a backlog goes by the worst, as each is an Escape somebody waits for.
 
 | Budget | Limit |
 |---|---|
@@ -340,8 +341,11 @@ Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show b
 | A Stop over OSC behind 64 of the app's edits of 200 cues each (`stop_behind_edits_budget`) | < 60 ms |
 | 64 stereo fading cues, 512-frame blocks | >= 10x real time; two docs <= 1.25x slower than one |
 
+- A wake looks at no cue that is at rest: the input patches Mic cues name are read once an edit (`MicPatches`), and a cue's log label is made only for a line that is written.
 - Bookkeeping follows the edit's footprint, not the show (cue index position maps, problem facts, catalog key set, `PlanChecks` examining only touched cues, `model_changes` reading through the index). Counters pin it (`whole_show_passes`, `examined`, `walks`, `plan_builds`); do not add a per-edit or per-probe-answer pass over every cue. Priming finds cues through the cue index; its one per-pass walk is a flag test for triggers.
-- Install/close and the wakes after them stay under half a block by doing work off the control thread or spreading it: the document worker resolves paths and builds the catalog's entries and probe jobs (`Indexed::prepare`; install only sends the jobs), closed docs, their watch keys and probe claims are dropped on it.
+- Install/close and the wakes after them stay under half a block by doing work off the control thread or spreading it: the document worker resolves paths and builds the catalog's entries and probe jobs (`Indexed::prepare`; the catalog takes them as built and sends `PROBES_PER_WAKE` of the jobs a wake), closed docs, their watch keys and probe claims are dropped on it.
+  What a wake lets go of (`Docs::discard`) goes to that worker once, as the wake ends (`hand_over_discarded`): freed meanwhile, it holds the allocator against the wake.
+  A snapshot shares the media lengths (`Arc`) and asks the cue engine for its problems without a look at each cue of the show.
   A Save As into another folder re-spells the copy and prepares its index on the writer thread; the control thread swaps them in when the doc is unchanged since (skill `persistence`).
   The watch share takes a doc's keys (hashed on the worker), tells the watch thread of new files and lets go of a closed doc's keys, each `CHANGES_PER_WAKE` a wake, all of a doc's waiting keys at once before a watch batch with events (skill `media-files`), and a patch reported mapped recomputes no cue (skill `cue-engine`).
 

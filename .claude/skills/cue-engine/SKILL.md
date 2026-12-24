@@ -29,6 +29,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
 - `Slots` (`slots.rs`) holds the runtimes with an index of them (`slot_index.rs`): deadlines in order, the runs of each group, groups with a run, how many are loaded. No call looks at every running cue for these.
   - A runtime is changed only through `Slots`' methods, which note the one touched; `CueEngine::runs_match` compares the index with a look at every run, and the property tests ask it after every call. A new fact of a run that each call needs goes into `SlotFacts`, not into a scan.
+  - What acts on everything (Pause All, Stop All, a panic) goes over `under_way`, the cues with a runtime in tree order, and allocates nothing for the others; so do the problem queries a snapshot asks.
   - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the moment (`Slots::news`, which a moment ends with taking) while no duck has begun or ended and nothing was edited.
   - The same notes, in order and counted (`Slots::changes`, `work`), are what `repeats.rs` and `queue.rs` go by; they are of one call.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.

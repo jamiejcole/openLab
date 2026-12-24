@@ -507,9 +507,23 @@ impl CueEngine {
             .chain(&self.problems.started_broken)
             .map(|id| (*id, self.problems(*id)))
             .collect();
-        let rank = self.problems.model.tree.ranks();
-        out.sort_by_key(|(id, _)| (rank.get(id).copied().unwrap_or(usize::MAX), *id));
+        self.in_workspace_order(&mut out, |(id, _)| *id);
         out
+    }
+
+    /// The cues of [`Self::broken_cues`], in no order.
+    pub(super) fn cues_with_problems(&self) -> impl Iterator<Item = CueId> + '_ {
+        let p = &self.problems;
+        p.current.keys().chain(&p.started_broken).copied()
+    }
+
+    /// Sorts `cues` as the workspace has them. Ranking every cue of the show is left out where there
+    /// is nothing to sort: each snapshot asks, and most shows have no problem.
+    fn in_workspace_order<T>(&self, cues: &mut [T], id: impl Fn(&T) -> CueId) {
+        if cues.len() > 1 {
+            let rank = self.problems.model.tree.ranks();
+            cues.sort_by_key(|c| (rank.get(&id(c)).copied().unwrap_or(usize::MAX), id(c)));
+        }
     }
 
     /// The cues that name `patch` for their sound (Audio cues, and Video cues whatever their
@@ -534,7 +548,15 @@ impl CueEngine {
         self.problems.below.contains_key(&cue)
     }
 
-    /// Every group with a descendant shown with problems.
+    /// Every group with a descendant shown with problems ([`Self::has_broken_descendant`]), in
+    /// workspace order.
+    pub fn groups_with_problems(&self) -> Vec<CueId> {
+        let mut out = self.problems_below();
+        self.in_workspace_order(&mut out, |id| *id);
+        out
+    }
+
+    /// [`Self::groups_with_problems`], in id order.
     pub(super) fn problems_below(&self) -> Vec<CueId> {
         self.problems.below.keys().copied().collect()
     }

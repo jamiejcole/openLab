@@ -50,6 +50,21 @@ impl Slots {
         self.all.get_mut(id)
     }
 
+    /// The run of `id`, broken or not.
+    pub fn run(&self, id: &CueId) -> Option<&Run> {
+        match self.all.get(id)? {
+            Slot::Active(run) => Some(run),
+            Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
+        }
+    }
+
+    pub fn run_mut(&mut self, id: &CueId) -> Option<&mut Run> {
+        match self.get_mut(id)? {
+            Slot::Active(run) => Some(run),
+            Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
+        }
+    }
+
     pub fn insert(&mut self, id: CueId, slot: Slot) -> Option<Slot> {
         self.touch(id);
         self.all.insert(id, slot)

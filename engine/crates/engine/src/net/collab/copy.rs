@@ -9,6 +9,7 @@
 //! engine does, and a window would take the show after that for an old one.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use openlab_core::protocol::{
     CueMediaDuration, CueProblems, CueStateEntry, Delete, DocumentState, MAX_SERVER_FRAME_BYTES,
@@ -61,7 +62,7 @@ pub(super) struct Copy {
     played: BTreeSet<CueId>,
     playlist_next: BTreeMap<CueId, CueId>,
     pub(super) warnings: Vec<WireWarning>,
-    durations: BTreeMap<CueId, CueMediaDuration>,
+    durations: BTreeMap<CueId, Arc<CueMediaDuration>>,
     /// What the lists that follow timecode read: no snapshot says it.
     timecode: BTreeMap<CueListId, TimecodeInputStatus>,
     /// Its length on the wire when last measured, and what was added since at most.
@@ -353,7 +354,7 @@ impl Copy {
                 if media.file.is_none() && media.duration.is_none() && media.picture.is_none() {
                     self.durations.remove(&media.cue);
                 } else {
-                    self.durations.insert(media.cue, media.clone());
+                    self.durations.insert(media.cue, Arc::new(media.clone()));
                 }
             }
             RuntimeChange::TimecodeInput(status) => {
