@@ -1064,22 +1064,27 @@ final class VideoSettingsTests: XCTestCase {
         }
     }
 
-    /// At the stage editor's least width the route column holds a few letters: the two routes' menus
-    /// still draw differently. With room for the whole title nothing is cut.
+    /// At the stage editor's least width the route column shows a region with no route, and a short route
+    /// with its display, whole, so the two routes' menus read apart; wider too.
     func testTheStageEditorsRouteMenusReadApartAtItsLeastWidth() async throws {
         let (_, sc) = try await openG4()
         let editor = sc.openStageEditor(ModelID(stageA))
         let window = try XCTUnwrap(editor.window)
         await assertEventually { editor.regionRoutePopups.count == 2 }
-        window.setContentSize(NSSize(width: 1100, height: window.contentMinSize.height))
-        window.contentView?.layoutSubtreeIfNeeded()
-        for popup in editor.regionRoutePopups {
-            _ = try renderView(popup)
-            XCTAssertEqual(
-                (popup.cell as? MiddleCutPopUpCell)?.drawnTitle, popup.titleOfSelectedItem, "whole where it fits")
+        for width in [1100, window.contentMinSize.width] {
+            window.setContentSize(NSSize(width: width, height: window.contentMinSize.height))
+            window.contentView?.layoutSubtreeIfNeeded()
+            for popup in editor.regionRoutePopups {
+                _ = try renderView(popup)
+                XCTAssertEqual(
+                    (popup.cell as? MiddleCutPopUpCell)?.drawnTitle, popup.titleOfSelectedItem, "whole at \(width)")
+                let none = NSPopUpButton(frame: .zero, pullsDown: false)
+                none.controlSize = popup.controlSize
+                none.font = popup.font
+                none.addItem(withTitle: loc("stageEditor.noRoute"))
+                XCTAssertLessThanOrEqual(none.cell?.cellSize.width ?? 0, popup.bounds.width, "at \(width)")
+            }
         }
-        window.setContentSize(window.contentMinSize)
-        window.contentView?.layoutSubtreeIfNeeded()
         let drawn = try editor.regionRoutePopups.map { popup in
             let image = try renderView(popup)
             return try XCTUnwrap(image.representation(using: .png, properties: [:]))
