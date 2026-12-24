@@ -3909,6 +3909,27 @@ fn a_click_on_a_built_in_fades_line_adds_a_point_and_never_moves_the_playing_cue
     assert_eq!(shape.rising.points.len(), 1, "a point on the line");
 }
 
+/// The log and a hotkey have connections of their own, and the workspace's is behind here: device
+/// time is still read from a record made now, not from the GO's.
+#[test]
+fn device_time_is_read_from_a_record_made_after_it_moved() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 20.0);
+    let cue = cue(&s).id;
+    s.key(PLAIN, Key::Space);
+    s.advance(1.0);
+    let doc = s.window().key;
+    for n in 0..400 {
+        let name = openlab_core::CueProperty::Name {
+            value: format!("take {n}"),
+        };
+        let client = &mut s.h.state_mut().client;
+        client.edit(doc, openlab_app::cues::set(cue, name), None);
+    }
+    let (reached, log) = s.device_time();
+    assert_eq!(reached, Some(common::RATE), "{log}");
+}
+
 /// A press on a menu that lies over the graph is the menu's.
 #[test]
 fn an_item_of_a_menu_over_a_fades_curve_adds_no_point() {

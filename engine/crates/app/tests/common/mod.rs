@@ -27,16 +27,19 @@ use openlab_app::processes::EngineLaunch;
 use openlab_app::recent_check::Reach;
 use openlab_app::session::{Session, Waker};
 use openlab_app::store::Store;
+use openlab_app::supervisor::Link;
 use openlab_app::ui::files::{Picker, Wanted};
 use openlab_app::ui::window::Window;
 use openlab_app::ui::{self, App, Setup};
-use openlab_core::protocol::{Request, ResultData};
+use openlab_core::protocol::{LogEntry, Request, ResultData};
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueId, CueKind, CueListId, DuckOthers, FadeAndStopOthers,
     Position, SecondTrigger, Triggers,
 };
 
 pub const RATE: u64 = 48_000;
+/// How the engine's log record of an advance that did not render its frames begins.
+const GAVE_UP: &str = "a stepped request gave up";
 
 /// One wait for a message, and how many may pass with none before a test has hung.
 const WAIT: Duration = Duration::from_millis(20);
@@ -597,6 +600,7 @@ impl Screen {
         if self.h.state().client.waiting() > 0 {
             self.settle();
         }
+        let engine = self.engine_pid();
         let frames = (seconds * RATE as f64) as u64;
         self.asked += frames;
         let client = &mut self.h.state_mut().client;
@@ -614,8 +618,8 @@ impl Screen {
             None => false,
         });
         if timed_out {
-            self.slow_advance_done();
-            self.assert_device_reached_asked();
+            self.slow_advance_done(engine);
+            self.assert_device_reached_asked(engine);
         }
         // Runtime changes sent with the answer are behind it on their own connection.
         self.settle();
@@ -636,11 +640,19 @@ impl Screen {
             .app_request(Request::Advance { frames });
     }
 
+    /// The process of the engine the app is connected to.
+    fn engine_pid(&self) -> Option<u32> {
+        match self.h.state().client.link() {
+            Link::Connected(engine) => Some(engine.pid),
+            _ => None,
+        }
+    }
+
     /// The app's client counts real time, and a slow machine can take it past its answer
     /// deadline while the engine is still rendering the advance: that is the machine, not a
     /// fault. The engine refuses a second advance until the first is done, so a zero advance it
-    /// accepts means the first has finished.
-    fn slow_advance_done(&mut self) {
+    /// accepts means the first has finished. `engine` is the one that was asked.
+    fn slow_advance_done(&mut self, engine: Option<u32>) {
         let mut done = false;
         let mut call: Option<Call> = None;
         self.until("the slow advance finishes", |s| {
@@ -661,42 +673,64 @@ impl Screen {
             }
             done
         });
+        let now = self.engine_pid();
+        assert!(
+            now == engine,
+            "the engine was started anew during a slow advance: process {engine:?}, now {now:?}"
+        );
     }
 
-    /// The late answer to a timed-out advance is dropped by the client, so a failure of it (a
-    /// stalled disk stream answered after 30 s) would go unseen: device time, read from the
-    /// show time of a show-log record made now, must have reached every frame asked.
-    fn assert_device_reached_asked(&mut self) {
+    /// The show log's newest records, and the number of the newest.
+    fn log_tail(&mut self) -> (Vec<LogEntry>, u64) {
+        match self
+            .request(Request::LogTail { max: Some(30) })
+            .unwrap()
+            .data
+        {
+            Some(ResultData::LogTail { entries, seq, .. }) => (entries, seq),
+            other => panic!("not a log_tail answer: {other:?}"),
+        }
+    }
+
+    /// The show time, in frames, of a show-log record made now; `None` when the engine made none
+    /// (it records only so many triggers in ten seconds of show time). And the log's last lines.
+    pub fn device_time(&mut self) -> (Option<u64>, String) {
+        let (_, before) = self.log_tail();
         // A trigger is logged with the show time at that moment.
         let hotkey = openlab_core::Hotkey {
             key: "f19".into(),
             modifiers: Default::default(),
         };
-        self.h
-            .state_mut()
-            .client
-            .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down, None);
-        let call = self
-            .h
-            .state_mut()
-            .client
-            .app_request(Request::LogTail { max: Some(1) });
-        let mut shown = None;
-        self.until("the show log's newest record", |_| match call.take() {
-            Some(answer) => {
-                shown = Some(answer.unwrap());
-                true
-            }
-            None => false,
-        });
-        let time = match shown.and_then(|b| b.data) {
-            Some(ResultData::LogTail { entries, .. }) => entries.last().and_then(|e| e.show_time),
-            _ => None,
-        };
-        let reached = time.map(|t| (t * RATE as f64).round() as u64);
+        let client = &mut self.h.state_mut().client;
+        client.hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down, None);
+        // It goes on the workspace's connection and the log is asked for on the app's, which the
+        // engine may read first: the newest record would then be one from before.
+        self.settle();
+        let (entries, newest) = self.log_tail();
+        let made = entries.last().filter(|_| newest > before);
+        let time = made.and_then(|e| e.show_time);
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                let at = e.show_time.unwrap_or(f64::NAN);
+                format!("  {at:.4} s {:?} {:?}: {}", e.level, e.kind, e.message)
+            })
+            .collect();
+        (
+            time.map(|t| (t * RATE as f64).round() as u64),
+            lines.join("\n"),
+        )
+    }
+
+    /// The late answer to a timed-out advance is dropped by the client, so a failure of it (a
+    /// stalled disk stream answered after 30 s) would go unseen. The engine logs one that gave
+    /// up, with its reason, and device time must have reached every frame asked.
+    fn assert_device_reached_asked(&mut self, engine: Option<u32>) {
+        let (reached, log) = self.device_time();
         assert!(
-            reached.is_some_and(|r| r >= self.asked),
-            "the slow advance did not finish its frames: device time reached {reached:?} of {} asked",
+            !log.contains(GAVE_UP) && reached.is_none_or(|r| r >= self.asked),
+            "the slow advance did not finish its frames: device time reached {reached:?} of {} asked; \
+             the same engine, process {engine:?}, answers; the end of its log:\n{log}",
             self.asked
         );
     }
