@@ -4150,6 +4150,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
             _ => None,
         })
     };
+    f.udp_subscribe().await;
     // The operator works in the second list: its playhead moves.
     f.out
         .send(ServerMessage::Runtime {
@@ -4162,17 +4163,17 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
         })
         .await
         .unwrap();
-    // It comes another way than a datagram does, so no reply says that it is in: the playhead of
-    // the active list itself does, once.
-    guard("the move to the second list", async {
-        loop {
-            f.udp_send(&msg("/playheadID", vec![])).await;
-            if body(&f.udp_recv().await)["data"] == id(20).to_string().to_uppercase() {
-                break;
-            }
-        }
-    })
-    .await;
+    // It comes another way than a datagram does, so no reply says that it is in: the update sent
+    // once it is does. Asking until it is would use up what the peer may be sent.
+    let (addr, _) = next_update(&f).await;
+    assert!(addr.ends_with("/playbackPosition"), "{addr}");
+    assert!(next_update(&f).await.0.ends_with("/dashboard"));
+    f.udp_send(&msg("/updates", vec![OscType::Int(0)])).await;
+    f.udp_send(&msg("/playheadID", vec![])).await;
+    assert_eq!(
+        body(&f.udp_recv().await)["data"],
+        id(20).to_string().to_uppercase()
+    );
     // A Save As (another document path) and a gap both make the copy start over from a snapshot.
     let asked = f.control.snapshot_requests();
     f.out
@@ -4917,11 +4918,16 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
         f.wait_stats("the flood held", |s| s.held_inputs == held)
             .await;
     }
-    for _ in 0..300 {
+    // The listener's queue takes half as many as can be held, and what it drops is counted. All of the
+    // flood is read before a stop is sent: a start read later is not old yet, and takes the stop's room.
+    let (flood, queue) = (300, MAX_HELD_INPUTS / 2);
+    for _ in 0..flood {
         f.udp_send(&msg("/cue/1/start", vec![])).await;
     }
-    f.wait_stats("the queue to overflow", |s| s.udp_dropped > 0)
-        .await;
+    f.wait_stats("the flood to be read", |s| {
+        s.udp_dropped == (flood - queue) as u64
+    })
+    .await;
     f.udp_send(&msg("/desk/panic", vec![])).await;
     f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
     f.control.release();
