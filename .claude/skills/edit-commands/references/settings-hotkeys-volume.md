@@ -31,7 +31,9 @@ Each carries the whole new value. A limit outside its range is refused.
 - A key-map key equal to a menu command's key is accepted; the app binds it and warns that the menu command lost its key.
 - QLab 5 refuses only Esc and the arrows. The duplicate and cue-clash rules are openLab's own, so the map never silently takes a key from a cue or another action.
 - Only issues the edit itself introduces are refused: a warning the show was loaded with (a bad hotkey name) does not block other settings, and a new invalid hotkey name is refused (judged on the new value alone).
-- **Undo and redo** (`Workspace::apply_restoring`, crate-internal: only `History` calls it, never with client input) put back a state that existed and are never refused for a value problem, so history cannot get stuck on a load warning. The same holds for cue properties (`triggers.hotkey`) and for a cue an undo adds back (the inverse of `RemoveCue`): its values are not judged, only its id, number, place and nesting.
+- **Undo and redo** (`Workspace::apply_restoring`, crate-internal: only `History` calls it, never with client input) put back a state that existed and are never refused for a value problem, so history cannot get stuck on a load warning.
+  - Once somebody else has edited since, a setting is judged as an edit made now, and refused whole if it clashes (`SKILL.md`).
+  - The same holds for cue properties (`triggers.hotkey`) and for a cue an undo adds back (the inverse of `RemoveCue`): its values are not judged, only its id, number, place and nesting.
 - Cue-side hotkey semantics (what fires): skill `cue-engine`.
 
 ## Volume limits (PB-11)
@@ -42,4 +44,4 @@ Each carries the whole new value. A limit outside its range is refused.
 
 ## `osc_control { action, address }`
 - Sets or clears one action's custom OSC address (`settings.osc_controls`). Judged before anything else by `check_osc_control` and refused as `command_refused` with `OscAddressRefused { reason }`, whose words the app shows: empty, no leading slash, a space, control character or `# * , ? [ ] { }`, over 255 bytes or 8 parts, an empty part, an address the OSC dictionary answers, or another action's address (named). The action's own current address is not a clash.
-- Undo and redo restore without judging (as every setting). Load repair drops a bad address with an `osc_control_dropped` warning, in action order, so the first of two equal addresses stays.
+- Undo and redo restore without judging, unless somebody else has edited since (as every setting). Load repair drops a bad address with an `osc_control_dropped` warning, in action order, so the first of two equal addresses stays.

@@ -135,6 +135,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         subs.append(store.$model.sink(receiveValue: later))
         subs.append(store.$livePatchLevels.removeDuplicates().sink(receiveValue: later))
         subs.append(store.$showMode.removeDuplicates().sink(receiveValue: later))
+        subs.append(store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.lockForRights() } })
         let edits = self.effectWindows.edits
         subs.append(
             edits.changed.sink { [weak self] holder in
@@ -440,6 +441,19 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     }
     private var row: PatchRow? { model.patches.first { $0.id == patchID } }
     private var limits: VolumeLimits { store.volumeLimits }
+
+    /// The rights in another computer's show, or the link to it, changed: what is typed when it locks is dropped,
+    /// as it could not be sent.
+    private func lockForRights() {
+        guard store.isRemote else { return }
+        if store.editRefusal != nil, let field = typedField {
+            typedField = nil
+            field.abortEditing()
+            if typingCell != nil { endTyping() }
+        }
+        drawn = nil
+        render()
+    }
 
     /// Redraws every control from the model, except a field being typed in or a fader being dragged.
     func render() {

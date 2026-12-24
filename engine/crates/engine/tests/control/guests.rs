@@ -3437,9 +3437,67 @@ fn a_guests_settings_stop_no_sound() {
         audition: false,
     });
     r.wait(100);
-    assert_eq!(r.undo(&mut g), Ok(()));
+    assert_eq!(r.undo(&mut g), Err(ErrorCode::CommandRefused));
     assert_eq!(r.s.control().workspace().patches.len(), 2);
     assert!(r.sounds_on(1) && r.active(2));
+}
+
+/// A guest's undo of a higher limit is refused while a level is above the one before, and the sound
+/// stays within the limit the show has; the refused step is done with, and the show computer's own
+/// undo still reaches what it did.
+#[test]
+fn a_guests_undo_puts_no_limit_under_a_level_set_since() {
+    let tone = wav(&dc(48_000, 0.1));
+    let mut r = rig(vec![audio(1, &tone, 0)]);
+    r.s.settle_media();
+    let mut g = r.join(1, EDIT);
+    let max = |value| setting(WorkspaceSetting::OutputMaxDb { value });
+    let patch = r.s.control().workspace().patches[0].id;
+    let master = |value| Command::SetPatchProperty {
+        id: patch,
+        property: openlab_core::PatchProperty::MasterDb { value },
+    };
+    r.host_edit(max(0.0));
+    assert_eq!(r.edit(&mut g, rename(1, "Tone")), Ok(()));
+    r.wait(100);
+    assert_eq!(r.edit(&mut g, max(12.0)), Ok(()));
+    r.host_edit(master(12.0));
+    r.wait(100);
+    let id = g.id();
+    let Outcome::Error(why) = r.outcome_of(&mut g, ClientMessage::Undo { id }) else {
+        panic!("not refused");
+    };
+    assert_eq!(why.code, ErrorCode::CommandRefused);
+    assert!(
+        why.message.contains("the undo was not done: levels"),
+        "{}",
+        why.message
+    );
+    let peak = |r: &mut Rig| {
+        let from = r.s.channel(0).len();
+        r.s.transport(TransportAction::Start {
+            cue: openlab_core::CueId(uuid::Uuid::from_u128(1)),
+            audition: false,
+        });
+        r.s.run(BLOCK * 8);
+        let loudest = r.s.channel(0)[from..]
+            .iter()
+            .fold(0.0f32, |a, b| a.max(b.abs()));
+        let limit = r.s.control().workspace().settings.output_max_db;
+        assert!(loudest <= 0.1 * 10f32.powf(limit as f32 / 20.0) + 0.001);
+        loudest
+    };
+    assert!((peak(&mut r) - 0.398).abs() < 0.001);
+    // The step before it is next.
+    r.wait(100);
+    assert_eq!(r.undo(&mut g), Ok(()));
+    assert_eq!(r.cue(1).name, "cue 1");
+    r.host_undo();
+    let ws = r.s.control().workspace();
+    assert_eq!(
+        (ws.patches[0].master_db, ws.settings.output_max_db),
+        (0.0, 12.0)
+    );
 }
 
 /// Passcodes, ports' owners and paths of this computer are in nothing a guest is sent while the

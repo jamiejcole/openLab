@@ -691,6 +691,9 @@ pub enum CommandError {
         source: Box<CommandError>,
         rollback: Box<CommandError>,
     },
+    /// An undo or redo that may not be done as the show is by now; it is done with.
+    #[error("the show has changed since, so the {what} was not done: {why}")]
+    StepRefused { what: &'static str, why: String },
     /// A `PasteClipboard` reached `apply` without [`Command::prepare`]: a bug in the caller.
     #[error("the pasted cues were not prepared")]
     NotPrepared,

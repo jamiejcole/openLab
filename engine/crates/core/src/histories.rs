@@ -7,37 +7,42 @@
 //! when it is applied: what no longer fits is left out, and the answer says so ([`Stepped`]).
 //! - A value somebody else set since stays as they set it. Of a cue's kind each field is such a
 //!   value (its levels, its rate), though the step holds the whole old kind.
-//! - What is about a cue, list or patch that is gone is left out.
-//! - What somebody else uses by now stays: an undone add does not take away a patch or stage
-//!   that a cue plays on, or a route a region is sent to.
+//! - What is about a cue, list or patch that is gone is left out, and so is what would send a cue
+//!   to a patch or stage that is gone.
 //! - A cue the step brings back always comes back: without its number if another cue has it now,
 //!   at the end of its list or of the first one if its place is gone.
 //!
+//! Settings, patches, stages, routes and regions are done again by a stricter rule, whole or not
+//! at all ([`again`]).
+//!
 //! While another person can edit, adding, removing and moving are not undoable at all (as QLab 5,
 //! manual p. 330), so the places in older steps may be off by then: they are taken as near as
-//! they fit. There is one way for everyone, and for a show nobody joined: then every step fits.
+//! they fit.
+//!
+//! Where nobody changed anything since the step but by steps of their own that are undone by now,
+//! as in a show nobody joined, it puts back a state the whole show had: it always fits.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::Discriminant;
 
+mod again;
+
 use crate::changes::Footprint;
 use crate::command::{Command, CommandError, CueProperty, Inverse, NumberAssignment, Position};
-use crate::command_model::{
-    PatchPlace, PatchProperty, WorkspaceSetting, input_patch_user, midi_patch_user,
-    network_patch_user, patch_user, stage_cue,
-};
+use crate::command_model::{PatchPlace, PatchProperty, WorkspaceSetting};
 use crate::cue::{Cue, CueKind};
 use crate::edit_cost::{EditCost, MAX_GUEST_EDIT};
 use crate::effects::Medium;
 use crate::history::{Entry, History, Step, replaced_by_kind};
 use crate::model::{
-    CueId, CueListId, InputPatchId, MidiPatchId, NetworkPatchId, PatchId, RouteId, StageId,
-    Workspace,
+    CueId, CueListId, InputPatchId, MidiPatchId, NetworkPatchId, PatchId, RegionId, RouteId,
+    StageId, Workspace,
 };
 use crate::tree::{descendants, walk_mut};
 use crate::video::{Region, RegionProperty, Stage, StageProperty};
 use crate::weight::Weight;
+use again::{Stop, each_noted, is_settings, region_value};
 
 /// The most one guest's undo and redo steps take together; the oldest go first.
 const MAX_GUEST_HISTORY_BYTES: usize = 4 * 1024 * 1024;
@@ -63,7 +68,7 @@ pub struct EditBy {
 }
 
 /// What an undo or redo did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stepped {
     /// There was a step; it is done with, whether or not anything of it still fitted.
     pub stepped: bool,
@@ -77,6 +82,8 @@ pub struct Stepped {
     pub unnumbered: Vec<CueId>,
     /// Cues that came back in another place, as theirs is gone.
     pub misplaced: Vec<CueId>,
+    /// Why nothing of it was done: it may not be made as the show is now. It is done with.
+    pub refused: Option<CommandError>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,8 +93,10 @@ pub struct Histories {
     /// Counts the edits, to tell which came after a step.
     clock: u64,
     changed: Changed,
-    /// A guest has edited, so what a step adds or removes may be in somebody else's use.
-    several: bool,
+    /// When each person changed the workspace last.
+    edited: BTreeMap<Editor, u64>,
+    /// When it was changed last by an edit nobody can undo, or by a guest who is gone.
+    beside: u64,
 }
 
 impl Histories {
@@ -110,6 +119,31 @@ impl Histories {
     /// A guest is gone, and its steps with it.
     pub fn leave(&mut self, guest: GuestId) {
         self.guests.remove(&guest);
+        let last = self.edited.remove(&Some(guest)).unwrap_or(0);
+        self.beside = self.beside.max(last);
+    }
+
+    /// Whether the show may be another than a step of `who` taken at `at` left it, but for later
+    /// steps of theirs that are undone by now.
+    fn is_disturbed(&self, at: u64, who: Editor) -> bool {
+        self.beside > at
+            || self
+                .edited
+                .iter()
+                .any(|(by, last)| *by != who && *last > at)
+    }
+
+    /// Gives up `who`'s next undo (`undo`) or redo if somebody else has edited since: it was
+    /// refused, and would be again. Alone, a step waits until it can be done.
+    pub fn give_up(&mut self, who: Editor, undo: bool) -> bool {
+        let Some(step) = self.of_mut(who).take_next(undo) else {
+            return false;
+        };
+        let disturbed = self.is_disturbed(step.at, who);
+        if !disturbed {
+            self.of_mut(who).put_back(undo, step);
+        }
+        disturbed
     }
 
     /// The workspace changed behind the histories' back.
@@ -130,6 +164,8 @@ impl Histories {
         self.clock += 1;
         let mut slots = Vec::new();
         flat(&command).for_each(|c| each_slot(c, &mut |slot| slots.push(slot)));
+        let mut noted = Vec::new();
+        flat(&command).for_each(|c| each_noted(c, workspace, &mut |slot| noted.push(slot)));
         // A step taken before somebody else's edit of the same value holds the value before
         // theirs: this edit is a step of its own, and holds theirs.
         let changed = &self.changed;
@@ -153,7 +189,10 @@ impl Histories {
         let result = history.execute_entry(workspace, command, key, (weight, &footprint), entry);
         match &result {
             Ok(true) => {
-                self.remember(slots, who, workspace);
+                if !entry.record {
+                    self.beside = self.clock;
+                }
+                self.remember(noted, who, workspace);
                 if who.is_some() {
                     self.of_mut(who)
                         .trim(MAX_GUEST_STEPS, MAX_GUEST_HISTORY_BYTES);
@@ -169,10 +208,10 @@ impl Histories {
 
     /// Notes who set `slots` last. Not before a guest has a step: no step can be older.
     fn remember(&mut self, slots: Vec<Slot>, who: Editor, workspace: &Workspace) {
+        self.edited.insert(who, self.clock);
         if self.guests.is_empty() {
             return;
         }
-        self.several = true;
         for slot in slots {
             self.changed.set(slot, who, self.clock);
         }
@@ -189,8 +228,9 @@ impl Histories {
         }
     }
 
-    /// As [`History::step_within`], for `who`. Refused only when the workspace would grow too
-    /// large: then nothing changes and the step stays.
+    /// As [`History::step_within`], for `who`. An error only when the workspace would grow too
+    /// large: then nothing changes and the step stays. One that may not be done as the show is
+    /// now changes nothing either, and is done with ([`Stepped::refused`]).
     pub fn step_within(
         &mut self,
         who: Editor,
@@ -213,11 +253,25 @@ impl Histories {
         };
         match self.apply_fitted(&step, who, &mut doing) {
             Ok(()) => {}
-            Err(e @ CommandError::RollbackFailed { .. }) => {
+            Err(Stop::Refused(why)) => {
+                if let Err(e) = doing.take_back(CommandError::Internal) {
+                    self.clear();
+                    return Err(e);
+                }
+                return Ok(Stepped {
+                    stepped: true,
+                    refused: Some(CommandError::StepRefused {
+                        what: if undo { "undo" } else { "redo" },
+                        why,
+                    }),
+                    ..Stepped::default()
+                });
+            }
+            Err(Stop::Failed(e @ CommandError::RollbackFailed { .. })) => {
                 self.clear();
                 return Err(e);
             }
-            Err(e) => {
+            Err(Stop::Failed(e)) => {
                 if let Err(e) = doing.take_back(e.clone()) {
                     self.clear();
                     return Err(e);
@@ -258,8 +312,25 @@ impl Histories {
         Ok(out)
     }
 
-    /// Applies what still fits of `step`.
-    fn apply_fitted(
+    /// Applies `step` as it was if the show is as it left it, else what still fits of it.
+    fn apply_fitted(&self, step: &Step, who: Editor, doing: &mut Doing<'_>) -> Result<(), Stop> {
+        if !self.is_disturbed(step.at, who) {
+            match doing.apply_noted(step.command.clone()) {
+                Ok(()) => return Ok(()),
+                Err(e) if is_fatal(&e) => return Err(Stop::Failed(e)),
+                Err(_) => {}
+            }
+        }
+        if flat(&step.command).any(is_settings) {
+            self.apply_again(step, who, doing)?;
+        } else {
+            self.apply_cues(step, who, doing).map_err(Stop::Failed)?;
+        }
+        doing.keep_to_the_limits().map_err(Stop::Failed)
+    }
+
+    /// Applies what still fits of `step`, whose cues others may have edited.
+    fn apply_cues(
         &self,
         step: &Step,
         who: Editor,
@@ -276,43 +347,14 @@ impl Histories {
             Err(commands) => Command::Transaction { commands },
         };
         match doing.apply(whole) {
-            Ok(()) => return Ok(()),
-            Err(
-                e @ (CommandError::RollbackFailed { .. } | CommandError::WorkspaceTooLarge { .. }),
-            ) => return Err(e),
-            Err(_) => {}
+            Err(e) if !is_fatal(&e) => {}
+            done => return done,
         }
         // Something in it has no place any more: part by part, each as it fits by then.
         let parts = self.parts_left(step, who, doing);
-        for part in parts {
-            let Some(part) = fitted(part, doing) else {
-                doing.out.left_out += 1;
-                continue;
-            };
-            // A cue is never lost for want of its place.
-            let brings_back = match &part {
-                Command::AddCue { cue, .. } => vec![cue.clone()],
-                Command::Paste { cues, .. } => cues.clone(),
-                _ => Vec::new(),
-            };
-            match doing.apply(part) {
-                Ok(()) => {}
-                Err(
-                    e @ (CommandError::RollbackFailed { .. }
-                    | CommandError::WorkspaceTooLarge { .. }),
-                ) => return Err(e),
-                Err(_) if brings_back.is_empty() => doing.out.left_out += 1,
-                Err(_) => {
-                    doing.out.misplaced.extend(brings_back.iter().map(|c| c.id));
-                    let at = end_of_first_list(doing.workspace).ok_or(CommandError::Internal)?;
-                    doing.apply(Command::Paste {
-                        at,
-                        cues: brings_back,
-                    })?;
-                }
-            }
-        }
-        Ok(())
+        parts
+            .into_iter()
+            .try_for_each(|part| doing.apply_as_it_fits(part))
     }
 
     /// The parts of `step` with what nobody else has set since. Counts what it leaves out, afresh.
@@ -334,6 +376,12 @@ impl Histories {
         doing: &mut Doing<'_>,
     ) -> Option<Command> {
         let later = |slot: &Slot| self.changed.since(slot, at, who);
+        if let Command::SetCueProperty { id, property } = part
+            && sends_to_the_gone(*id, property, doing.workspace)
+        {
+            doing.out.left_out += 1;
+            return None;
+        }
         let kept = match part {
             // Nobody else set anything in it, if none of its fields is remembered.
             Command::SetCueProperty {
@@ -367,10 +415,6 @@ impl Histories {
                 kept.retain(|n| !later(&Slot::Cue(n.id, Value::Number)));
                 doing.out.left_out += numbers.len() - kept.len();
                 (!kept.is_empty()).then_some(Command::SetCueNumbers { numbers: kept })?
-            }
-            other if self.several && takes_what_is_used(other, doing.workspace) => {
-                doing.out.left_out += 1;
-                return None;
             }
             other => {
                 let mut set_since = false;
@@ -412,6 +456,47 @@ impl Doing<'_> {
         Ok(())
     }
 
+    /// [`Self::apply`], and notes what it sets.
+    fn apply_noted(&mut self, command: Command) -> Result<(), CommandError> {
+        let mut slots = Vec::new();
+        for part in flat(&command) {
+            each_noted(part, self.workspace, &mut |slot| slots.push(slot));
+        }
+        self.apply(command)?;
+        self.slots.append(&mut slots);
+        Ok(())
+    }
+
+    /// Applies a part of a step about cues, as it fits by now; left out if it does not.
+    fn apply_as_it_fits(&mut self, part: Command) -> Result<(), CommandError> {
+        let Some(part) = fitted(part, self) else {
+            self.out.left_out += 1;
+            return Ok(());
+        };
+        // A cue is never lost for want of its place.
+        let brings_back = match &part {
+            Command::AddCue { cue, .. } => vec![cue.clone()],
+            Command::Paste { cues, .. } => cues.clone(),
+            _ => Vec::new(),
+        };
+        match self.apply(part) {
+            Ok(()) => Ok(()),
+            Err(e) if is_fatal(&e) => Err(e),
+            Err(_) if brings_back.is_empty() => {
+                self.out.left_out += 1;
+                Ok(())
+            }
+            Err(_) => {
+                (self.out.misplaced).extend(brings_back.iter().map(|c| c.id));
+                let at = end_of_first_list(self.workspace).ok_or(CommandError::Internal)?;
+                self.apply(Command::Paste {
+                    at,
+                    cues: brings_back,
+                })
+            }
+        }
+    }
+
     /// Takes back what was done, `why` being the reason.
     fn take_back(self, why: CommandError) -> Result<(), CommandError> {
         for inverse in self.inverses.into_iter().rev() {
@@ -426,6 +511,14 @@ impl Doing<'_> {
         self.weight.measure(self.workspace);
         Ok(())
     }
+}
+
+/// Whether nothing more of a step can be tried.
+fn is_fatal(error: &CommandError) -> bool {
+    matches!(
+        error,
+        CommandError::RollbackFailed { .. } | CommandError::WorkspaceTooLarge { .. }
+    )
 }
 
 /// `part` as it fits the workspace now; `None`: what it is about is gone.
@@ -530,7 +623,7 @@ fn fitted(part: Command, doing: &mut Doing<'_>) -> Option<Command> {
             index: index.min(ws.stages.len()),
             stage: Stage {
                 regions: (stage.regions.into_iter())
-                    .map(|r| with_routes_there(r, ws))
+                    .map(|r| with_routes_there(r, ws, &mut doing.out))
                     .collect(),
                 ..stage
             },
@@ -560,7 +653,7 @@ fn fitted(part: Command, doing: &mut Doing<'_>) -> Option<Command> {
             Command::AddRegion {
                 stage,
                 index: index.min(there.regions.len()),
-                region: with_routes_there(region, ws),
+                region: with_routes_there(region, ws, &mut doing.out),
             }
         }
         Command::MovePatch { id, index } => Command::MovePatch {
@@ -592,29 +685,41 @@ fn fitted(part: Command, doing: &mut Doing<'_>) -> Option<Command> {
     })
 }
 
-/// `region`, sent nowhere if its route is gone.
-fn with_routes_there(mut region: Region, ws: &Workspace) -> Region {
-    region.route = region
-        .route
-        .filter(|r| ws.routes.iter().any(|x| x.id == *r));
+/// `region`, sent nowhere if its route is gone, which is a part left out.
+fn with_routes_there(mut region: Region, ws: &Workspace, out: &mut Stepped) -> Region {
+    let there = |id: &RouteId| ws.routes.iter().any(|r| r.id == *id);
+    if region.route.is_some_and(|id| !there(&id)) {
+        region.route = None;
+        out.left_out += 1;
+    }
     region
 }
 
-/// Whether `part` removes a patch, stage or route the show plays through now. A step may do that
-/// where one person edits, as it only goes back; beside others it would cut off what they made.
-fn takes_what_is_used(part: &Command, ws: &Workspace) -> bool {
-    match part {
-        Command::RemovePatch { id, .. } => patch_user(ws, *id).is_some(),
-        Command::RemoveNetworkPatch { id, .. } => network_patch_user(ws, *id).is_some(),
-        Command::RemoveMidiPatch { id, .. } => midi_patch_user(ws, *id).is_some(),
-        Command::RemoveInputPatch { id, .. } => input_patch_user(ws, *id).is_some(),
-        Command::RemoveStage { id } => stage_cue(ws, *id).is_some(),
-        Command::RemoveRoute { id } => {
-            let mut regions = ws.stages.iter().flat_map(|s| &s.regions);
-            regions.any(|r| r.route == Some(*id))
-        }
-        _ => false,
-    }
+/// The patches and the stage a cue plays through or sends to.
+fn sent_to(kind: &CueKind) -> [Option<SettingItem>; 2] {
+    let other = match kind {
+        CueKind::Network { destination, .. } => Some(SettingItem::Network(*destination)),
+        CueKind::Midi { patch, .. } => patch.map(SettingItem::Midi),
+        CueKind::Mic { input_patch, .. } => input_patch.map(SettingItem::Input),
+        CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => stage.map(SettingItem::Stage),
+        _ => None,
+    };
+    [kind.sound_patch().map(SettingItem::Patch), other]
+}
+
+/// Whether `property` would send cue `id` to a patch or stage that is gone, and it is not sent
+/// there now.
+fn sends_to_the_gone(id: CueId, property: &CueProperty, ws: &Workspace) -> bool {
+    let to = match property {
+        CueProperty::Kind { value } => sent_to(value),
+        CueProperty::Stage { value } => [None, value.map(SettingItem::Stage)],
+        CueProperty::Destination { value } => [None, Some(SettingItem::Network(*value))],
+        _ => return false,
+    };
+    to.into_iter().flatten().any(|item| {
+        !item.is_there(ws)
+            && (ws.find_cue(id)).is_some_and(|now| !sent_to(&now.kind).contains(&Some(item)))
+    })
 }
 
 /// The cues of an undone removal and the place they go back to: those not back already, their
@@ -726,6 +831,20 @@ enum SettingItem {
     Input(InputPatchId),
     Stage(StageId),
     Route(RouteId),
+}
+
+impl SettingItem {
+    fn is_there(self, ws: &Workspace) -> bool {
+        match self {
+            Self::Workspace => true,
+            Self::Patch(id) => ws.patches.iter().any(|p| p.id == id),
+            Self::Network(id) => ws.network_patches.iter().any(|p| p.id == id),
+            Self::Midi(id) => ws.midi_patches.iter().any(|p| p.id == id),
+            Self::Input(id) => ws.input_patches.iter().any(|p| p.id == id),
+            Self::Stage(id) => ws.stages.iter().any(|s| s.id == id),
+            Self::Route(id) => ws.routes.iter().any(|r| r.id == id),
+        }
+    }
 }
 
 /// One value of the settings that two people can both set: a table (or a value that is no
@@ -898,16 +1017,7 @@ impl Changed {
     /// Forgets the cues that are gone, now and then, so what is kept is bounded by the show.
     fn forget_the_gone(&mut self, workspace: &Workspace) {
         if self.settings.len() > self.settings_swept.saturating_mul(2).max(MIN_REMEMBERED) {
-            let ws = workspace;
-            self.settings.retain(|(item, _), _| match item {
-                SettingItem::Workspace => true,
-                SettingItem::Patch(id) => ws.patches.iter().any(|p| p.id == *id),
-                SettingItem::Network(id) => ws.network_patches.iter().any(|p| p.id == *id),
-                SettingItem::Midi(id) => ws.midi_patches.iter().any(|p| p.id == *id),
-                SettingItem::Input(id) => ws.input_patches.iter().any(|p| p.id == *id),
-                SettingItem::Stage(id) => ws.stages.iter().any(|s| s.id == *id),
-                SettingItem::Route(id) => ws.routes.iter().any(|r| r.id == *id),
-            });
+            (self.settings).retain(|(item, _), _| item.is_there(workspace));
             self.settings_swept = self.settings.len();
         }
         if self.cues.len() <= self.swept.saturating_mul(2).max(MIN_REMEMBERED) {
@@ -1070,6 +1180,16 @@ fn each_setting(command: &Command, f: &mut impl FnMut(SettingItem, SettingValue)
             };
             f(SettingItem::Workspace, value);
         }
+        // Their order is one value: the last to move one has it so.
+        Command::MovePatch { .. }
+        | Command::MoveNetworkPatch { .. }
+        | Command::MoveMidiPatch { .. }
+        | Command::MoveInputPatch { .. }
+        | Command::MoveStage { .. }
+        | Command::MoveRoute { .. } => {
+            let which = std::mem::discriminant(command);
+            f(SettingItem::Workspace, V::whole(("order", which)));
+        }
         Command::SetPatchProperty { id, property } => {
             let kind = std::mem::discriminant(property);
             let at_place = |at: &PatchPlace| match at {
@@ -1128,8 +1248,14 @@ fn each_setting(command: &Command, f: &mut impl FnMut(SettingItem, SettingValue)
         Command::SetStageProperty { id, property } => {
             let kind = std::mem::discriminant(property);
             f(SettingItem::Stage(*id), V::whole(kind));
-            // A new size scales the regions, and its undo puts them all back.
-            if matches!(property, StageProperty::Size { .. }) {
+            // The undo of a new size puts all the regions back as they were.
+            if matches!(
+                property,
+                StageProperty::Size {
+                    regions: Some(_),
+                    ..
+                }
+            ) {
                 f(SettingItem::Stage(*id), V::whole("regions"));
             }
         }
@@ -1142,7 +1268,7 @@ fn each_setting(command: &Command, f: &mut impl FnMut(SettingItem, SettingValue)
             id,
             property,
         } => {
-            let mut at = |what: &str| f(SettingItem::Stage(*stage), V::at("regions", (id, what)));
+            let mut at = |what: &str| f(SettingItem::Stage(*stage), region_value(*id, what));
             match property {
                 // Its undo puts the blends back too.
                 RegionProperty::Bounds { .. } => {
@@ -1248,6 +1374,16 @@ mod tests {
             (self.histories)
                 .step_within(who, &mut self.ws, true, &mut self.weight)
                 .unwrap()
+        }
+
+        /// Undoes a step that may not be made now: why, with the show as it was and the step done
+        /// with.
+        fn refused(&mut self, who: Editor) -> String {
+            let (before, steps) = (self.ws.clone(), self.steps(who));
+            let out = self.undo(who);
+            assert!(out.stepped && !out.changed && self.ws == before);
+            assert_eq!(self.steps(who), steps - 1);
+            out.refused.expect("refused").to_string()
         }
 
         fn redo(&mut self, who: Editor) -> Stepped {
@@ -1384,7 +1520,7 @@ mod tests {
             if adds.is_none() {
                 assert_eq!(s.histories.of(None).undo_len(), 1);
             }
-            assert_eq!(s.undo(adds).left_out, 1);
+            assert!(s.refused(adds).ends_with("has been changed or put to use"));
             assert_eq!(s.ws.network_patches.len(), 2);
         }
         let mut s = Show::new();
@@ -1400,6 +1536,175 @@ mod tests {
         s.by(None, gone(2));
         assert!(s.undo(GUEST).changed);
         assert_eq!(s.ws.patches[1].id, PatchId(Uuid::from_u128(3)));
+    }
+
+    /// A step is a new edit when it is undone: it takes no key somebody gave to something else and
+    /// puts no limit under a level somebody set since, and holds up no step before it.
+    #[test]
+    fn an_undo_that_goes_against_somebodys_later_setting_is_refused_whole() {
+        use crate::cue::{Hotkey, Modifiers};
+        use crate::{OscControlAction, TransportKey};
+        let mut s = Show::new();
+        let key = |key, name: Option<&str>| {
+            let value = name.map(|name| Hotkey {
+                key: name.into(),
+                modifiers: Modifiers::default(),
+            });
+            setting(WorkspaceSetting::Hotkey { key, value })
+        };
+        let max = |value| setting(WorkspaceSetting::OutputMaxDb { value });
+        let patch = s.ws.patches[0].id;
+        let master = Command::SetPatchProperty {
+            id: patch,
+            property: PatchProperty::MasterDb { value: 12.0 },
+        };
+        let osc = |action, address: Option<&str>| {
+            let address = address.map(str::to_owned);
+            setting(WorkspaceSetting::OscControl { action, address })
+        };
+        s.by(GUEST, rename(1, "before"));
+        s.by(GUEST, key(TransportKey::Go, None));
+        s.by(None, key(TransportKey::PauseAll, Some("space")));
+        assert!(s.refused(GUEST).contains("its key"));
+        s.by(None, max(0.0));
+        s.by(GUEST, max(12.0));
+        s.by(None, master);
+        assert!(s.refused(GUEST).contains("limit"));
+        s.by(None, osc(OscControlAction::Go, Some("/my/go")));
+        s.by(GUEST, osc(OscControlAction::Go, None));
+        s.by(None, osc(OscControlAction::LoadSelected, Some("/my/go")));
+        s.refused(GUEST);
+        assert!(s.undo(GUEST).changed, "the one before");
+        assert_eq!(s.name(1), "");
+        // A level is put back no higher than the limit there is by now.
+        s.by(
+            GUEST,
+            Command::SetPatchProperty {
+                id: patch,
+                property: PatchProperty::MasterDb { value: -20.0 },
+            },
+        );
+        s.by(None, max(0.0));
+        assert!(s.undo(GUEST).changed);
+        assert_eq!(s.ws.patches[0].master_db, 0.0);
+        // A cue's too.
+        let mut loud = s.cue(1).clone();
+        let snapshot = include_str!("../../../fixtures/protocol/server/snapshot.json");
+        match crate::protocol::decode_server(snapshot).unwrap() {
+            crate::protocol::ServerMessage::Snapshot { snapshot } => {
+                loud.kind = snapshot.workspace.cue_lists[0].cues[0].kind.clone();
+            }
+            other => panic!("{other:?}"),
+        }
+        let level = |db| {
+            let mut value = loud.kind.clone();
+            if let CueKind::Audio { levels, patch, .. } = &mut value {
+                levels.master_db = db;
+                *patch = s.ws.patches[0].id;
+            }
+            set(1, CueProperty::Kind { value })
+        };
+        let (high, low) = (level(6.0), level(-6.0));
+        s.by(None, max(12.0));
+        s.by(GUEST, high);
+        s.by(GUEST, low);
+        s.by(None, max(0.0));
+        assert!(s.undo(GUEST).changed);
+        let CueKind::Audio { levels, .. } = &s.cue(1).kind else {
+            panic!("another kind");
+        };
+        assert_eq!(levels.master_db, 0.0);
+    }
+
+    /// A step the engine refuses for what is playing waits for that alone, and not beside others.
+    #[test]
+    fn a_step_is_given_up_only_once_somebody_else_has_edited() {
+        let mut s = Show::new();
+        assert!(!s.histories.give_up(None, true), "none");
+        s.by(None, rename(1, "a"));
+        s.by(None, rename(1, "b"));
+        assert!(!s.histories.give_up(None, true));
+        assert_eq!(s.steps(None), 2);
+        s.by(GUEST, rename(2, "c"));
+        assert!(!s.histories.give_up(GUEST, true));
+        assert!(s.histories.give_up(None, true));
+        assert_eq!((s.steps(None), s.steps(GUEST)), (1, 1));
+    }
+
+    /// What somebody has worked on since is not taken away by the undo of whoever added it: not a
+    /// region they sent to a route, a stage or a patch they changed something in, nor a route they
+    /// brought back.
+    #[test]
+    fn an_undo_takes_away_nothing_somebody_worked_on_since() {
+        use crate::video::OutputRoute;
+        let stage = StageId(Uuid::from_u128(1));
+        let route = RouteId(Uuid::from_u128(2));
+        let region = |n| RegionId(Uuid::from_u128(n));
+        let mut s = Show::new();
+        s.ws.stages = vec![Stage::new(stage, "Front", 1280, 720)];
+        s.ws.routes = vec![OutputRoute::new(route, "Left", 1280, 720)];
+        let add_region = |n| Command::AddRegion {
+            stage,
+            index: 0,
+            region: Region::whole(region(n), None, 640, 360),
+        };
+        let send = |n| Command::SetRegionProperty {
+            stage,
+            id: region(n),
+            property: RegionProperty::Route { value: Some(route) },
+        };
+        s.by(GUEST, add_region(3));
+        s.by(None, send(3));
+        assert!(s.refused(GUEST).contains("a region of the stage “Front”"));
+        assert!(s.undo(None).changed, "the host's own");
+
+        let second = StageId(Uuid::from_u128(7));
+        let new = Stage::new(second, "Back", 1280, 720);
+        s.by(
+            GUEST,
+            Command::AddStage {
+                index: 1,
+                stage: new,
+            },
+        );
+        s.by(
+            None,
+            Command::SetStageProperty {
+                id: second,
+                property: StageProperty::Layer { value: 3 },
+            },
+        );
+        assert!(s.refused(GUEST).contains("the stage “Back”"));
+        let patch = new_patch(8);
+        let id = patch.id;
+        s.by(GUEST, Command::AddPatch { index: 1, patch });
+        let property = PatchProperty::MasterDb { value: -3.0 };
+        s.by(None, Command::SetPatchProperty { id, property });
+        s.refused(GUEST);
+
+        // Its regions go to it again: a new size undone leaves that.
+        s.by(None, send(3));
+        s.by(None, Command::RemoveRoute { id: route });
+        s.by(
+            GUEST,
+            Command::SetStageProperty {
+                id: stage,
+                property: StageProperty::Size {
+                    width: 640,
+                    height: 360,
+                    regions: None,
+                },
+            },
+        );
+        assert!(s.undo(None).changed);
+        let routed = |s: &Show| s.ws.stages[0].regions[0].route;
+        assert_eq!(routed(&s), Some(route));
+        assert_eq!(s.undo(GUEST).left_out, 1);
+        assert_eq!(routed(&s), Some(route));
+        // Nothing of theirs in it: it goes, and comes back.
+        s.by(GUEST, add_region(4));
+        s.by(None, rename(1, "elsewhere"));
+        assert!(s.undo(GUEST).changed && s.redo(GUEST).changed);
     }
 
     /// Settings go to everybody whole, so a long one counts, and a new limit counts the levels it

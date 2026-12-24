@@ -1913,6 +1913,31 @@ final class RemoteShowTests: XCTestCase {
         await assertEventually("typed again it counts") { self.panicTime(host) == 9 }
     }
 
+    /// The patch editor open as the link drops: it locks at once, what is typed is dropped, and it can be used
+    /// again when the link is back.
+    func testSettings6ALostLinkLocksAnOpenPatchEditorAtOnce() async throws {
+        let (_, remote) = try await joined(edit: true, control: true)
+        let sc = await settings(remote, .audio)
+        await assertEventually("the patches are read") { !sc.model.patches.isEmpty }
+        let patch = try XCTUnwrap(sc.model.patches.first)
+        let editor = sc.openPatchEditor(patch.id)
+        editor.render()
+        XCTAssertTrue(editor.nameField.isEnabled)
+        XCTAssertTrue(editor.mainField.isEnabled)
+        editor.window?.makeFirstResponder(editor.nameField)
+        let caret = try XCTUnwrap(editor.nameField.currentEditor() as? NSTextView)
+        caret.insertText("Half", replacementRange: NSRange(location: 0, length: 0))
+        try link(remote, up: false)
+        XCTAssertFalse(editor.nameField.isEnabled)
+        XCTAssertFalse(editor.mainField.isEnabled)
+        XCTAssertEqual(editor.nameField.stringValue, patch.name)
+        try link(remote, up: true)
+        XCTAssertTrue(editor.nameField.isEnabled)
+        await sc.edits.answered()
+        XCTAssertTrue(laptop.wire.commands.isEmpty, "what was typed is not sent")
+        editor.close()
+    }
+
     func testSettings7ADevicePageNamesTheShowComputersDevicesAndOffersNone() async throws {
         let (host, remote) = try await joined(edit: true)
         let there = await settings(host, .audio)

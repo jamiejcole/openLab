@@ -3076,6 +3076,38 @@ fn settings_4_each_undoes_their_own_settings() {
     assert_eq!(interval(&pair.booth), 3.0);
 }
 
+/// An undo gives no key back that has another use by now: the operator's press does what they set
+/// it to, and who undid is told why.
+#[test]
+fn settings_4_an_undo_takes_no_key_the_other_gave_to_something_else() {
+    use openlab_core::{TransportKey, WorkspaceSetting};
+    let mut pair = Pair::joined(true, false);
+    let space = pair.booth.store().workspace().settings.hotkeys.go.clone();
+    assert!(space.is_some());
+    let map = |key, value| Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::Hotkey { key, value },
+    };
+    let keys = |s: &Screen| s.store().workspace().settings.hotkeys.clone();
+    pair.laptop.edit(map(TransportKey::Go, None));
+    pair.until("GO has no key", |b, _| keys(b).go.is_none());
+    pair.booth.edit(map(TransportKey::PauseAll, space.clone()));
+    pair.until("both know", |_, l| keys(l).pause_all == space);
+    pair.laptop.key_unanswered(CTRL, Key::Z);
+    pair.until("why not", |_, l| {
+        l.drawn_words().iter().any(|w| {
+            w.0.contains("the undo was not done: its key has another use")
+        })
+    });
+    pair.booth.settle();
+    pair.booth.key(NONE, Key::Space);
+    pair.booth.settle();
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+    assert_eq!(
+        (keys(&pair.booth).go, keys(&pair.booth).pause_all),
+        (None, space)
+    );
+}
+
 /// Show Mode there makes the settings read-only at once here, with a value half typed, which is
 /// not sent; they can be changed again after it.
 #[test]
