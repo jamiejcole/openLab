@@ -1192,14 +1192,34 @@ impl Drop for PausedEngine {
     }
 }
 
-/// Stops every thread of process `pid`, or lets them go on. Whether it could.
+/// Stops every thread of process `pid`, or lets them go on. Whether it could. On a busy computer
+/// they run on for a moment after the signal, in which the engine could still answer: it is
+/// waited for.
 #[cfg(not(windows))]
 fn hold(pid: u32, stop: bool) -> bool {
+    let pid = pid.to_string();
     let signal = if stop { "-STOP" } else { "-CONT" };
-    std::process::Command::new("kill")
-        .args([signal, &pid.to_string()])
+    let sent = std::process::Command::new("kill")
+        .args([signal, &pid])
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    let threads: &[&str] = if cfg!(target_os = "linux") {
+        &["-L"]
+    } else {
+        &[]
+    };
+    let stands = || {
+        let ps = std::process::Command::new("ps")
+            .args(threads)
+            .args(["-o", "stat=", "-p", &pid])
+            .output();
+        ps.is_ok_and(|out| {
+            let states = String::from_utf8_lossy(&out.stdout);
+            let mut states = states.split_whitespace().peekable();
+            states.peek().is_some() && states.all(|state| state.starts_with('T'))
+        })
+    };
+    sent && (!stop || (0..1_000).any(|_| stands()))
 }
 
 #[cfg(windows)]
