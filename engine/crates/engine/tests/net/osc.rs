@@ -2345,8 +2345,9 @@ async fn an_audition_over_osc_of_a_cue_aimed_at_a_list_auditions_the_list() {
     real.stop();
 }
 
-/// A stand-in stage host that says whether it has video output and answers pings; what it says
-/// first is in a file in `dir`.
+/// A stand-in stage host that says whether it has video output and answers pings. What it says first
+/// is in a file in `dir`: as an argument without spaces it is passed unquoted on Windows, where the
+/// shell that comes with Git expands its braces.
 fn stage_host(dir: &std::path::Path, video: bool) -> StageHostConfig {
     let hello = encode(&FromStage::Hello {
         version: LINK_VERSION,
@@ -2398,9 +2399,8 @@ async fn the_audition_windows_are_read_and_switched_over_the_wire() {
         body(&real.recv_at("/reply/auditionMonitors").await)["data"].clone()
     };
     assert_eq!(read().await, false);
-    // Refused until the stage host has said that it has video output; a refusal may be lost to the
-    // peer's reply budget, so the message is sent again after a while. The stage host is a process:
-    // on a busy machine it may take nearly all the time it is given to start.
+    // Refused until the stage host, a process of its own, has said that it has video output, so the
+    // message is sent again after a while.
     let mut last = None;
     let opened = async {
         loop {
