@@ -403,7 +403,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     private(set) var standbyBefore: Standby?
     /// The list this app's GO fired then.
     private var goListBefore: ModelID?
-    /// When the engine last said anything about this workspace (UTC, ms since 1970).
+    /// When the engine last said anything about this workspace (UTC, ms since 1970). The app's own log lines
+    /// (`receive(.log)`) are none of it: a GO that fails once the engine is gone writes one.
     private var lastHeardMs: Int64?
 
     /// The engine run is gone. Another computer's playheads are that computer's.
@@ -873,6 +874,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     func engineClient(_ client: EngineClient, didReceive message: ServerMessage) -> ApplyOutcome {
         applyingEngineMessage = true
         defer { applyingEngineMessage = false }
+        lastHeardMs = Int64(Date().timeIntervalSince1970 * 1000)
         return receive(message)
     }
 
@@ -887,7 +889,6 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Applies one server message. `.gap` means the caller must request a snapshot.
     @discardableResult
     func receive(_ message: ServerMessage) -> ApplyOutcome {
-        lastHeardMs = Int64(Date().timeIntervalSince1970 * 1000)
         switch message {
         case .welcome(_, let snapshot, let catalogue):
             effects = catalogue
