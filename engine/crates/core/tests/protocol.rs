@@ -338,6 +338,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: None,
+                standby: None,
             },
         ),
         ("save", Request::Save),
@@ -362,6 +363,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: Some("0123456789abcdef".into()),
                 modified_ms: Some(1_700_000_000_000),
+                standby: None,
             },
         ),
         ("scan_recovery", Request::ScanRecovery),
@@ -725,6 +727,23 @@ fn collab_key(n: u8) -> CollabKey {
     CollabKey::from_hash([n; 32])
 }
 
+/// A list on a cue, the active one, and one past its last.
+fn standby() -> Standby {
+    Standby {
+        playheads: vec![
+            PlayheadEntry {
+                list: list_id(1),
+                cue: Some(cue_id(2)),
+            },
+            PlayheadEntry {
+                list: list_id(2),
+                cue: None,
+            },
+        ],
+        active_list: Some(list_id(1)),
+    }
+}
+
 /// Requests with their flags set, beyond the one sample per type of [`all_requests`].
 fn request_variants() -> Vec<(&'static str, Request)> {
     vec![
@@ -733,6 +752,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: Some(RecoveryChoice::Restore),
+                standby: None,
             },
         ),
         (
@@ -740,6 +760,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: Some(RecoveryChoice::Ignore),
+                standby: None,
             },
         ),
         (
@@ -748,6 +769,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: None,
                 modified_ms: None,
+                standby: None,
             },
         ),
         ("log_tail_max", Request::LogTail { max: Some(50) }),
@@ -809,6 +831,23 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 address: "booth.local:53101".into(),
                 code: None,
                 workspace: Some(workspace_id(7)),
+            },
+        ),
+        (
+            "open_standby",
+            Request::Open {
+                path: "/Users/sam/Shows/Hamlet.openlab".into(),
+                recovery: None,
+                standby: Some(standby()),
+            },
+        ),
+        (
+            "open_recovery_standby",
+            Request::OpenRecovery {
+                workspace_id: workspace_id(7),
+                path_hash: None,
+                modified_ms: None,
+                standby: Some(standby()),
             },
         ),
     ]
@@ -3663,6 +3702,86 @@ fn unknown_fields_are_ignored_and_unknown_types_refused() {
     ));
 }
 
+/// An app reads every message as it is; one with a value from another version is read without that value
+/// alone, which is told; one that is no message, or whose lost part would leave the show wrong, is not.
+#[test]
+fn an_app_leaves_out_only_what_it_does_not_know() {
+    // Each golden message with something unknown beside it is the golden message, taken apart and all.
+    for (name, sample) in fixtures() {
+        let Sample::Server(expected) = sample else {
+            continue;
+        };
+        let text = encode_server(&expected).unwrap();
+        assert_eq!(
+            decode_server_known(&text).unwrap(),
+            (*expected.clone(), Vec::new()),
+            "{name}"
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for list in ["changes", "warnings", "waits", "items", "displays"] {
+            if let Some(all) = value.get_mut(list).and_then(|l| l.as_array_mut()) {
+                all.insert(
+                    0,
+                    serde_json::json!({ "type": "beam", "state": "hovering" }),
+                );
+                let (read, left) = decode_server_known(&value.to_string()).unwrap();
+                assert_eq!(read, *expected, "{name}");
+                assert_eq!(left, [r#"type "beam", state "hovering""#], "{name}");
+                break;
+            }
+        }
+    }
+    let id = "00000000-0000-0000-0000-00000000000a";
+    let read = |text: &str| decode_server_known(text).map(|(message, left)| (message, left.len()));
+    // A step this version has no name for costs its name; a setting, that setting.
+    let document = r#"{"type":"document","document":{"path":null,"dirty":true,"can_undo":true,
+        "can_redo":false,"undo_name":"bend_beam"}}"#;
+    let Ok((ServerMessage::Document { document }, 1)) = read(document) else {
+        panic!("{document}");
+    };
+    assert!(document.can_undo && document.undo_name.is_none());
+    // A cue of an unknown kind and colour in a group of an unknown mode keeps its place, name and wait.
+    let made = |n: u128, kind: serde_json::Value| {
+        let mut made = serde_json::to_value(cue(n, CueKind::Memo)).unwrap();
+        made["kind"] = kind;
+        made
+    };
+    let mut odd = made(11, serde_json::json!({ "type": "hologram" }));
+    odd["name"] = "Beam".into();
+    odd["pre_wait"] = 2.0.into();
+    odd["color"] = "octarine".into();
+    let group = made(
+        10,
+        serde_json::json!({ "type": "group", "mode": { "type": "orbit" }, "children": [odd] }),
+    );
+    let text = serde_json::json!({ "type": "model_changed", "revision": 2, "deletes": [], "upserts": [
+        { "type": "cue", "list": id, "parent": null, "index": 0, "cue": group }
+    ]});
+    let Ok((ServerMessage::ModelChanged { upserts, .. }, 3)) = read(&text.to_string()) else {
+        panic!("{:?}", read(&text.to_string()));
+    };
+    let Upsert::Cue { cue, .. } = &upserts[0] else {
+        panic!("{upserts:?}");
+    };
+    let CueKind::Group { children, .. } = &cue.kind else {
+        panic!("{cue:?}");
+    };
+    let child = &children[0];
+    assert_eq!(
+        (child.name.as_str(), child.pre_wait, &child.kind),
+        ("Beam", 2.0, &CueKind::Memo)
+    );
+    for refused in [
+        r#"{"type":"model_changed","revision":2,"upserts":[{"type":"beam"}],"deletes":[]}"#,
+        r#"{"type":"runtime","seq":"one","changes":[]}"#,
+        r#"{"type":"beam"}"#,
+        r#"{"type":"runtime""#,
+        "[]",
+    ] {
+        assert!(read(refused).is_err(), "{refused}");
+    }
+}
+
 /// Protocol 4 has no output delay (QLab 5 has none): the old patch property is refused, and a
 /// patch output that still carries `delay_ms` reads as one without it.
 #[test]
@@ -3824,7 +3943,7 @@ fn malformed_input_is_an_error_never_a_panic() {
             &text[..text.len().min(120)]
         );
         // A client frame is never a valid server frame either way round, and must not panic.
-        let _ = decode_server(text);
+        let _ = decode_server_known(text);
     }
     // A load time may be negative (back from the end) but never not-a-number or infinite.
     assert!(
@@ -3903,6 +4022,50 @@ fn a_waveform_request_out_of_range_is_bad_request() {
     assert!(wave(0.0, 2.0, MAX_WAVEFORM_BUCKETS).is_ok());
     // JSON has no infinity; a huge number is finite and accepted (the engine clamps to the file).
     assert!(wave(0.0, 1e300, 1).is_ok());
+}
+
+/// Both requests that open a show take where at most so many lists stood, and a frame of that many fits.
+#[test]
+fn an_open_with_more_lists_than_the_limit_is_bad_request() {
+    let with = |lists: usize| Standby {
+        playheads: (0..lists as u128)
+            .map(|n| PlayheadEntry {
+                list: list_id(n),
+                cue: Some(cue_id(n)),
+            })
+            .collect(),
+        active_list: None,
+    };
+    let requests = |lists: usize| {
+        [
+            Request::Open {
+                path: "/Users/sam/Shows/Hamlet.openlab".into(),
+                recovery: None,
+                standby: Some(with(lists)),
+            },
+            Request::OpenRecovery {
+                workspace_id: workspace_id(7),
+                path_hash: None,
+                modified_ms: None,
+                standby: Some(with(lists)),
+            },
+        ]
+    };
+    for request in requests(MAX_STANDBY_LISTS) {
+        let id = rid(1);
+        assert!(encode_client(&ClientMessage::Request { id, request }).is_ok());
+    }
+    for request in requests(MAX_STANDBY_LISTS + 1) {
+        // Past `encode_client`, as a hostile peer would write it.
+        let id = rid(1);
+        let text = serde_json::to_string(&ClientMessage::Request { id, request }).unwrap();
+        assert_eq!(
+            decode_client(&text),
+            Err(ProtocolError::OutOfRange {
+                field: "request.standby.playheads"
+            })
+        );
+    }
 }
 
 /// Test support: an `advance` beyond `MAX_ADVANCE_FRAMES` is refused at decode (a stepped
@@ -7085,6 +7248,23 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
     ]
 }
 
+fn arb_standby() -> impl Strategy<Value = Standby> {
+    (
+        prop::collection::vec((any::<u128>(), proptest::option::of(any::<u128>())), 0..4),
+        proptest::option::of(any::<u128>()),
+    )
+        .prop_map(|(heads, active)| Standby {
+            playheads: heads
+                .into_iter()
+                .map(|(list, cue)| PlayheadEntry {
+                    list: list_id(list),
+                    cue: cue.map(cue_id),
+                })
+                .collect(),
+            active_list: active.map(list_id),
+        })
+}
+
 fn arb_request() -> impl Strategy<Value = Request> {
     prop_oneof![
         Just(Request::New {}),
@@ -7093,19 +7273,26 @@ fn arb_request() -> impl Strategy<Value = Request> {
             proptest::option::of(prop_oneof![
                 Just(RecoveryChoice::Restore),
                 Just(RecoveryChoice::Ignore)
-            ])
+            ]),
+            proptest::option::of(arb_standby())
         )
-            .prop_map(|(path, recovery)| Request::Open { path, recovery }),
+            .prop_map(|(path, recovery, standby)| Request::Open {
+                path,
+                recovery,
+                standby
+            }),
         (
             any::<u128>(),
             proptest::option::of("[0-9a-f]{16}"),
             proptest::option::of(any::<i64>()),
+            proptest::option::of(arb_standby()),
         )
-            .prop_map(|(id, path_hash, modified_ms)| {
+            .prop_map(|(id, path_hash, modified_ms, standby)| {
                 Request::OpenRecovery {
                     workspace_id: workspace_id(id),
                     path_hash,
                     modified_ms,
+                    standby,
                 }
             }),
         Just(Request::ScanRecovery),

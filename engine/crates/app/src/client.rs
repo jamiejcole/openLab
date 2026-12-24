@@ -8,12 +8,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use openlab_core::Command;
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorBody, ErrorCode, MAX_BATCH_ACTIONS, OkBody, Outcome, RecoveryChoice,
-    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, TransportAction,
+    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, Standby, TransportAction,
     WaveformChannel, WorkspaceInfo,
 };
+use openlab_core::{Command, CueListId};
 
 use crate::applog;
 use crate::press::Presses;
@@ -112,6 +112,13 @@ impl Call {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocKey(pub u64);
 
+/// Where a workspace was when its engine went.
+struct LeftAt {
+    lists: Standby,
+    /// The list this app's GO fires.
+    go_list: Option<CueListId>,
+}
+
 /// An open workspace.
 pub struct Doc {
     pub key: DocKey,
@@ -130,6 +137,9 @@ pub struct Doc {
     pub(crate) detached: bool,
     /// It was in Show Mode when its engine went: the new one is told.
     pub(crate) restore_show_mode: bool,
+    /// Where its lists stood by when its engine went, until it is linked to another that opened it with
+    /// them: engines can go one after the other.
+    restore_standby: Option<LeftAt>,
     /// Autosaves (by their time) the operator chose not to open.
     pub(crate) turned_down: HashSet<i64>,
     /// Copied from a template and never saved, or not listed yet: it may hold cues that are in no
@@ -163,6 +173,7 @@ impl Doc {
             conn: ConnId(1),
             detached: false,
             restore_show_mode: false,
+            restore_standby: None,
             turned_down: HashSet::new(),
             maybe_template: false,
             snapshot_asked: false,
@@ -208,6 +219,12 @@ impl Doc {
 
     pub fn show_mode(&self) -> bool {
         self.store.document.show_mode
+    }
+
+    /// Where its lists stood by in the engine that is gone, while it waits for another.
+    pub(crate) fn left_at(&self) -> Option<Standby> {
+        let left = self.restore_standby.as_ref().filter(|_| self.detached)?;
+        Some(left.lists.clone())
     }
 
     /// The name in titles: another computer's show names that computer.
@@ -463,11 +480,15 @@ impl Client {
         self.document_request(Request::New {})
     }
 
-    /// Opens a show file; `recovery` answers an offer this made before for the same path.
+    /// Opens a show file; `recovery` answers an offer this made before for the same path. One whose
+    /// window waits for a new engine opens with its lists where they stood.
     pub fn open(&mut self, path: &str, recovery: Option<RecoveryChoice>) -> Call {
         self.document_request(Request::Open {
             path: path.to_owned(),
             recovery,
+            standby: (self.docs.iter())
+                .filter(|d| d.store.document.path.as_deref() == Some(path))
+                .find_map(Doc::left_at),
         })
     }
 
@@ -935,6 +956,10 @@ impl Client {
                 .find(|d| d.conn == conn && !d.is_remote())
         {
             let key = doc.key;
+            // Its first state is in: the engine has the lists where they stood.
+            if let Some(list) = doc.restore_standby.take().and_then(|left| left.go_list) {
+                doc.store.go_to(list);
+            }
             if std::mem::take(&mut doc.restore_show_mode) {
                 doc.store.document.show_mode = true;
                 self.tell(key, Request::SetShowMode { on: true });
@@ -991,6 +1016,12 @@ impl Client {
             if !doc.detached {
                 doc.detached = true;
                 doc.restore_show_mode |= doc.store.document.show_mode && !doc.is_remote();
+                if doc.restore_standby.is_none() && !doc.is_remote() {
+                    doc.restore_standby = Some(LeftAt {
+                        lists: doc.store.standby(),
+                        go_list: doc.store.go_list.now(),
+                    });
+                }
                 doc.store.clear_runtime();
                 // Nothing is allowed in another computer's show until it is joined again.
                 if let Some(remote) = &mut doc.store.remote {
@@ -1096,6 +1127,7 @@ impl Client {
                     conn,
                     detached: false,
                     restore_show_mode: false,
+                    restore_standby: None,
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
                     maybe_template: self.maybe_template(id),
                     snapshot_asked: false,
@@ -1383,7 +1415,7 @@ impl Client {
     /// Remembers which autosave the operator turned down, so a window's later edits are not taken
     /// for that autosave's if the engine goes.
     fn note_offer(&mut self, request: &Request, answer: &Answer) {
-        let (Request::Open { path, recovery }, Ok(body)) = (request, answer) else {
+        let (Request::Open { path, recovery, .. }, Ok(body)) = (request, answer) else {
             return;
         };
         match &body.data {

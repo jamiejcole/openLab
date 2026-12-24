@@ -11,10 +11,12 @@
 //! bumps [`PROTOCOL_VERSION`]. Times are seconds (f64), never samples.
 
 mod client;
+mod known;
 mod server;
 mod wire;
 
 pub use client::*;
+pub use known::*;
 pub use server::*;
 pub use wire::*;
 

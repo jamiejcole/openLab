@@ -963,6 +963,302 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
     assert!(!s.shows(strings::RESTARTED));
 }
 
+/// The engine dies mid-show and the operator goes on pressing GO until something happens: the first GO
+/// the new engine takes fires the cue that stood by, not the top of the show. Each list stands where it
+/// did, one played to its end past its last cue, and a console's GO acts on the same list.
+#[test]
+fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = s.window().list;
+    let done = openlab_core::CueListId(uuid::Uuid::from_u128(78));
+    let add = |list, n, index| Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index,
+        },
+        cue: common::cue(n, CueKind::Wait { duration: 30.0 }),
+        auto_number: false,
+    };
+    s.edit(Command::Transaction {
+        commands: vec![
+            Command::AddCueList {
+                index: 2,
+                id: done,
+                name: "Done".into(),
+            },
+            add(done, 201, 0),
+            add(other, 103, 2),
+        ],
+    });
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    pick_list(&mut s, "Done");
+    s.key(NONE, Key::Space);
+    let name = first_list_name(&s);
+    pick_list(&mut s, &name);
+    s.key(NONE, Key::Space);
+    pick_list(&mut s, "Other");
+    s.key(NONE, Key::Space);
+    let heads = |s: &Screen| [first, other, done].map(|l| s.store().playhead(l));
+    let stood = [Some(cue_id(2)), Some(cue_id(102)), None];
+    assert_eq!(heads(&s), stood);
+    let key = s.window().key;
+    s.h.state_mut().client.tell(
+        key,
+        openlab_core::protocol::Request::SetShowMode { on: true },
+    );
+    s.until("Show Mode", |s| {
+        s.h.state().client.doc(key).unwrap().show_mode()
+    });
+
+    kill_engine(&mut s);
+    s.until("its cues are stopped", |s| !s.store().is_playing());
+    s.until("a GO is taken", |s| {
+        s.key_unanswered(NONE, Key::Space);
+        s.store().is_playing()
+    });
+    s.settle();
+    assert!(playing(&s, cue_id(102)), "the cue that stood by");
+    assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
+    assert_eq!(heads(&s), [stood[0], Some(cue_id(103)), stood[2]]);
+    let on = |s: &Screen| (s.store().go_list.now(), s.store().go_list.active());
+    assert_eq!(on(&s), (Some(other), Some(other)));
+
+    // GO on a list that stood at its first cue, as the new engine opens it.
+    pick_list(&mut s, "Other");
+    let row = s.row("b 1").center();
+    s.click_at(row, NONE);
+    s.settle();
+    assert_eq!(on(&s), (Some(other), Some(other)));
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert_eq!(heads(&s), [stood[0], Some(cue_id(101)), stood[2]]);
+    assert_eq!(on(&s), (Some(other), Some(other)));
+}
+
+/// The engine dies with a cue auditioning and one playing, in a show whose lists, a cart among them, were put
+/// in another order: the new one plays neither, each list stands where the Audition GO left it, and GO fires
+/// the cue standing by, in the show.
+#[test]
+fn an_audition_ends_with_its_engine_and_the_moved_lists_stand_where_they_stood() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = s.window().list;
+    let cart = openlab_core::CueListId(uuid::Uuid::from_u128(79));
+    s.edit(Command::AddCart {
+        index: 2,
+        id: cart,
+        name: "Spots".into(),
+        grid: openlab_core::CartGrid::default(),
+    });
+    for (id, index) in [(cart, 0), (other, 0)] {
+        s.edit(Command::MoveCueList { id, index });
+    }
+    let order = |s: &Screen| -> Vec<_> {
+        let lists = &s.store().workspace().cue_lists;
+        lists.iter().map(|l| l.id).collect()
+    };
+    assert_eq!(order(&s), [other, cart, first]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    let name = s.store().list(first).unwrap().name.clone();
+    pick_list(&mut s, &name);
+    s.key(NONE, Key::Space);
+    pick_list(&mut s, "Other");
+    s.key(Modifiers::ALT, Key::Space);
+    assert!(playing(&s, cue_id(1)));
+    assert!(s.store().auditioning.contains(&cue_id(101)));
+    let heads = |s: &Screen| [other, first].map(|l| s.store().playhead(l));
+    let stood = [Some(cue_id(102)), Some(cue_id(2))];
+    assert_eq!(heads(&s), stood);
+
+    let key = s.window().key;
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert!(s.store().auditioning.is_empty() && !s.store().is_playing());
+    assert_eq!(order(&s), [other, cart, first]);
+    assert_eq!(heads(&s), stood);
+    assert_eq!(s.store().go_list.active(), Some(other));
+    s.key(NONE, Key::Space);
+    assert!(playing(&s, cue_id(102)) && s.store().auditioning.is_empty());
+    assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
+}
+
+/// The list the console's GO is on stood by on a cue made since the last save, and the crash takes that cue
+/// with it: the console stays on its list, whatever the others are put back on.
+#[test]
+fn a_consoles_go_stays_on_its_list_when_the_cue_it_stood_on_was_lost_with_the_engine() {
+    let (mut s, other, port) = saved_lists_and_a_console();
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: other,
+            parent: None,
+            index: 2,
+        },
+        cue: common::cue(103, CueKind::Wait { duration: 30.0 }),
+        auto_number: false,
+    });
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().playhead(other), Some(cue_id(103)));
+    let key = s.window().key;
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert!(s.store().cue(cue_id(103)).is_none(), "its edit was lost");
+    assert_eq!(s.store().go_list.active(), Some(other));
+    let console = Console::on(port);
+    s.until("a GO is taken", |s| s.store().is_playing());
+    drop(console);
+    assert!(playing(&s, cue_id(101)), "its list's first cue");
+    assert!(!playing(&s, cue_id(2)));
+}
+
+/// A console on this computer's network sends GO the moment the new engine listens, before the app has a
+/// word with it about the show: the cue that stood by fires.
+#[test]
+fn a_consoles_go_as_early_as_the_new_engine_takes_one_fires_the_cue_that_stood_by() {
+    let (mut s, other, port) = saved_lists_and_a_console();
+    kill_engine(&mut s);
+    let console = Console::on(port);
+    s.until("its cues are stopped", |s| !s.store().is_playing());
+    s.until("its GO is taken", |s| s.store().is_playing());
+    drop(console);
+    s.settle();
+    let plays = [1, 2, 3, 101, 102].map(|n| playing(&s, cue_id(n)));
+    let only = [false, false, false, false, true];
+    assert_eq!(plays, only, "the cue that stood by");
+    assert_eq!(s.store().playhead(other), None, "past its last");
+}
+
+/// A second engine dies as soon as the window is on it, before the app has drawn another frame: the third
+/// has the lists where they stood all the same.
+#[test]
+fn after_two_engines_killed_one_after_the_other_the_lists_stand_where_they_stood() {
+    let (mut s, other, _) = saved_lists_and_a_console();
+    let first = s.store().workspace().cue_lists[0].id;
+    kill_engine(&mut s);
+    let key = s.window().key;
+    let (mut turns, mut began) = (0, false);
+    while !began || s.h.state().client.is_reattaching() {
+        turns += 1;
+        assert!(turns < 1_500, "never taken up again");
+        s.wait();
+        s.frame();
+        began |= s.h.state().client.is_reattaching();
+    }
+    s.wait_unframed("the window's connection", |_| true);
+    let paused = s.pause_engine();
+    s.frame();
+    assert!(s.h.state().client.is_bound(key));
+    kill_engine(&mut s);
+    drop(paused);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert_eq!(s.store().playhead(first), Some(cue_id(2)));
+    assert_eq!(s.store().playhead(other), Some(cue_id(102)));
+    assert_eq!(s.store().go_list.active(), Some(other));
+    s.key(NONE, Key::Space);
+    assert!(playing(&s, cue_id(102)));
+}
+
+/// A saved show whose first list stands by on its second cue and whose list Other, the one GO is on, on its
+/// second too, and the port a console reaches it by.
+fn saved_lists_and_a_console() -> (Screen, openlab_core::CueListId, u16) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    let other = two_lists(&mut s);
+    // Not one the system hands out: connecting to such a port over and over can meet itself there.
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let from = (std::process::id() % 9_000) as u16;
+    let port = (0..1_000)
+        .map(|_| 20_000 + from + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap();
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+    });
+    s.edit(Command::SetOscRights {
+        target: openlab_core::OscRightsTarget::NoPasscode,
+        rights: openlab_core::OscRights::ALL,
+    });
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    s.key(NONE, Key::Space);
+    pick_list(&mut s, "Other");
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().playhead(other), Some(cue_id(102)));
+    assert_eq!(s.store().go_list.active(), Some(other));
+    (s, other, port)
+}
+
+/// A console that sends GO over and over from the moment something listens on `port`, until it is let go.
+struct Console(
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+impl Console {
+    fn on(port: u16) -> Self {
+        use std::io::{Read as _, Write as _};
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = done.clone();
+        let sends = std::thread::spawn(move || {
+            let on = || !told.load(std::sync::atomic::Ordering::Relaxed);
+            let mut socket = None;
+            while on() && socket.is_none() {
+                socket = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+                std::thread::yield_now();
+            }
+            let Some(mut socket) = socket else { return };
+            // The wait for an answer paces it.
+            let pace = std::time::Duration::from_millis(1);
+            socket.set_read_timeout(Some(pace)).unwrap();
+            // A number GO makes nothing of keeps one from being dropped as a repeat of the last.
+            for n in (0..).take_while(|_| on()) {
+                let mut go = b"\xc0/go\0,i\0\0\0\0".to_vec();
+                go.extend([b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, 0xc0]);
+                if socket.write_all(&go).is_err() {
+                    return;
+                }
+                let _ = socket.read(&mut [0; 4096]);
+            }
+        });
+        Self(done, Some(sends))
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(sends) = self.1.take() {
+            let _ = sends.join();
+        }
+    }
+}
+
+/// The engine's process is ended, as a crash ends it, and the app sees it gone.
+fn kill_engine(s: &mut Screen) {
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let key = s.window().key;
+    s.until("the engine is gone", |s| !s.h.state().client.is_bound(key));
+}
+
 /// The computer has no audio output device: the engine starts all the same, so no alarm; a new
 /// workspace opens, a dropped sound is listed broken and says why, Space on it plays nothing,
 /// and a Wait cue plays.

@@ -749,6 +749,7 @@ async fn a_full_show_session_over_the_websocket() {
     let open = Request::Open {
         path: saved.clone(),
         recovery: None,
+        standby: None,
     };
     match app
         .call(
@@ -1243,6 +1244,7 @@ pub(crate) async fn open_show(app: &mut App, id: u64, show: &std::path::Path) ->
                 Request::Open {
                     path: show.to_string_lossy().into_owned(),
                     recovery: None,
+                    standby: None,
                 },
             ),
         )

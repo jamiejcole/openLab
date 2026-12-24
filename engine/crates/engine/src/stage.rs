@@ -41,13 +41,14 @@ use openlab_core::stage_link::{
 use openlab_core::{PictureLook, StageId};
 
 /// Where the supervisor reads the time for its deadlines and restart counts: the system's
-/// monotonic clock, or a test's.
+/// monotonic clock, which stands while the computer sleeps (a ping out as it falls asleep is not
+/// late when it wakes), or a test's.
 #[derive(Clone)]
 pub struct StageClock(Arc<dyn Fn() -> Instant + Send + Sync>);
 
 impl StageClock {
     pub fn system() -> Self {
-        Self(Arc::new(Instant::now))
+        Self(crate::control::devices::system_clock())
     }
 
     /// A clock read by `now` (tests).

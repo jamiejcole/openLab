@@ -21,7 +21,7 @@
 //! own with a slot of its own (one walk at a time), so a walk that takes its whole time budget
 //! never holds up an `open` or a `scan_recovery`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,8 +34,8 @@ use crossbeam_channel::Sender;
 use openlab_audio::{CommandKind, Fade};
 use openlab_core::protocol::{
     AmbiguousMatch, ErrorBody, ErrorCode, LogKind, LogLevel, MAX_FOLDER_BYTES,
-    MAX_RELINK_LIST_BYTES, OkBody, Outcome, RecoveryChoice, RecoveryEntryInfo, RelinkMatch,
-    RelinkReport, Request, RequestId, ResultData, ServerMessage, WireWarning,
+    MAX_RELINK_LIST_BYTES, OkBody, Outcome, PlayheadEntry, RecoveryChoice, RecoveryEntryInfo,
+    RelinkMatch, RelinkReport, Request, RequestId, ResultData, ServerMessage, Standby, WireWarning,
 };
 use openlab_core::{
     Action, CueEngine, CueListId, EngineConfig, Input, LoadError, LoadedShow, MAX_SHOW_FILE_BYTES,
@@ -241,6 +241,8 @@ pub struct DocParts {
     repairs: Vec<ValidationIssue>,
     /// ... and what it said doing so, carried out when the doc is installed.
     actions: Vec<Action>,
+    /// The list GO was on in an engine that is gone.
+    active_list: Option<CueListId>,
     /// The media catalog's reading of the workspace.
     indexed: Indexed,
     /// The slice-plan checks, every audio cue walked once (no file is probed yet).
@@ -263,7 +265,7 @@ impl fmt::Debug for DocParts {
 }
 
 /// Builds a doc's parts from a workspace read (on the document worker).
-fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
+fn build_parts(loaded: Loaded, config: EngineConfig, standby: Option<Standby>) -> DocParts {
     let Loaded {
         mut workspace,
         path,
@@ -280,7 +282,9 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
     let mut model = DocModel::new(workspace, CueEngine::new(config));
     // Sample 0: nothing runs yet, so what this decides (problems, playheads) does not depend
     // on the time; the control thread hands the engine the real time from its next call on.
-    let actions = model.handle(Input::Tick, 0);
+    let mut actions = model.handle(Input::Tick, 0);
+    let standby = standby.unwrap_or_default();
+    actions.extend(stand_by(&mut model, &standby.playheads));
     let show_dir = path.as_deref().and_then(folder_of);
     let mut indexed = index_workspace(model.ws(), show_dir.as_deref());
     indexed.prepare();
@@ -295,6 +299,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         notices,
         repairs,
         actions,
+        active_list: standby.active_list,
         indexed,
         checks,
         show_mode,
@@ -303,6 +308,27 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         template,
         template_failed,
     }
+}
+
+/// Puts the lists on the cues they stood by on in an engine that is gone. A list or a cue the workspace
+/// has no more is passed over, and the list stands as in any show just opened.
+fn stand_by(model: &mut DocModel, heads: &[PlayheadEntry]) -> Vec<Action> {
+    if heads.is_empty() {
+        return Vec::new();
+    }
+    let index = openlab_core::CueIndex::build(model.ws());
+    // Each list once, whatever the request named how often.
+    let heads: BTreeMap<CueListId, Option<CueId>> = heads.iter().map(|h| (h.list, h.cue)).collect();
+    let mut actions = Vec::new();
+    for (list, cue) in heads {
+        let there = cue.is_none_or(|cue| index.list_of(cue) == Some(list));
+        if there && model.ws().has_playhead(list) {
+            actions.extend(model.handle(Input::SetPlayhead { list, cue }, 0));
+        }
+    }
+    // Nobody moved them now: the last of them does not take GO to its list.
+    actions.extend(model.handle(Input::Tick, 0));
+    actions
 }
 
 /// What a doc opened with [`Control::open_doc`] starts from.
@@ -316,6 +342,7 @@ pub enum DocSource {
     Open {
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
+        standby: Option<Standby>,
     },
     /// An autosave listed by `scan_recovery`, opened dirty (as `open_recovery`): bound to its show
     /// file when that is still there, else untitled.
@@ -323,6 +350,7 @@ pub enum DocSource {
         workspace_id: WorkspaceId,
         path_hash: Option<String>,
         modified_ms: Option<i64>,
+        standby: Option<Standby>,
     },
     /// A workspace in memory, never saved (tests).
     Workspace(Box<Workspace>),
@@ -411,6 +439,7 @@ enum DocJob {
         ticket: u64,
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
+        standby: Option<Standby>,
         config: EngineConfig,
         /// Filled with `path`'s key before anything is read.
         resolved: Key,
@@ -442,6 +471,7 @@ enum DocJob {
         workspace: WorkspaceId,
         path_hash: Option<String>,
         modified_ms: Option<i64>,
+        standby: Option<Standby>,
         config: EngineConfig,
         /// The held files: never bound to one of them.
         others: Holdings,
@@ -923,10 +953,11 @@ fn work(
         if let Some(hook) = hook {
             (hook.0)();
         }
-        let built = |answer: DocAnswer, config: EngineConfig| match answer {
+        let built = |answer: DocAnswer, config: EngineConfig, standby: Option<Standby>| match answer
+        {
             DocAnswer::Loaded { ticket, loaded } => DocAnswer::Built {
                 ticket,
-                parts: Box::new(build_parts(*loaded, config)),
+                parts: Box::new(build_parts(*loaded, config, standby)),
             },
             answer => answer,
         };
@@ -935,6 +966,7 @@ fn work(
                 ticket,
                 path,
                 recovery,
+                standby,
                 config,
                 others,
                 resolved,
@@ -947,7 +979,7 @@ fn work(
                         format!("{} {}", path.display(), by.why()),
                     )
                 } else {
-                    built(open(ticket, &path, recovery, dirs), config)
+                    built(open(ticket, &path, recovery, dirs), config, standby)
                 }
             }
             DocJob::Template {
@@ -956,14 +988,18 @@ fn work(
                 id,
                 blank,
                 config,
-            } => built(new_from_template(ticket, &name, id, blank, dirs), config),
+            } => built(
+                new_from_template(ticket, &name, id, blank, dirs),
+                config,
+                None,
+            ),
             DocJob::Build {
                 ticket,
                 loaded,
                 config,
             } => DocAnswer::Built {
                 ticket,
-                parts: Box::new(build_parts(*loaded, config)),
+                parts: Box::new(build_parts(*loaded, config, None)),
             },
             DocJob::Discard(_) => continue,
             DocJob::OpenRecovery {
@@ -971,6 +1007,7 @@ fn work(
                 workspace,
                 path_hash,
                 modified_ms,
+                standby,
                 config,
                 others,
                 resolved,
@@ -984,6 +1021,7 @@ fn work(
                     dirs,
                 ),
                 config,
+                standby,
             ),
             DocJob::Scan { ticket } => scan(ticket, dirs),
             DocJob::InspectQlab { ticket, path } => qlab::inspect(ticket, &path),
@@ -992,7 +1030,7 @@ fn work(
                 path,
                 choices,
                 config,
-            } => built(qlab::import(ticket, &path, &choices), config),
+            } => built(qlab::import(ticket, &path, &choices), config, None),
             DocJob::DiscardRecovery {
                 ticket,
                 workspace,
@@ -2428,7 +2466,7 @@ impl Control {
         };
         // Here, not on the worker: a blank workspace is nothing to build.
         let why = "it did not answer in time";
-        let parts = build_parts(Loaded::blank_instead(*blank, &name, why), config);
+        let parts = build_parts(Loaded::blank_instead(*blank, &name, why), config, None);
         self.install_new(parts, id, &to);
     }
 }
@@ -2754,7 +2792,11 @@ impl Control {
             }
         };
         let job = match source {
-            DocSource::Open { path, recovery } => {
+            DocSource::Open {
+                path,
+                recovery,
+                standby,
+            } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
                 if let Some(pending) = &mut self.eng.docs.pending {
                     pending.path = Some(path.clone());
@@ -2770,6 +2812,7 @@ impl Control {
                     ticket,
                     path,
                     recovery,
+                    standby,
                     config,
                     others,
                     resolved,
@@ -2779,6 +2822,7 @@ impl Control {
                 workspace_id,
                 path_hash,
                 modified_ms,
+                standby,
             } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
                 // It may bind to any show file, known only once the autosave is read: held with
@@ -2794,6 +2838,7 @@ impl Control {
                     workspace: workspace_id,
                     path_hash,
                     modified_ms,
+                    standby,
                     config,
                     others,
                 }
@@ -3225,6 +3270,7 @@ impl Control {
             notices,
             repairs,
             actions,
+            active_list,
             indexed,
             checks,
             show_mode,
@@ -3265,6 +3311,8 @@ impl Control {
         let mut doc = Doc::new(&self.eng, doc_id, model, weight, path, media);
         doc.checks = checks;
         doc.show_mode = show_mode;
+        // Passed over if it is gone or a cart, as whenever it is read.
+        doc.active_list = active_list.or(doc.active_list);
         doc.file.show_key = show_key;
         doc.file.notices = notices;
         doc.file.restored_from = restored_from;

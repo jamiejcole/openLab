@@ -2628,6 +2628,17 @@ extension CueTargetFlowTests {
         let rate = JSONValue.object(["on": .bool(true), "to": .double(2)])
         await send(.setProperty(Self.fade, .kindFields(["levels": levels, "rate": rate])))
         await assertEventually { self.broken(Self.fade) }
+        // Its row in Warnings has the name the cue list shows, and names the one tab it has to tick in.
+        let model = try XCTUnwrap(rig.store.model)
+        let row = try XCTUnwrap(WarningRows.make(store: rig.store).first { $0.cue == Self.fade })
+        XCTAssertTrue(row.title.hasSuffix(model.listName(try XCTUnwrap(model.cue(Self.fade)))), row.title)
+        let why = try XCTUnwrap(rig.store.problems[Self.fade]?.first { $0.type == "nothing_to_fade" })
+        let levelsTab = [loc("inspector.tab.levels")]
+        XCTAssertEqual(rig.store.tickingTabs(Self.fade), levelsTab)
+        let words = ProblemText.problem(why, label: WarningRows.labeler(model), kind: "fade", tabs: levelsTab)
+        XCTAssertTrue(row.detail.contains(words), row.detail)
+        // Named in a sentence a list is its name alone.
+        XCTAssertEqual(WarningRows.labeler(model)(Self.effects), "Effects")
     }
 
     /// X1: Show Mode sets no target; the show command still goes to the list.

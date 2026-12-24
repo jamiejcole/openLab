@@ -1562,6 +1562,7 @@ fn two_docs(
         .open_doc(openlab_engine::control::DocSource::Open {
             path: second.to_path_buf(),
             recovery: None,
+            standby: None,
         })
         .unwrap();
     s.settle_media();
@@ -1786,6 +1787,7 @@ fn install_remove_once(s: &mut OfflineShow, path: &std::path::Path, took: &mut [
         DocSource::Open {
             path: path.to_path_buf(),
             recovery: None,
+            standby: None,
         },
         rid,
         &tx,
@@ -1950,6 +1952,7 @@ fn save_as_elsewhere() -> Option<String> {
         .open_doc(openlab_engine::control::DocSource::Open {
             path: home.clone(),
             recovery: None,
+            standby: None,
         })
         .unwrap();
     s.settle_media();

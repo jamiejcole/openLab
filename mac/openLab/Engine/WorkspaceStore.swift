@@ -230,6 +230,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         self.client = client
         self.line = line
         client.delegate = self
+        client.onConnected = { [weak self] in self?.standsByAgain() }
         connectionState = client.state
         stateSub = client.$state.sink { [weak self] state in
             self?.connectionState = state
@@ -373,6 +374,33 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         guard goList != id else { return false }
         goList = id
         return true
+    }
+
+    /// Where the lists stood by in an engine run that is gone: the next one opens the show with them
+    /// (`EngineSession.rebind`). Kept until this store is connected to one that did, as engines can go one
+    /// after the other.
+    private(set) var standbyBefore: Standby?
+    /// The list this app's GO fired then.
+    private var goListBefore: ModelID?
+
+    /// The engine run is gone. Another computer's playheads are that computer's.
+    func keepStandby() {
+        guard standbyBefore == nil, !isRemote, let model else { return }
+        // The active one first, so that a show with more lists than can be named keeps it.
+        let lists = model.cueLists.filter { !$0.isCart }.map(\.id)
+        let sorted = lists.filter { $0 == activeList } + lists.filter { $0 != activeList }
+        standbyBefore = Standby(
+            playheads: sorted.prefix(Standby.maxLists).map { PlayheadEntry(list: $0, cue: playheads[$0]) },
+            activeList: activeList)
+        goListBefore = goList
+    }
+
+    /// The first state of a new run is in: it has the lists where they stood.
+    private func standsByAgain() {
+        guard standbyBefore != nil else { return }
+        standbyBefore = nil
+        if let list = goListBefore { goTo(list: list) }
+        goListBefore = nil
     }
 
     /// A transport message is sent and not answered yet.

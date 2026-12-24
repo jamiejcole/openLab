@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::lists::GoList;
 use openlab_core::protocol::{
     CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
-    MediaCopyReport, OutputMeter, PatchLiveLevel, ProgressItem, RemoteShowState, RouteEntry,
-    RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus, TimecodeInputState,
-    TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored,
-    WireProblem, WireWait, WireWarning,
+    MAX_STANDBY_LISTS, MediaCopyReport, OutputMeter, PatchLiveLevel, PlayheadEntry, ProgressItem,
+    RemoteShowState, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, Standby,
+    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason,
+    WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
@@ -413,6 +413,27 @@ impl Store {
 
     pub fn playhead(&self, list: CueListId) -> Option<CueId> {
         self.playheads.get(&list).copied()
+    }
+
+    /// Where the lists stand by now, for a new engine to open the workspace with. The active one first,
+    /// so that a show with more lists than can be named keeps it.
+    pub fn standby(&self) -> Standby {
+        let active = self.go_list.active();
+        let mut lists: Vec<CueListId> = (self.workspace.cue_lists.iter())
+            .filter(|l| !l.is_cart())
+            .map(|l| l.id)
+            .collect();
+        lists.sort_by_key(|l| Some(*l) != active);
+        lists.truncate(MAX_STANDBY_LISTS);
+        Standby {
+            playheads: (lists.into_iter())
+                .map(|list| PlayheadEntry {
+                    list,
+                    cue: self.playhead(list),
+                })
+                .collect(),
+            active_list: active,
+        }
     }
 
     /// The operator went to `list` (picked it, or a cue in it, or came to its window): GO goes with

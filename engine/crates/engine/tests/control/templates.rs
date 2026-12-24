@@ -589,6 +589,7 @@ fn a_stuck_listing_holds_up_no_open_and_times_out() {
             request: Request::Open {
                 path: show.to_string_lossy().into_owned(),
                 recovery: None,
+                standby: None,
             },
         },
         |c| c.doc_ids().len() == 2,
@@ -949,6 +950,7 @@ fn a_delete_that_was_answered_removes_nothing_later() {
         Request::Open {
             path,
             recovery: None,
+            standby: None,
         },
     ));
     let_go(&mut d);
@@ -1248,6 +1250,7 @@ fn a_held_file_is_refused_to_every_request_that_would_touch_it() {
         let open = |path: &str| Request::Open {
             path: path.to_owned(),
             recovery: None,
+            standby: None,
         };
         let save_as = |path: &str| Request::SaveAs {
             path: path.to_owned(),
@@ -1314,6 +1317,7 @@ fn a_held_file_is_refused_to_every_request_that_would_touch_it() {
                 workspace_id: theirs.id,
                 path_hash: None,
                 modified_ms: None,
+                standby: None,
             };
             let doc = opened(ask(&mut r, recover));
             let view = r.s.control().doc(doc).unwrap();
@@ -1407,6 +1411,7 @@ fn a_stalled_templates_folder_holds_up_nobody_else() {
             Request::Open {
                 path: path.clone(),
                 recovery: None,
+                standby: None,
             },
         ));
         ok(ask_from(&mut r, Some(doc), Request::Save));
@@ -1519,6 +1524,7 @@ fn a_template_is_not_replaced_under_a_recovery_that_is_still_reading() {
             workspace_id: theirs.id,
             path_hash: None,
             modified_ms: None,
+            standby: None,
         },
     );
     assert!(r.s.wait_for(|_| reader.entered.load(Ordering::SeqCst)));

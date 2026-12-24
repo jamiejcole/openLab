@@ -2013,6 +2013,7 @@ impl RealLoop {
                 request: Request::Open {
                     path: path.to_string_lossy().into_owned(),
                     recovery: None,
+                    standby: None,
                 },
             })
             .await;
@@ -2506,6 +2507,7 @@ async fn a_saved_show_goes_by_its_file_name_over_osc() {
     real.ask(Request::Open {
         path: again.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // The OSC side learns of the new doc a moment after the app's reply.
@@ -2539,6 +2541,7 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
     real.ask(Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // Names read by id on the app-wide port (this loop drops no repeats).
@@ -2596,6 +2599,7 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
     real.ask(Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // Names read by id on the app-wide port (this loop drops no repeats).
