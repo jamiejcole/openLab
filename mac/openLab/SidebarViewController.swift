@@ -306,7 +306,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             var shown = Set<ModelID>()
             for case .cue(_, let id, _) in listRows { shown.insert(id) }
             redrawTree(shown)
+            markLists()
         }
+    }
+    /// The list GO is on while the window shows another: its row has the playhead's pointer.
+    var goElsewhere: ModelID? {
+        didSet { if goElsewhere != oldValue { markLists() } }
     }
     /// Why a list edit was refused (the window shows it as a sheet).
     var onNotice: ((String) -> Void)?
@@ -990,6 +995,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         rebuildListRows()
         if isViewLoaded {
             listTable.reloadData()
+            markLists()
             syncSelection()
         }
     }
@@ -1151,6 +1157,42 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        guard tableView === listTable else { return nil }
+        let view = CueRowView()
+        mark(view, row: row)
+        return view
+    }
+
+    /// A list's row as the cue list draws a cue's: a disarmed one's lines, and the playhead's pointer on the
+    /// list GO is on while the window shows another.
+    private func mark(_ view: CueRowView, row: Int) {
+        let list = self.list(atRow: row)
+        view.pattern = list.map(\.isArmed) == false ? .disarmed : nil
+        view.isPlayhead = list != nil && list?.id == goElsewhere
+        view.isStale = store.isLinkDown
+    }
+
+    /// The marks and tooltips of the lists' rows drawn again where they stand.
+    private func markLists() {
+        guard isViewLoaded else { return }
+        listTable.enumerateAvailableRowViews { view, row in
+            if let view = view as? CueRowView { mark(view, row: row) }
+            guard let list = self.list(atRow: row),
+                let cell = listTable.view(atColumn: 0, row: row, makeIfNecessary: false) as? CueListNameCell
+            else { return }
+            cell.name.toolTip = listTip(list)
+        }
+    }
+
+    /// What the marks of a list's row say.
+    private func listTip(_ list: CueList) -> String? {
+        var says: [String] = []
+        if list.id == goElsewhere { says.append(String(format: loc("go.elsewhere"), list.name)) }
+        if !list.isArmed { says.append(String(format: loc("sidebar.list.disarmed"), list.name)) }
+        return says.isEmpty ? nil : says.joined(separator: "\n")
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if tableView === listTable {
             guard listRows.indices.contains(row) else { return nil }
@@ -1168,16 +1210,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.disclosure.state = openLists.contains(lists[i].id) ? .on : .off
                 cell.disclosure.setAccessibilityLabel(String(format: loc("sidebar.list.open"), lists[i].name))
                 cell.name.stringValue = lists[i].name
-                // A disarmed list, which no trigger starts, reads faint; its tooltip says so.
-                cell.name.textColor = lists[i].isArmed ? .labelColor : .secondaryLabelColor
-                cell.name.toolTip =
-                    lists[i].isArmed ? nil : String(format: loc("sidebar.list.disarmed"), lists[i].name)
+                // A disarmed list, which no trigger starts, is drawn as a disarmed cue's row: its words half as
+                // strong, lines over the row (`mark`).
+                cell.name.textColor = .labelColor
+                cell.name.alphaValue = lists[i].isArmed ? 1 : 0.5
+                cell.name.toolTip = listTip(lists[i])
                 // A cart's row carries the grid mark where a cue row has its state.
                 cell.showState(
                     lists[i].isCart ? CueStateStyle(icon: .listCart, labelKey: "sidebar.cart", tint: .labelColor) : nil)
             case .cue(_, let id, let depth):
                 let cue = store.model?.cue(id)
                 cell.name.toolTip = nil
+                cell.name.alphaValue = 1
                 cell.indent = CGFloat(depth) * 12
                 cell.disclosure.isHidden = true
                 let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.cue($0) }) } ?? ""

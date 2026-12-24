@@ -1026,15 +1026,30 @@ pub fn tick_sized(
     size: Size,
     read: impl Fn(&Cue) -> bool,
 ) -> Option<bool> {
+    tick_told(ui, chosen, name, size, None, read)
+}
+
+/// The same with a tooltip, on or off.
+pub fn tick_told(
+    ui: &mut Ui,
+    chosen: Chosen<'_>,
+    name: &str,
+    size: Size,
+    tip: Option<&str>,
+    read: impl Fn(&Cue) -> bool,
+) -> Option<bool> {
     let now = chosen.same(read);
     let mark = match now {
         None => ctl::Tick::Mixed,
         Some(true) => ctl::Tick::On,
         Some(false) => ctl::Tick::Off,
     };
-    ctl::check(ui, mark, name, size)
-        .clicked()
-        .then_some(now != Some(true))
+    let response = ctl::check(ui, mark, name, size);
+    let clicked = response.clicked();
+    if let Some(tip) = tip {
+        response.on_hover_text(tip).on_disabled_hover_text(tip);
+    }
+    clicked.then_some(now != Some(true))
 }
 
 /// Whether an Audio, Mic or Video cue's levels send any channel to an output: a crosspoint
@@ -1321,7 +1336,10 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
         return;
     }
     let mut margin = TAB_MARGIN;
+    let style = ui.style().clone();
     if tab == Tab::Triggers {
+        // In a short inspector its last rows are below the foot: the bar says that there is more.
+        ctl::legacy_scroller(ui, &view.look);
         // Rows higher than the tab take its margins, the lower first, then the empty line under
         // it, before they scroll, as the Mac's.
         let room = ui.max_rect();
@@ -1342,6 +1360,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
         .auto_shrink(false)
         .content_margin(margin)
         .show(ui, |ui| {
+            ui.set_style(style);
             // The notes and the flag in Basics are for those who may only watch, too.
             if tab != Tab::Basics && view.doc.edit_refusal().is_some() {
                 ui.disable();

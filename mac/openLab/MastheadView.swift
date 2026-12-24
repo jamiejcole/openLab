@@ -153,7 +153,8 @@ final class MastheadView: NSView, NSTextViewDelegate {
         goWidth.constant = m.goSize.width
         goHeight.constant = m.goSize.height
         applyGoTitle()
-        standbyField.font = .systemFont(ofSize: m.standbyFontSize)
+        standbyField.fullFont = .systemFont(ofSize: m.standbyFontSize)
+        drawStandby()
         standbyField.textColor = goList == nil ? .labelColor : MarkColour.caution
         // Plain notes in the field's size and colour; styled parts scale with it.
         notesView.baseSize = Double(m.notesFontSize)
@@ -267,6 +268,50 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// The list GO fires while the window shows another; nil: the one shown.
     private(set) var goList: String?
 
+    /// The standing-by cue's words: the whole line unless GO is on another list.
+    private var standing = loc("masthead.standby.none")
+
+    /// The room and the words may both have changed: the line is fitted again before it is laid out.
+    override func layout() {
+        drawStandby()
+        super.layout()
+    }
+
+    /// The standby line as it fits now.
+    private func drawStandby() {
+        var (text, size) = (standing, metrics.standbyFontSize)
+        if let goList {
+            // The row's margins and gap, the box's inset and the cell's own at each side.
+            let room = bounds.width - 2 * 12 - metrics.goSize.width - 12 - 2 * (StandbyField.inset.width + 2)
+            // Not laid out yet: whole.
+            let width = bounds.width > 0 ? room : .greatestFiniteMagnitude
+            (text, size) = Self.elsewhere(list: goList, cue: standing, width: width, size: size)
+        }
+        if standbyField.font?.pointSize != size { standbyField.font = .systemFont(ofSize: size) }
+        if standbyField.stringValue != text { standbyField.stringValue = text }
+    }
+
+    /// The line while GO is on another list, and its size, for a room `width` wide. The cue GO fires is what
+    /// must be read, its number first: the list's name is cut in the middle to what the cue leaves it, down to
+    /// its ends; then the line is set smaller, down to its size in Edit Mode.
+    static func elsewhere(list: String, cue: String, width: CGFloat, size: CGFloat) -> (text: String, size: CGFloat) {
+        func line(_ name: String) -> String { String(format: loc("masthead.standby.otherList"), name, cue) }
+        func wide(_ text: String, _ size: CGFloat) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width
+        }
+        // A point to spare: the line laid out whole is rounded up.
+        let width = width - 1
+        let leastLetters = 3
+        let least = line(WorkspaceSettingsModel.middleCut(list, limit: leastLetters))
+        var size = size
+        while size > MastheadMetrics.editStandbyFont, wide(least, size) > width {
+            size = max(size - 1, MastheadMetrics.editStandbyFont)
+        }
+        let name = LevelMatrixView.middleCut(
+            list, width: width - wide(line(""), size), font: .systemFont(ofSize: size))
+        return (name.count < leastLetters ? least : line(name), size)
+    }
+
     /// Shows `cue` as standing by; `goList` names its list when the window shows another one, so the line
     /// always says what GO starts. While notes are being typed for another cue the masthead keeps
     /// showing that cue, the text and the focus: a Space typed next must go into the text, not fire
@@ -276,19 +321,14 @@ final class MastheadView: NSView, NSTextViewDelegate {
         let changed = cueID != cue?.id
         cueID = cue?.id
         if let cue {
-            standbyField.stringValue = [cue.number, name ?? CueKindStyle.kindLabel(cue.kindType)].compactMap { $0 }
+            standing = [cue.number, name ?? CueKindStyle.kindLabel(cue.kindType)].compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: " \u{00B7} ")
         } else {
-            standbyField.stringValue = loc("masthead.standby.none")
+            standing = loc("masthead.standby.none")
         }
         self.goList = goList
-        if let goList {
-            // The name is cut before the cue is: both must be read at a glance.
-            standbyField.stringValue = String(
-                format: loc("masthead.standby.otherList"), WorkspaceSettingsModel.middleCut(goList, limit: 24),
-                standbyField.stringValue)
-        }
+        drawStandby()
         standbyField.toolTip = goList.map { String(format: loc("go.elsewhere"), $0) }
         standbyField.textColor = goList == nil ? .labelColor : MarkColour.caution
         var notes = cue?.raw["notes"]?.stringValue ?? ""
@@ -356,7 +396,16 @@ final class GoButton: NSButton {
 
 /// The standby line: the cue's number and name in a filled box with room inside it.
 final class StandbyField: NSTextField {
-    private static let inset = NSSize(width: 6, height: standbyFieldInset)
+    static let inset = NSSize(width: 6, height: standbyFieldInset)
+    /// The font of a line that fits: the box keeps its height when a longer one is set smaller.
+    var fullFont: NSFont = .systemFont(ofSize: 13) {
+        didSet {
+            font = fullFont
+            lineHeight = super.intrinsicContentSize.height
+            invalidateIntrinsicContentSize()
+        }
+    }
+    private var lineHeight: CGFloat?
 
     init() {
         super.init(frame: .zero)
@@ -374,14 +423,19 @@ final class StandbyField: NSTextField {
 
     override var intrinsicContentSize: NSSize {
         let size = super.intrinsicContentSize
-        return NSSize(width: size.width, height: size.height + 2 * Self.inset.height)
+        return NSSize(width: size.width, height: (lineHeight ?? size.height) + 2 * Self.inset.height)
     }
 
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
 
     private final class StandbyCell: NSTextFieldCell {
         override func drawingRect(forBounds rect: NSRect) -> NSRect {
-            super.drawingRect(forBounds: rect.insetBy(dx: StandbyField.inset.width, dy: StandbyField.inset.height))
+            let room = super.drawingRect(
+                forBounds: rect.insetBy(dx: StandbyField.inset.width, dy: StandbyField.inset.height))
+            // A line set smaller than the box is made for stands in its middle.
+            guard let font else { return room }
+            let spare = room.height - (font.ascender - font.descender + font.leading).rounded(.up)
+            return spare > 4 ? room.insetBy(dx: 0, dy: (spare / 2).rounded(.down)) : room
         }
     }
 }

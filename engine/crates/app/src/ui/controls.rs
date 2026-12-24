@@ -577,6 +577,38 @@ pub fn text_width(ui: &Ui, text: &str, size: Size) -> f32 {
         .x
 }
 
+/// The scroll areas of `ui` get AppKit's legacy scroller: 15 points across beside what scrolls, its knob
+/// drawn as long as there is more than fits, the pointer over it or not.
+pub fn legacy_scroller(ui: &mut Ui, look: &Look) {
+    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+        bar_width: 8.0,
+        bar_inner_margin: 4.0,
+        bar_outer_margin: 3.0,
+        foreground_color: true,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        fade: egui::style::ScrollFadeStyle {
+            strength: 0.0,
+            ..Default::default()
+        },
+        ..egui::style::ScrollStyle::solid()
+    };
+    // AppKit's grey knob in each appearance; the scroll area draws it in the widgets' ink.
+    let knob = Color32::from_gray(if look.dark { 149 } else { 124 });
+    let widgets = &mut ui.visuals_mut().widgets;
+    for widget in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        widget.fg_stroke.color = knob;
+    }
+}
+
 /// `text`, or its start and end with an ellipsis between, as wide as `width` at most, so names
 /// that differ only at the end still read apart.
 pub fn middle_cut(painter: &egui::Painter, text: &str, width: f32, font: &FontId) -> String {

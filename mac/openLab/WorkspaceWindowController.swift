@@ -877,6 +877,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) }, goList: elsewhere)
         applyMastheadShown()
         syncFooterGoList()
+        cueList.syncPointer()
+        sidebar.goElsewhere = cueList.showsCart ? nil : store.goListElsewhere(notShown: cueList.listID)
         for open in listWindows { open.syncGoLabel() }
         syncLoadBar()
     }

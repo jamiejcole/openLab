@@ -154,6 +154,7 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         goLabel.stringValue = elsewhere.map { String(format: loc("go.elsewhere"), $0) } ?? ""
         goLabel.toolTip = elsewhere
         goLabel.isHidden = elsewhere == nil
+        cueList.syncPointer()
     }
 
     func windowDidBecomeKey(_ notification: Notification) { onBecameKey?() }

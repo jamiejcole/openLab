@@ -996,6 +996,41 @@ fn a_remote_lists_own_triggers_are_read_with_view_only_edited_with_edit_and_its_
     assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
 }
 
+/// With the link down the sidebar's pointer on the list GO is on is an outline, as the cue list's.
+#[test]
+fn the_sidebars_pointer_on_gos_list_is_an_outline_while_the_link_is_down() {
+    let mut pair = Pair::joined(false, false);
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    pair.booth.edit(Command::AddCueList {
+        index: 1,
+        id: other,
+        name: "Other".into(),
+    });
+    pair.until("the list", |_, l| l.store().list(other).is_some());
+    let laptop = &mut pair.laptop;
+    laptop.key(CTRL, Key::L);
+    laptop.settle();
+    let key = laptop.window().key;
+    let app = laptop.h.state_mut();
+    app.client.doc_mut(key).unwrap().store.go_to(other);
+    // Whether each pointer drawn, the cue list's and the sidebar's, is filled.
+    let filled = |s: &Screen| -> Vec<bool> {
+        let shapes = s.h.output().shapes.iter();
+        let pointer = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Path(p) if p.closed && p.points.len() == 3 => {
+                let width = egui::Rect::from_points(&p.points).width();
+                (width == 10.0).then_some(p.fill.a() > 0)
+            }
+            _ => None,
+        };
+        shapes.filter_map(pointer).collect()
+    };
+    link(laptop, RemoteLink::Connected);
+    assert_eq!(filled(laptop), [true, true]);
+    link(laptop, RemoteLink::Retrying);
+    assert_eq!(filled(laptop), [false, false]);
+}
+
 /// Where GO is and why a key did nothing stand side by side in a list window's foot.
 #[test]
 fn a_remote_list_windows_foot_has_room_for_where_go_is_and_for_a_refusal() {

@@ -22,7 +22,7 @@ use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_app::strings;
 use openlab_core::protocol::WireCueState;
-use openlab_core::{Command, ContinueMode, CueColor, CueKind};
+use openlab_core::{Command, ContinueMode, CueColor, CueKind, CueProperty};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -11023,4 +11023,264 @@ fn the_workspace_window_come_to_with_the_pointer_on_go_keeps_go_until_it_is_pres
             assert!(!playing(&s, cue_id(101)));
         }
     }
+}
+
+/// Takes GO to "Other" (a GoTo cue aimed at its second cue) with the first list on screen.
+fn go_to_the_other_list(s: &mut Screen) -> openlab_core::CueListId {
+    let other = two_lists(s);
+    let at = openlab_core::Position {
+        list: s.window().list,
+        parent: None,
+        index: 0,
+    };
+    let target = Some(cue_id(102));
+    s.edit(Command::AddCue {
+        at,
+        cue: common::cue(50, CueKind::GoTo { target }),
+        auto_number: false,
+    });
+    select_row(s, cue_id(50));
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert_eq!(s.store().go_list.now(), Some(other));
+    other
+}
+
+/// The playhead's pointers drawn: where, and in what colour.
+fn pointers(s: &Screen) -> Vec<(egui::Rect, egui::Color32)> {
+    let shapes = &s.h.output().shapes;
+    let path = |c: &egui::epaint::ClippedShape| match &c.shape {
+        egui::Shape::Path(p) if p.closed && p.points.len() == 3 => {
+            Some((egui::Rect::from_points(&p.points), p.fill))
+        }
+        _ => None,
+    };
+    let found = shapes.iter().filter_map(path);
+    found.filter(|(r, _)| r.width() == 10.0).collect()
+}
+
+/// Show Mode at the least window with a long list name and GO on that list: the cue's number and whole
+/// name are read, the list's name is cut in its middle, also with the sidebar taking its room.
+#[test]
+fn go_on_another_list_reads_its_cue_before_its_lists_name() {
+    use openlab_app::ui::window::MIN_SIZE;
+    let mut s = Screen::workspace();
+    let other = go_to_the_other_list(&mut s);
+    let list = "Interval music for the foyer and both bars";
+    let id = cue_id(102);
+    s.edit(Command::Transaction {
+        commands: vec![
+            Command::RenameCueList {
+                id: other,
+                name: list.into(),
+            },
+            Command::SetCueNumbers {
+                numbers: vec![openlab_core::NumberAssignment {
+                    id,
+                    number: Some("12".into()),
+                }],
+            },
+            openlab_app::cues::set(
+                id,
+                CueProperty::Name {
+                    value: "Interval playlist".into(),
+                },
+            ),
+        ],
+    });
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    resize(&mut s, MIN_SIZE);
+    assert!(s.store().go_elsewhere(s.window().list).is_some());
+    let line = |s: &Screen| {
+        let mut lines = s
+            .drawn()
+            .into_iter()
+            .filter(|(w, _)| w.starts_with("GO on "));
+        lines.next().expect("the GO area's line")
+    };
+    let with_sidebar = line(&s);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    let alone = line(&s);
+    for (words, _) in [&with_sidebar, &alone] {
+        assert!(words.ends_with(": 12 \u{b7} Interval playlist"), "{words}");
+        assert!(
+            words.starts_with("GO on I") && words.contains('\u{2026}'),
+            "{words}"
+        );
+    }
+    assert!(
+        with_sidebar.1.height() < alone.1.height(),
+        "set smaller only where the list's name cut short is not enough"
+    );
+    // The whole line for a screen reader, the list's whole name in the tooltip.
+    let whole = strings::standby_elsewhere(list, "12 \u{b7} Interval playlist");
+    let at = s.at(&whole).center();
+    s.h.hover_at(at);
+    s.until("the tooltip", |s| {
+        s.frame();
+        says(s, &strings::go_elsewhere(list))
+    });
+}
+
+/// While GO is on another list the shown list's pointer is faint and that list's row in the sidebar has
+/// the pointer; the list picked again, both are as before.
+#[test]
+fn the_list_go_is_on_is_marked_and_the_shown_playhead_steps_back() {
+    let mut s = Screen::workspace();
+    go_to_the_other_list(&mut s);
+    let row = s.h.get_by_role_and_label(Role::ListItem, "Other").rect();
+    let found = pointers(&s);
+    let (marks, heads): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|(r, _)| row.contains(r.center()));
+    assert_eq!((marks.len(), heads.len()), (1, 1), "{marks:?} {heads:?}");
+    assert_eq!(marks[0].1.a(), 255);
+    assert!(heads[0].1.a() < 128, "{heads:?}");
+
+    let first = first_list_name(&s);
+    pick_list(&mut s, &first);
+    let found = pointers(&s);
+    assert_eq!(found.len(), 1, "no list is marked: {found:?}");
+    assert_eq!(found[0].1.a(), 255);
+}
+
+/// A cart's Triggers tab says "cart", and its release box is on once a key or a note can be let go of,
+/// as a list's: the engine takes both releases for it.
+#[test]
+fn a_carts_triggers_speak_of_the_cart_and_its_release_box_follows_what_can_be_let_go() {
+    let mut s = Screen::workspace();
+    two_lists(&mut s);
+    s.click(strings::NEW_CART);
+    s.settle();
+    let cart = s.window().list;
+    let name = s.store().list(cart).unwrap().name.clone();
+    let off = |s: &Screen| {
+        let node =
+            s.h.get_by_role_and_label(Role::CheckBox, strings::SECOND_ON_RELEASE);
+        node.accesskit_node().is_disabled()
+    };
+    for (list, is_cart) in [("Other", false), (name.as_str(), true)] {
+        pick_list(&mut s, list);
+        tab(&mut s, "Triggers");
+        assert_eq!(says(&s, strings::WHEN_CART_STARTS), is_cart);
+        assert_eq!(says(&s, strings::DUCK_CART_OTHERS), is_cart);
+        assert_eq!(says(&s, strings::DUCK_OTHERS), !is_cart);
+        assert_eq!(says(&s, "its peers"), !is_cart);
+        assert!(off(&s), "{list}: nothing to let go of");
+    }
+    let at = s.at(strings::SECOND_ON_RELEASE).center();
+    s.h.hover_at(at);
+    s.until("why it is off", |s| {
+        s.frame();
+        says(s, strings::NOTHING_RELEASED)
+    });
+    s.click(strings::MIDI_TRIGGER_ON);
+    s.settle();
+    assert!(settings_of(&s, cart).triggers.midi.enabled);
+    assert!(!off(&s), "a note-on trigger's note");
+    s.click(strings::MIDI_TRIGGER_ON);
+    s.settle();
+    assert!(off(&s));
+    record_hotkey(&mut s, Key::F6);
+    assert!(!off(&s), "a hotkey");
+    s.click(strings::HOTKEY_ON);
+    s.settle();
+    assert!(off(&s), "the key kept but switched off starts nothing");
+    s.click(strings::HOTKEY_ON);
+    s.settle();
+    s.click(strings::SECOND_ON_RELEASE);
+    s.settle();
+    assert!(settings_of(&s, cart).second_trigger_on_release);
+}
+
+/// A disarmed list's row in the sidebar has a disarmed cue's lines over it, in Show Mode too.
+#[test]
+fn a_disarmed_list_is_striped_in_the_sidebar_as_a_disarmed_cue() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let row = s.h.get_by_role_and_label(Role::ListItem, "Other").rect();
+    let lines = |s: &Screen| {
+        let shapes = s.h.output().shapes.iter();
+        let slanted = |c: &&egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::LineSegment { points: [a, b], .. } => {
+                c.clip_rect.y_range() == row.y_range() && a.x < b.x && a.y > b.y
+            }
+            _ => false,
+        };
+        shapes.filter(slanted).count()
+    };
+    assert_eq!(lines(&s), 0);
+    s.edit(Command::SetCueListProperty {
+        id: other,
+        property: CueProperty::Armed { value: false },
+    });
+    assert!(lines(&s) > 20, "{}", lines(&s));
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.settle();
+    assert!(lines(&s) > 20);
+}
+
+/// At the least window a cart's Triggers tab has more than fits: a scroll bar says so with the pointer
+/// elsewhere, and there is none where all of it shows.
+#[test]
+fn a_carts_triggers_cut_at_the_foot_show_a_scroll_bar() {
+    use openlab_app::ui::window::{DEFAULT_SIZE, MIN_SIZE};
+    let mut s = Screen::workspace();
+    two_lists(&mut s);
+    s.click(strings::NEW_CART);
+    s.settle();
+    tab(&mut s, "Triggers");
+    let away = s.at(strings::PREVIEW).center();
+    let bar = |s: &mut Screen, size: egui::Vec2| {
+        resize(s, size);
+        s.h.hover_at(away);
+        s.frame();
+        s.frame();
+        let tabs = s.h.get_by_role_and_label(Role::Tab, "Triggers").rect();
+        let width = size.x;
+        let shapes = s.h.output().shapes.iter();
+        let knob = |c: &&egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Rect(r) => {
+                r.rect.top() >= tabs.bottom()
+                    && r.rect.left() > width - 40.0
+                    && r.rect.width() < 12.0
+                    // Its track is as high as the tab.
+                    && (40.0..c.clip_rect.height()).contains(&r.rect.height())
+                    && r.fill.a() == 255
+            }
+            _ => false,
+        };
+        shapes.filter(knob).count()
+    };
+    assert_eq!(bar(&mut s, DEFAULT_SIZE), 0);
+    assert_eq!(bar(&mut s, MIN_SIZE), 1);
+}
+
+/// A cue on a cart's tile has the tile's start button to let go of: its release box is on with no key
+/// or note, and ticked, the button held plays the cue and let go stops it.
+#[test]
+fn a_tiles_cue_has_its_release_box_on_with_no_key_and_the_button_let_go_stops_it() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    tab(&mut s, "Triggers");
+    let cue = tile_cue(&s, 1, 1).unwrap();
+    assert!(cue.triggers.hotkey.is_none() && !cue.triggers.midi.enabled);
+    let stop = strings::second_trigger(openlab_core::SecondTrigger::HardStop);
+    choose_in(&mut s, strings::SECOND, &[stop]);
+    s.click(strings::SECOND_ON_RELEASE);
+    s.settle();
+    assert!(checked(&s, strings::SECOND_ON_RELEASE));
+    let start = s.at(&strings::start_tile(&tile_title(&s, 1, 1))).center();
+    s.button(start, true);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
+    s.button(start, false);
+    s.settle();
+    s.advance(0.1);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
 }

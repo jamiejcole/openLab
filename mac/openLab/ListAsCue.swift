@@ -65,9 +65,15 @@ extension WorkspaceModel {
 }
 
 extension WorkspaceStore {
-    /// The name of the list GO fires when that is not `shown`, the one a view shows; nil when it is.
+    /// The list GO fires when that is not `shown`, the one a view shows; nil when it is.
+    func goListElsewhere(notShown shown: ModelID?) -> ModelID? {
+        guard let goList, goList != shown, model?.isList(goList) == true else { return nil }
+        return goList
+    }
+
+    /// That list's name.
     func goListName(notShown shown: ModelID?) -> String? {
-        guard let goList, goList != shown else { return nil }
-        return model?.cueLists.first { $0.id == goList }?.name
+        guard let id = goListElsewhere(notShown: shown) else { return nil }
+        return model?.cueLists.first { $0.id == id }?.name
     }
 }

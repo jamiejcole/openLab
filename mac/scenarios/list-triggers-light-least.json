@@ -1,5 +1,5 @@
 {
-  "about": "A cue list's Triggers tab in the light appearance at the least window with the sidebar open: the rows wrapped as a cue's, the tabs, the disarmed words beside them cut rather than widening the window; then Show Mode (the inspector is away).",
+  "about": "A cue list's Triggers tab in the light appearance at the least window with the sidebar open: the rows wrapped as a cue's, the tabs, the disarmed words beside them cut rather than widening the window; a cart's Triggers tab with the bar that says there is more; then Show Mode (the inspector is away), the disarmed list's row faint and striped.",
   "show": "list-triggers.openlab",
   "appearance": "light",
   "window": {"width": 800, "height": 500},

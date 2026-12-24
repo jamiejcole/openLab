@@ -35,8 +35,8 @@ const SIDE: f32 = 12.0;
 const TOP: f32 = 10.0;
 const GAP: f32 = 12.0;
 const BOX_GAP: f32 = 6.0;
-/// The letters kept of the list's name GO is on, before its standing-by cue.
-const LIST_NAME: usize = 24;
+/// The letters kept of the list's name GO is on where its cue leaves it no room.
+const LIST_NAME_LEAST: usize = 3;
 /// The standing-by box's text inset.
 const INSET: egui::Vec2 = vec2(6.0, 3.0);
 
@@ -207,21 +207,17 @@ fn standing_by(ui: &mut Ui, view: &View<'_>, cue: Option<&Cue>, rect: egui::Rect
         Some(cue) => cues::title(store, cue),
         None => strings::NOTHING_STANDING_BY.to_owned(),
     };
+    let cell = rect.shrink2(INSET);
     let elsewhere = store.go_elsewhere(view.win.list);
-    let (text, ink) = match elsewhere {
-        // The name is cut before the cue is: both must be read at a glance.
-        Some(list) => {
-            let list = super::warnings::middle_cut(list, LIST_NAME);
-            (strings::standby_elsewhere(&list, &text), look.caution)
-        }
-        None => (text, look.text),
+    let (text, (shown, font), ink) = match elsewhere {
+        Some(list) => (
+            strings::standby_elsewhere(list, &text),
+            fitted_elsewhere(ui.painter(), list, &text, cell.width(), font),
+            look.caution,
+        ),
+        None => (text.clone(), (text, line_font(font)), look.text),
     };
-    let font = if font >= 20.0 {
-        super::theme::display(font)
-    } else {
-        FontId::proportional(font)
-    };
-    super::cue_list::clipped(ui.painter(), rect.shrink2(INSET), 0.0, &text, &font, ink);
+    super::cue_list::clipped(ui.painter(), cell, 0.0, &shown, &font, ink);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
     if let Some(list) = elsewhere {
         response.on_hover_text(strings::go_elsewhere(list));
@@ -229,6 +225,50 @@ fn standing_by(ui: &mut Ui, view: &View<'_>, cue: Option<&Cue>, rect: egui::Rect
         && let Some(detail) = super::cue_list::state_detail(store, cue.id)
     {
         response.on_hover_text(detail);
+    }
+}
+
+/// The line while GO is on another list and its font, for a room `width` wide. The cue GO fires is what
+/// must be read, its number first: the list's name is cut in the middle to what the cue leaves it, down
+/// to its ends; then the line is set smaller, down to its size outside Show Mode.
+fn fitted_elsewhere(
+    painter: &egui::Painter,
+    list: &str,
+    cue: &str,
+    width: f32,
+    size: f32,
+) -> (String, FontId) {
+    // A point to spare: the line laid out whole is rounded up.
+    let width = width - 1.0;
+    let wide = |text: String, font: &FontId| {
+        painter
+            .layout_no_wrap(text, font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    let least =
+        strings::standby_elsewhere(&super::warnings::middle_cut(list, LIST_NAME_LEAST), cue);
+    let mut size = size;
+    while size > STANDBY_FONT && wide(least.clone(), &line_font(size)) > width {
+        size = (size - 1.0).max(STANDBY_FONT);
+    }
+    let font = line_font(size);
+    let rest = wide(strings::standby_elsewhere("", cue), &font);
+    let name = super::controls::middle_cut(painter, list, width - rest, &font);
+    let line = if name.chars().count() < LIST_NAME_LEAST {
+        least
+    } else {
+        strings::standby_elsewhere(&name, cue)
+    };
+    (line, font)
+}
+
+/// The standing-by line's font at a size.
+fn line_font(size: f32) -> FontId {
+    if size >= 20.0 {
+        super::theme::display(size)
+    } else {
+        FontId::proportional(size)
     }
 }
 
