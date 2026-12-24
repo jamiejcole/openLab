@@ -219,93 +219,88 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(booth.engine.logText.contains("can join on port"), "nothing listens")
     }
 
-    /// Edit is taken away and Control given, and between the two clicks comes the engine's word from before the
-    /// first: each click changes its own right alone.
-    func testTwoRightsClickedBeforeTheFirstIsHeardOfAreBothChanged() async throws {
-        let (host, remote) = try await joined(edit: true)
-        let pane = host.settingsWindow.collaborationPane
-        let before = try XCTUnwrap(host.store.collaboration)
-        XCTAssertEqual(before.guests.first?.rights, CollabRights(view: true, edit: true, control: false))
-        pane.editBoxes[0].performClick(nil)
-        _ = host.store.receive(.collaboration(before))
-        XCTAssertEqual(pane.editBoxes[0].state, .off, "the box stays as clicked")
-        pane.controlBoxes[0].performClick(nil)
-        await pane.answered()
-        let wanted = CollabRights(view: true, edit: false, control: true)
-        await assertEventually("both are changed") { host.store.collaboration?.guests.first?.rights == wanted }
-        XCTAssertEqual(
-            [pane.viewBoxes[0].state, pane.editBoxes[0].state, pane.controlBoxes[0].state], [.on, .off, .on])
-        await assertEventually("the rights arrive") { remote.store.remote?.rights == wanted }
-    }
-
     private func boxes(_ pane: CollaborationPane) -> [Bool] {
         [pane.viewBoxes[0], pane.editBoxes[0], pane.controlBoxes[0]].map { $0.state == .on }
     }
 
-    /// Tells `store`, as its engine would, that `guest` is the one computer known and has `rights`; nil: that
-    /// none is.
-    private func tell(_ store: WorkspaceStore, _ guest: GuestEntry, _ rights: CollabRights?) throws {
-        let listed = rights.map { r in
-            """
-            {"key": "\(guest.key)", "name": "\(guest.name)",
-            "rights": {"view": \(r.view), "edit": \(r.edit), "control": \(r.control)}}
-            """
-        }
+    /// What the engine itself holds, asked for now.
+    private func held(_ store: WorkspaceStore) async -> CollabRights? {
+        _ = await store.refreshCollaboration()
+        return store.collaboration?.guests.first?.rights
+    }
+
+    /// Tells `store`, as its engine would, that `guest` is the one computer known, with its rights.
+    private func tell(_ store: WorkspaceStore, _ guest: GuestEntry) throws {
+        let r = guest.rights
         try receive(
             store,
             """
-            {"type": "collaboration", "state": {"sharing": true, "guests": [\(listed ?? "")]}}
+            {"type": "collaboration", "state": {"sharing": true, "guests": [{
+            "key": "\(guest.key)", "name": "\(guest.name)",
+            "rights": {"view": \(r.view), "edit": \(r.edit), "control": \(r.control)}}]}}
             """)
     }
 
-    /// Edit and Control are clicked on a busy engine, which tells of both in one word; then they are taken away
-    /// elsewhere, or the computer is forgotten and joins again: the boxes show View alone, as the engine has it.
-    func testRightsTakenAwayAfterTwoClicksOnABusyEngineDoNotComeBack() async throws {
-        let (host, _) = try await joined()
+    /// Edit is taken away, the engine's word from before that comes after its answer, and Control is given: each
+    /// click says its own right alone, so both hold. A right taken away elsewhere between two clicks stays away.
+    func testEachClickOnARightChangesThatRightAloneHoweverLateTheNews() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let store = host.store
         let pane = host.settingsWindow.collaborationPane
-        let guest = try XCTUnwrap(host.store.collaboration?.guests.first)
-        let view = CollabRights(view: true, edit: false, control: false)
-        XCTAssertEqual(guest.rights, view)
-        booth.wire.holdSnapshots = true  // the engine's own answers and words wait
-        for words in [[CollabRights(view: true, edit: true, control: true), view], [nil, view]] {
-            pane.editBoxes[0].performClick(nil)
-            pane.controlBoxes[0].performClick(nil)
-            XCTAssertEqual(boxes(pane), [true, true, true])
-            for rights in words { try tell(host.store, guest, rights) }
-            XCTAssertEqual(boxes(pane), [true, false, false])
-        }
+        let before = try XCTUnwrap(store.collaboration?.guests.first)
+        XCTAssertEqual(before.rights, CollabRights(view: true, edit: true, control: false))
+        pane.editBoxes[0].performClick(nil)
+        XCTAssertEqual(boxes(pane), [true, false, false], "as clicked")
+        await pane.answered()
+        try tell(store, before)
+        pane.controlBoxes[0].performClick(nil)
+        await pane.answered()
+        let wanted = CollabRights(view: true, edit: false, control: true)
+        var now = await held(store)
+        XCTAssertEqual(now, wanted)
+        await assertEventually { self.boxes(pane) == [true, false, true] }
+        await assertEventually("the rights arrive") { remote.store.remote?.rights == wanted }
+
+        booth.wire.holdSnapshots = true  // the engine is slow to be heard
+        pane.editBoxes[0].performClick(nil)
+        async let elsewhere = store.setGuestRights(before.key, RightsChange(control: false))
+        await settle()
         booth.wire.holdSnapshots = false
         booth.wire.releaseResults()
+        _ = await elsewhere
+        pane.editBoxes[0].performClick(nil)
         await pane.answered()
+        now = await held(store)
+        XCTAssertEqual(now, CollabRights(view: true, edit: false, control: false))
+        await assertEventually { self.boxes(pane) == [true, false, false] }
     }
 
-    /// A right the engine refuses goes from its box, and the next click gives its own right alone. One that is
-    /// never told of goes as its wait ends.
-    func testARightRefusedOrNeverToldOfGoesFromItsBox() async throws {
-        let (host, _) = try await joined()
+    /// Without View nothing is left, and Edit clicked then ticks View too. A right the engine refuses, of a
+    /// computer just forgotten, goes from its box; so does a click with no word after its answer.
+    func testViewGoesWithTheRestAndARefusedRightGoesFromItsBox() async throws {
+        let (host, _) = try await joined(edit: true, control: true)
+        let store = host.store
         let pane = host.settingsWindow.collaborationPane
-        let guest = try XCTUnwrap(host.store.collaboration?.guests.first)
-        guard case .success = await host.store.forgetGuest(guest.key) else { return XCTFail("forget") }
-        await assertEventually {
-            host.store.collaboration?.guests.isEmpty == true && self.laptop.app.allWindows.isEmpty
-        }
-        // The page still lists it, as with the word on its way.
-        try tell(host.store, guest, CollabRights(view: true, edit: false, control: false))
+        pane.viewBoxes[0].performClick(nil)
+        await pane.answered()
+        var now = await held(store)
+        XCTAssertEqual(now, CollabRights(view: false, edit: false, control: false))
+        await assertEventually { self.boxes(pane) == [false, false, false] && self.laptop.app.allWindows.isEmpty }
         pane.editBoxes[0].performClick(nil)
-        XCTAssertEqual(boxes(pane), [true, true, false])
+        await pane.answered()
+        now = await held(store)
+        XCTAssertEqual(now, CollabRights(view: true, edit: true, control: false))
+
+        let guest = try XCTUnwrap(store.collaboration?.guests.first)
+        guard case .success = await store.forgetGuest(guest.key) else { return XCTFail("forget") }
+        await assertEventually { store.collaboration?.guests.isEmpty == true }
+        // The page still lists it, as with the word on its way.
+        try tell(store, guest)
+        pane.controlBoxes[0].performClick(nil)
+        XCTAssertEqual(boxes(pane), [true, true, true])
         await pane.answered()
         XCTAssertEqual(pane.refusals, 1)
-        XCTAssertEqual(boxes(pane), [true, false, false])
-        booth.wire.holdSnapshots = true
-        pane.controlBoxes[0].performClick(nil)
-        XCTAssertEqual(boxes(pane), [true, false, true], "without the one refused")
-        let later = pane.now() + 11
-        pane.now = { later }
-        pane.endWaits()
-        XCTAssertEqual(boxes(pane), [true, false, false])
-        booth.wire.holdSnapshots = false
-        booth.wire.releaseResults()
-        await pane.answered()
+        XCTAssertEqual(boxes(pane), [true, true, false])
     }
 
     func testTypingTheAddressAndCodeOpensTheShowMarkedRemoteWithViewOnlyInItsFooter() async throws {

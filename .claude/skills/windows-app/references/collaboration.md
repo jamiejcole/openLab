@@ -21,5 +21,5 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 ## Tests and pictures
 - `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does. `Pair::until` draws both.
 - `--example shots -- <folder> remote` draws a real join, a refusal and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).
-- The rights boxes of a computer show the rights last given here until the engine has told of them (10 s at most): a tick sends all three rights, and the word on an earlier one can come late (`collaboration::given`).
-  A word with any of the held rights lets go of them and all older ones (the engine may tell of several changes in one word); one with none of them, once every request is answered, wins: it is a change made elsewhere. A refused right, and those of a computer no longer listed, go at once.
+- A click on a computer's right sends that right alone (`RightsChange`), never the three the page shows, which can be old. View is named too when Edit or Control is given with the View box off; View taken away names all three.
+  The boxes show a click until it is answered and the engine's next word has come, or one second after the answer (`collaboration::Ticked`): for show alone. A refused click goes at once.

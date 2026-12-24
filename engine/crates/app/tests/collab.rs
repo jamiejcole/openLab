@@ -30,7 +30,7 @@ use openlab_core::protocol::{
     ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, ServerMessage, SharedShow,
     WireCueState,
 };
-use openlab_core::{CollabRights, Command, CueListId, CueProperty, MediaRef};
+use openlab_core::{CollabRights, Command, CueListId, CueProperty, MediaRef, RightsChange};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -553,36 +553,113 @@ fn tick(s: &mut Screen, right: &str) {
     s.click_at(at.unwrap(), NONE);
 }
 
-/// Edit and Control are ticked on a busy engine, which tells of both in one word, and taken away
-/// elsewhere: the page shows neither, and a tick of one gives that one alone.
-#[test]
-fn rights_taken_away_elsewhere_after_two_ticks_on_a_busy_engine_stay_away() {
-    let mut pair = Pair::joined(false, false);
-    let s = &mut pair.booth;
-    s.key(CTRL, Key::Comma);
+/// Changes Laptop's rights from elsewhere than Booth's page.
+fn change_elsewhere(s: &mut Screen, change: RightsChange) {
+    let key = s.store().collaboration.as_ref().unwrap().guests[0]
+        .key
+        .clone();
+    let rights = change;
+    let client = &mut s.h.state_mut().client;
+    client.app_request(openlab_core::protocol::Request::SetGuestRights { key, rights });
+}
+
+/// What the engine itself holds, asked for now: no word of it still on its way.
+fn held(s: &mut Screen) -> [bool; 3] {
+    let key = s.window().key;
+    let client = &mut s.h.state_mut().client;
+    client.request(key, openlab_core::protocol::Request::Collaboration);
     s.settle();
+    told(s)
+}
+
+fn page(pair: &mut Pair) {
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+}
+
+/// Edit is taken away and Control given at once, the engine's answers before its news of either:
+/// each click says its own right alone, so both hold whatever the page shows meanwhile. An older
+/// word is told of last, and a click after it brings nothing back.
+#[test]
+fn each_click_on_a_right_changes_that_right_alone_however_late_the_news() {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = launch_as("Booth", dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let booth = Screen::starting(launch, Look::default(), dir);
+    let mut pair = Pair::with(booth).join(true, false);
+    page(&mut pair);
+    let s = &mut pair.booth;
+    let older = s.store().collaboration.clone().unwrap();
+    assert_eq!(ticked(s), [true, true, false]);
+
+    // A playhead move is held back, and all news behind it.
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    let (key, list) = (s.window().key, s.window().list);
+    let cue = Some(cue_id(2));
+    let action = openlab_core::protocol::TransportAction::SetPlayhead { list, cue };
+    s.h.state_mut().client.transport(key, action);
+    tick(s, words::EDIT);
+    s.settle();
+    assert_eq!(told(s), [true, true, false], "not heard yet");
+    assert_eq!(ticked(s), [true, false, false], "as clicked");
+    // A word from before the click: the page is wrong for a moment, the next click is not.
+    let client = &mut s.h.state_mut().client;
+    let store = &mut client.doc_mut(key).unwrap().store;
+    store.set_collaboration(older);
+    s.frame();
+    tick(s, words::CONTROL);
+    s.settle();
+    std::fs::remove_file(&news).unwrap();
+    s.until("the engine's word", |s| told(s) == [true, false, true]);
+    assert_eq!(held(s), [true, false, true]);
+    s.until("the boxes", |s| ticked(s) == [true, false, true]);
+    pair.until("Laptop's rights", |_, l| {
+        let rights = l.doc().store.remote.as_ref().unwrap().rights;
+        rights.control && !rights.edit
+    });
+}
+
+/// On a busy engine: Edit is ticked, Edit is taken away elsewhere and Control ticked. The last word
+/// on each right wins. Both are then taken away elsewhere, and a tick of Control gives it alone.
+#[test]
+fn a_right_taken_away_elsewhere_between_two_ticks_stays_away() {
+    let mut pair = Pair::joined(false, false);
+    page(&mut pair);
+    let s = &mut pair.booth;
+    let no_edit = RightsChange {
+        edit: Some(false),
+        ..RightsChange::default()
+    };
+    // Ticked and told of first: the change made elsewhere has a connection of its own.
+    tick(s, words::EDIT);
+    s.until("Edit", |s| told(s) == [true, true, false]);
+    let paused = s.pause_engine();
+    change_elsewhere(s, no_edit);
+    tick(s, words::CONTROL);
+    drop(paused);
+    s.settle();
+    assert_eq!(held(s), [true, false, true]);
+    s.until("the boxes", |s| ticked(s) == [true, false, true]);
+
     let paused = s.pause_engine();
     tick(s, words::EDIT);
     tick(s, words::CONTROL);
+    tick(s, words::CONTROL);
     assert_eq!(ticked(s), [true, true, true]);
     drop(paused);
-    s.until("both are given", |s| told(s) == [true, true, true]);
-    let guest = s.store().collaboration.as_ref().unwrap().guests[0].clone();
-    let view = CollabRights {
-        view: true,
-        edit: false,
-        control: false,
+    s.settle();
+    assert_eq!(held(s), [true, true, true]);
+    let none = RightsChange {
+        control: Some(false),
+        ..no_edit
     };
-    let taken = openlab_core::protocol::Request::SetGuestRights {
-        key: guest.key,
-        rights: view,
-    };
-    s.request(taken).unwrap();
-    s.until("both are taken away", |s| told(s) == [true, false, false]);
-    assert_eq!(ticked(s), [true, false, false]);
+    change_elsewhere(s, none);
+    s.until("both are taken away", |s| ticked(s) == [true, false, false]);
     tick(s, words::CONTROL);
-    s.until("Control alone", |s| told(s) == [true, false, true]);
-    assert_eq!(ticked(s), [true, false, true]);
+    s.settle();
+    assert_eq!(held(s), [true, false, true]);
 }
 
 /// A computer given every right on a busy engine is forgotten and joins again: it has View alone, on
@@ -590,9 +667,8 @@ fn rights_taken_away_elsewhere_after_two_ticks_on_a_busy_engine_stay_away() {
 #[test]
 fn a_computer_forgotten_after_two_ticks_joins_again_with_view_alone() {
     let mut pair = Pair::joined(false, false);
+    page(&mut pair);
     let s = &mut pair.booth;
-    s.key(CTRL, Key::Comma);
-    s.settle();
     let paused = s.pause_engine();
     tick(s, words::EDIT);
     tick(s, words::CONTROL);
@@ -606,21 +682,27 @@ fn a_computer_forgotten_after_two_ticks_joins_again_with_view_alone() {
     let code = code(pair.booth.store()).unwrap();
     pair.connect(&address, &code);
     pair.until("it is listed again", |b, _| b.shows("Laptop"));
-    assert_eq!(told(&pair.booth), [true, false, false]);
+    assert_eq!(held(&mut pair.booth), [true, false, false]);
     assert_eq!(ticked(&pair.booth), [true, false, false]);
 }
 
-/// A right the engine cannot keep is refused: its box goes back at once, and the next tick gives
-/// its own right alone.
+/// Without View nothing is left, and Edit ticked then ticks View too. A right the engine refuses, of
+/// a computer just forgotten, goes from its box at once.
 #[test]
-fn a_right_the_engine_refuses_is_not_given_with_the_next() {
-    let mut pair = Pair::joined(false, false);
+fn view_goes_with_the_rest_and_a_refused_right_goes_from_its_box() {
+    let mut pair = Pair::joined(true, true);
+    page(&mut pair);
     let s = &mut pair.booth;
-    s.key(CTRL, Key::Comma);
+    tick(s, words::VIEW);
     s.settle();
-    let guest = s.store().collaboration.clone().unwrap().guests[0].clone();
+    assert_eq!(held(s), [false, false, false]);
+    tick(s, words::EDIT);
+    s.settle();
+    assert_eq!(held(s), [true, true, false]);
+
+    let still = s.store().collaboration.clone().unwrap();
     let forget = openlab_core::protocol::Request::ForgetGuest {
-        key: guest.key.clone(),
+        key: still.guests[0].key.clone(),
     };
     s.request(forget).unwrap();
     s.until("it is forgotten", |s| {
@@ -628,63 +710,16 @@ fn a_right_the_engine_refuses_is_not_given_with_the_next() {
     });
     // The page still has it, as with a word on its way.
     let key = s.window().key;
-    let mut still = s.store().collaboration.clone().unwrap();
-    still.guests = vec![guest];
     let client = &mut s.h.state_mut().client;
     client.doc_mut(key).unwrap().store.set_collaboration(still);
     s.frame();
     let paused = s.pause_engine();
-    tick(s, words::EDIT);
-    assert_eq!(ticked(s), [true, true, false]);
+    tick(s, words::CONTROL);
+    assert_eq!(ticked(s), [true, true, true]);
     drop(paused);
     s.settle();
     assert!(s.window().settings.problem.is_some(), "it is said");
-    assert_eq!(ticked(s), [true, false, false]);
-    let paused = s.pause_engine();
-    tick(s, words::CONTROL);
-    assert_eq!(ticked(s), [true, false, true], "without the one refused");
-    drop(paused);
-    s.settle();
-    assert_eq!(ticked(s), [true, false, false]);
-}
-
-/// Edit is taken away and Control given at once, the engine's answers before its news of either:
-/// each tick changes its own right alone, on the page as each word comes and in the end.
-#[test]
-fn two_rights_ticked_before_the_first_is_heard_of_are_both_changed() {
-    let dir = tempfile::tempdir().unwrap();
-    let news = dir.path().join("news");
-    let mut launch = launch_as("Booth", dir.path());
-    launch.arguments.push("--virtual-news".into());
-    launch.arguments.push(news.to_str().unwrap().into());
-    let booth = Screen::starting(launch, Look::default(), dir);
-    let mut pair = Pair::with(booth).join(true, false);
-    let s = &mut pair.booth;
-    s.key(CTRL, Key::Comma);
-    s.settle();
     assert_eq!(ticked(s), [true, true, false]);
-
-    // A playhead move is held back, and all news behind it.
-    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
-    let (key, list) = (s.window().key, s.window().list);
-    let cue = Some(cue_id(2));
-    let action = openlab_core::protocol::TransportAction::SetPlayhead { list, cue };
-    s.h.state_mut().client.transport(key, action);
-    for right in [words::EDIT, words::CONTROL] {
-        tick(s, right);
-        s.settle();
-    }
-    assert_eq!(told(s), [true, true, false], "not heard yet");
-    assert_eq!(ticked(s), [true, false, true]);
-    std::fs::remove_file(&news).unwrap();
-    s.until("the engine's word", |s| {
-        assert_eq!(ticked(s), [true, false, true]);
-        told(s) == [true, false, true]
-    });
-    pair.until("Laptop's rights", |_, l| {
-        let rights = l.doc().store.remote.as_ref().unwrap().rights;
-        rights.control && !rights.edit
-    });
 }
 
 /// The page changes by itself: a tick being clicked is still that computer's.

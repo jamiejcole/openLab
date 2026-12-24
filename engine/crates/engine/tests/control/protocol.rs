@@ -92,7 +92,7 @@ fn collaboration_requests_are_refused_until_the_engine_can_share_a_show() {
         Request::SetSharing { on: true },
         Request::SetGuestRights {
             key: key.clone(),
-            rights: openlab_core::CollabRights::ALL,
+            rights: openlab_core::CollabRights::ALL.into(),
         },
         Request::ForgetGuest { key: key.clone() },
         Request::JoinShow {

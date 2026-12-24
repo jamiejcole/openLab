@@ -35,5 +35,5 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 
 ## Tests and shots
 `RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store) and the `connect` and `remote-ended` focuses.
-- The rights boxes of a computer show the rights last given here until the engine has told of them (10 s at most): a tick sends all three rights, and the word on an earlier one can come late (`CollaborationPane.given`).
-  A word with any of the held rights lets go of them and all older ones (the engine may tell of several changes in one word); one with none of them, once every request is answered, wins: it is a change made elsewhere. A refused right, and those of a computer no longer listed, go at once.
+- A click on a computer's right sends that right alone (`RightsChange`), never the three the page shows, which can be old. View is named too when Edit or Control is given with the View box off; View taken away names all three.
+  The boxes show a click until it is answered and the engine's next word has come, or one second after the answer (`CollaborationPane.clicks`): for show alone. A refused click goes at once.

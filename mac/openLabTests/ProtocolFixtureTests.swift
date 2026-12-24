@@ -814,6 +814,15 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(state.guests.map(\.name), ["Front of house", "Stage manager"])
         XCTAssertEqual(state.guests.map(\.address), ["192.0.2.20", nil])
         XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
+        // One right named: the others are left out, not sent as they are thought to be.
+        let text = try Fixtures.text("client", "request_set_guest_rights")
+        guard
+            case .request(_, .setGuestRights(_, let rights)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(text.utf8))
+        else { return XCTFail("set_guest_rights") }
+        XCTAssertEqual(rights, RightsChange(edit: false))
+        let sent = JSONValue.parse(try ClientMessage.request(id: 103, .setGuestRights(key: "k", rights: rights)).text())
+        XCTAssertEqual(sent?["request"]?["rights"], .object(["edit": .bool(false)]))
         for (fixture, link) in [
             ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
             ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),

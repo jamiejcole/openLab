@@ -151,7 +151,7 @@ impl Rig {
         };
         self.host(Request::SetGuestRights {
             key: key(n),
-            rights,
+            rights: rights.into(),
         });
         Guest {
             line,
@@ -377,7 +377,7 @@ fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
     assert_eq!(r.edit(&mut g, flag), Ok(()));
     r.host(Request::SetGuestRights {
         key: key(1),
-        rights: EDIT,
+        rights: EDIT.into(),
     });
     assert_eq!(g.notices(), [GuestNotice::Rights(EDIT)]);
     assert_eq!(r.edit(&mut g, rename(1, "x")), Ok(()));
@@ -526,7 +526,7 @@ fn a_disk_that_does_not_answer_holds_up_one_guests_edits_and_nothing_else() {
     r.s.tick();
     r.host(Request::SetGuestRights {
         key: key(1),
-        rights: CONTROL,
+        rights: CONTROL.into(),
     });
     drop(held);
     let mut results = Vec::new();
@@ -563,7 +563,7 @@ fn rights_and_show_mode_count_when_a_message_is_acted_on() {
     assert!(g.send(go, now));
     r.host(Request::SetGuestRights {
         key: key(1),
-        rights: EDIT,
+        rights: EDIT.into(),
     });
     r.s.tick();
     assert_eq!(g.results(), [Err(ErrorCode::NeedsControl)]);
@@ -924,7 +924,7 @@ fn a_guest_edits_a_lists_settings_and_neither_templates_nor_the_timecode_switch(
 
     r.host(Request::SetGuestRights {
         key: key(1),
-        rights: CollabRights::ALL,
+        rights: CollabRights::ALL.into(),
     });
     let name = || "Tour".to_owned();
     for request in [
@@ -2165,7 +2165,7 @@ fn a_guest_is_let_go_when_its_access_or_the_show_ends() {
     r.host(Request::SetSharing { on: true });
     let nothing = Request::SetGuestRights {
         key: key(1),
-        rights: CollabRights::NONE,
+        rights: CollabRights::NONE.into(),
     };
     end(&mut r, nothing, RemoteEnd::AccessEnded);
     assert_eq!(refusal(r.ask(1, true)), ErrorCode::NoAccess);
@@ -2320,7 +2320,7 @@ fn the_link_follows_the_sharing_and_never_admits_a_computer_just_let_go() {
 
     r.host(Request::SetGuestRights {
         key: key(1),
-        rights: CollabRights::NONE,
+        rights: CollabRights::NONE.into(),
     });
     assert_eq!(r.remember(1), Ok(()));
     assert_eq!(
@@ -2592,9 +2592,12 @@ fn rights_taken_away_in_the_middle_of_a_message_count() {
     let mut joined = l.seat(Credential::Code(joining));
     let guests = &l.r.s.control().machine().collaboration.guests;
     let key = guests.keys().next().unwrap().clone();
-    let give = |l: &mut Linked, rights| {
+    let give = |l: &mut Linked, rights: CollabRights| {
         let key = key.clone();
-        l.r.host(Request::SetGuestRights { key, rights });
+        l.r.host(Request::SetGuestRights {
+            key,
+            rights: rights.into(),
+        });
     };
     give(&mut l, CollabRights::ALL);
     let part = |end, text: &str| FromGuest::Part {

@@ -320,9 +320,9 @@ pub struct State {
     pub overrides_open: bool,
     /// Why the engine gives no answer about who may join (it was started without that).
     collab_unavailable: Option<String>,
-    /// Rights given to computers that the engine has not told of yet, oldest first, and how many
-    /// were given so far.
-    rights_given: Vec<collaboration::Given>,
+    /// Clicks on computers' rights still shown over the engine's word, oldest first, and how many
+    /// there were so far.
+    rights_ticked: Vec<collaboration::Ticked>,
     rights_tickets: u64,
 }
 

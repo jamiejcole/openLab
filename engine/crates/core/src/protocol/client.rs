@@ -891,12 +891,13 @@ pub enum Request {
     SetSharing {
         on: bool,
     },
-    /// What the computer `key` may do in the shows shared here, at once also when it is joined.
-    /// Edit and Control need View (else `bad_request`); without View it is let go and cannot
-    /// join, but stays known. Answers `ok`, `not_found` (no such computer) or `io`. App-scope.
+    /// Changes what the computer `key` may do in the shows shared here, at once also when it is
+    /// joined: only the rights named, which is one at least. Edit and Control need View, named or had
+    /// (else `bad_request` and nothing changes); without View it is let go and cannot join, but stays
+    /// known. Answers `ok`, `not_found` (no such computer) or `io`. App-scope.
     SetGuestRights {
         key: crate::CollabKey,
-        rights: crate::CollabRights,
+        rights: crate::RightsChange,
     },
     /// Forgets the computer `key`: it is let go and needs a new code to join again. Answers
     /// `ok`, `not_found` or `io`. App-scope.
@@ -1109,7 +1110,7 @@ impl ClientMessage {
             Self::Request {
                 request: Request::SetGuestRights { rights, .. },
                 ..
-            } if !rights.is_consistent() => Err(ProtocolError::OutOfRange {
+            } if !rights.is_possible() => Err(ProtocolError::OutOfRange {
                 field: "request.rights",
             }),
             #[cfg(feature = "test-support")]

@@ -680,7 +680,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         await client.send { .request(id: $0, .setSharing(on: on)) }
     }
 
-    func setGuestRights(_ key: String, _ rights: CollabRights) async -> Result<OkBody, EngineError> {
+    func setGuestRights(_ key: String, _ rights: RightsChange) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .setGuestRights(key: key, rights: rights)) }
     }
 

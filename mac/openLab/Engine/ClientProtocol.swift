@@ -401,8 +401,9 @@ enum Request: Hashable, Sendable, Codable {
     case collaboration
     /// Shares the workspace with other computers, or stops; kept on this machine, not in the show file.
     case setSharing(on: Bool)
-    /// What the computer `key` may do in shows shared here; Edit and Control need View. App-scope.
-    case setGuestRights(key: String, rights: CollabRights)
+    /// Changes what the computer `key` may do in shows shared here, only the rights named; Edit and Control need
+    /// View. App-scope.
+    case setGuestRights(key: String, rights: RightsChange)
     /// Forgets the computer `key`: it needs a new code to join again. App-scope.
     case forgetGuest(key: String)
     /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
@@ -753,7 +754,7 @@ enum Request: Hashable, Sendable, Codable {
         case "set_guest_rights":
             self = .setGuestRights(
                 key: try c.decode(String.self, forKey: "key"),
-                rights: try c.decode(CollabRights.self, forKey: "rights"))
+                rights: try c.decode(RightsChange.self, forKey: "rights"))
         case "forget_guest": self = .forgetGuest(key: try c.decode(String.self, forKey: "key"))
         case "join_show":
             self = .joinShow(

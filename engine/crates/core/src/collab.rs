@@ -20,6 +20,8 @@ use std::collections::{BTreeSet, HashMap};
 pub use pairing::*;
 pub use view::*;
 
+use serde::{Deserialize, Serialize};
+
 use crate::command::{Command, CueProperty};
 use crate::cue::{Cue, CueKind, MediaRef, SecondTrigger};
 use crate::media_path::{PathStyle, is_absolute, normalize_nfc, to_portable};
@@ -34,6 +36,47 @@ use crate::validate::visit;
 pub type CollabRights = OscRights;
 /// One of the [`CollabRights`].
 pub type CollabRight = OscRight;
+
+/// What to change of a guest's rights: each one named is given or taken away, one left out stays as it
+/// is. So two changes made at once, or a sender whose picture of the rights is old, never undo another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RightsChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<bool>,
+}
+
+impl RightsChange {
+    /// `now` with the change made.
+    pub fn of(self, now: CollabRights) -> CollabRights {
+        CollabRights {
+            view: self.view.unwrap_or(now.view),
+            edit: self.edit.unwrap_or(now.edit),
+            control: self.control.unwrap_or(now.control),
+        }
+    }
+
+    /// Whether it can be made of some rights: it names one, and not Edit or Control given as View is
+    /// taken away.
+    pub fn is_possible(self) -> bool {
+        let gives = self.edit == Some(true) || self.control == Some(true);
+        self != Self::default() && !(gives && self.view == Some(false))
+    }
+}
+
+/// Every right named.
+impl From<CollabRights> for RightsChange {
+    fn from(rights: CollabRights) -> Self {
+        Self {
+            view: Some(rights.view),
+            edit: Some(rights.edit),
+            control: Some(rights.control),
+        }
+    }
+}
 
 /// The rights of a computer that joins for the first time.
 pub const NEW_GUEST_RIGHTS: CollabRights = CollabRights {

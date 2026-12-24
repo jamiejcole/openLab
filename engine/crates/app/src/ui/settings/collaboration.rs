@@ -13,7 +13,7 @@ use eframe::egui::{
     Align, FontId, Layout, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{CollaborationState, ErrorCode, GuestEntry, Request};
-use openlab_core::{CollabKey, CollabRights};
+use openlab_core::{CollabKey, CollabRights, RightsChange};
 
 use super::Form;
 use crate::strings::{self, collab as words};
@@ -218,7 +218,7 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             look.label_dim
         };
         words_in(ui, cell(1, y, LINE), place, place, font, ink);
-        let now = given(ui, view, guest);
+        let now = shown(ui, view, guest);
         let boxes = [
             (words::VIEW, words::VIEW_TIP, now.view),
             (words::EDIT, words::EDIT_TIP, now.edit),
@@ -234,7 +234,7 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &name));
             if response.clicked() {
                 let key = guest.key.clone();
-                give(view, key, with(now, i, !on));
+                change(view, key, clicked(now.view, i, !on));
             }
         }
         let button = Button::new(words::FORGET).size(Size::Small);
@@ -262,24 +262,21 @@ fn place(guest: &GuestEntry) -> &str {
     guest.address.as_deref().unwrap_or(words::AWAY)
 }
 
-/// The rights with one of them (View, Edit, Control by its place) turned on or off: Edit and
-/// Control need View, and without View nothing is left.
-fn with(rights: CollabRights, which: usize, on: bool) -> CollabRights {
-    let mut new = rights;
+/// What a click on one box (View, Edit, Control by its place) changes, that box's right alone but for
+/// what the rule asks: Edit and Control given to a computer whose `view` box is off tick that one
+/// too, and without View nothing is left.
+fn clicked(view: bool, which: usize, on: bool) -> RightsChange {
+    let mut change = RightsChange::default();
     match which {
-        0 if !on => {
-            return CollabRights {
-                view: false,
-                edit: false,
-                control: false,
-            };
-        }
-        0 => {}
-        1 => new.edit = on,
-        _ => new.control = on,
+        0 if !on => return CollabRights::NONE.into(),
+        0 => change.view = Some(true),
+        1 => change.edit = Some(on),
+        _ => change.control = Some(on),
     }
-    new.view = true;
-    new
+    if on && !view {
+        change.view = Some(true);
+    }
+    change
 }
 
 /// Words in a cell, cut at its end; `said` is what a screen reader says.
@@ -308,84 +305,72 @@ fn ask(view: &mut View<'_>, request: Request) {
     ));
 }
 
-/// Rights given to a computer that the engine has not said it has yet.
+/// A click on a box, shown until the engine has answered it and said its next word. For show alone:
+/// nothing is sent from it.
 #[derive(Clone, Debug)]
-pub(super) struct Given {
+pub(super) struct Ticked {
     key: CollabKey,
-    rights: CollabRights,
+    change: RightsChange,
     ticket: u64,
-    /// The engine has taken it.
     answered: bool,
-    /// How many words the engine had said when it was given: those tell nothing of it.
+    /// How many words the engine had said as it was clicked.
     said: u64,
-    until: f64,
+    /// When it is shown no longer, once it is answered.
+    until: Option<f64>,
 }
 
-/// How long given rights are waited for, seconds: the engine answers in that time or not at all.
-const GIVEN_WAIT: f64 = 10.0;
+/// How long after its answer a click is shown with no word from the engine, seconds.
+const TICKED_WAIT: f64 = 1.0;
 
-/// The rights of `guest` as last given here. A tick sends all three, and what the engine says of an
-/// earlier one can come after its answer, so the next is built on these and not on the engine's word.
-fn given(ui: &Ui, view: &mut View<'_>, guest: &GuestEntry) -> CollabRights {
-    let held = &mut view.win.settings.rights_given;
-    let guests = view.doc.store.collaboration.iter().flat_map(|c| &c.guests);
-    let guests: Vec<&GuestEntry> = guests.collect();
-    let_go(held, &guests, view.doc.store.collaboration_said, view.now);
+/// The rights of `guest` as its boxes show them.
+fn shown(ui: &Ui, view: &mut View<'_>, guest: &GuestEntry) -> CollabRights {
+    let (now, said) = (view.now, view.doc.store.collaboration_said);
+    let ticked = &mut view.win.settings.rights_ticked;
+    for one in ticked.iter_mut().filter(|t| t.answered) {
+        one.until.get_or_insert(now + TICKED_WAIT);
+    }
+    ticked.retain(|t| !t.answered || t.said == said && t.until.is_none_or(|until| now < until));
     // With no word from the engine the page is drawn again as the wait ends.
-    if let Some(ends) = held.iter().map(|g| g.until).reduce(f64::min) {
-        let left = std::time::Duration::from_secs_f64((ends - view.now).max(0.0));
+    if let Some(ends) = ticked.iter().filter_map(|t| t.until).reduce(f64::min) {
+        let left = std::time::Duration::from_secs_f64((ends - now).max(0.0));
         ui.ctx().request_repaint_after(left);
     }
-    let mut mine = held.iter().filter(|g| g.key == guest.key);
-    mine.next_back().map_or(guest.rights, |g| g.rights)
+    let mine = ticked.iter().filter(|t| t.key == guest.key);
+    mine.fold(guest.rights, |rights, t| t.change.of(rights))
 }
 
-/// Lets go of the rights that the engine's last word, its `said`th, settles. One word can tell of
-/// several changes, so one that has any of those given settles it and all before it. One that has
-/// none of them, with every request answered, tells of a change made since, elsewhere.
-fn let_go(held: &mut Vec<Given>, guests: &[&GuestEntry], said: u64, now: f64) {
-    held.retain(|g| now < g.until && guests.iter().any(|guest| guest.key == g.key));
-    for guest in guests {
-        let mine = || held.iter().filter(|g| g.key == guest.key);
-        let told = mine().rfind(|g| g.said < said && g.rights == guest.rights);
-        let last = match told {
-            Some(told) => told.ticket,
-            None if mine().all(|g| g.answered && g.said < said) => u64::MAX,
-            None => continue,
-        };
-        held.retain(|g| g.key != guest.key || g.ticket > last);
-    }
-}
-
-fn give(view: &mut View<'_>, key: CollabKey, rights: CollabRights) {
+fn change(view: &mut View<'_>, key: CollabKey, change: RightsChange) {
     let said = view.doc.store.collaboration_said;
     let state = &mut view.win.settings;
     state.problem = None;
     state.rights_tickets += 1;
     let ticket = state.rights_tickets;
-    state.rights_given.push(Given {
+    state.rights_ticked.push(Ticked {
         key: key.clone(),
-        rights,
+        change,
         ticket,
         answered: false,
         said,
-        until: view.now + GIVEN_WAIT,
+        until: None,
     });
     view.out.push(Do::Ask(
-        Request::SetGuestRights { key, rights },
+        Request::SetGuestRights {
+            key,
+            rights: change,
+        },
         Box::new(move |app, key, answer| {
             let Some(window) = app.window_mut(key) else {
                 return;
             };
-            let given = &mut window.settings.rights_given;
+            let ticked = &mut window.settings.rights_ticked;
             match answer {
                 Ok(_) => {
-                    for one in given.iter_mut().filter(|g| g.ticket == ticket) {
+                    for one in ticked.iter_mut().filter(|t| t.ticket == ticket) {
                         one.answered = true;
                     }
                 }
                 Err(why) => {
-                    given.retain(|g| g.ticket != ticket);
+                    ticked.retain(|t| t.ticket != ticket);
                     window.settings.say(strings::failure(&why));
                 }
             }
