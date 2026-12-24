@@ -10,10 +10,11 @@ use super::actions::{self, Action};
 use super::files::Wanted;
 use super::inspector;
 use super::keys::Press;
+use super::leave::REMOTE_ANSWER_WAIT;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
-use super::{AfterTyping, App, Purpose, sent, transport};
+use super::{AfterAnswers, AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
 use crate::{cues, paste, strings};
@@ -953,12 +954,15 @@ impl App {
     ) -> bool {
         let mut waiting = Vec::new();
         let mut refused = false;
+        let since: Vec<_> = keys.iter().map(|k| (*k, self.refusals(*k))).collect();
         // An action that has had its wait is not asked for another.
         if self.waited {
             for &key in keys {
                 refused |= self.finish_typing(ctx, key);
             }
-            return refused;
+            // Only drawn so far: the engine has still to answer.
+            let since = std::mem::take(&mut self.typed_since);
+            return refused || self.answers_first(since, of, action);
         }
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
@@ -986,9 +990,10 @@ impl App {
             return true;
         }
         if waiting.is_empty() {
-            return false;
+            return self.answers_first(since, of, action);
         }
         self.after_typing = Some(AfterTyping {
+            since,
             waiting,
             key: of,
             action,
@@ -1021,18 +1026,93 @@ impl App {
         } else if after.waiting.is_empty()
             && let Some(after) = self.after_typing.take()
         {
-            // At most one wait: what could not be ended does not put the action off again.
-            self.waited = true;
-            self.act(ctx, after.key, after.action);
-            self.waited = false;
+            // At most one drawing: what could not be ended does not put the action off again.
+            self.typed_since = after.since;
+            self.act_typed(ctx, after.key, after.action);
         }
         ctx.request_repaint();
+    }
+
+    /// Carries out an action whose typing has been sent before.
+    fn act_typed(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
+        self.waited = true;
+        self.act(ctx, key, action);
+        self.waited = false;
+    }
+
+    /// Holds a Save, Close or Quit back until the engine has answered the edits sent before it;
+    /// for good when one was refused `since` its typing was ended, as the Mac's does
+    /// (`commitPendingEdits`). True: it is not to be carried out now.
+    fn answers_first(
+        &mut self,
+        since: Vec<(DocKey, u64)>,
+        key: Option<DocKey>,
+        action: Action,
+    ) -> bool {
+        if !matches!(
+            action,
+            Action::Save | Action::SaveAs | Action::Close | Action::CloseAll | Action::Quit
+        ) {
+            return false;
+        }
+        if since.iter().any(|(k, before)| self.refusals(*k) > *before) {
+            return true;
+        }
+        let (last, at) = (self.client.last_asked(), self.now());
+        let held = &mut self.after_answers;
+        // Asked for again while it waits, it is still one.
+        if let Some(same) = held.iter_mut().find(|h| h.key == key && h.action == action) {
+            same.last = last;
+            return true;
+        }
+        if !since.iter().any(|(k, _)| self.client.edits_out(*k, last)) {
+            return false;
+        }
+        held.push(AfterAnswers {
+            since,
+            last,
+            at,
+            key,
+            action,
+        });
+        true
+    }
+
+    /// Carries out what [`Self::answers_first`] held back, in the order asked for, once its edits
+    /// are answered. One refused drops it, and the refusal is in the workspace's footer.
+    pub(super) fn typed_answered(&mut self, ctx: &Context) {
+        let now = self.now();
+        while let Some(first) = self.after_answers.first() {
+            let out = first.since.iter().any(|(key, _)| {
+                // Another computer's show has no deadline of its own.
+                let gives_up = self.doc(*key).is_some_and(|d| {
+                    d.is_remote() && (d.link_down() || now - first.at >= REMOTE_ANSWER_WAIT)
+                });
+                !gives_up && self.client.edits_out(*key, first.last)
+            });
+            if out {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            let after = self.after_answers.remove(0);
+            let gone = after.key.is_some_and(|key| self.doc(key).is_none());
+            // A workspace gone meanwhile has none.
+            let refused = (after.since.iter()).any(|(key, before)| self.refusals(*key) > *before);
+            if !gone && !refused {
+                self.act_typed(ctx, after.key, after.action);
+            }
+        }
     }
 
     /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
     /// True when what was typed was refused.
     fn finish_typing(&mut self, ctx: &Context, key: DocKey) -> bool {
         let mut out = Vec::new();
+        let refusals = |app: &Self| {
+            let window = app.windows.iter().find(|w| w.key == key);
+            window.map_or(0, |w| w.refusals)
+        };
+        let before = refusals(self);
         if let (Some(doc), Some(window)) = (
             self.client.doc(key),
             self.windows.iter_mut().find(|w| w.key == key),
@@ -1051,9 +1131,8 @@ impl App {
             inspector::commit_now(&mut view);
             super::effect_window::commit_now(&mut view);
         }
-        let refused = out.iter().any(|d| matches!(d, Do::Refuse(_)));
         self.carry_out(ctx, key, out);
-        refused
+        refusals(self) > before
     }
 
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {

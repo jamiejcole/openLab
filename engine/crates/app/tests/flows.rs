@@ -7104,6 +7104,7 @@ fn flow_12_a_tail_ends_when_its_device_is_lost_and_nothing_sounds_on_its_return(
 // Effects on the outputs of a patch (flows 13 and 14), in the patch editor.
 
 use openlab_app::strings::{effects as fx, settings as patch_words};
+use openlab_app::ui::actions::Action;
 use openlab_core::PatchPlace;
 
 const CUE_OUT_1: PatchPlace = PatchPlace::Output { output: 0 };
@@ -7889,6 +7890,132 @@ fn space_is_go(s: &mut Screen) {
     s.key(NONE, Key::Space);
     s.advance(0.5);
     assert_eq!(run_of(s, 0), WireCueState::Running);
+}
+
+/// A saved workspace with a changed Delay on a cue, or on cue output 1, its window open.
+fn saved_with_a_delay(output: bool) -> Screen {
+    let mut s = if output {
+        outputs_of_patch(&["a"], patch_words::TAB_CUE_OUTPUTS)
+    } else {
+        with_effects(&["a"], 60.0)
+    };
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.settle();
+    if output {
+        add_to_output(&mut s, CUE_OUT_1, EffectKind::Delay);
+    } else {
+        add_effect(&mut s, "Delay");
+    }
+    assert!(window_open(&s, "Delay"));
+    assert!(s.store().document.dirty);
+    s
+}
+
+/// Save and Quit by their keys, Close by the workspace window's button, not waited for.
+fn ask(s: &mut Screen, action: Action) {
+    match action {
+        Action::Save => s.key_unanswered(CTRL, Key::S),
+        Action::Quit => s.key_unanswered(CTRL, Key::Q),
+        _ => {
+            let root = eframe::egui::ViewportId::ROOT;
+            let info = s.h.input_mut().viewports.get_mut(&root).unwrap();
+            info.events.push(eframe::egui::ViewportEvent::Close);
+            s.frame();
+        }
+    }
+}
+
+/// Nothing was saved, closed or quit, and no question asks about it.
+fn held(s: &Screen) -> bool {
+    s.h.state().windows().len() == 1
+        && !s.h.state().has_ended()
+        && s.store().document.dirty
+        && !s.shows(strings::UNSAVED_TEXT)
+}
+
+/// A value that is no number holds Save, Close and Quit back once and is said, typed in a cue's
+/// effect window or an output's.
+#[test]
+fn a_value_refused_in_an_effects_window_holds_back_save_close_and_quit() {
+    for output in [false, true] {
+        let mut s = saved_with_a_delay(output);
+        for action in [Action::Save, Action::Close, Action::Quit] {
+            leave_typed(&mut s, "Mix", "loud");
+            ask(&mut s, action);
+            s.settle();
+            s.settle();
+            assert!(held(&s), "{action:?}, output {output}");
+            let why = fx::not_a_number("Mix");
+            assert_eq!(all_at(&s, &why).len(), 2, "in the window and the footer");
+        }
+        ask(&mut s, Action::Save);
+        s.until("nothing typed holds it", |s| !s.store().document.dirty);
+    }
+}
+
+/// A value the engine refuses, as another computer has taken the effect away meanwhile, holds
+/// them back too: the effect's window is gone, and the footer says it.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_value_the_engine_refuses_in_an_effects_window_holds_back_save_close_and_quit() {
+    for (output, action) in [
+        (false, Action::Save),
+        (false, Action::Close),
+        (true, Action::Save),
+        (true, Action::Quit),
+    ] {
+        let mut s = saved_with_a_delay(output);
+        let of = if output {
+            openlab_app::effects::Holder::Output(s.store().workspace().patches[0].id, CUE_OUT_1)
+        } else {
+            openlab_app::effects::Holder::Cue(cue_at(&s, 0), openlab_core::Medium::Sound)
+        };
+        let id = if output {
+            chain_of(&s, CUE_OUT_1).effects[0].id
+        } else {
+            effects_of(&s, 0)[0].id
+        };
+        leave_typed(&mut s, "Mix", "31");
+        let paused = s.pause_engine();
+        let key = s.window().key;
+        let gone = of.edit(openlab_core::EffectEdit::Remove { id });
+        s.h.state_mut().client.edit(key, gone, None);
+        ask(&mut s, action);
+        s.frame();
+        assert!(held(&s), "it waits for the engine");
+        drop(paused);
+        s.settle();
+        s.settle();
+        assert!(held(&s), "{action:?}, output {output}");
+        assert!(s.window().effect_windows.windows().is_empty());
+        assert!(s.shows("That change was not made"), "it is said");
+        ask(&mut s, Action::Save);
+        s.until("nothing typed holds it", |s| !s.store().document.dirty);
+    }
+}
+
+/// With the engine gone after a value was typed, a Quit is held back once at the most and never
+/// waits for an answer that cannot come.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_quit_with_a_value_typed_and_the_engine_ended_is_not_left_waiting() {
+    let mut s = saved_with_a_delay(false);
+    leave_typed(&mut s, "Mix", "31");
+    let info = common::launch(s.dir.path()).info_path();
+    let pid = read_info(&info).unwrap().pid;
+    let paused = s.pause_engine();
+    ask(&mut s, Action::Quit);
+    s.frame();
+    SystemProcesses::new(common::launch(s.dir.path())).end(pid);
+    drop(paused);
+    s.until("the wait is over", |s| s.h.state().client.waiting() == 0);
+    ask(&mut s, Action::Quit);
+    s.until("it goes on", |s| {
+        s.shows(strings::UNSAVED_TEXT) || s.h.state().has_ended()
+    });
 }
 
 #[test]

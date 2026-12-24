@@ -428,6 +428,22 @@ impl Client {
         })
     }
 
+    /// The number of the last message asked for so far, for [`Self::edits_out`].
+    pub fn last_asked(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Whether an edit of `doc` sent up to message `last` is not answered yet. Ones sent after it
+    /// do not count, so a wait for them ends; on a connection to this computer's engine each
+    /// fails at its deadline or with the connection.
+    pub fn edits_out(&self, doc: DocKey, last: u64) -> bool {
+        self.doc(doc).is_some_and(|d| {
+            self.pending
+                .iter()
+                .any(|((conn, id), p)| *conn == d.conn && id.0 <= last && p.report == Report::Edit)
+        })
+    }
+
     /// What the app has to act on since the last call.
     pub fn take_events(&mut self) -> Vec<ClientEvent> {
         std::mem::take(&mut self.events)

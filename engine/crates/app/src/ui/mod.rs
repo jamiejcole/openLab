@@ -127,6 +127,18 @@ struct AfterTyping {
     waiting: Vec<DocKey>,
     key: Option<DocKey>,
     action: Action,
+    /// How many refusals each workspace had before its typing was ended.
+    since: Vec<(DocKey, u64)>,
+}
+
+/// A Save, Close or Quit held back until the engine has answered what was typed before it.
+struct AfterAnswers {
+    since: Vec<(DocKey, u64)>,
+    /// The last message it waits for, and when it was asked for.
+    last: u64,
+    at: f64,
+    key: Option<DocKey>,
+    action: Action,
 }
 
 pub struct App {
@@ -149,6 +161,9 @@ pub struct App {
     leaving: Option<Leaving>,
     /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
     after_typing: Option<AfterTyping>,
+    after_answers: Vec<AfterAnswers>,
+    /// What [`AfterTyping::since`] was, while its action is carried out.
+    typed_since: Vec<(DocKey, u64)>,
     /// The action being carried out has had its wait for what was typed.
     waited: bool,
     /// The session is over: the windows close.
@@ -247,6 +262,8 @@ impl App {
             notes_unkept: Vec::new(),
             leaving: None,
             after_typing: None,
+            after_answers: Vec::new(),
+            typed_since: Vec::new(),
             waited: false,
             ended: false,
             fitted: false,
@@ -453,6 +470,7 @@ impl App {
             self.focus(ctx, key);
         }
         self.follow_templates();
+        self.typed_answered(ctx);
         self.open_cues_next();
         self.restored();
         self.leave_next(ctx);
