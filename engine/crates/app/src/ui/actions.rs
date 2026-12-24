@@ -87,6 +87,8 @@ pub enum Action {
     Renumber,
     DeleteNumbers,
     JumpToTargets,
+    /// What the selected Fades' last runs changed on their targets is put back.
+    RevertFade,
     /// Edits of a Fade are heard and seen on its playing target at once.
     LiveFadePreview,
 
@@ -161,6 +163,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::SelectAll, CTRL, Key::A),
     (Action::LoadToTime, CTRL, Key::T),
     (Action::JumpToTargets, CTRL_ALT, Key::J),
+    (Action::RevertFade, CTRL_SHIFT, Key::R),
     (Action::LiveFadePreview, CTRL_SHIFT, Key::P),
     (Action::Overrides, CTRL_SHIFT, Key::O),
     (Action::TimecodeStatus, CTRL_SHIFT, Key::E),

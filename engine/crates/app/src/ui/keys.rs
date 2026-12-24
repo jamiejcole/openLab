@@ -339,7 +339,10 @@ fn press(
             );
             // Greyed on the Mac while text is typed (AppDelegate.swift:480, 511): the cues are not
             // what the caret is in.
-            let not_typing = matches!(action, Action::DeleteNumbers | Action::JumpToTargets);
+            let not_typing = matches!(
+                action,
+                Action::DeleteNumbers | Action::JumpToTargets | Action::RevertFade
+            );
             return if place.typing && (not_typing || is_text_command(key, modifiers)) {
                 None
             } else if steps {

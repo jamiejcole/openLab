@@ -432,6 +432,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",
         Action::JumpToTargets => "Go to Target",
+        Action::RevertFade => menu::REVERT_FADE,
         Action::LiveFadePreview => menu::LIVE_FADE_PREVIEW,
         Action::ToggleInspector => "Inspector",
         Action::ToggleToolbar => "Cue Types",
