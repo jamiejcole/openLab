@@ -1011,14 +1011,16 @@ fn a_preview_pressed_again_during_a_panics_fade_plays() {
 fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_with_no_device() {
     let mut s = show();
     always(&mut s, true);
-    let said = |s: &Screen| {
-        let rows = warned(s, "Always audition is on");
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        rows[0].split_once('\n').unwrap().1.to_owned()
+    // The engine answers a change first and says its warnings after.
+    let says = |s: &mut Screen, words: &str| {
+        s.until(words, |s| {
+            let rows = warned(s, "Always audition is on");
+            matches!(&rows[..], [row] if row.split_once('\n').is_some_and(|r| r.1 == words))
+        });
     };
-    assert_eq!(said(&s), "Still going out in the show: audio.");
+    says(&mut s, "Still going out in the show: audio.");
     in_headphones(&mut s);
-    assert_eq!(said(&s), "Audio goes to \u{201c}Headphones\u{201d}.");
+    says(&mut s, "Audio goes to \u{201c}Headphones\u{201d}.");
     choose(&mut s, words::AUDITION_MIDI, words::AUDITION_OWN_PATCH);
     let network = words::AUDITION_NETWORK;
     choose(&mut s, network, words::AUDITION_OWN_DESTINATION);
@@ -1028,7 +1030,7 @@ fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_
     )));
     let heads = "audio goes to \u{201c}Headphones\u{201d}";
     let desk = "Still going out in the show: MIDI, network";
-    assert_eq!(said(&s), format!("{desk}; {heads}."));
+    says(&mut s, &format!("{desk}; {heads}."));
     // A stage of the show is where the audience sees it, chosen or the cue's own.
     let own = openlab_core::Stage::new(openlab_core::StageId(uuid(1)), "Front", 640, 360);
     s.edit(Command::AddStage {
@@ -1043,7 +1045,7 @@ fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_
     let kinds = "video, MIDI, network";
     assert!(s.shows(&strings::footer_audition_in_show(kinds, Some("Headphones"))));
     let all = format!("Still going out in the show: {kinds}; {heads}.");
-    assert_eq!(said(&s), all);
+    says(&mut s, &all);
 
     // Everything in the show, in the least window.
     choose(&mut s, words::AUDITION_AUDIO, words::AUDITION_OWN_PATCH);
