@@ -84,7 +84,7 @@ fn lists_that_start_each_other_are_cut_after_a_number_of_starts_that_no_show_siz
         let mut rig = rig(round(idle));
         let out = rig.go(0);
         // A small show's own limit on cues comes first.
-        let most = CHAIN_MARGIN + 2;
+        let most = LIST_MARGIN + 2;
         assert!(gos(&rig) <= most && (idle == 0 || gos(&rig) == most));
         let cut = warnings(&out);
         assert!(
@@ -107,12 +107,12 @@ fn lists_that_start_each_other_are_cut_after_a_number_of_starts_that_no_show_siz
 fn auditioned_lists_that_start_each_other_are_cut_as_the_shows_are() {
     let mut rig = rig(round(5_000));
     rig.at(0, Input::AuditionGo { list: list() });
-    assert_eq!(gos(&rig), CHAIN_MARGIN + 2);
+    assert_eq!(gos(&rig), LIST_MARGIN + 2);
     assert!(rig.engine.auditioning().next().is_none());
     // The show's own share of the sample is untouched.
     rig.set_playhead(0, 10);
     rig.at(0, Input::Go { list: list() });
-    assert_eq!(gos(&rig), CHAIN_MARGIN + 2);
+    assert_eq!(gos(&rig), LIST_MARGIN + 2);
 }
 
 /// A Start auditioned whose pre-wait ends in the very call that stops everything: its GO, which
@@ -331,7 +331,8 @@ fn a_cycle_that_acts_on_many_cues_is_cut_when_its_cues_come_round() {
             let laps = (starts(&out).iter())
                 .filter(|(cue, _)| *cue == id(20))
                 .count();
-            let most = usize::try_from(REPEATS).unwrap();
+            // Three thousand cues touched: four turns.
+            let most = 4;
             assert!((most - 1..=most).contains(&laps), "{name}: {laps}");
             assert!(rig.tick(100).is_empty() && rig.tick(101).is_empty());
             rig.at(101, Input::StopAll);
@@ -443,6 +444,74 @@ fn a_second_act_sees_a_change_right_after_the_first() {
     let inputs = vec![reset.clone(), load.clone(), reset.clone(), load, reset];
     rig.at(0, Input::Each { inputs });
     assert_eq!(rig.state(2), CueState::Idle);
+}
+
+/// A stop that does nothing, disarmed or broken, does not keep a cycle going: it is no stop to be made.
+#[test]
+fn a_disarmed_or_broken_stop_does_not_hold_a_cycle_open() {
+    for broken in [false, true] {
+        let mut stop = go_on(cue(
+            11,
+            CueKind::Stop {
+                target: Some(two().as_target()),
+            },
+        ));
+        stop.armed = broken;
+        let mut others = go_on(cue(12, CueKind::Stop { target: None }));
+        others.armed = broken;
+        others.fade_and_stop_others.enabled = true;
+        let close = start_at(13, id(11));
+        let mut rig = rig(with_second(vec![stop, others, close], vec![sound(30)]));
+        rig.start(0, 30);
+        let out = rig.start(10, 11);
+        // The armed one stops the sound; either way the cycle is over with the call.
+        assert_eq!(rig.state(30) == CueState::Idle, broken);
+        assert!(out.len() < 10 * CHAIN_MARGIN);
+        assert!(!rig.engine.is_due(10));
+        assert_ne!(warnings(&out), []);
+    }
+}
+
+/// Cues that several others share have all the turns they are given where a turn costs little: `n`
+/// Starts in a chain, each of one relative Fade of no length, or of one Stop whose GO follows it.
+#[test]
+fn a_cue_shared_by_a_long_chain_of_starts_has_every_turn() {
+    for n in [8u128, 100] {
+        let chain = |target| (0..n).map(move |i| go_on(start_at(1000 + i, id(target))));
+        let mut down = fade(2);
+        down.set_target(Some(two().as_target()));
+        if let CueKind::Fade {
+            duration,
+            stop_target_when_done,
+            levels,
+            ..
+        } = &mut down
+        {
+            (*duration, *stop_target_when_done) = (0.0, false);
+            levels.master_db = Some(-0.1);
+        }
+        let main = chain(1).chain([memo(2), cue(1, down)]).collect();
+        let mut faded = rig(with_second(main, vec![sound(30), sound(31)]));
+        faded.start(0, 30);
+        let out = faded.go(10);
+        assert_eq!(warnings(&out), [], "{n}");
+        let ramps = out.iter().filter(|a| matches!(a, Action::Ramp { .. }));
+        assert_eq!(ramps.count() as u128, n);
+
+        let stop = go_on(cue(
+            1,
+            CueKind::Stop {
+                target: Some(two().as_target()),
+            },
+        ));
+        let then = [memo(2), stop, start_at(3, two().as_target())];
+        let sounds = (0..n + 1).map(|i| sound(3000 + i)).collect();
+        let mut gone = rig(with_second(chain(1).chain(then).collect(), sounds));
+        let out = gone.go(10);
+        assert_eq!(warnings(&out), [], "{n}");
+        assert_eq!(gos(&gone) as u128, n);
+        assert_eq!(gone.engine.playhead(two()), Some(id(3000 + n)));
+    }
 }
 
 /// Acts of several kinds at one sample are all carried out: 40 lists stopped and 40 groups

@@ -348,7 +348,7 @@ fn a_stale_chain_limit_is_recounted_instead_of_dropping_a_start() {
     let small = workspace(vec![cue(1, CueKind::Memo, 0.0)]);
     let mut engine = CueEngine::new(EngineConfig::new(1000, 0, 1).unwrap());
     engine.handle(&small, Input::Tick, 0);
-    let children: Vec<Cue> = (10..210).map(|n| cue(n, CueKind::Memo, 0.0)).collect();
+    let children: Vec<Cue> = (10..1510).map(|n| cue(n, CueKind::Memo, 0.0)).collect();
     let big = workspace(vec![cue(
         2,
         CueKind::Group {
@@ -376,7 +376,7 @@ fn a_stale_chain_limit_is_recounted_instead_of_dropping_a_start() {
             )
         })
         .count();
-    assert_eq!(started, 201, "the group and all 200 children");
+    assert_eq!(started, 1501, "the group and all its children");
     assert!(
         !cx.out
             .iter()

@@ -5,9 +5,11 @@
 //! not what each does: a Pause of a list of 10,000 cues in a cycle would take half a minute.
 //!
 //! How much one GO does is never the limit, or a big show would lose a stop. What tells a cycle with
-//! no waits is that its cues come round again on the same sample. So once a cue that acts on many has
-//! had [`REPEATS`] turns on a sample, the starts of cues that have had as many are cut there: not of
-//! one that would still stop or pause something, nor of any that has had fewer.
+//! no waits is that its cues come round again on the same sample. So each cue has a number of turns on
+//! a sample ([`turns_for`]), by what its own dearest turn there touched and nothing other cues did. A
+//! cue that acts on many and has had them shows that there is a cycle; from then on the starts of cues
+//! that have had theirs are cut at that sample. Neither this nor the chain limit cuts one that would
+//! still stop or pause something: what it silences was started by one that is cut.
 //!
 //! A second act of a kind on one target in a call looks only at what has changed since the last one,
 //! so thousands of cues that stop one list cost little more than the first.
@@ -21,12 +23,13 @@ use super::audition::Route;
 use super::operations::StartPath;
 use super::run::Slot;
 use super::time::SampleTime;
-use super::types::EngineWarning;
 use super::{Ctx, CueEngine};
 
-/// The turns of a cue on one sample before a cycle is cut at it. More than one, as several cues may
-/// well start the same one at a moment.
-pub const REPEATS: u32 = 4;
+/// The turns on one sample of a cue that touches `cues` cues: many where a turn costs little, as a
+/// chain may well start one shared cue over and over, and four of one that touches thousands.
+fn turns_for(cues: usize) -> usize {
+    (12_000 / cues.max(1)).clamp(4, 250)
+}
 
 /// An act that does nothing where it has been done already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,13 +70,23 @@ struct Members {
     order: Vec<CueId>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Turns {
+    at: SampleTime,
+    had: usize,
+    /// The most cues one of them touched.
+    dearest: usize,
+}
+
 /// What has been done at the sample under way.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Repeats {
-    /// How often each cue has started on a sample, for the last sample it did.
-    turns: BTreeMap<CueId, (SampleTime, u32)>,
+    /// The turns of each cue, on the last sample it had one.
+    turns: BTreeMap<CueId, Turns>,
     /// The sample on which a cue that acts on many has had its turns.
     cycle: Option<SampleTime>,
+    /// The cues let past the chain limit at the sample of the last call.
+    past: BTreeSet<CueId>,
     /// The sample at which a cut was told.
     told: Option<SampleTime>,
     /// The rest is of one call.
@@ -83,6 +96,8 @@ pub(super) struct Repeats {
     spans: BTreeMap<CueId, Option<SampleTime>>,
     /// The cues with a runtime in what Fades are aimed at.
     members: BTreeMap<CueId, Members>,
+    /// How many cues groups and lists hold.
+    sizes: BTreeMap<CueId, usize>,
     /// The cue playing in the show that an audition's act on a target leaves alone.
     in_show: BTreeMap<CueId, Option<CueId>>,
 }
@@ -95,6 +110,11 @@ impl Repeats {
             turns: if same { turns } else { BTreeMap::new() },
             cycle: self.cycle.filter(|_| same),
             told: self.told.filter(|_| same),
+            past: if same {
+                std::mem::take(&mut self.past)
+            } else {
+                BTreeSet::new()
+            },
             ..Self::default()
         };
     }
@@ -115,42 +135,42 @@ impl CueEngine {
     // ----- cycles -----
 
     /// Counts a start of `cue` on `at`.
-    pub(super) fn count_turn(&mut self, cue: CueId, at: SampleTime) {
-        let turn = self.repeats.turns.entry(cue).or_insert((at, 0));
-        *turn = if turn.0 == at {
-            (at, turn.1.saturating_add(1))
-        } else {
-            (at, 1)
-        };
+    pub(super) fn count_turn(&mut self, cue: &Cue, at: SampleTime, ws: &Workspace) {
+        let touched = self.touches(cue, ws);
+        let turns = self.repeats.turns.entry(cue.id).or_insert(Turns {
+            at,
+            had: 0,
+            dearest: 0,
+        });
+        if turns.at != at {
+            (turns.at, turns.had, turns.dearest) = (at, 0, 0);
+        }
+        turns.had = turns.had.saturating_add(1);
+        turns.dearest = turns.dearest.max(touched);
     }
 
-    /// How often `cue` has started on the last sample it did.
-    pub(super) fn turns_of(&self, cue: CueId) -> u32 {
-        self.repeats.turns.get(&cue).map_or(0, |t| t.1)
+    /// Whether `cue`, a Start or Load of `list` that has started, has had its turns: also once it has
+    /// had one for each cue of the list, as no GO of a chain is left to make then.
+    pub(super) fn had_its_turns(&mut self, cue: CueId, list: &CueList) -> bool {
+        let cues = self.size_of(Target::List(list)).max(4);
+        (self.repeats.turns.get(&cue)).is_some_and(|t| t.had > turns_for(t.dearest).min(cues))
     }
 
     /// Whether the start of `cue` on `at` is one more lap of a cycle that acts on many cues, and is
     /// cut; told once a sample.
     pub(super) fn comes_round(&mut self, cue: &Cue, at: SampleTime, cx: &mut Ctx) -> bool {
-        let turns = match self.repeats.turns.get(&cue.id) {
-            Some((on, n)) if *on == at => *n,
+        let had = match self.repeats.turns.get(&cue.id) {
+            Some(t) if t.at == at && t.had >= turns_for(t.dearest) => t.had,
             _ => return false,
         };
-        if turns < REPEATS {
-            return false;
-        }
-        if self.repeats.cycle != Some(at) {
-            if !self.acts_on_many(cue, cx.ws) {
-                return false;
-            }
+        if self.acts_on_many(cue, cx.ws) {
             self.repeats.cycle = Some(at);
         }
-        if self.would_silence(cue, cx.ws) {
+        if self.repeats.cycle != Some(at) || self.would_silence(cue, cx.ws) {
             return false;
         }
         if self.repeats.tell(self.last_now) {
-            let limit = usize::try_from(turns).unwrap_or(usize::MAX);
-            cx.warn(EngineWarning::ChainLimit { cue: cue.id, limit });
+            cx.warn_cut(cue.id, had);
         }
         true
     }
@@ -160,7 +180,7 @@ impl CueEngine {
         if cue.fade_and_stop_others.enabled || cue.duck_others.enabled {
             return true;
         }
-        let target = self.acts_on(cue).and_then(|t| self.target_in(ws, t));
+        let target = self.target_of(cue, ws);
         match &cue.kind {
             CueKind::Load { .. } => true,
             CueKind::Start { .. } => {
@@ -174,12 +194,67 @@ impl CueEngine {
         }
     }
 
+    /// Whether `cue` starts though the chain limit is spent, as it would silence something: once a
+    /// sample, which is enough, since nothing starts any more that it would have to silence again.
+    pub(super) fn may_pass_the_limit(&mut self, cue: &Cue, ws: &Workspace) -> bool {
+        self.would_silence(cue, ws) && self.repeats.past.insert(cue.id)
+    }
+
+    fn target_of<'w>(&self, cue: &Cue, ws: &'w Workspace) -> Option<Target<'w>> {
+        self.acts_on(cue).and_then(|t| self.target_in(ws, t))
+    }
+
+    /// The most cues a turn of `cue` can touch now: no more than its target holds, nor than run.
+    fn touches(&mut self, cue: &Cue, ws: &Workspace) -> usize {
+        let others = match cue.fade_and_stop_others.enabled || cue.duck_others.enabled {
+            true => self.slots.len(),
+            false => 0,
+        };
+        let target = self.target_of(cue, ws);
+        let own = match (&cue.kind, target) {
+            // Goes through the sequence of its target, and what is in it.
+            (CueKind::Load { .. }, Some(target)) => {
+                let loaded = self.repeats.loads.get(&target.id());
+                let loaded = loaded.map_or(0, |l| l.cues.len());
+                loaded.max(self.size_of(target))
+            }
+            // A GO reads its list.
+            (CueKind::Start { .. }, Some(target @ Target::List(_))) => self.size_of(target),
+            (
+                CueKind::Start { .. }
+                | CueKind::Stop { .. }
+                | CueKind::Pause { .. }
+                | CueKind::Reset { .. }
+                | CueKind::Fade { .. },
+                Some(target),
+            ) if target.holds_cues() => self.size_of(target).min(self.slots.len()),
+            _ => 1,
+        };
+        others.max(own)
+    }
+
+    fn size_of(&mut self, target: Target) -> usize {
+        if let Some(size) = self.repeats.sizes.get(&target.id()) {
+            return *size;
+        }
+        let size = match target {
+            Target::Cue(cue) => crate::tree::descendants(cue.children()).count(),
+            Target::List(list) => crate::tree::descendants(&list.cues).count(),
+        };
+        self.repeats.sizes.insert(target.id(), size);
+        size
+    }
+
     /// Whether the act of `cue` would stop, fade out or pause something now.
     fn would_silence(&self, cue: &Cue, ws: &Workspace) -> bool {
+        // Else its act is skipped.
+        if !self.is_armed(cue) || self.has_problems(cue.id) {
+            return false;
+        }
         if cue.fade_and_stop_others.enabled && !self.others_of(cue, ws).is_empty() {
             return true;
         }
-        let Some(target) = self.acts_on(cue).and_then(|t| self.target_in(ws, t)) else {
+        let Some(target) = self.target_of(cue, ws) else {
             return false;
         };
         let runs = |slot: &Slot| !matches!(slot, Slot::Broken(_));
@@ -348,9 +423,10 @@ impl CueEngine {
         let mut members = kept.unwrap_or_default();
         let (here, gone): (Vec<CueId>, Vec<CueId>) =
             (look.into_iter()).partition(|c| self.slots.contains_key(c));
-        let before = members.cues.len();
-        members.cues.retain(|c| gone.binary_search(c).is_err());
-        let mut changed = members.cues.len() != before;
+        let mut changed = false;
+        for cue in gone {
+            changed |= members.cues.remove(&cue);
+        }
         let new = here.into_iter().filter(|c| !members.cues.contains(c));
         let new = self.those_in(target, new.collect(), ws);
         changed |= !new.is_empty();

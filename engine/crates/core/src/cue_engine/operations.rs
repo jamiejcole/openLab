@@ -79,11 +79,11 @@ impl CueEngine {
         if self.comes_round(model, at, cx) {
             return;
         }
-        if !self.budget_left(cx) {
+        if !self.budget_left(cx) && !self.may_pass_the_limit(model, cx.ws) {
             return cx.warn_cut(cue, cx.limit);
         }
-        cx.budget -= 1;
-        self.count_turn(cue, at);
+        cx.budget = cx.budget.saturating_sub(1);
+        self.count_turn(model, at, cx.ws);
         if panicked {
             self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }

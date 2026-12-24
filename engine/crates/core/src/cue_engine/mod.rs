@@ -57,7 +57,6 @@ pub use list_start::MAX_CART_LOADS;
 pub use list_target::{ListAct, ListActCame};
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
-pub use repeats::REPEATS;
 pub use tails::TAIL_LIMIT_SECONDS;
 pub use time::*;
 pub use timers::{Timer, TimerProgress};
@@ -75,8 +74,11 @@ use rng::SplitMix64;
 use run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
 
 /// Cue starts allowed per call on top of the workspace's cue count. Without trigger cycles a call
-/// starts each cue at most once, so only a cycle reaches the limit.
-pub const CHAIN_MARGIN: usize = 64;
+/// starts each cue at most once, but for cues that others share: a chain may start one a hundred times.
+pub const CHAIN_MARGIN: usize = 1000;
+
+/// Starts and loads of whole lists by cues at one sample, on top of the number of lists.
+pub const LIST_MARGIN: usize = 64;
 
 /// Cue starts of a call that a playlist leaves alone for what follows it: its own children stop
 /// starting when this few are left, so a looping playlist of zero-length children (a cycle that

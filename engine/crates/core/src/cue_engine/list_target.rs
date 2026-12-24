@@ -6,8 +6,8 @@
 //! itself. A Fade of a list is one of a Group (`fade.rs`).
 //!
 //! Lists can start each other for ever, and a GO reads its list, so beside the cues a call starts
-//! the lists it starts or loads this way are counted too: at most [`CHAIN_MARGIN`] and one for each list of
-//! the show, at one sample, for cues that have had [`REPEATS`] turns there. A cycle that acts on the cues in them is cut as one on a group is (`repeats.rs`).
+//! the lists it starts or loads this way are counted too: at most [`LIST_MARGIN`] and one for each list of
+//! the show, at one sample, for cues that have had their turns there. A cycle that acts on the cues in them is cut as one on a group is (`repeats.rs`).
 
 use std::collections::BTreeSet;
 
@@ -18,11 +18,11 @@ use crate::model::{CueId, CueList, CueListId, Workspace};
 use super::audition::Route;
 use super::list_start::MAX_CART_LOADS;
 use super::operations::StopHow;
-use super::repeats::{Act, REPEATS};
+use super::repeats::Act;
 use super::run::Slot;
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, GoIgnoredReason};
-use super::{CHAIN_MARGIN, Ctx, CueEngine};
+use super::{Ctx, CueEngine, LIST_MARGIN};
 
 /// What a cue that starts or loads a list did to it, for the show log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,13 +229,13 @@ impl CueEngine {
 
     /// Counts a start or load of a list by cue `by`; `false` (and a warning): the sample has had all
     /// it may have and `by` has come round, so this one is dropped, and a cycle of lists with it.
-    fn may_start_list(&mut self, by: CueId, cx: &mut Ctx) -> bool {
+    fn may_start_list(&mut self, by: CueId, list: &CueList, cx: &mut Ctx) -> bool {
         let done = match self.list_starts {
             (sample, n) if sample == cx.now => n,
             _ => 0,
         };
-        let limit = cx.ws.cue_lists.len().saturating_add(CHAIN_MARGIN);
-        if done >= limit && self.turns_of(by) > REPEATS {
+        let limit = cx.ws.cue_lists.len().saturating_add(LIST_MARGIN);
+        if done >= limit && self.had_its_turns(by, list) {
             if self.repeats.tell(cx.now) {
                 cx.warn_cut(by, limit);
             }
@@ -250,7 +250,7 @@ impl CueEngine {
         // One that stops what plays in the list, as its second trigger, is made however many came
         // before it: something else has to start that again.
         let stops = self.side.is_none() && self.list_start_silences(by, list, cx.ws);
-        if !stops && !self.may_start_list(by, cx) {
+        if !stops && !self.may_start_list(by, list, cx) {
             return;
         }
         if let Route::Audition(outputs) = self.route_of(by) {
@@ -286,7 +286,7 @@ impl CueEngine {
     /// Load cue `by` aimed at `list`: what a GO there would start is loaded to `time`, each cue of
     /// a cart to that time.
     fn load_list(&mut self, by: CueId, list: &CueList, time: f64, at: SampleTime, cx: &mut Ctx) {
-        if !self.may_start_list(by, cx) {
+        if !self.may_start_list(by, list, cx) {
             return;
         }
         if list.is_cart() {

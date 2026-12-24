@@ -52,7 +52,8 @@
 //!   pre-waiting first, and a child started on its own no longer makes its group run (Groups,
 //!   "A child started on its own"; QLab check G4).
 //! - A running group has a busy child (Groups, "Its action").
-//! - Chain bound: the calls at one `now` start at most `chain_limit` cues between them (Chains
+//! - Chain bound: the calls at one `now` start at most `chain_limit` cues between them, and one more
+//!   for each cue that would still silence something (Chains
 //!   and the chain bound).
 //! - Commands for one voice never go backwards in time, and none is dated outside the call's
 //!   window `now ..= now + lookahead - 1` (Deadlines, lookahead and late ticks).
@@ -2180,7 +2181,8 @@ impl Run {
         }
         // Chain bound: across every call at one `now` (against the largest limit the workspace
         // had at that sample, as edits between those calls can change it).
-        let limit = CueEngine::chain_limit(&self.ws);
+        // A cue that still silences something may pass it once.
+        let limit = CueEngine::chain_limit(&self.ws) + self.ws.cues().count();
         if self.starts_at.0 != now {
             self.starts_at = (now, 0, 0);
         }
@@ -2264,7 +2266,7 @@ impl Run {
         prop_assert!(self.sim.errors.is_empty(), "{:?}", self.sim.errors);
         // No call runs away (a cycle is cut by the chain bound).
         prop_assert!(
-            actions.len() <= 5000,
+            actions.len() <= 5 * CHAIN_MARGIN + 5000,
             "{} actions in one call",
             actions.len()
         );
@@ -4596,8 +4598,8 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
             engine.set_cart_room(ROOM, ROOM);
             let loaded = engine.loaded_count();
             let out = engine.handle(ws, input.clone(), now);
-            let limit = CueEngine::chain_limit(ws);
-            prop_assert!(engine.list_acts().len() <= 2 * (ws.cue_lists.len() + CHAIN_MARGIN));
+            let limit = CueEngine::chain_limit(ws) + ws.cues().count();
+            prop_assert!(engine.list_acts().len() <= 2 * (ws.cue_lists.len() + LIST_MARGIN));
             let started = out.iter().filter(|a| {
                 matches!(
                     a,
@@ -4608,7 +4610,7 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
                 )
             });
             prop_assert!(started.count() <= limit, "{input:?}");
-            prop_assert!(out.len() < 5000, "{} actions", out.len());
+            prop_assert!(out.len() < 5 * CHAIN_MARGIN + 5000, "{} actions", out.len());
             prop_assert_eq!(engine.unsignalled_model_changes(), 0);
             let carts = engine
                 .list_acts()

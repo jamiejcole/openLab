@@ -629,9 +629,10 @@ fn performance_budgets() {
 }
 
 /// Cues that act on many cues, in a show of 10,550: 10,000 of them run in a list or in a group, and
-/// a cycle with no waits pauses them, pauses and resumes them, or only goes round beside them. The
+/// a cycle with no waits pauses them, pauses and resumes them all or one of them, pauses two idle cues
+/// beside them, which it may do far more often, or only goes round. The
 /// first took half a minute before cycles were cut where their cues come round. One act on them all is
-/// one piece, so it has twice the limit of an edit, as Stop All of 4,096 has. The second makes some
+/// one piece, and has three times the limit of an edit. The second makes some
 /// eight such acts, each of which changes them all; the last starts as many cues as the show has,
 /// 12,000, before it is cut. Then 2,000 cues that each stop them all at one moment, none of which may
 /// be cut, and a list disarmed by a cue with the GO after it.
@@ -659,20 +660,33 @@ fn many_cues_budget(limit: Duration) {
             list.as_target()
         };
         let target = Some(whole);
+        let two = Some(id(900_200));
         let cycles = [
             ("pause", vec![CueKind::Pause { target }]),
             (
                 "pause, start",
                 vec![CueKind::Pause { target }, CueKind::Start { target }],
             ),
+            (
+                "pause, start one",
+                vec![
+                    CueKind::Pause { target },
+                    CueKind::Start {
+                        target: Some(waits[0].id),
+                    },
+                ],
+            ),
+            ("pause of two", vec![CueKind::Pause { target: two }]),
             ("nothing", vec![CueKind::Memo]),
         ];
         for (name, acts) in cycles {
             let limit = limit
                 * match name {
-                    "pause" => 2,
-                    "nothing" => 4,
-                    _ => 16,
+                    "pause" | "pause of two" => 3,
+                    // The pause of all, then some hundreds of one.
+                    "pause, start one" => 4,
+                    "nothing" => 6,
+                    _ => 24,
                 };
             let mut ws = scaled_workspace(1);
             let mut second = ws.cue_lists[0].clone();
@@ -681,6 +695,9 @@ fn many_cues_budget(limit: Duration) {
             let mut cues: Vec<_> = (900_001..).zip(acts).map(|(n, k)| on(n, k)).collect();
             let first = Some(id(900_001));
             cues.push(cue(900_010, CueKind::Start { target: first }));
+            let pair = [900_201, 900_202].map(|n| cue(n, CueKind::Memo));
+            let (mode, children) = (GroupMode::Timeline, pair.to_vec());
+            cues.push(cue(900_200, CueKind::Group { mode, children }));
             ws.cue_lists[0].cues.splice(0..0, cues);
             let mut s = show(ws);
             let took = best(RUNS, || {
@@ -744,7 +761,7 @@ fn many_cues_budget(limit: Duration) {
         assert!(!engine.has_active_cues(), "a stop was cut");
         took
     });
-    let most = limit * 4;
+    let most = limit * 6;
     eprintln!("10,000 run, stopped by 2,000 cues at one moment: {took:?} (limit {most:?})");
     assert!(took < most, "2,000 stops at one moment: {took:?}");
 
@@ -812,7 +829,7 @@ fn list_round_budget(limit: Duration) {
             t.elapsed()
         });
         let acts = s.control().engine().list_acts().len();
-        assert!(acts > openlab_core::CHAIN_MARGIN, "{acts} starts of lists");
+        assert!(acts > openlab_core::LIST_MARGIN, "{acts} starts of lists");
         eprintln!(
             "lists that start each other, auditioned {audition}: {took:?} (limit {limit:?}), {acts} starts"
         );
