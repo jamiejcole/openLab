@@ -595,6 +595,33 @@ fn a_go_in_the_middle_of_a_round_waits_and_a_stop_does_not() {
     }
 }
 
+/// A cue is previewed, and in the middle of long work started in the show and its preview stopped: it is
+/// heard in the show.
+#[test]
+fn a_start_that_waits_is_heard_though_the_cues_preview_is_stopped() {
+    let mut ws = endless();
+    ws.cue_lists[0].cues.push(audio(32, &tone(0.2), 1));
+    let mut s = show(ws);
+    let it = id(32);
+    s.transport(TransportAction::Preview {
+        cue: it,
+        audition: false,
+    });
+    s.run(800);
+    go(&mut s);
+    assert!(s.control().is_behind());
+    s.transport(TransportAction::Start {
+        cue: it,
+        audition: false,
+    });
+    assert!(s.control().is_behind());
+    s.transport(TransportAction::StopPreview { cue: Some(it) });
+    s.run(8_000);
+    assert_eq!(state(&s, 32), RUNS);
+    let out = s.channel(1);
+    assert_level(&out[out.len() - 800..], 0.2, 0.001, "the cue in the show");
+}
+
 /// What one GO does falls on one sample though the work takes many calls while the device plays on: the
 /// sounds it starts first and last start together, just where the one it pauses stops.
 #[test]

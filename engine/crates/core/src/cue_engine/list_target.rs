@@ -37,7 +37,7 @@ pub enum ListActCame {
     Go { cue: CueId, audition: bool },
     /// The cue that stood by is skipped while it is disarmed: the playhead moved on from it, and
     /// nothing started.
-    Skipped { cue: CueId },
+    Skipped { cue: CueId, audition: bool },
     /// Nothing stands by in the list.
     NothingStandingBy,
     /// The list is disarmed, so it does not start.
@@ -465,7 +465,7 @@ impl CueEngine {
         let cue = self.playhead(list)?;
         let skipped = self.cue_in(ws, cue).is_some_and(|c| self.is_skipped(c));
         Some(if skipped {
-            ListActCame::Skipped { cue }
+            ListActCame::Skipped { cue, audition }
         } else {
             ListActCame::Go { cue, audition }
         })

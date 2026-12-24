@@ -12,8 +12,8 @@
 //! What a moment does is handed out when it is worked out (`held`), so all that starts, stops or fades
 //! on one sample does so on one, late or not.
 //!
-//! A stop, pause, panic or reset does not wait: it acts at once, and what was asked for before it goes
-//! with it.
+//! A stop, pause, panic or reset does not wait: it acts at once, and of what was asked for before it, what
+//! it would have undone goes with it ([`takes`]).
 //!
 //! So that a cycle with no waits never holds a GO for long, the cues that have had [`FEW_TURNS`] are cut
 //! once a moment's work comes to [`CHAIN_WORK`]. Not one that would still stop or pause something, and
@@ -21,7 +21,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::cue::Cue;
+use crate::cue::{Cue, SecondTrigger};
 use crate::model::{CueId, Workspace};
 
 use super::operations::StopHow;
@@ -75,10 +75,8 @@ pub(super) enum How {
 /// What an input is to what waits.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// Stops, pauses or resets everything: at once, and what waits goes.
-    All,
-    /// Stops, pauses or resets this cue: at once.
-    One(CueId),
+    /// Stops, pauses or resets something: at once, and what waits and it covers goes.
+    Stop(Stop),
     /// Says how things are: at once.
     News,
     /// Starts, loads or moves something: in its turn.
@@ -87,24 +85,127 @@ enum Kind {
     Answer,
 }
 
+/// What a stop reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    /// Stop All, Hard Stop All, Panic.
+    All,
+    ResetAll,
+    /// It leaves what is loaded.
+    DeviceLost,
+    PauseAll,
+    /// Stop, Hard Stop, Reset or panic of a cue and what is in it; not of its preview.
+    Cue(CueId),
+    PauseCue(CueId),
+    /// One cue's preview, or all of them.
+    Preview(Option<CueId>),
+}
+
+/// What an input that waits comes to, for a stop that comes after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Does {
+    /// Nothing a stop would undo: a report, news, a level put back.
+    Nothing,
+    MovesPlayhead,
+    /// Stops something, as a stop that acted as it came and is to act again where it stands does.
+    Stops,
+    /// Starts this cue, or lets it go on.
+    Starts(CueId),
+    /// Starts what its turn says: a GO, a list.
+    StartsWhatStandsBy,
+    /// Loads this cue.
+    Loads(CueId),
+    /// Moves this cue, or loads it if it is at rest.
+    Moves(CueId),
+    Previews(CueId),
+}
+
+/// Whether `stop` takes what `does` that along when it was asked for before it. `inside`: the cue the
+/// stop is of and all in it.
+fn takes(stop: Stop, does: Does, inside: &BTreeSet<CueId>) -> bool {
+    match stop {
+        Stop::All => match does {
+            Does::Nothing | Does::MovesPlayhead => false,
+            Does::Stops
+            | Does::Starts(_)
+            | Does::StartsWhatStandsBy
+            | Does::Loads(_)
+            | Does::Moves(_)
+            | Does::Previews(_) => true,
+        },
+        Stop::ResetAll => match does {
+            Does::Nothing => false,
+            Does::MovesPlayhead
+            | Does::Stops
+            | Does::Starts(_)
+            | Does::StartsWhatStandsBy
+            | Does::Loads(_)
+            | Does::Moves(_)
+            | Does::Previews(_) => true,
+        },
+        Stop::DeviceLost => match does {
+            Does::Nothing | Does::MovesPlayhead | Does::Loads(_) => false,
+            Does::Stops
+            | Does::Starts(_)
+            | Does::StartsWhatStandsBy
+            | Does::Moves(_)
+            | Does::Previews(_) => true,
+        },
+        // What is loaded, moved or stopped while all is paused is so after the resume.
+        Stop::PauseAll => match does {
+            Does::Nothing | Does::MovesPlayhead | Does::Stops | Does::Loads(_) | Does::Moves(_) => {
+                false
+            }
+            Does::Starts(_) | Does::StartsWhatStandsBy | Does::Previews(_) => true,
+        },
+        // What starts the cue otherwise has its turn, and then the stop its own.
+        Stop::Cue(_) => match does {
+            Does::Starts(cue) | Does::Loads(cue) => inside.contains(&cue),
+            Does::Nothing
+            | Does::MovesPlayhead
+            | Does::Stops
+            | Does::StartsWhatStandsBy
+            | Does::Moves(_)
+            | Does::Previews(_) => false,
+        },
+        Stop::PauseCue(_) => match does {
+            Does::Starts(cue) => inside.contains(&cue),
+            Does::Nothing
+            | Does::MovesPlayhead
+            | Does::Stops
+            | Does::StartsWhatStandsBy
+            | Does::Loads(_)
+            | Does::Moves(_)
+            | Does::Previews(_) => false,
+        },
+        Stop::Preview(of) => match does {
+            Does::Previews(cue) => of.is_none_or(|of| of == cue),
+            Does::Nothing
+            | Does::MovesPlayhead
+            | Does::Stops
+            | Does::Starts(_)
+            | Does::StartsWhatStandsBy
+            | Does::Loads(_)
+            | Does::Moves(_) => false,
+        },
+    }
+}
+
 fn kind(input: &Input) -> Kind {
     match input {
         Input::InShow(input) => kind(input),
-        Input::StopAll
-        | Input::HardStopAll
-        | Input::Panic
-        | Input::PauseAll
-        | Input::ResetAll
-        | Input::DeviceLost => Kind::All,
+        Input::StopAll | Input::HardStopAll | Input::Panic => Kind::Stop(Stop::All),
+        Input::ResetAll => Kind::Stop(Stop::ResetAll),
+        Input::DeviceLost => Kind::Stop(Stop::DeviceLost),
+        Input::PauseAll => Kind::Stop(Stop::PauseAll),
         Input::Stop { cue, .. }
         | Input::HardStop { cue }
-        | Input::Pause { cue }
         | Input::Reset { cue }
         | Input::PanicCue { cue }
-        | Input::PanicCueInBatch { cue }
-        | Input::StopPreview { cue: Some(cue) } => Kind::One(*cue),
+        | Input::PanicCueInBatch { cue } => Kind::Stop(Stop::Cue(*cue)),
+        Input::Pause { cue } => Kind::Stop(Stop::PauseCue(*cue)),
+        Input::StopPreview { cue } => Kind::Stop(Stop::Preview(*cue)),
         Input::Tick
-        | Input::StopPreview { cue: None }
         | Input::TailBegan { .. }
         | Input::TailEnded { .. }
         | Input::ActionLength { .. }
@@ -159,27 +260,8 @@ fn kind(input: &Input) -> Kind {
 fn stops(input: &Input) -> bool {
     match input {
         Input::Each { inputs } => inputs.iter().any(stops),
-        input => matches!(kind(input), Kind::All | Kind::One(_)),
+        input => matches!(kind(input), Kind::Stop(_)),
     }
-}
-
-/// Whether what waits stays when everything is stopped: it starts nothing of the show.
-fn outlives_a_stop(input: &Input) -> bool {
-    matches!(
-        input,
-        Input::ActionEnded { .. }
-            | Input::ActionFailed { .. }
-            | Input::StartFailed { .. }
-            | Input::AuditionRefused { .. }
-            | Input::DevampIgnored { .. }
-            | Input::EventBegins
-            | Input::EventEnds
-            | Input::PlayheadNext { .. }
-            | Input::PlayheadPrevious { .. }
-            | Input::PlayheadSequence { .. }
-            | Input::SetPlayhead { .. }
-            | Input::SetPlayheadByNumber { .. }
-    )
 }
 
 /// Whether the input says that a sound is over.
@@ -523,41 +605,34 @@ impl CueEngine {
                     };
                     self.waiting.insert(answers, answer);
                 }
-                Kind::News => {
-                    if matches!(input, Input::StopPreview { .. }) {
-                        self.drop_waiting(&|i: &Input| !matches!(i, Input::Preview { .. }));
+                Kind::News => self.aside(ws, input, &BTreeSet::new(), out),
+                Kind::Stop(stop) => {
+                    let inside = match stop {
+                        Stop::Cue(cue) | Stop::PauseCue(cue) => self.with_inside(ws, cue),
+                        Stop::All
+                        | Stop::ResetAll
+                        | Stop::DeviceLost
+                        | Stop::PauseAll
+                        | Stop::Preview(_) => BTreeSet::new(),
+                    };
+                    let in_show = matches!(input, Input::InShow(_));
+                    later = self.take_along(ws, stop, in_show, &inside, later);
+                    match stop {
+                        Stop::All | Stop::ResetAll | Stop::DeviceLost | Stop::PauseAll => {
+                            self.stop_show(ws, input, in_show, out);
+                        }
+                        // None is left for it to act on again.
+                        Stop::Preview(None) => self.aside(ws, input, &inside, out),
+                        Stop::Cue(_) | Stop::PauseCue(_) | Stop::Preview(Some(_)) => {
+                            self.wait(std::mem::take(&mut later));
+                            let marker = Waiting {
+                                again: true,
+                                ..self.arrived(input.clone())
+                            };
+                            self.waiting.push_back(marker);
+                            self.aside(ws, input, &inside, out);
+                        }
                     }
-                    self.aside(ws, input, &BTreeSet::new(), out);
-                }
-                Kind::All => {
-                    let reset = matches!(input, Input::ResetAll);
-                    let stays = |i: &Input| outlives_a_stop(i) && !reset;
-                    later = keep_all(later, &stays);
-                    self.drop_waiting(&stays);
-                    self.stop_show(ws, input, out);
-                }
-                Kind::One(cue) => {
-                    let mut inside: BTreeSet<CueId> =
-                        (self.cue_in(ws, cue).map(super::group::descendants))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .collect();
-                    inside.insert(cue);
-                    let stays = |i: &Input| match i {
-                        Input::Start { cue }
-                        | Input::Load { cue, .. }
-                        | Input::Seek { cue, .. }
-                        | Input::Preview { cue } => !inside.contains(cue),
-                        _ => true,
-                    };
-                    self.drop_waiting(&stays);
-                    self.wait(keep_all(std::mem::take(&mut later), &stays));
-                    let marker = Waiting {
-                        again: true,
-                        ..self.arrived(input.clone())
-                    };
-                    self.waiting.push_back(marker);
-                    self.aside(ws, input, &inside, out);
                 }
             }
         }
@@ -578,20 +653,129 @@ impl CueEngine {
         self.waiting.push_back(arrived);
     }
 
-    /// Drops what waits, and what of the moment under way has not been applied, but for the parts
-    /// `stays` keeps.
-    fn drop_waiting(&mut self, stays: &impl Fn(&Input) -> bool) {
+    /// What a part of what waits does ([`keep_parts`] takes a batch apart), and whether an audition is
+    /// concerned, alone or with the show. In the auditions' own hands a start is an audition's.
+    fn does(&self, input: &Input, ws: &Workspace) -> (Does, bool) {
+        // A key let go stops the cue or list it held, or starts it afresh.
+        let only_stops = |option: SecondTrigger| match option {
+            SecondTrigger::Panic | SecondTrigger::Stop | SecondTrigger::HardStop => true,
+            SecondTrigger::Nothing
+            | SecondTrigger::HardStopAndRestart
+            | SecondTrigger::Devamp
+            | SecondTrigger::PlayNext
+            | SecondTrigger::PlayPrevious => false,
+        };
+        match input {
+            Input::InShow(input) => (self.does(input, ws).0, false),
+            Input::Tick
+            | Input::Each { .. }
+            | Input::EventBegins
+            | Input::EventEnds
+            | Input::RevertFade { .. }
+            | Input::ActionEnded { .. }
+            | Input::ActionFailed { .. }
+            | Input::StartFailed { .. }
+            | Input::AuditionRefused { .. }
+            | Input::DevampIgnored { .. }
+            | Input::DevampScheduled { .. }
+            | Input::TailBegan { .. }
+            | Input::TailEnded { .. }
+            | Input::ActionLength { .. }
+            | Input::ActionLengthUnknown { .. }
+            | Input::CueLengths { .. }
+            | Input::CuePassLengths { .. }
+            | Input::SliceProblems { .. }
+            | Input::DeviceMoved { .. }
+            | Input::PlanEdited { .. }
+            | Input::MediaStatus { .. }
+            | Input::PatchStatus { .. }
+            | Input::Availability { .. }
+            | Input::MediaSound { .. }
+            | Input::FontStatus { .. }
+            | Input::MidiOutputs { .. }
+            | Input::InputStatus { .. } => (Does::Nothing, false),
+            Input::PlayheadNext { .. }
+            | Input::PlayheadPrevious { .. }
+            | Input::PlayheadSequence { .. }
+            | Input::SetPlayhead { .. }
+            | Input::SetPlayheadByNumber { .. } => (Does::MovesPlayhead, false),
+            Input::StopAll
+            | Input::HardStopAll
+            | Input::Panic
+            | Input::PauseAll
+            | Input::ResetAll
+            | Input::DeviceLost
+            | Input::Stop { .. }
+            | Input::HardStop { .. }
+            | Input::Pause { .. }
+            | Input::Reset { .. }
+            | Input::PanicCue { .. }
+            | Input::PanicCueInBatch { .. }
+            | Input::StopPreview { .. } => (Does::Stops, true),
+            Input::Go { .. } | Input::GoFrom { .. } | Input::StartList { .. } => {
+                (Does::StartsWhatStandsBy, false)
+            }
+            Input::AuditionGo { .. } | Input::AuditionGoFrom { .. } | Input::ResumeAll => {
+                (Does::StartsWhatStandsBy, true)
+            }
+            Input::Start { cue } => (Does::Starts(*cue), false),
+            Input::AuditionStart { cue } | Input::Resume { cue } => (Does::Starts(*cue), true),
+            Input::TriggerReleased { cue } => match self.cue_in(ws, *cue) {
+                Some(c) if only_stops(c.second_trigger) => (Does::Stops, false),
+                _ => (Does::Starts(*cue), false),
+            },
+            Input::ListTriggerReleased { list } => {
+                match ws.cue_lists.iter().find(|l| l.id == *list) {
+                    Some(l) if only_stops(l.settings.second_trigger) => (Does::Stops, false),
+                    _ => (Does::StartsWhatStandsBy, false),
+                }
+            }
+            Input::Load { cue, .. } => (Does::Loads(*cue), false),
+            Input::Seek { cue, .. } => (Does::Moves(*cue), true),
+            Input::Preview { cue } => (Does::Previews(*cue), false),
+            Input::AuditionPreview { cue } => (Does::Previews(*cue), true),
+        }
+    }
+
+    /// `cue` and all in it.
+    fn with_inside(&self, ws: &Workspace, cue: CueId) -> BTreeSet<CueId> {
+        let inside = self.cue_in(ws, cue).map(super::group::descendants);
+        inside.into_iter().flatten().chain([cue]).collect()
+    }
+
+    /// Drops what `stop` takes along ([`takes`]) of what waits and of what the moment under way has not
+    /// applied; the rest of `later`, which came with the stop, before it. `in_show`: a stop of the show
+    /// alone takes nothing that concerns an audition.
+    fn take_along(
+        &mut self,
+        ws: &Workspace,
+        stop: Stop,
+        in_show: bool,
+        inside: &BTreeSet<CueId>,
+        later: Vec<Input>,
+    ) -> Vec<Input> {
         let waiting = std::mem::take(&mut self.waiting);
-        self.waiting = (waiting.into_iter())
+        let todo = self.todo.take();
+        let their_todo = self.auditions.as_mut().and_then(|a| a.todo.take());
+        let stays = |i: &Input, theirs: bool| {
+            let (does, audition) = self.does(i, ws);
+            (in_show && (audition || theirs)) || !takes(stop, does, inside)
+        };
+        let any = |i: &Input| stays(i, false);
+        let waiting = (waiting.into_iter())
             .filter_map(|w| {
-                let input = keep_parts(w.input, stays)?;
+                let input = keep_parts(w.input, &any)?;
                 Some(Waiting { input, ..w })
             })
             .collect();
-        self.todo = self.todo.take().and_then(|i| keep_parts(i, stays));
+        let todo = todo.and_then(|i| keep_parts(i, &any));
+        let their_todo = their_todo.and_then(|i| keep_parts(i, &|i: &Input| stays(i, true)));
+        let later = keep_all(later, &any);
+        (self.waiting, self.todo) = (waiting, todo);
         if let Some(auditions) = &mut self.auditions {
-            auditions.todo = (auditions.todo.take()).and_then(|i| keep_parts(i, stays));
+            auditions.todo = their_todo;
         }
+        later
     }
 
     /// Carries out `input` on the sample the engine stands at. In the middle of a moment that is alone,
@@ -629,12 +813,12 @@ impl CueEngine {
     }
 
     /// Carries out `input`, which stops, pauses or resets everything: what is due does not begin, and a
-    /// voice nobody has been told of is never heard.
-    fn stop_show(&mut self, ws: &Workspace, input: Input, out: &mut Vec<Action>) {
-        let pause = matches!(input, Input::PauseAll);
-        let todo = self.todo.take();
+    /// voice nobody has been told of is never heard. `in_show`: the auditions go on.
+    fn stop_show(&mut self, ws: &Workspace, input: Input, in_show: bool, out: &mut Vec<Action>) {
+        let pause = kind(&input) == Kind::Stop(Stop::PauseAll);
+        let mut todo = vec![self.todo.take()];
         let unheard = |a: &Action| match a {
-            Action::Audition { action, .. } => is_new_start(action),
+            Action::Audition { action, .. } => !in_show && is_new_start(action),
             action => is_new_start(action),
         };
         let new: BTreeSet<RunId> = match pause {
@@ -646,16 +830,16 @@ impl CueEngine {
         };
         self.short = false;
         self.begun = None;
-        if let Some(auditions) = &mut self.auditions {
+        if let Some(auditions) = self.auditions.as_mut().filter(|_| !in_show) {
             auditions.short = false;
-            auditions.todo = None;
+            todo.push(auditions.todo.take());
             if let Some(side) = &mut auditions.side {
                 side.asks.clear();
                 side.begin = None;
             }
         }
         // What the moment was to do and outlives the stop comes after it.
-        if let Some(input) = todo {
+        for input in todo.into_iter().flatten() {
             let arrived = self.arrived(input);
             self.waiting.push_front(arrived);
         }
@@ -803,7 +987,6 @@ impl CueEngine {
                     }
                 });
             }
-            Input::StopPreview { .. } => {}
             input => self.apply(input, cx),
         }
     }

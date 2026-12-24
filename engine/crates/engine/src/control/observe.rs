@@ -824,8 +824,11 @@ impl DocCx<'_> {
     pub(super) fn observe_list_acts(&mut self) {
         for act in self.doc.model.engine().list_acts().to_vec() {
             // A GO there by a cue makes up for the list's time of day, as any other start of it, also
-            // when what it started is over at once; an audition does not.
+            // when what it started is over at once or the cue standing by is skipped; an audition does not.
             if let ListActCame::Go {
+                audition: false, ..
+            }
+            | ListActCame::Skipped {
                 audition: false, ..
             } = act.came
             {
@@ -838,7 +841,7 @@ impl DocCx<'_> {
                     format!("GO on {label}: {}", self.cue_label(cue)),
                     Some(cue),
                 ),
-                ListActCame::Skipped { cue } => (
+                ListActCame::Skipped { cue, .. } => (
                     LogLevel::Info,
                     format!(
                         "{label} stood on {}, which is disarmed and skipped; nothing starts",

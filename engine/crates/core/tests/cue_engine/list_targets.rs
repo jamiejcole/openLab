@@ -1059,15 +1059,259 @@ fn a_start_of_a_list_that_stands_on_a_skipped_cue_is_told_as_no_go() {
         vec![start_at(10, two().as_target())],
         vec![skipped, wait(21, 9.0)],
     );
-    for input in [
-        Input::Start { cue: id(10) },
-        Input::AuditionStart { cue: id(10) },
+    for (input, audition) in [
+        (Input::Start { cue: id(10) }, false),
+        (Input::AuditionStart { cue: id(10) }, true),
     ] {
         let mut rig = rig(ws.clone());
         rig.at(0, input);
         let came: Vec<_> = rig.engine.list_acts().iter().map(|a| a.came).collect();
-        assert_eq!(came, [ListActCame::Skipped { cue: id(20) }]);
+        assert_eq!(
+            came,
+            [ListActCame::Skipped {
+                cue: id(20),
+                audition
+            }]
+        );
         assert!(!rig.engine.has_active_cues());
         assert_eq!(rig.engine.playhead(two()), Some(id(21)));
     }
+}
+
+/// A GO on the main list worked out over many calls, and in the middle of it sounds 1000 and 1001 and
+/// group 1002 of 1003 and 1004, all at rest but `playing`.
+fn busy_beside(playing: Option<u128>) -> Rig {
+    let acts = (1..100).map(|n| go_on(memo(n))).collect();
+    let sounds = vec![
+        sound(1000),
+        sound(1001),
+        cue(1002, group(vec![sound(1003), sound(1004)])),
+    ];
+    let mut rig = rig(with_second(acts, sounds));
+    rig.ws.settings.panic_duration = 0.0;
+    rig.engine.model_changed();
+    if let Some(n) = playing {
+        rig.start(0, n);
+    }
+    rig.engine.set_call_work(2);
+    in_the_middle(&mut rig, vec![]);
+    rig
+}
+
+fn busy_with_sounds() -> Rig {
+    busy_beside(None)
+}
+
+/// Hands over `inputs`, one call each, and then all that waits; what was done.
+fn all_of(rig: &mut Rig, inputs: &[Input]) -> Vec<Action> {
+    let mut out = Vec::new();
+    for input in inputs {
+        assert!(rig.engine.is_behind(), "{input:?} would not wait");
+        out.extend(rig.engine.handle(&rig.ws, input.clone(), 11));
+    }
+    while rig.engine.is_behind() {
+        out.extend(rig.engine.handle(&rig.ws, Input::Tick, 12));
+    }
+    out
+}
+
+fn is_told_to_begin(out: &[Action], n: u128) -> bool {
+    out.iter().any(|a| match a {
+        Action::Audition { action, .. } => is_told_to_begin(std::slice::from_ref(action), n),
+        Action::StartVoice { cue, .. }
+        | Action::ResumeVoice { cue, .. }
+        | Action::PreviewStart { cue, .. } => *cue == id(n),
+        _ => false,
+    })
+}
+
+/// The inputs that stop cue `n`.
+fn stops_of(n: u128) -> [Input; 6] {
+    let cue = id(n);
+    let fade_out = None;
+    [
+        Input::Stop { cue, fade_out },
+        Input::Stop {
+            cue,
+            fade_out: Some(no_fade()),
+        },
+        Input::HardStop { cue },
+        Input::PanicCue { cue },
+        Input::PanicCueInBatch { cue },
+        Input::Reset { cue },
+    ]
+}
+
+/// What is asked for before a stop of a preview and is no preview has its turn: the cue plays in the
+/// show, though it was previewed and that is stopped. The preview asked for before it does not begin.
+#[test]
+fn a_stop_of_a_preview_takes_no_start_of_the_show_with_it() {
+    let (it, other) = (id(1000), id(1001));
+    for stopped in [Some(it), None] {
+        let stop = Input::StopPreview { cue: stopped };
+        let mut rig = busy_with_sounds();
+        let out = all_of(&mut rig, &[Input::Start { cue: it }, stop.clone()]);
+        assert!(is_told_to_begin(&out, 1000), "{stop:?}");
+        assert_eq!(rig.state(1000), CueState::Running, "{stop:?}");
+
+        let mut rig = busy_with_sounds();
+        all_of(&mut rig, &[Input::AuditionStart { cue: it }, stop.clone()]);
+        assert!(rig.engine.is_auditioning(it), "{stop:?}");
+
+        for preview in [
+            Input::Preview { cue: it },
+            Input::AuditionPreview { cue: it },
+        ] {
+            let mut rig = busy_with_sounds();
+            let out = all_of(&mut rig, &[preview.clone(), stop.clone()]);
+            assert!(!is_told_to_begin(&out, 1000), "{preview:?} {stop:?}");
+            // Another cue's goes on.
+            let mut rig = busy_with_sounds();
+            let out = all_of(&mut rig, &[Input::Preview { cue: other }, stop.clone()]);
+            assert_eq!(is_told_to_begin(&out, 1001), stopped.is_some());
+            // And one asked for after it.
+            let mut rig = busy_with_sounds();
+            let out = all_of(&mut rig, &[stop.clone(), preview]);
+            assert!(is_told_to_begin(&out, 1000));
+        }
+    }
+}
+
+/// A cue stopped out of a group's preview that waits is stopped, and the rest of it plays.
+#[test]
+fn a_stop_of_one_cue_of_a_previewed_group_that_waits_stops_that_one() {
+    let mut rig = busy_with_sounds();
+    let stop = Input::StopPreview {
+        cue: Some(id(1003)),
+    };
+    all_of(&mut rig, &[Input::Preview { cue: id(1002) }, stop]);
+    let previewed = [1003, 1004].map(|n| rig.engine.is_previewing(id(n)));
+    assert_eq!(previewed, [false, true]);
+}
+
+/// A stop of a cue, which leaves its preview alone, leaves one that waits alone too.
+#[test]
+fn a_stop_of_a_cue_takes_no_preview_with_it() {
+    for stop in stops_of(1000)
+        .into_iter()
+        .chain([Input::Pause { cue: id(1000) }])
+    {
+        let mut rig = busy_with_sounds();
+        all_of(&mut rig, &[Input::Preview { cue: id(1000) }, stop.clone()]);
+        assert!(rig.engine.is_previewing(id(1000)), "{stop:?}");
+    }
+}
+
+/// A start of a cue, or of one inside it, that waits as the cue is stopped is never heard, whoever
+/// asked for it; one asked for after the stop is, and so is that of a cue beside it or around it.
+#[test]
+fn a_stop_of_a_cue_takes_the_starts_that_wait_of_it_and_what_is_in_it() {
+    let start = |n| Input::Start { cue: id(n) };
+    let for_the_show = |n| Input::InShow(Box::new(start(n)));
+    let audition = |n| Input::AuditionStart { cue: id(n) };
+    for of in [1000, 1002] {
+        let sounds: &[u128] = if of == 1000 { &[1000] } else { &[1003, 1004] };
+        for stop in stops_of(of) {
+            for begin in [&start as &dyn Fn(u128) -> Input, &for_the_show, &audition] {
+                for asked in sounds.iter().copied().chain([of]) {
+                    let what = format!("{:?} {stop:?}", begin(asked));
+                    let mut rig = busy_with_sounds();
+                    let out = all_of(&mut rig, &[begin(asked), stop.clone()]);
+                    for n in sounds {
+                        assert!(!is_told_to_begin(&out, *n), "{what}: {n} is heard");
+                        assert!(!rig.state(*n).is_active(), "{what}");
+                    }
+                    let mut rig = busy_with_sounds();
+                    let out = all_of(&mut rig, &[stop.clone(), begin(asked)]);
+                    let heard = sounds.iter().any(|n| is_told_to_begin(&out, *n));
+                    assert!(heard, "{what}: asked for after the stop");
+                }
+                let mut rig = busy_with_sounds();
+                let out = all_of(&mut rig, &[begin(1001), stop.clone()]);
+                assert!(is_told_to_begin(&out, 1001), "{stop:?}: a cue beside it");
+            }
+        }
+    }
+    // The group plays on without the child that was stopped.
+    for stop in stops_of(1003) {
+        let mut rig = busy_with_sounds();
+        all_of(&mut rig, &[start(1002), stop.clone()]);
+        let runs = [1003, 1004].map(|n| rig.state(n).is_active());
+        assert_eq!(runs, [false, true], "{stop:?}");
+    }
+}
+
+/// A stop of the show alone, as incoming timecode gives, leaves an audition's start.
+#[test]
+fn a_stop_in_the_show_takes_no_start_of_an_audition_with_it() {
+    let audition = Input::AuditionStart { cue: id(1000) };
+    for stop in stops_of(1000).into_iter().chain([
+        Input::Pause { cue: id(1000) },
+        Input::StopAll,
+        Input::Panic,
+    ]) {
+        let stop = Input::InShow(Box::new(stop));
+        let mut rig = busy_with_sounds();
+        all_of(&mut rig, &[audition.clone(), stop.clone()]);
+        assert!(rig.engine.is_auditioning(id(1000)), "{stop:?}");
+    }
+}
+
+/// What a pause does not undo has its turn behind one: a load stands, a stop stops a cue that would play
+/// on with the resume, and so does the release of a key held to play it.
+#[test]
+fn a_pause_takes_only_starts_with_it() {
+    let it = id(1000);
+    for pause in [Input::Pause { cue: it }, Input::PauseAll] {
+        let mut rig = busy_with_sounds();
+        all_of(
+            &mut rig,
+            &[Input::Load { cue: it, time: 1.0 }, pause.clone()],
+        );
+        assert_eq!(rig.state(1000), CueState::Loaded, "{pause:?}");
+
+        let mut rig = busy_with_sounds();
+        let out = all_of(&mut rig, &[Input::Start { cue: it }, pause.clone()]);
+        assert!(!is_told_to_begin(&out, 1000), "{pause:?}");
+
+        let mut rig = busy_beside(Some(1000));
+        let held = &mut rig.ws.cue_lists[1].cues[0];
+        (held.second_trigger, held.second_trigger_on_release) = (SecondTrigger::HardStop, true);
+        rig.engine.model_changed();
+        all_of(
+            &mut rig,
+            &[Input::TriggerReleased { cue: it }, pause.clone()],
+        );
+        assert_eq!(rig.state(1000), CueState::Idle, "{pause:?}");
+    }
+    // Resumed and paused again before the resume had its turn: not heard in between.
+    let mut rig = busy_beside(Some(1000));
+    rig.engine.handle(&rig.ws, Input::Pause { cue: it }, 11);
+    let pause = Input::Pause { cue: it };
+    let out = all_of(&mut rig, &[Input::Resume { cue: it }, pause]);
+    assert!(!is_told_to_begin(&out, 1000));
+    assert_eq!(rig.state(1000), CueState::Paused);
+}
+
+/// Reset All between the two ends of one event leaves none open: a cue it had started starts again.
+#[test]
+fn a_reset_of_everything_in_the_middle_of_an_event_leaves_no_event_open() {
+    let start = Input::Start { cue: id(1000) };
+    let mut rig = busy_with_sounds();
+    let event = [
+        Input::EventBegins,
+        start.clone(),
+        Input::Go { list: list() },
+    ];
+    for input in event {
+        rig.engine.handle(&rig.ws, input, 11);
+    }
+    // The start is carried out, the end of the event waits.
+    while !rig.state(1000).is_active() {
+        rig.engine.handle(&rig.ws, Input::Tick, 12);
+    }
+    all_of(&mut rig, &[Input::EventEnds, Input::ResetAll]);
+    rig.engine.handle(&rig.ws, Input::Go { list: list() }, 1013);
+    all_of(&mut rig, &[start]);
+    assert_eq!(rig.state(1000), CueState::Running);
 }

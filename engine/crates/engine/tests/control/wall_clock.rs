@@ -675,18 +675,28 @@ fn a_lists_own_time_is_a_go_on_it() {
 
 /// A list whose time of day was slept through stays in Warnings until it is started: a Start cue aimed at
 /// it does that as a GO there would, an audition of that Start does not; whether the cue standing by
-/// plays on, is over at once or is broken.
+/// plays on, is over at once, is broken or is skipped, as it does for an operator's GO.
 #[test]
 fn a_cue_aimed_at_a_list_makes_up_for_the_lists_missed_time() {
     let broken = audio(9, std::path::Path::new("none.wav"), 0).kind;
-    for standing in [CueKind::Wait { duration: 9000.0 }, CueKind::Memo, broken] {
-        let plays_on = matches!(standing, CueKind::Wait { .. });
+    let long = CueKind::Wait { duration: 9000.0 };
+    for (standing, skipped) in [
+        (long.clone(), false),
+        (CueKind::Memo, false),
+        (broken, false),
+        (long, true),
+    ] {
+        let plays_on = matches!(standing, CueKind::Wait { .. }) && !skipped;
         let mut ws = workspace(vec![]);
         let mut other = ws.cue_lists[0].clone();
         other.id = openlab_core::CueListId(Uuid::from_u128(0x11_0000));
         other.cues = (51..=53).map(|n| cue(n, standing.clone())).collect();
+        for cue in other.cues.iter_mut().take(usize::from(skipped)) {
+            (cue.armed, cue.skip_if_disarmed) = (false, true);
+        }
         other.settings.triggers.wall_clock = clocked(9, 0, 0);
-        let target = Some(other.id.as_target());
+        let list = other.id;
+        let target = Some(list.as_target());
         ws.cue_lists[0].cues = vec![cue(1, CueKind::Start { target })];
         ws.cue_lists.push(other);
         let now = hms(MONDAY, 8, 59, 0);
@@ -694,6 +704,13 @@ fn a_cue_aimed_at_a_list_makes_up_for_the_lists_missed_time() {
         at(&mut s, &clock, now + 600, 0);
         assert_eq!(notices(&mut s, "wall_clock_missed"), [None]);
         for (audition, left) in [(true, true), (false, false)] {
+            if skipped {
+                // The audition's GO moved the playhead on.
+                let cue = Some(id(51));
+                s.transport(TransportAction::SetPlayhead { list, cue });
+                s.run(BLOCK);
+                s.take_outbound();
+            }
             s.transport(TransportAction::Start {
                 cue: id(1),
                 audition,
@@ -702,7 +719,11 @@ fn a_cue_aimed_at_a_list_makes_up_for_the_lists_missed_time() {
             let list = listed(&s.take_outbound());
             let missed = |w: &WireWarning| matches!(w, WireWarning::Notice { code, .. } if code == "wall_clock_missed");
             if let Some(list) = list {
-                assert_eq!(list.iter().any(missed), left, "{standing:?} {audition}");
+                assert_eq!(
+                    list.iter().any(missed),
+                    left,
+                    "{standing:?} {skipped} {audition}"
+                );
             } else {
                 assert!(left, "the list is told as it changes: {standing:?}");
             }
