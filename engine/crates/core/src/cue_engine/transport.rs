@@ -94,6 +94,9 @@ impl CueEngine {
         self.panic_previews(None, cx);
         self.panic = None;
         self.silence_tails(|_, t| t.fading || how == StopHow::Cut, None, cx);
+        if self.slots.is_empty() {
+            return;
+        }
         self.with_ducks_held(cx, |e, cx| {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
@@ -320,8 +323,12 @@ impl CueEngine {
     /// Pause All: pauses every active cue, groups before their children (as Pause does), and
     /// every preview (QLab check V4).
     pub(super) fn pause_all(&mut self, cx: &mut Ctx) {
-        for cue in Self::trees(cx).into_iter().flatten() {
-            self.pause_one(cue, cx);
+        // With nothing left to pause (asked for again) the walk of every cue is skipped.
+        let plays = |slot: &Slot| matches!(slot, Slot::Active(run) if run.paused_at.is_none());
+        if self.slots.values().any(plays) {
+            for cue in Self::trees(cx).into_iter().flatten() {
+                self.pause_one(cue, cx);
+            }
         }
         self.pause_previews(cx);
     }
