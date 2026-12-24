@@ -7629,6 +7629,40 @@ fn a_patch_never_mapped_says_it_has_no_device_until_one_comes_and_is_mapped_to_i
     assert!(first_nonzero(&s.device_channel(DEV, 0)).is_some());
 }
 
+/// With no output device the show's waits run on the wall clock, which on Windows counts on while the
+/// computer sleeps. Asleep, a show stands as it does on a device: a wait goes on where it was, and
+/// nothing that follows it starts by itself as the computer wakes, a GO being the first thing heard.
+#[test]
+fn a_computer_that_slept_with_no_output_device_wakes_with_its_waits_where_they_were() {
+    let mut first = cue(1, CueKind::Wait { duration: 10.0 });
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut s = no_device_show(vec![
+        first,
+        cue(2, CueKind::Wait { duration: 10.0 }),
+        cue(3, CueKind::Wait { duration: 10.0 }),
+    ]);
+    let second = u64::from(RATE);
+    start(&mut s, 1);
+    s.play(5 * second);
+    let before = s.control().rendered();
+    // Its lid is shut for an hour, and a cue started as it opens.
+    s.advance(Duration::from_secs(3600));
+    start(&mut s, 3);
+    assert_eq!(s.control().rendered(), before);
+    s.play(second);
+    let states = |s: &mut DeviceShow| [1, 2, 3].map(|n| s.control().engine().state(id(n)));
+    assert_eq!(
+        states(&mut s),
+        [CueState::Running, CueState::Idle, CueState::Running]
+    );
+    s.play(5 * second);
+    assert_eq!(
+        states(&mut s),
+        [CueState::Idle, CueState::Running, CueState::Running],
+        "ten seconds awake"
+    );
+}
+
 /// Started with no device, the engine opens the device chosen in settings when it comes, not
 /// another one listed before it; a device that cannot run at the show's rate is never opened as
 /// the main output, and the engine says why once.
