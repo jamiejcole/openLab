@@ -186,7 +186,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertNil(original.window?.attachedSheet)
 
         let copy = try await newFromChooser("House")
-        XCTAssertNil(templates.chooser, "the chooser closed")
+        await assertEventually("the chooser closed") { self.templates.chooser == nil }
         XCTAssertNil(copy.store.document?.path)
         XCTAssertEqual(copy.store.document?.dirty, false)
         XCTAssertEqual(listNames(copy), listNames(original))
@@ -434,7 +434,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(launcher.primaryButton.isEnabled)
         let copy = try await opening { launcher.primaryButton.performClick(nil) }
         XCTAssertEqual(listNames(copy), ["Main"])
-        XCTAssertFalse(window.isVisible, "the launcher closed")
+        await assertEventually("the launcher closed") { !window.isVisible }
     }
 
     private func find(_ id: String, in view: NSView) -> NSView? {

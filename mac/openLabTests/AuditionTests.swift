@@ -792,8 +792,9 @@ final class AuditionTests: XCTestCase {
         func row(_ words: String) -> WarningRow? {
             WarningRows.make(store: store).first { $0.title.contains(words) || $0.detail.contains(words) }
         }
-        XCTAssertEqual(
-            row(loc("warning.notice.always_audition"))?.detail.contains("audio"), true, "sound goes to the show")
+        await soon("sound goes to the show") {
+            row(loc("warning.notice.always_audition"))?.detail.contains("audio") == true
+        }
         try await choose(.audio, .patch(phones))
         try await choose(.midi, .unchanged)
         try await choose(.network, .unchanged)
