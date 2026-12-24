@@ -24,7 +24,14 @@ impl Doc {
 
     /// Nor can notes and flags, which View alone allows in another computer's show.
     pub fn notes_locked(&self) -> bool {
-        self.show_mode() || self.lacks(CollabRight::View).is_some()
+        self.show_mode_there() || self.lacks(CollabRight::View).is_some()
+    }
+
+    /// The show is in Show Mode, by its document or by the rights that holds back: the two are told
+    /// one after the other, and what is said between them is to be right too.
+    pub fn show_mode_there(&self) -> bool {
+        let remote = self.store.remote.as_ref();
+        self.show_mode() || remote.is_some_and(|r| r.given.is_some())
     }
 
     /// Why no cue can be edited here; `None`: they can, as ever in a show of ours.
@@ -52,7 +59,7 @@ impl Doc {
             ErrorCode::NeedsEdit => self.edit_refusal() == Some(code),
             ErrorCode::NeedsControl => self.control_refusal() == Some(code),
             ErrorCode::NoAccess => self.lacks(CollabRight::View).is_some(),
-            ErrorCode::ShowModeViewOnly => self.show_mode() && !self.link_down(),
+            ErrorCode::ShowModeViewOnly => self.show_mode_there() && !self.link_down(),
             _ => true,
         }
     }
@@ -79,12 +86,14 @@ impl Doc {
             return Some(ErrorCode::HostUnreachable);
         }
         let rights = self.store.remote.as_ref()?.rights;
-        if rights.allows(right) {
+        // Rights told before the mode are no longer in force.
+        let held_back = right != CollabRight::View && self.show_mode_there();
+        if rights.allows(right) && !held_back {
             return None;
         }
         Some(match right {
             CollabRight::View => ErrorCode::NoAccess,
-            _ if self.show_mode() => ErrorCode::ShowModeViewOnly,
+            _ if held_back => ErrorCode::ShowModeViewOnly,
             CollabRight::Edit => ErrorCode::NeedsEdit,
             CollabRight::Control => ErrorCode::NeedsControl,
         })
@@ -109,7 +118,7 @@ impl Doc {
         match message_class(message, self.store.workspace()).right() {
             None => Some(ErrorCode::HostOnly),
             // In Show Mode the notes are locked too, as they are on the show computer.
-            Some(CollabRight::View) if self.show_mode() && is_edit(message) => {
+            Some(CollabRight::View) if self.show_mode_there() && is_edit(message) => {
                 Some(ErrorCode::ShowModeViewOnly)
             }
             Some(right) => self.lacks(right),

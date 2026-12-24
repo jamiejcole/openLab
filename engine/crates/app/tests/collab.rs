@@ -3005,6 +3005,57 @@ fn settings_5_show_mode_locks_them_at_once_with_a_value_half_typed() {
     assert_eq!(panic_time(&pair.booth), was);
 }
 
+/// The mode and the rights it holds back are told one after the other: whichever comes first, and
+/// whichever goes first, the page is locked and says Show Mode, never that Edit is missing.
+#[test]
+fn settings_5_the_reason_is_show_mode_whichever_is_told_first() {
+    let mut pair = Pair::joined(true, true);
+    settings(&mut pair.laptop, Page::General);
+    let l = &mut pair.laptop;
+    let panic = strings::settings::PANIC_TIME;
+    let all = l.doc().store.remote.clone().unwrap();
+    let mut held = all.clone();
+    held.given = Some(all.rights);
+    held.rights = CollabRights {
+        view: true,
+        edit: false,
+        control: false,
+    };
+    let off = l.store().document.clone();
+    let mut on = off.clone();
+    on.show_mode = true;
+    let mode = |document: &openlab_core::protocol::DocumentState| ServerMessage::Document {
+        document: document.clone(),
+    };
+    let rights = |state: &RemoteShowState| ServerMessage::RemoteShow {
+        state: Box::new(state.clone()),
+    };
+    let key = l.window().key;
+    // What is told, and whether the page can be used after it.
+    for (message, free) in [
+        (rights(&held), false),
+        (mode(&on), false),
+        (mode(&off), false),
+        (rights(&all), true),
+        (mode(&on), false),
+        (rights(&held), false),
+        (rights(&all), false),
+        (mode(&off), true),
+    ] {
+        l.h.state_mut()
+            .client
+            .doc_mut(key)
+            .unwrap()
+            .receive(message);
+        l.frame();
+        l.frame();
+        assert_eq!(l.enabled(Role::TextInput, panic), free);
+        assert!(!l.shows(words::settings_locked(ErrorCode::NeedsEdit)));
+        let reason = words::settings_locked(ErrorCode::ShowModeViewOnly);
+        assert_eq!(l.shows(reason), !free);
+    }
+}
+
 /// The link drops with a value half typed: it is not sent then nor when the link is back, the
 /// page greys and says why, and it can be typed again.
 #[test]
@@ -3093,6 +3144,60 @@ fn settings_7_a_device_page_names_the_show_computers_devices_and_offers_none() {
     }
     let store = pair.laptop.store_of(key).unwrap();
     assert!(store.midi_devices.is_none() && store.input_devices.is_none());
+}
+
+/// The inspector says nothing of this computer's devices as the show's: the outputs and rate a
+/// patch's device has are said where it plays, and left out in the other computer's window, which
+/// says when that device is gone.
+#[test]
+fn settings_7_the_inspector_tells_of_the_show_computers_device_and_not_of_this_ones() {
+    let mut pair = Pair::joined(true, false);
+    let list = pair.booth.window().list;
+    let cue = openlab_app::cues::new_cue("audio", pair.booth.store().workspace(), None).unwrap();
+    let id = cue.id;
+    let at = openlab_core::Position {
+        list,
+        parent: None,
+        index: 0,
+    };
+    pair.booth.edit(Command::AddCue {
+        at,
+        cue,
+        auto_number: true,
+    });
+    pair.until("the cue", |_, l| l.store().cue(id).is_some());
+    for s in [&mut pair.booth, &mut pair.laptop] {
+        let key = s.window().key;
+        s.h.state_mut().window_mut(key).unwrap().selection.set(id);
+        s.settle();
+        let tab = s.by_role(Role::Tab, "I/O").unwrap();
+        s.click_at(tab, NONE);
+        s.settle();
+    }
+    pair.booth.until("said where it plays", |b| {
+        b.advance(0.1);
+        b.shows("2 outputs, 48 kHz")
+    });
+    pair.laptop.settle();
+    assert!(pair.laptop.shows(strings::EDIT_PATCH), "its tab is shown");
+    assert!(!pair.laptop.shows(strings::OUTPUT_FORMAT));
+
+    // That its device is gone there is said on both.
+    let request = Request::StorePatchMapping {
+        patch: pair.booth.store().workspace().patches[0].id,
+        mapping: openlab_core::PatchMapping {
+            device: "Gone".into(),
+            channels: vec![0, 1],
+            system: false,
+        },
+    };
+    let key = pair.booth.window().key;
+    pair.booth.h.state_mut().client.tell(key, request);
+    pair.until("it is not connected", |b, l| {
+        [b, l]
+            .iter()
+            .all(|s| s.shows(strings::OUTPUT_FORMAT_NOT_CONNECTED))
+    });
 }
 
 /// The pages about the show computer itself are greyed with the reason, and its passcodes are not

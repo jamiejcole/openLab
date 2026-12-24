@@ -899,8 +899,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// This Mac's audio devices. In another computer's show they are not asked for: that show never plays on them.
     func listDevices() async -> Result<OkBody, EngineError> {
-        await client.send { .request(id: $0, .listDevices) }
+        guard !isRemote else { return .failure(.engine(code: .hostOnly, message: "")) }
+        return await client.send { .request(id: $0, .listDevices) }
     }
 
     /// The port this workspace listens on for OSC and whether it is open.

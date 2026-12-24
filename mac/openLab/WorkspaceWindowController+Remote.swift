@@ -84,7 +84,7 @@ extension WorkspaceWindowController {
         }
         dropUntrueRefusals()
         remoteStrip.show(store.remote)
-        let rights = RemoteText.rights(store.remote, showMode: store.document?.showMode == true)
+        let rights = RemoteText.rights(store.remote, showMode: store.isShowModeThere)
         footer.showRemote(rights + (store.locksPlayhead ? loc("collab.following") : ""))
         refreshTitle()
     }

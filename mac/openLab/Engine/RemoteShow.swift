@@ -19,6 +19,10 @@ extension WorkspaceStore {
     /// The show computer cannot be reached, or has not said yet what is allowed: what is shown is what it last was.
     var isLinkDown: Bool { isRemote && remote?.link != .connected }
 
+    /// The show is in Show Mode, by its document or by the rights that holds back: the two are told one after
+    /// the other, and what is said between them is to be right too.
+    var isShowModeThere: Bool { document?.showMode == true || remote?.given != nil }
+
     /// Why no cue can be edited here; nil: they can, as ever in a show of ours.
     var editRefusal: ErrorCode? { refusal(lacking: .needsEdit) { $0.edit } }
 
@@ -28,7 +32,7 @@ extension WorkspaceStore {
     /// Why a cue's notes and flag cannot be changed here, which View alone allows; nil: they can. In Show
     /// Mode they are locked, as they are on the show computer.
     var noteRefusal: ErrorCode? {
-        guard isRemote, document?.showMode != true else { return isRemote ? .showModeViewOnly : nil }
+        guard isRemote, !isShowModeThere else { return isRemote ? .showModeViewOnly : nil }
         return refusal(lacking: .noAccess) { $0.view }
     }
 
@@ -36,8 +40,9 @@ extension WorkspaceStore {
         guard isRemote else { return nil }
         // Before the first `remote_show` nothing is known to be allowed.
         guard let remote, remote.link == .connected else { return .hostUnreachable }
-        if has(remote.rights) { return nil }
-        return document?.showMode == true ? .showModeViewOnly : code
+        // Rights told before the mode are no longer in force. View alone stays.
+        if code != .noAccess, isShowModeThere { return .showModeViewOnly }
+        return has(remote.rights) ? nil : code
     }
 
     /// True with a reason, which the window then says; false with none.
@@ -61,7 +66,7 @@ extension WorkspaceStore {
         if code == .needsEdit { return editRefusal == code }
         if code == .needsControl { return controlRefusal == code }
         if code == .noAccess { return noteRefusal == code }
-        if code == .showModeViewOnly { return document?.showMode == true && !isLinkDown }
+        if code == .showModeViewOnly { return isShowModeThere && !isLinkDown }
         return true
     }
 

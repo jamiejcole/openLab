@@ -1789,6 +1789,38 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(panicTime(host), was)
     }
 
+    /// The mode and the rights it holds back are told one after the other: whichever comes first, and whichever
+    /// goes first, the page is locked and says Show Mode, never that Edit is missing.
+    func testSettings5TheReasonIsShowModeWhicheverIsToldFirst() async throws {
+        let (_, remote) = try await joined(edit: true, control: true)
+        let sc = await settings(remote, .general)
+        let mode = { (on: Bool) -> String in
+            """
+            {"type": "document", "document": {"path": null, "dirty": false, "can_undo": false, "can_redo": false,
+            "show_mode": \(on)}}
+            """
+        }
+        let rights = { (held: Bool) -> String in
+            let given = held ? #", "given": {"view": true, "edit": true, "control": true}"# : ""
+            return """
+                {"type": "remote_show", "state": {"host": "Booth", "address": "127.0.0.1:53100",
+                "rights": {"view": true, "edit": \(!held), "control": \(!held)}\(given),
+                "link": {"type": "connected"}}}
+                """
+        }
+        // What is told, and whether the page can be used after it.
+        let told: [(String, Bool)] = [
+            (rights(true), false), (mode(true), false), (mode(false), false), (rights(false), true),
+            (mode(true), false), (rights(true), false), (rights(false), false), (mode(false), true),
+        ]
+        for (step, (message, free)) in told.enumerated() {
+            try receive(remote.store, message)
+            XCTAssertEqual(sc.panicField.isEnabled, free, "step \(step)")
+            let line = loc(free ? "collab.settings.disk" : "collab.settings.locked.showMode")
+            XCTAssertEqual(sc.messageLabel.stringValue, line, "step \(step)")
+        }
+    }
+
     func testSettings6ALostLinkSendsNothingHalfTypedThenOrLater() async throws {
         let (host, remote) = try await joined(edit: true, control: true)
         let was = panicTime(host)
@@ -1845,6 +1877,33 @@ final class RemoteShowTests: XCTestCase {
                 if case .request(_, .listDevices) = message { return doc != nil }
                 return false
             }, "this Mac's devices are never asked for the show")
+    }
+
+    /// The inspector gives no outputs of this Mac's device to the show's patch, and says when the show
+    /// computer's is gone.
+    func testSettings7TheInspectorTellsOfTheShowComputersDeviceAndNotOfThisOnes() async throws {
+        let (host, remote) = try await joined(edit: true)
+        host.cueList.selectAsUser([intro])
+        remote.cueList.selectAsUser([intro])
+        await assertEventually("the inspectors show the cue") {
+            host.inspector.cue?.id == self.intro && remote.inspector.cue?.id == self.intro
+        }
+        for inspector in [host.inspector, remote.inspector] {
+            inspector.tabView.selectTabViewItem(withIdentifier: "io")
+        }
+        let here = remote.inspector.videoIO.outputFormatLabel
+        await assertEventually("said where it plays") {
+            !host.inspector.videoIO.outputFormatLabel.stringValue.isEmpty
+        }
+        await assertEventually("read here") { remote.inspector.patchDevices?.isEmpty == false }
+        XCTAssertEqual(here.stringValue, "")
+        XCTAssertTrue(remote.inspector.deviceChannels.isEmpty)
+        let patch = try XCTUnwrap(host.store.model?.patches.first?.id)
+        let stored = await host.store.storePatchMapping(patch, PatchMapping(device: "Gone", channels: [0, 1]))
+        guard case .success = stored else { return XCTFail("\(stored)") }
+        await assertEventually("it is not connected") {
+            here.stringValue == loc("inspector.io.outputFormatNotConnected")
+        }
     }
 
     func testSettings8TheShowComputersOwnPagesAreGreyedAndNoPasscodeComes() async throws {

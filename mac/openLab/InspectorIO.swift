@@ -501,6 +501,8 @@ extension InspectorViewController {
             label.textColor = .secondaryLabelColor
             return
         }
+        // The outputs and rate of another computer's device are not told, and this Mac's are not its.
+        if store.isRemote { return }
         let channels =
             open.flatMap { $0.channels > 0 ? Int($0.channels) : nil } ?? device.flatMap { deviceChannels[$0] }
         let rate = open.flatMap { $0.sampleRate > 0 ? $0.sampleRate : nil }
