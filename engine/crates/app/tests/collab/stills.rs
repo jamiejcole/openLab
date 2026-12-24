@@ -60,7 +60,7 @@ impl Pair {
     /// A show on Booth, joined from Laptop with View alone, both with a stage host.
     fn with_pictures() -> Self {
         let (mut pair, address, code) = Self::to_join();
-        pair.join(&address, &code, false, false);
+        pair.join_at(&address, &code, false, false);
         pair
     }
 
@@ -510,7 +510,7 @@ fn flow_8_a_link_dropped_on_the_way_leaves_no_half_picture() {
     let (mut pair, address, code) = Pair::to_join();
     let cable = Cable::default();
     let near = cable.to(&address);
-    pair.join(&near, &code, false, false);
+    pair.join_at(&near, &code, false, false);
     let picture = pair.large_file("moon.png");
     pair.add_video(10, "moon.png");
     pair.until_read(10..=10);
@@ -569,7 +569,7 @@ fn flow_10_on_a_slow_link_go_and_stop_wait_for_no_picture() {
     let (mut pair, address, code) = Pair::to_join();
     let cable = Cable::default();
     let near = cable.to(&address);
-    pair.join(&near, &code, false, true);
+    pair.join_at(&near, &code, false, true);
     let picture = pair.large_file("moon.png");
     pair.add_video(10, "moon.png");
     pair.until_read(10..=10);

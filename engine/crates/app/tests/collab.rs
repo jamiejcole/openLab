@@ -235,12 +235,12 @@ impl Pair {
     fn join(self, edit: bool, control: bool) -> Self {
         let mut pair = self;
         let (address, code) = pair.share();
-        pair.join(&address, &code, edit, control);
+        pair.join_at(&address, &code, edit, control);
         pair
     }
 
     /// Laptop joins there with these rights.
-    fn join(&mut self, address: &str, code: &str, edit: bool, control: bool) {
+    fn join_at(&mut self, address: &str, code: &str, edit: bool, control: bool) {
         let pair = self;
         pair.connect(address, code);
         pair.until("the remote window", |_, l| {
