@@ -164,7 +164,10 @@ fn said(s: &Screen, title: &str) -> String {
     let own = labels
         .filter_map(|l| {
             let rest = l.strip_prefix(title)?;
-            (rest.is_empty() || rest.starts_with(", ")).then(|| rest.replace(", standing by", ""))
+            // What follows a semicolon is what the cue is, whatever it does.
+            let (state, _) = rest.split_once(';')?;
+            (state.is_empty() || state.starts_with(", "))
+                .then(|| state.replace(", standing by", ""))
         })
         .next();
     own.unwrap_or_else(|| panic!("no row for {title}"))
@@ -708,8 +711,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
 {
     let mut s = show();
     let go_hint = |s: &Screen| {
-        let go = strings::action(Action::Go);
-        let node = s.h.get_by_role_and_label(Role::Button, go);
+        let node = s.go_button();
         node.accesskit_node().value().is_some()
     };
     assert!(!go_hint(&s) && !go_is_blue(&s));
@@ -1289,9 +1291,7 @@ fn go_is_blue(s: &Screen) -> bool {
 
 /// The GO button reads as auditioning.
 fn go_auditions(s: &Screen) -> bool {
-    let go = strings::action(Action::Go);
-    let node = s.h.get_by_role_and_label(Role::Button, go);
-    node.accesskit_node().value().is_some()
+    s.go_button().accesskit_node().value().is_some()
 }
 
 /// GO pressed right after Always Audition is ticked, with an engine too busy to have answered,

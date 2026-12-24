@@ -25,8 +25,8 @@ use openlab_core::protocol::{
 use openlab_core::stage_link::{EffectsState, FromStage, LINK_VERSION, ToStage, encode};
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
-    BlendMode, Command, Cue, CueKind, CueProperty, CueState, Effect, EffectId, Effects, Medium,
-    PictureLook, PictureRamp, Stage, StageId, Workspace,
+    BlendMode, Command, ContinueMode, Cue, CueKind, CueProperty, CueState, Effect, EffectId,
+    Effects, Medium, PictureLook, PictureRamp, Stage, StageId, Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -35,10 +35,14 @@ use serde_json::json;
 use uuid::Uuid;
 
 /// The stand-in: `$1` is a directory holding its `hello` answer and what it says next (`say`).
+/// Each says its own pid for the 7 there, so a test sees that another is up though both its
+/// going and the next one's `hello` are read at once. On Windows `$$` is the shell's own count,
+/// not the system's pid, which stands under it in `/proc`.
 pub(crate) const HOST: &str = r#"
+me=$$; [ -r "/proc/$$/winpid" ] && read -r me < "/proc/$$/winpid"
 while IFS= read -r line; do
   case "$line" in
-    '{"type":"hello"'*) cat "$1/hello" ;;
+    '{"type":"hello"'*) sed "s/\"pid\":7,/\"pid\":$me,/" "$1/hello" ;;
     '{"type":"load"'*) id=${line#*'"picture":'}
       printf '{"type":"picture_opened","picture":%s}\n' "${id%%,*}" ;;
     '{"type":"ping"'*) seq=${line#*'"seq":'}
@@ -50,8 +54,8 @@ while IFS= read -r line; do
 done
 "#;
 
-struct Rig {
-    s: OfflineShow,
+pub(crate) struct Rig {
+    pub(crate) s: OfflineShow,
     gate: WriterGate,
     clock: HandClock,
     dir: tempfile::TempDir,
@@ -229,7 +233,7 @@ fn since_hello(gate: &WriterGate) -> Vec<ToStage> {
 impl Rig {
     /// A show of `cues` with a stage host whose `hello` says whether it draws effects, and that
     /// (if it does) it has built them.
-    fn new(cues: Vec<Cue>, draws: bool) -> Self {
+    pub(crate) fn new(cues: Vec<Cue>, draws: bool) -> Self {
         let built = status(None, EffectsState::Drawn, None);
         Self::saying(cues, draws, if draws { &built } else { "" })
     }
@@ -338,14 +342,40 @@ impl Rig {
         Picture::last_played(&self.sent())
     }
 
-    fn edit(&mut self, n: u128, property: CueProperty) {
+    /// Per picture, in the order they were loaded: each play and pause, as its sample and the
+    /// frames into the action then.
+    pub(crate) fn plays_and_pauses(&mut self) -> Vec<Vec<(u64, u64)>> {
+        let mut told: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
+        for m in self.sent() {
+            let (ToStage::Play {
+                picture,
+                at,
+                action,
+                ..
+            }
+            | ToStage::Pause {
+                picture,
+                at,
+                action,
+                ..
+            }) = m
+            else {
+                continue;
+            };
+            let into = (action * f64::from(RATE)).round() as u64;
+            told.entry(picture).or_default().push((at, into));
+        }
+        told.into_values().collect()
+    }
+
+    pub(crate) fn edit(&mut self, n: u128, property: CueProperty) {
         self.command(Command::SetCueProperty {
             id: id(n),
             property,
         });
     }
 
-    fn command(&mut self, command: Command) {
+    pub(crate) fn command(&mut self, command: Command) {
         let rid = self.s.request_id();
         let replies = self.s.send(ClientMessage::Command {
             id: rid,
@@ -386,7 +416,7 @@ impl Rig {
             .collect()
     }
 
-    fn state(&self, n: u128) -> CueState {
+    pub(crate) fn state(&self, n: u128) -> CueState {
         self.s.control().engine().state(id(n))
     }
 }
@@ -1385,4 +1415,189 @@ fn a_stop_as_a_movies_sound_changes_voice_silences_it() {
             assert_eq!(on, None, "{blocks} blocks after, paused {paused}");
         }
     }
+}
+
+/// Two movies started together, the second a part of a block after the first, as soon as a slow
+/// file is read, and paused in that very block: the second's sound is held on its start, still
+/// ahead, and the first's with it, so both pictures stand there too, and pictures and sounds go on
+/// together, after a while or in the same block.
+#[test]
+fn a_pause_in_a_movies_first_block_holds_picture_and_sound_on_one_sample() {
+    let ahead = 40;
+    let rig = || {
+        let mut first = video_cue(1, &movie(), json!([]));
+        first.continue_mode = ContinueMode::AutoContinue;
+        first.post_wait = secs(ahead);
+        let mut rig = Rig::new(vec![first], true);
+        rig.s.wait_for_pictures(false);
+        let slow = movie();
+        gate(&slow);
+        let mut cue = video_cue(2, &slow, json!([]));
+        cue.kind.levels_mut().unwrap().crosspoints[0].output = 1;
+        let at = openlab_core::Position {
+            list: list_id(),
+            parent: None,
+            index: 1,
+        };
+        rig.command(Command::AddCue {
+            at,
+            cue,
+            auto_number: false,
+        });
+        start(&mut rig.s, 1);
+        rig.s.run(5 * BLOCK);
+        release(&slow);
+        rig.s.settle_media();
+        // Read, opened and dated, with no block played since.
+        assert!(rig.s.wait_for(|c| c.pictures_waiting() == 0));
+        rig
+    };
+    let mut unpaused = rig();
+    let began = unpaused.s.now();
+    unpaused.s.run(20 * BLOCK);
+    let unpaused = unpaused.s.channel(0);
+    for blocks in [5, 0] {
+        let mut rig = rig();
+        assert_eq!(rig.s.now(), began);
+        rig.s.transport(TransportAction::PauseAll);
+        rig.s.run(blocks * BLOCK);
+        rig.s.transport(TransportAction::ResumeAll);
+        rig.s.run(20 * BLOCK);
+        let told = rig.plays_and_pauses();
+        let held = began + ahead;
+        let on = held.max(began + blocks * BLOCK);
+        let first = vec![(began, 0), (held, ahead), (on, ahead)];
+        let second = vec![(held, 0), (held, 0), (on, 0)];
+        assert_eq!(told, [first, second], "{blocks} blocks");
+        // The sound goes on from where the picture does, the pause's fades over.
+        let heard = rig.s.channel(0);
+        let (from, was) = ((on + 200) as usize, (held + 200) as usize);
+        assert_eq!(heard[from..from + 400], unpaused[was..was + 400]);
+    }
+}
+
+/// What the operator does, in the sweep below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Did {
+    Seek,
+    Pause,
+    Resume,
+    Block,
+}
+
+/// Every order of up to `most` things done, each of them doing something: no pause of a paused
+/// show, no resume of a playing one.
+fn orders(most: usize) -> Vec<Vec<Did>> {
+    let mut all = vec![vec![]];
+    let mut from = 0;
+    for _ in 0..most {
+        let to = all.len();
+        for i in from..to {
+            let paused = (all[i].iter().rev())
+                .find(|d| matches!(d, Did::Pause | Did::Resume))
+                .is_some_and(|d| *d == Did::Pause);
+            let turn = if paused { Did::Resume } else { Did::Pause };
+            for did in [Did::Seek, turn, Did::Block] {
+                let next = [&all[i][..], &[did]].concat();
+                all.push(next);
+            }
+        }
+        from = to;
+    }
+    all
+}
+
+/// Starts both movies, does as `order` says and lets them play on: the frames their pictures are on
+/// and those their sounds are, if they differ.
+fn drift(s: &mut OfflineShow, gate: &WriterGate, order: &[Did]) -> Option<String> {
+    let told = gate.written().len();
+    gate.pause();
+    start(s, 1);
+    s.run(BLOCK);
+    gate.resume();
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0));
+    for did in order {
+        match did {
+            // Of the second alone: the first is held or goes on beside it.
+            Did::Seek => {
+                s.transport(TransportAction::Seek {
+                    cue: id(2),
+                    position: 0.25,
+                });
+            }
+            Did::Pause => {
+                s.transport(TransportAction::PauseAll);
+            }
+            Did::Resume => {
+                s.transport(TransportAction::ResumeAll);
+            }
+            Did::Block => s.run(BLOCK),
+        }
+    }
+    s.transport(TransportAction::ResumeAll);
+    // Past the crossfade of the last seek, which waits for that of the one before.
+    s.run(30 * BLOCK);
+    // The last sample heard, and the frame of each movie its picture is on then.
+    let last = s.rendered() - 1;
+    s.transport(TransportAction::HardStopAll);
+    s.run(BLOCK);
+    let mark = (1 << 52) + told as u64;
+    (s.control()).send_stage_picture(ToStage::Unload { picture: mark });
+    let mark = encode(&ToStage::Unload { picture: mark }).unwrap();
+    assert!(s.wait_for(|_| gate.written().iter().rev().any(|l| l == mark.trim_end())));
+    let mut plays: BTreeMap<u64, i64> = BTreeMap::new();
+    for line in &gate.written()[told..] {
+        let line = openlab_core::stage_link::decode_to_stage(line.as_bytes());
+        if let ToStage::Play {
+            picture, at, into, ..
+        } = line.unwrap()
+        {
+            let into = (into * f64::from(RATE)).round() as i64;
+            plays.insert(picture, into + last as i64 - at as i64);
+        }
+    }
+    let shown: Vec<i64> = plays.into_values().collect();
+    let heard: Vec<i64> = (0..2)
+        .map(|out| (s.audio()[last as usize * 2 + out] * 32768.0).round() as i64 - 1)
+        .collect();
+    (shown != heard).then(|| format!("{order:?}: {shown:?}, {heard:?}"))
+}
+
+/// Two movies started together, the second a part of a block after the first, both as soon as a
+/// slow stage host has opened them; then every order of seeks, pauses, resumes and blocks. Once all
+/// play again, each picture is on the very frame its sound is.
+#[test]
+fn a_movies_picture_is_where_its_sound_is_after_any_seeks_pauses_and_resumes() {
+    let path = file(
+        "m4a",
+        include_bytes!("../../../audio/tests/fixtures/ramp.m4a"),
+    );
+    let mut first = video_cue(1, &path, json!([]));
+    first.continue_mode = ContinueMode::AutoContinue;
+    first.post_wait = secs(40);
+    let mut second = video_cue(2, &path, json!([]));
+    second.kind.levels_mut().unwrap().crosspoints[0].output = 1;
+    let cues = vec![first, second];
+
+    let mut apart = Vec::new();
+    let orders = orders(5);
+    // A new show now and then: all that is told to a stage host is read again after each order.
+    for batch in orders.chunks(12) {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, clock) = (WriterGate::default(), HandClock::new());
+        let built = status(None, EffectsState::Drawn, None);
+        let (ws, mut c) = staged(cues.clone(), dir.path(), true, &built, &gate, &clock);
+        // Nothing stands by open, so each start waits for the stage host.
+        c.prime_cues = 0;
+        let mut s = show_with(ws, c);
+        assert!(s.wait_for(|c| c.stage_host_pid().is_some()));
+        s.wait_for_pictures(false);
+        apart.extend(batch.iter().filter_map(|order| drift(&mut s, &gate, order)));
+    }
+    let (n, of) = (apart.len(), orders.len());
+    apart.truncate(12);
+    assert!(
+        n == 0,
+        "{n} of {of} apart (order, shown, heard): {apart:#?}"
+    );
 }

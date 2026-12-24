@@ -244,6 +244,8 @@
 
 "masthead.go" = "GO";
 "masthead.go.label" = "Go";
+/* the GO button, and the cue it fires */
+"masthead.go.fires" = "%1$@: %2$@";
 "masthead.standby.none" = "No cue standing by";
 "masthead.standby.otherList" = "GO on %1$@: %2$@";
 "go.elsewhere" = "GO is on the list “%@”";
@@ -664,7 +666,8 @@
 "keymap.action.edit_post_wait" = "Edit post-wait";
 "keymap.action.cycle_continue" = "Continue mode";
 "keymap.action.toggle_flag" = "Flag or unflag";
-"keymap.action.cycle_target_type" = "Switch target type";
+"keymap.action.cycle_target_type" = "Target type";
+"keymap.action.pause_resume_selected" = "Toggle Selected Pause";
 "cuelist.target.noPatch" = "No output patch to aim at: add one in Workspace Settings > Audio.";
 "settings.tab.audio" = "Audio";
 "settings.tab.osc" = "OSC";
@@ -2327,8 +2330,9 @@
 "footer.count.listsAndCarts" = "%1$@ and %2$@";
 "masthead.preview" = "Preview";
 "cart.grid.label" = "Cart tiles";
-"cart.tile.empty" = "Empty tile";
+"cart.tile.empty" = "Empty tile, row %1$@, column %2$@";
 "cart.tile.start" = "Start this cue";
+"cart.tile.start.cue" = "Start %@";
 "edit.error.groupInCart" = "A cart cannot hold a Group cue. Put the group in a cue list and start it from the cart with a Start cue.";
 "inspector.cart.tab.grid" = "Grid Size";
 "inspector.cart.gridSize" = "Tiles in this cart:";
@@ -2434,6 +2438,7 @@
 "warning.notice.audition_output_missing" = "The audition output “{patch}” cannot be used now, so what is auditioned there is skipped. Check that its device is connected, or choose another in Workspace Settings > Audition.";
 "warning.notice.audition_output_missing.noPatch" = "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition.";
 "warning.notice.audition_failed" = "Its audition did not start or ended early. The show was not touched.";
+"warning.notice.audition_overloaded" = "Its audition was ended: the graphics card cannot keep up with the show and its picture beside it. The show was not touched. You can audition it again.";
 /* Collaboration (NET-06): shows shared with and joined on other computers. */
 "menu.file.connect" = "Connect to Show…";
 "launcher.connect" = "Connect to Show";
@@ -2754,3 +2759,38 @@
 "fade.effects.take" = "Take Settings from Target";
 "fade.effects.take.tip" = "Sets every effect here to what the target’s has now. The ticks stay as they are.";
 "fade.effects.gone" = "no longer on the target";
+
+/* What a screen reader says of a cue's row or tile, and is told */
+"spoken.state.loaded" = "loaded";
+"spoken.state.preWaiting" = "in its pre-wait";
+"spoken.state.running" = "playing";
+"spoken.state.postWaiting" = "in its post-wait";
+"spoken.state.paused" = "paused";
+"spoken.state.stopping" = "stopping";
+"spoken.state.broken" = "broken";
+"spoken.standingBy" = "standing by";
+"spoken.heldBack" = "output switched off";
+"spoken.ringing" = "ringing on";
+"spoken.auditioning" = "auditioning";
+"spoken.disarmed" = "disarmed";
+"spoken.skipped" = "disarmed and skipped";
+"spoken.flagged" = "flagged";
+"spoken.flaggedInside" = "a cue inside is flagged";
+"spoken.file" = "file %@";
+"spoken.noFile" = "no file";
+"spoken.target" = "target %@";
+"spoken.noTarget" = "no target";
+"spoken.preWait" = "pre-wait %@";
+"spoken.duration" = "duration %@";
+"spoken.postWait" = "post-wait %@";
+"spoken.level" = "level %@";
+"spoken.time.hour" = "%@ hours";
+"spoken.time.hour.one" = "1 hour";
+"spoken.time.minute" = "%@ minutes";
+"spoken.time.minute.one" = "1 minute";
+"spoken.time.second" = "%@ seconds";
+"spoken.time.second.one" = "1 second";
+"spoken.showModeOn" = "Show Mode on";
+"spoken.showModeOff" = "Show Mode off";
+"spoken.broken" = "Cue broken: %1$@. %2$@";
+"spoken.manyBroken" = "%@ cues broken";

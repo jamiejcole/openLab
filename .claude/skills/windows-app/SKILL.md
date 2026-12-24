@@ -64,6 +64,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 - Network Outputs: each destination's interface is a pop-up as the Mac's, the system's choice, this computer's adapters, and a stored interface it lacks said to be missing (the engine sends by a chosen interface on Windows, macOS and Linux).
 - Cue Templates: a template's first edit makes it, as one transaction; the type list, as the Mac's, is six rows high (each whole) over the toolbox's types, and scrolls to the rest. Picking a type ends the typing for the one shown, by a screen reader's click too.
   Under it Basics, Triggers and a Group's Mode: Triggers and Mode are the inspector's own tabs drawn on the template under a fixed id (`inspector::template_tab`), their edits and typed fields made template edits. The Triggers tab's hotkey row is off there: a template keeps no hotkey (the engine refuses one) and a new cue starts without.
+- An output or input patch with no name reads as untitled (`words::shown_patch`), faintly in its name fields (`settings::patch_name`), in the patch editor's title, Copy Routing and warnings.
 - Settings rows that move have a grip (`settings::grip`, `dropped_at`). On MIDI Outputs a grip dropped with Alt held copies the patch there; Ctrl+N adds a patch on that page and on Audio Inputs, as on the Mac. A patch's name is trimmed, and cut to 32 characters in the sentence that says what uses it.
 - The patch editor (`patch_editor.rs`): name, cue outputs and device over three tabs (cue outputs with their names and effects, the routing matrix of `patch_routing.rs`, device outputs with their effects), Copy Routing (defaults or another patch, one transaction), Unmute All and Done. A crosspoint is typed after a double click; an empty or minus-only entry takes the pair out of the list, as the Mac's. A fader sends as it moves, its drag one undo step.
   - Copying another patch's routing, its defaults and Unmute All change levels, mutes, polarity, solos and crosspoints alone, on cue outputs and device outputs alike; names, effects, pairs and any field added later stay with the patch being edited (AUD-16), the same in both apps. A whole-list edit starts from the entry the patch has, never from the fields the editor knows.
@@ -349,6 +350,9 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 
 ## Shows on other computers
 - Joining one, its window, its rights and refusals, and the Collaboration page: `references/collaboration.md`, read before any change to them. A lock on editing asks `Doc::edit_locked`, not `show_mode` (which is the window's look), and `Doc::is_remote` where something is the show computer's alone.
+
+## Screen readers
+- What Narrator says of rows, tiles and GO, its notices, and the rules for anything drawn that it should read: `references/screen-reader.md`, read before a change to a row, a tile or what they are named.
 
 ## Alarm, start and end
 - The alarm is a card over each window's middle, drawn as the Mac's alert (`ui/alarm.rs`): the icon, a bold headline, the words and a Dismiss button. It is not a dialog: it takes no keys.

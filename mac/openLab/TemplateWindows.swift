@@ -174,7 +174,7 @@ final class TemplateTile: NSView {
     override func menu(for event: NSEvent) -> NSMenu? { makeMenu?() }
 
     override func accessibilityPerformPress() -> Bool {
-        guard usable else { return false }
+        guard usable, !isUnderQuestion else { return false }
         onPress?(false)
         return true
     }

@@ -6,5 +6,5 @@
 - A place out of view is refused, as no line could show it.
 - The drop works the place out again from the lists there are then, since another person may have changed them; a list deleted meanwhile goes nowhere. The place it stands at is no edit.
 - In Show Mode, and in another computer's show without Edit, no row is picked up and one already held is refused.
-- After it the tab stays scrolled where it is (`isReordered`, `drawSelection(scrolling:)`; also as any drag of a list ends): the highlight follows the list on screen to its new row without bringing that row into view (Q1955).
+- After it the tab stays scrolled where it is (`highlight` scrolls only to another list or cue than the last one, never for a new row number; also as any drag of a list ends): the highlight follows the list on screen to its new row without bringing that row into view (Q1955).
 - The list on screen, the playheads, the list GO is on and what plays are all kept by id, so none of them moves (Q1717).

@@ -743,8 +743,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     }
     if view.win.settings.route_dialog.is_some() || view.win.settings.deleting.is_some() {
         // Under what stands over the window: a press on it brings the dialog to the front.
-        let id = ui.make_persistent_id("settings blocker");
-        let behind = ui.interact(whole, id, Sense::click_and_drag());
+        let behind = crate::ui::spoken::blocker(ui, "settings blocker", whole);
         if behind.is_pointer_button_down_on() {
             to_front(ui.ctx(), view.win.key.0, Which::of(Tool::RouteEditor));
         }
@@ -1023,6 +1022,19 @@ pub(super) fn text(
     field(ui, state, name, shown, width, egui::Align::Min)
 }
 
+/// A patch's name field: [`text`] that says untitled, faintly, while it is empty.
+pub(super) fn patch_name(
+    ui: &mut Ui,
+    state: &mut State,
+    name: &str,
+    shown: &str,
+    width: f32,
+) -> Option<String> {
+    let (align, size) = (egui::Align::Min, controls::Size::Regular);
+    let hint = crate::strings::settings::UNTITLED_PATCH;
+    hinted_in(ui, &mut state.draft, name, shown, width, align, size, hint)
+}
+
 /// [`text`] with its words placed as `align` says (a number's at the right, as AppKit's).
 pub(super) fn field(
     ui: &mut Ui,
@@ -1067,12 +1079,27 @@ pub(super) fn field_in(
     align: egui::Align,
     size: controls::Size,
 ) -> Option<String> {
+    hinted_in(ui, draft, name, shown, width, align, size, "")
+}
+
+/// [`field_in`] with faint words shown while it is empty.
+#[allow(clippy::too_many_arguments)]
+fn hinted_in(
+    ui: &mut Ui,
+    draft: &mut Drafts,
+    name: &str,
+    shown: &str,
+    width: f32,
+    align: egui::Align,
+    size: controls::Size,
+    hint: &str,
+) -> Option<String> {
     let id = ui.make_persistent_id(name);
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         draft.drop_text(id);
     }
     let mut text = draft.text(id, shown);
-    let response = appkit_field(ui, &mut text, id, width, align, size);
+    let response = appkit_field(ui, &mut text, id, width, align, size, hint);
     named(&response, name, &text);
     draft.drawn(&response, text, shown)
 }
@@ -1086,7 +1113,7 @@ fn live_field(
     align: egui::Align,
 ) -> Response {
     let id = ui.make_persistent_id(name);
-    let response = appkit_field(ui, text, id, width, align, controls::Size::Regular);
+    let response = appkit_field(ui, text, id, width, align, controls::Size::Regular, "");
     named(&response, name, text);
     response
 }
@@ -1139,6 +1166,7 @@ fn appkit_field(
     width: f32,
     align: egui::Align,
     size: controls::Size,
+    hint: &str,
 ) -> Response {
     let look = view_look(ui);
     let height = size.field_height();
@@ -1160,6 +1188,7 @@ fn appkit_field(
             .frame(egui::Frame::NONE)
             .font(controls::font(size))
             .text_color(colour)
+            .hint_text(egui::RichText::new(hint).color(look.dim))
             .align(egui::Align2([align, egui::Align::Min]))
             .margin(egui::Vec2::ZERO),
     );
@@ -1491,6 +1520,7 @@ mod tests {
                     80.0,
                     egui::Align::Min,
                     controls::Size::Regular,
+                    "",
                 );
             });
         });

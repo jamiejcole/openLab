@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 32;
+pub const LINK_VERSION: u32 = 33;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -225,6 +225,16 @@ pub enum ToStage {
     /// faded until then, for good: nothing sent for it later shows it again, but it plays on, and
     /// follows its stop, as if it were seen. One sent before that is over sooner stands.
     Hush { picture: u64, at: u64, fade: u64 },
+    /// The picture, an audition's, goes without what reads a pixel's surroundings (its blur,
+    /// sharpen, bloom and shadow) to the end of its run, for the show's sake. Not answered by
+    /// `effects_status`: the engine knows.
+    ShedEffects { picture: u64 },
+    /// `beside`: auditions are drawn in windows by another stage host, on the same graphics card.
+    /// While they are, or a `guest` is on show here, a card that cannot keep up is said as
+    /// `crowded` and costs the show's pictures nothing.
+    Auditions { beside: bool },
+    /// Monitor windows are drawn ten times a second at most while `slow`, else at each frame.
+    MonitorRate { slow: bool },
     /// The picture goes now.
     Unload { picture: u64 },
     /// Test support: draw the test card for `frame` on `stage` (a 16-bit frame-number barcode
@@ -685,6 +695,12 @@ pub enum FromStage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// The graphics card cannot keep up while auditions are drawn, here or beside
+    /// (`auditions`): the engine has them give way by one step, and this is said again if that
+    /// was not enough.
+    Crowded {
+        crowd: Crowd,
+    },
     /// The answer to `check_fonts`: of the names asked, the ones this machine does not have.
     Fonts {
         checked: Vec<String>,
@@ -883,6 +899,19 @@ pub struct Display {
     /// The main display (the one with the menu bar): a new workspace's route goes there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main: bool,
+}
+
+/// How badly the graphics card fails to keep up while auditions are drawn (`crowded`), and so how
+/// far they give way for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Crowd {
+    /// For a moment so far: they are drawn at less cost, if they can be.
+    Short,
+    /// For as long as costs a cue of the show its effects: they end, if they cannot be.
+    Long,
+    /// A display has shown nothing new for a second: they end at once.
+    Starved,
 }
 
 /// How blend modes and effects are drawn (`effects_status`).
@@ -1822,6 +1851,9 @@ mod tests {
                 at: 100,
                 fade: 50,
             },
+            ToStage::ShedEffects { picture: 4 },
+            ToStage::Auditions { beside: true },
+            ToStage::MonitorRate { slow: true },
         ];
         for m in to {
             let line = encode(&m).unwrap();
@@ -1874,6 +1906,13 @@ mod tests {
                 missing: vec!["Zapfino".into()],
             },
             FromStage::MonitorClosed { stage: stage(1) },
+            FromStage::Crowded {
+                crowd: Crowd::Short,
+            },
+            FromStage::Crowded { crowd: Crowd::Long },
+            FromStage::Crowded {
+                crowd: Crowd::Starved,
+            },
             FromStage::PictureFailed {
                 picture: 3,
                 reason: "the file is damaged".into(),

@@ -54,7 +54,7 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
   - One step then goes, all is measured afresh from the draws sent after it, and so on:
   - to twice the card's time, one cue's; past that every cue's of that kind;
   - a display that skipped every frame for 1 s (`STARVED`) while the card is why (it still has a draw of that display's own from before, or needed too much, draw after draw, for 100 ms): everything of every cue. Its 3 s to failing (`SKIP_LIMIT`) then begin again, as the card still has draws with them to finish; only when something went, so never without end. A display that sleeps or was unplugged takes no effects, beside another's slow frame either.
-- The order (`load::choose`), fixed: the effects of a pixel's surroundings (`Shed::Areas`), cue by cue: auditions before the show, then the lowest cue first (stage stack, then the cue's place on it). A blend mode (`Blend`) goes only for a display that skipped for 1 s, as Normal the cue covers what is below it, and only Lighten, Screen and Add (`BlendMode::only_brightens`).
+- The order (`load::choose`), fixed: the effects of a pixel's surroundings (`Shed::Areas`), cue by cue, the lowest first (stage stack, then the cue's place on it). Nothing goes while auditions are drawn: they give way before (`auditions.md`, Too much for the graphics card). A blend mode (`Blend`) goes only for a display that skipped for 1 s, as Normal the cue covers what is below it, and only Lighten, Screen and Add (`BlendMode::only_brightens`).
 - The rule: no effect of single pixels ever goes, whatever it does, nor a blend mode that may darken. A brightness, exposure or gamma turned down, a tint to black, a key and a shutter hide things; white in Multiply over black is black, as Normal it is white. All that is left is one draw a cue at a bounded cost.
   - Blur, sharpen, bloom and shadow do go, or nothing would, and without one a colour can come out brighter: a bloom before an invert, a blurred white line, what a shadow lay on. What must not be seen is hidden with a key, a shutter or opacity, never with one of these.
 - Only cues seen on some output (opacity over 0) whose values cost something now, and only once what draws effects is built.
@@ -85,6 +85,6 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 
 ## Not proven
 - The bounds of "A graphics card that cannot keep up" on real cards: a card that slows its clock while there is little to do reports longer draws.
-- An audition window of the auditions' own stage host takes the card's time too, which the show's then sees as its own draws taking longer.
+- An audition window of the auditions' own stage host takes the card's time too, which the show's then sees as its own draws taking longer: how much longer on real cards, and that a window drawn less often gives it back.
 - The passes of blur, sharpen, bloom and shadow on Metal, and what they cost on old graphics (counted: at most 100 texels read for each pixel of the texture, whatever the radius; far fewer at wide ones).
 - On a real Windows graphics card: CI draws with WARP only.

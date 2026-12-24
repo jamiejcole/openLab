@@ -87,7 +87,7 @@ pub fn transport_key(name: &str) -> &'static str {
         "pause_all" => "Pause All",
         "resume_all" => "Resume All",
         "load_selected" => "Load Selected",
-        "pause_resume_selected" => "Pause or Resume Selected",
+        "pause_resume_selected" => "Toggle Selected Pause",
         "preview_selected" => "Preview Selected",
         "panic_selected" => "Panic Selected",
         "edit_number" => "Edit number",
@@ -99,7 +99,7 @@ pub fn transport_key(name: &str) -> &'static str {
         "edit_post_wait" => "Edit post-wait",
         "cycle_continue" => "Continue mode",
         "toggle_flag" => "Flag or unflag",
-        "cycle_target_type" => "Switch target type",
+        "cycle_target_type" => "Target type",
         "audition_go" => "Audition GO",
         "audition_preview" => "Audition Preview",
         _ => "",
@@ -1152,6 +1152,15 @@ pub fn qlab_notes_file_name(file: &str) -> String {
 
 // Audio Inputs
 pub const UNTITLED_PATCH: &str = "Untitled patch";
+
+/// A patch's name as lists and titles show it: an unnamed one reads as untitled.
+pub fn shown_patch(name: &str) -> &str {
+    if name.is_empty() {
+        UNTITLED_PATCH
+    } else {
+        name
+    }
+}
 pub const NEW_INPUT_PATCH: &str = "New Input Patch";
 pub const COL_INPUT_DEVICE: &str = "Input device";
 pub const REMOVE_INPUT_PATCH: &str = "Remove input patch";

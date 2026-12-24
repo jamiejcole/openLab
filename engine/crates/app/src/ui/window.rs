@@ -300,6 +300,8 @@ pub struct Window {
     /// What the engine said of who may join, seen, and when the join code then said runs out.
     collab_seen: u64,
     pub code_ends: Option<f64>,
+    /// The notices a screen reader is told.
+    pub(super) spoken: super::spoken::Notices,
     /// It came while a show here was in Show Mode: it opens behind, and takes no keys from it.
     pub behind: bool,
 }
@@ -397,6 +399,7 @@ impl Window {
             refused_at: f64::NEG_INFINITY,
             collab_seen: 0,
             code_ends: None,
+            spoken: super::spoken::Notices::default(),
             behind: false,
         }
     }
@@ -667,6 +670,13 @@ impl Window {
             self.inspector.open(super::inspector::Tab::Basics);
             self.inspector.focus_field = Some(field);
         }
+    }
+
+    /// Whether the list being drawn is where a screen reader's operator is: not under a question,
+    /// and of the windows drawn inside one the one with the keys.
+    pub fn lists_speak(&self, ctx: &egui::Context) -> bool {
+        let here = !ctx.embed_viewports() || self.in_list_window == self.keys_in.is_some();
+        here && !self.asking
     }
 
     pub fn selected(&self, doc: &Doc) -> Vec<CueId> {

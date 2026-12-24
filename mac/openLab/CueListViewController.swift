@@ -40,6 +40,16 @@ final class CueRowView: NSTableRowView {
     /// The parts of the group boxes that cross this row's Name cell (`GroupBoxes`).
     var boxes: [GroupBoxPart] = [] { didSet { if boxes != oldValue { needsDisplay = true } } }
     static let pointerWidth: CGFloat = 10
+    /// The row in words (`spokenRow`), asked for only by a screen reader.
+    var spoken: (() -> String)?
+
+    override func accessibilityLabel() -> String? { spoken?() ?? super.accessibilityLabel() }
+
+    /// Only a screen reader chooses a row this way: not under a question, where a click could not.
+    override func setAccessibilitySelected(_ selected: Bool) {
+        if !isUnderQuestion { super.setAccessibilitySelected(selected) }
+    }
+
     /// The grey of a related cue: apart from the selection's accent and a cue colour's tint.
     static let relatedColour = NSColor.systemGray.withAlphaComponent(0.4)
     /// The yellow of a Find match: apart from the related grey and the selection's accent.
@@ -235,6 +245,11 @@ final class CueOutlineView: NSOutlineView {
             return
         }
         super.mouseDown(with: event)
+    }
+
+    /// As a row's own `setAccessibilitySelected`.
+    override func setAccessibilitySelectedRows(_ rows: [any NSAccessibilityRow]) {
+        if !isUnderQuestion { super.setAccessibilitySelectedRows(rows) }
     }
 
     /// Empty rows always left below the last cue (QLab keeps blank rows to click on), so the list never
@@ -2546,6 +2561,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let id = NSUserInterfaceItemIdentifier("cue-row")
         let view = (outlineView.makeView(withIdentifier: id, owner: nil) as? CueRowView) ?? CueRowView()
         view.identifier = id
+        view.spoken = { [weak self, weak node] in
+            guard let self, let node else { return "" }
+            return self.spokenRow(node)
+        }
         configure(view, node)
         return view
     }
@@ -2643,12 +2662,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             } else if store.previewing.contains(node.id) {
                 let tint: NSColor = linkDown ? .secondaryLabelColor : .systemBlue
                 cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: tint)
-            } else if (cue.kindType == "network" && networkOutputDisabled)
-                || (cue.kindType == "timecode" && timecodeOutputDisabled)
-                || (cue.kindType == "midi"
-                    && midiOverrides.holdsBack(
-                        messageType: cue.raw["kind"]?["message_type"]?.stringValue ?? "voice"))
-            {
+            } else if isHeldBack(cue) {
                 // A Network cue's preview holds no state, so it never takes that slot for a preview mark.
                 cell.images[2].setAccessibilityIdentifier("cue-override")
                 cell.setImage(2, icon: .outputOverridden, label: loc("cue.outputOverridden"), tint: .systemRed)
@@ -2726,6 +2740,17 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 cell.setImage(0, icon: mode.icon, label: loc(mode.labelKey))
             }
         default: break
+        }
+    }
+
+    /// Whether an output override holds back what `cue` sends.
+    func isHeldBack(_ cue: Cue) -> Bool {
+        switch cue.kindType {
+        case "network": return networkOutputDisabled
+        case "timecode": return timecodeOutputDisabled
+        case "midi":
+            return midiOverrides.holdsBack(messageType: cue.raw["kind"]?["message_type"]?.stringValue ?? "voice")
+        default: return false
         }
     }
 

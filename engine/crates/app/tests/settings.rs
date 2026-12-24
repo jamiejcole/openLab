@@ -1248,6 +1248,30 @@ fn a_regions_corner_is_dragged_with_the_points_linked_to_it() {
     assert!(warp(&s, 0).is_none());
 }
 
+/// With Change Size open over the stage editor a screen reader's press on a tab of the editor does
+/// nothing, as a click does not; with the dialog gone it goes there.
+#[test]
+fn a_readers_press_under_the_size_dialog_leaves_the_editors_tab() {
+    let mut s = stage_editor();
+    let warping = |s: &Screen| {
+        let tab = s.h.get_by_role_and_label(Role::Tab, words::TAB_WARPING);
+        tab.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let press = |s: &mut Screen| {
+        s.h.get_by_role_and_label(Role::Tab, words::TAB_WARPING)
+            .click_accesskit();
+        s.settle();
+    };
+    s.click(words::RESIZE);
+    s.settle();
+    press(&mut s);
+    assert!(s.shows(words::RESIZE_TITLE) && !warping(&s));
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(words::RESIZE_TITLE));
+    press(&mut s);
+    assert!(warping(&s));
+}
+
 #[test]
 fn a_stages_size_is_changed_in_its_dialog() {
     let mut s = stage_editor();
@@ -1528,6 +1552,27 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     import(&mut s, words::FROM_FILE);
     s.until("the refusal", |s| s.shows(words::FILE_DAMAGED));
     assert!(!s.shows(words::IMPORT_KEYS));
+}
+
+/// Under the Import sheet a screen reader presses nothing of the window behind it, as the mouse does
+/// not; the sheet's own boxes it does.
+#[test]
+fn a_readers_press_is_the_import_sheets_alone_while_it_is_up() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    import(&mut s, words::FROM_DEFAULTS);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    let page = s.window().settings_page;
+    let midi = Page::MidiOutputs.category().name();
+    s.h.get_by_role_and_label(Role::ListItem, midi)
+        .click_accesskit();
+    s.settle();
+    assert_eq!(s.window().settings_page, page);
+    let keys = words::group(Group::Keys);
+    s.h.get_by_role_and_label(Role::CheckBox, keys)
+        .click_accesskit();
+    s.settle();
+    let import = s.window().settings.import.as_ref().unwrap();
+    assert_eq!(import.ticked.len(), 1);
 }
 
 /// The sheet's list takes the keys (SettingsImportSheet.swift:15-32): Up and Down move the row,
@@ -4265,8 +4310,7 @@ fn closing_keeps_what_is_still_typed_in_a_list_windows_cell() {
     let before = names(&s);
     let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(2)).unwrap());
     // The list window's row is the lower of the two drawn.
-    let mut at: Vec<_> = (s.h.query_all_by_label(&title)).map(|n| n.rect()).collect();
-    at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let at = common::all_at(&s, &title);
     s.click_at(at.last().unwrap().center(), NONE);
     s.settle();
     s.key(NONE, Key::Q);
@@ -4592,4 +4636,121 @@ fn preferences_lists_an_output_plugged_in_while_it_is_open() {
     s.advance(5.0);
     s.settle();
     s.until("the next reading", |s| s.shows(SECOND));
+}
+
+/// The settings window dragged to its least width, which is the Mac's.
+fn narrowed(s: &mut Screen) {
+    use openlab_app::ui::tool_window::{Tool, Which};
+    let id = eframe::egui::Id::unique(("tool window", s.window().key.0, Which::of(Tool::Settings)));
+    let frame = s.h.ctx.memory(|m| m.area_rect(id)).unwrap();
+    let corner = frame.max - egui::vec2(2.0, 2.0);
+    s.drag(corner, corner - egui::vec2(frame.width() - 808.0, 0.0));
+    s.settle();
+    let width = s.h.ctx.memory(|m| m.area_rect(id)).unwrap().width();
+    assert!((width - 808.0).abs() < 2.0, "{width}");
+}
+
+/// A patch's name has room for a few words, and one emptied says the patch is untitled: in both
+/// pages' fields, in the patch editor's field and title, among the patches to copy from and in
+/// warnings.
+#[test]
+fn a_patch_with_no_name_says_it_is_untitled_wherever_it_is_named() {
+    use openlab_app::strings::problems::Item;
+    let untitled = words::UNTITLED_PATCH;
+    let said = |s: &Screen| s.drawn().iter().filter(|(t, _)| t == untitled).count();
+    let mut s = settings(words::PAGE_AUDIO);
+    narrowed(&mut s);
+    let field = words::row_field(words::COL_NAME, 0);
+    let width = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    // The words' box inside a field 130 wide.
+    assert!(width.width() >= 117.0, "{width:?}");
+    s.click(words::NEW_PATCH);
+    s.settle();
+    for patch in s.store().workspace().patches.clone() {
+        let property = openlab_core::PatchProperty::Name {
+            value: String::new(),
+        };
+        s.edit(Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        });
+    }
+    s.settle();
+    assert_eq!(said(&s), 2, "both rows of Audio Outputs");
+    let id = s.store().workspace().patches[0].id;
+    for item in [Item::Patch(id), Item::Any(id.0)] {
+        let label = openlab_app::ui::warnings::labeler(s.store());
+        assert_eq!(label(item), untitled);
+    }
+    click_nth(&mut s, &words::patch_edit_for(""), 0);
+    assert!(s.shows(&words::patch_editor_title(untitled)));
+    assert!(said(&s) > 2, "the editor's name field");
+    s.click(words::COPY_ROUTING);
+    assert!(s.shows(&words::copy_from(untitled)));
+
+    let mut s = settings(words::PAGE_AUDIO_INPUTS);
+    s.click(words::NEW_INPUT_PATCH);
+    s.settle();
+    let id = s.store().workspace().input_patches[0].id;
+    let property = openlab_core::InputPatchProperty::Name {
+        value: String::new(),
+    };
+    s.edit(Command::SetInputPatchProperty { id, property });
+    s.settle();
+    assert_eq!(said(&s), 1, "the row of Audio Inputs");
+    let label = openlab_app::ui::warnings::labeler(s.store());
+    assert_eq!(label(Item::InputPatch(id)), untitled);
+}
+
+/// In the least window every action of the key map is named on one line, as on the Mac, its key
+/// taken off by a small cross.
+#[test]
+fn the_key_map_names_each_action_on_one_line() {
+    let mut s = settings(words::PAGE_KEYS);
+    narrowed(&mut s);
+    let line = s.h.get_by_role_and_label(Role::Label, "GO").rect().height();
+    let slots = s.store().workspace().settings.hotkeys.slots();
+    for (slot, _) in slots {
+        let name = words::transport_key(slot);
+        let label = (s.h.query_all_by_label(name))
+            .find(|n| n.accesskit_node().role() == Role::Label)
+            .unwrap_or_else(|| panic!("{name} is not named"));
+        assert!(label.rect().height() <= line, "{name} wraps");
+    }
+    assert_eq!(
+        words::transport_key("pause_resume_selected"),
+        "Toggle Selected Pause"
+    );
+    assert_eq!(words::transport_key("cycle_target_type"), "Target type");
+    let captures: Vec<_> = (s.h.query_all_by_label(words::CAPTURE))
+        .map(|n| n.rect())
+        .collect();
+    for cross in s.h.query_all_by_label(words::CLEAR) {
+        let cross = cross.rect();
+        assert!(cross.width() <= 16.0, "{cross:?}");
+        let level = |c: &egui::Rect| (c.center().y - cross.center().y).abs() < 0.6;
+        assert!(
+            captures.iter().any(level),
+            "{cross:?} is level with no Capture"
+        );
+    }
+}
+
+/// At the least window a route's name keeps room for a short name, as on the Mac.
+#[test]
+fn a_route_name_keeps_its_room_at_the_least_window() {
+    let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
+    narrowed(&mut s);
+    let routes = s.store().workspace().routes.len();
+    s.click(words::NEW_ROUTE);
+    s.settle();
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| {
+        s.store().workspace().routes.len() == routes + 1
+    });
+    s.settle();
+    let field = words::row_field(words::COL_NAME, routes);
+    let field = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    // "Screen left" and the like: the words' box inside a field of the column less the icon's 20.
+    assert!(field.width() >= 52.0, "{field:?}");
 }

@@ -81,7 +81,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     };
     let patch = &*patch;
     let mut open = true;
-    let title = words::patch_editor_title(&patch.name);
+    let title = words::patch_editor_title(words::shown_patch(&patch.name));
     let which = Which::part(Tool::PatchEditor, id.0.as_u128());
     let last = view.win.settings.closing == Some(which);
     let done = tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
@@ -146,7 +146,7 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
     form.y = title_h + TITLE_GAP;
     let mut cell = form.cell(&mut page, 0.0, NAME_WIDTH, field_h);
     let state = &mut view.win.settings;
-    if let Some(value) = super::text(
+    if let Some(value) = super::patch_name(
         &mut cell,
         state,
         words::PATCH_NAME_TITLE,
@@ -334,7 +334,10 @@ fn copy_popup(
                 controls::menu_separator(ui);
             }
             for (id, name) in &others {
-                if ui.button(words::copy_from(name)).clicked() {
+                if ui
+                    .button(words::copy_from(words::shown_patch(name)))
+                    .clicked()
+                {
                     picked = Some(CopyFrom::Patch(*id));
                 }
             }

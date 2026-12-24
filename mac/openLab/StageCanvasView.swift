@@ -514,6 +514,7 @@ final class RegionChip: NSControl {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityPerformPress() -> Bool {
-        sendAction(action, to: target)
+        guard isEnabled, !isUnderQuestion else { return false }
+        return sendAction(action, to: target)
     }
 }

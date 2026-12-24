@@ -21,6 +21,7 @@ pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
+pub mod spoken;
 pub mod templates;
 pub mod timecode;
 

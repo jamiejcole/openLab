@@ -835,6 +835,27 @@ fn go_to_a_list() {
     assert_eq!(s.control().snapshot().active_list, Some(effects()));
 }
 
+/// A GoTo cue whose target stands by already takes GO to the target's list, as one that moves the
+/// playhead does.
+#[test]
+fn go_to_a_cue_that_stands_by_already() {
+    let main = vec![
+        aimed(1, "go_to", id(12)),
+        aimed(2, "go_to", id(12)),
+        long(3),
+    ];
+    let mut s = show(with(main, three()));
+    let active = |s: &OfflineShow| s.control().snapshot().active_list;
+    go(&mut s);
+    assert_eq!(active(&s), Some(effects()), "the playhead moved");
+    s.transport(TransportAction::PlayheadNext { list: list_id() });
+    s.transport(TransportAction::PlayheadPrevious { list: list_id() });
+    assert_eq!(active(&s), Some(list_id()));
+    go(&mut s);
+    assert_eq!(active(&s), Some(effects()), "it stood there");
+    assert!(s.control().is_idle());
+}
+
 /// "Disarm and Arm": the list's own box, told to the clients as a change of the list; a GO on it
 /// still works and what plays plays on.
 #[test]

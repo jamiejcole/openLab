@@ -219,6 +219,14 @@ impl EffectKind {
         }
     }
 
+    /// Whether it reads a pixel's surroundings: by far the costliest for the graphics card.
+    pub fn reads_around(self) -> bool {
+        matches!(
+            self,
+            Self::Blur | Self::Sharpen | Self::Bloom | Self::Shadow
+        )
+    }
+
     /// Its parameters, in the order they are stored and shown.
     pub fn params(self) -> &'static [ParamSpec] {
         match self {
