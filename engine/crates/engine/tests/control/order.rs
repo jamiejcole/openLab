@@ -374,7 +374,7 @@ fn perceived(
             ShowMode(on) => request(Request::SetShowMode { on: *on }),
             MayRun(may) => request(Request::SetGuestRights {
                 key: guest(),
-                rights: rights(*may),
+                rights: rights(*may).into(),
             }),
             Note(note) => return assert!(midi.receive("Keys", &[0x90, *note, 127])),
             NoteOff(note) => return assert!(midi.receive("Keys", &[0x80, *note, 0])),

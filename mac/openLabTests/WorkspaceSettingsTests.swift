@@ -2383,6 +2383,25 @@ final class WorkspaceSettingsTests: XCTestCase {
         await assertEventually { self.drawnLevels(again) == [[0, nil], [nil, 0]] }
     }
 
+    /// A cue output is named and the default routing copied before the engine has answered the name: the copy,
+    /// which sends every output, keeps it.
+    func testAnOutputNamedJustBeforeARoutingIsCopiedKeepsItsName() async throws {
+        let (rig, sc) = try await open()
+        let editor = try await edit(in: sc)
+        try type("-3", into: editor.outputFields[0])
+        await assertEventually { self.patchLevels(rig).outputs.first == -3 }
+        editor.tabs.selectTabViewItem(withIdentifier: "cueOutputs")
+        rig.wire.holdResults = true
+        try type("Stalls", into: editor.outputNameFields[0])
+        try pick(loc("patchEditor.copyDefaults"), in: editor.copyPopup)
+        await settle()
+        rig.wire.holdResults = false
+        rig.wire.releaseResults()
+        await assertEventually("the defaults") { self.patchLevels(rig).outputs.first == 0 }
+        let outputs = rig.store.model?.patches.first?.raw["outputs"]?.arrayValue
+        XCTAssertEqual(outputs?.first?["name"]?.stringValue, "Stalls")
+    }
+
     /// Checklist: a show saved with such routing reopens with it; on a machine with fewer device
     /// outputs the missing ones are warned about, not lost. The show routes cue output 1 to device
     /// output 4 and sets device output 5; the virtual device has 2.

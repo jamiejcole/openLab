@@ -46,6 +46,22 @@ final class CollaborationPane: NSObject, SettingsPane {
     private(set) var pending: Task<Void, Never>?
     private(set) var refusals = 0
     func answered() async { await waitForLast { pending } }
+    /// The clicks on computers' rights, oldest first, each shown until the engine has answered it and said its
+    /// next word. For show alone: nothing is sent from them.
+    private struct Click {
+        let id: Int
+        let key: String
+        let change: RightsChange
+        /// How many words the engine had said as it was clicked.
+        let words: Int
+        /// Once it is answered, when it is shown no longer, on `now`'s clock.
+        var until: TimeInterval?
+    }
+    private var clicks: [Click] = []
+    private var clicked = 0
+    private var words = 0
+    /// How long after its answer a click is shown with no word from the engine.
+    private static let clickWait: TimeInterval = 1
     private var subs: [AnyCancellable] = []
     /// When the code shown stops being good, on `now`'s clock.
     private var codeEnds: TimeInterval?
@@ -215,6 +231,8 @@ final class CollaborationPane: NSObject, SettingsPane {
         // the moment in which one code is replaced by the next.
         codeTitle.isHidden = state?.code == nil
         howTo.row(at: 1).isHidden = state?.code == nil && state?.error != nil
+        if fresh { words += 1 }
+        clicks.removeAll { click in click.until.map { $0 <= now() || click.words < words } ?? false }
         if fresh { codeEnds = state?.code.map { now() + TimeInterval($0.expiresIn) } }
         showTime()
         let problem = (sharing ? state?.error : nil).map(Self.problem)
@@ -232,6 +250,11 @@ final class CollaborationPane: NSObject, SettingsPane {
         codeTimeLabel.stringValue = String(format: loc("settings.collab.codeTime"), RemoteText.minutes(left))
     }
 
+    /// With no word from the engine the boxes go back to what it said last as the wait ends.
+    func endWaits() {
+        if clicks.contains(where: { $0.until.map { $0 <= now() } ?? false }) { show(store.collaboration) }
+    }
+
     /// Counts the code's time down, only while the page is in a window on screen.
     private func startTicking() {
         guard ticker == nil else { return }
@@ -243,6 +266,7 @@ final class CollaborationPane: NSObject, SettingsPane {
                     return timer.invalidate()
                 }
                 self.showTime()
+                self.endWaits()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -259,9 +283,10 @@ final class CollaborationPane: NSObject, SettingsPane {
             placeLabels[i].stringValue = guest.address ?? loc("settings.collab.away")
             placeLabels[i].toolTip = guest.address
             placeLabels[i].textColor = guest.address == nil ? .secondaryLabelColor : .labelColor
-            viewBoxes[i].state = guest.rights.view ? .on : .off
-            editBoxes[i].state = guest.rights.edit ? .on : .off
-            controlBoxes[i].state = guest.rights.control ? .on : .off
+            let rights = clicks.filter { $0.key == guest.key }.reduce(guest.rights) { $1.change.of($0) }
+            viewBoxes[i].state = rights.view ? .on : .off
+            editBoxes[i].state = rights.edit ? .on : .off
+            controlBoxes[i].state = rights.control ? .on : .off
         }
         fitNames()
     }
@@ -313,18 +338,26 @@ final class CollaborationPane: NSObject, SettingsPane {
     // MARK: Actions
 
     /// Sends one change after those before it; refused, the page goes back to what the engine has.
-    private func ask(_ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>) {
+    /// `click`: the one of `clicks` it is.
+    private func ask(
+        click: Int? = nil, _ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>
+    ) {
         let previous = pending
         pending = Task { [weak self, store] in
             await previous?.value
             let result = await request(store)
             guard let self else { return }
             if case .failure(let e) = result {
+                clicks.removeAll { $0.id == click }
                 refusals += 1
                 messageLabel.stringValue = e.detailText
                 show(store.collaboration)
             } else {
                 messageLabel.stringValue = ""
+                if let i = clicks.firstIndex(where: { $0.id == click }) {
+                    clicks[i].until = now() + Self.clickWait
+                    show(store.collaboration)
+                }
             }
         }
     }
@@ -334,23 +367,24 @@ final class CollaborationPane: NSObject, SettingsPane {
         ask { await $0.setSharing(on) }
     }
 
-    /// Edit and Control need View: ticking one ticks View, and without View nothing is left.
+    /// Sends the one right clicked, whatever the other boxes show, but for what the rule asks: Edit and Control
+    /// need View, so giving one to a computer whose View is off ticks that too, and without View nothing is left.
     @objc func rightsClicked(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue,
             let row = store.collaboration?.guests.firstIndex(where: { $0.key == key }), row < viewBoxes.count
         else { return show(store.collaboration) }
-        var rights = CollabRights(
-            view: viewBoxes[row].state == .on, edit: editBoxes[row].state == .on,
-            control: controlBoxes[row].state == .on)
-        if sender === viewBoxes[row], !rights.view {
-            rights = CollabRights(view: false, edit: false, control: false)
-        } else if rights.edit || rights.control {
-            rights.view = true
+        let on = sender.state == .on
+        var change = RightsChange()
+        if sender === viewBoxes[row] {
+            change = on ? RightsChange(view: true) : RightsChange(view: false, edit: false, control: false)
+        } else {
+            if sender === editBoxes[row] { change.edit = on } else { change.control = on }
+            if on, viewBoxes[row].state == .off { change.view = true }
         }
-        viewBoxes[row].state = rights.view ? .on : .off
-        editBoxes[row].state = rights.edit ? .on : .off
-        controlBoxes[row].state = rights.control ? .on : .off
-        ask { await $0.setGuestRights(key, rights) }
+        clicked += 1
+        clicks.append(Click(id: clicked, key: key, change: change, words: words))
+        show(store.collaboration)
+        ask(click: clicked) { await $0.setGuestRights(key, change) }
     }
 
     @objc func forgetClicked(_ sender: NSButton) {

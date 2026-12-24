@@ -2385,6 +2385,24 @@ extension VideoSettingsTests {
         XCTAssertEqual(rig.store.videoOutputs.routes.first?.mapping?.partial, nil)
     }
 
+    /// Another display is chosen and a layout picked at once, before the engine has answered: the layout is on
+    /// the display just chosen. One display and the first again at once end on the first.
+    func testALayoutPickedJustAfterADisplayGoesWithThatDisplay() async throws {
+        let (rig, sc) = try await openOneRouteWithTheCard()
+        let routing = sc.videoRoutingPane
+        choose("Virtual V2 (1280 × 720)", in: routing.displayPopups[0])
+        try pickLayout(try XCTUnwrap(routing.layoutPopups.first), "2 wide", part: 2)
+        await routing.answered()
+        await settled(sc) { routing.shown?.first?.partial == DisplayPart(columns: 2, rows: 1, index: 1) }
+        XCTAssertEqual(rig.store.videoOutputs.routes.first?.mapping?.display, "V2")
+        let popup = routing.displayPopups[0]
+        choose("Virtual V1 (1920 × 1080)", in: popup)
+        choose("Virtual V2 (1280 × 720)", in: popup)
+        await routing.answered()
+        await settled(sc) { routing.shown?.first?.partial == nil }
+        XCTAssertEqual(rig.store.videoOutputs.routes.first?.mapping?.display, "V2")
+    }
+
     /// V3: a route on a part of a display → its editor's Set from Device takes the part's size
     /// (QLab 5 manual p. 234), and the device size line says it.
     func testV3SetFromDeviceTakesThePartsSize() async throws {

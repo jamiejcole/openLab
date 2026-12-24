@@ -12,6 +12,18 @@ struct CollabRights: Hashable, Sendable, Codable {
     var control: Bool
 }
 
+/// What to change of a computer's rights: each one named is given or taken away, a nil one stays as it is.
+struct RightsChange: Hashable, Sendable, Codable {
+    var view: Bool?
+    var edit: Bool?
+    var control: Bool?
+
+    /// `now` with the change made.
+    func of(_ now: CollabRights) -> CollabRights {
+        CollabRights(view: view ?? now.view, edit: edit ?? now.edit, control: control ?? now.control)
+    }
+}
+
 /// Who may join a workspace of ours from another computer. The rights and the list are this Mac's,
 /// for every show shared on it.
 struct CollaborationState: Hashable, Sendable, Decodable {

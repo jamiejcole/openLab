@@ -994,7 +994,7 @@ fn guest_budget(gates: &mut Gates) {
         let rights = CollabRights::ALL;
         s.send(request(Request::SetGuestRights {
             key: key.clone(),
-            rights,
+            rights: rights.into(),
         }));
         let mut answer = door.join(openlab_engine::control::guests::JoinRequest {
             key,

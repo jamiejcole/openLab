@@ -694,10 +694,9 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_guest_rights",
             Request::SetGuestRights {
                 key: collab_key(1),
-                rights: CollabRights {
-                    view: true,
-                    edit: true,
-                    control: false,
+                rights: RightsChange {
+                    edit: Some(false),
+                    ..RightsChange::default()
                 },
             },
         ),
@@ -7372,16 +7371,20 @@ fn arb_request() -> impl Strategy<Value = Request> {
         Just(Request::Collaboration),
         Just(Request::ListHosts),
         any::<bool>().prop_map(|on| Request::SetSharing { on }),
-        (any::<u8>(), any::<bool>(), any::<bool>()).prop_map(|(k, edit, control)| {
-            Request::SetGuestRights {
+        (
+            any::<u8>(),
+            proptest::option::of(Just(true)),
+            any::<bool>(),
+            proptest::option::of(any::<bool>()),
+        )
+            .prop_map(|(k, view, edit, control)| Request::SetGuestRights {
                 key: collab_key(k),
-                rights: CollabRights {
-                    view: true,
-                    edit,
+                rights: RightsChange {
+                    view,
+                    edit: Some(edit),
                     control,
                 },
-            }
-        }),
+            }),
         any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
         any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
         (
@@ -8218,8 +8221,8 @@ fn text_past_its_limit_is_cut_to_it_as_json() {
     }
 }
 
-/// A join code or key that is not one, an address that names no computer, and Edit without View
-/// are refused as the frame is read, and the refusal does not repeat the code.
+/// A join code or key that is not one, an address that names no computer, and rights that name none
+/// or give Edit as they take View away are refused as the frame is read, and the refusal does not repeat the code.
 #[test]
 fn a_bad_collaboration_request_is_refused_as_it_is_read() {
     let key = collab_key(1);
@@ -8229,7 +8232,11 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
         r#"{"type":"join_show","address":"booth","code":"SECRETCODE!"}"#.to_owned(),
         r#"{"type":"forget_guest","key":"00"}"#.to_owned(),
         format!(
-            r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true,"control":false}}}}"#,
+            r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true}}}}"#,
+            key.as_str()
+        ),
+        format!(
+            r#"{{"type":"set_guest_rights","key":"{}","rights":{{}}}}"#,
             key.as_str()
         ),
     ] {

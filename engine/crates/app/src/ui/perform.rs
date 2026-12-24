@@ -98,9 +98,11 @@ impl App {
                 Do::Settings(command) => {
                     self.forget_refusals(key, refused);
                     let whole = sent::whole(&command);
+                    let held = sent::held(&command).then(|| command.clone());
                     if !whole && self.window_mut(key).is_some_and(|w| w.settings_open) {
                         // The settings window covers the footer: it says a refusal itself.
                         let call = self.client.settings_call(key, command, None);
+                        self.hold(key, held, call.clone());
                         self.then(call, move |app, answer| {
                             if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
                                 window.settings.say(crate::strings::failure(&why));
@@ -108,7 +110,6 @@ impl App {
                         });
                         continue;
                     }
-                    let held = whole.then(|| command.clone());
                     let call = self.client.edit_settings(key, command, None);
                     self.hold(key, held, call);
                 }

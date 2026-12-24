@@ -21,3 +21,5 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 ## Tests and pictures
 - `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does. `Pair::until` draws both.
 - `--example shots -- <folder> remote` draws a real join, a refusal and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).
+- A click on a computer's right sends that right alone (`RightsChange`), never the three the page shows, which can be old. View is named too when Edit or Control is given with the View box off; View taken away names all three.
+  The boxes show a click until it is answered and the engine's next word has come, or one second after the answer (`collaboration::Ticked`): for show alone. A refused click goes at once.

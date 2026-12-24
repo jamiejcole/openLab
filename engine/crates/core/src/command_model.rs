@@ -1066,7 +1066,8 @@ impl PatchProperty {
         })
     }
 
-    fn write(&self, patch: &mut OutputPatch) -> Result<(), CommandError> {
+    /// Sets it on `patch`, with none of the command's checks but that it can be set at all.
+    pub fn write(&self, patch: &mut OutputPatch) -> Result<(), CommandError> {
         fn out(patch: &mut OutputPatch, output: usize) -> Result<&mut PatchOutput, CommandError> {
             let id = patch.id;
             patch

@@ -321,6 +321,10 @@ pub struct State {
     pub overrides_open: bool,
     /// Why the engine gives no answer about who may join (it was started without that).
     collab_unavailable: Option<String>,
+    /// Clicks on computers' rights still shown over the engine's word, oldest first, and how many
+    /// there were so far.
+    rights_ticked: Vec<collaboration::Ticked>,
+    rights_tickets: u64,
 }
 
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.

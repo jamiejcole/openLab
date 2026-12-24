@@ -177,7 +177,12 @@ async fn two_wired() -> (Computer, Computer, Ws, DocId, Net) {
     assert!(matches!(remote.command(flag).await, Outcome::Ok(_)));
     let key = booth.guest().await.key;
     let rights = CollabRights::ALL;
-    let given = booth.ask(Request::SetGuestRights { key, rights }).await;
+    let given = booth
+        .ask(Request::SetGuestRights {
+            key,
+            rights: rights.into(),
+        })
+        .await;
     assert!(matches!(given, Outcome::Ok(_)), "{given:?}");
     state_when(&mut remote, |s| s.rights == rights).await;
     (booth, laptop, remote, doc, net)
@@ -518,7 +523,12 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
         let rights = CollabRights::ALL;
         for guest in state.guests.into_iter().filter(|g| g.rights != rights) {
             let key = guest.key;
-            let given = booth.ask(Request::SetGuestRights { key, rights }).await;
+            let given = booth
+                .ask(Request::SetGuestRights {
+                    key,
+                    rights: rights.into(),
+                })
+                .await;
             assert!(matches!(given, Outcome::Ok(_)), "{given:?}");
         }
         state_when(&mut remote, |s| s.rights == rights).await;
