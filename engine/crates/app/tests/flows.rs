@@ -2444,6 +2444,7 @@ fn a_double_click_in_the_toolbox_adds_that_cue() {
     assert_eq!(s.selected().len(), 1);
     // Show Mode adds nothing.
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
     s.double_click_at(at.center());
     s.settle();
     assert_eq!(s.row_names().len(), 1);
@@ -12528,6 +12529,7 @@ fn go_on_another_list_reads_its_cue_before_its_lists_name() {
         ],
     });
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
     resize(&mut s, MIN_SIZE);
     assert!(s.store().go_elsewhere(s.window().list).is_some());
     let line = |s: &Screen| {
