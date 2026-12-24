@@ -144,17 +144,20 @@ fn snapshot() -> Snapshot {
             device: None,
             count: None,
         }],
-        media_durations: vec![CueMediaDuration {
-            audio_file: None,
-            cue: cue_id(10),
-            file: Some(62.5),
-            trimmed: Some(60.0),
-            duration: Some(120.0),
-            channels: Some(2),
-            picture: None,
-            audio_tracks: Vec::new(),
-            audio_track: None,
-        }],
+        media_durations: vec![
+            CueMediaDuration {
+                audio_file: None,
+                cue: cue_id(10),
+                file: Some(62.5),
+                trimmed: Some(60.0),
+                duration: Some(120.0),
+                channels: Some(2),
+                picture: None,
+                audio_tracks: Vec::new(),
+                audio_track: None,
+            }
+            .into(),
+        ],
         auditioning: Vec::new(),
     }
 }
@@ -8007,7 +8010,9 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
                 cue: cue_id(u128::MAX),
             })
             .collect(),
-        media_durations: cues.iter().filter_map(|c| worst_lengths(c)).collect(),
+        media_durations: (cues.iter())
+            .filter_map(|c| worst_lengths(c).map(Into::into))
+            .collect(),
         warnings: cues
             .iter()
             .filter(|c| matches!(c.kind, CueKind::Video { .. }))

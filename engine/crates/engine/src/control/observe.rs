@@ -891,7 +891,6 @@ impl DocCx<'_> {
                     } else {
                         self.eng.observe.states.insert(at, *state);
                     }
-                    let label = self.cue_label(*cue);
                     match (*state, before) {
                         // Static problems break a cue without a reason; those are not run-time
                         // failures and arrive as `problems`.
@@ -901,6 +900,7 @@ impl DocCx<'_> {
                                     .ok()
                                     .and_then(|v| v.as_str().map(str::to_owned))
                                     .unwrap_or_default();
+                                let label = self.cue_label(*cue);
                                 self.record(
                                     LogKind::CueFail,
                                     LogLevel::Error,
@@ -917,10 +917,11 @@ impl DocCx<'_> {
                             {
                                 self.missed_time_made_up(Missed::Cue(*cue));
                             }
+                            let label = self.cue_label(*cue);
                             self.record(
                                 LogKind::CueStart,
                                 LogLevel::Info,
-                                format!("{label} started"),
+                                label + " started",
                                 Some(*cue),
                                 None,
                             );
@@ -928,13 +929,16 @@ impl DocCx<'_> {
                         (
                             Idle,
                             Some(PreWaiting | Running | Paused | PostWaiting | Fading | Stopping),
-                        ) => self.record(
-                            LogKind::CueStop,
-                            LogLevel::Info,
-                            format!("{label} stopped"),
-                            Some(*cue),
-                            None,
-                        ),
+                        ) => {
+                            let label = self.cue_label(*cue);
+                            self.record(
+                                LogKind::CueStop,
+                                LogLevel::Info,
+                                label + " stopped",
+                                Some(*cue),
+                                None,
+                            );
+                        }
                         _ => {}
                     }
                 }

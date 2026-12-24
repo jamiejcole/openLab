@@ -14,6 +14,8 @@
 //! fail when the folder is missing.
 
 mod common;
+#[path = "common/heap.rs"]
+mod heap;
 
 use std::path::PathBuf;
 
@@ -147,56 +149,7 @@ fn qlab_errors_say_which_refusal_it_is() {
 
 // ---- Hostile files built in code: bounded work and memory ------------------------------------
 
-/// Counts this thread's heap in use and its peak, so a test can bound what one read allocates
-/// (other tests run on other threads).
-struct Counting;
-
-thread_local! {
-    static HEAP: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
-
-fn track(grow: usize, shrink: usize) {
-    let _ = HEAP.try_with(|h| {
-        let (now, peak) = h.get();
-        let now = (now + grow).saturating_sub(shrink);
-        h.set((now, peak.max(now)));
-    });
-}
-
-// SAFETY: every call is passed straight to the system allocator with the caller's own layout
-// and pointer; the counting touches only a thread-local pair of numbers and never allocates.
-unsafe impl std::alloc::GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        track(layout.size(), 0);
-        // SAFETY: the caller's contract for `alloc` is passed on unchanged.
-        unsafe { std::alloc::System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        track(0, layout.size());
-        // SAFETY: `ptr` came from `alloc` or `realloc` above with this layout.
-        unsafe { std::alloc::System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new: usize) -> *mut u8 {
-        track(new, layout.size());
-        // SAFETY: the caller's contract for `realloc` is passed on unchanged.
-        unsafe { std::alloc::System.realloc(ptr, layout, new) }
-    }
-}
-
-#[global_allocator]
-static HEAP_COUNT: Counting = Counting;
-
-/// What `f` allocates at most beyond what this thread held before, in MiB, with its result.
-fn peak_mib<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let start = HEAP.with(|h| {
-        let (now, _) = h.get();
-        h.set((now, now));
-        now
-    });
-    let out = f();
-    let peak = HEAP.with(|h| h.get().1);
-    (out, (peak - start) >> 20)
-}
+use heap::peak_mib;
 
 use common::qlab_archive::{Archive, V, cue as qcue, qlab_file, qlab_file_with};
 

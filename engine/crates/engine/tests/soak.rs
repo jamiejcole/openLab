@@ -45,6 +45,8 @@
 //! `soak_rt.rs` (`#[ignore]`d), for the real-time half of NFR-09/QA-05; the shared parts are in
 //! `soak_common/`.
 
+#[path = "../../audio/tests/common/gate.rs"]
+mod gate;
 mod show;
 mod soak_common;
 
@@ -372,8 +374,9 @@ fn twenty_four_virtual_hours_of_a_show_keep_every_invariant() {
     let head: Duration = hours.iter().take(4).sum();
     let tail: Duration = hours.iter().skip(20).sum();
     println!("first four hours {head:?}, last four {tail:?}");
-    assert!(
-        tail < head * 3,
-        "the last four hours took {tail:?}, the first four {head:?}: performance degraded"
-    );
+    // One sample, as the soak is one run: each side is the sum of four hours.
+    let mut gates = gate::Gates::default();
+    let what = "the last four hours against the first four";
+    gates.judge_times(what, 3.0, &[tail], &[head]);
+    gates.finish();
 }

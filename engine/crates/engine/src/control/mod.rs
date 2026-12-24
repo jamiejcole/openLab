@@ -94,8 +94,8 @@ use openlab_core::protocol::{
     WireProblem, WireWarning,
 };
 use openlab_core::{
-    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError,
-    Histories, Input, MachineSettings, MediaStatus, SampleTime, Workspace,
+    CommandError, CueEngine, CueId, DeviceInfo, EngineConfig, EngineConfigError, Histories, Input,
+    MachineSettings, MediaStatus, SampleTime, Workspace,
 };
 
 pub use copy_media::{COPY_PROGRESS_EVERY, CopyConfig};
@@ -811,6 +811,7 @@ struct Doc {
     midi_reports: midi::MidiReports,
     /// The cue lists following incoming timecode (TRG-04): runtime only.
     timecode_in: timecode_in::TimecodeIn,
+    mic_patches: inputs::MicPatches,
 }
 
 /// Counters already reported, so each increase is reported once.
@@ -1612,6 +1613,7 @@ impl Doc {
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
+            mic_patches: inputs::MicPatches::default(),
         }
     }
 
@@ -1677,14 +1679,7 @@ impl Doc {
                 problems: problems.iter().map(WireProblem::from).collect(),
             })
             .collect();
-        let group_warnings = self
-            .model
-            .ws()
-            .cues()
-            .filter(|c| matches!(c.kind, CueKind::Group { .. }))
-            .map(|c| c.id)
-            .filter(|&c| self.model.engine().has_broken_descendant(c))
-            .collect();
+        let group_warnings = engine.groups_with_problems();
         Snapshot {
             revision: self.revision,
             runtime_seq: self.runtime_seq,
@@ -2187,7 +2182,7 @@ mod tests {
                     fade_and_stop_others: openlab_core::FadeAndStopOthers::default(),
                     duck_others: openlab_core::DuckOthers::default(),
                     cart_position: None,
-                    kind: CueKind::Memo,
+                    kind: openlab_core::CueKind::Memo,
                 }],
                 timecode: Default::default(),
                 cart: None,

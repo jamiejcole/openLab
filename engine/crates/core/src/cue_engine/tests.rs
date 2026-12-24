@@ -472,3 +472,10 @@ fn a_top_level_cue_deleted_unsignalled_is_counted_and_followed() {
         assert_eq!(engine.unsignalled_model_changes(), 1, "{cross_check}");
     }
 }
+
+/// Every start and end moves the runtimes beside it in their map, some of them at each of the
+/// thousands a stop of the whole show ends.
+#[test]
+fn a_runtime_is_small_to_move() {
+    assert!(size_of::<run::Slot>() <= 64, "{}", size_of::<run::Slot>());
+}

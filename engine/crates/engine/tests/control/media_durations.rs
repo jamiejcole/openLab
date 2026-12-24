@@ -98,6 +98,12 @@ fn lengths(cue: u128, file: f64, trimmed: f64, duration: Option<f64>) -> CueMedi
     }
 }
 
+/// The lengths a client that connects now is told.
+fn known(s: &OfflineShow) -> Vec<CueMediaDuration> {
+    let all = s.control().snapshot().media_durations;
+    all.iter().map(|d| (**d).clone()).collect()
+}
+
 fn unknown(cue: u128) -> CueMediaDuration {
     CueMediaDuration {
         audio_file: None,
@@ -178,7 +184,7 @@ fn the_snapshot_carries_each_probed_cues_lengths_with_its_trims_and_loops() {
     let c = manual(&ws, &fs);
     let s = show_with(ws, c);
     assert_eq!(
-        s.control().snapshot().media_durations,
+        known(&s),
         vec![
             lengths(1, 1.0, 1.0, Some(1.0)),
             lengths(2, 1.0, 0.5, Some(0.5)),
@@ -196,7 +202,7 @@ fn a_probe_that_answers_later_sends_the_cues_lengths_then() {
     let mut s = OfflineShow::new(ws, mixer_config(), config).unwrap();
     assert_eq!(s.control().probes_pending(), 1);
     // Not probed yet: not known, so not in the snapshot.
-    assert!(s.control().snapshot().media_durations.is_empty());
+    assert!(known(&s).is_empty());
     s.take_outbound();
     s.settle_media();
     let msgs = s.take_outbound();
@@ -218,11 +224,7 @@ fn a_probe_that_answers_later_sends_the_cues_lengths_then() {
         })
         .count();
     assert_eq!(runtime, 1);
-    assert_eq!(
-        s.control().snapshot().media_durations,
-        durations(&msgs),
-        "the snapshot agrees"
-    );
+    assert_eq!(known(&s), durations(&msgs), "the snapshot agrees");
 }
 
 #[test]
@@ -270,10 +272,7 @@ fn trims_and_play_counts_change_the_playable_length() {
         }
     });
     assert!(durations(&msgs).is_empty(), "{msgs:?}");
-    assert_eq!(
-        s.control().snapshot().media_durations,
-        vec![lengths(1, 1.0, 0.5, None)]
-    );
+    assert_eq!(known(&s), vec![lengths(1, 1.0, 0.5, None)]);
 }
 
 #[test]
@@ -298,7 +297,7 @@ fn a_cue_pointed_at_another_file_gets_that_files_lengths() {
     );
     assert!(told.iter().all(|d| d.cue == id(1) && d.file != Some(1.0)));
     assert_eq!(
-        s.control().snapshot().media_durations,
+        known(&s),
         vec![
             lengths(1, 2.0, 2.0, Some(2.0)),
             lengths(2, 1.0, 1.0, Some(1.0))
@@ -313,10 +312,7 @@ fn a_file_that_goes_missing_clears_its_cues_lengths() {
     fs.remove(sound(0));
     assert!(s.watch_pass());
     assert_eq!(durations(&s.take_outbound()), vec![unknown(1)]);
-    assert_eq!(
-        s.control().snapshot().media_durations,
-        vec![lengths(2, 1.0, 1.0, Some(1.0))]
-    );
+    assert_eq!(known(&s), vec![lengths(2, 1.0, 1.0, Some(1.0))]);
     // A cue whose file is removed from it (no media) is cleared too.
     let msgs = edit_kind(&mut s, 2, |k| {
         if let CueKind::Audio { media, .. } = k {
@@ -324,7 +320,7 @@ fn a_file_that_goes_missing_clears_its_cues_lengths() {
         }
     });
     assert_eq!(durations(&msgs), vec![unknown(2)]);
-    assert!(s.control().snapshot().media_durations.is_empty());
+    assert!(known(&s).is_empty());
 }
 
 #[test]
@@ -340,7 +336,7 @@ fn a_removed_cues_lengths_are_withdrawn() {
     s.run(BLOCK);
     msgs.extend(s.take_outbound());
     assert_eq!(durations(&msgs), vec![unknown(1)]);
-    assert_eq!(s.control().snapshot().media_durations.len(), 1);
+    assert_eq!(known(&s).len(), 1);
     // Undone, it is told again, once the re-added cue's file is probed: the probe answers from
     // a worker thread, so a block's tick may come before it.
     let request = s.request_id();
@@ -376,7 +372,7 @@ fn one_cues_change_in_two_thousand_sends_one_change_and_no_snapshot() {
     assert_eq!(snapshots(&opening), 0);
     // Every cue told once while the probes answered.
     assert_eq!(durations(&opening).len(), 2000);
-    assert_eq!(s.control().snapshot().media_durations.len(), 2000);
+    assert_eq!(known(&s).len(), 2000);
 
     let msgs = edit_kind(&mut s, 7, |k| {
         if let CueKind::Audio { end_time, .. } = k {
@@ -398,7 +394,7 @@ fn an_audio_cues_file_format_follows_its_probe() {
     let fs = FakeFs::new();
     let mut s = shows(1, &fs);
     // The probe read no codec: the format is left out, never guessed.
-    assert_eq!(s.control().snapshot().media_durations[0].audio_file, None);
+    assert_eq!(known(&s)[0].audio_file, None);
     let wide = PathBuf::from("/show/sounds/wide.wav");
     fs.put(&wide, 1);
     let msgs = edit_kind(&mut s, 1, |k| {
@@ -415,10 +411,7 @@ fn an_audio_cues_file_format_follows_its_probe() {
         durations(&msgs).last().map(|d| d.audio_file.clone()),
         Some(expected.clone())
     );
-    assert_eq!(
-        s.control().snapshot().media_durations[0].audio_file,
-        expected
-    );
+    assert_eq!(known(&s)[0].audio_file, expected);
     // The file going missing withdraws the format with the lengths.
     fs.remove(&wide);
     assert!(s.watch_pass());
@@ -429,7 +422,7 @@ fn an_audio_cues_file_format_follows_its_probe() {
 fn a_cue_relinked_to_a_file_with_another_channel_count_is_told_the_new_count() {
     let fs = FakeFs::new();
     let mut s = shows(1, &fs);
-    assert_eq!(s.control().snapshot().media_durations[0].channels, Some(1));
+    assert_eq!(known(&s)[0].channels, Some(1));
     let wide = PathBuf::from("/show/sounds/wide.wav");
     fs.put(&wide, 1);
     let msgs = edit_kind(&mut s, 1, |k| {
@@ -438,7 +431,7 @@ fn a_cue_relinked_to_a_file_with_another_channel_count_is_told_the_new_count() {
         }
     });
     assert_eq!(durations(&msgs).last().map(|d| d.channels), Some(Some(6)));
-    assert_eq!(s.control().snapshot().media_durations[0].channels, Some(6));
+    assert_eq!(known(&s)[0].channels, Some(6));
     // The file going missing withdraws the count with the lengths.
     fs.remove(&wide);
     assert!(s.watch_pass());
@@ -453,6 +446,16 @@ fn a_probe_claiming_no_channels_is_never_sent_as_a_channel_count() {
     let ws = workspace(vec![audio(1, &broken, 0)]);
     let c = manual(&ws, &fs);
     let s = show_with(ws, c);
-    let told = s.control().snapshot().media_durations;
+    let told = known(&s);
     assert!(told.iter().all(|d| d.channels.is_none()), "{told:?}");
+}
+
+/// A snapshot shares each cue's lengths with the engine that keeps them: thousands of cues are not
+/// copied for every client that connects.
+#[test]
+fn snapshots_share_the_lengths_and_copy_none() {
+    let s = shows(3, &FakeFs::new());
+    let [one, two] = [(); 2].map(|()| s.control().snapshot().media_durations);
+    assert_eq!(one.len(), 3);
+    assert!(one.iter().zip(&two).all(|(a, b)| Arc::ptr_eq(a, b)));
 }

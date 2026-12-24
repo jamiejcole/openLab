@@ -659,12 +659,7 @@ impl CueEngine {
             .map(|(id, slot)| (*id, slot.state()))
             .collect();
         let groups = self.problems_below();
-        for id in self
-            .broken_cues()
-            .into_iter()
-            .map(|(id, _)| id)
-            .chain(groups)
-        {
+        for id in self.cues_with_problems().chain(groups) {
             all.entry(id).or_insert(CueState::Broken);
         }
         all.into_iter()
@@ -710,12 +705,12 @@ impl CueEngine {
     /// its action (QLab check Q2: it runs on to that child's nominal end with no busy child).
     pub fn is_halted(&self, cue: CueId) -> bool {
         matches!(
-            self.slots.get(&cue),
-            Some(Slot::Active(Run {
+            self.slots.run(&cue),
+            Some(Run {
                 group: Some(GroupRun { halt: Some(_), .. }),
                 phase: Phase::Action { .. },
                 ..
-            }))
+            })
         )
     }
 

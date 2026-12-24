@@ -1995,7 +1995,10 @@ fn a_save_as_elsewhere_hands_its_new_files_to_the_watch_the_wake_after_the_answe
     let mut replies = start_save_as(&mut r.s, &b_show);
     let mut answered = None;
     for n in 0..200 {
+        let handed = r.s.control().discards_handed();
         r.s.tick();
+        // The replaced workspace, history, catalog and what is left of the index: as one.
+        assert!(r.s.control().discards_handed() <= handed + 1);
         if r.s.control().doc(doc).unwrap().moves_taken_up() == 1 {
             answered = Some(n);
             break;

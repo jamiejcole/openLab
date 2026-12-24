@@ -476,6 +476,8 @@ impl OfflineShow {
                 self.stalls += 1;
                 break;
             }
+            // As the loop's wakes would.
+            self.control.send_probes();
             match self.inbox.recv_timeout(Duration::from_millis(20)) {
                 Ok(msg) => {
                     let _ = self.control.handle(msg);

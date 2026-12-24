@@ -346,6 +346,16 @@ impl CueIndex {
         // The cue and its ancestors, nearest first, ending at the cue's list.
         let place = *self.place.get(&id)?;
         let first = place.container;
+        // Most cues are in no group, and a stop or start of thousands looks each up a few times.
+        if let CueContainer::List(list) = first {
+            let cues = &ws.cue_lists.iter().find(|l| l.id == list)?.cues;
+            let cue = self.child(cues, id, place.at)?;
+            return Some(Found {
+                container: first,
+                parent: None,
+                cue,
+            });
+        }
         let mut chain = vec![(id, place.at)];
         let mut container = first;
         let list = loop {
