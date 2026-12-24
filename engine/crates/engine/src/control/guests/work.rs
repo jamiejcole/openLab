@@ -14,15 +14,13 @@
 //! A wake's work is bounded by what it costs: a GO that comes meanwhile waits for it.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, Request, RequestId, ServerMessage, TransportAction,
-};
+use openlab_core::protocol::{ClientMessage, ErrorCode, Request, RequestId, TransportAction};
 use openlab_core::{
     CollabRights, CueId, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT, MediaRef,
     admit, edit_cost, may_only_stop, message_class, release_only_stops,
@@ -31,7 +29,7 @@ use openlab_core::{
 use super::super::docs::folder_of;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
-use super::seat::{ShowStop, rest_after, stopped_cues};
+use super::seat::{rest_after, stopped_cues};
 use super::stops::{Before, Stopped, before_stop, may_start};
 use super::{Checking, GuestMail, HostClock, Pace};
 
@@ -138,58 +136,31 @@ impl Control {
     /// What came from the guests' links. A stop of the whole show is carried out in its place among
     /// all messages; the rest waits for the guests' turn in the tick.
     pub(in super::super) fn guest_mail(&mut self, mail: GuestMail) {
-        let config = self.eng.guests.config.as_ref();
-        if let (GuestMail::ShowStop, Some(clock)) = (&mail, config.map(|(c, _)| c.clock.clone())) {
-            let mut wake = Wake::new(&clock, self.eng.guests.stopped_from);
-            self.guest_show_stops(&mut wake);
-            self.eng.guests.stopped_from = wake.show_stopped.then_some(wake.began);
-        }
-        self.eng.guests.mail(mail);
-    }
-
-    /// Carries out the guests' stops of the whole show that were asked for so far.
-    pub(super) fn guest_show_stops(&mut self, wake: &mut Wake<'_>) {
-        // What several ask for at once is done as often as does anything, and answered to each.
-        let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
-        for guest in self.eng.guests.in_turn() {
-            let Some(seat) = self.eng.guests.seat(guest) else {
-                continue;
-            };
-            let stops = std::mem::take(&mut *crate::lock(&seat.shared.show_stops));
-            seat.called_off = seat.called_off.max(stops.seq);
-            let (doc, to) = (seat.doc, seat.to.clone());
-            for (stop, times) in stops.asked {
-                wake.show_stopped = true;
-                let message = ClientMessage::Transport {
-                    id: RequestId(0),
-                    action: stop.action(),
-                };
-                let mut outcome = None;
-                match self.admit_guest_message(guest, message.clone(), u64::MAX) {
-                    Err(refusal) => outcome = Some(Outcome::Error(refusal.into())),
-                    Ok(_) => {
-                        for _ in 0..times {
-                            if done.get(&(doc, stop)).is_some_and(|d| d.0 >= stop.most()) {
-                                break;
-                            }
-                            let (answer, mut answered) = reply_channel();
-                            self.guest_transport(guest, message.clone(), u64::MAX, Some(&answer));
-                            let entry = done.entry((doc, stop)).or_default();
-                            entry.0 += 1;
-                            if let Ok(ServerMessage::Result { outcome, .. }) = answered.try_recv() {
-                                entry.1 = Some(outcome);
-                            }
-                        }
-                    }
-                }
-                let outcome = outcome.or_else(|| done.get(&(doc, stop))?.1.clone());
-                for (_, id) in stops.ids.iter().filter(|(kind, _)| *kind == stop) {
-                    if let Some(outcome) = outcome.clone() {
-                        reply(&to, ServerMessage::Result { id: *id, outcome });
-                    }
-                }
-            }
-        }
+        let GuestMail::ShowStop {
+            guest,
+            stop,
+            seq,
+            answer,
+        } = mail
+        else {
+            return self.eng.guests.mail(mail);
+        };
+        let Some((config, _)) = &self.eng.guests.config else {
+            return;
+        };
+        let began = config.clock.now();
+        self.eng.guests.stopped_from.get_or_insert(began);
+        let Some(seat) = self.eng.guests.seat(guest) else {
+            return;
+        };
+        seat.called_off = seat.called_off.max(seq);
+        let message = ClientMessage::Transport {
+            id: answer.unwrap_or(RequestId(0)),
+            action: stop.action(),
+        };
+        let (unread, _) = reply_channel();
+        let to = answer.is_none().then_some(&unread);
+        self.guest_transport(guest, message, u64::MAX, to);
     }
 
     /// Carries out the stops that wait, each whole and the guests in turn, the one whose stop has
@@ -498,8 +469,7 @@ impl Control {
 
     fn ordered_transport(&mut self, guest: GuestId, clock: &HostClock) {
         let next = (self.eng.guests.seat(guest)).and_then(|s| {
-            // Also by a stop of the whole show that came since this wake began.
-            let called_off = s.called_off.max(crate::lock(&s.shared.show_stops).seq);
+            let called_off = s.called_off;
             Some((s.doc, called_off, s.effects.pop_front()?))
         });
         let Some((doc, called_off, waiting)) = next else {

@@ -119,8 +119,15 @@ pub enum GuestMail {
         /// Every file is in the show folder.
         inside: bool,
     },
-    /// A guest stops the whole show: the loop looks for itself what it asked for.
-    ShowStop,
+    /// A guest stops the whole show.
+    ShowStop {
+        guest: GuestId,
+        stop: ShowStop,
+        /// Its place among the guest's messages: starts sent before it are called off.
+        seq: u64,
+        /// Under which id it is told how it went, if it is.
+        answer: Option<RequestId>,
+    },
     /// The guest left, or its link dropped.
     Left(GuestId),
     Remember(Remember),
@@ -290,7 +297,7 @@ impl Guests {
                 }
             }
             // Carried out as it comes (`Control::guest_mail`).
-            GuestMail::ShowStop => {}
+            GuestMail::ShowStop { .. } => {}
             GuestMail::Left(guest) => self.left.push(guest),
             // Dropped, and so refused, by an engine that takes no guests.
             GuestMail::Remember(new) if self.enabled() => self.remembers.push_back(new),

@@ -26,7 +26,7 @@ use openlab_engine::control::guests::{
     JoinRequest, MAX_GUESTS,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocId, DocSource};
+use openlab_engine::control::{ControlConfig, DocId, DocSource, Inbox, reply_channel};
 use openlab_engine::net::collab::{
     Admission, Broadcasts, Bye, Credential, End, Ended, FromGuest, FromHost, Hello, HostState,
     Identity, Joined, Listener, People, Stream, connect,
@@ -1249,19 +1249,35 @@ fn a_start_never_overtakes_the_edit_before_it_nor_a_stop_the_start_before_it() {
     assert_eq!(results, [Err(ErrorCode::CommandRefused), Ok(()), Ok(())]);
 }
 
-/// A guest's stop of the whole show stops nothing that is started here after it came.
+/// Each stop of the whole show a guest makes has its own place among what is started here: it stops
+/// what came before it, a guest's own stop just before that or not, and nothing that came after it.
 #[test]
-fn a_start_made_here_after_a_guests_panic_plays() {
-    let mut r = rig((1..=2).map(long).collect());
-    let mut g = r.join(1, CollabRights::ALL);
-    start(&mut r.s, 2);
-    let now = Some(r.door.clock().now_ms());
-    let action = TransportAction::Panic;
-    assert!(g.send(|id| ClientMessage::Transport { id, action }, now));
-    start(&mut r.s, 1);
-    r.s.tick();
-    assert!(r.active(1) && !r.active(2));
-    assert_eq!(g.results(), [Ok(())]);
+fn every_stop_of_the_show_by_a_guest_has_its_own_place() {
+    use TransportAction::{Panic, PauseAll, StopAll};
+    for (first, second) in [(Panic, Panic), (StopAll, StopAll), (PauseAll, Panic)] {
+        let mut r = rig((1..=2).map(long).collect());
+        let mut g = r.join(1, CollabRights::ALL);
+        let now = Some(r.door.clock().now_ms());
+        // All of it comes while the loop is at something else.
+        let inbox = r.s.inbox();
+        let here = |n| {
+            let (reply, _) = reply_channel();
+            let message = ClientMessage::Transport {
+                id: RequestId(0),
+                action: start_cue(n),
+            };
+            inbox.send(Inbox::Client { message, reply }).unwrap();
+        };
+        let stop =
+            |g: &mut Guest, action| g.send(|id| ClientMessage::Transport { id, action }, now);
+        assert!(stop(&mut g, first.clone()));
+        here(1);
+        assert!(stop(&mut g, second.clone()));
+        here(2);
+        r.s.tick();
+        assert!(!r.active(1) && r.active(2), "{first:?}, {second:?}");
+        assert_eq!(g.results(), [Ok(()), Ok(())]);
+    }
 }
 
 /// A stop is made once, when it is sent: a start of the guest's it was meant for is called off,
