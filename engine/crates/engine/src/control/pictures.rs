@@ -174,7 +174,7 @@ struct Live {
     /// A still's start delay (held by its probe or its open): how far its own time runs behind
     /// its action's, as a movie's plan keeps `late`, so a resume tells the cue its whole
     /// duration and progress counts from where it is.
-    still_late: SampleTime,
+    still_late: i64,
     /// A movie's plan as its last play sent it, for its position, pause and devamp.
     plan: Option<RunPlan>,
     /// Kept off the stage host until it is tried alone (`try_held_back_pictures`).
@@ -305,8 +305,17 @@ impl Live {
     fn late(&self) -> i64 {
         match &self.plan {
             Some(p) => p.late,
-            None => i64::try_from(self.still_late).unwrap_or(i64::MAX),
+            None => self.still_late,
         }
+    }
+
+    /// Its own time runs `frames` further behind its action's (negative: less far) from here on.
+    fn add_late(&mut self, frames: i64) {
+        let late = match &mut self.plan {
+            Some(p) => &mut p.late,
+            None => &mut self.still_late,
+        };
+        *late = late.saturating_add(frames);
     }
 
     /// What a new stage host is sent for it: its load, first play, last play or pause, and
@@ -2080,11 +2089,21 @@ impl DocCx<'_> {
                     self.start_if_open(id, fx);
                     return;
                 }
+                // Not before its pause, which may still be ahead, as its sound: it is that much
+                // later then.
+                let (mut on, mut into) = (at, offset);
+                if let Some(l) = self.eng.pictures.live.get_mut(&id)
+                    && let Some(ToStage::Pause { at: held, .. }) = l.now
+                    && held > at
+                {
+                    l.add_late(signed(held, at));
+                    (on, into) = (held, offset.saturating_add(held - at));
+                }
                 // Without sound there is no stream to read: at the fade's rate to the sample.
                 if !self.run_has_sound(cue, run) {
-                    self.take_up_glide(run, at, 0.001, fx);
+                    self.take_up_glide(run, on, 0.001, fx);
                 }
-                self.play_picture(cue, run, at, offset, 0, false, fx);
+                self.play_picture(cue, run, on, into, 0, false, fx);
                 // Its sound resumes on the same sample (a picture that could not play on has
                 // failed or waits, and its cue's end takes the sound).
                 if self.eng.pictures.find(doc, run).is_some() {
@@ -2112,29 +2131,34 @@ impl DocCx<'_> {
                         w.paused = true;
                         return;
                     }
+                    // Its sound first: that may be held on another sample than `at` (a start
+                    // still ahead, its own or that of a cue paused with it), and the picture
+                    // stands where it does. The difference is lateness, as a sound's is.
+                    self.sound_action(action, fx);
+                    let held = self.doc.voices.held_on(run);
+                    let Some(l) = self.eng.pictures.live.get_mut(&id) else {
+                        return;
+                    };
+                    let on = held.unwrap_or_else(|| {
+                        let began = l.motion.and_then(|(from, _)| from).unwrap_or(0);
+                        at.max(began).max(self.doc.voices.hold())
+                    });
+                    l.add_late(signed(at, on));
                     // A movie holds where its plan is then; a still has no position.
-                    let late = self.eng.pictures.live.get(&id).map_or(0, Live::late);
+                    let late = l.late();
                     // The picture's own time: the action's less its lateness.
                     let own = seconds(less_late(offset, late), rate);
-                    let at_file = self
-                        .eng
-                        .pictures
-                        .live
-                        .get(&id)
-                        .map_or(own, |l| l.plan.as_ref().map_or(own, |p| p.position(own)));
+                    let at_file = l.plan.as_ref().map_or(own, |p| p.position(own));
                     let message = ToStage::Pause {
                         picture: id,
-                        at,
+                        at: on,
                         offset: at_file.min(openlab_core::MAX_TIME),
                         action: own.min(openlab_core::MAX_TIME),
                     };
-                    if let Some(l) = self.eng.pictures.live.get_mut(&id) {
-                        l.now = Some(message.clone());
-                        // Held at the frame it pauses on.
-                        l.motion = Some((None, own));
-                    }
+                    l.now = Some(message.clone());
+                    // Held at the frame it pauses on.
+                    l.motion = Some((None, own));
                     self.eng.picture(message);
-                    self.sound_action(action, fx);
                     if let Some(ask) = glide {
                         self.glide_picture(run, ask, false, fx);
                     }
@@ -3066,14 +3090,14 @@ impl DocCx<'_> {
         // A still keeps its start's delay for a resume, as a movie's plan does: its own time
         // runs that far behind the action's.
         let still_late = if fresh {
-            late
+            i64::try_from(late).unwrap_or(i64::MAX)
         } else {
             self.eng.pictures.live.get(&id).map_or(0, |l| l.still_late)
         };
         let still_own = if fresh {
             action
         } else {
-            seconds(offset.saturating_sub(still_late), rate).min(openlab_core::MAX_TIME)
+            seconds(less_late(offset, still_late), rate).min(openlab_core::MAX_TIME)
         };
         // (the file position then, the plan, the fades, the action's end in the picture's time
         // if it ends, and whether the cue is told that end)
@@ -3175,9 +3199,7 @@ impl DocCx<'_> {
             paced,
             glide: plan.as_ref().and_then(RunPlan::glide),
         };
-        let late = plan
-            .as_ref()
-            .map_or(i64::try_from(still_late).unwrap_or(i64::MAX), |p| p.late);
+        let late = plan.as_ref().map_or(still_late, |p| p.late);
         let plan_start = plan.as_ref().map(|p| p.into);
         let mut first = false;
         if let Some(l) = self.eng.pictures.live.get_mut(&id) {

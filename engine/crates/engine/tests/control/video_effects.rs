@@ -25,8 +25,8 @@ use openlab_core::protocol::{
 use openlab_core::stage_link::{EffectsState, FromStage, LINK_VERSION, ToStage, encode};
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
-    BlendMode, Command, Cue, CueKind, CueProperty, CueState, Effect, EffectId, Effects, Medium,
-    PictureLook, PictureRamp, Stage, StageId, Workspace,
+    BlendMode, Command, ContinueMode, Cue, CueKind, CueProperty, CueState, Effect, EffectId,
+    Effects, Medium, PictureLook, PictureRamp, Stage, StageId, Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -1384,5 +1384,87 @@ fn a_stop_as_a_movies_sound_changes_voice_silences_it() {
             let on = last_nonzero(&rig.s.channel(0)[from..]);
             assert_eq!(on, None, "{blocks} blocks after, paused {paused}");
         }
+    }
+}
+
+/// Two movies started together, the second a part of a block after the first, as soon as a slow
+/// file is read, and paused in that very block: the second's sound is held on its start, still
+/// ahead, and the first's with it, so both pictures stand there too, and pictures and sounds go on
+/// together, after a while or in the same block.
+#[test]
+fn a_pause_in_a_movies_first_block_holds_picture_and_sound_on_one_sample() {
+    let ahead = 40;
+    let rig = || {
+        let mut first = video_cue(1, &movie(), json!([]));
+        first.continue_mode = ContinueMode::AutoContinue;
+        first.post_wait = secs(ahead);
+        let mut rig = Rig::new(vec![first], true);
+        rig.s.wait_for_pictures(false);
+        let slow = movie();
+        gate(&slow);
+        let mut cue = video_cue(2, &slow, json!([]));
+        cue.kind.levels_mut().unwrap().crosspoints[0].output = 1;
+        let at = openlab_core::Position {
+            list: list_id(),
+            parent: None,
+            index: 1,
+        };
+        rig.command(Command::AddCue {
+            at,
+            cue,
+            auto_number: false,
+        });
+        start(&mut rig.s, 1);
+        rig.s.run(5 * BLOCK);
+        release(&slow);
+        rig.s.settle_media();
+        // Read, opened and dated, with no block played since.
+        assert!(rig.s.wait_for(|c| c.pictures_waiting() == 0));
+        rig
+    };
+    let mut unpaused = rig();
+    let began = unpaused.s.now();
+    unpaused.s.run(20 * BLOCK);
+    let unpaused = unpaused.s.channel(0);
+    for blocks in [5, 0] {
+        let mut rig = rig();
+        assert_eq!(rig.s.now(), began);
+        rig.s.transport(TransportAction::PauseAll);
+        rig.s.run(blocks * BLOCK);
+        rig.s.transport(TransportAction::ResumeAll);
+        rig.s.run(20 * BLOCK);
+        // Per picture: its first play, its pause and its play on, each a sample and the frames
+        // into its action then.
+        let mut told: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
+        for m in rig.sent() {
+            let (ToStage::Play {
+                picture,
+                at,
+                action,
+                ..
+            }
+            | ToStage::Pause {
+                picture,
+                at,
+                action,
+                ..
+            }) = m
+            else {
+                continue;
+            };
+            let into = (action * f64::from(RATE)).round() as u64;
+            told.entry(picture).or_default().push((at, into));
+        }
+        let mut told: Vec<_> = told.into_values().collect();
+        told.sort();
+        let held = began + ahead;
+        let on = held.max(began + blocks * BLOCK);
+        let first = vec![(began, 0), (held, ahead), (on, ahead)];
+        let second = vec![(held, 0), (held, 0), (on, 0)];
+        assert_eq!(told, [first, second], "{blocks} blocks");
+        // The sound goes on from where the picture does, the pause's fades over.
+        let heard = rig.s.channel(0);
+        let (from, was) = ((on + 200) as usize, (held + 200) as usize);
+        assert_eq!(heard[from..from + 400], unpaused[was..was + 400]);
     }
 }
