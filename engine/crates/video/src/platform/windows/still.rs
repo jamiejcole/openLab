@@ -215,7 +215,9 @@ impl Greys {
     }
 
     fn of(&self, r: u8, g: u8, b: u8) -> u8 {
-        let [[r, ..], [_, g, _], [.., b]] = [r, g, b].map(|v| self.light[usize::from(v)]);
+        // Never missing: there is one for each value of a byte.
+        let light = |v: u8| self.light.get(usize::from(v)).copied().unwrap_or_default();
+        let ([r, ..], [_, g, _], [.., b]) = (light(r), light(g), light(b));
         let step = ((r + g + b) / Self::PER_STEP) as usize;
         self.stored.get(step).copied().unwrap_or(u8::MAX)
     }
