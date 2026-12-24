@@ -451,9 +451,7 @@ fn open_monitor(view: &mut View<'_>, stage: StageId) {
 
 /// Opens the stage's editor.
 fn edit_stage(view: &mut View<'_>, stage: StageId) {
-    if !view.refuses_settings() {
-        view.win.settings.open_stage(stage);
-    }
+    view.win.settings.open_stage(stage);
 }
 
 fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, labels: f32) {
@@ -516,10 +514,7 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
             .add_enabled_ui(shared.is_some(), |ui| edit.show(ui))
             .inner
             .clicked();
-        if clicked
-            && let Some(id) = shared
-            && !view.refuses_settings()
-        {
+        if clicked && let Some(id) = shared {
             view.win.settings.open_patch(id);
         }
     });

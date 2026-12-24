@@ -355,6 +355,8 @@ pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &Output
     };
     let mut chosen = now.clone();
     let shown = choice_text(&now).to_owned();
+    super::off_elsewhere(ui, view);
+    let enabled = ui.is_enabled();
     let (response, _) = controls::popup(ui, &shown, Some(width), Size::Regular, false, |ui| {
         if controls::menu_choice(ui, now == Choice::Nothing, words::NO_DEVICE).clicked() {
             chosen = Choice::Nothing;
@@ -371,7 +373,8 @@ pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &Output
     });
     let name = words::row_field(words::COL_DEVICE, at);
     response.widget_info(|| {
-        let mut info = eframe::egui::WidgetInfo::labeled(eframe::egui::Role::ComboBox, true, &name);
+        let mut info =
+            eframe::egui::WidgetInfo::labeled(eframe::egui::Role::ComboBox, enabled, &name);
         info.current_text_value = Some(shown.clone());
         info
     });

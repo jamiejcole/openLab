@@ -147,16 +147,11 @@ fn right_group(ui: &mut Ui, view: &mut View<'_>) {
     // Laid out from the right: the settings button first.
     let look = view.look;
     let settings = strings::action(Action::Settings);
-    // So are its settings.
-    let gear = ui
-        .add_enabled_ui(!view.doc.is_remote(), |ui| {
-            Button::icon("settings", settings)
-                .bezel(Bezel::Textured)
-                .width(TOGGLE.x)
-                .height(TOGGLE.y)
-                .show(ui)
-        })
-        .inner
+    let gear = Button::icon("settings", settings)
+        .bezel(Bezel::Textured)
+        .width(TOGGLE.x)
+        .height(TOGGLE.y)
+        .show(ui)
         .on_hover_text(strings::FOOTER_SETTINGS_TIP);
     if gear.clicked() {
         view.act(Action::Settings);

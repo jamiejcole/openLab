@@ -286,6 +286,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
     };
     let name = words::row_field(words::COL_OUTPUT_DEVICE, at);
     let mut chosen = None;
+    super::off_elsewhere(ui, view);
+    let enabled = ui.is_enabled();
     let (response, _) = controls::popup(ui, &shown, Some(DEVICE), Size::Regular, false, |ui| {
         if controls::menu_choice(ui, patch.device.is_none(), words::MIDI_NO_DEVICE).clicked() {
             chosen = Some(None);
@@ -303,7 +305,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
         }
     });
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(eframe::egui::Role::ComboBox, true, &name);
+        let mut info = WidgetInfo::labeled(eframe::egui::Role::ComboBox, enabled, &name);
         info.current_text_value = Some(shown.clone());
         info
     });

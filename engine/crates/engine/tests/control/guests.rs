@@ -3357,3 +3357,182 @@ fn a_move_stays_news_as_show_mode_comes_on_or_whoever_made_it_leaves() {
         assert_eq!(r.plays(1..=4), [1, 2]);
     }
 }
+
+fn setting(setting: WorkspaceSetting) -> Command {
+    Command::SetWorkspaceSetting { setting }
+}
+
+/// Settings of the show take Edit, the last edit stays and each person undoes their own; in Show
+/// Mode and for who may only watch they are refused.
+#[test]
+fn a_guest_edits_the_shows_settings_and_undoes_its_own() {
+    let mut r = rig(memos(1));
+    let mut g = r.join(1, EDIT);
+    let mut watches = r.join(2, openlab_core::NEW_GUEST_RIGHTS);
+    let panic = |value| setting(WorkspaceSetting::PanicDuration { value });
+    let gap = |value| setting(WorkspaceSetting::MinGoInterval { value });
+    let now = |r: &Rig| {
+        let settings = &r.s.control().workspace().settings;
+        (settings.panic_duration, settings.min_go_interval)
+    };
+    let (fade, wait) = now(&r);
+    assert_eq!(r.edit(&mut watches, panic(9.0)), Err(ErrorCode::NeedsEdit));
+    assert_eq!(r.edit(&mut g, panic(7.0)), Ok(()));
+    r.host_edit(gap(2.0));
+    assert_eq!(now(&r), (7.0, 2.0));
+    r.wait(100);
+    assert_eq!(r.undo(&mut g), Ok(()));
+    assert_eq!(now(&r), (fade, 2.0));
+    r.host_undo();
+    assert_eq!(now(&r), (fade, wait));
+
+    // Both at once: the last one stays, and the other's undo leaves it.
+    r.wait(100);
+    assert_eq!(r.edit(&mut g, panic(5.0)), Ok(()));
+    r.host_edit(panic(6.0));
+    r.wait(100);
+    assert_eq!(r.undo(&mut g), Ok(()));
+    assert_eq!(now(&r).0, 6.0);
+
+    r.host(Request::SetShowMode { on: true });
+    r.wait(100);
+    let refused = r.edit(&mut g, panic(1.0));
+    assert_eq!(refused, Err(ErrorCode::ShowModeViewOnly));
+    assert_eq!(now(&r).0, 6.0);
+}
+
+/// Nothing a guest does in the settings stops a sound but what would here: a patch in use is not
+/// removed, by a command or an undo, and names, limits and new patches leave it alone.
+#[test]
+fn a_guests_settings_stop_no_sound() {
+    let tone = wav(&dc(4 * 48_000, 0.5));
+    let mut r = rig(vec![audio(1, &tone, 0), audio(2, &tone, 0)]);
+    r.s.settle_media();
+    let mut g = r.join(1, EDIT);
+    let patch = r.s.control().workspace().patches[0].clone();
+    let on = |r: &mut Rig, n, to| {
+        let mut kind = r.cue(n).kind.clone();
+        if let CueKind::Audio { patch, .. } = &mut kind {
+            *patch = to;
+        }
+        r.host_edit(set(n, CueProperty::Kind { value: kind }));
+    };
+    on(&mut r, 1, patch.id);
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    assert!(r.sounds_on(1));
+    // Whatever it says: that flag is an undo's.
+    let remove = |id| Command::RemovePatch {
+        id,
+        even_if_used: true,
+    };
+    let mut second = patch.clone();
+    second.id = openlab_core::PatchId(uuid::Uuid::from_u128(77));
+    let new = second.id;
+    for (command, expected) in [
+        (
+            Command::SetPatchProperty {
+                id: patch.id,
+                property: openlab_core::PatchProperty::Name { value: "PA".into() },
+            },
+            Ok(()),
+        ),
+        (
+            setting(WorkspaceSetting::OutputMinDb { value: -80.0 }),
+            Ok(()),
+        ),
+        (remove(patch.id), Err(ErrorCode::CommandRefused)),
+        (
+            Command::AddPatch {
+                index: 1,
+                patch: second,
+            },
+            Ok(()),
+        ),
+    ] {
+        r.wait(100);
+        assert_eq!(r.edit(&mut g, command), expected);
+        assert!(r.sounds_on(1));
+    }
+    // It plays where the show computer has a new patch play, which the guest is told by name.
+    r.wait(100);
+    let request = g.id();
+    let asked = ClientMessage::Request {
+        id: request,
+        request: Request::ListPatchMappings,
+    };
+    let Outcome::Ok(OkBody {
+        data: Some(ResultData::PatchMappings { patches }),
+        ..
+    }) = r.outcome_of(&mut g, asked)
+    else {
+        panic!("no list");
+    };
+    assert_eq!(patches.len(), 2);
+    assert!(patches[0].mapping.is_some());
+
+    // The operator puts a cue on the new patch and starts it: the guest's undo leaves it.
+    on(&mut r, 2, new);
+    r.s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
+    r.wait(100);
+    assert_eq!(r.undo(&mut g), Ok(()));
+    assert_eq!(r.s.control().workspace().patches.len(), 2);
+    assert!(r.sounds_on(1) && r.active(2));
+}
+
+/// Passcodes, ports' owners and paths of this computer are in nothing a guest is sent while the
+/// settings are edited at both ends, whoever makes the edit.
+#[test]
+fn no_byte_a_guest_is_sent_of_the_settings_is_a_secret() {
+    let mut r = rig(memos(1));
+    let mut g = r.join(1, CollabRights::ALL);
+    let mut sent = String::new();
+    let mut hear = |r: &mut Rig, g: &mut Guest| {
+        for out in r.s.take_outbound_tagged() {
+            if let Some(message) = g.feed.broadcast(&out) {
+                sent += &openlab_core::protocol::encode_server(&message).unwrap();
+            }
+        }
+    };
+    r.host_edit(Command::AddOscPasscode {
+        index: 0,
+        passcode: "86420135".into(),
+        rights: CollabRights::ALL,
+    });
+    hear(&mut r, &mut g);
+    let title = Command::RenameWorkspace {
+        name: "Tour".into(),
+    };
+    assert_eq!(r.edit(&mut g, title), Ok(()));
+    hear(&mut r, &mut g);
+    r.wait(6000);
+    let id = g.id();
+    let ask = ClientMessage::Request {
+        id,
+        request: Request::Snapshot,
+    };
+    assert!(g.line.send(ask, Some(r.door.clock().now_ms())).is_ok());
+    for _ in 0..5 {
+        r.wait(20);
+        r.s.tick();
+        for output in g.outputs() {
+            if let GuestOutput::Message(message) = output {
+                sent += &openlab_core::protocol::encode_server(&message).unwrap();
+            }
+        }
+    }
+    assert!(sent.contains("snapshot") && sent.contains("Tour"));
+    let folder = r.env.show_dir();
+    for secret in ["86420135", folder.to_str().unwrap()] {
+        assert!(!sent.contains(secret), "{secret}");
+    }
+    assert_eq!(
+        r.s.control().workspace().settings.osc_access.passcodes[0].passcode,
+        "86420135"
+    );
+}

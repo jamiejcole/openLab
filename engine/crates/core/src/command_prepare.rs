@@ -180,7 +180,7 @@ impl Command {
 /// A change of the maximum or minimum volume limit, with the steps that put the levels already
 /// in the workspace within the new limit in front of it, so one undo gives them all back. Any
 /// other setting passes through.
-fn limit_change(workspace: &Workspace, setting: WorkspaceSetting) -> Command {
+pub(crate) fn limit_change(workspace: &Workspace, setting: WorkspaceSetting) -> Command {
     let mut limits = workspace.settings.limits();
     match setting {
         WorkspaceSetting::OutputMaxDb { value } => limits.max_db = value,

@@ -2,9 +2,10 @@
 
 //! What a guest is sent of the engine's messages: every message, notice and problem is listed,
 //! with no default, so a new one is not sent until it is looked at here. Withheld are the show
-//! log, OSC passcodes, this computer's displays, its lists of devices and its other shows, and
+//! log, OSC passcodes, this computer's lists of devices and displays and its other shows, and
 //! where files are: one inside the show folder is named as the show stores it, any other by its
-//! file name alone. A cue or patch of the show that lacks its device still says which.
+//! file name alone. What the show itself uses is told by name: the device a patch plays on, the
+//! display a route is on.
 
 use super::{GuestRefusal, is_in_show_folder, media_mut};
 use crate::cue::{Cue, MediaRef};
@@ -12,10 +13,12 @@ use crate::mic::InputResolution;
 use crate::model::{Workspace, WorkspaceSettings};
 use crate::osc_access::{OscAccess, OscRights};
 use crate::protocol::{
-    CueProblems, DeviceStatus, DocumentState, ErrorBody, OkBody, Outcome, ResultData,
-    RuntimeChange, ServerMessage, Snapshot, SystemStatus, Upsert, WireProblem, WireResolution,
-    WireWarning,
+    CueProblems, DeviceStatus, DocumentState, ErrorBody, OkBody, Outcome, PatchMappingEntry,
+    ResultData, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus,
+    Upsert, WireProblem, WireResolution, WireWarning,
 };
+use crate::settings::DisplayChoice;
+use crate::stage_link::RouteState;
 use crate::tree::walk_mut;
 use crate::video::Stage;
 
@@ -153,6 +156,25 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
             revision,
             data: Some(ResultData::ShowFiles(Box::new(files.within_limits()))),
         }),
+        Outcome::Ok(OkBody {
+            revision,
+            data: Some(ResultData::PatchMappings { patches }),
+        }) => Outcome::Ok(OkBody {
+            revision,
+            data: Some(ResultData::PatchMappings {
+                patches: patches.into_iter().map(guest_mapping).collect(),
+            }),
+        }),
+        Outcome::Ok(OkBody {
+            revision,
+            data: Some(ResultData::RouteDisplays { routes, stages }),
+        }) => Outcome::Ok(OkBody {
+            revision,
+            data: Some(ResultData::RouteDisplays {
+                routes: routes.into_iter().map(guest_route).collect(),
+                stages: stages.into_iter().map(guest_stage_entry).collect(),
+            }),
+        }),
         Outcome::Ok(body) => match &body.data {
             None
             | Some(
@@ -160,9 +182,11 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
                 | ResultData::SequenceSpan { .. }
                 | ResultData::Waveform(_),
             ) => Outcome::Ok(body),
-            // Answers to requests a guest is refused; `show_files` is dealt with above.
+            // Answers to requests a guest is refused; those it may ask are dealt with above.
             Some(
                 ResultData::ShowFiles(_)
+                | ResultData::PatchMappings { .. }
+                | ResultData::RouteDisplays { .. }
                 | ResultData::Opened { .. }
                 | ResultData::MidiDevices { .. }
                 | ResultData::InputDevices { .. }
@@ -176,9 +200,7 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
                 | ResultData::Acted { .. }
                 | ResultData::Preferences { .. }
                 | ResultData::Osc { .. }
-                | ResultData::PatchMappings { .. }
                 | ResultData::Displays { .. }
-                | ResultData::RouteDisplays { .. }
                 | ResultData::Collaboration(_)
                 | ResultData::SharedShows { .. }
                 | ResultData::Hosts { .. }
@@ -191,6 +213,92 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
             }
         },
     }
+}
+
+/// Where a patch plays, by its device's name.
+fn guest_mapping(entry: PatchMappingEntry) -> PatchMappingEntry {
+    let PatchMappingEntry {
+        patch,
+        mapping,
+        resolution,
+    } = entry;
+    PatchMappingEntry {
+        patch,
+        mapping,
+        resolution: resolution.map(guest_resolution),
+    }
+}
+
+fn guest_resolution(resolution: WireResolution) -> WireResolution {
+    match resolution {
+        WireResolution::DeviceMissing { device, reason } => WireResolution::DeviceMissing {
+            device,
+            reason: reason.map(guest_text),
+        },
+        resolution @ (WireResolution::Mapped { .. }
+        | WireResolution::Unmapped
+        | WireResolution::ChannelsMissing { .. }
+        | WireResolution::OutputCountMismatch { .. }) => resolution,
+    }
+}
+
+/// The display a route is on, by its name: the system's own id of it is nothing to a guest.
+fn guest_route(entry: RouteEntry) -> RouteEntry {
+    let RouteEntry {
+        route,
+        mapping,
+        state,
+        guides,
+        guide_colour,
+    } = entry;
+    let unnamed = String::new;
+    RouteEntry {
+        route,
+        mapping: mapping.map(|choice| {
+            let DisplayChoice {
+                display: _,
+                name,
+                width,
+                height,
+                partial,
+            } = choice;
+            DisplayChoice {
+                display: unnamed(),
+                name,
+                width,
+                height,
+                partial,
+            }
+        }),
+        state: state.map(|state| match state {
+            RouteState::Shown { .. } => RouteState::Shown { display: unnamed() },
+            RouteState::GuidesOnly { .. } => RouteState::GuidesOnly { display: unnamed() },
+            RouteState::DisplayMissing { .. } => RouteState::DisplayMissing { display: unnamed() },
+            RouteState::Failed { reason } => RouteState::Failed {
+                reason: guest_text(reason),
+            },
+            state @ (RouteState::Hidden | RouteState::NoDisplay) => state,
+        }),
+        guides,
+        guide_colour,
+    }
+}
+
+fn guest_stage_entry(mut entry: StageEntry) -> StageEntry {
+    // Every field is named, so one added is looked at.
+    let StageEntry {
+        stage: _,
+        panicked: _,
+        monitor: _,
+        audition_window: _,
+        grids: _,
+        grid_shade: _,
+        grid_blends_off: _,
+        mask_problem: _,
+        mask_missing: _,
+    } = &entry;
+    entry.mask_problem = entry.mask_problem.take().map(guest_text);
+    entry
 }
 
 /// Every field is named, so one added is looked at.

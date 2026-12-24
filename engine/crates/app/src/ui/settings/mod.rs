@@ -49,6 +49,7 @@ pub(crate) use keys::{answered as key_answered, record as record_key};
 pub(crate) use stage_editor::take_canvas_keys;
 
 use self::drafts::Drafts;
+use super::App;
 use super::controls::{self, Button, Segment};
 use super::questions::{self, Kind, Reply};
 use super::tool_window::{self, Tool, Which};
@@ -118,6 +119,14 @@ impl Page {
             Self::MidiOutputs => words::PAGE_MIDI_OUTPUTS,
             Self::Audition => words::PAGE_AUDITION,
         }
+    }
+
+    /// Whether the whole page is about the computer the show is on: another one is only told that.
+    pub fn is_the_computers(self) -> bool {
+        matches!(
+            self,
+            Self::SavedTemplates | Self::VideoDevices | Self::Osc | Self::Collaboration
+        )
     }
 
     /// The category it is listed under.
@@ -231,6 +240,11 @@ fn take_adapters(ui: &eframe::egui::Ui, state: &mut State) {
 pub struct State {
     /// The page whose answers were last asked for: they are asked again when another is shown.
     asked: Option<Page>,
+    /// How many of them are on their way.
+    asking: u32,
+    /// The three seconds in which another computer's show was last asked where it plays: it does
+    /// not say so by itself.
+    asked_at: Option<u64>,
     /// What is being typed in its fields, until typing ends.
     draft: Drafts,
     /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
@@ -581,8 +595,35 @@ fn follow_devices(ctx: &egui::Context, view: &mut View<'_>) {
     }
 }
 
+/// Asks another computer's show now and then where its patches and routes are, while that shows.
+fn follow_elsewhere(ctx: &egui::Context, view: &mut View<'_>) {
+    let settings = &view.win.settings;
+    let page = view.win.settings_open.then_some(view.win.settings_page);
+    let patches = page == Some(Page::Audio) || settings.patch.is_some();
+    let routes =
+        matches!(page, Some(Page::Video | Page::VideoOutputs)) || !settings.editors.is_empty();
+    if !view.doc.is_remote() || !(patches || routes) || !view.bound {
+        view.win.settings.asked_at = None;
+        return;
+    }
+    let now = Some((ctx.input(|i| i.time) / 3.0) as u64);
+    // An answer that takes long is waited for, not asked for again.
+    if settings.asking > 0 || settings.asked_at == now || view.doc.link_down() {
+        return;
+    }
+    view.win.settings.asked_at = now;
+    ctx.request_repaint_after(std::time::Duration::from_secs(3));
+    if patches {
+        mappings(view);
+    }
+    if routes {
+        route_displays(view);
+    }
+}
+
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     follow_devices(ctx, view);
+    follow_elsewhere(ctx, view);
     view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.
@@ -720,7 +761,14 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     ScrollArea::vertical()
         .id_salt(("settings page", view.win.settings_page))
         .auto_shrink(false)
-        .show(&mut page_ui, |ui| show(ui, view));
+        .show(&mut page_ui, |ui| {
+            // Inside what scrolls, so that it still does.
+            let theirs = view.doc.is_remote() && view.win.settings_page.is_the_computers();
+            if theirs || view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
+            show(ui, view);
+        });
     let done = bottom_row(ui, view, bottom, whole, typing);
     if view.win.settings.import.is_some() {
         transfer::sheet(ui, view, whole);
@@ -795,8 +843,10 @@ fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typin
         let done_width = done_button.fitting(ui).x;
         let left = ui.cursor().left();
         let message_room = (bottom.right() - done_width - GAP - left).max(0.0);
-        let message = view.win.settings.problem.clone().unwrap_or_default();
-        message_line(ui, view, &message, message_room);
+        match (view.win.settings.problem.clone(), elsewhere_note(view)) {
+            (None, Some(note)) => line_in(ui, note, message_room, view.look.label_dim),
+            (problem, _) => message_line(ui, view, &problem.unwrap_or_default(), message_room),
+        }
         ui.add_space((bottom.right() - done_width - ui.cursor().left()).max(0.0));
         done = done_button.show(ui).clicked();
     });
@@ -809,15 +859,50 @@ fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typin
 
 /// What a page last said (a refusal, a file written): red, in the small font, two lines at most.
 fn message_line(ui: &mut Ui, view: &View<'_>, text: &str, width: f32) {
+    line_in(ui, text, width, view.look.red);
+}
+
+/// Why something on the page is off in another computer's show; nothing in a show of ours.
+fn elsewhere_note(view: &View<'_>) -> Option<&'static str> {
+    use strings::collab;
+    if !view.doc.is_remote() {
+        return None;
+    }
+    let page = view.win.settings_page;
+    if page.is_the_computers() {
+        return Some(collab::SETTINGS_PAGE_THEIRS);
+    }
+    if let Some(code) = view.doc.edit_refusal() {
+        return Some(collab::settings_locked(code));
+    }
+    match page {
+        Page::General => Some(collab::SETTINGS_DISK_THEIRS),
+        Page::OscControls | Page::MidiControls => Some(collab::SETTINGS_CAPTURE_THEIRS),
+        Page::Audio | Page::AudioInputs | Page::MidiOutputs | Page::Network => {
+            Some(collab::SETTINGS_DEVICES_THEIRS)
+        }
+        Page::Video | Page::VideoOutputs => Some(collab::SETTINGS_DISPLAYS_THEIRS),
+        _ => None,
+    }
+}
+
+/// Greys what is chosen on the computer the show is on, when that is another one.
+pub(super) fn off_elsewhere(ui: &mut Ui, view: &View<'_>) {
+    if view.doc.is_remote() {
+        ui.disable();
+    }
+}
+
+fn line_in(ui: &mut Ui, text: &str, width: f32, colour: egui::Color32) {
     let font = controls::font(controls::Size::Small);
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, view.look.red, width);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, width);
     job.wrap.max_rows = 2;
     job.wrap.break_anywhere = false;
     let galley = ui.painter().layout_job(job);
     let (rect, response) = ui.allocate_exact_size(vec2(width, BOTTOM_ROW), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, view.look.red);
+    ui.painter().galley(at, galley, colour);
 }
 
 fn show(ui: &mut Ui, view: &mut View<'_>) {
@@ -867,6 +952,9 @@ fn saved_templates(ui: &mut Ui, view: &mut View<'_>) {
 
 /// Asks the engine for what a page shows of this machine.
 fn ask_for(view: &mut View<'_>, page: Page) {
+    if view.doc.is_remote() && (page.is_the_computers() || page == Page::Network) {
+        return;
+    }
     match page {
         Page::Audio => {
             devices(view);
@@ -942,6 +1030,30 @@ pub(super) fn mappings(view: &mut View<'_>) {
 }
 
 pub(super) fn route_displays(view: &mut View<'_>) {
+    // Another computer's are kept with its show, as ours come there by themselves.
+    if view.doc.is_remote() {
+        if !view.doc.answers(&Request::ListRouteDisplays) {
+            return;
+        }
+        view.win.settings.asking += 1;
+        let keep = |app: &mut App, key, answer: Answer| {
+            let Some(window) = app.window_mut(key) else {
+                return;
+            };
+            window.settings.asking = window.settings.asking.saturating_sub(1);
+            if let Ok(body) = answer
+                && let Some(ResultData::RouteDisplays { routes, stages }) = body.data
+            {
+                window.settings.route_displays = Some((routes.clone(), stages.clone()));
+                if let Some(doc) = app.client.doc_mut(key) {
+                    (doc.store.routes, doc.store.stages) = (routes, stages);
+                }
+            }
+        };
+        view.out
+            .push(Do::Ask(Request::ListRouteDisplays, Box::new(keep)));
+        return;
+    }
     ask(view, Request::ListRouteDisplays, |state, data| {
         if let ResultData::RouteDisplays { routes, stages } = data {
             state.route_displays = Some((routes, stages));
@@ -955,12 +1067,17 @@ pub(super) fn ask(
     request: Request,
     then: impl FnOnce(&mut State, ResultData) + 'static,
 ) {
+    if !view.doc.answers(&request) {
+        return;
+    }
+    view.win.settings.asking += 1;
     view.out.push(Do::Ask(
         request,
         Box::new(move |app, key, answer: Answer| {
             let Some(window) = app.window_mut(key) else {
                 return;
             };
+            window.settings.asking = window.settings.asking.saturating_sub(1);
             match answer {
                 Ok(body) => {
                     if let Some(data) = body.data {

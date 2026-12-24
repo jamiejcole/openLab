@@ -23,13 +23,18 @@ pub use pairing::*;
 pub use view::*;
 
 use crate::command::{Command, CueProperty};
+use crate::command_model::{
+    InputPatchProperty, MidiPatchProperty, NetworkPatchProperty, WorkspaceSetting,
+};
 use crate::cue::{Cue, CueKind, MediaRef, SecondTrigger};
 use crate::media_path::{PathStyle, is_absolute, normalize_nfc, to_portable};
+use crate::mic::InputDevice;
 use crate::model::{CueId, Workspace};
 use crate::osc_access::{OscRight, OscRights};
 use crate::protocol::{ClientMessage, ErrorBody, ErrorCode, Request, TransportAction};
 use crate::tree::walk_mut;
 use crate::validate::visit;
+use crate::video::StageProperty;
 
 /// What a guest may do: QLab 5's three rights (manual p. 327), which OSC passcodes have too.
 /// View is to watch, and to flag cues and write their notes; Edit and Control need it.
@@ -178,7 +183,8 @@ pub struct GuestCx<'a> {
 /// A guest's message the engine may carry out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Admitted {
-    /// The message, each file it was only shown the name of put back as the cue holds it.
+    /// The message, each file it was only shown the name of put back as the cue holds it, and
+    /// no patch removed that a cue uses.
     pub message: ClientMessage,
     /// The files it names that their cue does not hold already. By their names they are inside
     /// the show folder; a link in it can lead out, which only the file system knows. The engine
@@ -362,6 +368,10 @@ fn request_class(request: &Request) -> GuestClass {
         Request::Snapshot
         | Request::SequenceSpan { .. }
         | Request::Waveform { .. }
+        // Which of this computer's devices the show's patches play on, and which displays its
+        // routes are on: to be read beside them, by name (`view`).
+        | Request::ListPatchMappings
+        | Request::ListRouteDisplays
         // What the others see it is at; it changes nothing of the show.
         | Request::SetSelection { .. } => GuestClass::Watch,
         // A list to choose a cue's file from.
@@ -389,11 +399,9 @@ fn request_class(request: &Request) -> GuestClass {
         | Request::SetBufferSize { .. }
         | Request::ListMidiDevices
         | Request::ListInputDevices
-        | Request::ListPatchMappings
         | Request::SetPatchMapping { .. }
         | Request::StorePatchMapping { .. }
         | Request::ListDisplays
-        | Request::ListRouteDisplays
         | Request::SetRouteDisplay { .. }
         | Request::StoreRouteDisplay { .. }
         | Request::SetStageMonitor { .. }
@@ -474,41 +482,65 @@ fn command_class(command: &Command) -> GuestClass {
         | Command::SetCartGrid { .. }
         | Command::MoveCartCue { .. }
         | Command::SwapCartCues { .. } => GuestClass::Edit,
-        // Workspace settings, OSC passcodes among them: not for a guest.
-        Command::SetWorkspaceSetting { .. }
-        | Command::RenameWorkspace { .. }
+        // Who may run this computer over OSC, by which passcode: a guest is not even told.
+        Command::AddOscPasscode { .. }
+        | Command::RemoveOscPasscode { .. }
+        | Command::SetOscRights { .. } => GuestClass::HostOnly,
+        // The settings that are the show's. What they name of this computer's is refused.
+        Command::SetWorkspaceSetting { setting } => setting_class(setting),
+        Command::RenameWorkspace { .. }
         | Command::SetCueTemplate { .. }
         | Command::SetCueTemplateProperty { .. }
-        | Command::AddOscPasscode { .. }
-        | Command::RemoveOscPasscode { .. }
-        | Command::SetOscRights { .. }
+        // Where a patch plays is no part of it: that is this machine's mapping.
         | Command::AddPatch { .. }
         | Command::RemovePatch { .. }
         | Command::MovePatch { .. }
         | Command::SetPatchProperty { .. }
-        | Command::AddNetworkPatch { .. }
         | Command::RemoveNetworkPatch { .. }
         | Command::MoveNetworkPatch { .. }
-        | Command::SetNetworkPatchProperty { .. }
-        | Command::AddMidiPatch { .. }
         | Command::RemoveMidiPatch { .. }
         | Command::MoveMidiPatch { .. }
-        | Command::SetMidiPatchProperty { .. }
-        | Command::AddInputPatch { .. }
         | Command::RemoveInputPatch { .. }
         | Command::MoveInputPatch { .. }
-        | Command::SetInputPatchProperty { .. }
-        | Command::AddStage { .. }
         | Command::RemoveStage { .. }
         | Command::MoveStage { .. }
-        | Command::SetStageProperty { .. }
+        // Nor is the display a route is on.
         | Command::AddRoute { .. }
         | Command::RemoveRoute { .. }
         | Command::MoveRoute { .. }
         | Command::SetRouteProperty { .. }
         | Command::AddRegion { .. }
         | Command::RemoveRegion { .. }
-        | Command::SetRegionProperty { .. } => GuestClass::HostOnly,
+        | Command::SetRegionProperty { .. } => GuestClass::Edit,
+        // A new one comes with nothing of this computer's chosen.
+        Command::AddNetworkPatch { patch, .. } => edit_unless(patch.interface.is_some()),
+        Command::AddMidiPatch { patch, .. } => edit_unless(patch.device.is_some()),
+        Command::AddInputPatch { patch, .. } => edit_unless(patch.device != InputDevice::None),
+        Command::AddStage { stage, .. } => edit_unless(stage.mask.is_some()),
+        Command::SetNetworkPatchProperty { property, .. } => match property {
+            NetworkPatchProperty::Name { .. }
+            | NetworkPatchProperty::Host { .. }
+            | NetworkPatchProperty::Port { .. }
+            | NetworkPatchProperty::Protocol { .. } => GuestClass::Edit,
+            NetworkPatchProperty::Interface { .. } => GuestClass::HostOnly,
+        },
+        Command::SetMidiPatchProperty { property, .. } => match property {
+            MidiPatchProperty::Name { .. } => GuestClass::Edit,
+            MidiPatchProperty::Device { .. } => GuestClass::HostOnly,
+        },
+        Command::SetInputPatchProperty { property, .. } => match property {
+            InputPatchProperty::Name { .. } => GuestClass::Edit,
+            InputPatchProperty::Device { .. } => GuestClass::HostOnly,
+        },
+        Command::SetStageProperty { property, .. } => match property {
+            StageProperty::Name { .. }
+            | StageProperty::Size { .. }
+            | StageProperty::KeepBlack { .. }
+            | StageProperty::Layer { .. }
+            | StageProperty::BlendGamma { .. } => GuestClass::Edit,
+            // A file: `list_show_files` lists those of cues only.
+            StageProperty::Mask { .. } => GuestClass::HostOnly,
+        },
         Command::Transaction { commands } => commands
             .iter()
             .map(|command| match command {
@@ -517,6 +549,56 @@ fn command_class(command: &Command) -> GuestClass {
             })
             .reduce(GuestClass::with)
             .unwrap_or(GuestClass::Edit),
+    }
+}
+
+fn edit_unless(names_this_computers: bool) -> GuestClass {
+    if names_this_computers {
+        GuestClass::HostOnly
+    } else {
+        GuestClass::Edit
+    }
+}
+
+/// Which workspace settings are the show's, for whoever may edit it, and which are about the
+/// show computer although they are kept in the show file.
+fn setting_class(setting: &WorkspaceSetting) -> GuestClass {
+    match setting {
+        WorkspaceSetting::MinGoInterval { .. }
+        | WorkspaceSetting::PanicDuration { .. }
+        | WorkspaceSetting::OutputMaxDb { .. }
+        | WorkspaceSetting::OutputMinDb { .. }
+        | WorkspaceSetting::Hotkey { .. }
+        | WorkspaceSetting::Hotkeys { .. }
+        | WorkspaceSetting::OscControl { .. }
+        | WorkspaceSetting::MidiControls { .. }
+        | WorkspaceSetting::AutoNumberIncrement { .. }
+        | WorkspaceSetting::NewCuesAutoLoad { .. }
+        | WorkspaceSetting::AutoNumberNewCues { .. }
+        | WorkspaceSetting::LockPlayhead { .. }
+        | WorkspaceSetting::GoNeedsKeyUp { .. }
+        | WorkspaceSetting::ActiveCuesNewestTop { .. }
+        | WorkspaceSetting::CueListRowSize { .. }
+        | WorkspaceSetting::CartTileSize { .. }
+        | WorkspaceSetting::ToolboxOrder { .. }
+        | WorkspaceSetting::OpenCue { .. }
+        | WorkspaceSetting::CloseCue { .. }
+        | WorkspaceSetting::Audition { .. } => GuestClass::Edit,
+        // Who reaches this computer over the network, and at which of its ports.
+        WorkspaceSetting::OscEnabled { .. }
+        | WorkspaceSetting::OscPort { .. }
+        | WorkspaceSetting::OscTextPort { .. }
+        // What is kept, copied and deleted on its disk.
+        | WorkspaceSetting::Autosave { .. }
+        | WorkspaceSetting::BackupAutomatically { .. }
+        | WorkspaceSetting::BackupBeforeSaving { .. }
+        | WorkspaceSetting::RotateBackups { .. }
+        | WorkspaceSetting::CopyMediaOnAdd { .. }
+        // What its show log records, which a guest is not sent.
+        | WorkspaceSetting::LogOscIn { .. }
+        | WorkspaceSetting::LogOscOut { .. }
+        | WorkspaceSetting::LogMidiIn { .. }
+        | WorkspaceSetting::LogMidiOut { .. } => GuestClass::HostOnly,
     }
 }
 
@@ -583,7 +665,7 @@ fn media_mut(kind: &mut CueKind) -> Option<&mut MediaRef> {
 /// The path rule over the files one guest command names.
 struct Files<'a> {
     cx: &'a GuestCx<'a>,
-    /// The file each cue of the show holds, collected once when the command names one.
+    /// The file each cue and cue template of the show holds, collected once when the command names one.
     held: Option<HashMap<CueId, &'a MediaRef>>,
     new: Vec<MediaRef>,
 }
@@ -630,28 +712,37 @@ impl Files<'_> {
             | Command::SetCartGrid { .. }
             | Command::MoveCartCue { .. }
             | Command::SwapCartCues { .. } => Ok(()),
-            // Refused by their class before this; some name files (a stage's mask, a template's).
+            // A template of a type is set whole; its cue is known by its id as those in lists are.
+            Command::SetCueTemplate { template, .. } => match template {
+                Some(cue) => self.cues(std::slice::from_mut(&mut **cue)),
+                None => Ok(()),
+            },
+            Command::SetCueTemplateProperty { kind, property } => {
+                let templates = &self.cx.workspace.settings.cue_templates;
+                let cue = templates.get(kind).map(|cue| cue.id);
+                self.property(cue, property)
+            }
+            // The flag is an undo's own: a guest takes no patch away from a cue that uses it.
+            Command::RemovePatch { even_if_used, .. }
+            | Command::RemoveNetworkPatch { even_if_used, .. }
+            | Command::RemoveMidiPatch { even_if_used, .. }
+            | Command::RemoveInputPatch { even_if_used, .. } => {
+                *even_if_used = false;
+                Ok(())
+            }
+            // None of these names a file; a stage's mask is refused by its class.
             Command::SetWorkspaceSetting { .. }
             | Command::RenameWorkspace { .. }
-            | Command::SetCueTemplate { .. }
-            | Command::SetCueTemplateProperty { .. }
-            | Command::AddOscPasscode { .. }
-            | Command::RemoveOscPasscode { .. }
-            | Command::SetOscRights { .. }
             | Command::AddPatch { .. }
-            | Command::RemovePatch { .. }
             | Command::MovePatch { .. }
             | Command::SetPatchProperty { .. }
             | Command::AddNetworkPatch { .. }
-            | Command::RemoveNetworkPatch { .. }
             | Command::MoveNetworkPatch { .. }
             | Command::SetNetworkPatchProperty { .. }
             | Command::AddMidiPatch { .. }
-            | Command::RemoveMidiPatch { .. }
             | Command::MoveMidiPatch { .. }
             | Command::SetMidiPatchProperty { .. }
             | Command::AddInputPatch { .. }
-            | Command::RemoveInputPatch { .. }
             | Command::MoveInputPatch { .. }
             | Command::SetInputPatchProperty { .. }
             | Command::AddStage { .. }
@@ -664,7 +755,11 @@ impl Files<'_> {
             | Command::SetRouteProperty { .. }
             | Command::AddRegion { .. }
             | Command::RemoveRegion { .. }
-            | Command::SetRegionProperty { .. } => Err(GuestRefusal::HostOnly),
+            | Command::SetRegionProperty { .. } => Ok(()),
+            // Refused by their class before this.
+            Command::AddOscPasscode { .. }
+            | Command::RemoveOscPasscode { .. }
+            | Command::SetOscRights { .. } => Err(GuestRefusal::HostOnly),
         }
     }
 
@@ -750,6 +845,11 @@ impl Files<'_> {
                         held.insert(cue.id, media);
                     }
                 });
+            }
+            for cue in workspace.settings.cue_templates.values() {
+                if let Some(media) = cue.kind.media() {
+                    held.insert(cue.id, media);
+                }
             }
             held
         });

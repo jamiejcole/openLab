@@ -595,7 +595,9 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             }
             // Opens the stage's monitor window, or brings it to the front, as the macOS app's.
             let said = words::monitor_of(&stage.name);
-            if small_button(ui, *monitor, words::MONITOR, &said)
+            let mut here = super::part(ui, *monitor, ui.clip_rect());
+            super::off_elsewhere(&mut here, view);
+            if small_button(&mut here, *monitor, words::MONITOR, &said)
                 .on_hover_text(words::MONITOR_TIP)
                 .clicked()
             {
@@ -832,8 +834,10 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
                 &words::pixel_size(route.width, route.height),
                 look.label,
             );
-            display_popup(ui, view, *display, at, route, entry, &displays);
-            layout_popup(ui, view, at, *layout, route, entry, &displays);
+            let own = own_display(view, entry);
+            let displays = own.as_ref().unwrap_or(&displays);
+            display_popup(ui, view, *display, at, route, entry, displays);
+            layout_popup(ui, view, at, *layout, route, entry, displays);
             guides_cell(ui, view, *guides, route, entry);
             let said = words::edit_named(&route.name);
             if small_button(ui, *edit, words::PATCH_EDIT, &said)
@@ -917,6 +921,22 @@ fn add_route(view: &mut View<'_>, routes: &[OutputRoute], new: NewRoute) {
     view.win.settings.refresh();
 }
 
+/// In another computer's show, whose displays are not listed: the one the route is on there, if
+/// it is connected. `None` in a show of ours.
+fn own_display(view: &View<'_>, entry: Option<&RouteEntry>) -> Option<Vec<Display>> {
+    let connected = |e: &&RouteEntry| !matches!(e.state, Some(RouteState::DisplayMissing { .. }));
+    let chosen = entry.filter(connected).and_then(|e| e.mapping.as_ref());
+    let display = chosen.map(|m| Display {
+        id: m.display.clone(),
+        name: m.name.clone(),
+        width: m.width,
+        height: m.height,
+        fps: 0,
+        main: false,
+    });
+    view.doc.is_remote().then(|| display.into_iter().collect())
+}
+
 /// The display a route is shown on on this computer: none, or one of the displays; a chosen one
 /// not connected now stays listed, marked.
 fn display_popup(
@@ -936,6 +956,8 @@ fn display_popup(
         Some(m) => words::display_absent(&m.name),
     };
     let mut cell = super::part(ui, rect, ui.clip_rect());
+    super::off_elsewhere(&mut cell, view);
+    let enabled = cell.is_enabled();
     let (response, chosen) = controls::popup(
         &mut cell,
         &shown,
@@ -964,7 +986,7 @@ fn display_popup(
     );
     let name = words::row_field(words::COL_DISPLAY, at);
     response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &name);
         info.current_text_value = Some(shown.clone());
         info
     });
@@ -1001,6 +1023,7 @@ fn layout_popup(
     let now = mapping.and_then(|m| m.partial);
     let title = words::layout_title(now);
     let mut cell = super::part(ui, rect, ui.clip_rect());
+    super::off_elsewhere(&mut cell, view);
     let inner = cell.add_enabled_ui(enabled, |ui| {
         controls::popup(ui, &title, Some(rect.width()), Size::Small, true, |ui| {
             let mut chosen = None;
@@ -1121,6 +1144,7 @@ fn guides_cell(
     let check_w = rect.width() - SWATCH - 4.0;
     let at = Rect::from_min_size(rect.min, vec2(check_w, rect.height()));
     let mut cell = super::part(ui, at, ui.clip_rect());
+    super::off_elsewhere(&mut cell, view);
     let laid = cell.allocate_ui_with_layout(
         at.size(),
         egui::Layout::left_to_right(Align::Center),

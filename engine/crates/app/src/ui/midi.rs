@@ -35,7 +35,7 @@ pub struct Waiting {
 
 /// Asks the engine for the MIDI devices once; its pushes keep the list after that.
 pub fn ask_devices(view: &mut View<'_>) {
-    if view.win.midi_asked || !view.bound {
+    if view.win.midi_asked || !view.bound || !view.doc.answers(&Request::ListMidiDevices) {
         return;
     }
     view.win.midi_asked = true;

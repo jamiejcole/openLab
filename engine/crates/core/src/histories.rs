@@ -7,7 +7,9 @@
 //! when it is applied: what no longer fits is left out, and the answer says so ([`Stepped`]).
 //! - A value somebody else set since stays as they set it. Of a cue's kind each field is such a
 //!   value (its levels, its rate), though the step holds the whole old kind.
-//! - What is about a cue or list that is gone is left out.
+//! - What is about a cue, list or patch that is gone is left out.
+//! - What somebody else uses by now stays: an undone add does not take away a patch or stage
+//!   that a cue plays on, or a route a region is sent to.
 //! - A cue the step brings back always comes back: without its number if another cue has it now,
 //!   at the end of its list or of the first one if its place is gone.
 //!
@@ -16,16 +18,25 @@
 //! they fit. There is one way for everyone, and for a show nobody joined: then every step fits.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem::Discriminant;
 
 use crate::changes::Footprint;
 use crate::command::{Command, CommandError, CueProperty, Inverse, NumberAssignment, Position};
+use crate::command_model::{
+    PatchPlace, PatchProperty, WorkspaceSetting, input_patch_user, midi_patch_user,
+    network_patch_user, patch_user, stage_cue,
+};
 use crate::cue::{Cue, CueKind};
 use crate::edit_cost::{EditCost, MAX_GUEST_EDIT};
 use crate::effects::Medium;
 use crate::history::{Entry, History, Step, replaced_by_kind};
-use crate::model::{CueId, CueListId, Workspace};
+use crate::model::{
+    CueId, CueListId, InputPatchId, MidiPatchId, NetworkPatchId, PatchId, RouteId, StageId,
+    Workspace,
+};
 use crate::tree::{descendants, walk_mut};
+use crate::video::{Region, RegionProperty, Stage, StageProperty};
 use crate::weight::Weight;
 
 /// The most one guest's undo and redo steps take together; the oldest go first.
@@ -75,6 +86,8 @@ pub struct Histories {
     /// Counts the edits, to tell which came after a step.
     clock: u64,
     changed: Changed,
+    /// A guest has edited, so what a step adds or removes may be in somebody else's use.
+    several: bool,
 }
 
 impl Histories {
@@ -159,6 +172,7 @@ impl Histories {
         if self.guests.is_empty() {
             return;
         }
+        self.several = true;
         for slot in slots {
             self.changed.set(slot, who, self.clock);
         }
@@ -354,6 +368,10 @@ impl Histories {
                 doing.out.left_out += numbers.len() - kept.len();
                 (!kept.is_empty()).then_some(Command::SetCueNumbers { numbers: kept })?
             }
+            other if self.several && takes_what_is_used(other, doing.workspace) => {
+                doing.out.left_out += 1;
+                return None;
+            }
             other => {
                 let mut set_since = false;
                 each_slot(other, &mut |slot| set_since |= later(&slot));
@@ -492,9 +510,111 @@ fn fitted(part: Command, doing: &mut Doing<'_>) -> Option<Command> {
             name,
             grid,
         },
+        Command::AddPatch { index, patch } => Command::AddPatch {
+            index: index.min(ws.patches.len()),
+            patch,
+        },
+        Command::AddNetworkPatch { index, patch } => Command::AddNetworkPatch {
+            index: index.min(ws.network_patches.len()),
+            patch,
+        },
+        Command::AddMidiPatch { index, patch } => Command::AddMidiPatch {
+            index: index.min(ws.midi_patches.len()),
+            patch,
+        },
+        Command::AddInputPatch { index, patch } => Command::AddInputPatch {
+            index: index.min(ws.input_patches.len()),
+            patch,
+        },
+        Command::AddStage { index, stage } => Command::AddStage {
+            index: index.min(ws.stages.len()),
+            stage: Stage {
+                regions: (stage.regions.into_iter())
+                    .map(|r| with_routes_there(r, ws))
+                    .collect(),
+                ..stage
+            },
+        },
+        Command::AddRoute {
+            index,
+            route,
+            mut regions,
+        } => {
+            // Those that are there and were sent nowhere else since.
+            regions.retain(|id| {
+                let mut all = ws.stages.iter().flat_map(|s| &s.regions);
+                all.any(|r| r.id == *id && r.route.is_none())
+            });
+            Command::AddRoute {
+                index: index.min(ws.routes.len()),
+                route,
+                regions,
+            }
+        }
+        Command::AddRegion {
+            stage,
+            index,
+            region,
+        } => {
+            let there = ws.stages.iter().find(|s| s.id == stage)?;
+            Command::AddRegion {
+                stage,
+                index: index.min(there.regions.len()),
+                region: with_routes_there(region, ws),
+            }
+        }
+        Command::MovePatch { id, index } => Command::MovePatch {
+            id,
+            index: index.min(ws.patches.len().saturating_sub(1)),
+        },
+        Command::MoveNetworkPatch { id, index } => Command::MoveNetworkPatch {
+            id,
+            index: index.min(ws.network_patches.len().saturating_sub(1)),
+        },
+        Command::MoveMidiPatch { id, index } => Command::MoveMidiPatch {
+            id,
+            index: index.min(ws.midi_patches.len().saturating_sub(1)),
+        },
+        Command::MoveInputPatch { id, index } => Command::MoveInputPatch {
+            id,
+            index: index.min(ws.input_patches.len().saturating_sub(1)),
+        },
+        Command::MoveStage { id, index } => Command::MoveStage {
+            id,
+            index: index.min(ws.stages.len().saturating_sub(1)),
+        },
+        Command::MoveRoute { id, index } => Command::MoveRoute {
+            id,
+            index: index.min(ws.routes.len().saturating_sub(1)),
+        },
         // Tried as it is: refused, it is left out.
         other => other,
     })
+}
+
+/// `region`, sent nowhere if its route is gone.
+fn with_routes_there(mut region: Region, ws: &Workspace) -> Region {
+    region.route = region
+        .route
+        .filter(|r| ws.routes.iter().any(|x| x.id == *r));
+    region
+}
+
+/// Whether `part` removes a patch, stage or route the show plays through now. A step may do that
+/// where one person edits, as it only goes back; beside others it would cut off what they made.
+fn takes_what_is_used(part: &Command, ws: &Workspace) -> bool {
+    match part {
+        Command::RemovePatch { id, .. } => patch_user(ws, *id).is_some(),
+        Command::RemoveNetworkPatch { id, .. } => network_patch_user(ws, *id).is_some(),
+        Command::RemoveMidiPatch { id, .. } => midi_patch_user(ws, *id).is_some(),
+        Command::RemoveInputPatch { id, .. } => input_patch_user(ws, *id).is_some(),
+        Command::RemoveStage { id } => stage_cue(ws, *id).is_some(),
+        Command::RemoveRoute { id } => {
+            let mut regions = ws.stages.iter().flat_map(|s| &s.regions);
+            regions.any(|r| r.route == Some(*id))
+        }
+        _ => false,
+    }
 }
 
 /// The cues of an undone removal and the place they go back to: those not back already, their
@@ -593,6 +713,49 @@ enum Value {
 enum Slot {
     Cue(CueId, Value),
     List(CueListId, ListValue),
+    Setting(SettingItem, SettingValue),
+}
+
+/// What a setting is one of: the workspace, a patch, a stage, a route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SettingItem {
+    Workspace,
+    Patch(PatchId),
+    Network(NetworkPatchId),
+    Midi(MidiPatchId),
+    Input(InputPatchId),
+    Stage(StageId),
+    Route(RouteId),
+}
+
+/// One value of the settings that two people can both set: a table (or a value that is no
+/// table), and the place in it; no place is the whole table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SettingValue {
+    table: u64,
+    place: Option<u64>,
+}
+
+impl SettingValue {
+    fn whole(table: impl Hash) -> Self {
+        Self {
+            table: hashed(table),
+            place: None,
+        }
+    }
+
+    fn at(table: impl Hash, place: impl Hash) -> Self {
+        Self {
+            place: Some(hashed(place)),
+            ..Self::whole(table)
+        }
+    }
+}
+
+fn hashed(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// One value of a cue list or cart that two people can both set.
@@ -635,6 +798,9 @@ impl Last {
 struct Changed {
     cues: HashMap<CueId, Vec<(Value, Last)>>,
     lists: HashMap<CueListId, Vec<(ListValue, Last)>>,
+    /// By item and table, then by place.
+    settings: HashMap<(SettingItem, u64), HashMap<Option<u64>, Last>>,
+    settings_swept: usize,
     /// Cues remembered when those gone were last forgotten.
     swept: usize,
 }
@@ -650,6 +816,11 @@ impl Changed {
         match slot {
             Slot::Cue(cue, value) => note(self.cues.entry(cue).or_default(), value, by, at),
             Slot::List(list, value) => note(self.lists.entry(list).or_default(), value, by, at),
+            Slot::Setting(item, value) => {
+                let places = self.settings.entry((item, value.table)).or_default();
+                let last = places.get(&value.place).copied();
+                places.insert(value.place, Last::next(last, by, at));
+            }
         }
     }
 
@@ -663,6 +834,14 @@ impl Changed {
             }),
             Slot::List(list, value) => (self.lists.get(list))
                 .is_some_and(|values| values.iter().any(|(v, l)| v == value && l.since(at, who))),
+            Slot::Setting(item, value) => {
+                (self.settings.get(&(*item, value.table))).is_some_and(|places| match value.place {
+                    None => places.values().any(|l| l.since(at, who)),
+                    place => [None, place]
+                        .iter()
+                        .any(|p| places.get(p).is_some_and(|l| l.since(at, who))),
+                })
+            }
         }
     }
 
@@ -718,6 +897,19 @@ impl Changed {
 
     /// Forgets the cues that are gone, now and then, so what is kept is bounded by the show.
     fn forget_the_gone(&mut self, workspace: &Workspace) {
+        if self.settings.len() > self.settings_swept.saturating_mul(2).max(MIN_REMEMBERED) {
+            let ws = workspace;
+            self.settings.retain(|(item, _), _| match item {
+                SettingItem::Workspace => true,
+                SettingItem::Patch(id) => ws.patches.iter().any(|p| p.id == *id),
+                SettingItem::Network(id) => ws.network_patches.iter().any(|p| p.id == *id),
+                SettingItem::Midi(id) => ws.midi_patches.iter().any(|p| p.id == *id),
+                SettingItem::Input(id) => ws.input_patches.iter().any(|p| p.id == *id),
+                SettingItem::Stage(id) => ws.stages.iter().any(|s| s.id == *id),
+                SettingItem::Route(id) => ws.routes.iter().any(|r| r.id == *id),
+            });
+            self.settings_swept = self.settings.len();
+        }
         if self.cues.len() <= self.swept.saturating_mul(2).max(MIN_REMEMBERED) {
             return;
         }
@@ -744,6 +936,10 @@ fn holds_all(step: &Command, slots: &[Slot]) -> bool {
     flat(step).for_each(|c| each_slot(c, &mut |slot| held.push(slot)));
     let same = |a: &Slot, b: &Slot| match (a, b) {
         (Slot::Cue(a, x), Slot::Cue(b, y)) => a == b && overlap(x, y),
+        // The whole table holds each place in it.
+        (Slot::Setting(a, x), Slot::Setting(b, y)) => {
+            a == b && x.table == y.table && (x.place.is_none() || x.place == y.place)
+        }
         (a, b) => a == b,
     };
     slots.iter().all(|slot| held.iter().any(|h| same(h, slot)))
@@ -758,8 +954,8 @@ fn flat(command: &Command) -> impl Iterator<Item = &Command> {
     one.into_iter().chain(many)
 }
 
-/// Adds, removes or moves a cue or a list. Everything about patches, stages and routes is the
-/// show computer's alone, so no one else's edit moves those.
+/// Adds, removes or moves a cue or a list. Settings keep their undo beside others (as in QLab 5):
+/// an add or removal of a patch, stage, route or region is fitted as it is undone.
 fn is_structural(command: &Command) -> bool {
     matches!(
         command,
@@ -850,7 +1046,123 @@ fn each_slot(command: &Command, f: &mut impl FnMut(Slot)) {
                 ListValue::Setting(std::mem::discriminant(property)),
             ));
         }
+        _ => {
+            each_setting(command, &mut |item, value| f(Slot::Setting(item, value)));
+        }
+    }
+}
+
+/// [`each_slot`] of the workspace's settings, patches, stages and routes.
+fn each_setting(command: &Command, f: &mut impl FnMut(SettingItem, SettingValue)) {
+    use SettingValue as V;
+    match command {
+        Command::RenameWorkspace { .. } => f(SettingItem::Workspace, V::whole("name")),
+        Command::SetCueTemplate { kind, .. } | Command::SetCueTemplateProperty { kind, .. } => {
+            f(SettingItem::Workspace, V::at("templates", kind));
+        }
+        Command::SetWorkspaceSetting { setting } => {
+            let value = match setting {
+                WorkspaceSetting::Hotkey { key, .. } => V::at("hotkeys", *key as u8),
+                WorkspaceSetting::Hotkeys { .. } => V::whole("hotkeys"),
+                WorkspaceSetting::OscControl { action, .. } => V::at("osc_controls", action),
+                WorkspaceSetting::Audition { row } => V::at("audition", row.name()),
+                other => V::whole(std::mem::discriminant(other)),
+            };
+            f(SettingItem::Workspace, value);
+        }
+        Command::SetPatchProperty { id, property } => {
+            let kind = std::mem::discriminant(property);
+            let at_place = |at: &PatchPlace| match at {
+                PatchPlace::Output { output } => {
+                    V::at("outputs", (kind_of_chain(property), output))
+                }
+                PatchPlace::DeviceOutput { device_output } => {
+                    V::at("device_outputs", (kind_of_chain(property), device_output))
+                }
+            };
+            let value = match property {
+                PatchProperty::Name { .. } | PatchProperty::MasterDb { .. } => V::whole(kind),
+                PatchProperty::OutputLevel { output, .. } => V::at("outputs", ("level", output)),
+                PatchProperty::OutputMute { output, .. } => V::at("outputs", ("mute", output)),
+                PatchProperty::OutputPolarity { output, .. } => {
+                    V::at("outputs", ("polarity", output))
+                }
+                PatchProperty::OutputName { output, .. } => V::at("outputs", ("name", output)),
+                PatchProperty::ChannelCount { .. } | PatchProperty::Outputs { .. } => {
+                    V::whole("outputs")
+                }
+                PatchProperty::Crosspoint {
+                    output,
+                    device_output,
+                    ..
+                } => V::at("crosspoints", (output, device_output)),
+                PatchProperty::Crosspoints { .. } => V::whole("crosspoints"),
+                PatchProperty::DeviceOutputLevel { device_output, .. } => {
+                    V::at("device_outputs", ("level", device_output))
+                }
+                PatchProperty::DeviceOutputMute { device_output, .. } => {
+                    V::at("device_outputs", ("mute", device_output))
+                }
+                PatchProperty::DeviceOutputSolo { device_output, .. } => {
+                    V::at("device_outputs", ("solo", device_output))
+                }
+                PatchProperty::DeviceOutputs { .. } => V::whole("device_outputs"),
+                PatchProperty::Effects { at, .. }
+                | PatchProperty::EditEffects { at, .. }
+                | PatchProperty::Channels { at, .. } => at_place(at),
+            };
+            f(SettingItem::Patch(*id), value);
+        }
+        Command::SetNetworkPatchProperty { id, property } => {
+            let value = V::whole(std::mem::discriminant(property));
+            f(SettingItem::Network(*id), value);
+        }
+        Command::SetMidiPatchProperty { id, property } => {
+            let value = V::whole(std::mem::discriminant(property));
+            f(SettingItem::Midi(*id), value);
+        }
+        Command::SetInputPatchProperty { id, property } => {
+            let value = V::whole(std::mem::discriminant(property));
+            f(SettingItem::Input(*id), value);
+        }
+        Command::SetStageProperty { id, property } => {
+            let kind = std::mem::discriminant(property);
+            f(SettingItem::Stage(*id), V::whole(kind));
+            // A new size scales the regions, and its undo puts them all back.
+            if matches!(property, StageProperty::Size { .. }) {
+                f(SettingItem::Stage(*id), V::whole("regions"));
+            }
+        }
+        Command::SetRouteProperty { id, property } => {
+            let value = V::whole(std::mem::discriminant(property));
+            f(SettingItem::Route(*id), value);
+        }
+        Command::SetRegionProperty {
+            stage,
+            id,
+            property,
+        } => {
+            let mut at = |what: &str| f(SettingItem::Stage(*stage), V::at("regions", (id, what)));
+            match property {
+                // Its undo puts the blends back too.
+                RegionProperty::Bounds { .. } => {
+                    at("bounds");
+                    at("blend");
+                }
+                RegionProperty::Route { .. } => at("route"),
+                RegionProperty::Blend { .. } => at("blend"),
+                RegionProperty::Warp { .. } | RegionProperty::MeshSplits { .. } => at("warp"),
+            }
+        }
         _ => {}
+    }
+}
+
+/// Whether `property` is an output's effects or how many channels go through them.
+fn kind_of_chain(property: &PatchProperty) -> &'static str {
+    match property {
+        PatchProperty::Channels { .. } => "channels",
+        _ => "effects",
     }
 }
 
@@ -1002,6 +1314,123 @@ mod tests {
         assert_eq!(s.name(2), "guest");
         s.histories.leave(GuestId(1));
         assert!(!s.undo(GUEST).stepped);
+    }
+
+    fn setting(setting: WorkspaceSetting) -> Command {
+        Command::SetWorkspaceSetting { setting }
+    }
+
+    fn new_patch(n: u128) -> crate::model::OutputPatch {
+        crate::model::OutputPatch {
+            id: PatchId(Uuid::from_u128(n)),
+            ..Show::new().ws.patches[0].clone()
+        }
+    }
+
+    /// Settings are undone by whoever set them, and one somebody else set since stays theirs:
+    /// told apart down to a key, a patch's output and a part of a region.
+    #[test]
+    fn an_undo_leaves_a_setting_somebody_else_changed_since() {
+        let mut s = Show::new();
+        let panic = |value| setting(WorkspaceSetting::PanicDuration { value });
+        let gap = |value| setting(WorkspaceSetting::MinGoInterval { value });
+        s.by(GUEST, panic(3.0));
+        s.by(None, gap(1.5));
+        s.by(GUEST, gap(2.5));
+        s.by(None, panic(4.0));
+        let undone = s.undo(GUEST);
+        assert_eq!((undone.changed, undone.left_out), (true, 0));
+        assert_eq!(s.ws.settings.min_go_interval, 1.5);
+        let undone = s.undo(GUEST);
+        assert_eq!((undone.changed, undone.left_out), (false, 1));
+        assert_eq!(s.ws.settings.panic_duration, 4.0);
+
+        let patch = s.ws.patches[0].id;
+        let of = |property| Command::SetPatchProperty {
+            id: patch,
+            property,
+        };
+        let level = |output, value| of(PatchProperty::OutputLevel { output, value });
+        s.by(GUEST, level(0, -6.0));
+        s.by(None, level(1, -9.0));
+        assert!(s.undo(GUEST).changed, "another output's level");
+        assert_eq!(s.ws.patches[0].outputs[0].level_db, 0.0);
+        s.by(GUEST, of(PatchProperty::ChannelCount { value: 4 }));
+        s.by(None, level(1, -12.0));
+        assert_eq!(s.undo(GUEST).left_out, 1, "it would put all outputs back");
+        assert_eq!(s.ws.patches[0].outputs[1].level_db, -12.0);
+        s.by(GUEST, level(1, -3.0));
+        s.by(None, of(PatchProperty::ChannelCount { value: 3 }));
+        assert_eq!(s.undo(GUEST).left_out, 1);
+    }
+
+    /// An undone add takes nothing away that is in use by then, whoever undoes it, and an undone
+    /// removal comes back at the nearest place there is.
+    #[test]
+    fn an_undo_removes_no_patch_that_somebody_uses_by_now() {
+        for (adds, uses) in [(GUEST, None), (None, GUEST)] {
+            let mut s = Show::new();
+            let network = NetworkPatchId(Uuid::from_u128(7));
+            let mut patch = s.ws.network_patches[0].clone();
+            patch.id = network;
+            s.by(adds, Command::AddNetworkPatch { index: 1, patch });
+            let value = CueKind::Network {
+                destination: network,
+                address: "/go".into(),
+                args: Vec::new(),
+                send: Box::default(),
+            };
+            s.by(uses, set(1, CueProperty::Kind { value }));
+            if adds.is_none() {
+                assert_eq!(s.histories.of(None).undo_len(), 1);
+            }
+            assert_eq!(s.undo(adds).left_out, 1);
+            assert_eq!(s.ws.network_patches.len(), 2);
+        }
+        let mut s = Show::new();
+        for n in [2, 3] {
+            let (index, patch) = (s.ws.patches.len(), new_patch(n));
+            s.by(None, Command::AddPatch { index, patch });
+        }
+        let gone = |n| Command::RemovePatch {
+            id: PatchId(Uuid::from_u128(n)),
+            even_if_used: false,
+        };
+        s.by(GUEST, gone(3));
+        s.by(None, gone(2));
+        assert!(s.undo(GUEST).changed);
+        assert_eq!(s.ws.patches[1].id, PatchId(Uuid::from_u128(3)));
+    }
+
+    /// Settings go to everybody whole, so a long one counts, and a new limit counts the levels it
+    /// brings down.
+    #[test]
+    fn an_edit_of_settings_costs_what_it_sends_and_changes() {
+        let mut s = Show::new();
+        let cost = |s: &Show, c: &Command| crate::edit_cost::edit_cost(c, &s.ws, MAX_GUEST_EDIT);
+        let within = |s: &Show, c: &Command| cost(s, c).within(MAX_GUEST_EDIT);
+        let max = setting(WorkspaceSetting::OutputMaxDb { value: -20.0 });
+        assert!(within(&s, &max));
+        let mut loud: Cue = blank_cue(id(1));
+        let snapshot = include_str!("../../../fixtures/protocol/server/snapshot.json");
+        match crate::protocol::decode_server(snapshot).unwrap() {
+            crate::protocol::ServerMessage::Snapshot { snapshot } => {
+                loud.kind = snapshot.workspace.cue_lists[0].cues[0].kind.clone();
+            }
+            other => panic!("{other:?}"),
+        }
+        s.ws.cue_lists[0].cues = (1000..1400)
+            .map(|n| Cue {
+                id: id(n),
+                ..loud.clone()
+            })
+            .collect();
+        assert!(!within(&s, &max));
+        let mut template = wait(5);
+        template.notes = "x".repeat(MAX_GUEST_EDIT.bytes);
+        s.ws.settings.cue_templates.insert("wait".into(), template);
+        let small = setting(WorkspaceSetting::PanicDuration { value: 1.0 });
+        assert!(!within(&s, &small));
     }
 
     /// The last edit stays: an undo, or a redo, leaves what somebody else set since, does the

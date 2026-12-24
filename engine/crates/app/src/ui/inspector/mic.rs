@@ -226,9 +226,6 @@ fn input_popup(
 }
 
 fn open_settings(view: &mut View<'_>) {
-    if view.refuses_settings() {
-        return;
-    }
     view.win.settings_open = true;
     view.win.settings_page = Page::AudioInputs;
 }

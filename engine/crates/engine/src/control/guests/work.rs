@@ -766,7 +766,13 @@ impl Control {
                 self.selections_again(doc);
                 self.guest_message(guest, doc, message, &to);
             }
-            Request::SequenceSpan { .. } | Request::Waveform { .. } => {
+            Request::ListRouteDisplays => {
+                self.pace(guest, now, |_| {});
+                self.list_route_displays(doc, id, &to);
+            }
+            Request::SequenceSpan { .. }
+            | Request::Waveform { .. }
+            | Request::ListPatchMappings => {
                 self.pace(guest, now, |_| {});
                 self.guest_message(guest, doc, message, &to);
             }

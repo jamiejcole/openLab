@@ -301,16 +301,13 @@ pub fn key_text(key: Key) -> &'static str {
     }
 }
 
-/// Whether the command is the show computer's alone: its settings, its Show Mode, its files and
-/// its outputs.
+/// Whether the command is the show computer's alone: its Show Mode, its files and its outputs.
 pub fn is_host_only(action: Action) -> bool {
     matches!(
         action,
         Action::SaveAs
             | Action::SaveAsTemplate
             | Action::StoreTemplate
-            | Action::Settings
-            | Action::SettingsPage(_)
             | Action::EditMode
             | Action::ShowMode
             | Action::CopyMedia

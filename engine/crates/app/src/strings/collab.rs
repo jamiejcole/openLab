@@ -163,6 +163,30 @@ pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str 
     }
 }
 
+/// Under the settings of a show on another computer: what of the page is that computer's.
+pub const SETTINGS_PAGE_THEIRS: &str =
+    "This page is about the show computer itself. It is changed there.";
+pub const SETTINGS_DISK_THEIRS: &str = "Autosave, backups and copying files are about the show computer\u{2019}s disk and are set there.";
+pub const SETTINGS_CAPTURE_THEIRS: &str =
+    "Capture works only on the show computer. What you type here counts.";
+pub const SETTINGS_DEVICES_THEIRS: &str =
+    "The devices are the show computer\u{2019}s and are chosen there.";
+pub const SETTINGS_DISPLAYS_THEIRS: &str =
+    "The displays, monitors, guides and grids are the show computer\u{2019}s and are chosen there.";
+
+/// Why none of a show's settings can be changed from here.
+pub fn settings_locked(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::HostUnreachable => {
+            "There is no connection to the show computer. These settings are as last seen."
+        }
+        ErrorCode::ShowModeViewOnly => {
+            "The show computer is in Show Mode, so other computers can only read its settings."
+        }
+        _ => "This computer can only read these settings. Have Edit ticked on the show computer.",
+    }
+}
+
 /// What `code` says when nothing else is known of it.
 pub fn refused_for(code: ErrorCode) -> String {
     refused(&ErrorBody::new(code, String::new())).unwrap_or_default()

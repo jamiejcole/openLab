@@ -114,6 +114,12 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
         whole.max - vec2(INSET_X, INSET_Y),
     );
     let mut page = super::part(ui, inner, whole);
+    // The tabs and Done work for who may only look.
+    let mut foot = super::part(ui, inner, whole);
+    let locked = view.doc.edit_refusal().is_some();
+    if locked {
+        page.disable();
+    }
     let mut form = Form::new(&page);
     let id = patch.id;
     let small = controls::font(Size::Small);
@@ -221,7 +227,7 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
     }
     let done = Button::new(words::DONE).default_button(true);
     let done_w = done.fitting(&page).x;
-    let mut cell = form.cell(&mut page, inner.width() - done_w, done_w, bottom_h);
+    let mut cell = form.cell(&mut foot, inner.width() - done_w, done_w, bottom_h);
     let finished = done.show(&mut cell).clicked();
     let said = view.win.settings.problem.clone().unwrap_or_default();
     if !said.is_empty() {
@@ -236,6 +242,9 @@ fn content(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) -> bool {
     let tabbed = Rect::from_min_max(pos2(inner.left(), top), pos2(inner.right(), tabs_top));
     let content = tab_box(ui, view, tabbed);
     let mut inside = super::part(ui, content, content);
+    if locked {
+        inside.disable();
+    }
     match view.win.settings.patch_tab {
         Tab::CueOutputs => cue_outputs(&mut inside, view, patch),
         Tab::Routing => routing(&mut inside, view, patch),

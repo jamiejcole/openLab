@@ -5,7 +5,7 @@
 //! the operator is told at once and nothing asked for while the link is down can happen later.
 
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, RemoteLink, RemoteShowState, TransportAction,
+    ClientMessage, ErrorCode, RemoteLink, RemoteShowState, Request, RequestId, TransportAction,
 };
 use openlab_core::{CollabRight, CollabRights, message_class};
 
@@ -114,6 +114,20 @@ impl Doc {
             }
             Some(right) => self.lacks(right),
         }
+    }
+
+    /// Whether `request` is answered about this show: in another computer's, what is about that
+    /// computer alone is not asked, and this one's own devices are never shown in its place.
+    pub fn answers(&self, request: &Request) -> bool {
+        let asked = ClientMessage::Request {
+            id: RequestId(0),
+            request: request.clone(),
+        };
+        !self.is_remote()
+            || !self.link_down()
+                && message_class(&asked, self.store.workspace())
+                    .right()
+                    .is_some()
     }
 
     /// Whether the playhead and the selection move together in this window: by the show's setting

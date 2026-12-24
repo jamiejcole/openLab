@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 
 use crate::command::{Command, Position};
+use crate::command_prepare::limit_change;
 use crate::model::{CueId, Workspace};
 use crate::tree::descendants;
 use crate::weight::json_len;
@@ -51,6 +52,7 @@ pub fn edit_cost(command: &Command, workspace: &Workspace, limit: EditCost) -> E
         cost: EditCost::default(),
         touched: HashSet::new(),
         taken: HashSet::new(),
+        sent: HashSet::new(),
         last_add: None,
     };
     let all = match command {
@@ -78,6 +80,8 @@ struct Count {
     last_add: Option<Position>,
     /// Cues moved or removed with all that is in them.
     taken: HashSet<CueId>,
+    /// The patches and stages counted as sent whole; nil: the settings.
+    sent: HashSet<uuid::Uuid>,
 }
 
 impl Count {
@@ -163,10 +167,57 @@ impl Count {
                 }
                 self.whole_show();
             }
-            // Every other: a list, a patch, a setting. The whole show follows it.
+            Command::SetWorkspaceSetting { setting } => {
+                // A new limit puts the levels beyond it at it, cue by cue.
+                if let Command::Transaction { commands } = limit_change(workspace, setting.clone())
+                {
+                    for clamp in &commands {
+                        match clamp {
+                            Command::SetWorkspaceSetting { .. } => {}
+                            clamp => self.command(clamp, workspace),
+                        }
+                    }
+                }
+                self.settings(workspace);
+                self.whole_show();
+            }
+            Command::RenameWorkspace { .. }
+            | Command::SetCueTemplate { .. }
+            | Command::SetCueTemplateProperty { .. } => {
+                self.settings(workspace);
+                self.whole_show();
+            }
+            // A patch and a stage go to every client whole.
+            Command::SetPatchProperty { id, .. } => {
+                if let Some(patch) = workspace.patches.iter().find(|p| p.id == *id)
+                    && self.sent.insert(id.0)
+                {
+                    self.writes(patch, 1);
+                }
+                self.whole_show();
+            }
+            Command::AddRegion { stage: id, .. }
+            | Command::RemoveRegion { stage: id, .. }
+            | Command::SetRegionProperty { stage: id, .. }
+            | Command::SetStageProperty { id, .. } => {
+                if let Some(stage) = workspace.stages.iter().find(|s| s.id == *id)
+                    && self.sent.insert(id.0)
+                {
+                    self.writes(stage, 1);
+                }
+                self.whole_show();
+            }
+            // Every other: a list, a patch, a route. The whole show follows it.
             _ => self.whole_show(),
         }
         self.writes(command, 1);
+    }
+
+    /// The settings go to every client whole, the cue templates with them, once an edit.
+    fn settings(&mut self, workspace: &Workspace) {
+        if self.sent.insert(uuid::Uuid::nil()) {
+            self.writes(&workspace.settings, 1);
+        }
     }
 
     /// `what` is written `times`.

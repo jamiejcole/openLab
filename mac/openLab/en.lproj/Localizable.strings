@@ -2577,7 +2577,7 @@
 "settings.collab.portFailed" = "Nobody can join: port %1$@ cannot be used (%2$@). Restart this Mac if it stays so.";
 "settings.collab.problem" = "There is a problem with joining: %@";
 "settings.collab.unsupported" = "Sharing is not available until openLab has been quit and opened again.";
-"warning.notice.undo_left_out" = "Part of that undo or redo was left out, as somebody else has changed the same cues since.";
+"warning.notice.undo_left_out" = "Part of that undo or redo was left out, as somebody else has changed or used the same things since.";
 
 /* Audio effects: the tab, the window of one effect, a Fade cue's tab */
 "cue.state.tailing" = "Ringing on";

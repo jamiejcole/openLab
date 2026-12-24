@@ -82,8 +82,6 @@ pub enum Do {
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
     /// next edit or another cue, or the footer's with the inspector hidden.
     Refuse(String),
-    /// Only the show computer can do what was asked for: said where a remote window says it.
-    RefuseHostOnly,
     /// Shows a cue in its list, selected. The playhead stays, so what GO fires next does too.
     Reveal(CueId),
     /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
@@ -743,16 +741,6 @@ impl View<'_> {
 
     pub fn edit(&mut self, command: Command) {
         self.out.push(Do::Edit(command, None));
-    }
-
-    /// What a view asks before it opens the settings, a patch's or a stage's editor: in another
-    /// computer's show they are that computer's alone, and the window says so.
-    pub fn refuses_settings(&mut self) -> bool {
-        let remote = self.doc.is_remote();
-        if remote {
-            self.out.push(Do::RefuseHostOnly);
-        }
-        remote
     }
 
     /// Carries out what a typed value makes, or says why it cannot be.

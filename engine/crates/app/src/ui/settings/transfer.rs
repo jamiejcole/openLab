@@ -122,7 +122,15 @@ pub enum Job {
 }
 
 pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
-    if Button::new(words::IMPORT).show(ui).clicked() {
+    // A settings file holds devices, displays and passcodes: in another computer's show it is
+    // for that computer.
+    let ours = !view.doc.is_remote();
+    let button = |ui: &mut Ui, title| {
+        ui.add_enabled_ui(ours, |ui| Button::new(title).show(ui))
+            .inner
+            .clicked()
+    };
+    if button(ui, words::IMPORT) {
         view.out.push(Do::Pick(
             Wanted::Settings { save: None },
             Box::new(move |app, key, path| {
@@ -141,7 +149,7 @@ pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
             }),
         ));
     }
-    if Button::new(words::EXPORT).show(ui).clicked() {
+    if button(ui, words::EXPORT) {
         let file = export(view.doc, &view.win.settings);
         let name = format!("{}.{EXTENSION}", view.doc.name());
         view.out.push(Do::Pick(

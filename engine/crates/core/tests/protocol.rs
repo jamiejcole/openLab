@@ -8159,7 +8159,7 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
 }
 
 /// NET-06: what a guest may send is this list and nothing else. Every message, request, action,
-/// command and cue property the protocol has a sample of is looked up, so one given a class by
+/// command, cue property and setting the protocol has a sample of is looked up, so one given a class by
 /// mistake shows here (one with no class does not compile).
 #[test]
 fn a_guest_may_send_only_what_is_listed_here() {
@@ -8172,6 +8172,8 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("request sequence_span", Watch),
         ("request waveform", Watch),
         ("request set_selection", Watch),
+        ("request list_patch_mappings", Watch),
+        ("request list_route_displays", Watch),
         ("request save", Edit),
         ("request list_show_files", Edit),
         ("transport go", Run),
@@ -8223,6 +8225,64 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("command set_cart_grid", Edit),
         ("command move_cart_cue", Edit),
         ("command swap_cart_cues", Edit),
+        ("command rename_workspace", Edit),
+        ("command set_cue_template", Edit),
+        ("command set_cue_template_property", Edit),
+        ("command add_patch", Edit),
+        ("command remove_patch", Edit),
+        ("command move_patch", Edit),
+        ("command set_patch_property", Edit),
+        ("command add_network_patch", Edit),
+        ("command remove_network_patch", Edit),
+        ("command move_network_patch", Edit),
+        ("command add_midi_patch", Edit),
+        ("command remove_midi_patch", Edit),
+        ("command move_midi_patch", Edit),
+        ("command add_input_patch", Edit),
+        ("command remove_input_patch", Edit),
+        ("command move_input_patch", Edit),
+        ("command add_stage", Edit),
+        ("command remove_stage", Edit),
+        ("command move_stage", Edit),
+        ("command add_route", Edit),
+        ("command remove_route", Edit),
+        ("command move_route", Edit),
+        ("command set_route_property", Edit),
+        ("command add_region", Edit),
+        ("command remove_region", Edit),
+        ("command set_region_property", Edit),
+        // Of these, by what they set: the rest is the show computer's.
+        ("command set_workspace_setting min_go_interval", Edit),
+        ("command set_workspace_setting panic_duration", Edit),
+        ("command set_workspace_setting output_max_db", Edit),
+        ("command set_workspace_setting output_min_db", Edit),
+        ("command set_workspace_setting hotkey", Edit),
+        ("command set_workspace_setting hotkeys", Edit),
+        ("command set_workspace_setting osc_control", Edit),
+        ("command set_workspace_setting midi_controls", Edit),
+        ("command set_workspace_setting auto_number_increment", Edit),
+        ("command set_workspace_setting new_cues_auto_load", Edit),
+        ("command set_workspace_setting auto_number_new_cues", Edit),
+        ("command set_workspace_setting lock_playhead", Edit),
+        ("command set_workspace_setting go_needs_key_up", Edit),
+        ("command set_workspace_setting active_cues_newest_top", Edit),
+        ("command set_workspace_setting cue_list_row_size", Edit),
+        ("command set_workspace_setting cart_tile_size", Edit),
+        ("command set_workspace_setting toolbox_order", Edit),
+        ("command set_workspace_setting open_cue", Edit),
+        ("command set_workspace_setting close_cue", Edit),
+        ("command set_workspace_setting audition", Edit),
+        ("command set_network_patch_property name", Edit),
+        ("command set_network_patch_property host", Edit),
+        ("command set_network_patch_property port", Edit),
+        ("command set_network_patch_property protocol", Edit),
+        ("command set_midi_patch_property name", Edit),
+        ("command set_input_patch_property name", Edit),
+        ("command set_stage_property name", Edit),
+        ("command set_stage_property size", Edit),
+        ("command set_stage_property keep_black", Edit),
+        ("command set_stage_property layer", Edit),
+        ("command set_stage_property blend_gamma", Edit),
         ("property flagged", Annotate),
         ("property notes", Annotate),
         ("property name", Edit),
@@ -8312,6 +8372,33 @@ fn a_guest_may_send_only_what_is_listed_here() {
         set(CueProperty::SecondTriggerOnRelease { value: true }),
         set(CueProperty::Target { value: None }),
     ]);
+    let id = uuid::Uuid::from_u128(9);
+    messages.extend(
+        [
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "auto_number_new_cues", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "lock_playhead", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "go_needs_key_up", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "osc_enabled", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "copy_media_on_add", "value": true } }),
+            serde_json::json!({ "type": "set_stage_property", "id": id,
+                "property": { "type": "blend_gamma", "value": 2.0 } }),
+            serde_json::json!({ "type": "set_stage_property", "id": id,
+                "property": { "type": "mask", "value": "mask.png" } }),
+            serde_json::json!({ "type": "add_network_patch", "index": 0, "patch": { "id": id,
+                "name": "Desk", "host": "10.0.0.2", "port": 53000, "protocol": "udp" } }),
+            serde_json::json!({ "type": "add_midi_patch", "index": 0,
+                "patch": { "id": id, "name": "Desk" } }),
+            serde_json::json!({ "type": "add_input_patch", "index": 0,
+                "patch": { "id": id, "name": "Mic", "device": { "type": "none" } } }),
+        ]
+        .into_iter()
+        .map(|json| command(serde_json::from_value(json).unwrap())),
+    );
     let ws = snapshot().workspace;
     let mut seen = BTreeSet::new();
     for message in messages {
@@ -8324,11 +8411,32 @@ fn a_guest_may_send_only_what_is_listed_here() {
                 "set_cue_property" => format!("property {}", kind(&json["command"]["property"])),
                 // Judged by the commands in it: core's own tests.
                 "transaction" => continue,
-                other => format!("command {other}"),
+                other => {
+                    let command = &json["command"];
+                    let sets = ["setting", "property"]
+                        .iter()
+                        .find_map(|field| command[field]["type"].as_str());
+                    let whole = format!("command {other}");
+                    match sets {
+                        Some(sets) if !allowed.contains_key(whole.as_str()) => {
+                            format!("{whole} {sets}")
+                        }
+                        _ => whole,
+                    }
+                }
             },
             other => other.to_owned(),
         };
         let class = message_class(&message, &ws);
+        // A new patch with one of the show computer's devices chosen, as their samples have.
+        let chosen = &json["command"]["patch"];
+        if ["device", "interface"]
+            .iter()
+            .any(|f| !chosen[f].is_null() && chosen[f]["type"] != "none")
+        {
+            assert_eq!(class, HostOnly, "{name}");
+            continue;
+        }
         if message == (ClientMessage::Goodbye { shutdown: true }) {
             assert_eq!(class, HostOnly);
             continue;

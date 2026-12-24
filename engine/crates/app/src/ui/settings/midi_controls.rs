@@ -347,6 +347,7 @@ fn row(
     } else {
         words::CAPTURE
     };
+    super::off_elsewhere(&mut cell, view);
     let pressed = capture_button(shown, waiting)
         .width(capture_w)
         .show(&mut cell)

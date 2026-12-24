@@ -15,7 +15,11 @@ use crate::strings::settings as words;
 
 /// Asks the engine for the audio inputs once; its pushes keep the list after that.
 pub fn ask_devices(view: &mut View<'_>) {
-    if view.win.inputs_asked || !view.bound || view.doc.store.input_devices.is_some() {
+    if view.win.inputs_asked
+        || !view.bound
+        || view.doc.store.input_devices.is_some()
+        || !view.doc.answers(&Request::ListInputDevices)
+    {
         return;
     }
     view.win.inputs_asked = true;

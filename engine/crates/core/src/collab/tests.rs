@@ -765,3 +765,147 @@ proptest::proptest! {
         proptest::prop_assert!(guest_path(&told) == told);
     }
 }
+
+/// What names a device, a port or a file of the show computer is refused in every way it could
+/// come: chosen in a new patch, or beside something allowed.
+#[test]
+fn a_guest_never_chooses_a_device_of_the_show_computer() {
+    let ws = workspace();
+    let decode = |json: serde_json::Value| -> Command { serde_json::from_value(json).unwrap() };
+    let uuid = Uuid::from_u128(9);
+    let patch = |device: serde_json::Value| {
+        decode(serde_json::json!({ "type": "add_midi_patch", "index": 0,
+            "patch": { "id": uuid, "name": "Desk", "device": device } }))
+    };
+    let input = |device: &str| {
+        decode(serde_json::json!({ "type": "add_input_patch", "index": 0,
+            "patch": { "id": uuid, "name": "Mic", "device": { "type": device } } }))
+    };
+    let network = |interface: serde_json::Value| {
+        decode(
+            serde_json::json!({ "type": "add_network_patch", "index": 0, "patch": {
+            "id": uuid, "name": "Desk", "host": "10.0.0.2", "port": 53000, "protocol": "udp",
+            "interface": interface } }),
+        )
+    };
+    let stage = |mask: serde_json::Value| {
+        decode(
+            serde_json::json!({ "type": "add_stage", "index": 0, "stage": {
+            "id": uuid, "name": "S", "width": 10, "height": 10, "mask": mask } }),
+        )
+    };
+    let null = || serde_json::Value::Null;
+    for allowed in [patch(null()), input("none"), network(null()), stage(null())] {
+        assert!(admit(command(allowed), &cx(&ws, EDIT)).is_ok());
+    }
+    let panic = |value| Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::PanicDuration { value },
+    };
+    for refused in [
+        patch("IAC".into()),
+        // The system's input is a microphone all the same.
+        input("system"),
+        network("en0".into()),
+        stage("mask.png".into()),
+        Command::SetWorkspaceSetting {
+            setting: WorkspaceSetting::OscPort { value: 53000 },
+        },
+    ] {
+        let beside = Command::Transaction {
+            commands: vec![panic(1.0), refused.clone()],
+        };
+        for refused in [refused, beside] {
+            let answer = admit(command(refused), &cx(&ws, CollabRights::ALL));
+            assert_eq!(answer.unwrap_err(), GuestRefusal::HostOnly);
+        }
+    }
+    let answer = admit(command(panic(1.0)), &cx(&ws, NEW_GUEST_RIGHTS));
+    assert_eq!(answer.unwrap_err(), GuestRefusal::NeedsEdit);
+    let mut show_mode = cx(&ws, CollabRights::ALL);
+    show_mode.show_mode = true;
+    let answer = admit(command(panic(1.0)), &show_mode);
+    assert_eq!(answer.unwrap_err(), GuestRefusal::ShowModeViewOnly);
+}
+
+/// A cue template's file is judged as a cue's: kept if the template holds it, else inside the
+/// show folder.
+#[test]
+fn a_templates_file_keeps_to_the_show_folder() {
+    let mut ws = workspace();
+    let held = format!("{SECRET}/bed.wav");
+    ws.settings
+        .cue_templates
+        .insert("audio".into(), audio(30, &held));
+    let template = |path: &str| Command::SetCueTemplate {
+        kind: "audio".into(),
+        template: Some(Box::new(audio(30, path))),
+    };
+    let property = |path: &str| Command::SetCueTemplateProperty {
+        kind: "audio".into(),
+        property: CueProperty::Media {
+            value: Some(MediaRef::new(path)),
+        },
+    };
+    let cx = cx(&ws, EDIT);
+    for (told, stored) in [
+        (template(":/bed.wav"), template(&held)),
+        (property(":/bed.wav"), property(&held)),
+    ] {
+        let admitted = admit(command(told), &cx).unwrap();
+        assert_eq!(admitted.message, command(stored));
+        assert_eq!(admitted.new_files, []);
+    }
+    for outside in [
+        template("/etc/x.wav"),
+        property("../x.wav"),
+        property(":/y.wav"),
+    ] {
+        let answer = admit(command(outside), &cx);
+        assert_eq!(answer.unwrap_err(), GuestRefusal::FileOutsideShow);
+    }
+    let admitted = admit(command(property("audio/x.wav")), &cx).unwrap();
+    assert_eq!(admitted.new_files, [MediaRef::new("audio/x.wav")]);
+}
+
+/// Where the patches play and the routes are shown is told by name, and nothing more of the
+/// computer: no path in a reason, no id of a display.
+#[test]
+fn a_guest_is_told_the_names_of_the_devices_a_show_uses() {
+    use crate::protocol::{OkBody, Outcome, ResultData, encode_server};
+    let id = Uuid::from_u128(9);
+    let ok = |data: serde_json::Value| {
+        let data: ResultData = serde_json::from_value(data).unwrap();
+        let outcome = Outcome::Ok(OkBody {
+            revision: None,
+            data: Some(data),
+        });
+        let sent = guest_message(ServerMessage::Result {
+            id: RequestId(1),
+            outcome,
+        });
+        encode_server(&sent.unwrap()).unwrap()
+    };
+    let reason = format!("cannot open {SECRET}/x");
+    let told = ok(serde_json::json!({ "type": "patch_mappings", "patches": [{
+        "patch": id,
+        "mapping": { "device": "Main Desk", "channels": [0, 1] },
+        "resolution": { "type": "device_missing", "device": "Main Desk", "reason": reason },
+    }] }));
+    assert!(
+        told.contains("Main Desk") && !told.contains("Private"),
+        "{told}"
+    );
+    let told = ok(serde_json::json!({ "type": "route_displays",
+        "routes": [{
+            "route": id,
+            "mapping": { "display": "UUID-77", "name": "Projector", "width": 800, "height": 600 },
+            "state": { "state": "shown", "display": "UUID-77" },
+        }],
+        "stages": [{ "stage": id, "mask_problem": reason }],
+    }));
+    assert!(told.contains("Projector"), "{told}");
+    assert!(
+        !told.contains("UUID-77") && !told.contains("Private"),
+        "{told}"
+    );
+}

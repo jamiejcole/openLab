@@ -1064,7 +1064,7 @@ impl Store {
                 Some((display, name)) => {
                     let here = self.displays.iter().find(|d| d.id == display);
                     here.map_or_else(
-                        || crate::strings::settings::display_absent(name),
+                        || self.display_elsewhere(route.id, name),
                         |d| d.name.clone(),
                     )
                 }
@@ -1084,7 +1084,7 @@ impl Store {
         let display = match self.display_of(route.id) {
             Some((display, name)) => match self.displays.iter().find(|d| d.id == display) {
                 Some(d) => d.name.clone(),
-                None => words::display_absent(name),
+                None => self.display_elsewhere(route.id, name),
             },
             None => words::ROUTE_NO_DISPLAY.to_owned(),
         };
@@ -1107,6 +1107,20 @@ impl Store {
     ) -> impl Iterator<Item = &'a openlab_core::OutputRoute> {
         let routes = self.workspace().routes.iter();
         routes.filter(|route| stage.regions.iter().any(|r| r.route == Some(route.id)))
+    }
+
+    /// The name of a route's display that this computer does not have: another computer's show is
+    /// on a display there, unless that says it is missing.
+    fn display_elsewhere(&self, route: openlab_core::RouteId, name: &str) -> String {
+        use openlab_core::stage_link::RouteState;
+        let entry = self.routes.iter().find(|e| e.route == route);
+        let missing =
+            entry.is_none_or(|e| matches!(e.state, Some(RouteState::DisplayMissing { .. })));
+        if self.host.is_some() && !missing {
+            name.to_owned()
+        } else {
+            crate::strings::settings::display_absent(name)
+        }
     }
 
     /// The display chosen for a route on this computer: its id, and its name then.
