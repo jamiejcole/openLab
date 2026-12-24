@@ -344,8 +344,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Templates page, CUE-10), nil for the workspace window's. It reads the template as a cue under the
     /// type's template id and sends its edits as template edits (`CueTemplates.rewrite`).
     private(set) var templateKind: String?
-    /// Template types whose first edit, which also stores the template, is sent and not yet answered.
-    private var templateSetups = Set<String>()
 
     /// Shows the template of the type `wireType` (nil: no template, the empty inspector).
     func showTemplate(_ wireType: String?) {
@@ -1733,18 +1731,18 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             // of several edits sent before the engine stores the template sets it up.
             let setsUp =
                 templateKind.map { kind in
-                    !templateSetups.contains(kind)
+                    !effectEdits.templateSetups.contains(kind)
                         && store.model.map { CueTemplates.stored(kind, in: $0) == nil } == true
                 } ?? false
             let sent = templateKind.flatMap { kind in
                 store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0, setUp: setsUp) }
             }
-            if setsUp, let kind = templateKind { templateSetups.insert(kind) }
+            if setsUp, let kind = templateKind { effectEdits.templateSetups.insert(kind) }
             // A list's edits go as the list's own.
             let lists = Set(store.model?.cueLists.map(\.id) ?? [])
             let outcome = await store.send(
                 command: ListAsCue.rewrite(sent ?? command, lists: lists), coalesce: coalesce)
-            if setsUp, let kind = templateKind { templateSetups.remove(kind) }
+            if setsUp, let kind = templateKind { effectEdits.templateSetups.remove(kind) }
             // Answered: the model holds the edit (or refused it), so the unanswered copy must not hide it
             // from the render below.
             if let sentKind, pendingKinds[cue] == sentKind {

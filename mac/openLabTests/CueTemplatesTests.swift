@@ -128,6 +128,22 @@ final class CueTemplatesTests: XCTestCase {
         await assertEventually("the page shows it") { pane.inspector.continuePopup.indexOfSelectedItem == 0 }
     }
 
+    /// An effect is added to a type's template and its name typed before the engine has the template: the second
+    /// edit does not store the template anew over the first.
+    func testAnEffectAndANameGivenToANewTemplateAtOnceAreBothKept() async throws {
+        let (h, _, pane) = try await open()
+        pane.select(.audio)
+        XCTAssertNil(CueTemplates.stored("audio", in: try XCTUnwrap(h.store.model)))
+        let holder = EffectHolder.cue(CueTemplates.id(for: "audio"))
+        XCTAssertNotNil(pane.inspector.effectEdits.add("reverb", to: holder))
+        type(pane, .name, "Spot")
+        await assertEventually("name stored") { self.stored(h, "audio", "name") == .string("Spot") }
+        _ = await pane.inspector.effectEdits.settle()
+        XCTAssertEqual(pane.inspector.effectEdits.effects(of: holder).map(\.kind), ["reverb"])
+        let kept = CueTemplates.shown("audio", in: try XCTUnwrap(h.store.model))
+        XCTAssertEqual(CueEffect.list(of: kept).map(\.kind), ["reverb"], "the engine has it")
+    }
+
     /// A template edit is one undo step; undo puts the type back to the built-in default.
     func testUndoOfATemplateEditRestoresTheBuiltInDefault() async throws {
         let (h, editor, pane) = try await open()

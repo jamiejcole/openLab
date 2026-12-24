@@ -33,8 +33,9 @@ final class EffectEdits {
 
     /// A value typed that is none, so it was never sent.
     func countRefusal() { refusals += 1 }
-    /// Template types whose first edit, which also stores the template, is not answered yet.
-    private var templateSetups = Set<String>()
+    /// Template types whose first edit, which also stores the template, is not answered yet: the inspector's
+    /// edits and its effects' alike, or the second kind would store the template anew over the first.
+    var templateSetups = Set<String>()
 
     init(store: WorkspaceStore) { self.store = store }
 
