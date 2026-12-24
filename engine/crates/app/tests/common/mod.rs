@@ -776,11 +776,13 @@ impl Screen {
         );
     }
 
-    /// Until the engine has answered everything asked so far, and it is drawn.
+    /// Until the engine has answered everything asked so far, and it is drawn; or until the app has
+    /// ended, and its engine with it: what was still asked then is never answered.
     pub fn settle(&mut self) {
         self.frame();
         self.until("the engine's answers", |s| {
-            s.h.state().client.waiting() == 0
+            let app = s.h.state();
+            app.has_ended() || app.client.waiting() == 0
         });
     }
 
