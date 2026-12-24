@@ -206,7 +206,7 @@ final class EffectEditorView: NSView {
     var isLocked = false {
         didSet {
             if isLocked { letGo() }
-            controls.values.forEach { $0.isLocked = isLocked }
+            for control in controls.values { control.isLocked = isLocked }
             graph.isEnabled = !isLocked
         }
     }
@@ -274,7 +274,7 @@ final class EffectEditorView: NSView {
     /// nothing.
     func letGo() {
         graph.letGo()
-        controls.values.forEach { $0.letGo() }
+        for control in controls.values { control.letGo() }
     }
 
     private static func label(_ text: String, dim: Bool = false) -> NSTextField {

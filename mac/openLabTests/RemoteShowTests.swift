@@ -56,9 +56,10 @@ private final class Computer {
         var port: Substring?
         let marker = "can join on port "
         let ready = await eventually {
-            port = wc.store.logEntries.compactMap { entry in
-                entry.message.range(of: marker).map { entry.message[$0.upperBound...] }
-            }.last
+            port =
+                wc.store.logEntries.compactMap { entry in
+                    entry.message.range(of: marker).map { entry.message[$0.upperBound...] }
+                }.last
             return port != nil && wc.store.collaboration?.code != nil
         }
         guard ready, let port, let code = wc.store.collaboration?.code?.code else {

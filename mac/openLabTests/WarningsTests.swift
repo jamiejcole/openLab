@@ -67,7 +67,8 @@ final class WarningsTests: XCTestCase {
             let text =
                 #"time of day: \#(label) was not started: its time passed while the clock was not followed "#
                 + "(asleep, held up, set, or skipped by a time change)"
-            return #"{"type":"warning","warning":{"type":"notice","code":"wall_clock_missed","message":"\#(text)"\#(cue)}}"#
+            return
+                #"{"type":"warning","warning":{"type":"notice","code":"wall_clock_missed","message":"\#(text)"\#(cue)}}"#
         }
         try runtime(missed(#"cue list \"Second\""#))
         try runtime(missed("cue 1", cue: #","cue":"\#(rain)""#))

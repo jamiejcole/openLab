@@ -2299,7 +2299,7 @@ fn notices(s: &mut OfflineShow) -> Vec<String> {
         .collect()
 }
 
-/// The show log's lines saying a movie was opened again after its reader failed.
+/// The show log's lines saying a movie was opened again after its reader failed or stood still.
 fn reopened(c: &openlab_engine::control::Control) -> Vec<String> {
     c.show_log()
         .tail(2000)
@@ -2473,6 +2473,43 @@ fn a_decoder_failing_once_mid_stream_brings_the_picture_back_at_the_clock_with_o
     assert_eq!(problems(&s, 1), vec![]);
     assert_eq!(s.control().engine().broken_reason(id(1)), None);
     assert!(!notices(&mut s).iter().any(|c| c == "video_decode_failed"));
+}
+
+/// Flow: a Video cue plays; the system's movie reader never returns from a read (seen of a good
+/// file on a Mac, moments after the movie was opened again) → the last frame stays up for half
+/// the frame limit, then the picture is back in step, the cue keeps running and the show log
+/// says so. So it is when that reader had been opened again after a failure.
+#[test]
+fn a_decoder_standing_still_once_mid_stream_brings_the_picture_back_at_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = movie!(dir.path(), "good.mov", (250, 25));
+    for fault in [
+        "openlab-test-stall-decode-once",
+        "openlab-test-fail-decode-once-openlab-test-stall-decode-once",
+    ] {
+        let stuck = faulty(dir.path(), &good, fault);
+        let mut s = video_show_args(workspace(vec![video_cue(1, Some(&stuck))]), &HAND_LIMITS);
+        let at = go(&mut s);
+        s.take_outbound();
+        for step in 1..=15 {
+            let played = 0.2 * f64::from(step);
+            run_to(&mut s, at + samples(played));
+            let what = format!("{fault}, {played} s after GO");
+            let now = on_stage(&mut s, &what);
+            assert!(now.abs_diff(frame_at(played)) <= 1, "{what}: {now}");
+            expect_state(&s, 1, CueState::Running, &what);
+        }
+        assert!(
+            s.wait_for(|c| {
+                let told = |m: &String| m.contains("stood still for 0.3 s");
+                reopened(c).iter().filter(|m| told(m)).count() == 1
+            }),
+            "{fault}: {:?}",
+            reopened(s.control())
+        );
+        assert_eq!(problems(&s, 1), vec![], "{fault}");
+        assert!(!notices(&mut s).iter().any(|c| c == "video_decode_failed"));
+    }
 }
 
 /// The stage host killed mid-play: the engine keeps running, the cue keeps its state, and a
@@ -2998,8 +3035,8 @@ fn a_picture_whose_open_hangs_fails_alone_and_the_stage_host_answers() {
     );
 }
 
-/// A picture whose frame decode hangs fails alone after the frame limit; the stage host keeps
-/// running and answering.
+/// A picture whose frame decode hangs, and hangs again in the movie opened again, fails alone
+/// after the frame limit; the stage host keeps running and answering.
 #[test]
 fn a_picture_whose_decode_hangs_fails_alone() {
     let dir = tempfile::tempdir().unwrap();
@@ -3029,9 +3066,19 @@ fn a_picture_whose_decode_hangs_fails_alone() {
         CueState::Running,
         "not failed before its limit"
     );
-    // Past the frame limit with no frame read.
-    s.control().advance_stage_media_clock(500);
+    // Past half the frame limit with no frame read: the movie is opened again, once.
+    s.control().advance_stage_media_clock(250);
+    assert!(
+        s.wait_for(|c| reopened(c).len() == 1),
+        "not opened again\n{}",
+        seen(&s)
+    );
+    expect_state(&s, 2, CueState::Running, "its movie opened again");
+    // It hangs again: past the frame limit it fails.
+    s.control().advance_stage_media_clock(250);
+    s.control().advance_stage_media_clock(250);
     assert!(wait_broken(&mut s, 2), "the hung cue breaks");
+    assert_eq!(reopened(s.control()).len(), 1);
     let texts = notice_texts(&mut s);
     assert!(
         texts
@@ -3041,6 +3088,28 @@ fn a_picture_whose_decode_hangs_fails_alone() {
     );
     expect_state(&s, 1, CueState::Running, "");
     assert_eq!(s.control().stage_host_pid(), Some(pid));
+}
+
+/// A decoder standing still in a movie exported again meanwhile: what is there now is not put
+/// beside the old movie's sound; the cue waits for its decoder and breaks at the frame limit.
+#[test]
+fn a_decoder_standing_still_never_gives_way_to_another_movie_put_in_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = movie!(dir.path(), "good.mov", (250, 25));
+    let hung = faulty(dir.path(), &good, "openlab-test-hang-decode");
+    let mut s = video_show_args(workspace(vec![video_cue(1, Some(&hung))]), &HAND_LIMITS);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.5));
+    on_stage(&mut s, "its first frame");
+    export_over(&good, &hung, false);
+    s.control().advance_stage_media_clock(250);
+    for _ in 0..5 {
+        on_stage(&mut s, "its first frame stays up");
+    }
+    expect_state(&s, 1, CueState::Running, "not at its limit");
+    s.control().advance_stage_media_clock(250);
+    assert!(wait_broken(&mut s, 1), "the cue breaks at the limit");
+    assert_eq!(reopened(s.control()), Vec::<String>::new());
 }
 
 /// Draws stage 1 (a probe) and, if that stopped the stage host, waits for the next one; the

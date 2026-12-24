@@ -406,6 +406,7 @@ mod tests {
 
     #[test]
     fn a_picture_comes_across_and_anything_else_gives_none() {
+        let _starts = crate::processes::tests::no_starts();
         let picture = Host::new(PICTURE).read(LIMIT).unwrap().unwrap();
         assert_eq!((picture.size(), picture.rgba()), ((2, 1), &b"abcdefgh"[..]));
         // It ended with nothing, was cut short, sent something else, or a size past the most.
@@ -432,6 +433,7 @@ mod tests {
 
     #[test]
     fn a_file_already_seen_starts_no_process_until_it_changes() {
+        let _starts = crate::processes::tests::no_starts();
         let host = Host::new(PICTURE);
         let ctx = egui::Context::default();
         set_host(&ctx, &host.dir.path().join("openlab-engine"));
@@ -459,6 +461,7 @@ mod tests {
 
     #[test]
     fn a_file_that_gives_no_picture_is_tried_once_and_one_held_back_not_at_all() {
+        let _starts = crate::processes::tests::no_starts();
         let host = Host::new("exit 1");
         let ctx = egui::Context::default();
         let (bad, held) = (host.file("a.png"), host.file("b.png"));
@@ -478,6 +481,7 @@ mod tests {
 
     #[test]
     fn a_look_that_never_answers_is_given_up_and_others_go_on() {
+        let _starts = crate::processes::tests::no_starts();
         let host = Host::new(PICTURE);
         let ctx = egui::Context::default();
         set_host(&ctx, &host.dir.path().join("openlab-engine"));

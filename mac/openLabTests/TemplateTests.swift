@@ -800,7 +800,10 @@ final class TemplateTests: XCTestCase {
         let chooser = try XCTUnwrap(templates.chooser)
         func export(to url: URL) async throws {
             var asked: String?
-            templates.pickExportURL = { asked = $0; return url }
+            templates.pickExportURL = {
+                asked = $0
+                return url
+            }
             try await choose(AX.templateMenuExport, for: "House", in: chooser)
             await assertEventually { asked == "House" }
         }

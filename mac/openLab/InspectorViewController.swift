@@ -317,7 +317,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var nextTask = 0
     /// How many entries and edits were refused so far, here or by the engine, or could not be sent: whoever
     /// waits for typed text (`commitPendingEdits`, the Cue Templates page) sees from it that some was not taken.
-    private(set) var refusals = 0
+    /// What was refused in an effect's window counts, an output's too.
+    var refusals: Int { ownRefusals + effectEdits.refusals }
+    private var ownRefusals = 0
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -1258,7 +1260,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var notesTypedFor: ModelID?
 
     /// A refusal shown in a place of its own (the Grid Size tab's line).
-    func countRefusal() { refusals += 1 }
+    func countRefusal() { ownRefusals += 1 }
 
     func showRefusal(_ message: String) {
         countRefusal()
