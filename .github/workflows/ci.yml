@@ -174,7 +174,8 @@ jobs:
       # The video crate's release tests run in the `video-release` job instead.
       - name: Tests (release)
         if: matrix.os == 'macos-26'
-        timeout-minutes: 25
+        # The build alone takes 12 to 19 minutes, and 23 on a slow runner (2026-12-24, no test had failed).
+        timeout-minutes: 40
         run: ../scripts/rust-checks.sh test-release-no-video
       # NFR-23/QA-06: the mixer must render 64 stereo voices with fades at >= 10x real time.
       # Release-only (a debug build is far slower), gated on the slowest runner.
