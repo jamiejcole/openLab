@@ -90,6 +90,32 @@ final class CueListPerformanceTests: XCTestCase {
         XCTAssertLessThanOrEqual(large, 50 * 2)
     }
 
+    /// A show whose device is gone has every cue broken: the Warnings rows, made again at each message about
+    /// one of them, cost what the show has cues and not the square of it, or a GO's key waits behind them.
+    /// Four times the cues are 4 times the work when it is linear, 16 when it is not.
+    func testWarningRowsOfAShowWithEveryCueBrokenGrowWithItsLength() async throws {
+        func cost(_ n: Int) async throws -> Double {
+            let h = try await bigHarness(n)
+            let patch = "00000000-0000-0000-0000-000000000001"
+            let problem = #"{"type":"device_unavailable","patch":"\#(patch)","resolution":{"type":"unmapped"}}"#
+            func ids(_ cues: [Cue]) -> [ModelID] { cues.flatMap { [$0.id] + ids($0.children) } }
+            let changes = ids(h.store.model?.cueLists.first?.cues ?? []).map {
+                #"{"type":"problems","cue":"\#($0)","problems":[\#(problem)]}"#
+            }
+            let seq = h.store.runtimeSeq + 1
+            let message = #"{"type":"runtime","seq":\#(seq),"changes":[\#(changes.joined(separator: ","))]}"#
+            XCTAssertEqual(h.store.receive(try ServerMessage.decode(message)), .applied)
+            var rows = 0
+            let t = seconds { for _ in 0..<5 { rows = WarningRows.make(store: h.store).count } }
+            XCTAssertEqual(rows, n)
+            return t
+        }
+        let small = try await cost(1000)
+        let large = try await cost(4000)
+        print("perf: the warning rows of 1000 and 4000 broken cues: \(small * 200) ms, \(large * 200) ms")
+        XCTAssertLessThan(large, small * 10)
+    }
+
     func testRuntimeAndProgressTicksAt2000CuesTouchOnlyTheirRows() async throws {
         let h = try await bigHarness(2000)
         let ids = (h.store.model?.cueLists.first?.cues ?? []).prefix(5).map(\.id)

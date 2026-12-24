@@ -28,17 +28,24 @@ enum InspectorTabs {
     }
 
     /// The tabs of the Fade `cue` that have something to tick, by name.
-    static func ticking(_ cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
+    /// `find`: as in `ids(for:)`.
+    static func ticking(
+        _ cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration], find: ((ModelID) -> Cue?)? = nil
+    ) -> [String] {
         let titles = [
             "fadeLevels": "levels", "fadeGeometry": "geometry", "fadeAudioFx": "audioFx", "fadeVideoFx": "videoFx",
         ]
-        return ids(for: cue, model: model, media: media).compactMap { titles[$0] }.map { loc("inspector.tab.\($0)") }
+        let tabs = ids(for: cue, model: model, media: media, find: find)
+        return tabs.compactMap { titles[$0] }.map { loc("inspector.tab.\($0)") }
     }
 
     /// The tabs of `cue` as it is now. A Video cue has Levels, Trim and effects tabs, where an Audio cue has
     /// them, only while its probed movie has sound (QLab 5 manual p. 214); a Fade aimed at a Video cue has its
     /// Levels tab only while that cue has sound (p. 242), and a Geometry tab after it (p. 242).
-    static func ids(for cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
+    /// `find`: how its target is found, for a caller that asks for many cues (nil: searched for in the show).
+    static func ids(
+        for cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration], find: ((ModelID) -> Cue?)? = nil
+    ) -> [String] {
         var ids = ids(forKind: cue.kindType)
         switch cue.kindType {
         case "video":
@@ -47,7 +54,8 @@ enum InspectorTabs {
         case "fade":
             // Aimed at a patch: its Curve and its patch's levels only (p. 199).
             if PatchTarget.isPatch(cue) { break }
-            let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ model.cue(ModelID($0)) })
+            let find = find ?? { model.cue($0) }
+            let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ find(ModelID($0)) })
             if let target, target.hasPicture, !target.sounds(media[target.id]) {
                 ids.removeAll { $0 == "fadeLevels" }
             }

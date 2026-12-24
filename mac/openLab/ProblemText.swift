@@ -296,7 +296,18 @@ enum WarningRows {
     @MainActor
     static func make(store: WorkspaceStore) -> [WarningRow] {
         let model = store.model
-        let label = labeler(model)
+        // Each broken cue asks for others by id: searched for in the show each time, a show whose drive or
+        // device is gone would hold the keys up for the square of its cues at every message about one.
+        var byID: [ModelID: Cue] = [:]
+        func index(_ cues: [Cue]) {
+            for cue in cues {
+                byID[cue.id] = cue
+                index(cue.children)
+            }
+        }
+        for list in model?.cueLists ?? [] { index(list.cues) }
+        let find = { [byID] (id: ModelID) in byID[id] }
+        let label = labeler(model, find: find)
         let notices = [("w", store.warnings), ("r", store.runtimeWarnings)].flatMap { prefix, list in
             list.map { (prefix, $0) }
         }
@@ -323,8 +334,12 @@ enum WarningRows {
                 let run = store.cueStates[cue.id]
                 let reason = run?.reason
                 if !problems.isEmpty || reason != nil {
+                    var tabs: [String] = []
+                    if let model, cue.kindType == "fade", !problems.isEmpty {
+                        tabs = InspectorTabs.ticking(cue, model: model, media: store.mediaDurations, find: find)
+                    }
                     var reasons = problems.map {
-                        ProblemText.problem($0, label: label, kind: cue.kindType, tabs: store.tickingTabs(cue.id))
+                        ProblemText.problem($0, label: label, kind: cue.kindType, tabs: tabs)
                     }
                     if reason == .decodeFailed, let why = pictureFailures[cue.id] {
                         reasons.append(why)
@@ -342,7 +357,7 @@ enum WarningRows {
                     rows.append(
                         WarningRow(
                             id: "c:\(cue.id.raw)", cue: cue.id,
-                            title: cueTitle(cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                            title: cueTitle(cue, name: cue.listName(lookup: find)),
                             detail: reasons.joined(separator: "\n"),
                             canRelink: problems.contains { $0.type == "media_missing" },
                             inspectorTab: problems.contains { basicsProblems.contains($0.type) } ? "basics" : nil,
@@ -363,8 +378,7 @@ enum WarningRows {
                         rows.append(
                             WarningRow(
                                 id: "t:\(cue.id.raw)", cue: cue.id,
-                                title: cueTitle(
-                                    cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                                title: cueTitle(cue, name: cue.listName(lookup: find)),
                                 detail: String(
                                     format: loc("warnings.timecode"), list.name, TimecodeInputText.problem(problem)),
                                 canRelink: false, inspectorTab: "triggers"))
@@ -556,9 +570,11 @@ enum WarningRows {
     }
 
     /// Names an id in problem and warning text: a cue's number and name, a patch or list name.
-    static func labeler(_ model: WorkspaceModel?) -> ProblemText.Label {
-        { id in
-            if let model, let cue = model.cue(id) { return cueLabel(cue, name: model.listName(cue)) }
+    /// `find`: how a cue is found by its id, for a caller that names many (nil: searched for in the show).
+    static func labeler(_ model: WorkspaceModel?, find: ((ModelID) -> Cue?)? = nil) -> ProblemText.Label {
+        let find = find ?? { model?.cue($0) }
+        return { id in
+            if let cue = find(id) { return cueLabel(cue, name: cue.listName(lookup: find)) }
             let patches =
                 (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
                 + (model?.inputPatches ?? [])
