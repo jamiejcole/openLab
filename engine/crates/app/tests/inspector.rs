@@ -4724,3 +4724,73 @@ fn a_target_cues_new_target_that_is_a_list_shows_the_lists_number() {
     assert!(s.shows(strings::WRONG_TARGET));
     assert_eq!(field(&s, strings::NEW_TARGET), "20");
 }
+
+/// A Target cell opened and left as it was changes nothing, whatever others (a collaborator, OSC)
+/// did to the numbers while it was open: the target is never swapped for a cue or cleared. Nor is
+/// a name changed elsewhere put back.
+#[test]
+fn a_cell_left_as_it_was_changes_nothing_when_numbers_change_meanwhile() {
+    let mut s = with_lists(&["Memo", "Start"]);
+    let memo = row(&s, 0).id;
+    let start = row(&s, 1).id;
+    let cue_number = |number: &str| Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: memo,
+            number: Some(number.to_owned()),
+        }],
+    };
+    let name = Command::SetCueProperty {
+        id: start,
+        property: CueProperty::Name {
+            value: "Elsewhere".into(),
+        },
+    };
+    let list = |number| numbered(EFFECTS, number);
+    let cases = [
+        (
+            Field::Target,
+            "a cue takes its number",
+            Some("E"),
+            "1",
+            cue_number("E"),
+        ),
+        (
+            Field::Target,
+            "the cue gives it up",
+            Some("E"),
+            "E",
+            cue_number("1"),
+        ),
+        (
+            Field::Target,
+            "the list gets one",
+            None,
+            "1",
+            list(Some("20")),
+        ),
+        (Field::Name, "renamed", Some("E"), "1", name),
+    ];
+    for (field, what, of_list, of_cue, meanwhile) in cases {
+        s.edit(cue_number(of_cue));
+        s.edit(list(of_list));
+        s.edit(Command::SetCueProperty {
+            id: start,
+            property: CueProperty::Target {
+                value: Some(EFFECTS.as_target()),
+            },
+        });
+        for _ in 0..60 {
+            s.frame();
+        }
+        let cell = cell_at(&s, 1, field);
+        s.double_click_at(cell);
+        assert!(s.window().editing.is_some(), "{what}");
+        s.edit(meanwhile);
+        assert!(s.window().editing.is_some(), "{what}");
+        s.key(PLAIN, Key::Enter);
+        s.settle();
+        assert!(s.window().editing.is_none(), "{what}");
+        assert_eq!(aimed_at(&s, 1), Some(EFFECTS.as_target()), "{what}");
+    }
+    assert_eq!(row(&s, 1).name, "Elsewhere");
+}

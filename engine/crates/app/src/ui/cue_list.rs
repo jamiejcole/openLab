@@ -1678,7 +1678,7 @@ fn edit_out_of_view(
         }
         None => {
             if let Some(editing) = view.win.editing.take() {
-                view.commit(editing.cue, editing.field, &editing.text);
+                view.commit(&editing);
             }
         }
     }
@@ -1726,7 +1726,7 @@ fn edit_cell(
         view.win.editing = Some(editing);
     } else if response.lost_focus() {
         if !ui.input(|i| i.key_pressed(Key::Escape)) {
-            view.commit(editing.cue, editing.field, &editing.text);
+            view.commit(&editing);
         }
     } else {
         view.win.editing = Some(editing);

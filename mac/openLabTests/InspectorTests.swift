@@ -2415,18 +2415,39 @@ extension CueTargetFlowTests {
         await assertEventually { self.target(start) == Self.effects.raw }
     }
 
+    /// Makes a real press or release the event the app is handling, as while AppKit tracks a click.
+    private func handle(_ type: NSEvent.EventType) throws {
+        let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: wc.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        NSApp.postEvent(event, atStart: true)
+        _ = NSApp.nextEvent(matching: [.leftMouseDown, .leftMouseUp], until: nil, inMode: .default, dequeue: true)
+        XCTAssertEqual(NSApp.currentEvent?.type, type)
+    }
+
     /// A press on a list's row that may become a drag leaves the list on screen; the button coming up in
     /// place chooses it.
     func testT4ThePressThatStartsTheDragLeavesTheListOnScreen() async throws {
         try await addEffectsAndSpots()
-        let shownList = list
-        wc.sidebar.listTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
-        XCTAssertEqual(list, Self.effects, "with no press under way a row chosen is shown")
-        wc.sidebar.chooseList(atRow: 0)
-        XCTAssertEqual(list, shownList)
-        wc.sidebar.chooseList(atRow: 1)
-        XCTAssertEqual(list, Self.effects, "as the button comes up on another list's row")
+        let (shownList, table) = (list, wc.sidebar.listTable)
+        try handle(.leftMouseDown)
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        XCTAssertEqual(table.selectedRow, 1)
+        XCTAssertEqual(list, shownList, "the button is still down")
+        XCTAssertNil(inspector.shownCueList)
+        // Carried off: the highlight goes back to the list on screen (as the drag's end does).
+        wc.sidebar.syncSelection()
+        XCTAssertEqual(table.selectedRow, 0)
+        // Pressed again and let go in place: the table's action chooses it.
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        try handle(.leftMouseUp)
+        wc.sidebar.rowClicked(1)
+        XCTAssertEqual(list, Self.effects)
         XCTAssertEqual(inspector.shownCueList, Self.effects)
+        // AppKit may select as the button comes up instead: chosen at once.
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertEqual(list, shownList)
     }
 
     /// T5: dropped anywhere else a list does nothing.
@@ -2489,6 +2510,39 @@ extension CueTargetFlowTests {
         await assertEventually { self.targetCell(start) == "Effects" }
         try typeInCell("1", of: start)
         await assertEventually { self.target(start) == Self.intro.raw }
+    }
+
+    /// A Target cell opened and left as it was changes nothing, whatever others did to the numbers while it was
+    /// open: the target is never swapped for a cue or cleared. Nor is a name changed elsewhere put back.
+    func testACellLeftAsItWasChangesNothingWhenNumbersChangeMeanwhile() async throws {
+        try await addEffectsAndSpots()
+        let start = try await add(.start)
+        let cases: [(what: String, column: String, list: String?, cue: String, meanwhile: Command)] = [
+            ("a cue takes its number", "target", "E", "1", .setNumber(Self.intro, "E")),
+            ("the cue gives it up", "target", "E", "E", .setNumber(Self.intro, "1")),
+            ("the list gets one", "target", nil, "1", .setCueListNumber(id: Self.effects, number: "20")),
+            ("renamed", "name", "E", "1", .setProperty(start, .name("Elsewhere"))),
+        ]
+        for c in cases {
+            await send(
+                .setNumber(Self.intro, c.cue), .setCueListNumber(id: Self.effects, number: c.list),
+                .setProperty(start, .target(Self.effects)))
+            let shown = c.list != nil && c.list != c.cue ? "E" : "Effects"
+            await assertEventually { self.targetCell(start) == shown }
+            XCTAssertTrue(wc.cueList.beginCellEdit(start, column: c.column), c.what)
+            let editor = try XCTUnwrap(wc.cueList.cellEditor.currentEditor() as? NSTextView)
+            let before = rig.store.revision
+            await send(c.meanwhile)
+            await assertEventually { self.rig.store.revision > before }
+            let revision = rig.store.revision
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            XCTAssertNil(wc.cueList.editingCell, c.what)
+            await settle()
+            try await rig.advance()
+            XCTAssertEqual(target(start), Self.effects.raw, c.what)
+            XCTAssertEqual(rig.store.revision, revision, "\(c.what): no edit was made")
+        }
+        XCTAssertEqual(rig.store.model?.cue(start)?.name, "Elsewhere")
     }
 
     /// T8: the cell, an unnamed cue's name, and the names made from that name follow the list.

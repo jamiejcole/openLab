@@ -1451,6 +1451,7 @@ pub(crate) mod tests {
                 w.editing = Some(CellEdit {
                     cue: list.cues[0].id,
                     field: crate::cues::Field::Name,
+                    shown: String::new(),
                     text: String::new(),
                     new: true,
                 });
