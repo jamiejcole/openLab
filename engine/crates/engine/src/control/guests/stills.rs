@@ -248,7 +248,11 @@ impl Control {
         let mut said = std::mem::take(&mut stills.said);
         // Come back after all.
         (stills.stuck).retain(|(stuck, _)| said.iter().all(|(ticket, _)| ticket != stuck));
-        let late = |r: &Running| now.saturating_duration_since(r.since) >= LIMIT + GRACE;
+        // One whose answer is here is not stuck, however late it is seen: the computer may have slept.
+        let late = |r: &Running| {
+            now.saturating_duration_since(r.since) >= LIMIT + GRACE
+                && said.iter().all(|(ticket, _)| *ticket != r.ticket)
+        };
         let given_up = (stills.running.as_ref()).is_some_and(late);
         if given_up && let Some(running) = &stills.running {
             stills.stuck.push((running.ticket, running.path.clone()));

@@ -779,6 +779,36 @@ fn a_stuck_file_is_not_tried_again_and_takes_no_other_files_place() {
     assert_eq!(picture.unwrap().1, 7);
 }
 
+/// The computer sleeps while a picture is made, or its engine stands still: the answer is first seen
+/// after the time is up. That reader is not stuck, so however often it happens others are read.
+#[test]
+fn a_reader_whose_answer_is_seen_late_is_not_counted_as_stuck() {
+    let names = ["1.png", "2.png", "3.png", "4.png", "5.png"];
+    let mut p = pictures(&names);
+    let mut g = p.view(1);
+    for (n, name) in (1..=4).zip(names) {
+        let gate = p.studio.hold(name);
+        p.r.wait(1000);
+        let asked = g.id();
+        g.line.send(piece(n, None, 0)(asked), None).unwrap();
+        p.until("it is being read", |p| p.studio.made().len() == n as usize);
+        drop(gate);
+        // Its answer comes in, with no turn of the loop that looks at it.
+        for _ in 0..20 {
+            p.r.s.wait_step();
+        }
+        p.r.wait(3_600_000);
+        let mut answer = None;
+        p.until("it is answered", |p| {
+            p.r.wait(20);
+            answer = answer.take().or_else(|| g.answer_to(asked));
+            answer.is_some()
+        });
+        assert_eq!(code(answer.unwrap()), Ok(()), "{n}");
+    }
+    assert_eq!(p.whole(&mut g, 5, None).unwrap().unwrap().1, b'5');
+}
+
 /// A disk that never answers: the wait ends, nothing else waits for it, and after a few such
 /// files no more are tried until a reader comes back.
 #[test]
