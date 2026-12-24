@@ -22,6 +22,7 @@ Picture and sound always come from one and the same file, and a ready cue stays 
   - So the old picture may be up, silent, for as long as that disk stalls; it is never up with the new sound. What a Fade cue or a devamp did to the run in that time is not done again to the new one.
   - A file parted more than `MIXED_TRIES` times in `MIXED_WINDOW_S` (a volume that numbers one file differently at each open) plays as it is, with one `warn` line.
   - Windows tells files apart by their times and length, so one written to between the two opens is opened again too.
+    - A copy of the very same movie put over it, its times and length kept, counts there as the same file. So a test that puts another movie in one's place makes it of other frames, never a copy of the first.
 - Limits:
   - With no action asked, the sound already streaming reads the new bytes by the old tables until one is: it can be noise, or break the cue (`movie_lost`).
   - The run keeps the length and times it started with: a shorter movie breaks it (`movie_lost`) where its sound runs out.

@@ -21,7 +21,7 @@ use openlab_core::first_frame::{FirstFrame, HEAD, pixel_bytes};
 use openlab_core::protocol::{
     ClientMessage, Outcome, Request, ResultData, ServerMessage, TransportAction,
 };
-use openlab_core::stage_link::{RouteState, ToStage};
+use openlab_core::stage_link::{FileId, RouteState, ToStage};
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     Crosspoint, Cue, CueKind, CueLevels, CueOutput, CueProblem, CueState, DisplayChoice, MediaRef,
@@ -3097,18 +3097,28 @@ fn a_decoder_standing_still_never_gives_way_to_another_movie_put_in_its_place() 
     let dir = tempfile::tempdir().unwrap();
     let good = movie!(dir.path(), "good.mov", (250, 25));
     let hung = faulty(dir.path(), &good, "openlab-test-hang-decode");
+    // A movie of its own, not the one `hung` is a copy of: Windows tells files apart by their
+    // times and length, which a copy put over its copy can keep.
+    let new = movie!(dir.path(), "new.mov", (100, 50));
     let mut s = video_show_args(workspace(vec![video_cue(1, Some(&hung))]), &HAND_LIMITS);
     let at = go(&mut s);
     run_to(&mut s, at + samples(0.5));
     on_stage(&mut s, "its first frame");
-    export_over(&good, &hung, false);
+    let id = || FileId::of(&std::fs::metadata(&hung).unwrap());
+    let before = id();
+    export_over(&new, &hung, false);
+    assert_ne!(id(), before, "the system tells the two movies apart");
     s.control().advance_stage_media_clock(250);
     for _ in 0..5 {
         on_stage(&mut s, "its first frame stays up");
     }
     expect_state(&s, 1, CueState::Running, "not at its limit");
     s.control().advance_stage_media_clock(250);
-    assert!(wait_broken(&mut s, 1), "the cue breaks at the limit");
+    assert!(
+        wait_broken(&mut s, 1),
+        "the cue breaks at the limit\n{}",
+        seen(&s)
+    );
     assert_eq!(reopened(s.control()), Vec::<String>::new());
 }
 
