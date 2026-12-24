@@ -190,7 +190,9 @@ fn a_snapshot_pushes_its_video_outputs_before_a_go_taken_in_the_same_wake() {
     });
     go(&mut s);
     s.tick();
-    let out = s.take_outbound();
+    let mut out = s.take_outbound();
+    // The list of inputs is read on a thread of its own, and goes out whenever that is done.
+    out.retain(|m| !matches!(m, ServerMessage::InputDevices { .. }));
     let pushes: Vec<usize> = (out.iter().enumerate())
         .filter(|(_, m)| matches!(m, ServerMessage::VideoOutputs { .. }))
         .map(|(i, _)| i)

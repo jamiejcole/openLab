@@ -5952,22 +5952,25 @@ fn add_a_cue_to_a_tile() {
     assert!(s.shows(strings::GROUP_IN_CART));
 }
 
-/// A movie dropped on an empty tile is a Video cue there, on the workspace's stage; its start button
-/// plays it: the tile says so with the movie's time and bar, the picture is on the display, and Esc
-/// ends both. Skipped as `a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops` is.
-#[test]
-fn a_movie_dropped_on_a_tile_shows_and_plays_there() {
+/// A workspace with a display and a cart shown, a movie of so many frames, 25 a second, dropped on its
+/// tile (2, 3), and that movie. `None`, the test skipped, as
+/// `a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops` is.
+fn with_movie_on_a_tile(frames: u16) -> Option<(Screen, std::path::PathBuf)> {
+    let skip = |why: &str| {
+        common::skip(why);
+        None
+    };
     let Some(host) = common::stage_host() else {
-        return common::skip("openlab-stage is not built beside the test engine");
+        return skip("openlab-stage is not built beside the test engine");
     };
     let mut s = Screen::workspace_with_display();
     let movie = s.dir.path().join("clip.mov");
-    if let Err(why) = common::make_movie(&host, &movie, "h264", 100, 25) {
-        return common::skip(&format!("no test movie here: {why}"));
+    if let Err(why) = common::make_movie(&host, &movie, "h264", frames, 25) {
+        return skip(&format!("no test movie here: {why}"));
     }
     match common::decodes_reliably(&host, &movie) {
         Ok(false) if !common::stage_required() => {
-            return common::skip("the movie decodes in a virtual machine's hardware");
+            return skip("the movie decodes in a virtual machine's hardware");
         }
         Ok(_) => {}
         Err(why) => panic!("the decoder test: {why}"),
@@ -5976,6 +5979,26 @@ fn a_movie_dropped_on_a_tile_shows_and_plays_there() {
     let at = tile(&s, 2, 3).center();
     s.drop_files_at(at, std::slice::from_ref(&movie));
     s.until("the movie's length", |s| s.store().durations.len() == 1);
+    Some((s, movie))
+}
+
+/// The words drawn on a tile.
+fn tile_words(s: &Screen, row: u16, column: u16) -> Vec<String> {
+    let shown = tile(s, row, column);
+    let words = s.drawn_words().into_iter();
+    let inside = words.filter(|(_, at, _)| shown.contains(*at));
+    inside.map(|(text, ..)| text).collect()
+}
+
+/// A movie dropped on an empty tile is a Video cue there, on the workspace's stage; its start button
+/// plays it: the tile says so with the movie's time and bar, the picture is on the display, and Esc
+/// ends both.
+#[test]
+fn a_movie_dropped_on_a_tile_shows_and_plays_there() {
+    let Some((mut s, movie)) = with_movie_on_a_tile(100) else {
+        return;
+    };
+    let at = tile(&s, 2, 3).center();
     let cue = tile_cue(&s, 2, 3).expect("on the tile it was dropped on");
     let CueKind::Video { stage, .. } = &cue.kind else {
         panic!("{:?}", cue.kind);
@@ -5983,12 +6006,7 @@ fn a_movie_dropped_on_a_tile_shows_and_plays_there() {
     assert_eq!(*stage, Some(s.store().workspace().stages[0].id));
     let title = tile_title(&s, 2, 3);
     assert!(title.ends_with("clip.mov"), "{title}");
-    let shown = tile(&s, 2, 3);
-    let words = |s: &Screen| -> Vec<String> {
-        let words = s.drawn_words().into_iter();
-        let inside = words.filter(|(_, at, _)| shown.contains(*at));
-        inside.map(|(text, ..)| text).collect()
-    };
+    let words = |s: &Screen| tile_words(s, 2, 3);
     let length = openlab_app::times::running(4.0);
     assert!(words(&s).contains(&length), "its length: {:?}", words(&s));
 
@@ -6012,6 +6030,54 @@ fn a_movie_dropped_on_a_tile_shows_and_plays_there() {
     assert_eq!(tile_state(&s, 2, 3), WireCueState::Idle);
     assert!(words(&s).contains(&length), "its length again");
     assert_eq!(display_frame(&mut s), None, "the picture left V1");
+}
+
+/// A movie on a tile, set to loop: it plays on past its length, the tile saying so and counting;
+/// paused, the tile says that and its time and the picture stand still; resumed, both go on.
+#[test]
+fn a_movie_on_a_tile_shows_it_playing_paused_and_looping() {
+    let Some((mut s, _)) = with_movie_on_a_tile(50) else {
+        return;
+    };
+    let cue = tile_cue(&s, 2, 3).unwrap();
+    let mut kind = cue.kind.clone();
+    if let CueKind::Video { timing, .. } = &mut kind {
+        timing.last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    s.edit(Command::SetCueProperty {
+        id: cue.id,
+        property: openlab_core::CueProperty::Kind { value: kind },
+    });
+    let title = tile_title(&s, 2, 3);
+    let says = |s: &Screen, state| {
+        assert_eq!(tile_state(s, 2, 3), state);
+        assert!(s.shows(&format!("{title}, {}", strings::state(state))));
+    };
+
+    start_tile(&mut s, 2, 3);
+    // Two seconds of movie: a second into its second pass.
+    s.advance(3.0);
+    says(&s, WireCueState::Running);
+    let frame = display_frame(&mut s).expect("the movie is on V1");
+    assert!((15..=35).contains(&frame), "{frame}");
+    let words = tile_words(&s, 2, 3);
+    s.advance(0.4);
+    assert_ne!(tile_words(&s, 2, 3), words, "it counts");
+
+    s.key(NONE, Key::OpenBracket);
+    s.advance(0.2);
+    says(&s, WireCueState::Paused);
+    let (words, frame) = (tile_words(&s, 2, 3), display_frame(&mut s));
+    assert!(frame.is_some(), "the picture stays up");
+    s.advance(1.0);
+    assert_eq!(tile_words(&s, 2, 3), words, "its time stands still");
+    assert_eq!(display_frame(&mut s), frame, "and its picture");
+
+    s.key(NONE, Key::CloseBracket);
+    s.advance(0.4);
+    says(&s, WireCueState::Running);
+    assert_ne!(tile_words(&s, 2, 3), words, "it counts on");
+    assert_ne!(display_frame(&mut s), frame, "from the frame it held");
 }
 
 #[test]

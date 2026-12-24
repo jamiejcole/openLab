@@ -69,6 +69,10 @@ pub struct ServerConfig {
     /// sees then follows from the order of its own steps, not from how fast the machine is.
     #[cfg(feature = "test-support")]
     pub ping_on: Option<Arc<tokio::sync::Notify>>,
+    /// Test support: notified for each frame read from a client, so a test knows that the answer
+    /// to its last ping is in before it asks for the next.
+    #[cfg(feature = "test-support")]
+    pub heard: Option<Arc<tokio::sync::Notify>>,
     /// One write to a client that makes no progress for this long closes the connection.
     pub write_timeout: Duration,
     /// How long a `result` waits for the `model_changed` that precedes it.
@@ -105,6 +109,8 @@ impl Default for ServerConfig {
             dead_after: Duration::from_secs(30),
             #[cfg(feature = "test-support")]
             ping_on: None,
+            #[cfg(feature = "test-support")]
+            heard: None,
             write_timeout: Duration::from_secs(10),
             revision_wait: Duration::from_secs(2),
             snapshot_wait: Duration::from_secs(60),
@@ -714,6 +720,10 @@ impl Conn {
                 },
                 frame = self.ws.next(), if self.reads() => {
                     self.liveness.heard();
+                    #[cfg(feature = "test-support")]
+                    if let Some(heard) = &config.heard {
+                        heard.notify_one();
+                    }
                     match frame {
                         None | Some(Ok(Message::Close(_))) => return Ok(()),
                         Some(Err(e)) => {
