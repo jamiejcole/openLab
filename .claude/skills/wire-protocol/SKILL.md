@@ -16,7 +16,8 @@ Behaviour, ordering and limits are in `docs/protocol.md` (read the sections for 
 
 ## Guests (collaboration)
 Core `collab.rs` decides what a guest, another computer that joined the show, may send and is sent; behaviour is in `docs/protocol.md`, "Collaboration"; the engine's side is skill `engine-control`, "Guests". Only an engine started with `--collaboration` shares or joins shows.
-- A new client message, request, transport action, `Command` or `CueProperty` gets a class in `collab.rs` (`message_class` and what it calls: exhaustive matches, never a default arm). In doubt `HostOnly`. Give one that starts anything `Run`, never `Stop`. The list in `tests/protocol.rs` (`a_guest_may_send_only_what_is_listed_here`) names all a guest may send.
+- A new client message, request, transport action, `Command` or `CueProperty` gets a class in `collab.rs` (`message_class` and what it calls: exhaustive matches, never a default arm). In doubt `HostOnly`.
+  A new `WorkspaceSetting`, patch or stage property is decided the same way (`setting_class`): the show's is Edit; what names a device, port, interface, file or disk habit of the show computer, or says who reaches it, is `HostOnly`; and it goes into the list of `a_guest_may_send_only_what_is_listed_here` (`tests/protocol.rs`). Give one that starts anything `Run`, never `Stop`. The list in `tests/protocol.rs` (`a_guest_may_send_only_what_is_listed_here`) names all a guest may send.
 - One that names a file goes through `Files` there, or a guest could make this computer open any path. A `CueKind` that gains a file goes in `media_mut`.
 - What a guest may choose from is `show_files` (core `show_files.rs`: the extensions, the caps, `within_limits`, which both engines apply).
 - A new server message, `ResultData`, problem, warning or upsert, or a new field of `Snapshot` or `Workspace`, is placed in `collab/view.rs`: sent, sent without its paths and free text, or withheld.

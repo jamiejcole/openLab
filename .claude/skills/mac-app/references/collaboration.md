@@ -1,6 +1,6 @@
 # Collaboration in the macOS app (NET-06)
 
-The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992 and Q1997 to Q2008.
+The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992, Q1997 to Q2008 and Q2030 to Q2039.
 Words here: **ours** is a show open on this Mac's engine; **remote** is one joined on another computer (`WorkspaceStore.isRemote`).
 
 ## Must not break
@@ -42,13 +42,16 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 
 ## Where a remote show differs
 - The selection moves no playhead; a press in the status column does, with Control. View > Playhead Follows My Selection (`followsHere`, only in such a window, needs Control, never kept) has the two follow each other: `locksPlayhead` is the one answer for both kinds of show. `endFollowing` ends it with the right or the link; Show Mode only rests it. The footer says it after the rights.
-- Cue hotkeys, Show Mode, settings, patches, stages, templates, Save As, Find Missing Files, copying media and live fade preview are the show computer's: greyed, or refused with the reason (`refusesSettings`).
+- Cue hotkeys, Show Mode, workspace templates, Save As, Find Missing Files, copying media and live fade preview are the show computer's: greyed, or refused with the reason.
+- Workspace Settings and the patch, stage and route editors open, with View alone to be read. `RemoteLock` greys what is off: all of a page about the show computer (`SettingsPage.isTheComputers`), all of any without Edit, and always the controls that name its devices, displays or disk. Each page and editor calls `lift` before it draws and `put` after, and draws again on `rightsChanged`; a new control about that computer goes into its `theirs`.
+  - The line at the foot says why (`RemoteText.settingsNote`). What is typed when they lock is dropped, never sent (`lockForRights`).
+  - Nothing of this Mac is shown in place of that computer's: `WorkspaceSettingsModel.refreshRemote` asks only where the patches play, `refreshRemoteOutputs` only the routes' displays, by name. Both are asked every 3 s while the window shows (`followElsewhere`), as the show computer does not tell them by itself.
 - Save needs Edit and a show that has a file. A cue's file is chosen from the show's folder (`ShowFilesWindowController`, below); a drop is refused (`refusesFiles`); a file from outside that folder cannot be cleared (`clearRefusal`), as it could not be chosen again; the file is named, a picture is its named outline (`previewLabel`).
 - Its stages, status, overrides and logs never feed anything about this Mac (backstop, Override Controls, Logs page).
 - Cues with files copied from it are not pasted into another show (`isForeignFiles`).
 
 ## Tests and shots
 `RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does.
-The six ways a file is chosen, or not, are `testFlowA…` to `testFlowF…`, those of asking first `testAsk1…` to `testAsk5…` (elsewhere `share` switches it off), who has what selected `testDots1…` to `testDots3…`, following and GO `testLock1…` to `testLock3…`.
+The six ways a file is chosen, or not, are `testFlowA…` to `testFlowF…`, those of asking first `testAsk1…` to `testAsk5…` (elsewhere `share` switches it off), who has what selected `testDots1…` to `testDots3…`, following and GO `testLock1…` to `testLock3…`, Workspace Settings `testSettings1…` to `testSettings8…`.
 Scenarios `ask-to-join`, `selection-dots`, `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store), the `connect` and `remote-ended` focuses, and `find_state` (Connect to Show finds none, its search in the state named).
 `Computer(name, finder:)` with one port for two lets them find each other over the loopback; without it an engine under test finds nothing.

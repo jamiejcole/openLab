@@ -1,13 +1,17 @@
 # Collaboration in the Windows app (NET-06)
 
-As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same surfaces, words, rules and "must not break" list. The decisions are skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992 and Q1997 to Q2008. What differs is where it lives.
+As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same surfaces, words, rules and "must not break" list. The decisions are skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992, Q1997 to Q2008 and Q2030 to Q2039. What differs is where it lives.
 
 ## Pieces
 - `collab.rs`: what is allowed in a show (`edit_locked`, `notes_locked`, `edit_refusal`, `control_refusal`, `link_down`, `shares_editing`), all "yes" for a show of this computer. `Store::host` names the show computer (from the `workspaces` list, kept across snapshots); `Store::remote` and `Store::collaboration` are the engine's last word.
 - `Client::ask_doc_as` is the one gate: every message for another computer's show is judged there by core's own `message_class`, so what is known to be refused is never sent. The end of a press is left to the show computer.
   A refusal goes to `Doc::refuse` with the code it rests on, which the strip shows, never to a dialog; `Doc::receive` lets it go once a change of the rights, the link or the mode makes it untrue. A connection to such a show has no request deadline; `Client::answering` still knows of what was sent.
 - Such a doc goes on its own connection's `closed`, not on the app connection's, which can overtake the reason (`ClientEvent::RemoteEnded`). After an engine restart it is joined again by its address (`reattach.rs`, `Rejoin`), each on its own, holding up nothing else. A window closed meanwhile stays closed: the show is left as soon as it has been joined (`Client::left`).
-- What opens the settings, a patch's or a stage's editor from a view asks `View::refuses_settings` first; an `Action` is judged in `App::act` (`is_host_only`).
+- An `Action` that is the show computer's alone is refused in `App::act` (`is_host_only`).
+- Workspace Settings and the patch, stage and route editors open for a remote show too, with View alone to be read. `ui/settings/mod.rs` greys a whole page (`Page::is_the_computers`, or no right to edit), the editors their own parts; `off_elsewhere` greys one control about the show computer (a device, a display, Capture). The line at the window's foot says why (`elsewhere_note`).
+  - A new page, control or request of the settings is sorted the same way. `settings::ask` sends nothing that `Doc::answers` says no to: this computer's own engine would answer about its own devices.
+  - Where the patches play and the routes are shown is asked every 3 s while a page shows it (`follow_elsewhere`), one asking at a time: the show computer does not tell it by itself. `Store::display_elsewhere` names a display this computer does not have.
+  - How many outputs the device has is not told, so the patch editor shows those the patch is on or names.
 - A cue hotkey pressed with a remote window in front goes to the engine when a show open here uses it too, for a cue, a list or a cart (`App::fires_here`), else it is refused.
 - Notes half typed when a show locks are refused by the gate and kept as any refused notes are (`ui/notes_notice.rs`).
 - `ui/remote_strip.rs`: the strip under the menu bar, and the last refusal for 12 s; `as_last_seen` draws the list, cart, masthead's texts and sidebar while the link is down (dimmed, with `Look::at_rest` for the state colours); a list window and the inspector's window say it in their own foot. `ui/connect.rs`: the Connect to Show window, one for the app, drawn after the launcher or the workspaces.
@@ -28,5 +32,6 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 - Finding shows uses UDP port 5353, which the same answer covers. With nothing found for 5 s the window says to look at the firewall (`strings/collab.rs` `finding`).
 
 ## Tests and pictures
-- `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does (`flow_a_` to `flow_f_`: choosing files; `ask_1_` to `ask_5_`: asking first, which `share` switches off elsewhere; `dots_1_` to `dots_3_`: who has what selected; `lock_1_` to `lock_3_`: following, and GO). `Pair::until` draws both. `pair_on_a_network` gives the two a port of their own on the loopback to find each other by; without it an engine under test finds nothing (`FindState::Unavailable`).
+- `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does (`flow_a_` to `flow_f_`: choosing files; `ask_1_` to `ask_5_`: asking first, which `share` switches off elsewhere; `dots_1_` to `dots_3_`: who has what selected; `lock_1_` to `lock_3_`: following, and GO; `settings_1_` to `settings_8_`: Workspace Settings).
+  `Pair::until` draws both. `pair_on_a_network` gives the two a port of their own on the loopback to find each other by; without it an engine under test finds nothing (`FindState::Unavailable`).
 - `--example shots -- <folder> remote` draws a real join, a refusal, choosing a file and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).
