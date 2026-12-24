@@ -19,6 +19,7 @@
 //! ([`offline::OfflineShow`], tests) advances it. Both call the same
 //! [`Control::handle`] for each inbox message and [`Control::tick`] on every wake.
 
+mod ahead;
 mod audition_pictures;
 mod auditions;
 mod chain_builder;
