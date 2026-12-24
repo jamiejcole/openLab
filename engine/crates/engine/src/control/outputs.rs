@@ -29,7 +29,7 @@
 //! picture) can follow that device's clock instead of the master's.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use openlab_audio::{CommandKind, EffectCommand, Event, MixerController, VoiceId};
 use openlab_core::SampleTime;
@@ -98,11 +98,6 @@ enum Clock {
     Frozen { base: SampleTime },
 }
 
-/// The longest step of the wall clock between two looks that is show time. The loop looks every few
-/// milliseconds: past this the computer slept (on Windows this clock counts on meanwhile), and the show
-/// stood still as it does on a device, so nothing falls due at once as it wakes.
-const WALL_GAP: Duration = Duration::from_secs(2);
-
 /// The engine's output devices and its master clock.
 pub(super) struct Outputs {
     /// Output 0.
@@ -116,8 +111,6 @@ pub(super) struct Outputs {
     /// The wall clock the master clock runs on while the primary is away (the primary
     /// device's policy clock; none for the offline driver, which never loses its device).
     wall: Option<WallClock>,
-    /// The wall clock when the master clock last followed it ([`WALL_GAP`]).
-    wall_seen: Option<Instant>,
     rate: u32,
     /// Each output's mixer rate, by key (the primary's is `rate`).
     rates: Vec<u32>,
@@ -248,7 +241,6 @@ impl Outputs {
             offset: 0,
             clock: Clock::Primary,
             wall,
-            wall_seen: None,
             rate,
             rates: vec![rate],
             voices: HashMap::new(),
@@ -374,15 +366,9 @@ impl Outputs {
 
     fn wall_samples(&self, since: Instant) -> SampleTime {
         let Some(wall) = &self.wall else { return 0 };
-        let elapsed = (self.awake(wall())).saturating_duration_since(since);
+        let elapsed = wall().saturating_duration_since(since);
         let samples = elapsed.as_nanos() * u128::from(self.rate) / 1_000_000_000;
         u64::try_from(samples).unwrap_or(u64::MAX)
-    }
-
-    /// `now`, or the last look at the wall clock if the computer slept since.
-    fn awake(&self, now: Instant) -> Instant {
-        let slept = |seen: &Instant| now.saturating_duration_since(*seen) > WALL_GAP;
-        self.wall_seen.filter(slept).unwrap_or(now)
     }
 
     /// Follows the devices: the master clock comes from the primary while it plays, from the
@@ -395,7 +381,6 @@ impl Outputs {
         let others_up = self.others.iter().any(Output::is_up) || self.primary_never_played();
         let now = self.rendered();
         let wall_now = self.wall.as_ref().map(|w| w());
-        let slept = wall_now.is_some_and(|now| self.awake(now) != now);
         self.clock = match (self.clock, primary_up) {
             (Clock::Primary, true) => Clock::Primary,
             (_, true) => {
@@ -403,13 +388,12 @@ impl Outputs {
                 self.offset = now.saturating_sub(self.primary().mixer.samples_rendered());
                 Clock::Primary
             }
-            (Clock::Wall { .. }, false) if others_up && !slept => self.clock,
+            (Clock::Wall { .. }, false) if others_up => self.clock,
             (_, false) => match wall_now {
                 Some(since) if others_up => Clock::Wall { base: now, since },
                 _ => Clock::Frozen { base: now },
             },
         };
-        self.wall_seen = wall_now;
         for key in 1..self.len() {
             self.observe_skew(key);
         }

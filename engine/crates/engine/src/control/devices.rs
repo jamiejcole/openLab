@@ -80,13 +80,21 @@ pub type OutputKey = usize;
 /// their own.
 pub type WallClock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// The system's monotonic clock.
+/// The system's monotonic clock, which stands while the computer sleeps: the master clock runs on it
+/// while the primary device is away, and a show stands still in a sleep as it does on a device.
+/// `Instant` is that clock on macOS and Linux; on Windows it counts sleep.
 pub fn system_clock() -> WallClock {
+    #[cfg(windows)]
+    {
+        let (start, awake) = (Instant::now(), openlab_adapters::time_awake());
+        Arc::new(move || start + openlab_adapters::time_awake().saturating_sub(awake))
+    }
+    #[cfg(not(windows))]
     Arc::new(Instant::now)
 }
 
-/// A clock that keeps counting while the Mac sleeps (the monotonic [`WallClock`] stops, on
-/// macOS): compared with it between two samples, it shows a sleep. Tests inject their own.
+/// A clock that keeps counting while the computer sleeps (the monotonic [`WallClock`] stops,
+/// [`system_clock`]): compared with it between two samples, it shows a sleep. Tests inject their own.
 pub type SleepClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// The system clock.

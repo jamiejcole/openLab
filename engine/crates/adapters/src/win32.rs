@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Win32 calls: the adapter list, and the option that sends a socket's messages by one.
+//! The Win32 calls: the adapter list, the option that sends a socket's messages by one, and the
+//! time the computer has been awake.
 
 use std::io;
 use std::os::windows::io::{AsRawSocket, BorrowedSocket};
+use std::time::Duration;
 
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
@@ -14,6 +16,7 @@ use windows::Win32::Networking::WinSock::{
     AF_INET, AF_UNSPEC, IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF,
     IpDadStateDeprecated, IpDadStatePreferred, SOCKADDR_IN, SOCKET, WSAGetLastError, setsockopt,
 };
+use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTimePrecise;
 
 use crate::{Adapter, Ipv4};
 
@@ -148,6 +151,15 @@ pub fn send_by(socket: BorrowedSocket<'_>, v4: bool, index: u32) -> io::Result<(
     }
 }
 
+/// How long the computer has been awake since it started: `Instant` on Windows counts the time it
+/// slept or hibernated too, this does not.
+pub fn time_awake() -> Duration {
+    // SAFETY: takes nothing and gives back a plain number.
+    let ticks = unsafe { QueryUnbiasedInterruptTimePrecise() };
+    // In units of 100 ns.
+    Duration::from_micros(ticks / 10) + Duration::from_nanos(ticks % 10 * 100)
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, UdpSocket};
@@ -157,6 +169,14 @@ mod tests {
     use windows::core::PSTR;
 
     use super::*;
+
+    #[test]
+    fn the_time_awake_goes_on() {
+        let first = time_awake();
+        assert!(first > Duration::ZERO);
+        let on = (0..100_000_000).map(|_| time_awake()).find(|t| *t != first);
+        assert!(on.is_some_and(|t| t > first));
+    }
 
     #[test]
     fn this_computers_loopback_is_listed_by_the_name_windows_shows() {
