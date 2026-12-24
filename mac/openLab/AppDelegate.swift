@@ -412,12 +412,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private static func keyMapCommand(of item: NSMenuItem) -> TransportCommand? {
         switch item.action {
-        case #selector(toggleFollowSelection(_:))?:
-            // In a show of ours it is the show's own setting.
-            let store = appController.frontController?.store
-            item.isHidden = store?.isRemote != true
-            item.state = store?.followsHere == true ? .on : .off
-            return store?.isRemote == true && store?.controlRefusal == nil
         case #selector(auditionGo(_:))?: return .auditionGo
         case #selector(auditionPreview(_:))?: return .auditionPreview
         default: return nil
@@ -490,6 +484,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let front = appController.frontController else { return false }
             item.state = front.keyList.highlightRelated ? .on : .off
             return !front.isShowMode
+        case #selector(toggleFollowSelection(_:))?:
+            // In a show of ours it is the show's own setting.
+            let store = appController.frontController?.store
+            item.isHidden = store?.isRemote != true
+            item.state = store?.followsHere == true ? .on : .off
+            return store?.isRemote == true && store?.controlRefusal == nil
         case #selector(shuffleGroupOrder(_:))?:
             // Shown for a Playlist group only; a group of fewer than two cues has no order to change.
             let group = appController.frontController?.keyList.selectedPlaylist
