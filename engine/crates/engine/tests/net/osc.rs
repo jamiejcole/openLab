@@ -1837,6 +1837,9 @@ struct RealLoop {
     client: UdpSocket,
     target: SocketAddr,
     asked: std::sync::atomic::AtomicI32,
+    /// The Override Controls switches the control loop itself has off (a bit each): an OSC read
+    /// already counts what waits to be applied.
+    overrides_off: Arc<std::sync::atomic::AtomicU16>,
     _mixer: Mixer,
 }
 
@@ -1860,6 +1863,7 @@ impl RealLoop {
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let overrides_off = Arc::default();
         let server = WsServer::start(
             inbox_tx.clone(),
             outbound,
@@ -1868,6 +1872,7 @@ impl RealLoop {
                     bind: Ipv4Addr::LOCALHOST.into(),
                     port: 0,
                     reply_port: client.local_addr().unwrap().port(),
+                    overrides_off: Arc::clone(&overrides_off),
                     // Reads repeat within the real clock's 100 ms.
                     duplicate_window: Duration::ZERO,
                     ..OscConfig::default()
@@ -1899,6 +1904,7 @@ impl RealLoop {
             client,
             target,
             asked: std::sync::atomic::AtomicI32::new(0),
+            overrides_off,
             _mixer: mixer,
         }
     }
@@ -6078,11 +6084,27 @@ async fn override_reads(real: &RealLoop, word: &str) -> bool {
 
 /// Asks until `/overrides/{word}` reads `want`: the control loop applies a set in its own time.
 async fn override_becomes(real: &RealLoop, word: &str, want: bool) {
-    guard(word, async {
+    guard(&format!("/overrides/{word} to read {want}"), async {
         while override_reads(real, word).await != want {
             tokio::task::yield_now().await;
         }
     })
+    .await;
+}
+
+/// Waits until the control loop has applied the OSC message that switches `word` to `on`, every
+/// other switch being on: an app request sent sooner may be carried out before it, and what it
+/// sets be undone.
+async fn override_applied(real: &RealLoop, word: &str, on: bool) {
+    let off = &real.overrides_off;
+    guard(
+        &format!("the control loop to switch {word} to {on}"),
+        async {
+            while (off.load(std::sync::atomic::Ordering::SeqCst) == 0) != on {
+                tokio::task::yield_now().await;
+            }
+        },
+    )
     .await;
 }
 
@@ -6096,6 +6118,7 @@ async fn each_override_switch_is_read_set_and_flipped_over_osc() {
         let set = format!("/overrides/{word}");
         real.send(msg(&set, vec![OscType::Int(0)])).await;
         override_becomes(&real, word, false).await;
+        override_applied(&real, word, false).await;
         for (other, _) in OVERRIDE_WORDS.iter().filter(|(o, _)| *o != word) {
             assert!(
                 override_reads(&real, other).await,
@@ -6105,6 +6128,7 @@ async fn each_override_switch_is_read_set_and_flipped_over_osc() {
         real.send(msg(&format!("/overrides/{toggle}"), vec![]))
             .await;
         override_becomes(&real, word, true).await;
+        override_applied(&real, word, true).await;
     }
     real.ask(Request::SetTimecodeInputOverride { disabled: true })
         .await;
