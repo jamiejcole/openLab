@@ -79,4 +79,42 @@ final class GeometryField: NSTextField {
         isScrubbing = false
         if was { scrub?.ended() }
     }
+
+    // MARK: A flat box
+
+    private var isFlat = false
+
+    /// Makes it a flat box (as QLab 5 draws a Fade's), so that the fill of a ticked value shows: a bezelled box
+    /// draws its own background over the fill.
+    func makeFlat() {
+        isFlat = true
+        isBezeled = false
+        isBordered = false
+        // A faint edge, so an unticked box still reads as a box in a light window.
+        wantsLayer = true
+        layer?.borderWidth = 1
+        layer?.cornerRadius = 2
+        focusRingType = .exterior
+        colourEdge()
+    }
+
+    /// Draws a flat box as one whose value the Fade moves (`ticked`), or plain.
+    func showFlat(ticked: Bool) {
+        drawsBackground = true
+        backgroundColor = ticked ? FadeGeometryPanel.tickedFill : .textBackgroundColor
+        textColor = ticked ? .white : .controlTextColor
+    }
+
+    /// The edge is a fixed colour: it is taken again as the box comes into a window, or that turns light or dark.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        colourEdge()
+    }
+
+    private func colourEdge() {
+        guard isFlat else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
 }

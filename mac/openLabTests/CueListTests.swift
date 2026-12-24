@@ -1496,7 +1496,7 @@ extension CueListTests {
         let h = try await H()
         let pb = privatePasteboard()
         pb.setString("{}", forType: CueEditor.pasteType)
-        h.store.setShowMode(true)
+        h.vc.isEditLocked = true  // as the window sets it
         let e = enabled(try menu(h, H.group, pasteboard: pb))
         for item in [CueRowMenu.Item.cut, .copy, .paste, .delete] { XCTAssertEqual(e[item], false, "\(item)") }
         XCTAssertEqual(e[.load], true)

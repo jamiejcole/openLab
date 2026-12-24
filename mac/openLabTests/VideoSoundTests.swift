@@ -347,7 +347,7 @@ extension VideoCueTests {
         let v = inspector.videoIO
         for cue in [Self.movie, Self.still] {
             try await show(cue, tab: "io")
-            XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops"], "no Levels tab")
+            XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "videoFx"], "no Levels tab")
             XCTAssertEqual(v.soundRow?.isHidden, true, "no sound-format line")
             XCTAssertEqual(v.patchRow?.isHidden, true, "no output-patch row")
             XCTAssertNil(status(cue), "no patch problem, though it names no patch")

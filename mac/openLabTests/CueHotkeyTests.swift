@@ -242,6 +242,7 @@ final class TriggersTabTests: XCTestCase {
             [
                 loc("inspector.tab.basics"), loc("inspector.tab.triggers"), loc("inspector.tab.io"),
                 loc("inspector.tab.timeLoops"), loc("inspector.tab.levels"), loc("inspector.tab.trim"),
+                loc("inspector.tab.audioFx"),
             ])
     }
 

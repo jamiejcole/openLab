@@ -225,6 +225,10 @@ extension VideoCueTests {
         let well = try XCTUnwrap(fx.controls.well)
         XCTAssertNil(fx.controls.controls["red"], "no slider for a colour's parts")
         XCTAssertTrue(well.isEnabled)
+        // The colour panel dragged: a step on the way, then the colour it ends on.
+        well.color = NSColor(srgbRed: 0.5, green: 0.4, blue: 0.5, alpha: 1)
+        fire(well)
+        await soon("a step on the way") { self.value(Self.ghost, 1, "red") == 0.5 }
         well.color = NSColor(srgbRed: 0, green: 0.2, blue: 1, alpha: 1)
         fire(well)
         await soon("the colour picked") {
@@ -238,7 +242,7 @@ extension VideoCueTests {
         XCTAssertFalse(well.isEnabled, "sepia has its own colour")
 
         try clickRow(fxRows[3])
-        XCTAssertTrue(fx.controls.scroll.isHidden)
+        XCTAssertTrue(fx.controls.scroll.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(fx.controls.note.stringValue, loc("effect.noControls"))
     }
 
@@ -344,7 +348,23 @@ extension VideoCueTests {
         XCTAssertEqual(fadeFx.rate.check.state, .off)
         try typeInto(brightness.field, "-0.4")
         await soon("changed") { self.value(Self.fadeOfGhost, 0, "brightness") == -0.4 }
-        XCTAssertEqual(brightness.field.backgroundColor, FadeGeometryPanel.tickedFill, "its box stands out")
+        // What is drawn beside the number, not only the colour set: a box may paint its own over it.
+        let box = brightness.field
+        let drawn = try XCTUnwrap(box.bitmapImageRepForCachingDisplay(in: box.bounds))
+        box.cacheDisplay(in: box.bounds, to: drawn)
+        let fill = try XCTUnwrap(
+            drawn.colorAt(x: drawn.pixelsWide / 8, y: drawn.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        let wanted = FadeGeometryPanel.tickedFill
+        XCTAssertEqual(fill.redComponent, wanted.redComponent, accuracy: 0.08, "its box stands out: \(fill)")
+        XCTAssertEqual(fill.blueComponent, wanted.blueComponent, accuracy: 0.08, "its box stands out: \(fill)")
+        // Its edge is seen in a light window and a dark one.
+        for look in [NSAppearance.Name.aqua, .darkAqua] {
+            let appearance = try XCTUnwrap(NSAppearance(named: look))
+            wc.window?.appearance = appearance
+            var edge: CGColor?
+            appearance.performAsCurrentDrawingAppearance { edge = NSColor.separatorColor.cgColor }
+            await soon("the edge in \(look.rawValue)") { box.layer?.borderColor == edge }
+        }
         await soon("something to fade") { self.brokenTip(Self.fadeOfGhost) == nil }
         XCTAssertEqual(pictures(Self.ghost), target, "the target's own are untouched")
 
@@ -629,6 +649,12 @@ extension VideoCueTests {
         XCTAssertLessThan(row.name.frame.maxX, row.remove.frame.minX)
         XCTAssertEqual(row.name.toolTip, row.row.title)
         XCTAssertGreaterThanOrEqual(row.trouble.frame.width, row.trouble.intrinsicContentSize.width)
+        // A name with room beside it is drawn whole: its cell has nothing more to show.
+        let short = try XCTUnwrap(fxRows.first?.name)
+        XCTAssertEqual(short.stringValue, loc("effect.kind.colour"))
+        XCTAssertNil(short.toolTip)
+        XCTAssertEqual(short.cell?.expansionFrame(withFrame: short.bounds, in: short), .zero)
+        XCTAssertNotEqual(row.name.cell?.expansionFrame(withFrame: row.name.bounds, in: row.name), .zero)
         row.remove.performClick(nil)
         await soon("taken off") { self.pictures(Self.ghost).count == 3 }
     }

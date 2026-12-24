@@ -467,14 +467,19 @@ final class EffectRowView: NSView {
                 let least = isTile ? max(room - natural - 8, 0) : room
                 let width = min(ceil(words.width), least)
                 if !isTile { room = max(room - width - 8, 0) }
-                trouble.frame = NSRect(
-                    x: left + min(natural, room) + 8, y: (middle - words.height / 2).rounded(), width: width,
-                    height: words.height)
+                trouble.frame = trouble.frame(
+                    forAlignmentRect: NSRect(
+                        x: left + min(natural, room) + 8, y: (middle - words.height / 2).rounded(), width: width,
+                        height: words.height))
             }
-            trouble.toolTip = trouble.frame.width < words.width ? row.trouble : nil
+            trouble.toolTip =
+                trouble.alignmentRect(forFrame: trouble.frame).width < words.width ? row.trouble : nil
         }
         let height = name.intrinsicContentSize.height
-        name.frame = NSRect(x: left, y: (middle - height / 2).rounded(), width: min(natural, room), height: height)
+        // A label's own size leaves out the margin its text is drawn within.
+        name.frame = name.frame(
+            forAlignmentRect: NSRect(
+                x: left, y: (middle - height / 2).rounded(), width: min(natural, room), height: height))
         name.toolTip = natural > room ? row.title : nil
         // What is wrong may be cut to nothing in a tile.
         toolTip = isTile ? row.trouble.map { "\(row.title) \u{2013} \($0)" } : nil

@@ -713,8 +713,35 @@ final class CueEditingTests: XCTestCase {
         let ids = wc.cueList.roots.map(\.id)
         let first = try XCTUnwrap(ids.first)
         wc.cueList.select([first])
+        // The row's menu, as a right-click makes it: whether each of its edits can be chosen.
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("{}", forType: CueEditor.pasteType)
+        wc.cueList.pasteboard = board
+        func rowEdits() throws -> [String: Bool] {
+            let menu = NSMenu()
+            wc.cueList.prepareRowMenu(
+                menu, row: wc.cueList.outlineView.row(forItem: try XCTUnwrap(wc.cueList.node(first))))
+            var found: [String: Bool] = [:]
+            for item in [CueRowMenu.Item.cut, .copy, .paste, .delete] {
+                let tag = CueRowMenu.Item.allCases.firstIndex(of: item)
+                found["\(item)"] = try XCTUnwrap(menu.items.first { $0.tag == tag }).isEnabled
+            }
+            let edit = try XCTUnwrap(menu.items.first { $0.title == loc("cuelist.menu.edit") }?.submenu)
+            let colour = try XCTUnwrap(edit.items.first { $0.title == loc("inspector.colour") })
+            let red = try XCTUnwrap(colour.submenu?.items.first { $0.title == loc("cue.colour.red") })
+            let second = try XCTUnwrap(
+                colour.submenu?.items.first { $0.title == loc("cuelist.menu.secondColour") })
+            found["colour"] = colour.isEnabled
+            found["red"] = red.isEnabled
+            found["second colour"] = second.isEnabled
+            return found
+        }
+        let before = try rowEdits()
+        XCTAssertEqual(before.filter { !$0.value }.map(\.key), [], "all can be chosen while editing")
         wc.setShowMode(true)
         await assertEventually { rig.store.document?.showMode == true }
+        XCTAssertEqual(try rowEdits().filter(\.value).map(\.key), [], "the row's menu is grey")
         let log = SendLog(rig)
         let revision = rig.store.revision
         let e = wc.editor
@@ -872,7 +899,7 @@ final class CueEditingTests: XCTestCase {
     func testRowMenuSecondColourIsGreyInShowMode() async throws {
         let (h, editor, _) = try await harness()
         h.vc.editor = editor
-        h.store.setShowMode(true)
+        h.vc.isEditLocked = true  // as the window sets it
         let colour = [loc("cuelist.menu.edit"), loc("inspector.colour")]
         XCTAssertFalse(try rowMenuItem(h, H.door, colour).isEnabled)
         XCTAssertFalse(try rowMenuItem(h, H.door, colour + [loc("cuelist.menu.secondColour")]).isEnabled)
@@ -915,9 +942,9 @@ final class CueEditingTests: XCTestCase {
         XCTAssertTrue(find.isEnabled)
         await choose(find)
         XCTAssertEqual(searches, 1)
-        h.store.setShowMode(true)
+        h.vc.isEditLocked = true  // as the window sets it
         XCTAssertFalse(try rowMenuItem(h, ModelID(id), [title]).isEnabled)
-        h.store.setShowMode(false)
+        h.vc.isEditLocked = false
         XCTAssertFalse(
             try rowMenuItem(h, ModelID(id), [loc("cuelist.menu.revealTarget")]).isEnabled,
             "a missing file cannot be shown in Finder")
