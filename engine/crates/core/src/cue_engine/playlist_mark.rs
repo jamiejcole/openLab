@@ -10,7 +10,7 @@ use crate::cue::{Cue, CueKind, GroupMode, SecondTrigger};
 use crate::model::{CueId, Workspace};
 
 use super::operations::StartPath;
-use super::run::{Phase, Slot};
+use super::run::{Phase, Run, Slot};
 use super::slot_index::SlotFacts;
 use super::time::SampleTime;
 use super::{Action, Ctx, CueEngine};
@@ -117,7 +117,7 @@ impl CueEngine {
     /// order. Looked at: every group after an edit with no footprint; else the cues an edit touched,
     /// the groups they were and are in, and the groups inside a touched group (an added subtree);
     /// the groups that had a mark (one may be gone); every group with a run; those in
-    /// [`MarksNear`]; each cue loaded in this call; and each cue whose state, arming or length
+    /// [`MarksNear`]; each cue loaded in this call; and each cue whose state, arming, problems or length
     /// changed in this call, with the groups around it. So a call costs what it touched (and how
     /// deep it is nested).
     pub(super) fn sync_playlist_marks(&mut self, edit: Option<MarksEdit>, cx: &mut Ctx) {
@@ -126,6 +126,14 @@ impl CueEngine {
         let mut look: BTreeSet<CueId> = self.slots.groups().collect();
         look.extend(self.marks_near.playlists.keys());
         let tree = self.problems.tree();
+        // A playlist moved on by its trigger takes no other on that sample (`skip_ends`): what is
+        // around it looks again once that has passed.
+        let moved = |id: &CueId| {
+            matches!(self.slots.get(id), Some(Slot::Active(Run { group: Some(g), .. }))
+                if g.skipped.is_some())
+        };
+        let moved: Vec<CueId> = look.iter().copied().filter(moved).collect();
+        look.extend(moved.into_iter().flat_map(|id| tree.ancestors(id)));
         match edit {
             None => {}
             Some(MarksEdit::All) => {
@@ -154,7 +162,10 @@ impl CueEngine {
         look.extend(std::mem::take(&mut self.loaded_now));
         for action in &cx.out {
             let cue = match action {
-                Action::StateChanged { cue, .. } | Action::SetArmed { cue, .. } => *cue,
+                Action::StateChanged { cue, .. }
+                | Action::SetArmed { cue, .. }
+                // Of a cue that runs, its state stays; the span of what is around it does not.
+                | Action::ProblemsChanged { cue, .. } => *cue,
                 _ => continue,
             };
             look.insert(cue);
@@ -284,9 +295,9 @@ impl CueEngine {
             Phase::Done => return None,
             Phase::Action { .. } => {}
         }
-        let Some(p) = &g.playlist else {
-            return first();
-        };
+        // It started no child (loaded past its span, or no playlist then) and starts none now: it
+        // only lasts while one that was started on its own does.
+        let p = g.playlist.as_ref()?;
         if !p.order.is_empty() {
             let from = if p.current.is_some() {
                 p.pos.saturating_add(1)
@@ -307,6 +318,78 @@ impl CueEngine {
             .and_then(|(c, _)| self.position_in(children, c))
             .map_or(p.index, |i| i.saturating_add(1));
         walk(from, p.current.map(|(c, _)| c), false)
+    }
+
+    /// Whether "play next" (`back`: "play previous") on the playlist `group` ends its run at once, as
+    /// [`Self::playlist_skip`] would: no child it goes on to starts or keeps a run, and none that
+    /// was started on its own holds it.
+    pub(super) fn skip_ends(
+        &self,
+        group: &Cue,
+        back: bool,
+        now: SampleTime,
+        ws: &Workspace,
+    ) -> bool {
+        let CueKind::Group {
+            mode: GroupMode::Playlist { loop_, .. },
+            children,
+        } = &group.kind
+        else {
+            return false;
+        };
+        let Some(Slot::Active(run)) = self.slots.get(&group.id) else {
+            return false;
+        };
+        let Some(g) = run.group.as_ref() else {
+            return false;
+        };
+        let in_action = matches!(run.phase, Phase::Action { .. });
+        if !in_action || g.stopping || g.devamp.is_some() || g.skipped == Some(now) {
+            return false;
+        }
+        let Some(p) = &g.playlist else { return false };
+        let current = p.current.map(|(c, _)| c);
+        // The pass as it goes on: each child's place in it, and where the current one stands.
+        let (pass, here): (Vec<&Cue>, usize) = if p.order.is_empty() {
+            let here = current.and_then(|c| self.position_in(children, c));
+            (children.iter().collect(), here.unwrap_or(p.index))
+        } else {
+            let known = |id: &CueId| children.get(self.position_in(children, *id)?);
+            let before = p.order.iter().take(p.pos).filter_map(known).count();
+            (p.order.iter().filter_map(known).collect(), before)
+        };
+        let from = if back {
+            let playable = |c: &&Cue| {
+                self.is_armed(c)
+                    && !self.has_problems(c.id)
+                    && !matches!(self.slots.get(&c.id), Some(Slot::Broken(_)))
+            };
+            let before = pass.iter().take(here).rposition(playable);
+            match before.or_else(|| pass.iter().rposition(playable).filter(|_| *loop_)) {
+                Some(at) => at,
+                None if *loop_ => here,
+                // Before its first child it stops.
+                None => return true,
+            }
+        } else if current.is_some() {
+            here.saturating_add(1)
+        } else {
+            here
+        };
+        // The current child is stopped first.
+        let mut over: Vec<CueId> = current.into_iter().collect();
+        let mut holds = |c: &Cue| match self.child_meets(c, over.contains(&c.id), now, ws) {
+            Meet::Plays => true,
+            Meet::Passed { started, ended } => {
+                if ended {
+                    over.push(c.id);
+                }
+                started
+            }
+        };
+        let goes_on =
+            pass.iter().skip(from).any(|c| holds(c)) || (*loop_ && children.iter().any(&mut holds));
+        !goes_on && run.post_wait.is_none() && !self.slots.has_child(group.id, &over)
     }
 
     /// What a start of the playlist's child `c` does, by what `start` does with its runtime

@@ -53,8 +53,8 @@ impl CueEngine {
     }
 
     /// Whether a second trigger with `option` at `now` ends the cue's run at once (a stop, or a
-    /// panic that stops it at once rather than fading it out), so that a start of its playlist
-    /// goes on to the next child.
+    /// panic that stops it at once rather than fading it out, or a move that leaves a playlist with
+    /// no child to play), so that a start of its playlist goes on to the next child.
     pub(super) fn trigger_stops(
         &self,
         cue: &Cue,
@@ -68,6 +68,8 @@ impl CueEngine {
                 let frames = self.panic_frames(ws);
                 frames == 0 || !self.panic_tree_keeps(cue, now, now.saturating_add(frames))
             }
+            SecondTrigger::PlayNext => self.skip_ends(cue, false, now, ws),
+            SecondTrigger::PlayPrevious => self.skip_ends(cue, true, now, ws),
             _ => false,
         }
     }

@@ -110,11 +110,13 @@ impl Slots {
         first.map(|(at, _, id)| (at, id))
     }
 
-    /// Whether a run that started in `group`, other than its own, is active.
-    pub fn has_child(&self, group: CueId) -> bool {
+    /// Whether a run that started in `group`, other than its own and those of `but`, is active.
+    pub fn has_child(&self, group: CueId, but: &[CueId]) -> bool {
         let (touched, now) = self.now();
-        (touched != Some(group) && now.parent() == Some(group))
-            || self.index.busy_child(group, touched).is_some()
+        let other = |id: &CueId| *id != group && !but.contains(id);
+        let mut known = self.index.children(group).filter(|id| Some(*id) != touched);
+        (now.parent() == Some(group) && touched.as_ref().is_some_and(other))
+            || known.any(|id| other(&id))
     }
 
     /// The runs that started in `group`, by cue.
@@ -178,7 +180,7 @@ impl Slots {
         let settled = (self.all.iter()).all(|(id, slot)| {
             !SlotFacts::of(Some(slot)).waits()
                 || kept.unsettled.contains(id)
-                || kept.index.busy_child(*id, None).is_some()
+                || kept.index.busy_child(*id).is_some()
         });
         settled
             && kept.index == SlotIndex::of(&self.all)
