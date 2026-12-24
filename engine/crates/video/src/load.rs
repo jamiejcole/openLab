@@ -176,7 +176,8 @@ pub struct Load {
     /// It needs too much: from when the first such draw was sent to where the last one ended, had
     /// it not waited. Not as time passes: nothing may have been drawn, or been heard of.
     over: Option<(Duration, Duration)>,
-    /// The same without beginning again as something goes, nor for less than [`LASTS`] of enough.
+    /// The same without beginning again as something goes: until every output has a draw that needs
+    /// enough again, or nothing was heard of for [`LASTS`].
     crowded: Option<(Duration, Duration)>,
     /// When something last went: draws from before it tell nothing.
     shed: Option<Duration>,
@@ -241,6 +242,11 @@ impl Load {
                     .map_or(Duration::MAX, |took| sent.saturating_add(took));
                 if self.share(Seen::last) <= MOST {
                     self.over = None;
+                    // What an output not heard of since something went needs is not known.
+                    let known = |o: &Output| o.starved.is_some() || self.seen.contains_key(&o.key);
+                    if on.iter().all(known) {
+                        self.crowded = None;
+                    }
                     continue;
                 }
                 self.over = Some(match self.over {
@@ -306,6 +312,12 @@ impl Load {
         self.seen.clear();
         self.over = None;
         self.shed = Some(now);
+    }
+
+    /// Other auditions are drawn, or none: nothing from before is theirs.
+    pub fn afresh(&mut self, now: Duration) {
+        self.shed(now);
+        self.crowded = None;
     }
 }
 
@@ -794,6 +806,23 @@ mod tests {
             }
             assert_eq!(said, [Crowd::Short, Crowd::Short, Crowd::Long]);
             card.run(&[0.5 * FRAME], 0.5);
+        }
+    }
+
+    /// Two hiccups with a while of enough between them are none that goes on.
+    #[test]
+    fn hiccups_apart_end_no_audition() {
+        let mut card = Card::new(&[1]);
+        for _ in 0..5 {
+            for (frames, needs) in [(7, 1.0), (12, 0.5)] {
+                for _ in 0..frames {
+                    card.frame(&[needs * FRAME]);
+                    if let Some(crowd) = card.load.crowd() {
+                        assert_eq!(crowd, Crowd::Short);
+                        card.load.shed(card.now());
+                    }
+                }
+            }
         }
     }
 

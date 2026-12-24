@@ -1205,6 +1205,9 @@ pub const ENGINE_SILENCE: std::time::Duration = std::time::Duration::from_secs(4
 /// macOS's one-second drawable timeouts, past a burst of GPU load, while a frozen picture on the
 /// audience's display is still told to the engine and the operator within seconds.
 pub const SKIP_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How often auditions are asked to end, one ask for each of their steps, before the show loses
+/// effects though they are still there; once is enough where a display shows nothing new.
+const MOST_ASKS: u32 = 3;
 /// How often monitor windows are drawn while auditions in them give way to the show.
 const SLOW_MONITORS: std::time::Duration = std::time::Duration::from_millis(100);
 /// How long after its stages failed for lack of drawables a display is tried again (and again
@@ -1341,8 +1344,11 @@ pub struct Host<P: Platform> {
     load: Load,
     /// Auditions are drawn by another stage host on the same card ([`ToStage::Auditions`]).
     beside: bool,
-    /// What was last asked of the auditions drawn now, here or there ([`FromStage::Crowded`]).
-    asked: Option<Crowd>,
+    /// How often the auditions drawn now, here or there, were asked to end ([`FromStage::Crowded`]);
+    /// none: they were asked nothing.
+    asked: Option<u32>,
+    /// An audition began since a frame was last drawn.
+    guest_began: bool,
     /// Monitor windows are drawn every [`SLOW_MONITORS`] alone.
     slow_monitors: bool,
     /// When they last were.
@@ -1383,6 +1389,7 @@ impl<P: Platform> Host<P> {
             load: Load::default(),
             beside: false,
             asked: None,
+            guest_began: false,
             slow_monitors: false,
             monitors_drawn: None,
         }
@@ -1554,6 +1561,7 @@ impl<P: Platform> Host<P> {
                     // Taken at once: a play dated ahead (a devamp's continuation) changes the
                     // fades only where the run before it ends anyway.
                     p.fades = fades;
+                    self.guest_began |= p.guest && p.since.is_none();
                     p.since.get_or_insert(at);
                     p.order = place;
                 }
@@ -2432,7 +2440,10 @@ impl<P: Platform> Host<P> {
                     self.apply(out);
                 }
             }
-            ToStage::Auditions { beside } => self.beside = beside,
+            ToStage::Auditions { beside } => {
+                self.guest_began |= beside && !self.beside;
+                self.beside = beside;
+            }
             ToStage::MonitorRate { slow } => self.slow_monitors = slow,
             ToStage::RaiseMonitor { stage } => {
                 let screens = self.platform.screen_areas();
@@ -2650,15 +2661,20 @@ impl<P: Platform> Host<P> {
         self.load.take(since, times, &on);
         let guests =
             self.beside || (self.pics.values()).any(|p| p.guest) && self.shows_guest(clock);
-        if !guests {
-            if self.asked.take().is_some() {
-                self.load.shed(since);
-                return;
-            }
-        } else if self.asked != Some(Crowd::Starved) {
+        // One that began goes through every step, whatever was asked of those before it.
+        let began = std::mem::take(&mut self.guest_began);
+        if (began || !guests) && self.asked.take().is_some() {
+            self.load.afresh(since);
+            return;
+        }
+        if guests && self.asked.is_none_or(|n| n < MOST_ASKS) {
             if let Some(crowd) = self.load.crowd() {
                 out.push(FromStage::Crowded { crowd });
-                self.asked = Some(crowd);
+                self.asked = Some(match crowd {
+                    Crowd::Short => 0,
+                    Crowd::Long => self.asked.unwrap_or(0) + 1,
+                    Crowd::Starved => MOST_ASKS,
+                });
                 self.load.shed(since);
                 // Before, a display that shows nothing new must come to be one that starves.
                 if crowd == Crowd::Starved {
@@ -2667,8 +2683,8 @@ impl<P: Platform> Host<P> {
             }
             return;
         }
-        // Asked to end for a display that shows nothing new, and still there a second later: the
-        // engine does not answer, and the display is about to fail.
+        // Auditions asked to end that are still there: the engine does not answer, or cannot end
+        // them. The show waits no longer.
         //
         // What is not built is not drawn, so it costs nothing.
         if self.effects_told != Some(EffectsState::Drawn) {
@@ -5145,6 +5161,13 @@ pub(crate) mod tests {
         said
     }
 
+    /// Display D1 has shown nothing new for so many milliseconds as a scene begins.
+    fn skips_since(h: &mut Host<Fake>, ms: u64) {
+        let began = h.epoch.checked_sub(std::time::Duration::from_millis(ms));
+        h.skipping
+            .insert("D1".into(), began.expect("an earlier instant"));
+    }
+
     fn a_blur() -> PictureLook {
         let mut look = look(&[(1, "blur")]);
         let id = EffectId(uuid::Uuid::from_u128(1));
@@ -5252,8 +5275,8 @@ pub(crate) mod tests {
         assert_eq!(blurs(&h), [false, true]);
     }
 
-    /// A display that shows nothing new for a second is said at once; an engine that does nothing
-    /// for another second does not have it fail: the show's effects go, as without auditions.
+    /// A display that shows nothing new for a second is said at once; with an engine that does
+    /// nothing and no draw finished for another second it does not fail: the show's effects go, as without auditions.
     #[test]
     fn auditions_that_do_not_end_never_fail_a_display() {
         let ms = std::time::Duration::from_millis;
@@ -5278,16 +5301,82 @@ pub(crate) mod tests {
         assert!(!has_blur(&h, 1) && h.starved.is_empty());
     }
 
+    /// An engine that ends none however often it is asked keeps the show waiting for less than a
+    /// second: its effects then go as without auditions, so its frames come again.
+    #[test]
+    fn a_show_waits_for_auditions_that_do_not_end_only_so_long() {
+        let mut h = blurred_show();
+        send(&mut h, ToStage::Auditions { beside: true });
+        let said = beside_the_show(&mut h, (0.0, 3.0), |_| 1.6, |_, _| ());
+        let shed = said.iter().find(|(_, s)| *s == Err(1));
+        assert!(shed.is_some_and(|(at, _)| *at < 0.8), "{said:?}");
+    }
+
+    /// An audition that follows another before a frame is drawn is asked from the first step on,
+    /// whatever the last was asked, and the show loses nothing for it; in a window and on the
+    /// show's stage.
+    #[test]
+    fn a_new_audition_is_asked_afresh_though_no_frame_was_drawn_between() {
+        for window in [true, false] {
+            let mut h = blurred_show();
+            let begin = |h: &mut Host<Fake>, n: u64| {
+                if window {
+                    return drop(send(h, ToStage::Auditions { beside: true }));
+                }
+                let mut tried = loaded(n, look(&[]));
+                if let ToStage::Load { guest, .. } = &mut tried {
+                    *guest = true;
+                }
+                send(h, tried);
+                play(h, n, 100);
+            };
+            let end = |h: &mut Host<Fake>, n| {
+                let gone = match window {
+                    true => ToStage::Auditions { beside: false },
+                    false => ToStage::Unload { picture: n },
+                };
+                send(h, gone);
+            };
+            begin(&mut h, 7);
+            // The first starves the display, and ends for it.
+            skips_since(&mut h, 900);
+            let mut over = false;
+            let starve = |h: &mut Host<Fake>, crowd| {
+                if crowd == Crowd::Starved && !std::mem::replace(&mut over, true) {
+                    end(h, 7);
+                    begin(h, 8);
+                    h.skipping.clear();
+                }
+            };
+            let said = beside_the_show(&mut h, (0.0, 0.2), |_| 0.95, starve);
+            assert_eq!(said.last().unwrap().1, Ok(Crowd::Starved), "{said:?}");
+            let needs = |h: &Host<Fake>| match h.beside || h.pics.contains_key(&8) {
+                true => 0.95,
+                false => 0.6,
+            };
+            let ends = |h: &mut Host<Fake>, crowd| {
+                if crowd == Crowd::Long {
+                    end(h, 8);
+                }
+            };
+            let said = beside_the_show(&mut h, (0.2, 2.0), needs, ends);
+            let steps: Vec<_> = said.iter().map(|(_, s)| *s).collect();
+            let short = Ok(Crowd::Short);
+            assert_eq!(steps, [short, short, Ok(Crowd::Long)], "{window}");
+            assert!(has_blur(&h, 1));
+        }
+    }
+
     /// However often auditions are asked to give way, a display that shows nothing new meanwhile is
     /// said after a second.
     #[test]
     fn asking_auditions_to_give_way_hides_no_starved_display() {
         let mut h = blurred_show();
         send(&mut h, ToStage::Auditions { beside: true });
-        h.skipping.insert("D1".into(), h.epoch);
-        let said = beside_the_show(&mut h, (0.0, 1.2), |_| 0.95, |_, _| ());
-        let starved = said.iter().find(|(_, s)| *s == Ok(Crowd::Starved));
-        assert!(starved.is_some_and(|(at, _)| *at < 1.15), "{said:?}");
+        skips_since(&mut h, 900);
+        let said = beside_the_show(&mut h, (0.0, 0.2), |_| 0.95, |_, _| ());
+        let steps: Vec<_> = said.iter().map(|(_, s)| *s).collect();
+        assert_eq!(steps, [Ok(Crowd::Short), Ok(Crowd::Starved)], "{said:?}");
     }
 
     /// Told to, monitor windows are drawn ten times a second at most, and what changed meanwhile

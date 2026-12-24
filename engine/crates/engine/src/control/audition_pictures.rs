@@ -1143,7 +1143,9 @@ impl<'b> DocCx<'b> {
         let engine = self.doc.model.engine();
         let mut runs: Vec<(CueId, RunId)> = Vec::new();
         for (cue, run, outputs) in engine.audition_runs() {
-            let shows = (self.cue(cue)).is_some_and(|c| cue_stage(&c.kind).is_some());
+            // By the picture it has, whatever its cue was edited to since; by the cue before that.
+            let shows = matches!(self.place_of(run), Some(Place::Outputs | Place::Windows))
+                || (self.cue(cue)).is_some_and(|c| cue_stage(&c.kind).is_some());
             // Only loaded, it shows nothing and starts nothing.
             let runs_now = run.0 >= PREVIEW_RUN_BASE || engine.audition_state(cue).is_active();
             if shows && runs_now && Place::of(outputs.video) != Place::Nowhere {

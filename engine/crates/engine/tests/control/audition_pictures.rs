@@ -2185,6 +2185,36 @@ fn an_audition_on_the_shows_stage_gives_way_to_the_show() {
     }
 }
 
+/// An auditioned cue edited to have no stage is drawn where it was, so it gives way as ever.
+#[test]
+fn an_audition_whose_cue_lost_its_stage_gives_way_to_the_show() {
+    for (video, crowd) in [
+        (AuditionVideo::Window, Crowd::Long),
+        (AuditionVideo::Unchanged, Crowd::Starved),
+    ] {
+        let mut rig = Rig::new(vec![text(1), text(2)], video);
+        start(&mut rig.s, 1);
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        let property = CueProperty::Stage { value: None };
+        rig.command(Command::SetCueProperty {
+            id: id(2),
+            property,
+        });
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        assert!(rig.auditioning(2));
+        rig.notices();
+        for _ in 0..2 {
+            rig.crowd(crowd);
+        }
+        assert!(!rig.auditioning(2), "{video:?}");
+        assert_eq!(rig.notices(), ["audition_overloaded"]);
+        assert_ne!(rig.told_beside(), Some(true));
+        assert_eq!(rig.state(1), CueState::Running);
+    }
+}
+
 /// An audition whose window the operator closed is not drawn: it is no reason, and plays on.
 #[test]
 fn an_audition_nobody_sees_does_not_give_way() {
