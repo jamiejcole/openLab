@@ -9365,13 +9365,14 @@ final class ScreenReaderTests: XCTestCase {
         try h.runtime(
             #"{"type":"playhead","list":"\#(H.list)","cue":"\#(H.intro)"},{"type":"cue_state","cue":"\#(H.intro)","state":"idle"}"#
         )
-        XCTAssertTrue(try said(h, H.intro).hasPrefix("1 \u{00B7} Intro, standing by; "), try said(h, H.intro))
+        let standing = try said(h, H.intro)
+        XCTAssertTrue(standing.hasPrefix("1 \u{00B7} Intro, standing by; "), standing)
         XCTAssertFalse(try said(h, H.fade).contains("standing by"))
         var intro = try XCTUnwrap(h.vc.node(H.intro)).cue.raw
         intro.set("armed", .bool(false))
         try h.change(upserts: [try H.upsertJSON(intro, index: 0)])
-        XCTAssertTrue(
-            try said(h, H.intro).hasPrefix("1 \u{00B7} Intro, standing by, disarmed; "), try said(h, H.intro))
+        let disarmed = try said(h, H.intro)
+        XCTAssertTrue(disarmed.hasPrefix("1 \u{00B7} Intro, standing by, disarmed; "), disarmed)
     }
 
     func testATimeIsSaidInWordsWithoutItsZeros() {
