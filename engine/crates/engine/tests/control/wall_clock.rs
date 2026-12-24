@@ -460,6 +460,8 @@ fn times_that_came_while_the_engine_was_being_replaced_are_told_and_not_started_
         c.triggers.wall_clock = clocked(19, 0, 0);
     }
     cues[1].triggers.wall_clock = clocked(18, 59, 59);
+    let days = [Weekday::Monday, Weekday::Tuesday, Weekday::Wednesday];
+    cues[0].triggers.wall_clock.days = Weekdays::from(days.to_vec());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("show.openlab");
     let mut saved = workspace(cues);
@@ -516,10 +518,15 @@ fn times_that_came_while_the_engine_was_being_replaced_are_told_and_not_started_
     let left = texts(&listed(&s.take_outbound()).unwrap());
     assert!(left[0].1.contains("cue 3 "), "{left:?}");
     assert!(left[20].1.starts_with("3 more"), "{left:?}");
-    // A day on, it is no news, and the other triggers fire again.
+    // The next day they start on time, so nothing is left to tell.
     at(&mut s, &clock, gone + DAY - 1, 0);
     at(&mut s, &clock, gone + DAY + 1, 0);
     assert!(texts(&listed(&s.take_outbound()).unwrap()).is_empty());
+    // Asleep for days: what was due more than a day before the wake is told too.
+    at(&mut s, &clock, gone + 4 * DAY, 0);
+    let days = texts(&listed(&s.take_outbound()).unwrap());
+    let due = "due at 19:00:00 on Wednesday, cue 1 ";
+    assert!(days[0].1.starts_with(due), "{days:?}");
 }
 
 /// Daylight saving starts (Sydney: 01:59:59 to 03:00:00 in one real second): the cue at

@@ -159,12 +159,13 @@ pub(super) enum Missed {
 }
 
 /// A time of day that passed without starting its cue or list, as the Warnings list shows it: until
-/// it is started, its trigger is changed or a day has passed.
+/// it is started, its trigger is changed or a day has passed since it was told.
 #[derive(Clone, Debug)]
 pub(super) struct MissedTime {
     what: Missed,
-    /// The local second it was due.
+    /// The local second it was due, and the one it was told.
     due: i64,
+    told: i64,
     trigger: WallClockTrigger,
     why: &'static str,
 }
@@ -222,9 +223,9 @@ impl DocCx<'_> {
             };
             let lists = step.missed_lists.iter().map(|&(l, d)| (Missed::List(l), d));
             let cues = step.missed.iter().map(|&(c, d)| (Missed::Cue(c), d));
-            self.note_missed(lists.chain(cues).collect(), why);
+            self.note_missed(lists.chain(cues).collect(), local, why);
         }
-        let old = |m: &MissedTime| local.saturating_sub(m.due) >= MISSED_SHOWN_SECS;
+        let old = |m: &MissedTime| local.saturating_sub(m.told) >= MISSED_SHOWN_SECS;
         if self.doc.missed_times.iter().any(old) {
             self.doc.missed_times.retain(|m| !old(m));
             self.doc.warnings_dirty = true;
@@ -274,7 +275,7 @@ impl DocCx<'_> {
 
     /// Times of day that passed without starting what they start: a warning in the log for each of the
     /// first, and all of them for the Warnings list.
-    fn note_missed(&mut self, missed: Vec<(Missed, i64)>, why: &'static str) {
+    fn note_missed(&mut self, missed: Vec<(Missed, i64)>, told: i64, why: &'static str) {
         for &(what, due) in missed.iter().take(MISSED_NAMED) {
             let cue = match what {
                 Missed::Cue(cue) => Some(cue),
@@ -296,6 +297,7 @@ impl DocCx<'_> {
                 self.doc.missed_times.push(MissedTime {
                     what,
                     due,
+                    told,
                     trigger,
                     why,
                 });

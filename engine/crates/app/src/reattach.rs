@@ -306,7 +306,7 @@ impl Client {
                     path_hash: entry.path_hash.clone(),
                     modified_ms: entry.modified_ms,
                     standby: match window.item {
-                        Item::Window(key) => self.doc(key).and_then(Doc::left_at),
+                        Item::Window(key) => self.doc(key).and_then(Doc::left_at).map(Box::new),
                         Item::Unshown(_) => None,
                     },
                 },

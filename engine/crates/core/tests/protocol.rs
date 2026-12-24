@@ -824,7 +824,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: None,
-                standby: Some(standby()),
+                standby: Some(Box::new(standby())),
             },
         ),
         (
@@ -833,7 +833,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: None,
                 modified_ms: None,
-                standby: Some(standby()),
+                standby: Some(Box::new(standby())),
             },
         ),
     ]
@@ -4028,13 +4028,13 @@ fn an_open_with_more_lists_than_the_limit_is_bad_request() {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: None,
-                standby: Some(with(lists)),
+                standby: Some(Box::new(with(lists))),
             },
             Request::OpenRecovery {
                 workspace_id: workspace_id(7),
                 path_hash: None,
                 modified_ms: None,
-                standby: Some(with(lists)),
+                standby: Some(Box::new(with(lists))),
             },
         ]
     };
@@ -7260,7 +7260,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
             .prop_map(|(path, recovery, standby)| Request::Open {
                 path,
                 recovery,
-                standby
+                standby: standby.map(Box::new)
             }),
         (
             any::<u128>(),
@@ -7273,7 +7273,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
                     workspace_id: workspace_id(id),
                     path_hash,
                     modified_ms,
-                    standby,
+                    standby: standby.map(Box::new),
                 }
             }),
         Just(Request::ScanRecovery),

@@ -1281,11 +1281,11 @@ fn a_show_opens_with_its_lists_where_they_stood_and_passes_over_what_is_gone() {
             Request::Open {
                 path: path.to_string_lossy().into_owned(),
                 recovery: None,
-                standby: Some(Standby {
+                standby: Some(Box::new(Standby {
                     playheads: playheads.clone(),
                     active_list: Some(list(active)),
                     last_heard_ms: None,
-                }),
+                })),
             },
         );
         ok_result(&replies);
@@ -1319,11 +1319,11 @@ fn an_autosave_opens_with_its_lists_where_they_stood() {
             workspace_id,
             path_hash: None,
             modified_ms: None,
-            standby: Some(Standby {
+            standby: Some(Box::new(Standby {
                 playheads: playheads.clone(),
                 active_list: Some(main),
                 last_heard_ms: None,
-            }),
+            })),
         },
     );
     ok_result(&replies);

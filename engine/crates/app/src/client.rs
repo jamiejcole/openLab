@@ -475,7 +475,8 @@ impl Client {
             recovery,
             standby: (self.docs.iter())
                 .filter(|d| d.store.document.path.as_deref() == Some(path))
-                .find_map(Doc::left_at),
+                .find_map(Doc::left_at)
+                .map(Box::new),
         })
     }
 

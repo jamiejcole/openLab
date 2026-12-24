@@ -476,7 +476,7 @@ impl Control {
                     DocSource::Open {
                         path: PathBuf::from(path),
                         recovery,
-                        standby,
+                        standby: standby.map(|s| *s),
                     },
                     id,
                     to,
@@ -491,7 +491,7 @@ impl Control {
                         workspace_id,
                         path_hash,
                         modified_ms,
-                        standby,
+                        standby: standby.map(|s| *s),
                     },
                     id,
                     to,
