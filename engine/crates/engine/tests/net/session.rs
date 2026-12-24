@@ -209,6 +209,7 @@ impl Show {
                     reply_port,
                     // The sessions repeat the same read as a barrier.
                     duplicate_window: Duration::ZERO,
+                    max_input_age: crate::osc::NEVER_TOO_OLD,
                     ..OscConfig::default()
                 }),
                 ..ServerConfig::default()
