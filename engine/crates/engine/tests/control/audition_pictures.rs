@@ -69,7 +69,7 @@ impl Host {
             state: EffectsState::Drawn,
             reason: None,
         });
-        std::fs::write(dir.path().join("hello_of_7"), hello + &built).unwrap();
+        std::fs::write(dir.path().join("hello"), hello + &built).unwrap();
         std::fs::write(dir.path().join("say"), "").unwrap();
         Self {
             gate: WriterGate::default(),
@@ -80,13 +80,9 @@ impl Host {
     }
 
     fn config(&self) -> StageHostConfig {
-        // Each says its own pid, so a test sees that another is up. On Windows `$$` is the
-        // shell's own count, not the system's pid, which stands under it in `/proc`.
-        let me = r#"me=$$; [ -r "/proc/$$/winpid" ] && read -r me < "/proc/$$/winpid""#;
-        let own = r#"sed "s/\"pid\":7/\"pid\":$me/" "$1/hello_of_7" > "$1/hello""#;
         // While `holds` is there, it says of no picture that it is open.
         let host = HOST.replacen("printf", "[ -e \"$1/holds\" ] || printf", 1);
-        let script = format!("{me}\necho \"$me\" >> \"$1/pids\"\n{own}\n{host}");
+        let script = host.replacen("while", "echo \"$me\" >> \"$1/pids\"\nwhile", 1);
         let mut host = StageHostConfig::new(shell());
         host.args = ["-c", &script, "sh", self.dir.path().to_str().unwrap()]
             .map(str::to_owned)
@@ -1402,7 +1398,7 @@ fn an_audition_host_with_no_video_refuses_auditions() {
         effects: false,
         memory: Some(8 << 30),
     });
-    std::fs::write(trial.dir.path().join("hello_of_7"), hello).unwrap();
+    std::fs::write(trial.dir.path().join("hello"), hello).unwrap();
     let mut rig = Rig::beside(vec![text(1), text(2)], AuditionVideo::Window, trial);
     rig.s.wait_for_pictures(false);
     let late = movie();

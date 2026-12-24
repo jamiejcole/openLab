@@ -35,10 +35,14 @@ use serde_json::json;
 use uuid::Uuid;
 
 /// The stand-in: `$1` is a directory holding its `hello` answer and what it says next (`say`).
+/// Each says its own pid for the 7 there, so a test sees that another is up though both its
+/// going and the next one's `hello` are read at once. On Windows `$$` is the shell's own count,
+/// not the system's pid, which stands under it in `/proc`.
 pub(crate) const HOST: &str = r#"
+me=$$; [ -r "/proc/$$/winpid" ] && read -r me < "/proc/$$/winpid"
 while IFS= read -r line; do
   case "$line" in
-    '{"type":"hello"'*) cat "$1/hello" ;;
+    '{"type":"hello"'*) sed "s/\"pid\":7,/\"pid\":$me,/" "$1/hello" ;;
     '{"type":"load"'*) id=${line#*'"picture":'}
       printf '{"type":"picture_opened","picture":%s}\n' "${id%%,*}" ;;
     '{"type":"ping"'*) seq=${line#*'"seq":'}

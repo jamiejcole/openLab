@@ -4007,12 +4007,17 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
         })
         .await
         .unwrap();
-    f.udp_sync().await;
-    f.udp_send(&msg("/playheadID", vec![])).await;
-    assert_eq!(
-        body(&f.udp_recv().await)["data"],
-        id(20).to_string().to_uppercase()
-    );
+    // It comes another way than a datagram does, so no reply says that it is in: the playhead of
+    // the active list itself does, once.
+    guard("the move to the second list", async {
+        loop {
+            f.udp_send(&msg("/playheadID", vec![])).await;
+            if body(&f.udp_recv().await)["data"] == id(20).to_string().to_uppercase() {
+                break;
+            }
+        }
+    })
+    .await;
     // A Save As (another document path) and a gap both make the copy start over from a snapshot.
     let asked = f.control.snapshot_requests();
     f.out
