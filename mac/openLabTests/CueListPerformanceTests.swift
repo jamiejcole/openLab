@@ -116,6 +116,39 @@ final class CueListPerformanceTests: XCTestCase {
         XCTAssertLessThan(large, small * 10)
     }
 
+    /// Every cue of a show runs and one of them pauses and goes on: the Active Cues list looks each running
+    /// cue up at each message, which costs what the show has cues and not the square of it.
+    /// Four times the cues are 4 times the work when it is linear, 16 when it is not.
+    func testActiveCuesOfAShowWithEveryCueRunningGrowWithItsLength() async throws {
+        func cost(_ n: Int) async throws -> Double {
+            let h = try await bigHarness(n)
+            let side = SidebarViewController(store: h.store)
+            func ids(_ cues: [Cue]) -> [ModelID] { cues.flatMap { [$0.id] + ids($0.children) } }
+            let cues = ids(h.store.model?.cueLists.first?.cues ?? [])
+            func tell(_ cues: [ModelID], _ state: String) throws {
+                let changes = cues.map { #"{"type":"cue_state","cue":"\#($0)","state":"\#(state)"}"# }
+                let seq = h.store.runtimeSeq + 1
+                let message = #"{"type":"runtime","seq":\#(seq),"changes":[\#(changes.joined(separator: ","))]}"#
+                XCTAssertEqual(h.store.receive(try ServerMessage.decode(message)), .applied)
+            }
+            try tell(cues, "running")
+            XCTAssertEqual(side.activeCues, cues)
+            let last = try XCTUnwrap(cues.last)
+            let t = try seconds {
+                for _ in 0..<5 {
+                    try tell([last], "paused")
+                    try tell([last], "running")
+                }
+            }
+            XCTAssertEqual(side.activeCues, cues, "the same rows in the same order")
+            return t
+        }
+        let small = try await cost(1000)
+        let large = try await cost(4000)
+        print("perf: a state message with 1000 and 4000 cues running: \(small * 100) ms, \(large * 100) ms")
+        XCTAssertLessThan(large, small * 10)
+    }
+
     func testRuntimeAndProgressTicksAt2000CuesTouchOnlyTheirRows() async throws {
         let h = try await bigHarness(2000)
         let ids = (h.store.model?.cueLists.first?.cues ?? []).prefix(5).map(\.id)

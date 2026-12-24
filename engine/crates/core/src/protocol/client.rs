@@ -413,7 +413,7 @@ pub enum Request {
         recovery: Option<RecoveryChoice>,
         /// Where its lists stood by in an engine that is gone. Absent: each at its first cue.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        standby: Option<Standby>,
+        standby: Option<Box<Standby>>,
     },
     /// Open an autosave listed by `scan_recovery`, unsaved: bound to its show file when the
     /// autosave names one and that file still holds this workspace (as `open` with `restore`),
@@ -430,7 +430,7 @@ pub enum Request {
         modified_ms: Option<i64>,
         /// As in `open`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        standby: Option<Standby>,
+        standby: Option<Box<Standby>>,
     },
     /// List the autosave files, for a show that cannot be opened.
     ScanRecovery,
@@ -972,6 +972,10 @@ pub struct Standby {
     /// The list a console's GO acts on, whatever became of its cue. Absent: the main list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_list: Option<CueListId>,
+    /// When the engine that is gone was last heard from (UTC, ms since 1970): cues whose time of day
+    /// came since did not start, and the operator is told. Absent: nobody is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heard_ms: Option<i64>,
 }
 
 /// Most lists a [`Standby`] names: far above any real show, and well inside

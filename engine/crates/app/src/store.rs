@@ -433,6 +433,7 @@ impl Store {
                 })
                 .collect(),
             active_list: active,
+            last_heard_ms: None,
         }
     }
 

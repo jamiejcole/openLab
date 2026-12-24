@@ -354,7 +354,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
         }
         "audition_failed" => "Its audition did not start or ended early. The show was not touched.",
         "wall_clock_missed" => {
-            "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late."
+            "Its time-of-day trigger did not start it, and it is not started late. Start it yourself if it is still wanted."
         }
         "midi_send_failed" => {
             "Its MIDI message could not be sent: the device refused it or is gone."
@@ -473,8 +473,8 @@ pub fn is_of_output_effects(warning: &WireWarning) -> bool {
 }
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
-/// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 16] = [
+/// destination and the system's reason, when a cue was due): shown as a second line under ours.
+const DETAIL_NOTICES: [&str; 17] = [
     "effect_fault",
     "effects_over_budget",
     "effects_failed",
@@ -491,6 +491,7 @@ const DETAIL_NOTICES: [&str; 16] = [
     "audition_failed",
     "always_audition",
     "audition_output_missing",
+    "wall_clock_missed",
 ];
 
 /// Straight double quotes made curly, in pairs.

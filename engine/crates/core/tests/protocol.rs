@@ -741,6 +741,7 @@ fn standby() -> Standby {
             },
         ],
         active_list: Some(list_id(1)),
+        last_heard_ms: Some(1_766_563_200_250),
     }
 }
 
@@ -838,7 +839,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: None,
-                standby: Some(standby()),
+                standby: Some(Box::new(standby())),
             },
         ),
         (
@@ -847,7 +848,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: None,
                 modified_ms: None,
-                standby: Some(standby()),
+                standby: Some(Box::new(standby())),
             },
         ),
     ]
@@ -4035,19 +4036,20 @@ fn an_open_with_more_lists_than_the_limit_is_bad_request() {
             })
             .collect(),
         active_list: None,
+        last_heard_ms: None,
     };
     let requests = |lists: usize| {
         [
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: None,
-                standby: Some(with(lists)),
+                standby: Some(Box::new(with(lists))),
             },
             Request::OpenRecovery {
                 workspace_id: workspace_id(7),
                 path_hash: None,
                 modified_ms: None,
-                standby: Some(with(lists)),
+                standby: Some(Box::new(with(lists))),
             },
         ]
     };
@@ -7252,8 +7254,9 @@ fn arb_standby() -> impl Strategy<Value = Standby> {
     (
         prop::collection::vec((any::<u128>(), proptest::option::of(any::<u128>())), 0..4),
         proptest::option::of(any::<u128>()),
+        proptest::option::of(any::<i64>()),
     )
-        .prop_map(|(heads, active)| Standby {
+        .prop_map(|(heads, active, last_heard_ms)| Standby {
             playheads: heads
                 .into_iter()
                 .map(|(list, cue)| PlayheadEntry {
@@ -7262,6 +7265,7 @@ fn arb_standby() -> impl Strategy<Value = Standby> {
                 })
                 .collect(),
             active_list: active.map(list_id),
+            last_heard_ms,
         })
 }
 
@@ -7279,7 +7283,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
             .prop_map(|(path, recovery, standby)| Request::Open {
                 path,
                 recovery,
-                standby
+                standby: standby.map(Box::new)
             }),
         (
             any::<u128>(),
@@ -7292,7 +7296,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
                     workspace_id: workspace_id(id),
                     path_hash,
                     modified_ms,
-                    standby,
+                    standby: standby.map(Box::new),
                 }
             }),
         Just(Request::ScanRecovery),

@@ -243,6 +243,8 @@ pub struct DocParts {
     actions: Vec<Action>,
     /// The list GO was on in an engine that is gone.
     active_list: Option<CueListId>,
+    /// When that engine was last heard from (UTC ms).
+    last_heard_ms: Option<i64>,
     /// The media catalog's reading of the workspace.
     indexed: Indexed,
     /// The slice-plan checks, every audio cue walked once (no file is probed yet).
@@ -300,6 +302,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig, standby: Option<Standby>) -
         repairs,
         actions,
         active_list: standby.active_list,
+        last_heard_ms: standby.last_heard_ms,
         indexed,
         checks,
         show_mode,
@@ -3271,6 +3274,7 @@ impl Control {
             repairs,
             actions,
             active_list,
+            last_heard_ms,
             indexed,
             checks,
             show_mode,
@@ -3313,6 +3317,7 @@ impl Control {
         doc.show_mode = show_mode;
         // Passed over if it is gone or a cart, as whenever it is read.
         doc.active_list = active_list.or(doc.active_list);
+        doc.wall_clock_watched = last_heard_ms.map(|ms| ms.div_euclid(1000));
         doc.file.show_key = show_key;
         doc.file.notices = notices;
         doc.file.restored_from = restored_from;

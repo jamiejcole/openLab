@@ -2374,6 +2374,10 @@ extension CueTargetFlowTests {
             await assertEventually { self.targetCell(start) == number && !self.broken(start) }
             XCTAssertEqual(target(start), id.raw)
             XCTAssertTrue(nameCell(start).hasSuffix(name), nameCell(start))
+            // Active Cues names it the same way.
+            let active = ActiveCueCell()
+            wc.sidebar.fill(active, start)
+            XCTAssertTrue(active.title.stringValue.hasSuffix(name), active.title.stringValue)
             await wc.editor.undo()
             await assertEventually { self.targetCell(start) == "?" && self.broken(start) }
             XCTAssertEqual(nameCell(start), "")

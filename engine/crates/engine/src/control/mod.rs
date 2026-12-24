@@ -783,6 +783,11 @@ struct Doc {
     /// The wall-clock triggers' look at the clock (TRG-05): new with the doc, so a time passed
     /// before it opened does not fire.
     wall_clock: openlab_core::WallClockWatch,
+    /// The UTC second until which an engine that is gone watched the clock for this workspace, until
+    /// the first look at the clock here.
+    wall_clock_watched: Option<i64>,
+    /// The cues and lists whose time of day passed without starting them, for the Warnings list.
+    missed_times: Vec<wall_clock::MissedTime>,
     /// Since when (UTC second) the local time has been unknown, and whether the operator was
     /// told; `None` while it is known.
     wall_clock_unknown: Option<(i64, bool)>,
@@ -1595,6 +1600,8 @@ impl Doc {
             grids: stages::Grids::default(),
             underruns: std::collections::HashMap::new(),
             wall_clock: openlab_core::WallClockWatch::new(),
+            wall_clock_watched: None,
+            missed_times: Vec::new(),
             wall_clock_unknown: None,
             osc_capture: None,
             osc_capture_serial: 0,

@@ -45,10 +45,12 @@ pub struct WallClockStep {
     pub start: Vec<CueId>,
     /// Cue lists and carts to start now, in order, ahead of the cues.
     pub start_lists: Vec<CueListId>,
-    /// Lists whose time the clock passed over without starting them.
-    pub missed_lists: Vec<CueListId>,
-    /// Cues whose time the clock passed over without firing them, in workspace order.
-    pub missed: Vec<CueId>,
+    /// Lists whose time the clock passed over without starting them, and the local second each was
+    /// last due.
+    pub missed_lists: Vec<(CueListId, i64)>,
+    /// Cues whose time the clock passed over without firing them, in workspace order, and the local
+    /// second each was last due.
+    pub missed: Vec<(CueId, i64)>,
     /// The local clock did not move with real time: it jumped (set, slept, held up), skipped
     /// (daylight saving starting) or went back.
     pub jump: Option<WallClockJump>,
@@ -144,22 +146,37 @@ impl WallClockWatch {
         step
     }
 
+    /// The first look of an engine that opened the workspace after the one it was open in went,
+    /// which watched the clock until the UTC second `watched`: what fell due since is missed,
+    /// however short the gap was, and nothing starts. The zone's offset is taken to be what it is now.
+    pub fn take_over(&mut self, ws: &Workspace, watched: i64, now: WallTime) -> WallClockStep {
+        self.last = Some(now);
+        let real = now.utc.saturating_sub(watched);
+        if real <= 0 {
+            return WallClockStep::default();
+        }
+        let from = now.local.saturating_sub(real);
+        WallClockStep {
+            missed: Self::passed_over(ws, from, now.local),
+            missed_lists: Self::lists_passed_over(ws, from, now.local),
+            ..WallClockStep::default()
+        }
+    }
+
     /// The cues whose time lies in local `(from, to]` (at most the last few days of it).
-    fn passed_over(ws: &Workspace, from: i64, to: i64) -> Vec<CueId> {
+    fn passed_over(ws: &Workspace, from: i64, to: i64) -> Vec<(CueId, i64)> {
         let from = from.max(to.saturating_sub(MAX_MISSED_DAYS * DAY));
         ws.cues()
-            .filter(|cue| crossed(&cue.triggers.wall_clock, from, to).is_some())
-            .map(|cue| cue.id)
+            .filter_map(|cue| Some((cue.id, crossed(&cue.triggers.wall_clock, from, to)?)))
             .collect()
     }
 
     /// [`Self::passed_over`] for the lists' own triggers.
-    fn lists_passed_over(ws: &Workspace, from: i64, to: i64) -> Vec<CueListId> {
+    fn lists_passed_over(ws: &Workspace, from: i64, to: i64) -> Vec<(CueListId, i64)> {
         let from = from.max(to.saturating_sub(MAX_MISSED_DAYS * DAY));
         ws.cue_lists
             .iter()
-            .filter(|l| crossed(&l.settings.triggers.wall_clock, from, to).is_some())
-            .map(|l| l.id)
+            .filter_map(|l| Some((l.id, crossed(&l.settings.triggers.wall_clock, from, to)?)))
             .collect()
     }
 

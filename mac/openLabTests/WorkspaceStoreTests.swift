@@ -616,6 +616,24 @@ final class WorkspaceStoreTests: XCTestCase {
         await assertEventually("panic_cue fades it out and stops it") { !playing() }
     }
 
+    /// The engine dies and a GO fails: the app's own log line about it is not a word from the engine, or a time
+    /// of day that came in between would not be told by the next one. `Rig.offline` hands its welcome to
+    /// `receive` itself, so this store has heard from no engine yet.
+    func testTheAppsOwnLogLineIsNoWordFromTheEngine() throws {
+        let line = ServerMessage.log(.error, "GO was not sent")
+        let gone = try Rig.offline()
+        _ = gone.store.receive(line)
+        gone.store.keepStandby()
+        let unheard = try XCTUnwrap(gone.store.standbyBefore)
+        XCTAssertNil(unheard.lastHeardMs)
+
+        let heard = try Rig.offline()
+        _ = heard.store.engineClient(heard.store.client, didReceive: line)
+        heard.store.keepStandby()
+        let kept = try XCTUnwrap(heard.store.standbyBefore)
+        XCTAssertNotNil(kept.lastHeardMs)
+    }
+
     func testEngineRefusalComesBackAsATypedError() async throws {
         let rig = try await Rig.open()
         // A rename of a cue the workspace does not have: the engine refuses it.

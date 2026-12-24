@@ -328,7 +328,7 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
 }
 
 /// A missed time of day of a list has our words, then the engine's, which name the list; a cue's is
-/// under the cue's title and names no list.
+/// under the cue's title. Both say when it was due.
 #[test]
 fn a_missed_time_of_day_of_a_list_names_the_list() {
     use openlab_app::ui::warnings::rows;
@@ -337,7 +337,8 @@ fn a_missed_time_of_day_of_a_list_names_the_list() {
     let missed = |cue| RuntimeChange::Warning {
         warning: WireWarning::Notice {
             code: "wall_clock_missed".to_owned(),
-            message: "time of day: list \"Doors\" was not started: its time passed".to_owned(),
+            message: "due at 19:30:00 on Monday, list \"Doors\" was not started: its time passed"
+                .to_owned(),
             cue,
             device: None,
             patch: None,
@@ -350,7 +351,10 @@ fn a_missed_time_of_day_of_a_list_names_the_list() {
     assert!(list.title.contains("a cue list or cart"), "{list:?}");
     assert!(list.detail.contains("\u{201c}Doors\u{201d}"), "{list:?}");
     let cue = all.iter().find(|r| r.cue == Some(first)).unwrap();
-    assert!(!cue.detail.contains("Doors"), "{cue:?}");
+    assert!(!cue.title.contains("list or cart"), "{cue:?}");
+    for row in [list, cue] {
+        assert!(row.detail.contains("Due at 19:30:00 on Monday"), "{row:?}");
+    }
 }
 
 /// The Warnings list says each thing once (WarningRows): refusals count on their cue's row, a late

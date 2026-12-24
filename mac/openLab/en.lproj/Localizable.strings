@@ -869,7 +869,7 @@
 "warning.output.effect_fault" = "Effects on an output of patch “{patch}” failed and were taken out; the sound goes on without them. Untick one there and tick it again to have them back.";
 "warning.notice.underrun" = "The disk could not keep up, so it went silent for a moment and plays on late from there.";
 "warning.notice.disk_behind" = "Disk reads are falling behind: cues playing from disk may drop out or play late.";
-"warning.notice.wall_clock_missed" = "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late.";
+"warning.notice.wall_clock_missed" = "Its time-of-day trigger did not start it, and it is not started late. Start it yourself if it is still wanted.";
 "warning.notice.wall_clock_missed.list" = "The time of day set for a cue list or cart passed without starting it.";
 "warning.notice.list_trigger_clash" = "The MIDI trigger of a cue list or cart is also a MIDI control of this workspace, which wins.";
 "warning.notice.midi_send_failed" = "Its MIDI message could not be sent: the device refused it or is gone.";

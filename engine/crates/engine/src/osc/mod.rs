@@ -203,6 +203,25 @@ pub fn named_workspaces(packet: &[u8]) -> Option<Vec<String>> {
     Some(named)
 }
 
+/// Whether a message of the packet stops cues, whoever sent it: the stops, hard stops, panics and
+/// resets of the dictionary, or one of `custom`, the addresses workspaces gave theirs.
+pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
+    let messages = decode_packet(packet).unwrap_or_default();
+    messages.iter().any(
+        |message| match parse_address(&message.addr).map(|parsed| parsed.address) {
+            Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
+            Some(Address::Cue { verb, .. }) => {
+                matches!(
+                    verb,
+                    Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset
+                )
+            }
+            Some(Address::Other(path)) => custom.contains(&path),
+            _ => false,
+        },
+    )
+}
+
 /// Most (peer, name) pairs remembered as warned about an ambiguous name.
 const MAX_AMBIGUOUS_WARNED: usize = 64;
 

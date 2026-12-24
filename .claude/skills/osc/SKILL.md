@@ -17,7 +17,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - A GO must not fire the wrong show: a workspace name shared by two open docs is refused, never guessed.
 - A wrong `/connect` never disconnects a connected peer or lowers its rights.
 - Identical messages within the duplicate window (the machine's `duplicate_osc_ms` preference, 0 to 1000 ms, default 100) from one peer are dropped, `/go` included (a double-tapped GO fires once).
-- Stale input is dropped, not replayed: input held more than `max_input_age` (2 s) is discarded so a GO mash during startup is not replayed.
+- Stale input is dropped, not replayed: input held more than `max_input_age` (2 s) is discarded so a GO mash during startup is not replayed. A stop, hard stop, panic or reset is never what a full queue or its age drops, and has room of its own past `max_inflight` (see `listener-limits`).
 - OSC answers from its own copy of each doc; it never asks the control thread a question per message.
 - A Network cue is never broken for an unresolved host name or an unreachable destination (see `network-cue` reference).
 
