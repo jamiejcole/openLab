@@ -10,7 +10,6 @@ import XCTest
 @MainActor
 final class StandBackTests: XCTestCase {
     private var told: [Bool] = []
-    private var lateAnswer: NSApplication.ModalResponse?
     private var before: (@MainActor (Bool) -> Void)?
 
     override func setUp() async throws {
@@ -139,14 +138,15 @@ final class StandBackTests: XCTestCase {
     func testAQuestionAskedAsItsWindowClosesIsCancelled() {
         let window = makeWindow()
         window.orderFront(nil)
+        let late = LateAnswer()
         let asks = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: window, queue: .main
-        ) { [self] _ in
-            MainActor.assumeIsolated { StandBack.beginSheet(question(), for: window) { self.lateAnswer = $0 } }
+        ) { _ in
+            MainActor.assumeIsolated { StandBack.beginSheet(NSAlert(), for: window) { late.answer = $0 } }
         }
         defer { NotificationCenter.default.removeObserver(asks) }
         window.close()
-        XCTAssertEqual(lateAnswer, .cancel)
+        XCTAssertEqual(late.answer, .cancel)
         XCTAssertNil(window.attachedSheet)
         XCTAssertEqual(StandBack.shared.questions, 0)
     }
@@ -204,4 +204,9 @@ final class StandBackTests: XCTestCase {
         cancel.layout()
         XCTAssertEqual(cancel.buttons.map(\.keyEquivalent), ["\r", "\u{1b}"])
     }
+}
+
+/// What a question asked from a notification was answered.
+@MainActor private final class LateAnswer {
+    var answer: NSApplication.ModalResponse?
 }
