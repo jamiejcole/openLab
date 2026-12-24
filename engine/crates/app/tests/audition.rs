@@ -281,8 +281,9 @@ fn in_headphones(s: &mut Screen) {
 
 fn always(s: &mut Screen, on: bool) {
     s.menu(menu::TOOLS, menu::ALWAYS_AUDITION);
-    s.settle();
-    assert_eq!(s.store().document.always_audition, on);
+    s.until("always audition", |s| {
+        s.store().document.always_audition == on
+    });
 }
 
 /// The footer's words while always audition is on.
@@ -378,9 +379,10 @@ fn flow_3_beside_the_show_the_house_plays_on_and_pause_all_pauses_both() {
     assert!(in_phones > 0.05);
     assert!(plays(&s, RAIN));
     s.key(NONE, Key::OpenBracket);
-    s.settle();
-    assert_eq!(said(&s, RAIN), ", paused");
-    assert_eq!(said(&s, RADIO), ", paused, auditioning");
+    s.until("the house is paused", |s| said(s, RAIN) == ", paused");
+    s.until("and the audition", |s| {
+        said(s, RADIO) == ", paused, auditioning"
+    });
 }
 
 #[test]
@@ -407,8 +409,9 @@ fn flow_5_go_on_an_auditioning_cue_plays_it_from_its_start_in_the_house() {
         s.advance(2.0);
         if paused {
             s.key(NONE, Key::OpenBracket);
-            s.settle();
-            assert_eq!(said(&s, RADIO), ", paused, auditioning");
+            s.until("it is paused", |s| {
+                said(s, RADIO) == ", paused, auditioning"
+            });
         }
         click(&mut s, RADIO);
         s.key(NONE, Key::Space);
@@ -1170,13 +1173,14 @@ fn audition_go_waits_for_its_key_to_come_up_where_the_workspace_asks_for_that() 
     s.key_down(NONE, Key::G, false);
     s.settle();
     s.key_down(NONE, Key::G, false);
-    s.settle();
+    s.until("a GO", |s| s.standby().as_deref() != Some(RAIN));
     assert_eq!(s.standby().as_deref(), Some(THUNDER), "one GO");
     s.key(NONE, Key::G);
     s.settle();
     s.key(NONE, Key::G);
-    s.settle();
-    assert_ne!(s.standby().as_deref(), Some(THUNDER), "up, then down again");
+    s.until("up, then down again", |s| {
+        s.standby().as_deref() != Some(THUNDER)
+    });
 }
 
 /// A key map that comes in with a default key a cue here has: the cue keeps it, that action gets
@@ -1268,8 +1272,7 @@ fn a_key_let_go_ends_what_it_started_where_audition_go_is_the_same_letter_with_a
         s.key_down(ALT, Key::G, false);
         s.key_up(NONE, Key::G);
         s.frame();
-        s.settle();
-        assert_eq!(s.standby().as_deref(), Some(next));
+        s.until("one GO", |s| s.standby().as_deref() == Some(next));
     }
 }
 

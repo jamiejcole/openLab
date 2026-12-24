@@ -1362,7 +1362,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             } else if case .failure(let e)? = result, store.isRemote {
                 store.tellRefusal(e)
             }
-            store.playheadAnswered(list: list, seq: seq)
+            if case .failure(.disconnected)? = result {
+                store.playheadUnheard(list: list)
+            } else {
+                store.playheadAnswered(list: list, seq: seq)
+            }
             self?.playheadSendAnswered(list: list)
         }
     }

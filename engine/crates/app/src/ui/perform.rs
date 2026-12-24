@@ -463,13 +463,11 @@ impl App {
         let to = self.with(key, |doc, window| {
             let locked = doc.store.workspace().settings.lock_playhead && !doc.is_remote();
             let lead = window.selection.lead()?;
-            // With one move on its way, the next is compared with it and not with where the
-            // playhead still shows: a choice, another and the first again must end on the first.
-            let now = match window.playhead_asked.get(&window.list) {
-                Some((asked, _)) => Some(*asked),
-                None => doc.store.playhead(window.list),
-            };
-            locked.then_some((window.list, (now != Some(lead)).then_some(lead)))
+            // Compared with a move on its way and never with where the playhead shows: a choice,
+            // another and the first again must end on the first, and a GO's own move may not have
+            // been heard of yet, so the cue shown standing by is asked for too.
+            let asked = window.playhead_asked.get(&window.list).map(|(cue, _)| *cue);
+            locked.then_some((window.list, (asked != Some(lead)).then_some(lead)))
         });
         self.leave_list(key);
         // The operator is on the list they choose in, the cue standing by already or not.
