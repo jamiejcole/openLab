@@ -149,8 +149,9 @@ pub trait Pictures<T> {
     fn drawn(&mut self, cue: &CuePicture, last: bool) -> Asked<T>;
     /// Whether the picture is not over.
     fn is_up(&self, picture: u64) -> bool;
-    /// The auditions' pictures that hold graphics memory, those drawn nowhere too.
-    fn guests_holding(&mut self) -> Vec<u64>;
+    /// The pictures that hold graphics memory, those drawn nowhere too: how many textures each
+    /// has, and whether it is an audition's.
+    fn holding(&mut self) -> Vec<(u64, usize, bool)>;
     /// Ends a picture that is up, for want of graphics memory.
     fn end(&mut self, picture: u64, why: &str);
 }
@@ -458,8 +459,6 @@ struct Room {
     extra: bool,
     /// A cue on it blends with what is below: it needs a second texture of that size.
     blends: bool,
-    /// The show would not need the first of them without its auditions, or the second.
-    guests: [bool; 2],
 }
 
 /// A layer whose own texture is drawn through triangles: warped, edge blended or masked.
@@ -484,6 +483,16 @@ pub enum Looks {
 }
 
 impl Looks {
+    /// What is blended of `layers` on a target of `size` with the show's blend modes, or with
+    /// those of its auditions too.
+    fn of(guests: bool, layers: &[&Layer], size: (u32, u32)) -> Self {
+        match guests {
+            false => Self::ShowsBlended,
+            true if guests_crowd(layers, size) => Self::Uncrowded,
+            true => Self::All,
+        }
+    }
+
     /// Whether `cue` is blended with what is below it on `layer`.
     fn blend(self, layer: &Layer, cue: &CuePicture) -> bool {
         let may = match self {
@@ -516,7 +525,6 @@ fn rooms(layers: &[&Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
                 own,
                 extra: false,
                 blends,
-                guests: [layer.guest; 2],
             }
         })
         .collect();
@@ -545,13 +553,6 @@ fn rooms(layers: &[&Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
             room.extra = room.own != without.own;
         }
     }
-    if matches!(looks, Looks::All | Looks::Uncrowded) && rooms.iter().any(|r| r.blends) {
-        let shows = self::rooms(layers, size, Looks::ShowsBlended);
-        for ((room, shows), layer) in rooms.iter_mut().zip(shows).zip(layers) {
-            let guests = [room.own != shows.own, !shows.blends];
-            room.guests = guests.map(|theirs| layer.guest || theirs);
-        }
-    }
     rooms
 }
 
@@ -575,22 +576,54 @@ fn is_there<T>(layer: &Layer, pictures: &dyn Pictures<T>) -> bool {
     !layer.guest || layer.cues.iter().any(|c| pictures.is_up(c.picture))
 }
 
-/// What every blend of `layers` on a target of `size` needs textures for ([`Target::needs`]).
-fn blending_needs(layers: &[&Layer], size: (u32, u32)) -> Vec<((u32, u32), bool)> {
-    let looks = if guests_crowd(layers, size) {
-        Looks::Uncrowded
-    } else {
-        Looks::All
-    };
-    let rooms = rooms(layers, size, looks).into_iter();
-    let each = rooms.flat_map(|r| {
-        let [own, below] = r.guests;
-        [
-            r.own.filter(|_| r.extra).zip(Some(own)),
-            r.own.filter(|_| r.blends).zip(Some(below)),
-        ]
-    });
-    each.flatten().collect()
+/// How many textures of each size there are, or are needed.
+type Sizes = HashMap<(u32, u32), usize>;
+
+/// `sizes` counted.
+fn counted(sizes: impl Iterator<Item = (u32, u32)>) -> Sizes {
+    let mut out = Sizes::new();
+    for size in sizes {
+        *out.entry(size).or_default() += 1;
+    }
+    out
+}
+
+/// Targets are drawn in turn with the same textures, so together they need as many of a size as
+/// the one that needs most.
+fn most_of<'a>(all: impl Iterator<Item = &'a Sizes>) -> Sizes {
+    let mut out = Sizes::new();
+    for (size, n) in all.flatten() {
+        let most = out.entry(*size).or_default();
+        *most = (*most).max(*n);
+    }
+    out
+}
+
+/// The blend modes of the show's cues on one target, or of the auditions' there: they are drawn
+/// all together or not at all.
+#[derive(Clone, PartialEq)]
+struct Blend {
+    guest: bool,
+    target: u64,
+    /// The textures only they need, with those of the show's below theirs.
+    needs: Sizes,
+}
+
+/// Which blend there was no room for, and why.
+struct Full {
+    next: usize,
+    /// The blends and what held memory then: with the same there is none still. `None`: the
+    /// draws under way may hold some.
+    with: Option<(Vec<Blend>, Vec<Held>)>,
+    why: String,
+}
+
+/// What the textures of `layers` that `looks` alone needs are.
+fn blend_needs(layers: &[&Layer], size: (u32, u32), looks: Looks) -> Sizes {
+    counted(rooms(layers, size, looks).into_iter().flat_map(|r| {
+        let own = r.own.filter(|_| r.extra);
+        own.into_iter().chain(r.own.filter(|_| r.blends))
+    }))
 }
 
 /// Where a layer's quads go: placed by `place` on a target of `size`, of which only the part
@@ -759,14 +792,11 @@ pub struct Kept<T> {
     texture: T,
     /// The plan being made draws with it.
     used: bool,
-    /// The target that last drew with it.
-    user: u64,
     /// Kept only for blending; if not, the same layers need it whatever their cues' modes.
     /// Neither kind is ever taken for the other, so what a show without blend modes keeps is
     /// there whether its cues blend or not.
     pub extra: bool,
-    /// The show would not need it without its auditions. The show takes one of theirs where it
-    /// can; none of the show's is ever taken for them.
+    /// A layer there for auditions alone is drawn into it, never one of the show's.
     pub guest: bool,
 }
 
@@ -783,46 +813,20 @@ struct KeptMask<T> {
 /// below its cues that blend.
 type Own<T> = (T, (u32, u32), Option<T>);
 
-/// Whether there is room for what a target draws.
-#[derive(Clone, Copy, Default, PartialEq)]
-enum Fits {
-    /// As far as is known.
-    #[default]
-    Yes,
-    /// Its last plan failed while draws up to this one held textures let go since: it waits for
-    /// them to be done.
-    After(u64),
-    /// Its last plan failed with nothing to wait for.
-    No,
+/// What holds graphics memory and is there whatever is blended.
+#[derive(Clone, PartialEq)]
+enum Held {
+    /// A picture, and how many textures it has.
+    Picture(u64, usize),
+    Mask(StageId, u64),
+    Layer((u32, u32)),
 }
 
-/// What is known of a target drawn on.
-#[derive(Default)]
-struct Target {
-    /// The pictures it blends, or would, and whether some are auditions'.
-    blends: Vec<u64>,
-    guests: bool,
-    /// The textures only blending needs with all of them blended: each one's size, and whether
-    /// auditions alone need it.
-    needs: Vec<((u32, u32), bool)>,
-    /// The draws sent when it was last planned.
-    seen: u64,
-    /// The auditions on layers there for them alone.
-    tried: Vec<u64>,
-    /// Some were let go for the show since its last plan that was made: draws under way may hold
-    /// their textures.
-    freed: bool,
-    fits: Fits,
-}
+/// What is on show: each target with its key ([`target_key`]), its size and its layers.
+pub type OnShow<'a> = (u64, (u32, u32), &'a [Layer]);
 
-impl Target {
-    /// Whether it waits for room, `draws` sent so far.
-    fn waits(&self, draws: u64) -> bool {
-        matches!(self.fits, Fits::After(n) if draws.saturating_sub(n) < WAITED_ENOUGH)
-    }
-}
-
-fn target_key(target: impl Hash) -> u64 {
+/// What [`Painter::prepare`] and [`Painter::plan`] know a target by.
+pub fn target_key(target: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     target.hash(&mut hasher);
     hasher.finish()
@@ -835,8 +839,6 @@ struct Missing {
     picture: bool,
     /// The auditions that alone need it; none: the show does.
     guests: Vec<u64>,
-    /// Blending would go past its own bound: other memory let go makes no room.
-    bound: bool,
     why: String,
 }
 
@@ -846,7 +848,6 @@ impl Missing {
         Self {
             picture: false,
             guests: Vec::new(),
-            bound: false,
             why,
         }
     }
@@ -863,10 +864,12 @@ impl Missing {
 
 /// Turns what a target shows into a [`Plan`], keeping the textures made for it between draws.
 ///
-/// What an audition beside the show needs is the least of what is drawn, so the show never goes
-/// without for one. Then come the textures blending needs: the first texture of any kind
-/// there is no room for turns blending off on every target, until what is blended changes, or a
-/// picture or a target goes ([`Painter::plan`]).
+/// What there is room for is worked out from what is there now, each time the stages are drawn
+/// ([`Painter::prepare`]). First comes what is drawn whatever is blended; then the blend modes,
+/// in one order that never changes: the show's, target by target, then the auditions'. They are
+/// drawn from the first on as far as there is room, so the same things on show end up the same
+/// whatever came before. What needs room gets it from the last of these, and auditions are over
+/// before the show goes without ([`Painter::give_way`]).
 pub struct Painter<G: Graphics> {
     device: G,
     /// One white grey pixel: the mask of a stage without one.
@@ -889,20 +892,25 @@ pub struct Painter<G: Graphics> {
     unblended: Vec<(u64, String)>,
     /// How many of those [`Painter::effects_events`] has given.
     told: usize,
-    /// Why every cue is blended as Normal, while there is no room to blend.
-    off: Option<String>,
-    /// Why auditions are, while there is none for theirs.
-    guests_off: Option<String>,
-    /// There may be room to blend again: tried once no target waits for room.
-    again: bool,
-    /// Blending went off while draws up to this one were under way, which may hold what is let go
-    /// already: once they are done it is tried again.
-    held_by: Option<u64>,
-    /// That was done, and nothing let go since: they hold nothing more.
-    tried_since: bool,
+    /// The blends of what is on show, in their order, and how many of them the bound of their
+    /// textures ([`MAX_WARP_KEPT_PIXELS`]) allows.
+    blends: Vec<Blend>,
+    allowed: usize,
+    /// Those drawn: their textures are there.
+    on: Vec<(bool, u64)>,
+    /// What held memory when that was last looked at: what is missing since was let go.
+    held: Vec<Held>,
+    /// The last blend there was no room for.
+    full: Option<Full>,
+    /// The targets on show whose last plan had no room, and the last draw that may hold some for
+    /// each. No blend is started meanwhile.
+    short: HashMap<u64, u64>,
+    /// The draws sent when textures were last let go: those may hold them yet.
+    freed: u64,
+    /// The auditions on layers there for them alone.
+    tried: Vec<u64>,
     /// What is drawn on now ([`Painter::draw_on`]).
     target: u64,
-    targets: HashMap<u64, Target>,
     /// The draws the graphics card may still be busy with, numbered, oldest first.
     sent: Vec<(u64, G::Fence)>,
     /// Draws sent so far.
@@ -913,9 +921,10 @@ pub struct Painter<G: Graphics> {
 const MAX_UNBLENDED: usize =
     openlab_core::stage_link::MAX_PICTURES + openlab_core::stage_link::GUEST_PICTURES;
 
-/// Draws after which a target that waited for room and was not planned since (a monitor put
-/// away) holds up no other's blending: more than are ever under way, a few seconds of one display.
-const WAITED_ENOUGH: u64 = 256;
+/// Whether the graphics card is still busy with a draw of `sent` up to number `upto`.
+fn under_way<G: Graphics>(sent: &[(u64, G::Fence)], upto: u64) -> bool {
+    (sent.iter()).any(|(n, draw)| *n <= upto && !G::done(draw))
+}
 
 impl<G: Graphics> Painter<G> {
     pub fn new(device: G) -> Result<Self, String> {
@@ -933,13 +942,15 @@ impl<G: Graphics> Painter<G> {
             labels: Vec::new(),
             unblended: Vec::new(),
             told: 0,
-            off: None,
-            guests_off: None,
-            again: false,
-            held_by: None,
-            tried_since: false,
+            blends: Vec::new(),
+            allowed: 0,
+            on: Vec::new(),
+            held: Vec::new(),
+            full: None,
+            short: HashMap::new(),
+            freed: 0,
+            tried: Vec::new(),
             target: 0,
-            targets: HashMap::new(),
             sent: Vec::new(),
             draws: 0,
         })
@@ -961,96 +972,238 @@ impl<G: Graphics> Painter<G> {
     /// Whether the plan that just failed waits only for draws the graphics card is still busy
     /// with: the target keeps the frame it shows, and is drawn again soon.
     pub fn may_fit_next(&self) -> bool {
-        (self.targets.get(&self.target)).is_some_and(|t| matches!(t.fits, Fits::After(_)))
+        (self.short.get(&self.target)).is_some_and(|upto| under_way::<G>(&self.sent, *upto))
     }
 
-    fn try_again(&mut self) {
-        (self.again, self.held_by, self.tried_since) = (true, None, false);
-    }
-
-    /// Blending found no room: tried again once the draws under way are done, unless they hold
-    /// nothing more or it is past its `bound`.
-    fn hold(&mut self, bound: bool) {
-        if !bound && !self.tried_since {
-            self.held_by = self.sent.last().map(|(n, _)| *n);
+    /// Works out what there is room for from all that is `shown`, before it is drawn, target by
+    /// target. With `effects` what draws them is there.
+    pub fn prepare(
+        &mut self,
+        shown: &[OnShow<'_>],
+        effects: bool,
+        pictures: &mut dyn Pictures<G::Texture>,
+    ) {
+        let mut blends = Vec::new();
+        let mut lasting = [(false, Vec::new()), (true, Vec::new())];
+        self.tried.clear();
+        for (target, size, layers) in shown {
+            let up: Vec<&Layer> = layers.iter().filter(|l| is_there(l, pictures)).collect();
+            let own = rooms(&up, *size, Looks::Unblended);
+            for (guest, lasting) in &mut lasting {
+                let guest = *guest;
+                let theirs = up.iter().zip(&own).filter(|(l, _)| l.guest == guest);
+                lasting.push(counted(theirs.filter_map(|(_, r)| r.own)));
+                let looks = Looks::of(guest, &up, *size);
+                let mut cues = up.iter().flat_map(|l| l.cues.iter().map(move |c| (l, c)));
+                if effects && cues.any(|(l, c)| c.guest == guest && looks.blend(l, c)) {
+                    blends.push(Blend {
+                        guest,
+                        target: *target,
+                        needs: blend_needs(&up, *size, looks),
+                    });
+                }
+            }
+            let theirs = up.iter().filter(|l| l.guest).flat_map(|l| &l.cues);
+            self.tried.extend(theirs.map(|c| c.picture));
         }
-    }
+        blends.sort_by_key(|b| b.guest);
+        self.allowed = (1..=blends.len())
+            .take_while(|n| {
+                let all = most_of(blends.iter().take(*n).map(|b| &b.needs));
+                let each = all.iter().map(|((w, h), n)| pixels(*w, *h) * *n as u64);
+                each.sum::<u64>() <= MAX_WARP_KEPT_PIXELS
+            })
+            .count();
+        self.blends = blends;
 
-    /// Blends again what was off, the show's before the auditions', if every one of them on every
-    /// target fits; else all stay as they are. So none is back for less than it can stay.
-    fn blend_again(&mut self) {
-        if self.off.is_none() && self.guests_off.is_none() {
-            return;
+        // What is no longer on show goes.
+        let masks: Vec<_> = (shown.iter())
+            .flat_map(|(.., layers)| *layers)
+            .filter_map(|l| Some(((l.stage, l.mask.as_ref()?.generation), l.guest)))
+            .collect();
+        self.masks.retain_mut(|m| {
+            let mut on = (masks.iter())
+                .filter(|(k, _)| *k == (m.stage, m.generation))
+                .peekable();
+            let there = on.peek().is_some();
+            m.guest = on.all(|(_, guest)| *guest);
+            there
+        });
+        for (guest, needs) in lasting {
+            self.trim(false, guest, &most_of(needs.iter()));
         }
-        self.device.free();
-        match self.reserve(false) {
-            Ok(()) => self.off = None,
-            Err(missing) => {
-                // Not off yet: the plan that finds no room turns it off.
-                self.off = self.off.take().map(|_| missing.why);
-                return self.hold(missing.bound);
+        self.short.retain(|t, _| shown.iter().any(|(s, ..)| s == t));
+        let there = self.there(pictures);
+        if self.held.iter().any(|h| !there.contains(h)) {
+            self.freed = self.draws;
+        }
+        self.held = there;
+        for upto in self.short.values_mut() {
+            if !under_way::<G>(&self.sent, *upto) {
+                *upto = self.freed;
             }
         }
-        match self.reserve(true) {
-            Ok(()) => self.guests_off = None,
-            Err(missing) => {
-                self.guests_off = Some(missing.why);
-                self.hold(missing.bound);
+
+        // Those drawn go on if their textures are there; then the others, in order.
+        let extras = self.sizes(|k| k.extra);
+        let was = std::mem::take(&mut self.on);
+        for b in self.blends.iter().take(self.allowed) {
+            let key = (b.guest, b.target);
+            let has = b.needs.iter().all(|(s, n)| extras.get(s) >= Some(n));
+            if was.contains(&key) && has {
+                self.on.push(key);
             }
+        }
+        self.trim(true, false, &self.needed(None));
+        if self.short.is_empty() {
+            self.start_blends(shown, pictures);
         }
     }
 
-    /// Makes the textures that every blend of the show's, or of the `guests`, needs and that are
-    /// not there, or none. Targets are drawn in turn with the same ones, so each takes as many of
-    /// a size as the one that needs most. A target not planned for long needs none.
-    fn reserve(&mut self, guests: bool) -> Result<(), Missing> {
-        let mut most: HashMap<(u32, u32), (usize, u64)> = HashMap::new();
-        for (user, t) in &self.targets {
-            if self.draws.saturating_sub(t.seen) >= WAITED_ENOUGH {
+    /// Starts the blends that are not drawn yet, in order, as far as there is room beside what is
+    /// drawn whatever is blended.
+    fn start_blends(&mut self, shown: &[OnShow<'_>], pictures: &mut dyn Pictures<G::Texture>) {
+        let mut made = false;
+        loop {
+            let mut in_order = self.blends.iter().take(self.allowed);
+            let next = in_order.position(|b| !self.on.contains(&(b.guest, b.target)));
+            let Some(next) = next else {
+                self.full = None;
+                return;
+            };
+            if let Some(full) = &self.full {
+                let same =
+                    (full.with.as_ref()).is_some_and(|(b, h)| (b, h) == (&self.blends, &self.held));
+                if under_way::<G>(&self.sent, self.freed) || same && full.next == next {
+                    return;
+                }
+            }
+            self.device.free();
+            if !std::mem::replace(&mut made, true) {
+                for (_, size, layers) in shown {
+                    let up: Vec<&Layer> = layers.iter().filter(|l| is_there(l, pictures)).collect();
+                    if (self.try_plan(*size, &up, &[], Looks::Unblended, false, pictures)).is_err()
+                    {
+                        // Its plan sees to that first.
+                        return;
+                    }
+                }
+                self.held = self.there(pictures);
                 continue;
             }
-            let mut count: HashMap<(u32, u32), usize> = HashMap::new();
-            for (size, _) in t.needs.iter().filter(|(_, theirs)| *theirs == guests) {
-                *count.entry(*size).or_default() += 1;
-            }
-            for (size, n) in count {
-                let most = most.entry(size).or_default();
-                *most = (*most).max((n, *user));
+            let Err(why) = self.make_extras(&self.needed(Some(next))) else {
+                let started = self.blends.get(next).map(|b| (b.guest, b.target));
+                self.on.extend(started);
+                continue;
+            };
+            let waits = under_way::<G>(&self.sent, self.freed);
+            if waits || !self.give_way(Some(next), pictures) {
+                let with = (!waits).then(|| (self.blends.clone(), self.held.clone()));
+                self.full = Some(Full { next, with, why });
+                return;
             }
         }
-        let before = self.warp_targets.len();
-        for (size, (n, user)) in most {
-            let is = |k: &&Kept<_>| k.extra && k.guest == guests && k.size == size;
-            for _ in self.warp_targets.iter().filter(is).count()..n {
-                if let Err(missing) = self.make_kept(size, user, true, guests) {
+    }
+
+    /// Lets go the last of what may be without: a blend of auditions, then every audition that
+    /// holds graphics memory or has a stage of its own, wherever it is, then a blend of the show.
+    /// For blend `next` only what comes after it; for `None`, what is drawn whatever is blended.
+    /// Whether there was anything.
+    fn give_way(&mut self, next: Option<usize>, pictures: &mut dyn Pictures<G::Texture>) -> bool {
+        let order =
+            |key: &(bool, u64)| self.blends.iter().position(|b| (b.guest, b.target) == *key);
+        let last = (self.on.iter()).filter(|k| next.is_none_or(|n| order(k) > Some(n)));
+        let last = last.max_by_key(|k| order(k)).copied();
+        let for_show = next
+            .and_then(|n| self.blends.get(n))
+            .is_none_or(|b| !b.guest);
+        let held = pictures.holding().into_iter().filter(|(.., guest)| *guest);
+        let guests: Vec<u64> = held
+            .map(|(id, ..)| id)
+            .chain(self.tried.drain(..))
+            .collect();
+        let guests: Vec<u64> = guests.into_iter().filter(|p| pictures.is_up(*p)).collect();
+        if for_show && !guests.is_empty() && last.is_none_or(|(guest, _)| !guest) {
+            for picture in guests {
+                pictures.end(picture, TAKEN_BACK);
+            }
+            self.drop_guests();
+        } else if let Some(last) = last {
+            self.on.retain(|k| *k != last);
+            self.trim(true, false, &self.needed(next));
+        } else {
+            return false;
+        }
+        self.freed = self.draws;
+        self.device.free();
+        true
+    }
+
+    /// The textures made for layers there for auditions alone are let go.
+    fn drop_guests(&mut self) {
+        self.masks.retain(|m| !m.guest);
+        self.trim(false, true, &Sizes::new());
+    }
+
+    /// What the blends drawn need together, and blend `next`.
+    fn needed(&self, next: Option<usize>) -> Sizes {
+        let is =
+            |(at, b): &(usize, &Blend)| Some(*at) == next || self.on.contains(&(b.guest, b.target));
+        most_of(
+            self.blends
+                .iter()
+                .enumerate()
+                .filter(is)
+                .map(|(_, b)| &b.needs),
+        )
+    }
+
+    /// The kept textures that `is` picks, by size.
+    fn sizes(&self, is: impl Fn(&Kept<G::Texture>) -> bool) -> Sizes {
+        counted(self.warp_targets.iter().filter(|k| is(k)).map(|k| k.size))
+    }
+
+    /// Lets go the kept textures of one kind past those `needed`.
+    fn trim(&mut self, extra: bool, guest: bool, needed: &Sizes) {
+        let (mut left, before) = (needed.clone(), self.warp_targets.len());
+        self.warp_targets.retain(|k| {
+            (k.extra, k.guest) != (extra, guest)
+                || (left.get_mut(&k.size)).is_some_and(|n| {
+                    let stays = *n > 0;
+                    *n = n.saturating_sub(1);
+                    stays
+                })
+        });
+        if self.warp_targets.len() < before {
+            self.freed = self.draws;
+        }
+    }
+
+    /// Makes the textures for blending that are `needed` and not there, or none.
+    fn make_extras(&mut self, needed: &Sizes) -> Result<(), String> {
+        let (there, before) = (self.sizes(|k| k.extra), self.warp_targets.len());
+        for (size, n) in needed {
+            for _ in there.get(size).copied().unwrap_or(0)..*n {
+                if let Err(why) = self.make_kept(*size, true, false) {
                     self.warp_targets.truncate(before);
                     self.device.free();
-                    return Err(missing);
+                    return Err(why);
                 }
             }
         }
         Ok(())
     }
 
-    /// A picture has gone, and its textures: there may be room to blend again.
-    pub fn picture_gone(&mut self) {
-        self.try_again();
-    }
-
-    /// `target` is drawn on no more: there may be room to blend again. One that had none for
-    /// itself leaves none: it is closed for that, tried again and again, and the others must not
-    /// change each time.
-    pub fn target_gone(&mut self, target: impl Hash) {
-        let key = target_key(target);
-        match self.targets.get_mut(&key) {
-            Some(t) if t.fits != Fits::Yes => t.fits = Fits::No,
-            Some(_) => {
-                self.targets.remove(&key);
-                self.try_again();
-            }
-            None => {}
-        }
-        self.drop_kept(|k| k.user == key && (k.extra || k.guest));
+    /// What holds memory now, whatever is blended.
+    fn there(&self, pictures: &mut dyn Pictures<G::Texture>) -> Vec<Held> {
+        let mut pictures = pictures.holding();
+        pictures.sort_unstable();
+        let pictures = pictures.into_iter().map(|(id, n, _)| Held::Picture(id, n));
+        let masks = (self.masks.iter()).map(|m| Held::Mask(m.stage, m.generation));
+        let lasting = self.warp_targets.iter().filter(|k| !k.extra);
+        (pictures.chain(masks))
+            .chain(lasting.map(|k| Held::Layer(k.size)))
+            .collect()
     }
 
     pub fn device(&self) -> &G {
@@ -1096,21 +1249,11 @@ impl<G: Graphics> Painter<G> {
     /// (what draws them is not built), every cue is drawn plain. A plan of cues with neither is
     /// the same either way.
     ///
-    /// The first texture there is no room for, whatever it is for, turns blending off on every
-    /// target at once: its textures are let go and every cue is planned as if it blended as
-    /// Normal, sizes and all. It is tried once more when what is blended on a target changes, or
-    /// after [`Painter::picture_gone`] or [`Painter::target_gone`], once no target waits, and
-    /// once more when the draws under way as it went off are done: they may hold what was let go
-    /// before. A plan that still fails waits for the draws that may hold what was let go ([`Painter::may_fit_next`]); one with none to
-    /// wait for fails as it would had no cue a blend mode.
-    ///
-    /// Before any of that, auditions give way. The first texture there is no room for turns off
-    /// their blending alone, on every target, tried again when the show's is. Then one that only
-    /// auditions need ([`Missing::guests`]) ends those, and one the show needs ends every audition
-    /// that holds any, wherever it is. Draws that may hold what they let go are waited for first.
-    /// Nor do they make a picture of the show smaller: their own layers are fitted into what the
-    /// show's leave of the draw's bound, and on a layer of the show's they are blended as Normal
-    /// where their blending would.
+    /// Its blends are those [`Painter::prepare`] found room for. Where there is no room for
+    /// anything else it needs, that is given way to ([`Painter::give_way`]), and an audition is
+    /// over where only it needs it ([`Missing::guests`]); draws that may hold what was let go are
+    /// waited for first ([`Painter::may_fit_next`]). With nothing left to give way, the picture
+    /// is over, or the plan fails, as it would had no cue a blend mode.
     pub fn plan(
         &mut self,
         size: (u32, u32),
@@ -1119,175 +1262,88 @@ impl<G: Graphics> Painter<G> {
         effects: bool,
         pictures: &mut dyn Pictures<G::Texture>,
     ) -> Result<Plan<G::Texture>, String> {
-        let all = if effects { Looks::All } else { Looks::Plain };
-        let cues = (layers.iter()).flat_map(|l| l.cues.iter().map(move |c| (l, c)));
-        let blending: Vec<&CuePicture> =
-            (cues.filter(|(l, c)| all.blend(l, c)).map(|(_, c)| c)).collect();
-        let blends: Vec<u64> = blending.iter().map(|c| c.picture).collect();
-        let target = self.targets.entry(self.target).or_default();
-        target.guests = blending.iter().any(|c| c.guest);
-        let theirs = layers.iter().filter(|l| l.guest).flat_map(|l| &l.cues);
-        target.tried = theirs.map(|c| c.picture).collect();
-        let up: Vec<&Layer> = layers.iter().filter(|l| is_there(l, pictures)).collect();
-        target.needs = if blends.is_empty() {
-            Vec::new()
-        } else {
-            blending_needs(&up, size)
-        };
-        target.seen = self.draws;
-        let waited = matches!(target.fits, Fits::After(_));
-        if std::mem::replace(&mut target.blends, blends.clone()) != blends {
-            self.try_again();
-        }
-        if waited {
+        let mut last = false;
+        if self.short.contains_key(&self.target) {
             self.device.free();
         }
-        self.sent.retain(|(_, f)| !G::done(f));
-        let under_way = |upto| self.sent.first().is_some_and(|(n, _)| *n <= upto);
-        if self.held_by.is_some_and(|upto| !under_way(upto)) {
-            self.try_again();
-            self.tried_since = true;
-        }
-        // A blend tried again takes the room a target waits for, and it would wait on.
-        if self.again && !self.targets.values().any(|t| t.waits(self.draws)) {
-            self.again = false;
-            self.blend_again();
-        }
-        let (mut last, mut ended) = (false, false);
         loop {
             let layers: Vec<&Layer> = layers.iter().filter(|l| is_there(l, pictures)).collect();
-            let crowded = effects && guests_crowd(&layers, size);
-            let looks = match (all, &self.off, &self.guests_off) {
-                (Looks::Plain, ..) => all,
-                (_, Some(_), _) => Looks::Unblended,
-                (_, None, Some(_)) => Looks::ShowsBlended,
-                (_, None, None) if crowded => Looks::Uncrowded,
-                (_, None, None) => Looks::All,
+            let looks = if effects {
+                self.looks(&layers, size)
+            } else {
+                Looks::Plain
             };
-            let why = self.off.as_ref().or(self.guests_off.as_ref()).cloned();
-            let why = why.or_else(|| crowded.then(|| TOO_MUCH_BLENDED.to_owned()));
-            // Not told while it is to be tried again: it may be back within a frame or two.
-            let settled = self.held_by.is_none() && !self.again;
-            if let Some(why) = why.filter(|_| effects && settled) {
-                self.note_unblended(&layers, looks, &why);
-            }
             let missing = match self.try_plan(size, &layers, guides, looks, last, pictures) {
                 Ok(plan) => {
-                    self.set_fits(Fits::Yes);
-                    self.targets.entry(self.target).or_default().freed = false;
-                    // What it blended or auditioned with before and no longer does.
-                    let target = self.target;
-                    let off = self.guests_off.is_some();
-                    self.drop_kept(|k| {
-                        let unused = k.user == target && !k.used && (k.extra || k.guest);
-                        unused || off && k.extra && k.guest
-                    });
+                    self.short.remove(&self.target);
+                    self.held = self.there(pictures);
                     return Ok(plan);
                 }
                 Err(missing) => missing,
             };
-            let blended = self.targets.values().any(|t| !t.blends.is_empty())
-                || self.warp_targets.iter().any(|k| k.extra);
-            let kept = self.off.is_none();
-            let freed = self.targets.get(&self.target).is_some_and(|t| t.freed);
-            let theirs = !missing.guests.is_empty();
-            let held = !theirs && !missing.bound && !ended && self.guests_hold(pictures);
-            if kept && self.guests_off.is_none() && self.targets.values().any(|t| t.guests) {
-                // What they blended with is the show's to take first.
-                self.guests_off = Some(missing.why);
-            } else if self.guests_off.is_some()
-                && self.warp_targets.iter().any(|k| k.extra && k.guest)
-            {
-                self.drop_kept(|k| k.extra && k.guest);
-                self.device.free();
-            } else if (kept && self.guests_off.is_some() || theirs || held || freed) && self.waits()
-            {
+            let upto = *self.short.entry(self.target).or_insert(self.freed);
+            if under_way::<G>(&self.sent, upto) {
                 return Err(missing.why);
-            } else if theirs {
-                if !missing.guests.iter().any(|p| pictures.is_up(*p)) {
-                    return Err(missing.why);
-                }
+            }
+            if missing.guests.iter().any(|p| pictures.is_up(*p)) {
                 for picture in missing.guests {
                     pictures.end(picture, &missing.why);
                 }
-                let target = self.target;
-                self.drop_kept(|k| k.guest && k.user == target);
+                self.drop_guests();
+                self.freed = self.draws;
                 self.device.free();
-            } else if held {
-                self.end_guests(pictures);
-                self.device.free();
-                ended = true;
-            } else if kept && blended {
-                self.off = Some(missing.why);
-                self.hold(missing.bound);
-                self.drop_kept(|k| k.extra);
-                self.device.free();
-            } else if self.waits() {
-                return Err(missing.why);
+            } else if missing.guests.is_empty() && self.give_way(None, pictures) {
+                // Whatever blend went starts again only once nothing is under way that it needs.
+                let (next, why) = (self.on.len(), missing.why);
+                self.full = Some(Full {
+                    next,
+                    with: None,
+                    why,
+                });
             } else if missing.picture && !last {
                 last = true;
+                continue;
             } else {
                 return Err(missing.why);
             }
+            let freed = self.freed;
+            self.short.values_mut().for_each(|upto| *upto = freed);
         }
     }
 
-    /// Whether auditions hold graphics memory: pictures of theirs, or textures made for them.
-    fn guests_hold(&self, pictures: &mut dyn Pictures<G::Texture>) -> bool {
-        !pictures.guests_holding().is_empty()
-            || self.warp_targets.iter().any(|k| k.guest)
-            || self.masks.iter().any(|m| m.guest)
-    }
-
-    /// Ends every audition that holds graphics memory, on whatever target or none, and those that
-    /// would have a texture made again for their stage: the show needs it.
-    fn end_guests(&mut self, pictures: &mut dyn Pictures<G::Texture>) {
-        let on_own = (self.targets.values_mut()).flat_map(|t| std::mem::take(&mut t.tried));
-        for picture in on_own.chain(pictures.guests_holding()) {
-            pictures.end(picture, TAKEN_BACK);
+    /// What is blended of `layers` on the target drawn on now, of `size` pixels. The pictures
+    /// that lose their modes for want of room are noted once that is sure.
+    fn looks(&mut self, layers: &[&Layer], size: (u32, u32)) -> Looks {
+        if guests_crowd(layers, size) {
+            self.note_unblended(layers, Looks::Uncrowded, TOO_MUCH_BLENDED);
         }
-        self.masks.retain(|m| !m.guest);
-        self.drop_kept(|k| k.guest);
-        self.wait_afresh();
-        self.targets.values_mut().for_each(|t| t.freed = true);
-    }
-
-    /// After a plan failed: whether draws are still under way that were when it first did.
-    fn waits(&mut self) -> bool {
-        self.sent.retain(|(_, f)| !G::done(f));
-        let fits = self.targets.get(&self.target).map_or(Fits::Yes, |t| t.fits);
-        let until = match fits {
-            Fits::Yes => self.sent.last().map(|(n, _)| *n),
-            Fits::After(n) => Some(n),
-            Fits::No => None,
-        };
-        let busy = until.filter(|until| self.sent.first().is_some_and(|(n, _)| n <= until));
-        self.set_fits(busy.map_or(Fits::No, Fits::After));
-        busy.is_some()
-    }
-
-    fn set_fits(&mut self, fits: Fits) {
-        self.targets.entry(self.target).or_default().fits = fits;
-    }
-
-    /// Lets go the kept textures that `goes` picks. Draws under way may hold them, so a target
-    /// that waits does so for those of now, and one that failed waits again.
-    fn drop_kept(&mut self, goes: impl Fn(&Kept<G::Texture>) -> bool) {
-        let before = self.warp_targets.len();
-        self.warp_targets.retain(|k| !goes(k));
-        if self.warp_targets.len() < before {
-            self.wait_afresh();
-        }
-    }
-
-    /// Textures were let go that draws under way may hold.
-    fn wait_afresh(&mut self) {
-        for t in self.targets.values_mut() {
-            t.fits = match t.fits {
-                Fits::After(_) => Fits::After(self.draws),
-                Fits::Yes | Fits::No => Fits::Yes,
+        let extras = self.sizes(|k| k.extra);
+        let mut drawn = Looks::Unblended;
+        for guest in [false, true] {
+            let looks = Looks::of(guest, layers, size);
+            let key = (guest, self.target);
+            let place = (self.blends.iter()).position(|b| (b.guest, b.target) == key);
+            let Some(place) = place else { continue };
+            let needs = blend_needs(layers, size, looks);
+            if self.on.contains(&key) && needs.iter().all(|(s, n)| extras.get(s) >= Some(n)) {
+                drawn = looks;
+                continue;
+            }
+            let why = match &self.full {
+                _ if place >= self.allowed => Some(TOO_MUCH_BLENDED.to_owned()),
+                Some(Full {
+                    next,
+                    with: Some((blends, _)),
+                    why,
+                }) if place >= *next && *blends == self.blends => Some(why.clone()),
+                _ => None,
             };
+            if let Some(why) = why {
+                self.note_unblended(layers, drawn, &why);
+            }
+            break;
         }
+        drawn
     }
 
     /// [`Painter::plan`] with `looks` drawn, and nothing done about what is missing.
@@ -1395,9 +1451,7 @@ impl<G: Graphics> Painter<G> {
             return Ok(m.texture.clone());
         }
         // A stage's older mask is used no more.
-        let before = self.masks.len();
         self.masks.retain(|m| m.stage != stage);
-        self.tried_since &= self.masks.len() == before;
         let t = (self.device).grey(mask.width as usize, mask.height as usize, &mask.pixels)?;
         if self.masks.len() >= MAX_MASK_TEXTURES {
             self.masks.remove(0);
@@ -1425,9 +1479,8 @@ impl<G: Graphics> Painter<G> {
         for (layer, room) in layers.iter().zip(rooms(layers, size, looks)) {
             let own = match room.own {
                 Some(size) => {
-                    let [first, second] = room.guests;
-                    let own = self.warp_target(layer, size, room.extra, first)?;
-                    let below = (room.blends).then(|| self.warp_target(layer, size, true, second));
+                    let own = self.warp_target(layer, size, room.extra)?;
+                    let below = room.blends.then(|| self.warp_target(layer, size, true));
                     let below = below.transpose()?;
                     Some((own, size, below))
                 }
@@ -1445,61 +1498,41 @@ impl<G: Graphics> Painter<G> {
 
     /// A texture of `size` to draw `layer` into, one not yet used by this plan: kept from an
     /// earlier frame if one of that size is, else made (the oldest not used dropped while those
-    /// kept hold more than [`MAX_WARP_KEPT_PIXELS`]). `extra`: needed only for blending. Those
-    /// have the same bound for themselves, and past it no room: every one is in use by some
-    /// target, so one dropped would be made again at the next frame. `guest`: needed only for
-    /// the layer's auditions.
+    /// kept hold more than [`MAX_WARP_KEPT_PIXELS`]). `extra`: needed only for blending, and
+    /// there already ([`Painter::looks`]).
     fn warp_target(
         &mut self,
         layer: &Layer,
         size: (u32, u32),
         extra: bool,
-        guest: bool,
     ) -> Result<G::Texture, Missing> {
-        let user = self.target;
-        let find = |of_guest: bool| {
-            (self.warp_targets.iter())
-                .position(|k| k.size == size && !k.used && (k.extra, k.guest) == (extra, of_guest))
-        };
-        let at = find(guest).or_else(|| if guest { None } else { find(true) });
-        if let Some(k) = at.and_then(|at| self.warp_targets.get_mut(at)) {
-            (k.used, k.user, k.guest) = (true, user, guest);
+        let guest = layer.guest && !extra;
+        let kept =
+            |k: &&mut Kept<_>| k.size == size && !k.used && (k.extra, k.guest) == (extra, guest);
+        if let Some(k) = self.warp_targets.iter_mut().find(kept) {
+            k.used = true;
             return Ok(k.texture.clone());
         }
-        let made = (self.make_kept(size, user, extra, guest)).map_err(|m| Missing {
-            bound: m.bound,
-            ..Missing::of_layer(layer, guest, m.why)
-        })?;
+        let made = (self.make_kept(size, extra, guest))
+            .map_err(|why| Missing::of_layer(layer, guest, why))?;
         while let Some(at) = spare_warp_target(&self.warp_targets) {
             self.warp_targets.remove(at);
         }
         Ok(made)
     }
 
-    /// Makes and keeps a texture of `size` for target `user`, used by the plan being made; the
-    /// error does not say which auditions need it.
+    /// Makes and keeps a texture of `size`, used by the plan being made.
     fn make_kept(
         &mut self,
         size: (u32, u32),
-        user: u64,
         extra: bool,
         guest: bool,
-    ) -> Result<G::Texture, Missing> {
-        let held: u64 = (self.warp_targets.iter().filter(|k| k.extra))
-            .map(|k| pixels(k.size.0, k.size.1))
-            .sum();
-        if extra && held + pixels(size.0, size.1) > MAX_WARP_KEPT_PIXELS {
-            return Err(Missing {
-                bound: true,
-                ..Missing::of_show(TOO_MUCH_BLENDED.to_owned())
-            });
-        }
-        let texture = self.device.target(size).map_err(Missing::of_show)?;
+    ) -> Result<G::Texture, String> {
+        let texture = self.device.target(size)?;
         self.warp_targets.push(Kept {
             size,
             texture: texture.clone(),
             used: true,
-            user,
             extra,
             guest,
         });
@@ -1865,7 +1898,6 @@ mod tests {
                     size,
                     texture: (),
                     used: true,
-                    user: 0,
                     extra: false,
                     guest: false,
                 });

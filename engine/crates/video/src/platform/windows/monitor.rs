@@ -205,13 +205,7 @@ impl Monitor {
         if view == 0 || self.closed() || self.shared.minimized.load(Ordering::Acquire) {
             return Ok(None);
         }
-        let size = self.shared.size.load(Ordering::Acquire);
-        // At one pixel a point: the window's size is in pixels already.
-        let (w, h) = pixels(
-            (f64::from((size >> 32) as u32), f64::from(size as u32)),
-            1.0,
-        );
-        let size = (w as u32, h as u32);
+        let size = self.size();
         let chain = match &mut self.chain {
             Some(chain) => chain,
             none => match Chain::on(device, window(view), size) {
@@ -226,6 +220,17 @@ impl Monitor {
         }
         chain.fit(size)?;
         Ok(Some(chain))
+    }
+
+    /// The pixels its next frame is drawn at.
+    pub fn size(&self) -> (u32, u32) {
+        let size = self.shared.size.load(Ordering::Acquire);
+        // At one pixel a point: the window's size is in pixels already.
+        let (w, h) = pixels(
+            (f64::from((size >> 32) as u32), f64::from(size as u32)),
+            1.0,
+        );
+        (w as u32, h as u32)
     }
 
     /// Its drawing is let go: the graphics card it was made on is gone.
