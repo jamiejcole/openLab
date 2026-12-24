@@ -27,7 +27,7 @@ final class RemoteLock {
     ) {
         guard store.isRemote else { return }
         if whole || store.editRefusal != nil, let root { dim(under: root, but: open) }
-        theirs.forEach { turnOff($0) }
+        for control in theirs { turnOff(control) }
     }
 
     private func dim(under view: NSView, but open: [NSControl]) {

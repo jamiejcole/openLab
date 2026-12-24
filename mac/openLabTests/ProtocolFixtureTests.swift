@@ -811,8 +811,9 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
         XCTAssertTrue(state.askFirst)
         XCTAssertEqual(state.asking.map(\.name), ["Production desk"])
-        guard case .joinWaiting(let join, let host) = try ServerMessage.decode(
-            try Fixtures.text("server", "join_waiting"))
+        guard
+            case .joinWaiting(let join, let host) = try ServerMessage.decode(
+                try Fixtures.text("server", "join_waiting"))
         else { return XCTFail("join_waiting") }
         XCTAssertEqual(join, 7)
         XCTAssertEqual(host, "Booth")
