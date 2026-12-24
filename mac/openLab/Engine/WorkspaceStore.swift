@@ -419,7 +419,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @discardableResult
     func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
         let sent = beginTransport(action)
-        let result = await client.send { .transport(id: $0, action) }
+        let result = await client.send { .transport(id: $0, self.headSent(action, as: $0)) }
         endTransport(sent, result)
         return result
     }
@@ -440,7 +440,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 for id in sent { endTransport(id, .failure(.notConnected)) }
                 return answer.finish()
             }
-            client.sendAllNow(actions.map { action in { .transport(id: $0, action) } }) { [self] results in
+            let messages: [(UInt64) -> ClientMessage] = actions.map { action in
+                { .transport(id: $0, self.headSent(action, as: $0)) }
+            }
+            client.sendAllNow(messages) { [self] results in
                 for (id, result) in zip(sent, results) { endTransport(id, result) }
                 answer.yield(results)
                 answer.finish()
@@ -605,8 +608,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     private(set) var followsHere = false
     /// Playheads another computer moved and the operator may not have seen move, the first first.
     private var unseenHeads: [ModelID: [UnseenHead]] = [:]
-    /// The last of their numbers.
-    private var headNr = 0
+    /// The number of the change that put each playhead where the engine last reported it.
+    private var headRevs: [ModelID: UInt64] = [:]
+    /// The last request about each list's playhead.
+    private var headRequests: [ModelID: UInt64] = [:]
     /// What this app sent about a playhead and is not known to be carried out.
     private var headsAsked: [HeadAsked] = []
     /// Seconds since the Mac started (tests: the clock they move).
@@ -639,53 +644,54 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     }
 
     /// The playhead of `list` is about to go elsewhere, by whose action.
-    private func headMoves(_ list: ModelID, by: HeadMover?) {
+    private func headMoves(_ list: ModelID, rev: UInt64, by: HeadMover?) {
         guard case .person? = by else {
             unseenHeads[list] = nil
             return
         }
         let now = uptime()
         var moves = (unseenHeads[list] ?? []).filter { now < $0.until }
-        headNr += 1
-        moves.append(UnseenHead(from: playheads[list], until: now + UnseenHead.seenAfter, nr: headNr))
+        moves.append(
+            UnseenHead(
+                from: engineHeads[list], since: headRevs[list] ?? 0, rev: rev, until: now + UnseenHead.seenAfter))
         unseenHeads[list] = moves
     }
 
-    /// The operator's GO on `list` as it is sent: beside other people it names the cue they believe stands by,
-    /// as somebody else may have moved the playhead, or pressed GO, as they did. Nil: none stands by for them,
-    /// and nothing is meant to start.
-    func go(on list: ModelID, audition: Bool) -> TransportAction? {
+    /// The operator's GO on `list` as it is sent: beside other people it says what they saw standing by, as
+    /// somebody else may have moved the playhead, or pressed GO, as they did.
+    func go(on list: ModelID, audition: Bool) -> TransportAction {
         // With nobody else about there is nothing to mistake.
         guard othersHere else { return .go(list: list, audition: audition) }
-        // What they asked for last comes first. Where a GO or a step leads nobody here knows yet: the engine
-        // works in order, so the GO is for what stands by after it.
-        if let asked = headsAsked.last(where: { $0.list == list }) {
-            guard let cue = asked.to else { return .go(list: list, audition: audition) }
-            return .goFrom(list: list, cue: cue, audition: audition, believed: true)
-        }
-        return seenHead(list).map { .goFrom(list: list, cue: $0, audition: audition, believed: true) }
+        return .goSeen(list: list, seen: seen(list), audition: audition)
     }
 
-    /// The cue drawn as standing by in `list`, for as long as a new one needs to be seen after another person
-    /// moved the playhead.
-    func seenHead(_ list: ModelID) -> ModelID? {
+    /// What the operator sees stand by in `list` now. While a GO, a step or a move of their own is on its way
+    /// nobody here knows where it leads: it is what stands by after that, whose number the request gets as it
+    /// is sent (`headSent`).
+    func seen(_ list: ModelID) -> HeadSeen {
+        if headsAsked.contains(where: { $0.list == list }) { return .after(0) }
         let now = uptime()
-        guard let unseen = unseenHeads[list]?.first(where: { now < $0.until }) else { return playheads[list] }
-        return unseen.from
+        // For as long as a new one needs to be seen after another person moved the playhead.
+        if let unseen = unseenHeads[list]?.first(where: { now < $0.until }) {
+            return .at(cue: unseen.from, rev: unseen.since)
+        }
+        return .at(cue: engineHeads[list], rev: headRevs[list] ?? 0)
     }
 
-    /// A transport action goes to the engine, by its number.
+    /// `action` as it goes to the engine now, by this request.
+    private func headSent(_ action: TransportAction, as request: UInt64) -> TransportAction {
+        guard let list = action.headList else { return action }
+        let before = headRequests.updateValue(request, forKey: list)
+        guard case .goSeen(_, .after, let audition) = action else { return action }
+        // They go in the order pressed, so it is the last one sent.
+        return .goSeen(list: list, seen: .after(before ?? 0), audition: audition)
+    }
+
+    /// A transport action is on its way to the engine, by its number.
     private func headAsked(_ sent: Int, _ action: TransportAction) {
-        switch action {
-        case .go(let list, _), .goFrom(let list, _, _, _), .startList(let list):
-            headsAsked.append(HeadAsked(sent: sent, list: list, to: nil, knows: nil))
-        case .setPlayhead(let list, let cue):
-            headsAsked.append(HeadAsked(sent: sent, list: list, to: cue, knows: headNr))
-        case .setPlayheadByNumber(let list, _), .playheadNext(let list),
-            .playheadPrevious(let list), .playheadNextSequence(let list), .playheadPreviousSequence(let list):
-            headsAsked.append(HeadAsked(sent: sent, list: list, to: nil, knows: headNr))
-        default: break
-        }
+        guard let list = action.headList else { return }
+        let knows = action.movesPlayhead ? headRevs[list] ?? 0 : nil
+        headsAsked.append(HeadAsked(sent: sent, list: list, knows: knows))
     }
 
     /// The engine answered: `seq` names the runtime message that holds what the action did; nil: it was refused
@@ -705,7 +711,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         for asked in headsAsked {
             guard let seq = asked.answered, seq <= runtimeSeq, let knows = asked.knows else { continue }
             // The operator put the playhead where they want it, wherever it had gone before.
-            let left = (unseenHeads[asked.list] ?? []).filter { $0.nr > knows }
+            let left = (unseenHeads[asked.list] ?? []).filter { $0.rev > knows }
             unseenHeads[asked.list] = left.isEmpty ? nil : left
         }
         headsAsked.removeAll { asked in asked.answered.map { $0 <= runtimeSeq } ?? false }
@@ -1124,6 +1130,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         livePatchLevels = [:]
         playheads = Dictionary(s.playheads.compactMap { e in e.cue.map { (e.list, $0) } }, uniquingKeysWith: { $1 })
         engineHeads = playheads
+        headRevs = Dictionary(s.playheads.map { ($0.list, $0.rev) }, uniquingKeysWith: { $1 })
         unseenHeads = [:]
         // One answered is in the snapshot.
         headsAsked.removeAll { $0.answered != nil }
@@ -1337,9 +1344,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .groupWarning(let group, let on):
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
-            case .playhead(let list, let cue, let active, let by):
-                headMoves(list, by: by)
+            case .playhead(let list, let cue, let rev, let active, let by):
+                headMoves(list, rev: rev, by: by)
                 engineHeads[list] = cue
+                headRevs[list] = rev
                 if active, takeActive(list, seq: seq) { goMoved = true }
                 // While a move is unanswered, or answered with its echo still to come, the head shown
                 // ahead stays (an earlier move's echo must not pull it back); the settle reconciles.

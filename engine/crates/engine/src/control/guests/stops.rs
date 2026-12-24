@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use openlab_core::protocol::TransportAction;
+use openlab_core::protocol::{Seen, TransportAction};
 use openlab_core::{CueId, CueIndex, CueListId};
 
 /// The cues a stop names.
@@ -77,7 +77,11 @@ pub(crate) fn before_stop(action: &TransportAction, stopped: &Stopped<'_>) -> Be
         {
             Before::Meant
         }
-        TransportAction::GoFrom { cue, .. } if !stopped.release && stopped.touches(*cue) => {
+        TransportAction::GoFrom { cue, .. }
+        | TransportAction::GoSeen {
+            seen: Seen::At { cue: Some(cue), .. },
+            ..
+        } if !stopped.release && stopped.touches(*cue) => {
             Before::Meant
         }
         // The end of the press on a list is meant for its start.
@@ -88,6 +92,7 @@ pub(crate) fn before_stop(action: &TransportAction, stopped: &Stopped<'_>) -> Be
         }
         TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }
+        | TransportAction::GoSeen { .. }
         | TransportAction::StartList { .. }
         | TransportAction::ListTriggerReleased { .. }
         | TransportAction::ResumeAll
@@ -112,6 +117,7 @@ pub(crate) fn may_start(action: &TransportAction) -> bool {
         | TransportAction::TriggerReleased { .. }
         | TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }
+        | TransportAction::GoSeen { .. }
         | TransportAction::StartList { .. }
         | TransportAction::ListTriggerReleased { .. }
         | TransportAction::ResumeAll => true,

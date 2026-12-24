@@ -748,6 +748,9 @@ pub enum RuntimeChange {
     Playhead {
         list: CueListId,
         cue: Option<CueId>,
+        /// The number of this change: higher than any before it in the workspace. A GO has one
+        /// also where it leaves the playhead (`go_seen`).
+        rev: u64,
         /// The operator moved it (or a GoTo cue of the list the operator is on), so this is now
         /// the active list, the one a console's GO acts on. Absent: `false`, the active list
         /// stays the one it was.
@@ -949,9 +952,10 @@ impl RuntimeChange {
                     tailing: *tailing,
                 }
             }
-            Action::PlayheadChanged { list, cue } => Self::Playhead {
+            Action::PlayheadChanged { list, cue, rev } => Self::Playhead {
                 list: *list,
                 cue: *cue,
+                rev: *rev,
                 active: false,
                 by: None,
             },

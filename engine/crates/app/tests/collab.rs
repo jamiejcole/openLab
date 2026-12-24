@@ -2844,6 +2844,7 @@ fn lock_6_go_in_a_remote_window_starts_the_cue_seen_there() {
         changes: vec![openlab_core::protocol::RuntimeChange::Playhead {
             list,
             cue: Some(cue_id(1)),
+            rev: 1_000,
             active: false,
             by: Some(openlab_core::protocol::Mover::Person(9)),
         }],
@@ -2959,4 +2960,35 @@ fn lock_10_go_names_the_cue_shown_when_the_news_of_a_move_is_on_its_way() {
     pair.laptop.key_unanswered(NONE, Key::Space);
     drop(held);
     pair.until_plays(&[4]);
+}
+
+/// Booth presses GO for 1 and moves the playhead on by hand while a GO for 1 there is on its way →
+/// 1 plays once, the playhead stays, and that window says why. Booth goes back to 1, and that is
+/// seen there → GO there starts it again.
+#[test]
+fn lock_11_a_go_for_a_cue_started_since_it_was_seen_starts_nothing() {
+    let mut pair = Pair::following();
+    let held = pair.laptop.pause_engine();
+    pair.booth.key(NONE, Key::Space);
+    let row = pair.booth.row("4 \u{b7} cue 4").center();
+    pair.booth.click_at(row, NONE);
+    pair.booth
+        .until("Booth's move", |b| head(b) == Some(cue_id(4)));
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.until("it is told", |_, l| {
+        l.strip() == refused(ErrorCode::AlreadyStarted)
+    });
+    pair.until_plays(&[1]);
+    assert_eq!(head(&pair.booth), Some(cue_id(4)));
+    pair.booth.key(NONE, Key::Escape);
+    pair.booth.advance(5.0);
+    pair.until_plays(&[]);
+    let row = pair.booth.row(ONE).center();
+    pair.booth.click_at(row, NONE);
+    pair.laptop
+        .until("the news", |l| head(l) == Some(cue_id(1)));
+    pair.laptop.h.run_steps(30);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[1]);
 }

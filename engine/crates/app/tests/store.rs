@@ -307,6 +307,7 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     let playhead = |cue| RuntimeChange::Playhead {
         list,
         cue: Some(cue_id(cue)),
+        rev: 1,
         active: true,
         by: None,
     };

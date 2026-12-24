@@ -437,6 +437,7 @@ fn starts(action: &TransportAction) -> bool {
     match action {
         TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }
+        | TransportAction::GoSeen { .. }
         | TransportAction::Start { .. }
         | TransportAction::StartList { .. }
         | TransportAction::Preview { .. } => true,

@@ -24,6 +24,42 @@ struct Command: Hashable, Sendable, Codable {
     func encode(to encoder: Encoder) throws { try json.encode(to: encoder) }
 }
 
+/// What the operator who pressed GO saw standing by.
+enum HeadSeen: Hashable, Sendable, Codable {
+    /// This cue (nil: none), put there by the playhead change of this number.
+    case at(cue: ModelID?, rev: UInt64)
+    /// What stood by once the engine had carried out this request of the same connection.
+    case after(UInt64)
+
+    private struct At: Codable {
+        let cue: ModelID?
+        let rev: UInt64
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: Key.self)
+            try c.encode(cue, forKey: "cue")
+            try c.encode(rev, forKey: "rev")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .at(let cue, let rev): try c.encode(At(cue: cue, rev: rev), forKey: "at")
+        case .after(let request): try c.encode(request, forKey: "after")
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        if let at = try c.decodeIfPresent(At.self, forKey: "at") {
+            self = .at(cue: at.cue, rev: at.rev)
+        } else {
+            self = .after(try c.decode(UInt64.self, forKey: "after"))
+        }
+    }
+}
+
 enum TransportAction: Hashable, Sendable, Codable {
     /// `audition` (here, and in `goFrom`, `start` and `preview`): on the workspace's audition outputs,
     /// beside the show (PB-09).
@@ -57,9 +93,10 @@ enum TransportAction: Hashable, Sendable, Codable {
     case listTriggerReleased(list: ModelID)
     case preview(cue: ModelID, audition: Bool = false)
     case stopPreview(cue: ModelID?)
-    /// `believed`: the cue is what the operator believes stands by, beside other people on the show; one that a
-    /// GO was for already is refused (`already_started`).
-    case goFrom(list: ModelID, cue: ModelID, audition: Bool = false, believed: Bool = false)
+    case goFrom(list: ModelID, cue: ModelID, audition: Bool = false)
+    /// GO on what the operator saw standing by, which other people may have changed since: that cue starts, or
+    /// nothing does if a GO was for it since (`already_started`) or that cannot be told (`go_outdated`).
+    case goSeen(list: ModelID, seen: HeadSeen, audition: Bool = false)
     case stopAll
     case hardStopAll
     case panicCue(cue: ModelID)
@@ -88,11 +125,22 @@ enum TransportAction: Hashable, Sendable, Codable {
         }
     }
 
+    /// The list whose playhead it is about: a GO, a step or a move.
+    var headList: ModelID? {
+        switch self {
+        case .go(let list, _), .goFrom(let list, _, _), .goSeen(let list, _, _), .startList(let list),
+            .setPlayhead(let list, _), .setPlayheadByNumber(let list, _), .playheadNext(let list),
+            .playheadPrevious(let list), .playheadNextSequence(let list), .playheadPreviousSequence(let list):
+            return list
+        default: return nil
+        }
+    }
+
     /// Can set a cue going that nothing had going before: read by the engine after a stop of everything, it
     /// would play on. (A resume, a seek or a key let go finds nothing left to act on.)
     var starts: Bool {
         switch self {
-        case .go, .goFrom, .start, .startList, .preview: return true
+        case .go, .goFrom, .goSeen, .start, .startList, .preview: return true
         case .batch(let actions): return actions.contains(where: \.starts)
         case .panic, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber, .playheadNext,
             .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop, .pause, .resume,
@@ -135,10 +183,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .listTriggerReleased(let l): return ("list_trigger_released", [("list", l)])
         case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
-        case .goFrom(let l, let c, let a, let believed):
-            var f = auditioned([("list", l), ("cue", c)], a)
-            if believed { f.append(("believed", true)) }
-            return ("go_from", f)
+        case .goFrom(let l, let c, let a): return ("go_from", auditioned([("list", l), ("cue", c)], a))
+        case .goSeen(let l, let s, let a): return ("go_seen", auditioned([("list", l), ("seen", s)], a))
         case .stopAll: return ("stop_all", [])
         case .hardStopAll: return ("hard_stop_all", [])
         case .panicCue(let c): return ("panic_cue", [("cue", c)])
@@ -181,10 +227,10 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "list_trigger_released": self = .listTriggerReleased(list: try list())
         case "preview": self = .preview(cue: try cue(), audition: try audition())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
-        case "go_from":
-            self = .goFrom(
-                list: try list(), cue: try cue(), audition: try audition(),
-                believed: try c.decodeIfPresent(Bool.self, forKey: "believed") ?? false)
+        case "go_from": self = .goFrom(list: try list(), cue: try cue(), audition: try audition())
+        case "go_seen":
+            self = .goSeen(
+                list: try list(), seen: try c.decode(HeadSeen.self, forKey: "seen"), audition: try audition())
         case "stop_all": self = .stopAll
         case "hard_stop_all": self = .hardStopAll
         case "panic_cue": self = .panicCue(cue: try cue())

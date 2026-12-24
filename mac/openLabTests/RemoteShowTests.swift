@@ -1097,15 +1097,27 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(remote.store.locksPlayhead)
     }
 
-    /// A GO as it is sent beside other people: with the cue its operator believes stands by.
-    private func believed(_ cue: ModelID) -> TransportAction { .goFrom(list: list, cue: cue, believed: true) }
+    /// What `store`'s operator saw stand by, by the cue; nil: what stands by after their last request.
+    private func sees(_ store: WorkspaceStore) -> ModelID? {
+        if case .at(let cue, _) = store.seen(list) { return cue }
+        return nil
+    }
+
+    /// The cues the GOs `actor`'s app sent were for; nil: what stood by after its request before.
+    private func goes(_ actor: Computer) -> [ModelID?] {
+        actor.transports.compactMap { action -> ModelID?? in
+            guard case .goSeen(_, let seen, _) = action else { return nil }
+            if case .at(let cue, _) = seen { return .some(cue) }
+            return .some(nil)
+        }
+    }
 
     /// Another person's move, as the show computer tells `store` of it.
     private func moved(_ store: WorkspaceStore, to cue: ModelID) throws {
         try receive(
             store,
             #"{"type": "runtime", "seq": \#(store.runtimeSeq + 1), "changes": [{"type": "playhead", "#
-                + #""list": "\#(list.raw)", "cue": "\#(cue.raw)", "by": {"person": 9}}]}"#)
+                + #""list": "\#(list.raw)", "cue": "\#(cue.raw)", "rev": 1000, "by": {"person": 9}}]}"#)
     }
 
     func testLock3GoStartsTheCueTheOperatorSawStandingBy() async throws {
@@ -1121,39 +1133,44 @@ final class RemoteShowTests: XCTestCase {
         try booth.pressSpace()
         await assertEventually("the cue it saw") { host.store.cueStates[self.intro]?.state == .running }
         XCTAssertNotEqual(host.store.cueStates[act]?.state, .running)
-        XCTAssertEqual(booth.transports, [believed(intro)])
+        XCTAssertEqual(goes(booth), [intro])
         // A moment later the new one is seen, and GO is for that.
         remote.cueList.selectAsUser([intro])
         await assertEventually { host.store.engineHeads[self.list] == self.intro }
-        XCTAssertNotEqual(host.store.seenHead(list), intro)
+        XCTAssertNotEqual(sees(host.store), intro)
         clock += 0.4
-        XCTAssertEqual(host.store.seenHead(list), intro)
-        // Two GOs at once: the first names the cue seen, the second is for whatever comes after it.
+        XCTAssertEqual(sees(host.store), intro)
+        // Two GOs at once: the second is for what stands by after the first, by the number that went with.
         booth.wire.forgetSent()
         try booth.pressSpace()
         try booth.pressSpace()
         await assertEventually("both sent") { self.booth.transports.count == 2 }
-        XCTAssertEqual(booth.transports, [believed(intro), .go(list: list)])
+        XCTAssertEqual(goes(booth), [intro, nil])
+        let sent = booth.wire.sent.compactMap { message -> (UInt64, TransportAction)? in
+            if case .transport(let id, let action) = message { return (id, action) } else { return nil }
+        }
+        XCTAssertEqual(sent.last?.1, .goSeen(list: list, seen: .after(try XCTUnwrap(sent.first?.0))))
+        await assertEventually("the one after it went too") {
+            host.store.engineHeads[self.list] != self.act && host.store.engineHeads[self.list] != self.intro
+        }
     }
 
     func testLock4GoInARemoteWindowStartsTheCueChosenOrSeenThere() async throws {
         let (host, remote) = try await joined(control: true)
         _ = try chooseFollow(laptop)
         remote.cueList.selectAsUser([act])
-        XCTAssertEqual(remote.store.go(on: list, audition: false), believed(act), "on its way there")
+        XCTAssertEqual(remote.store.seen(list), .after(0), "on its way there")
         await assertEventually("its own move is back") { remote.store.engineHeads[self.list] == self.act }
         await remote.store.client.sendAndWait()
-        XCTAssertEqual(remote.store.go(on: list, audition: false), believed(act))
+        XCTAssertEqual(sees(remote.store), act)
         try moved(remote.store, to: intro)
         laptop.wire.forgetSent()
         try laptop.pressSpace()
-        await assertEventually("somebody else's is not known yet") {
-            self.laptop.transports == [self.believed(self.act)]
-        }
+        await assertEventually("somebody else's is not known yet") { self.goes(self.laptop) == [self.act] }
         XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
     }
 
-    func testLock5GoAfterQuickChoicesInARemoteWindowNamesTheLast() async throws {
+    func testLock5GoAfterQuickChoicesInARemoteWindowIsForTheLast() async throws {
         let (host, remote) = try await joined(control: true)
         _ = try chooseFollow(laptop)
         laptop.wire.forgetSent()
@@ -1161,7 +1178,7 @@ final class RemoteShowTests: XCTestCase {
         // Another person's move comes before any of them is answered.
         try moved(remote.store, to: intro)
         try laptop.pressSpace()
-        await assertEventually { self.laptop.transports.last == self.believed(self.act) }
+        await assertEventually { self.goes(self.laptop) == [nil] }
         await assertEventually("the last choice stood by") {
             host.store.engineHeads[self.list] != self.act && host.store.engineHeads[self.list] != self.intro
         }
@@ -1173,10 +1190,12 @@ final class RemoteShowTests: XCTestCase {
         let stands = try XCTUnwrap(host.store.engineHeads[list])
         try booth.pressSpace()
         await assertEventually("the news") { remote.store.engineHeads[self.list] != stands }
-        let next = remote.store.engineHeads[list]
+        // Moved on by hand as well, it was started all the same.
+        host.cueList.selectAsUser([act])
+        await assertEventually { host.store.engineHeads[self.list] == self.act }
         try laptop.pressSpace()
         await assertEventually("it is told") { self.refusal(remote) == loc("collab.refused.already_started") }
-        XCTAssertEqual(host.store.engineHeads[list], next, "the next one stays")
+        XCTAssertEqual(host.store.engineHeads[list], act, "the playhead stays")
         XCTAssertEqual(host.store.cueStates[stands]?.state, .running)
     }
 

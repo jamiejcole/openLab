@@ -329,13 +329,13 @@ impl Control {
 /// for a `batch`, which is one input per item.
 pub fn transport_input(action: TransportAction) -> Option<Input> {
     Some(match action {
-        TransportAction::Batch { .. } => return None,
+        // What becomes of a GO on what was seen is settled before (`seen.rs`).
+        TransportAction::Batch { .. } | TransportAction::GoSeen { .. } => return None,
         TransportAction::Go { list, audition } if audition => Input::AuditionGo { list },
         TransportAction::GoFrom {
             list,
             cue,
             audition,
-            ..
         } if audition => Input::AuditionGoFrom { list, cue },
         TransportAction::Start { cue, audition } if audition => Input::AuditionStart { cue },
         TransportAction::Preview { cue, audition } if audition => Input::AuditionPreview { cue },

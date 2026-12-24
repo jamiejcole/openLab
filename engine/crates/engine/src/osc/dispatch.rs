@@ -1041,7 +1041,6 @@ fn go(show: &dyn OscShow, args: &[OscType]) -> Resolved {
         list,
         cue,
         audition: false,
-        believed: false,
     })
 }
 

@@ -396,3 +396,30 @@ fn an_answer_is_as_long_as_what_was_asked_for() {
     let unknown = Err(ErrorCode::OutcomeUnknown);
     assert_eq!(r.told(), [(1, unknown), (2, Ok(())), (3, unknown)]);
 }
+
+/// A GO that comes after another request of its window's names it by the ticket it went with, though
+/// that is answered; one of another window's with the same id, and one never sent, are none.
+#[test]
+fn a_go_after_a_request_names_it_as_the_link_knows_it() {
+    let after = |ticket| TransportAction::GoSeen {
+        list: list(),
+        seen: Seen::After(RequestId(ticket)),
+        audition: false,
+    };
+    let mut r = rig();
+    r.request(1, Request::Snapshot);
+    r.transport(70, start(1));
+    r.transport(71, go());
+    assert_eq!(r.actions(), [start(1), go()]);
+    assert_eq!(asked_for(&mut r, RequestId(3)), 1);
+    r.transport(72, after(71));
+    r.transport(73, after(72));
+    assert_eq!(r.actions(), [after(3), after(4)]);
+    r.transport(74, after(70));
+    let (window, _answers) = reply_channel();
+    let own = std::mem::replace(&mut r.to, window);
+    r.transport(1, after(71));
+    r.to = own;
+    r.transport(75, after(1));
+    assert_eq!(r.actions(), [after(0), after(0), after(0)]);
+}

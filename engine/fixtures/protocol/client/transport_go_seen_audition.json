@@ -1,0 +1,12 @@
+{
+  "type": "transport",
+  "id": 302,
+  "action": {
+    "type": "go_seen",
+    "list": "00000000-0000-0000-0000-000000000001",
+    "seen": {
+      "after": 30
+    },
+    "audition": true
+  }
+}

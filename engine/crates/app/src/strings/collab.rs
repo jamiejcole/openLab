@@ -187,6 +187,9 @@ pub fn refused(body: &ErrorBody) -> Option<String> {
         ErrorCode::AlreadyStarted => {
             "Not started again: somebody else had just pressed GO for that cue."
         }
+        ErrorCode::GoOutdated => {
+            "Not started: the list changed as you pressed GO. See what stands by and press it again."
+        }
         ErrorCode::TooLate => "Not started: it reached the show computer too late.",
         ErrorCode::FileOutsideShow => {
             "Not changed: a file has to be in the show\u{2019}s own folder on the show computer."

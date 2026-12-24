@@ -164,6 +164,7 @@ fn the_copy_follows_the_active_list_and_the_auditions() {
     let playhead = |active| RuntimeChange::Playhead {
         list: list(),
         cue: Some(id(2)),
+        rev: 4,
         active,
         by: None,
     };

@@ -67,8 +67,6 @@ impl CueEngine {
         if let Err(reason) = self.go_on(list, cx.now, Route::Show, cx) {
             return ignored(reason, cx);
         }
-        // It moved the playhead as a hand does.
-        self.went.remove(&list);
         if let Some(playhead) = self.playheads.get_mut(&list) {
             playhead.last_go = Some(cx.now);
         }
@@ -97,11 +95,11 @@ impl CueEngine {
         if option == SecondTrigger::HardStopAndRestart {
             // With no protection against a repeat: the press this ends is the GO just made.
             self.list_second_trigger(model, option, cx);
-            if settings.armed && !model.is_cart() {
-                match self.go_on(list, cx.now, Route::Show, cx) {
-                    Ok(()) => drop(self.went.remove(&list)),
-                    Err(reason) => cx.out.push(Action::GoIgnored { list, reason }),
-                }
+            if settings.armed
+                && !model.is_cart()
+                && let Err(reason) = self.go_on(list, cx.now, Route::Show, cx)
+            {
+                cx.out.push(Action::GoIgnored { list, reason });
             }
             return;
         }

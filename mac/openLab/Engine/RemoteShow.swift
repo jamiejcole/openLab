@@ -114,20 +114,20 @@ struct Other: Equatable {
 struct UnseenHead: Equatable {
     /// How long a move counts as not seen: a hand on its way down to GO still comes down.
     static let seenAfter: TimeInterval = 0.3
-    /// The cue that stood by before; nil: none did.
+    /// The cue that stood by before (nil: none did), and the number of the change that put it there.
     let from: ModelID?
+    let since: UInt64
+    /// The number of the move.
+    let rev: UInt64
     var until: TimeInterval
-    var nr = 0
 }
 
 /// A move of a playhead, or a GO, that this app sent and is not known to be carried out.
 struct HeadAsked {
     let sent: Int
     let list: ModelID
-    /// The cue it puts the playhead on, where that is known.
-    let to: ModelID?
-    /// A move: the operator who made it needs to be told of no unseen one up to this.
-    let knows: Int?
+    /// A move: the operator who made it needs to be told of no change up to this.
+    let knows: UInt64?
     /// The runtime message that holds what it did.
     var answered: UInt64?
 }

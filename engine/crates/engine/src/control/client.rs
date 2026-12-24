@@ -863,31 +863,22 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
-                if let TransportAction::GoFrom {
-                    list,
-                    cue,
-                    audition,
-                    believed: true,
-                } = action
-                    && self.doc.model.engine().go_was_for(list, cue, audition)
-                {
-                    let text = "somebody had just pressed GO for that cue";
-                    fail(to, id, ErrorCode::AlreadyStarted, text);
-                    return Flow::Continue;
+                let list = action.head_of();
+                let done = self.press(action, to, now);
+                // A refused GO is one the next may come after, too.
+                if let Some(list) = list {
+                    self.note_head(list, id, to);
                 }
-                self.transport(action, now);
-                reply(
-                    to,
-                    ServerMessage::Result {
-                        id,
-                        outcome: Outcome::Ok(OkBody {
-                            revision: None,
-                            data: Some(ResultData::Transport {
-                                seq: self.doc.runtime_seq,
-                            }),
+                let outcome = match done {
+                    Ok(()) => Outcome::Ok(OkBody {
+                        revision: None,
+                        data: Some(ResultData::Transport {
+                            seq: self.doc.runtime_seq,
                         }),
-                    },
-                );
+                    }),
+                    Err(refused) => Outcome::Error(refused),
+                };
+                reply(to, ServerMessage::Result { id, outcome });
             }
             ClientMessage::Command {
                 id,

@@ -464,6 +464,7 @@ fn a_top_level_cue_deleted_unsignalled_is_counted_and_followed() {
             out.contains(&Action::PlayheadChanged {
                 list: CueListId(Uuid::from_u128(1)),
                 cue: Some(id(2)),
+                rev: 2,
             }),
             "{out:?}"
         );

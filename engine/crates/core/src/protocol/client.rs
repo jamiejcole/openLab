@@ -144,11 +144,16 @@ pub enum TransportAction {
         /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
         #[serde(default, skip_serializing_if = "is_false")]
         audition: bool,
-        /// `cue` is what its operator believes stands by, beside other people on the show
-        /// (NET-06): one that a GO was for already is refused (`already_started`). Absent: they
-        /// chose to go from it, however often.
+    },
+    /// An operator's GO on what they saw standing by, which other people may have changed since:
+    /// that cue starts wherever the playhead is by now, and nothing does if a GO was for it since
+    /// (`already_started`) or it cannot be told any more (`go_outdated`).
+    GoSeen {
+        list: CueListId,
+        seen: Seen,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
         #[serde(default, skip_serializing_if = "is_false")]
-        believed: bool,
+        audition: bool,
     },
     /// Stops every cue and preview at once (`Input::StopAll`).
     StopAll,
@@ -269,6 +274,17 @@ pub enum TransportAction {
     },
 }
 
+/// What the operator who pressed GO saw standing by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Seen {
+    /// This cue (`null`: none), put there by the playhead change of this number.
+    At { cue: Option<CueId>, rev: u64 },
+    /// What stood by once the engine had carried out this request of the same connection, a GO, a
+    /// step or a move on the same list: its answer has not come yet.
+    After(RequestId),
+}
+
 /// Most actions one `batch` carries: far above any real selection, and every item fits well
 /// inside [`MAX_CLIENT_FRAME_BYTES`] at this count.
 pub const MAX_BATCH_ACTIONS: usize = 4096;
@@ -292,6 +308,7 @@ impl TransportAction {
             Self::Go { .. }
             | Self::Panic
             | Self::GoFrom { .. }
+            | Self::GoSeen { .. }
             | Self::StopAll
             | Self::HardStopAll
             | Self::PauseAll
@@ -312,12 +329,30 @@ impl TransportAction {
         }
     }
 
+    /// The list whose playhead the action is about: a GO, a step or a move.
+    pub fn head_of(&self) -> Option<CueListId> {
+        match self {
+            Self::Go { list, .. }
+            | Self::GoFrom { list, .. }
+            | Self::GoSeen { list, .. }
+            | Self::StartList { list }
+            | Self::SetPlayhead { list, .. }
+            | Self::SetPlayheadByNumber { list, .. }
+            | Self::PlayheadNext { list }
+            | Self::PlayheadPrevious { list }
+            | Self::PlayheadNextSequence { list }
+            | Self::PlayheadPreviousSequence { list } => Some(*list),
+            _ => None,
+        }
+    }
+
     /// Whether the action, or an item of a batch, asks for the audition outputs. One the engine
     /// cannot audition must not start in the show instead.
     pub fn auditions(&self) -> bool {
         match self {
             Self::Go { audition, .. }
             | Self::GoFrom { audition, .. }
+            | Self::GoSeen { audition, .. }
             | Self::Start { audition, .. }
             | Self::Preview { audition, .. } => *audition,
             // A batch in a batch is refused by `validate`, so this goes one deep.

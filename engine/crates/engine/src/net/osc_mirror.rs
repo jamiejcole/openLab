@@ -1049,6 +1049,7 @@ mod tests {
             playheads: vec![PlayheadEntry {
                 list: list_id(),
                 cue: Some(cue_id(1)),
+                rev: 1,
             }],
             active_list: Some(list_id()),
             previewing: vec![],
@@ -1224,6 +1225,7 @@ mod tests {
         let head = |cue| RuntimeChange::Playhead {
             list: list_id(),
             cue,
+            rev: 1,
             active: true,
             by: None,
         };
@@ -1294,6 +1296,7 @@ mod tests {
         let head = RuntimeChange::Playhead {
             list: list_id(),
             cue: Some(cue_id(2)),
+            rev: 1,
             active: true,
             by: None,
         };
@@ -1402,6 +1405,7 @@ mod tests {
             &[RuntimeChange::Playhead {
                 list: second,
                 cue: Some(cue_id(20)),
+                rev: 1,
                 active: true,
                 by: None,
             }],
@@ -1437,6 +1441,7 @@ mod tests {
         let head = |list, cue, active| RuntimeChange::Playhead {
             list,
             cue,
+            rev: 1,
             active,
             by: None,
         };

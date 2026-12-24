@@ -1366,8 +1366,8 @@ impl App {
         }
     }
 
-    /// Beside other people a GO says which cue its operator believes stands by, as somebody else
-    /// may have moved the playhead, or pressed GO, as they did.
+    /// Beside other people a GO says what its operator saw standing by, as somebody else may have
+    /// moved the playhead, or pressed GO, as they did.
     fn as_seen(
         &self,
         key: DocKey,
@@ -1382,10 +1382,14 @@ impl App {
             return messages;
         }
         let names = |message| match message {
-            TransportAction::Go { list, audition } => doc.store.go_as(list, audition, now),
-            message => Some(message),
+            TransportAction::Go { list, audition } => TransportAction::GoSeen {
+                list,
+                seen: doc.store.seen(list, now),
+                audition,
+            },
+            message => message,
         };
-        messages.into_iter().filter_map(names).collect()
+        messages.into_iter().map(names).collect()
     }
 
     /// The commands that change only what the window shows.

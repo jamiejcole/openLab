@@ -358,6 +358,6 @@ extension AppController {
             return runAll(cueList.selectedIDs().map { .start(cue: $0, audition: audition) }, on: store)
         }
         guard let list = target ?? wc.goTarget(from: cueList) else { return Task {} }
-        return runAll(store.go(on: list, audition: audition).map { [$0] } ?? [], on: store)
+        return runAll([store.go(on: list, audition: audition)], on: store)
     }
 }

@@ -802,9 +802,17 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .runtime(_, let changes) = try ServerMessage.decode(try Fixtures.text("server", "runtime"))
         else { return XCTFail("runtime") }
         let movers = changes.compactMap { change -> HeadMover?? in
-            if case .playhead(_, _, _, let by) = change { return .some(by) } else { return nil }
+            if case .playhead(_, _, let rev, _, let by) = change, rev == 9 { return .some(by) } else { return nil }
         }
         XCTAssertEqual(movers, [.you, .person(3)])
+        guard case .transport(_, .goSeen(_, .at(let cue?, let rev), false)) = try JSONDecoder().decode(
+            ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen").utf8)),
+            case .transport(_, .goSeen(_, .after(let request), true)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen_audition").utf8))
+        else { return XCTFail("go_seen") }
+        XCTAssertEqual(cue, ModelID("00000000-0000-0000-0000-00000000000a"))
+        XCTAssertEqual(rev, 7)
+        XCTAssertEqual(request, 30)
         guard case .remoteShow(let shown) = try ServerMessage.decode(try Fixtures.text("server", "remote_show"))
         else { return XCTFail("remote_show") }
         XCTAssertEqual(shown.given, CollabRights(view: true, edit: true, control: true))

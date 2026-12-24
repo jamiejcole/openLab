@@ -736,7 +736,7 @@ impl Client {
     ) -> bool {
         self.next_id += 1;
         let id = RequestId(self.next_id);
-        let message = message(id);
+        let mut message = message(id);
         let doc = self.docs.iter().find(|d| d.conn == conn);
         let remote = doc.is_some_and(Doc::is_remote);
         if !may(doc, &message) {
@@ -771,6 +771,11 @@ impl Client {
         } else {
             None
         };
+        if let ClientMessage::Transport { action, .. } = &mut message
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            doc.store.head_request(action, id);
+        }
         given.call.0.borrow_mut().id = Some(id);
         self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(

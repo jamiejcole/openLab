@@ -952,10 +952,12 @@ pub enum Action {
         tailing: bool,
         at: SampleTime,
     },
-    /// The list's standing-by cue (CL-06) changed; `None` = past the end or an empty list.
+    /// The list's standing-by cue (CL-06) changed, or a GO was made that left it; `None` = past
+    /// the end or an empty list. `rev` counts these, over all lists of the workspace.
     PlayheadChanged {
         list: CueListId,
         cue: Option<CueId>,
+        rev: u64,
     },
     GoIgnored {
         list: CueListId,
@@ -1146,6 +1148,19 @@ pub enum Action {
         next: Option<CueId>,
     },
     Warning(EngineWarning),
+}
+
+/// What becomes of a GO by somebody who says what they saw stand by (`CueEngine::head_seen`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadSeen {
+    /// It stands by, or nothing does and they saw that: a plain GO.
+    StandsBy,
+    /// Somebody moved the playhead: a GO from that cue.
+    Elsewhere(CueId),
+    /// A GO was for that cue since: nothing starts.
+    Started,
+    /// It cannot be gone to, or too much came since: nothing starts.
+    Outdated,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

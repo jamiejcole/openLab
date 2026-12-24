@@ -58,6 +58,7 @@ mod prime;
 mod qlab;
 mod reports;
 pub mod runner;
+mod seen;
 mod stages;
 mod templates;
 mod tick;
@@ -800,6 +801,8 @@ struct Doc {
     guest_acts: Option<openlab_core::GuestId>,
     /// Whose action is being carried out, for the playheads it moves.
     mover: Option<openlab_core::protocol::Mover>,
+    /// Where the latest GOs, steps and moves left their playheads.
+    heads_left: seen::HeadsLeft,
     /// What the show computer's window has selected, and what the others were told (NET-06).
     selections: guests::selections::Selections,
     /// Lists whose trigger was told to clash with a workspace control, once each.
@@ -1599,6 +1602,7 @@ impl Doc {
             active_list: main_list,
             guest_acts: None,
             mover: None,
+            heads_left: seen::HeadsLeft::default(),
             selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
@@ -1692,6 +1696,7 @@ impl Doc {
                 .map(|l| PlayheadEntry {
                     list: l.id,
                     cue: self.model.engine().playhead(l.id),
+                    rev: self.model.engine().head(l.id).map_or(0, |(_, rev)| rev),
                 })
                 .collect(),
             active_list: self.active_list,

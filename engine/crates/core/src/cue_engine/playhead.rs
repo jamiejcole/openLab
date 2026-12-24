@@ -5,7 +5,7 @@
 //! As in QLab 5 the playhead can stand on any cue of its list, at any depth. Its positions, in
 //! list order, are the cues depth-first (a group, then its children).
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use crate::cue::{ContinueMode, Cue, CueKind, GroupMode};
 use crate::cue_index::{CueContainer, CueIndex};
@@ -28,6 +28,46 @@ pub(super) struct Playhead {
     pub around: Vec<CueId>,
     /// The last GO accepted on the list, or start of the list (`list_start.rs`).
     pub last_go: Option<super::time::SampleTime>,
+    /// The number of its last change ([`Action::PlayheadChanged`](super::types::Action)).
+    pub rev: u64,
+    pub gone: Gone,
+}
+
+/// Most GOs of one list that are remembered: no press is later than that.
+const MOST_GONE: usize = 256;
+
+/// The cues that GOs of a list were for, each with the change of the playhead that GO made.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Gone {
+    /// The latest last; `true`: an audition's.
+    goes: VecDeque<(u64, CueId, bool)>,
+    /// Of what came before this change nothing is known here.
+    from: u64,
+}
+
+impl Gone {
+    /// Nothing is known of what was before change `from`.
+    pub fn since(from: u64) -> Self {
+        Self {
+            goes: VecDeque::new(),
+            from,
+        }
+    }
+
+    pub fn add(&mut self, rev: u64, cue: CueId, audition: bool) {
+        if self.goes.len() >= MOST_GONE
+            && let Some((rev, ..)) = self.goes.pop_front()
+        {
+            self.from = rev;
+        }
+        self.goes.push_back((rev, cue, audition));
+    }
+
+    /// Whether a GO was for `cue` after change `rev`; `None`: that is too long ago to say.
+    pub fn after(&self, rev: u64, cue: CueId, audition: bool) -> Option<bool> {
+        let was = |go: &(u64, CueId, bool)| go.0 > rev && (go.1, go.2) == (cue, audition);
+        (rev >= self.from).then(|| self.goes.iter().any(was))
+    }
 }
 
 /// What an edit did around a playhead whose positions the cue index holds, read from the index
@@ -55,6 +95,8 @@ impl Playhead {
             followed: None,
             around: Vec::new(),
             last_go: None,
+            rev: 0,
+            gone: Gone::default(),
         }
     }
 
@@ -463,6 +505,8 @@ mod follow_tests {
             followed: None,
             around: Vec::new(),
             last_go: None,
+            rev: 0,
+            gone: Gone::default(),
         }
     }
 
