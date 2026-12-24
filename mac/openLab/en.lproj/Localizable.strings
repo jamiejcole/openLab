@@ -631,7 +631,8 @@
 "keymap.action.edit_post_wait" = "Edit post-wait";
 "keymap.action.cycle_continue" = "Continue mode";
 "keymap.action.toggle_flag" = "Flag or unflag";
-"keymap.action.cycle_target_type" = "Switch target type";
+"keymap.action.cycle_target_type" = "Target type";
+"keymap.action.pause_resume_selected" = "Pause/Resume Selected";
 "cuelist.target.noPatch" = "No output patch to aim at: add one in Workspace Settings > Audio.";
 "settings.tab.audio" = "Audio";
 "settings.tab.osc" = "OSC";

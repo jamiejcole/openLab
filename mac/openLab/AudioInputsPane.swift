@@ -189,6 +189,7 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate {
             name.stringValue = title
             name.identifier = NSUserInterfaceItemIdentifier(patch.id.raw)
             name.setAX("\(Self.id)-name-\(n)", label: "\(title), \(loc("settings.inputs.col.name"))")
+            name.placeholderString = loc("settings.audio.untitledPatch")
             name.widthAnchor.constraint(equalToConstant: 180).isActive = true
             let popup = NSPopUpButton(frame: .zero, pullsDown: false)
             popup.target = self

@@ -43,16 +43,18 @@ extension WorkspaceSettingsWindowController {
         let columns = NSStackView(views: [workspace, editing])
         columns.orientation = .horizontal
         columns.alignment = .top
-        columns.distribution = .fillEqually
+        columns.distribution = .fill
         columns.spacing = 12
-        // The two columns share the pane equally whatever their contents would ask for.
-        workspace.widthAnchor.constraint(equalTo: editing.widthAnchor).isActive = true
+        // The workspace actions have the longer names: their column takes more of the pane, so each
+        // name in either fits one line at the least window.
+        workspace.widthAnchor.constraint(equalTo: editing.widthAnchor, constant: Self.longNameExtra).isActive = true
         for row in escape { row.widthAnchor.constraint(equalTo: workspace.widthAnchor).isActive = true }
         columns.setAX(AX.settingsKeys)
         return columns
     }
 
-    static let keyFieldWidth: CGFloat = 84
+    static let keyFieldWidth: CGFloat = 76
+    static let longNameExtra: CGFloat = 46
 
     private func keyRow(_ key: WorkspaceKey) -> NSView {
         let title = loc(key.titleKey)
@@ -79,9 +81,12 @@ extension WorkspaceSettingsWindowController {
 
         let capture = NSButton(
             title: loc("settings.keys.capture"), target: self, action: #selector(keyCaptureClicked(_:)))
-        let clear = NSButton(title: loc("settings.keys.clear"), target: self, action: #selector(keyClearClicked(_:)))
+        let clear = CentredImageButton(title: "", target: self, action: #selector(keyClearClicked(_:)))
+        clear.image = Icon.fieldClear.image(loc("settings.keys.clear"), compact: true)
+        clear.isBordered = false
+        clear.imagePosition = .imageOnly
+        clear.toolTip = String(format: loc("settings.keys.clearKey"), title)
         for button in [capture, clear] {
-            button.bezelStyle = .roundRect
             button.controlSize = .small
             button.font = .systemFont(ofSize: 11)
             button.identifier = NSUserInterfaceItemIdentifier(key.rawValue)
@@ -92,6 +97,7 @@ extension WorkspaceSettingsWindowController {
             "\(AX.settingsKeys)-capture-\(key.rawValue)", label: String(format: loc("settings.keys.captureKey"), title))
         clear.setAX(
             "\(AX.settingsKeys)-clear-\(key.rawValue)", label: String(format: loc("settings.keys.clearKey"), title))
+        capture.bezelStyle = .roundRect
         // A pushed Capture button is the one whose field waits for a key.
         capture.setButtonType(.pushOnPushOff)
         capture.holdWidth(for: [loc("settings.keys.capture"), loc("settings.keys.waiting")])
@@ -190,4 +196,11 @@ extension WorkspaceSettingsWindowController {
             render()
         }
     }
+}
+
+/// A button of a picture alone in a row aligned on its text's baseline: without one of its own it
+/// would sit on that line, above the row's middle.
+final class CentredImageButton: NSButton {
+    override var firstBaselineOffsetFromTop: CGFloat { bounds.height / 2 }
+    override var lastBaselineOffsetFromBottom: CGFloat { bounds.height / 2 }
 }

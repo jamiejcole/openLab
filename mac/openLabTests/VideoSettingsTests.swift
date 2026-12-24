@@ -946,6 +946,27 @@ final class VideoSettingsTests: XCTestCase {
         XCTAssertGreaterThan(right, pane.scroll.contentView.bounds.width - 40, "the table takes the page's width")
     }
 
+    /// At the least window size route names that start alike still read apart: each is drawn whole.
+    func testShortRouteNamesReadWholeAtTheLeastSize() async throws {
+        let names = ["Main left", "Main right", "Main rear"]
+        let (_, sc) = try await openRouted(
+            routes: [(route1, names[0], 1920, 1080), (route2, names[1], 1280, 720), (stageB, names[2], 1280, 720)],
+            width: 1920, regions: [(regionA, route1, 0, 1920)])
+        let window = try XCTUnwrap(sc.window)
+        sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let pane = sc.videoRoutingPane
+        await settled(sc) { pane.nameFields.count == 3 }
+        window.contentView?.layoutSubtreeIfNeeded()
+        for (field, name) in zip(pane.nameFields, names) {
+            XCTAssertEqual(field.stringValue, name)
+            let needed = try XCTUnwrap(field.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100))
+            XCTAssertLessThanOrEqual(needed.width, field.frame.width, "\(name) is cut")
+        }
+    }
+
     // MARK: Output routes and stage regions (#813)
 
     private let route1 = "00000000-0000-0000-0000-00000000b001"
@@ -1028,6 +1049,23 @@ final class VideoSettingsTests: XCTestCase {
 
     /// At the stage editor's least width the route column holds a few letters: the two routes' menus
     /// still draw differently. With room for the whole title nothing is cut.
+    /// AppKit gives a title it is about to cut a frame as much as a fraction of a point narrower than
+    /// the title: that one is cut in the middle too, and one whose frame holds it is left whole.
+    func testARouteTitleAFractionWiderThanItsFrameIsCutInTheMiddle() {
+        let cell = MiddleCutPopUpCell(textCell: "", pullsDown: false)
+        let title = NSAttributedString(
+            string: "Output (1920 × 1111)", attributes: [.font: NSFont.systemFont(ofSize: 11)])
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 22))
+        let image = NSImage(size: view.frame.size)
+        image.lockFocus()
+        defer { image.unlockFocus() }
+        let width = title.size().width
+        for (room, whole) in [(width + 1, true), (width, true), (width - 0.5, false)] {
+            _ = cell.drawTitle(title, withFrame: NSRect(x: 0, y: 0, width: room, height: 16), in: view)
+            XCTAssertEqual(cell.drawnTitle == title.string, whole, "\(room - width) pt to spare: \(cell.drawnTitle)")
+        }
+    }
+
     func testTheStageEditorsRouteMenusReadApartAtItsLeastWidth() async throws {
         let (_, sc) = try await openG4()
         let editor = sc.openStageEditor(ModelID(stageA))

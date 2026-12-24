@@ -1,0 +1,14 @@
+{
+  "about": "The Audio page at the settings window's least size: the patch's name read whole, a long name, a name emptied (the field says it is untitled), and the inspector's patch menu of that unnamed patch.",
+  "show": "Demo",
+  "steps": [
+    {"focus": "settings"},
+    {"resize": [808, 552]},
+    {"tab": "audio"},
+    {"shot": "least"},
+    {"type": "settings-patch-name-1", "text": "Main Left and Right"},
+    {"shot": "long-name"},
+    {"type": "settings-patch-name-1", "text": ""},
+    {"shot": "no-name"}
+  ]
+}

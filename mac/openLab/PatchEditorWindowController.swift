@@ -183,6 +183,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     private func buildContent() -> NSView {
         nameField.setAX(AX.patchEditorName, label: loc("patchEditor.name"))
         nameField.delegate = self
+        nameField.placeholderString = loc("settings.audio.untitledPatch")
         nameField.lineBreakMode = .byTruncatingTail
         nameField.cell?.usesSingleLineMode = true
         nameField.widthAnchor.constraint(equalToConstant: 160).isActive = true

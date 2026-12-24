@@ -243,6 +243,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     nonisolated static let guidesWidth: CGFloat = 78
     nonisolated static let leastDisplayWidth: CGFloat = 120
     static let mostDisplayWidth: CGFloat = 260
+    /// What the name column keeps before the display column grows past its least: enough for a name
+    /// of two or three words, so routes named alike at the start still read apart.
+    static let comfortName: CGFloat = 120
     static let columnSpacing: CGFloat = 5
     /// Between the table's edge and its rows.
     static let inset: CGFloat = 6
@@ -393,9 +396,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     /// display beside it, so a display's name reads whole at the window's least size.
     private var leastName: CGFloat { section == .routing ? 74 : Col.name.width }
 
-    /// Shares what the table's width leaves after the fixed columns: the display column first
-    /// (so a display's name and "not connected" read whole), then the name, in the titles and the
-    /// rows alike.
+    /// Shares what the table's width leaves after the fixed columns, in the titles and the rows alike:
+    /// the name up to `comfortName`, then the display column (so a display's name and "not connected"
+    /// read whole) up to its most, then the name again.
     func fitColumns() {
         let wide = wideIndex
         let nameIndex = nameIndex
@@ -407,7 +410,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         let display: CGFloat
         let name: CGFloat
         if wide != nil {
-            display = min(Self.mostDisplayWidth, max(Self.leastDisplayWidth, spare - leastName))
+            let kept = max(leastName, min(Self.comfortName, spare - Self.leastDisplayWidth))
+            display = min(Self.mostDisplayWidth, max(Self.leastDisplayWidth, spare - kept))
             // The name takes all the rest, so a wide window shows a long name whole.
             name = max(leastName, spare - display)
         } else {
