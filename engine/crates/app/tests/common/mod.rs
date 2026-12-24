@@ -1199,11 +1199,21 @@ impl Drop for PausedEngine {
 /// Stops every thread of process `pid`, or lets them go on. Whether it could.
 #[cfg(not(windows))]
 fn hold(pid: u32, stop: bool) -> bool {
+    let pid = pid.to_string();
     let signal = if stop { "-STOP" } else { "-CONT" };
-    std::process::Command::new("kill")
-        .args([signal, &pid.to_string()])
+    let sent = std::process::Command::new("kill")
+        .args([signal, &pid])
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    // The signal is on its way when `kill` returns: on a busy computer the process runs on a while,
+    // and would answer what it is not to have read.
+    let stopped = || {
+        std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &pid])
+            .output()
+            .is_ok_and(|out| out.stdout.trim_ascii().starts_with(b"T"))
+    };
+    sent && (!stop || (0..WAITS).any(|_| stopped()))
 }
 
 #[cfg(windows)]

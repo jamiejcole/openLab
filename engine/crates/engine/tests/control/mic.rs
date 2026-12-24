@@ -935,64 +935,82 @@ fn counts(x: &[f32], what: &str) {
 /// slower than the output's, for minutes, is followed by a resampling that holds the delay
 /// steady: no gap, no dropped or repeated audio, a delay within the input's and output's
 /// buffers that does not grow, and a sine through it with no step (QLab 5 manual p. 187).
-#[test]
-fn different_input_and_output_devices_drift_without_a_click() {
-    for ppm in [100i64, -100, 2000, -2000] {
-        for callback in [BLOCK as usize, 48, 160] {
-            let what = format!("{ppm} ppm, input callbacks of {callback}");
-            let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
-            // Not a whole number of cycles in any callback or block, so a callback or block
-            // dropped or written twice steps the sine.
-            r.signal = Signal::SineAndCounter(210.0);
-            r.clock.insert(DEVICE.to_owned(), (ppm, callback));
-            go(&mut r.s);
-            r.run(2 * SECOND);
-            let start = r.s.channel(0).len();
-            // Each 2 s: the most it lagged in any block, and how far behind it was on average
-            // (what the drift moves; the lag within a cycle of the two callbacks swings by
-            // a callback and a block whatever the drift).
-            let (mut most, mut means) = (0.0f64, Vec::new());
-            for _ in 0..90 {
-                let mut sum = 0.0;
-                for _ in 0..2 * SECOND / BLOCK {
-                    r.run(BLOCK);
-                    let d = delay(&r);
-                    assert!(d > 0.0, "{what}: ahead of its input");
-                    most = most.max(d);
-                    sum += d;
-                }
-                means.push(sum / (2 * SECOND / BLOCK) as f64);
+/// A test for each clock: in one they held up the whole binary for minutes in a debug build.
+fn drifts_without_a_click(ppm: i64) {
+    for callback in [BLOCK as usize, 48, 160] {
+        let what = format!("{ppm} ppm, input callbacks of {callback}");
+        let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
+        // Not a whole number of cycles in any callback or block, so a callback or block
+        // dropped or written twice steps the sine.
+        r.signal = Signal::SineAndCounter(210.0);
+        r.clock.insert(DEVICE.to_owned(), (ppm, callback));
+        go(&mut r.s);
+        r.run(2 * SECOND);
+        let start = r.s.channel(0).len();
+        // Each 2 s: the most it lagged in any block, and how far behind it was on average
+        // (what the drift moves; the lag within a cycle of the two callbacks swings by
+        // a callback and a block whatever the drift).
+        let (mut most, mut means) = (0.0f64, Vec::new());
+        for _ in 0..90 {
+            let mut sum = 0.0;
+            for _ in 0..2 * SECOND / BLOCK {
+                r.run(BLOCK);
+                let d = delay(&r);
+                assert!(d > 0.0, "{what}: ahead of its input");
+                most = most.max(d);
+                sum += d;
             }
-            r.inputs.advance(Duration::from_secs(2));
-            r.settle();
-            assert_eq!(r.state(1), CueState::Running, "{what}");
-            smooth(&r.s.channel(0)[start..], 210.0, &what);
-            counts(&r.s.channel(1)[start..], &what);
-            // After the first 10 s, while the correction learns the drift.
-            let settled = &means[5..];
-            let high = settled.iter().copied().fold(f64::MIN, f64::max);
-            let low = settled.iter().copied().fold(f64::MAX, f64::min);
-            assert!(
-                most <= bound(callback) && high - low <= swing(callback),
-                "{what}: at most {most}, on average {low}..{high}"
-            );
-            // The last minute is no further behind than the minute before.
-            let (before, last) = (&means[30..60], &means[60..]);
-            let before_most = before.iter().copied().fold(f64::MIN, f64::max);
-            let last_most = last.iter().copied().fold(f64::MIN, f64::max);
-            assert!(
-                last_most <= before_most + BLOCK as f64 / 2.0,
-                "{what}: the delay grows: {before:?} then {last:?}"
-            );
-            assert!(
-                !r.device_log()
-                    .iter()
-                    .any(|l| l.contains("dropped") || l.contains("repeated")),
-                "{what}: {:?}",
-                r.device_log()
-            );
+            means.push(sum / (2 * SECOND / BLOCK) as f64);
         }
+        r.inputs.advance(Duration::from_secs(2));
+        r.settle();
+        assert_eq!(r.state(1), CueState::Running, "{what}");
+        smooth(&r.s.channel(0)[start..], 210.0, &what);
+        counts(&r.s.channel(1)[start..], &what);
+        // After the first 10 s, while the correction learns the drift.
+        let settled = &means[5..];
+        let high = settled.iter().copied().fold(f64::MIN, f64::max);
+        let low = settled.iter().copied().fold(f64::MAX, f64::min);
+        assert!(
+            most <= bound(callback) && high - low <= swing(callback),
+            "{what}: at most {most}, on average {low}..{high}"
+        );
+        // The last minute is no further behind than the minute before.
+        let (before, last) = (&means[30..60], &means[60..]);
+        let before_most = before.iter().copied().fold(f64::MIN, f64::max);
+        let last_most = last.iter().copied().fold(f64::MIN, f64::max);
+        assert!(
+            last_most <= before_most + BLOCK as f64 / 2.0,
+            "{what}: the delay grows: {before:?} then {last:?}"
+        );
+        assert!(
+            !r.device_log()
+                .iter()
+                .any(|l| l.contains("dropped") || l.contains("repeated")),
+            "{what}: {:?}",
+            r.device_log()
+        );
     }
+}
+
+#[test]
+fn an_input_clock_a_little_faster_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(100);
+}
+
+#[test]
+fn an_input_clock_a_little_slower_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(-100);
+}
+
+#[test]
+fn an_input_clock_much_faster_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(2_000);
+}
+
+#[test]
+fn an_input_clock_much_slower_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(-2_000);
 }
 
 /// An input patch edited while the cue plays: the cue moves to the new input at once and plays

@@ -135,7 +135,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Backstop: a hung test fails the job instead of holding the runner for hours (arm64 also
     # builds and runs the release suite). More than its longest two step limits and the cache's together.
-    timeout-minutes: 100
+    timeout-minutes: 115
     defaults:
       run:
         working-directory: engine
@@ -165,8 +165,11 @@ jobs:
       # The video crate's tests run beside this job, on machines of their own: `video-mac` (a hosted
       # macOS VM bears only so many movies opened, #751) and `video-windows`
       # (they need Media Foundation installed and take about 12 minutes).
+      # A slow Intel VM without its cache (a changed Cargo.lock) built for 14.5 minutes and was cut off at 45
+      # after 30.7 minutes of tests, with none hung (2026-12-24; 9 and 22 the day before). The tests have
+      # been made cheaper since, by about a third on Linux; the rest is that build and that VM.
       - run: ../scripts/rust-checks.sh test-no-video
-        timeout-minutes: 45
+        timeout-minutes: 60
       # Release builds skip debug-only checks (the cue engine's full model check on every call,
       # debug_assert!s) and optimise differently, so the suite also runs as shipped. In this job
       # rather than a separate one: it reuses the job's checkout, toolchain and cache, and runs on

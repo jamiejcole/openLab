@@ -1266,12 +1266,13 @@ fn garbage_is_an_error() {
 fn every_truncation_is_an_error() {
     // The full text minus its trailing newline is still complete; everything shorter is not.
     let complete = EXAMPLE.trim_end();
-    for (end, _) in complete.char_indices() {
+    let ends: Vec<_> = complete.char_indices().map(|(end, _)| end).collect();
+    on_every_processor(&ends, |&end| {
         assert!(
             load_show(&complete[..end]).is_err(),
             "prefix of {end} bytes loaded"
         );
-    }
+    });
 }
 
 #[test]
