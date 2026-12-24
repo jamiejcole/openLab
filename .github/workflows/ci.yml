@@ -135,7 +135,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Backstop: a hung test fails the job instead of holding the runner for hours (arm64 also
     # builds and runs the release suite). More than its longest two step limits and the cache's together.
-    timeout-minutes: 90
+    timeout-minutes: 100
     defaults:
       run:
         working-directory: engine
