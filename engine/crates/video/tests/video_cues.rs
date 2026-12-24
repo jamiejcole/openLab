@@ -16834,6 +16834,239 @@ fn a_fade_moves_an_effect_over_time_and_an_edit_is_seen_while_it_plays() {
     expect_state(&s, 1, CueState::Running, "through it all");
 }
 
+/// A Fade of `seconds` that takes number `key` of effect 1 (`kind`) of cue `target` to `to`.
+fn effect_fade(n: u128, target: u128, seconds: f64, kind: &str, key: &str, to: f64) -> Cue {
+    let linear = openlab_core::FadeCurve::Linear;
+    let mode = openlab_core::FadeMode::Absolute;
+    let mut fade = picture_fade(n, target, seconds, linear, mode, |_| {});
+    let id = Uuid::from_u128(1);
+    let params = json!({ (key): to });
+    let entry = json!({ "id": id, "kind": kind, "on": true, "params": params, "fade": [key] });
+    if let CueKind::Fade {
+        picture_effects, ..
+    } = &mut fade.kind
+    {
+        **picture_effects = serde_json::from_value(json!([entry])).unwrap();
+    }
+    fade
+}
+
+/// Number `param` of effect 1 of cue `n` dragged to `value`, and the 10 ms it gets there in.
+fn drag_effect(s: &mut OfflineShow, n: u128, param: &str, value: f64) {
+    let edit = openlab_core::EffectEdit::SetParam {
+        id: openlab_core::EffectId(Uuid::from_u128(1)),
+        param: param.into(),
+        value: openlab_core::ParamValue::Number(value),
+    };
+    let property = openlab_core::CueProperty::EditEffects {
+        list: openlab_core::Medium::Picture,
+        edit,
+    };
+    let id = id(n);
+    edited(s, openlab_core::Command::SetCueProperty { id, property });
+    s.run(samples(0.05));
+}
+
+/// Waits until what draws effects is there: cue 90, an inverted card, is seen as one.
+fn effects_are_drawn(s: &mut OfflineShow, inverted: &Cue) {
+    start(s, 90);
+    s.run(samples(0.1));
+    let want = worked(inverted, &QUADRANT_COLOURS, &quadrants(), None);
+    becomes(s, &quadrants(), &want, "inverted");
+    stop_at_once(s, 90);
+}
+
+/// Cue 90 for [`effects_are_drawn`].
+fn inverted_card(card: &Path) -> Cue {
+    let look = json!({ "picture_effects": [effect(1, "invert", json!({}))] });
+    looking(90, card, 900, look)
+}
+
+/// Checklist 19 (blur) of the video effects: a cue plays with a blur at 0 and is exactly as sharp
+/// as without it; the radius is raised and it softens more with each step, the same on two
+/// displays and on the monitor; a Fade back to 0 ends exactly sharp.
+#[test]
+fn checklist_19_blur_raised_from_0_softens_alike_on_every_output_and_a_fade_to_0_ends_sharp() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let own = json!({ "picture_effects": [effect(1, "blur", json!({ "radius": 0.0 }))] });
+    let mut ws = split_workspace(vec![
+        looking(1, &card, 500, own),
+        looking(2, &card, 500, json!({})),
+        effect_fade(3, 1, 1.0, "blur", "radius", 0.0),
+        inverted_card(&card),
+    ]);
+    let inverted = ws.cue_lists[0].cues[3].clone();
+    // Both displays show the whole stage.
+    let both = [(0, 1920, Some(1)), (0, 1920, Some(2))];
+    ws.stages = vec![regioned_stage(1920, &both)];
+    let mut s = routed_show(ws, "V1:1920x1080,V2:1280x720", &[(1, "V1"), (2, "V2")]);
+    set_monitor(&mut s, stage_id(), true);
+    effects_are_drawn(&mut s, &inverted);
+    // Red beside green, nearer and nearer to the edge between them, then the middles.
+    let mut points: Vec<[f32; 2]> = (1..=8).map(|i| [0.5 - i as f32 * 0.008, 0.33]).collect();
+    points.extend(quadrants());
+    start(&mut s, 2);
+    s.run(samples(0.1));
+    let sharp = colours(&mut s, &points);
+    stop_at_once(&mut s, 2);
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    assert_eq!(colours(&mut s, &points), sharp, "at radius 0");
+    let mut before = sharp.clone();
+    for radius in [2.0, 4.0, 7.0, 11.0, 16.0] {
+        drag_effect(&mut s, 1, "radius", radius);
+        let now = colours(&mut s, &points);
+        // Green comes into the red, evenly from the edge out.
+        let green: Vec<u8> = now.iter().take(8).map(|[_, g, ..]| *g).collect();
+        assert!(green.is_sorted_by(|a, b| a >= b), "{radius}: {green:?}");
+        let more = (now.iter().zip(&before).take(8)).all(|(n, b)| n[1] >= b[1]);
+        assert!(
+            more && now[0][1] > before[0][1].min(100),
+            "{radius}: {now:?}"
+        );
+        for (what, shown) in [
+            ("V1", display_shows(&mut s, "V1", &points).1),
+            ("V2", display_shows(&mut s, "V2", &points).1),
+            ("the monitor", monitor_shows(&mut s, stage_id(), &points).1),
+        ] {
+            let alike =
+                |(a, b): (&[u8; 4], &[u8; 4])| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 12);
+            assert!(
+                shown.iter().zip(&now).all(alike),
+                "{what}: {shown:?}, not {now:?}"
+            );
+        }
+        before = now;
+    }
+    let at = start(&mut s, 3);
+    run_to(&mut s, at + samples(0.5));
+    let half = colours(&mut s, &points);
+    assert!(half[3][1] < before[3][1] && half[0][1] > 20, "{half:?}");
+    run_to(&mut s, at + samples(1.1));
+    assert_eq!(colours(&mut s, &points), sharp, "the Fade is over");
+    expect_state(&s, 1, CueState::Running, "through it all");
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+}
+
+/// Sharpen: added to a playing cue, the picture is darker on the dark side of an edge, its flat
+/// parts as they were; a Fade of the amount to 0 ends as without it.
+#[test]
+fn sharpen_on_a_playing_cue_lifts_its_edges_alone_and_a_fade_to_0_ends_as_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let sharpen = json!({ "amount": 0.0, "radius": 4.0 });
+    let look = json!({ "picture_effects": [effect(1, "sharpen", sharpen)] });
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![
+        looking(1, &card, 500, look),
+        effect_fade(2, 1, 0.5, "sharpen", "amount", 0.0),
+        inverted.clone(),
+    ]);
+    effects_are_drawn(&mut s, &inverted);
+    let mut points = vec![[0.495, 0.33]];
+    points.extend(quadrants());
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    let own = colours(&mut s, &points);
+    drag_effect(&mut s, 1, "amount", 1.0);
+    let sharp = colours(&mut s, &points);
+    // Red is darker than green: beside it, darker still.
+    assert!(sharp[0][0] < own[0][0] - 20, "{sharp:?} {own:?}");
+    becomes(&mut s, &quadrants(), &QUADRANT_COLOURS, "its flat parts");
+    start(&mut s, 2);
+    s.run(samples(0.7));
+    assert_eq!(colours(&mut s, &points), own, "faded to 0");
+}
+
+/// Bloom: a playing cue's bright parts glow into what is beside them and past the picture's
+/// edge; more with the strength; a Fade of the strength to 0 ends as without it.
+#[test]
+fn bloom_on_a_playing_cue_glows_past_its_edges_and_a_fade_to_0_ends_as_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let bloom = json!({ "intensity": 0.0, "radius": 10.0 });
+    let look = json!({ "picture_effects": [effect(1, "bloom", bloom)] });
+    let mut glowing = looking(1, &card, 500, look);
+    if let CueKind::Video { geometry, .. } = &mut glowing.kind {
+        // Its own pixels in the middle of the stage.
+        geometry.fill_stage = false;
+    }
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![
+        glowing,
+        effect_fade(2, 1, 0.5, "bloom", "intensity", 0.0),
+        inverted.clone(),
+    ]);
+    effects_are_drawn(&mut s, &inverted);
+    let (w, h) = (
+        openlab_video::card::WIDTH as f32,
+        openlab_video::card::HEIGHT as f32,
+    );
+    // Five of its pixels past the middle of its green quadrant's right edge.
+    let past = [0.5 + (w / 2.0 + 5.0) / 1920.0, 0.5 - 0.17 * h / 1080.0];
+    let far = [0.5 + (w / 2.0 + 200.0) / 1920.0, 0.5];
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    assert_eq!(colours(&mut s, &[past, far]), [BLACK, BLACK]);
+    drag_effect(&mut s, 1, "intensity", 0.5);
+    let half = colour(&mut s, past);
+    assert!(half[1] > 20 && half[0] < 10, "green light: {half:?}");
+    drag_effect(&mut s, 1, "intensity", 1.0);
+    let whole = colour(&mut s, past);
+    assert!(whole[1] > half[1] + 15, "{whole:?} {half:?}");
+    assert_eq!(colour(&mut s, far), BLACK);
+    start(&mut s, 2);
+    s.run(samples(0.7));
+    assert_eq!(colours(&mut s, &[past, far]), [BLACK, BLACK], "faded to 0");
+}
+
+/// Drop shadow: a playing cue's shadow falls to the lower right on the cue below; the angle
+/// dragged half round, it falls to the upper left; the picture itself is as it was.
+#[test]
+fn a_drop_shadow_falls_on_the_cue_below_and_moves_as_its_angle_is_dragged() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let shadow = json!({ "distance": 60.0, "angle": -45.0, "blur": 0.0, "opacity": 0.5 });
+    let look = json!({ "picture_effects": [effect(1, "shadow", shadow)] });
+    let mut upper = looking(1, &card, 500, look);
+    if let CueKind::Video { geometry, .. } = &mut upper.kind {
+        geometry.fill_stage = false;
+    }
+    let inverted = inverted_card(&card);
+    let below = looking(2, &card, 400, json!({}));
+    let mut s = video_show(vec![upper, below, inverted.clone()]);
+    effects_are_drawn(&mut s, &inverted);
+    let (w, h) = (
+        openlab_video::card::WIDTH as f32,
+        openlab_video::card::HEIGHT as f32,
+    );
+    // 20 pixels past its right edge below the middle, and past its left edge above it.
+    let right = [0.5 + (w / 2.0 + 20.0) / 1920.0, 0.5 + 0.3 * h / 1080.0];
+    let left = [0.5 - (w / 2.0 + 20.0) / 1920.0, 0.5 - 0.3 * h / 1080.0];
+    start(&mut s, 2);
+    s.run(samples(0.1));
+    let lit = colours(&mut s, &[right, left]);
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    let half = |c: [u8; 4]| [c[0].div_ceil(2), c[1].div_ceil(2), c[2].div_ceil(2), 255];
+    let inside = [0.5 - 0.25 * w / 1920.0, 0.5 + 0.28 * h / 1080.0];
+    becomes(
+        &mut s,
+        &[right, left, inside],
+        &[half(lit[0]), lit[1], BLUE],
+        "lower right",
+    );
+    drag_effect(&mut s, 1, "angle", 135.0);
+    becomes(
+        &mut s,
+        &[right, left, inside],
+        &[lit[0], half(lit[1]), BLUE],
+        "upper left",
+    );
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+}
+
 /// A stage host that crashes twice with effects shown is started again without them: the cues
 /// run on and are seen plain, the operator is told, and the next GO is seen.
 #[cfg(unix)]

@@ -2054,10 +2054,10 @@ fn a_fade_of_picture_effects_its_target_lacks_is_broken_and_says_so() {
     assert_eq!(rig.problems(2), nothing());
     // A choice cannot be ticked, nor anything of an effect openLab does not have.
     let mode = serde_json::json!({ "mode": 1.0 });
-    let bloom = serde_json::json!({ "radius": 9.0 });
+    let ripple = serde_json::json!({ "radius": 9.0 });
     let list = serde_json::json!([
         picture_effect(5, "tint", mode, &["mode"]),
-        picture_effect(6, "bloom", bloom, &["radius"]),
+        picture_effect(6, "ripple", ripple, &["radius"]),
     ]);
     set(&mut rig, 2, 2, list);
     assert_eq!(rig.problems(2), nothing());

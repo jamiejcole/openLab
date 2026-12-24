@@ -8,7 +8,7 @@ use openlab_core::protocol::LogLevel;
 use openlab_core::stage_link::{EffectsState, ToStage, effect_range};
 use openlab_core::{CueId, LevelParam, Medium, ParamValue, PictureLook, PictureRamp};
 
-use super::{DocCx, DocId, Effects, Engine, Live, Place};
+use super::{DocCx, Effects, Engine, Live, Place};
 
 /// Whether `param` is a value of the picture: of its geometry, or of one of its effects.
 pub(super) fn is_drawn(param: LevelParam) -> bool {
@@ -110,7 +110,7 @@ pub(super) enum NotDrawn {
     Unavailable,
     /// Left out since a crash or hang put down to them.
     Crashed,
-    /// Left out while a display skips frames.
+    /// Some or all of this picture's are left out, as the graphics card cannot keep up.
     Overloaded,
     /// This picture's alone are not all drawn: its effects may be, without its blend mode.
     Picture,
@@ -125,8 +125,6 @@ pub(in crate::control) struct StageEffects {
     pub(in crate::control) crashed: bool,
     /// It leaves them out for now, and why, as it last said of every picture.
     out: Option<(EffectsState, Option<String>)>,
-    /// The docs told of an overload since they were last drawn.
-    overload_told: Vec<DocId>,
 }
 
 impl StageEffects {
@@ -134,7 +132,6 @@ impl StageEffects {
     pub(in crate::control) fn started(&mut self, can: bool) {
         self.can = can;
         self.out = None;
-        self.overload_told.clear();
     }
 
     /// Whether the stage host that is up, or was last, was given any.
@@ -158,7 +155,8 @@ impl StageEffects {
         let why = match state {
             EffectsState::Drawn => return None,
             EffectsState::Unavailable => one,
-            EffectsState::Overloaded => NotDrawn::Overloaded,
+            // Kept with the picture's `load`.
+            EffectsState::Overloaded => return None,
         };
         Some((why, reason.as_deref()))
     }
@@ -180,7 +178,8 @@ fn notice(why: NotDrawn, reason: Option<&str>) -> (&'static str, String) {
         ),
         NotDrawn::Overloaded => (
             "video_effects_overloaded",
-            "a display cannot keep up, so cues play without their blend modes and video effects",
+            "the graphics card cannot keep up, so the cue plays without some or all of its video \
+             effects until it is started again",
         ),
         NotDrawn::Picture => (
             "video_effects_failed",
@@ -206,17 +205,21 @@ impl Engine {
     ) {
         let out = (state != EffectsState::Drawn).then_some((state, reason));
         if let Some(picture) = picture {
-            if let Some(l) = self.pictures.live.get_mut(&picture) {
-                l.plain = out;
+            match self.pictures.live.get_mut(&picture) {
+                // To the end of its run, on whatever stage host that is.
+                Some(l) if state == EffectsState::Overloaded => {
+                    if let ToStage::Load { shed, .. } = &mut l.load {
+                        *shed = true;
+                    }
+                }
+                Some(l) => l.plain = out,
+                None => {}
             }
             return;
         }
         // One it was given none to draw has nothing to say of them.
         if !self.stages.link.effects.can {
             return;
-        }
-        if out.is_none() {
-            self.stages.link.effects.overload_told.clear();
         }
         let was = std::mem::replace(&mut self.stages.link.effects.out, out);
         if was.as_ref().map(|(state, _)| *state) == (state != EffectsState::Drawn).then_some(state)
@@ -228,7 +231,8 @@ impl Engine {
                 LogLevel::Info,
                 "blend modes and video effects are drawn again".to_owned(),
             ),
-            EffectsState::Unavailable => {
+            // An overload is always of one picture.
+            EffectsState::Unavailable | EffectsState::Overloaded => {
                 let why = (self.stages.link.effects.out.as_ref())
                     .and_then(|(_, reason)| reason.as_deref())
                     .unwrap_or("no reason given");
@@ -237,10 +241,6 @@ impl Engine {
                     format!("blend modes and video effects cannot be drawn: {why}"),
                 )
             }
-            EffectsState::Overloaded => (
-                LogLevel::Warn,
-                "a display skips frames, so blend modes and video effects are left out".to_owned(),
-            ),
         };
         match self.place() {
             Place::Windows => self.audition_line(level, &text),
@@ -262,8 +262,7 @@ impl DocCx<'_> {
 
     /// Each tick: tells the operator of this doc's pictures that play without the blend mode or
     /// effects their cues ask for, once a run for each reason, however often the stage host
-    /// changes its mind. An overload is told once, for all the pictures it takes them from and
-    /// every start until they are drawn again.
+    /// changes its mind.
     pub(in crate::control) fn tell_effects_not_drawn(&mut self, fx: &mut Effects) {
         let doc = self.doc.id;
         let stages = &mut self.eng.stages;
@@ -276,19 +275,18 @@ impl DocCx<'_> {
             if !plays || !matches!(&l.load, ToStage::Load { look, .. } if look.is_seen()) {
                 continue;
             }
-            let Some((why, reason)) = stages.link.effects.not_drawn(l) else {
-                continue;
-            };
-            if l.told.contains(&why) {
-                continue;
-            }
-            let (code, text) = notice(why, reason);
-            l.told.push(why);
-            if why != NotDrawn::Overloaded {
+            let shed = matches!(&l.load, ToStage::Load { shed: true, .. });
+            let reasons = [
+                stages.link.effects.not_drawn(l),
+                shed.then_some((NotDrawn::Overloaded, None)),
+            ];
+            let new: Vec<_> = (reasons.into_iter().flatten())
+                .filter(|(why, _)| !l.told.contains(why))
+                .map(|(why, reason)| (why, notice(why, reason)))
+                .collect();
+            for (why, (code, text)) in new {
+                l.told.push(why);
                 fx.notices.push((code, text, Some(l.cue)));
-            } else if !stages.link.effects.overload_told.contains(&doc) {
-                stages.link.effects.overload_told.push(doc);
-                fx.notices.push((code, text, None));
             }
         }
     }

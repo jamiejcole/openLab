@@ -76,9 +76,10 @@ extension VideoCueTests {
         XCTAssertEqual(fx.list.note.stringValue, loc("effect.none"))
         XCTAssertEqual(
             fx.add.popup.itemTitles.dropFirst().map { $0 },
-            ["colour", "exposure", "gamma", "tint", "invert", "temperature", "key", "shutter"].map {
-                loc("effect.kind.\($0)")
-            }, "the picture's effects, none of the sound's")
+            [
+                "colour", "exposure", "gamma", "tint", "invert", "temperature", "key", "shutter", "blur", "sharpen",
+                "bloom", "shadow",
+            ].map { loc("effect.kind.\($0)") }, "the picture's effects, none of the sound's")
 
         addFx("colour")
         await soon("the engine holds it") { self.pictures(Self.backdrop).map(\.kind) == ["colour"] }

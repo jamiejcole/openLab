@@ -2026,7 +2026,7 @@
 "warning.notice.video_decode_failed" = "Its picture could not be decoded, so the cue stopped. Try a different copy of the file.";
 "warning.notice.video_effects_failed" = "Its blend mode and video effects are not all drawn, so it plays without what is missing.";
 "warning.notice.video_effects_off" = "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows.";
-"warning.notice.video_effects_overloaded" = "A display cannot keep up, so cues play without their blend modes and video effects for now.";
+"warning.notice.video_effects_overloaded" = "The graphics card cannot keep up, so it plays without some or all of its video effects until it is started again.";
 "warning.notice.video_effects_unavailable" = "The video output on this computer cannot draw blend modes and video effects, so it plays without its own.";
 "warning.notice.video_unplayable" = "openLab cannot show this file. Try a different copy of it.";
 "cuelist.empty" = "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
@@ -2586,6 +2586,10 @@
 "effect.kind.temperature" = "Temperature";
 "effect.kind.key" = "Green or Blue Key";
 "effect.kind.shutter" = "Shutter";
+"effect.kind.blur" = "Blur";
+"effect.kind.sharpen" = "Sharpen";
+"effect.kind.bloom" = "Bloom";
+"effect.kind.shadow" = "Drop Shadow";
 "effect.graph.eq" = "What the equaliser does to each frequency";
 "effect.graph.compressor" = "Level out for level in";
 "effect.graph.delay" = "The echoes of a short sound";
@@ -2693,12 +2697,25 @@
 "effect.param.shutter.top" = "Top";
 "effect.param.shutter.bottom" = "Bottom";
 "effect.param.shutter.softness" = "Edge softness";
+"effect.param.blur.shape" = "Shape";
+"effect.param.blur.radius" = "Radius";
+"effect.param.sharpen.amount" = "Amount";
+"effect.param.sharpen.radius" = "Radius";
+"effect.param.bloom.intensity" = "Strength";
+"effect.param.bloom.radius" = "Radius";
+"effect.param.shadow.distance" = "Distance";
+"effect.param.shadow.angle" = "Angle";
+"effect.param.shadow.blur" = "Blur";
+"effect.param.shadow.opacity" = "Opacity";
 "effect.choice.tint.mode.0" = "Sepia";
 "effect.choice.tint.mode.1" = "Colour";
 "effect.choice.key.screen.0" = "Green";
 "effect.choice.key.screen.1" = "Blue";
 "effect.choice.shutter.shape.0" = "Rectangle";
 "effect.choice.shutter.shape.1" = "Ellipse";
+"effect.choice.blur.shape.0" = "Box";
+"effect.choice.blur.shape.1" = "Disc";
+"effect.choice.blur.shape.2" = "Gaussian";
 
 /* Blend modes: how a picture combines with the cues below it on its stage */
 "blend.label" = "Blend:";

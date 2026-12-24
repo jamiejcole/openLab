@@ -2769,6 +2769,7 @@ impl DocCx<'_> {
             text: plays.text.take(),
             look: self.drawn_look(cue),
             guest: self.eng.place() == Place::Outputs,
+            shed: false,
         };
         Ok((load, plays))
     }

@@ -201,6 +201,16 @@ fn the_catalogue_lists_every_kind_with_its_ranges_and_defaults() {
             "shutter top 0.0..1.0 none 0.0",
             "shutter bottom 0.0..1.0 none 0.0",
             "shutter softness 0.0..1.0 none 0.0",
+            "blur shape [0.0,1.0,2.0] none 2.0",
+            "blur radius 0.0..400.0 none 10.0",
+            "sharpen amount 0.0..2.0 none 0.4",
+            "sharpen radius 0.0..100.0 none 2.5",
+            "bloom intensity 0.0..1.0 none 0.5",
+            "bloom radius 0.0..100.0 none 10.0",
+            "shadow distance 0.0..400.0 none 10.0",
+            "shadow angle -360.0..360.0 degrees -45.0",
+            "shadow blur 0.0..400.0 none 10.0",
+            "shadow opacity 0.0..1.0 none 0.5",
         ]
         .map(str::to_owned),
     );

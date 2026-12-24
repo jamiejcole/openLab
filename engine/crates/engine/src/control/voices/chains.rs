@@ -155,7 +155,11 @@ pub(in crate::control) fn dsp_kind(kind: EffectKind) -> Option<dsp::EffectKind> 
         | EffectKind::Invert
         | EffectKind::Temperature
         | EffectKind::Key
-        | EffectKind::Shutter => return None,
+        | EffectKind::Shutter
+        | EffectKind::Blur
+        | EffectKind::Sharpen
+        | EffectKind::Bloom
+        | EffectKind::Shadow => return None,
     })
 }
 

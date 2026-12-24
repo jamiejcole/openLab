@@ -65,6 +65,12 @@ impl BlendMode {
         Self::Luminosity,
     ];
 
+    /// Whether its result is never darker than the picture itself, whatever is below: drawn as
+    /// Normal instead, no colour is brighter than it was.
+    pub fn only_brightens(self) -> bool {
+        matches!(self, Self::Lighten | Self::Screen | Self::Add)
+    }
+
     /// What the mode makes of source colour `s` over backdrop `b` (both straight, 0 to 1).
     pub fn blend(self, b: [f32; 3], s: [f32; 3]) -> [f32; 3] {
         let (b, s) = (b.map(unit), s.map(unit));

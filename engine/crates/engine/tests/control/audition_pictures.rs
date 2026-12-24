@@ -1421,7 +1421,7 @@ fn effects_reports_of_auditions_have_their_own_words_and_budget() {
             reason: None,
         })
     };
-    let (out, drawn) = (EffectsState::Overloaded, EffectsState::Drawn);
+    let (out, drawn) = (EffectsState::Unavailable, EffectsState::Drawn);
     let closed = line(&FromStage::MonitorClosed { stage: stage_id() });
     rig.trial_says(format!("{}{closed}", (say(out) + &say(drawn)).repeat(20)));
     assert!(rig.s.wait_for(|c| !c.audition_window_open(stage_id())));
@@ -1435,7 +1435,7 @@ fn effects_reports_of_auditions_have_their_own_words_and_budget() {
             .filter(|m| m.contains("video effects"))
             .collect()
     };
-    let shows = |l: &String| l.starts_with("a display skips frames");
+    let shows = |l: &String| l.starts_with("blend modes and video effects cannot");
     assert!(
         rig.s.wait_for(|c| lines(c).iter().any(shows)),
         "{:?}",

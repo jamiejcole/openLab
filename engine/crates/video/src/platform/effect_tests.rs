@@ -11,10 +11,13 @@ use std::rc::{Rc, Weak};
 use openlab_core::{Crop, FillStyle, Orientation, Pair, RouteScaling, StageId, VideoGeometry};
 
 use super::native::{Gpu, Texture};
-use super::paint::{Colour, Graphics, Item, OnShow, Painter, Plan, TextureFormat, target_key};
+use super::paint::{Colour, Graphics, Item, OnShow, Painter, Plan, TextureFormat};
 use super::pictures::{self, Shown, given};
 use crate::effects::{BlendMode, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
 use crate::host::{CuePicture, Layer, LayerBlend, Picture, PictureEvent, Placement};
+use crate::load::target_key;
+
+mod area;
 
 /// Premultiplied RGBA.
 type Px = [u8; 4];
@@ -137,6 +140,8 @@ struct Counts {
     most: Cell<usize>,
     all: Cell<bool>,
     by_size: Cell<bool>,
+    /// The most pixels a side of a texture has.
+    widest: Cell<u32>,
     /// What is let go is held until [`Graphics::free`].
     put_off: Cell<bool>,
     held: RefCell<Vec<(Weak<u32>, usize)>>,
@@ -158,6 +163,7 @@ impl Counting {
             most: Cell::new(most),
             all: Cell::new(false),
             by_size: Cell::new(false),
+            widest: Cell::new(16_384),
             put_off: Cell::new(false),
             held: RefCell::default(),
         })))
@@ -222,7 +228,11 @@ impl Graphics for Counting {
     fn free(&self) {
         (self.held.borrow_mut()).retain(|(t, _)| t.strong_count() > 0);
     }
+    fn widest(&self) -> u32 {
+        self.widest.get()
+    }
     fn target(&self, (w, h): (u32, u32)) -> Result<Rc<u32>, String> {
+        assert!(w.max(h) <= self.widest.get(), "{w} x {h}");
         let texture = self.counted(w as usize * h as usize)?;
         self.targets.set(self.targets.get() + 1);
         Ok(texture)
@@ -280,6 +290,7 @@ fn words(items: &[Item<Rc<u32>>]) -> Vec<&'static str> {
             Item::Look { chain, .. } if chain.blends() => "blend",
             Item::Look { .. } => "effects",
             Item::Mesh { .. } => "mesh",
+            Item::Area { .. } => "area",
         })
         .collect()
 }
@@ -421,6 +432,7 @@ fn quads(painter: &Painter<Counting>, plan: &Plan<Rc<u32>>) -> Vec<String> {
             Item::Look { quad, clip, .. } => format!("effects {quad:?} {clip:?}"),
             Item::Mesh { corners, clip, .. } => format!("{corners:?} {clip:?}"),
             Item::Copy { from, .. } => format!("copy {from:?}"),
+            Item::Area { bytes, clip, .. } => format!("{bytes:?} {clip:?}"),
         })
         .chain([format!("{sizes:?}")])
         .collect()
@@ -2433,5 +2445,6 @@ fn without_what_draws_effects_pictures_are_drawn_plain() {
 #[test]
 fn the_bytes_of_a_picture_with_effects_are_the_shaders() {
     assert_eq!(size_of::<super::paint::CoveredQuad>(), 128);
-    assert_eq!(size_of::<crate::effects::ChainBytes>(), 528);
+    assert_eq!(size_of::<crate::effects::ChainBytes>(), 544);
+    assert_eq!(size_of::<crate::effects::AreaBytes>(), 48);
 }
