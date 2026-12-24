@@ -248,6 +248,8 @@ pub struct State {
     /// The patch editor is open on this patch.
     pub patch: Option<PatchId>,
     patch_tab: patch_editor::Tab,
+    /// The output whose row has the keys in the patch editor: drawn also when scrolled out of view.
+    patch_row: Option<openlab_core::PatchPlace>,
     /// The patch editor's chosen box on its board, and the one being typed in.
     patch_selected: Option<(u32, u32)>,
     patch_typing: Option<(u32, u32)>,
@@ -1337,37 +1339,50 @@ pub(super) fn grip(ui: &mut Ui, rect: Rect, id: Id, name: &str) -> Response {
     response
 }
 
+/// Which way a list's rows follow each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Along {
+    Down,
+    Across,
+}
+
 /// Where a row dragged by its grip goes: the line between rows it would land at is drawn while
 /// it is dragged, and its new index is given when it is let go somewhere else. `rows` are the
 /// rows' rects in order and `from` the dragged one's index.
-pub(super) fn dropped_at(ui: &Ui, grip: &Response, rows: &[Rect], from: usize) -> Option<usize> {
+pub(super) fn dropped_at(
+    ui: &Ui,
+    grip: &Response,
+    rows: &[Rect],
+    from: usize,
+    along: Along,
+) -> Option<usize> {
     if !(grip.dragged() || grip.drag_stopped()) || rows.is_empty() {
         return None;
     }
-    let y = grip.interact_pointer_pos()?.y;
-    // The gap the pointer is nearest: before the first row whose middle is below it.
+    let of = |p: Pos2| match along {
+        Along::Down => p.y,
+        Along::Across => p.x,
+    };
+    let pointer = of(grip.interact_pointer_pos()?);
+    // The gap the pointer is nearest: before the first row whose middle is past it.
     let gap = rows
         .iter()
-        .position(|r| y < r.center().y)
+        .position(|r| pointer < of(r.center()))
         .unwrap_or(rows.len());
     if grip.dragged() {
         let look = super::theme::Look::from(ui);
         let at = match (rows.get(gap.wrapping_sub(1)), rows.get(gap)) {
-            (Some(above), Some(below)) => (above.bottom() + below.top()) / 2.0,
-            (Some(above), None) => above.bottom() + 1.0,
-            (None, Some(below)) => below.top() - 1.0,
+            (Some(before), Some(after)) => (of(before.max) + of(after.min)) / 2.0,
+            (Some(before), None) => of(before.max) + 1.0,
+            (None, Some(after)) => of(after.min) - 1.0,
             (None, None) => return None,
         };
-        let left = rows.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
-        let right = rows
-            .iter()
-            .map(|r| r.right())
-            .fold(f32::NEG_INFINITY, f32::max);
-        ui.painter().rect_filled(
-            Rect::from_min_max(pos2(left, at - 1.0), pos2(right, at + 1.0)),
-            0,
-            look.accent,
-        );
+        let all = rows.iter().copied().reduce(Rect::union)?;
+        let line = match along {
+            Along::Down => Rect::from_x_y_ranges(all.x_range(), at - 1.0..=at + 1.0),
+            Along::Across => Rect::from_x_y_ranges(at - 1.0..=at + 1.0, all.y_range()),
+        };
+        ui.painter().rect_filled(line, 0, look.accent);
         return None;
     }
     // A gap after the row itself is one place fewer once it is taken out.

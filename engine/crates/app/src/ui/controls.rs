@@ -150,6 +150,20 @@ pub fn keyed(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug) -> Ui {
     ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(room))
 }
 
+/// Whether the control in `rect` that has the keys, if one does, got them in this pass and by no
+/// press: Tab came to it, so it is to be brought into view.
+pub fn tabbed_into(ui: &Ui, rect: Rect) -> bool {
+    focus_in(ui, rect).is_some_and(|r| r.gained_focus())
+        && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+}
+
+/// The control in `rect` that has the keys.
+pub fn focus_in(ui: &Ui, rect: Rect) -> Option<Response> {
+    let id = ui.memory(|m| m.focused())?;
+    let has = ui.ctx().read_response(id)?;
+    rect.contains(has.rect.center()).then_some(has)
+}
+
 /// The text colour's own tone at `alpha`: white over the dark window, black over the light one.
 pub fn tone(look: &Look, alpha: f32) -> Color32 {
     let a = (alpha.clamp(0.0, 1.0) * 255.0).round();

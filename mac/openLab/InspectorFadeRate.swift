@@ -176,7 +176,7 @@ extension InspectorViewController {
             guard let self, let cue,
                 let shown = effectEdits.fadeEffects(of: cue.id).first(where: { $0.entry.id == id })
             else { return }
-            effectEdits.setOn(shown, on, of: cue.id)
+            effectEdits.setOn(shown, on, of: .cue(cue.id))
         }
         p.list.onRemove = { [weak self] id in
             guard let self, let cue else { return }

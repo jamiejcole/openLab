@@ -5,12 +5,142 @@
 //! slider, and what the graphs draw.
 
 use openlab_core::{
-    Cue, CueKind, Effect, EffectCatalogue, EffectEdit, EffectId, EffectKind, Effects, FadeMode,
-    Medium, ParamRange, ParamSpec, ParamValue, TargetType, Unit,
+    Command, Cue, CueId, CueKind, CueProperty, Effect, EffectCatalogue, EffectEdit, EffectId,
+    EffectKind, Effects, FadeMode, Medium, OutputChain, OutputPatch, ParamRange, ParamSpec,
+    ParamValue, PatchId, PatchPlace, PatchProperty, TargetType, Unit,
 };
 use serde_json::Value;
 
+use crate::cues;
 use crate::strings::effects as words;
+
+/// What a list of effects belongs to: a cue, which has one of its sound and one of its picture, or
+/// an output of a patch, whose effects every cue that plays through it shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    Cue(CueId, Medium),
+    Output(PatchId, PatchPlace),
+}
+
+impl Holder {
+    /// The cue it is of.
+    pub fn cue(self) -> Option<CueId> {
+        match self {
+            Self::Cue(id, _) => Some(id),
+            Self::Output(..) => None,
+        }
+    }
+
+    pub fn medium(self) -> Medium {
+        match self {
+            Self::Cue(_, medium) => medium,
+            Self::Output(..) => Medium::Sound,
+        }
+    }
+
+    /// An edit of the effects it holds.
+    pub fn edit(self, edit: EffectEdit) -> Command {
+        match self {
+            Self::Cue(id, list) => cues::set(id, CueProperty::EditEffects { list, edit }),
+            Self::Output(id, at) => Command::SetPatchProperty {
+                id,
+                property: PatchProperty::EditEffects { at, edit },
+            },
+        }
+    }
+}
+
+/// The effects and the channel count of the output `at`; `None` for a cue output the patch lacks.
+pub fn chain(patch: &OutputPatch, at: PatchPlace) -> Option<OutputChain> {
+    match at {
+        PatchPlace::Output { output } => patch.outputs.get(output).map(|o| o.chain.clone()),
+        PatchPlace::DeviceOutput { device_output } => {
+            Some(patch.device_output(device_output).chain)
+        }
+    }
+}
+
+/// The place's number among the outputs of its side, from 0, and the same side's output `number`.
+pub fn number_of(at: PatchPlace) -> usize {
+    match at {
+        PatchPlace::Output { output } => output,
+        PatchPlace::DeviceOutput { device_output } => device_output as usize,
+    }
+}
+
+pub fn beside(at: PatchPlace, number: usize) -> PatchPlace {
+    match at {
+        PatchPlace::Output { .. } => PatchPlace::Output { output: number },
+        PatchPlace::DeviceOutput { .. } => PatchPlace::DeviceOutput {
+            device_output: u32::try_from(number).unwrap_or(u32::MAX),
+        },
+    }
+}
+
+/// How an output goes with its neighbours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pairing {
+    /// By itself; it can be paired with the next.
+    Alone,
+    /// By itself, with no next output to pair it with.
+    Last,
+    /// By itself; the next output is already the first of another pair.
+    NextTaken,
+    /// The first of a pair: the next goes through its effects with it.
+    First,
+    /// The second of a pair: it goes through the effects of the one before, its own unused.
+    Second,
+}
+
+/// How the output `at` is grouped, of `count` outputs shown on its side.
+pub fn pairing(patch: &OutputPatch, at: PatchPlace, count: usize) -> Pairing {
+    let number = number_of(at);
+    let paired = |n: usize| chain(patch, beside(at, n)).is_some_and(|c| c.channels == 2);
+    if number.checked_sub(1).is_some_and(paired) {
+        Pairing::Second
+    } else if paired(number) {
+        Pairing::First
+    } else if number + 1 >= count {
+        Pairing::Last
+    } else if paired(number + 1) {
+        Pairing::NextTaken
+    } else {
+        Pairing::Alone
+    }
+}
+
+/// Puts `property` on the patch where it is of an output's effects, as the engine will.
+pub fn edit_patch(patch: &mut OutputPatch, property: &PatchProperty) {
+    let (at, change): (_, &dyn Fn(&mut OutputChain)) = match property {
+        PatchProperty::Effects { at, value } => {
+            (*at, &|c: &mut OutputChain| c.effects.clone_from(value))
+        }
+        PatchProperty::EditEffects { at, edit } => (*at, &|c: &mut OutputChain| {
+            let mut list = c.effects.to_vec();
+            apply(&mut list, edit);
+            c.effects = list.into();
+        }),
+        PatchProperty::Channels { at, value } => (*at, &|c: &mut OutputChain| c.channels = *value),
+        _ => return,
+    };
+    match at {
+        PatchPlace::Output { output } => {
+            if let Some(o) = patch.outputs.get_mut(output) {
+                change(&mut o.chain);
+            }
+        }
+        PatchPlace::DeviceOutput { device_output } => {
+            let mut entry = patch.device_output(device_output);
+            change(&mut entry.chain);
+            let list = &mut patch.device_outputs;
+            list.retain(|d| d.device_output != device_output);
+            if !entry.is_default() {
+                let at = list.partition_point(|d| d.device_output < device_output);
+                list.insert(at, entry);
+            }
+        }
+    }
+}
 
 /// The effects of `medium` a kind holds, to change.
 pub fn list_mut(kind: &mut CueKind, medium: Medium) -> Option<&mut Effects> {
@@ -166,7 +296,7 @@ pub fn edit_kind(kind: &mut CueKind, medium: Medium, edit: Result<&EffectEdit, &
 }
 
 /// The cue a Fade aims at, where it aims at a cue.
-pub fn fade_target(cue: &Cue) -> Option<openlab_core::CueId> {
+pub fn fade_target(cue: &Cue) -> Option<CueId> {
     match &cue.kind {
         CueKind::Fade { target, .. } if cue.kind.target_type() == TargetType::Cue => *target,
         _ => None,
@@ -919,5 +1049,70 @@ mod tests {
             reverb_seconds(&set(short, "decay", s))
         };
         assert_eq!([0.3, 0.5].map(reverb), [0.4, 1.0]);
+    }
+
+    /// A patch with `count` cue outputs, those of `pairs` paired with the next.
+    fn patch(count: usize, pairs: &[usize]) -> OutputPatch {
+        let output = |n| openlab_core::PatchOutput {
+            name: String::new(),
+            level_db: 0.0,
+            mute: false,
+            polarity_inverted: false,
+            chain: OutputChain {
+                channels: if pairs.contains(&n) { 2 } else { 1 },
+                ..OutputChain::default()
+            },
+        };
+        OutputPatch {
+            id: PatchId(uuid::Uuid::from_u128(1)),
+            name: "Main".into(),
+            outputs: (0..count).map(output).collect(),
+            master_db: 0.0,
+            crosspoints: Vec::new(),
+            device_outputs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_output_pairs_with_a_next_one_that_is_in_no_pair() {
+        use Pairing::{Alone, First, Last, NextTaken, Second};
+        let patch = patch(6, &[2]);
+        let all = (0..6).map(|output| pairing(&patch, PatchPlace::Output { output }, 6));
+        let all: Vec<Pairing> = all.collect();
+        assert_eq!(all, [Alone, NextTaken, First, Second, Alone, Last]);
+    }
+
+    /// A device output is listed, in order, only while it holds something.
+    #[test]
+    fn an_edit_of_a_device_outputs_effects_lists_it_and_takes_it_out_again() {
+        let mut patch = patch(2, &[]);
+        let at = |device_output| PatchPlace::DeviceOutput { device_output };
+        for d in [4, 1] {
+            let edit = PatchProperty::Channels {
+                at: at(d),
+                value: 2,
+            };
+            edit_patch(&mut patch, &edit);
+        }
+        let effect = Effect::new(id(1), EffectKind::Delay);
+        let add = EffectEdit::Add { index: 0, effect };
+        edit_patch(
+            &mut patch,
+            &PatchProperty::EditEffects {
+                at: at(1),
+                edit: add,
+            },
+        );
+        let listed = |p: &OutputPatch| -> Vec<u32> {
+            p.device_outputs.iter().map(|d| d.device_output).collect()
+        };
+        assert_eq!(listed(&patch), [1, 4]);
+        assert_eq!(chain(&patch, at(1)).map(|c| c.effects.len()), Some(1));
+        let alone = PatchProperty::Channels {
+            at: at(4),
+            value: 1,
+        };
+        edit_patch(&mut patch, &alone);
+        assert_eq!(listed(&patch), [1]);
     }
 }

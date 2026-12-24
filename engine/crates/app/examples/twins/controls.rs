@@ -11,7 +11,7 @@ use openlab_app::ui::actions::Action;
 use openlab_app::ui::settings::Page;
 
 use openlab_core::protocol::Request;
-use openlab_core::{Axis, OscControlAction, RowSize};
+use openlab_core::{Axis, OscControlAction, PatchPlace, RowSize};
 use serde_json::Value;
 
 use super::{Run, tool_shots};
@@ -78,7 +78,9 @@ impl Run<'_> {
             _ if id.starts_with("route-editor-") => of_route(id),
             _ if id.starts_with("settings-video-") => self.of_video(id),
             _ if id.starts_with("settings-") => self.of_settings(id),
-            _ if id.starts_with("patch-editor-") => of_patch_editor(id),
+            _ if id.starts_with("patch-editor-") => {
+                self.of_patch_effects(id).or_else(|| of_patch_editor(id))
+            }
             _ if id.starts_with("fade-") => of_fade(id),
             // A Network cue's path has the Fade's controls.
             _ if id.starts_with("network-path-") => of_fade(&id.replacen("network", "fade", 1)),
@@ -88,6 +90,49 @@ impl Run<'_> {
             "transport-pause" => named(Role::Button, strings::action(Action::PauseAll)),
             "transport-resume" => named(Role::Button, strings::action(Action::ResumeAll)),
             "levels-default" => named(Role::Button, strings::LEVEL_DEFAULTS),
+            _ => None,
+        }
+    }
+
+    /// The menus and effect rows of a patch's outputs: `patch-editor-output-add-2`,
+    /// `patch-editor-device-1-effect-row-edit-3`.
+    fn of_patch_effects(&self, id: &str) -> Option<Named> {
+        use openlab_app::strings::effects as fx;
+        let rest = id.strip_prefix("patch-editor-")?;
+        let (cue_side, rest) = match rest.strip_prefix("output-") {
+            Some(rest) => (true, rest),
+            None => (false, rest.strip_prefix("device-")?),
+        };
+        let place = |n: usize| {
+            let output = n.checked_sub(1)?;
+            Some(if cue_side {
+                PatchPlace::Output { output }
+            } else {
+                PatchPlace::DeviceOutput {
+                    device_output: u32::try_from(output).ok()?,
+                }
+            })
+        };
+        if let Some(n) = rest.strip_prefix("add-").and_then(|n| n.parse().ok()) {
+            return named(Role::ComboBox, fx::add_to(&fx::place(place(n)?)));
+        }
+        if let Some(n) = rest.strip_prefix("channels-").and_then(|n| n.parse().ok()) {
+            return named(Role::ComboBox, fx::channels_of(&fx::place(place(n)?)));
+        }
+        let (n, row) = rest.split_once("-effect-row")?;
+        let at = place(n.parse().ok()?)?;
+        let (stem, row) = numbered(row)?;
+        let patch = self.s.window().settings.patch?;
+        let patches = &self.s.store().workspace().patches;
+        let patch = patches.iter().find(|p| p.id == patch)?;
+        let effects = openlab_app::effects::chain(patch, at)?.effects;
+        let title = openlab_app::effects::title(effects.to_vec().get(row.checked_sub(1)?)?);
+        let name = fx::of_output(&title, &fx::place(at));
+        match stem {
+            "" => named(Role::ListItem, name),
+            "-edit" => named(Role::Button, fx::row_edit(&name)),
+            "-on" => named(Role::CheckBox, fx::row_on(&name)),
+            "-remove" => named(Role::Button, fx::row_remove(&name)),
             _ => None,
         }
     }
@@ -431,6 +476,12 @@ impl Run<'_> {
                 return true;
             }
             _ => {}
+        }
+        // The Mac's effect windows stand beside the editor; here one lies over its rows.
+        if id.starts_with("patch-editor-") {
+            for which in self.s.window().effect_windows.windows() {
+                tool_shots::close(&mut self.s, which);
+            }
         }
         let at = match self.named_control(step, id) {
             None => return false,

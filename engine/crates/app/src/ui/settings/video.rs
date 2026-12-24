@@ -556,7 +556,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             rects.push(grip.union(*cross));
             let id = ui.make_persistent_id(("stage grip", stage.id.0));
             let response = super::grip(ui, *grip, id, &words::drag_to_move(&stage.name));
-            if let Some(to) = super::dropped_at(ui, &response, &rects, at) {
+            if let Some(to) = super::dropped_at(ui, &response, &rects, at, super::Along::Down) {
                 moved = Some((stage.id, to));
             }
             let field = words::row_field(words::COL_NAME, at);
@@ -815,7 +815,7 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             rects.push(grip.union(*cross));
             let id = ui.make_persistent_id(("route grip", route.id.0));
             let response = super::grip(ui, *grip, id, &words::drag_to_move(&route.name));
-            if let Some(to) = super::dropped_at(ui, &response, &rects, at) {
+            if let Some(to) = super::dropped_at(ui, &response, &rects, at, super::Along::Down) {
                 moved = Some((route.id, to));
             }
             let field = words::row_field(words::COL_NAME, at);

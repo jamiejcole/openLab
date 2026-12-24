@@ -7,13 +7,12 @@
 use eframe::egui::{self, Align2, Ui, vec2};
 use openlab_core::{Command, Cue, CueKind, CueProperty, Effect, EffectEdit, FadeRate, Medium};
 
-use super::effects::{self as list, Act, Area, Row};
+use super::effects::{self as list, Act, Area, Row, Shape};
 use super::levels::{self, SIDE};
 use super::{Chosen, Tab, change, short, tick, typed};
 use crate::store::Store;
 use crate::strings::effects as words;
 use crate::ui::controls::{Button, Size};
-use crate::ui::effect_window;
 use crate::ui::window::View;
 use crate::{cues, effects, slices, strings};
 
@@ -175,32 +174,26 @@ fn effect_rows(
         .iter()
         .map(|e| {
             let known = e.entry.kind().is_some();
+            let row = Row::of(&e.entry, None);
             Row {
-                id: e.entry.id,
-                title: effects::title(&e.entry),
-                on: e.entry.on,
                 can_edit: known && e.on_target,
                 can_tick: known || e.entry.on,
                 can_remove: !e.on_target,
-                trouble: if !e.on_target {
-                    Some(words::GONE)
+                trouble: if e.on_target {
+                    row.trouble
                 } else {
-                    (!known).then_some(words::MISSING)
+                    Some(words::GONE)
                 },
+                ..row
             }
         })
         .collect();
     let area = Area {
         locked,
-        reorder: false,
-        empty: words::NONE_TO_FADE,
-        height,
-        chooses: false,
-        chosen: None,
-        reveal: None,
+        ..Area::new(Shape::Rows, words::NONE_TO_FADE, height)
     };
+    let holder = effects::Holder::Cue(cue.id, Medium::Sound);
     match list::rows_area(ui, view, &rows, &area) {
-        Some(Act::Open(id)) => effect_window::open(view, cue.id, id),
         Some(Act::Tick(id, value)) => {
             if let Some(e) = entries.iter().find(|e| e.entry.id == id) {
                 let edit = if e.stored {
@@ -213,10 +206,10 @@ fn effect_rows(
                         effect,
                     }
                 };
-                view.edit(list::edit(cue, Medium::Sound, edit));
+                view.edit(holder.edit(edit));
             }
         }
-        Some(act @ Act::Remove(_)) => list::own_edit(view, cue, Medium::Sound, act),
+        Some(act @ (Act::Open(_) | Act::Remove(_))) => list::carry_out(view, holder, act),
         Some(Act::Move(..) | Act::Choose(_)) | None => {}
     }
 }

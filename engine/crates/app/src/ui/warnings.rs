@@ -271,6 +271,10 @@ pub fn rows(store: &Store) -> Vec<Row> {
         if let WireWarning::CueBroken { .. } = w {
             continue;
         }
+        // The one in force says the same, and goes once they are heard again.
+        if prefix == "r" && strings::problems::is_of_output_effects(w) {
+            continue;
+        }
         let WireWarning::Notice {
             code,
             cue,
@@ -316,14 +320,6 @@ pub fn rows(store: &Store) -> Vec<Row> {
                 order.push((key, Slot::Beyond));
                 slot.insert((device.clone(), name));
             }
-            continue;
-        }
-        // Effects on a patch's output that are not heard: `warnings` lists them while it is so.
-        if prefix == "r"
-            && cue.is_none()
-            && patch.is_some()
-            && strings::problems::output_effects(code).is_some()
-        {
             continue;
         }
         if let Some(device) = device {

@@ -507,7 +507,10 @@ fn effects_of_a_patchs_output_not_heard_are_one_row_while_they_are_listed() {
     assert_eq!(all.len(), before + 1, "{all:?}");
     let row = all.last().unwrap();
     assert_eq!(row.cue, None);
-    assert!(row.title.contains("on a patch\u{2019}s outputs"), "{row:?}");
+    assert!(
+        row.title.contains("effects on the outputs of patch"),
+        "{row:?}"
+    );
     assert!(
         row.detail
             .contains("cue output 2 of patch \u{201c}Main\u{201d}"),

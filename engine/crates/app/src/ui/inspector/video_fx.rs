@@ -8,14 +8,15 @@
 use eframe::egui::{Role, ScrollArea, Ui, UiBuilder, WidgetInfo};
 use openlab_core::{BlendMode, Cue, CueKind, CueProperty, Effect, EffectId, Medium};
 
-use super::effects::{self as list, Act, Area, Row};
+use super::effects::{self as list, Act, AddMenu, Area, Row, Shape};
 use super::{Chosen, fade_rate, levels};
+use crate::cues;
+use crate::effects::{self, Holder};
 use crate::store::Store;
 use crate::strings::effects as words;
 use crate::ui::controls::{self as ctl, Button, Size};
 use crate::ui::effect_window::panel;
 use crate::ui::window::View;
-use crate::{cues, effects};
 
 /// Between the narrow column, a sixth of the tab, and the controls.
 const BETWEEN: f32 = 12.0;
@@ -65,6 +66,10 @@ pub fn shown(store: &Store, cue: &Cue) -> bool {
         && fade_rate::target(store, cue).is_none_or(|t| t.kind.picture_look().is_some())
 }
 
+fn holder(cue: &Cue) -> Holder {
+    Holder::Cue(cue.id, Medium::Picture)
+}
+
 /// The effects of the picture a Fade aims at, with the edits not answered yet.
 fn target_effects(view: &View<'_>, cue: &Cue) -> Vec<Effect> {
     fade_rate::target(&view.doc.store, cue)
@@ -103,7 +108,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         let (entries, target) = (entries(view, cue), target_effects(view, cue));
         let gone = panel::show_fade(ui, view, controls, cue.id, &entries, &target);
         if let Some(id) = gone {
-            list::own_edit(view, cue, Medium::Picture, Act::Remove(id));
+            list::carry_out(view, holder(cue), Act::Remove(id));
         }
     } else {
         cue_column(&mut column, view, cue);
@@ -131,22 +136,24 @@ fn cue_column(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         });
     });
     let count = list::current(view, cue, Medium::Picture).len();
-    let tip = Some(words::PICTURE_HELP);
-    let added = list::add_menu(ui, view, cue, Medium::Picture, count, width, tip);
-    if let Some(id) = added {
+    let menu = AddMenu {
+        tip: Some(words::PICTURE_HELP),
+        ..AddMenu::new(width)
+    };
+    if let Some(id) = list::add_menu(ui, view, holder(cue), count, &menu) {
         view.win.effect_windows.choose(cue.id, id, count);
     }
     let own = list::current(view, cue, Medium::Picture);
     let ids: Vec<EffectId> = own.iter().map(|e| e.id).collect();
-    let rows: Vec<Row<'_>> = own.iter().map(Row::own).collect();
+    let rows: Vec<Row<'_>> = own.iter().map(|e| Row::of(e, None)).collect();
+    let height = (ui.max_rect().bottom() - ui.cursor().top()).max(0.0);
     let area = Area {
         locked,
         reorder: true,
-        empty: words::NONE,
-        height: (ui.max_rect().bottom() - ui.cursor().top()).max(0.0),
         chooses: true,
         chosen: view.win.effect_windows.keep_choice(cue.id, &ids),
         reveal: list::take_reveal(view, &rows),
+        ..Area::new(Shape::Rows, words::NONE, height)
     };
     match list::rows_area(ui, view, &rows, &area) {
         Some(Act::Choose(id)) => {
@@ -154,7 +161,7 @@ fn cue_column(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
             view.win.effect_windows.choose(cue.id, id, place);
             ui.ctx().request_repaint();
         }
-        Some(act) => list::own_edit(view, cue, Medium::Picture, act),
+        Some(act) => list::carry_out(view, holder(cue), act),
         None => {}
     }
 }

@@ -238,8 +238,8 @@ enum EffectText {
     }
 }
 
-/// An edit of a cue's effects (core's `EffectEdit`), made by the engine to the list as it is when the edit
-/// arrives.
+/// An edit of the effects of a cue or an output (core's `EffectEdit`), made by the engine to the list as it is
+/// when the edit arrives.
 enum EffectEdit: Hashable, Sendable {
     case add(CueEffect, at: Int)
     case remove(String)
@@ -252,10 +252,8 @@ enum EffectEdit: Hashable, Sendable {
     /// The whole list.
     case replace([CueEffect])
 
-    /// The `property` of a `set_cue_property` command that edits a cue's list of sound effects.
-    var property: JSONValue { property(in: .sound) }
-
-    /// The `property` of a `set_cue_property` command that edits a cue's list of `medium`.
+    /// The `property` of a `set_cue_property` command that edits a cue's list of `medium`; an output's list is of
+    /// sound.
     func property(in medium: EffectMedium) -> JSONValue {
         var property = own
         if medium != .sound { property.set("list", .string(medium.rawValue)) }

@@ -281,7 +281,7 @@ final class WarningsTests: XCTestCase {
         XCTAssertEqual(side.rows.count, before + 1, "\(side.rows)")
         let row = try XCTUnwrap(side.rows.last)
         XCTAssertNil(row.cue)
-        XCTAssertEqual(row.title, loc("warning.notice.effects_over_budget.output"))
+        XCTAssertTrue(row.title.contains("effects on the outputs of patch"), row.title)
         XCTAssertTrue(row.detail.contains("cue output 2 of patch “Main”"), row.detail)
         try receive(#"{"type":"warnings","warnings":[]}"#)
         XCTAssertEqual(side.rows.count, before, "heard again")

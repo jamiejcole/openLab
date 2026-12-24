@@ -2,21 +2,20 @@
 
 //! The Audio FX tab, as the macOS app's: a column that adds effects beside the cue's effects as
 //! rows in the order the sound goes through them. The rows and the add menu are also the Fade's
-//! tab's and the Video FX tabs'.
+//! tab's and the Video FX tabs', and as tiles side by side an output's in the patch editor.
 
 use eframe::egui::{
     self, Color32, FontId, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
-use openlab_core::{Command, Cue, CueProperty, Effect, EffectCatalogue, EffectEdit, EffectId};
-use openlab_core::{EffectKind, Medium};
+use openlab_core::{Cue, Effect, EffectEdit, EffectId, EffectKind, Medium};
 
 use super::Chosen;
+use crate::effects::{self, Holder};
 use crate::strings::effects as words;
 use crate::ui::controls::{self as ctl, Bezel, Button, Size, Tick};
 use crate::ui::effect_window;
-use crate::ui::settings::dropped_at;
+use crate::ui::settings::{Along, dropped_at};
 use crate::ui::window::View;
-use crate::{cues, effects};
 
 /// The column that adds effects.
 const ADD_WIDTH: f32 = 210.0;
@@ -25,11 +24,29 @@ const GAP: f32 = 5.0;
 const INSET: f32 = 5.0;
 /// What a row with something to say grows by where it is said under the name.
 const SECOND_LINE: f32 = 16.0;
+/// A tile's height, and its least width (its three buttons side by side) and its most; the line
+/// over tiles that are not used.
+const TILE: f32 = 46.0;
+const TILE_LEAST: f32 = 104.0;
+const TILE_MOST: f32 = 168.0;
+const NOTE: f32 = 14.0;
+
+/// How the effects are laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// One under the other, the full width each.
+    Rows,
+    /// Side by side, the name under the buttons.
+    Tiles,
+}
 
 /// One row of the list.
 pub struct Row<'a> {
     pub id: EffectId,
     pub title: String,
+    /// The effect as a screen reader names it: with its output's name where several outputs'
+    /// effects are on view.
+    pub spoken: String,
     pub on: bool,
     pub can_edit: bool,
     pub can_tick: bool,
@@ -48,12 +65,14 @@ impl Row<'_> {
         }
     }
 
-    /// The row of one of a cue's own effects.
-    pub fn own(effect: &Effect) -> Self {
+    /// The row of an effect that can be changed; `owner` names the output it is on.
+    pub fn of(effect: &Effect, owner: Option<&str>) -> Self {
         let known = effect.kind().is_some();
+        let title = effects::title(effect);
         Self {
             id: effect.id,
-            title: effects::title(effect),
+            spoken: owner.map_or_else(|| title.clone(), |o| words::of_output(&title, o)),
+            title,
             on: effect.on,
             can_edit: known,
             can_tick: true,
@@ -65,6 +84,7 @@ impl Row<'_> {
 
 /// How a list is drawn.
 pub struct Area<'a> {
+    pub shape: Shape,
     pub locked: bool,
     pub reorder: bool,
     /// What it says with no rows.
@@ -76,6 +96,25 @@ pub struct Area<'a> {
     pub chosen: Option<EffectId>,
     /// The effect just added: its row is brought into view.
     pub reveal: Option<EffectId>,
+    /// Said over tiles that are not used now, which are dimmed: the short words and the whole.
+    pub unused: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Area<'a> {
+    /// One that is not locked, whose rows open windows and stay in their order.
+    pub fn new(shape: Shape, empty: &'a str, height: f32) -> Self {
+        Self {
+            shape,
+            locked: false,
+            reorder: false,
+            empty,
+            height,
+            chooses: false,
+            chosen: None,
+            reveal: None,
+            unused: None,
+        }
+    }
 }
 
 /// What was done in the list this frame.
@@ -89,9 +128,17 @@ pub enum Act {
     Move(EffectId, usize),
 }
 
-/// An edit of `cue`'s effects of `medium`.
-pub fn edit(cue: &Cue, medium: Medium, edit: EffectEdit) -> Command {
-    cues::set(cue.id, CueProperty::EditEffects { list: medium, edit })
+/// Carries out what was done in the list of `holder`'s effects.
+pub fn carry_out(view: &mut View<'_>, holder: Holder, act: Act) {
+    let edit = match act {
+        Act::Open(id) => return effect_window::open(view, holder, id),
+        // The list's own user keeps which one is chosen.
+        Act::Choose(_) => return,
+        Act::Tick(id, value) => EffectEdit::SetOn { id, value },
+        Act::Remove(id) => EffectEdit::Remove { id },
+        Act::Move(id, index) => EffectEdit::Move { id, index },
+    };
+    view.edit(holder.edit(edit));
 }
 
 /// The cue's effects of `medium` with the edits not answered yet.
@@ -102,6 +149,7 @@ pub fn current(view: &View<'_>, cue: &Cue, medium: Medium) -> Vec<Effect> {
 /// The cue's own tab.
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let cue = chosen.first();
+    let holder = Holder::Cue(cue.id, Medium::Sound);
     let list = current(view, cue, Medium::Sound);
     let locked = view.doc.edit_locked();
     let height = ui.available_height();
@@ -111,25 +159,21 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         ui.allocate_ui_with_layout(vec2(ADD_WIDTH, height), column, |ui| {
             ui.set_width(ADD_WIDTH);
             ui.spacing_mut().item_spacing.y = 10.0;
-            if let Some(id) = add_menu(ui, view, cue, Medium::Sound, list.len(), ADD_WIDTH, None) {
-                effect_window::open(view, cue.id, id);
+            let menu = AddMenu::new(ADD_WIDTH);
+            if let Some(id) = add_menu(ui, view, holder, list.len(), &menu) {
+                effect_window::open(view, holder, id);
             }
             help(ui, view, words::HELP);
         });
-        let rows: Vec<Row<'_>> = list.iter().map(Row::own).collect();
+        let rows: Vec<Row<'_>> = list.iter().map(|e| Row::of(e, None)).collect();
         let area = Area {
             locked,
             reorder: true,
-            empty: words::NONE,
-            height,
-            chooses: false,
-            chosen: None,
             reveal: take_reveal(view, &rows),
+            ..Area::new(Shape::Rows, words::NONE, height)
         };
-        match rows_area(ui, view, &rows, &area) {
-            Some(Act::Open(id)) => effect_window::open(view, cue.id, id),
-            Some(act) => own_edit(view, cue, Medium::Sound, act),
-            None => {}
+        if let Some(act) = rows_area(ui, view, &rows, &area) {
+            carry_out(view, holder, act);
         }
     });
 }
@@ -140,17 +184,6 @@ pub fn take_reveal(view: &mut View<'_>, rows: &[Row<'_>]) -> Option<EffectId> {
     added.take_if(|id| rows.iter().any(|row| row.id == *id))
 }
 
-/// Makes what was done to a row of one of the cue's own lists.
-pub fn own_edit(view: &mut View<'_>, cue: &Cue, medium: Medium, act: Act) {
-    let made = match act {
-        Act::Tick(id, value) => EffectEdit::SetOn { id, value },
-        Act::Remove(id) => EffectEdit::Remove { id },
-        Act::Move(id, index) => EffectEdit::Move { id, index },
-        Act::Open(_) | Act::Choose(_) => return,
-    };
-    view.edit(edit(cue, medium, made));
-}
-
 /// The dim words under the add menu.
 pub fn help(ui: &mut Ui, view: &View<'_>, text: &str) {
     let text = egui::RichText::new(text)
@@ -159,33 +192,54 @@ pub fn help(ui: &mut Ui, view: &View<'_>, text: &str) {
     ui.add(egui::Label::new(text).wrap());
 }
 
-/// The pull-down that adds an effect of `medium` at its defaults after the cue's `count`: the one
-/// added. `tip`: what the button says while it is pointed at.
+/// How an add menu is drawn.
+pub struct AddMenu<'a> {
+    pub width: f32,
+    pub size: Size,
+    /// Off, though not in Show Mode: the effects are not used now.
+    pub locked: bool,
+    /// The output it is for, by name.
+    pub owner: Option<&'a str>,
+    /// What the button says while it is pointed at.
+    pub tip: Option<&'a str>,
+}
+
+impl AddMenu<'_> {
+    pub fn new(width: f32) -> Self {
+        Self {
+            width,
+            size: Size::Regular,
+            locked: false,
+            owner: None,
+            tip: None,
+        }
+    }
+}
+
+/// The pull-down that adds an effect at its defaults after the `count` that `holder` has: the one
+/// added.
 pub fn add_menu(
     ui: &mut Ui,
     view: &mut View<'_>,
-    cue: &Cue,
-    medium: Medium,
+    holder: Holder,
     count: usize,
-    width: f32,
-    tip: Option<&str>,
+    menu: &AddMenu<'_>,
 ) -> Option<EffectId> {
-    let (kinds, most) = view
-        .doc
-        .store
-        .effects
-        .as_ref()
-        .map_or((Vec::new(), 0), |c: &EffectCatalogue| {
-            (effects::offered(c, medium), c.max_per_cue)
-        });
+    let (kinds, most) = (view.doc.store.effects.as_ref()).map_or((Vec::new(), 0), |c| {
+        let most = match holder {
+            Holder::Cue(..) => c.max_per_cue,
+            Holder::Output(..) => c.max_per_output,
+        };
+        (effects::offered(c, holder.medium()), most)
+    });
     let full = !kinds.is_empty() && count >= most;
-    let enabled = !view.doc.edit_locked() && !full && !kinds.is_empty();
+    let enabled = !menu.locked && !view.doc.edit_locked() && !full && !kinds.is_empty();
     let mut picked: Option<EffectKind> = None;
     let button = ui
         .add_enabled_ui(enabled, |ui| {
-            ctl::popup(ui, words::ADD, Some(width), Size::Regular, true, |ui| {
+            ctl::popup(ui, words::ADD, Some(menu.width), menu.size, true, |ui| {
                 ctl::menu_rows(ui);
-                ui.set_min_width(width - ui.spacing().menu_margin.sum().x);
+                ui.set_min_width(menu.width - ui.spacing().menu_margin.sum().x);
                 for &kind in &kinds {
                     if ui.button(words::kind(kind)).clicked() {
                         picked = Some(kind);
@@ -195,15 +249,23 @@ pub fn add_menu(
             .0
         })
         .inner;
+    if let Some(owner) = menu.owner {
+        button.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, words::add_to(owner))
+        });
+    }
     if full {
-        button.on_disabled_hover_text(words::full(most));
-    } else if let Some(tip) = tip {
+        button.on_disabled_hover_text(match holder {
+            Holder::Cue(..) => words::full(most),
+            Holder::Output(..) => words::output_full(most),
+        });
+    } else if let Some(tip) = menu.tip {
         button.on_hover_text(tip);
     }
     let effect = Effect::new(EffectId(uuid::Uuid::new_v4()), picked?);
     let id = effect.id;
     let index = count;
-    view.edit(edit(cue, medium, EffectEdit::Add { index, effect }));
+    view.edit(holder.edit(EffectEdit::Add { index, effect }));
     view.win.effect_windows.added = Some(id);
     Some(id)
 }
@@ -235,26 +297,33 @@ pub fn rows_area(ui: &mut Ui, view: &View<'_>, rows: &[Row<'_>], drawn: &Area<'_
         return None;
     }
     let mut act = None;
-    let inside = area.shrink(1.0);
+    let mut inside = area.shrink(1.0);
+    if let Some((short, whole)) = drawn.unused {
+        said.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, whole));
+        said.on_hover_text(whole);
+        let room = inside.width() - 2.0 * INSET;
+        let note = ctl::truncated(ui, short, Size::Small, room, look.label_dim);
+        let at = pos2(
+            inside.left() + INSET,
+            inside.top() + 4.0 + (NOTE - note.size().y) / 2.0,
+        );
+        ui.painter().galley(at.round(), note, look.label_dim);
+        inside.min.y += 4.0 + NOTE;
+    }
     let mut child = ui.new_child(UiBuilder::new().max_rect(inside));
     child.set_clip_rect(inside.intersect(ui.clip_rect()));
-    ScrollArea::vertical()
+    let scroll = match drawn.shape {
+        Shape::Rows => ScrollArea::vertical(),
+        Shape::Tiles => ScrollArea::horizontal(),
+    };
+    scroll
         .id_salt("effect-list")
         .auto_shrink(false)
         .show(&mut child, |ui| {
-            let heights = rows.iter().map(|r| r.height(drawn.chooses) + GAP);
-            let tall = heights.sum::<f32>() - GAP + 2.0 * INSET;
-            let (content, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
-            let mut top = content.top() + INSET - 1.0;
-            let rects: Vec<Rect> = (rows.iter())
-                .map(|row| {
-                    let high = row.height(drawn.chooses);
-                    let at = pos2(content.left() + INSET - 1.0, top);
-                    top += high + GAP;
-                    Rect::from_min_size(at, vec2(content.width() - 2.0 * INSET + 2.0, high))
-                })
-                .collect();
+            let rects = match drawn.shape {
+                Shape::Rows => row_rects(ui, rows, drawn.chooses),
+                Shape::Tiles => tile_rects(ui, rows.len(), inside.height()),
+            };
             let added = rows.iter().position(|row| Some(row.id) == drawn.reveal);
             if let Some(rect) = added.and_then(|i| rects.get(i)) {
                 ui.scroll_to_rect(rect.expand(INSET), None);
@@ -272,7 +341,7 @@ pub fn rows_area(ui: &mut Ui, view: &View<'_>, rows: &[Row<'_>], drawn: &Area<'_
                     };
                     let held = ui.interact(*rect, id, sense);
                     let enabled = ui.is_enabled();
-                    let title = row.title.clone();
+                    let title = row.spoken.clone();
                     let chooses = drawn.chooses;
                     held.widget_info(move || {
                         let role = egui::Role::ListItem;
@@ -302,20 +371,62 @@ pub fn rows_area(ui: &mut Ui, view: &View<'_>, rows: &[Row<'_>], drawn: &Area<'_
                     dragged,
                     chooses: drawn.chooses,
                     chosen,
+                    shape: drawn.shape,
+                    unused: drawn.unused.is_some(),
                 };
                 if let Some(a) = draw_row(ui, view, row, *rect, state) {
                     act = Some(a);
                 }
+                if drawn.shape == Shape::Tiles && ctl::tabbed_into(ui, *rect) {
+                    ui.scroll_to_rect(*rect, None);
+                }
             }
+            let along = match drawn.shape {
+                Shape::Rows => Along::Down,
+                Shape::Tiles => Along::Across,
+            };
             // A press on a row's button is the button's, though the rows moved under it.
             if matches!(act, None | Some(Act::Choose(_)))
                 && let Some((from, id, held)) = moving
-                && let Some(to) = dropped_at(ui, &held, &rects, from)
+                && let Some(to) = dropped_at(ui, &held, &rects, from, along)
             {
                 act = Some(Act::Move(id, to));
             }
         });
     act
+}
+
+/// The places of `rows`, one under the other.
+fn row_rects(ui: &mut Ui, rows: &[Row<'_>], chooses: bool) -> Vec<Rect> {
+    let heights = rows.iter().map(|r| r.height(chooses) + GAP);
+    let tall = heights.sum::<f32>() - GAP + 2.0 * INSET;
+    let (content, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
+    let mut top = content.top() + INSET - 1.0;
+    (rows.iter())
+        .map(|row| {
+            let high = row.height(chooses);
+            let at = pos2(content.left() + INSET - 1.0, top);
+            top += high + GAP;
+            Rect::from_min_size(at, vec2(content.width() - 2.0 * INSET + 2.0, high))
+        })
+        .collect()
+}
+
+/// The places of `count` tiles side by side, over the middle of `height`: they share the width,
+/// and scroll where that leaves one less than its buttons take.
+fn tile_rects(ui: &mut Ui, count: usize, height: f32) -> Vec<Rect> {
+    let many = count as f32;
+    let room = ui.available_width() - 2.0 * INSET + GAP;
+    let wide = (room / many - GAP).clamp(TILE_LEAST, TILE_MOST).floor();
+    let all = many * (wide + GAP) - GAP + 2.0 * INSET;
+    let (content, _) = ui.allocate_exact_size(vec2(all, height), Sense::hover());
+    let top = (content.center().y - TILE / 2.0).round();
+    (0..count)
+        .map(|i| {
+            let left = content.left() + INSET + i as f32 * (wide + GAP);
+            Rect::from_min_size(pos2(left, top), vec2(wide, TILE))
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -324,6 +435,8 @@ struct RowState {
     dragged: bool,
     chooses: bool,
     chosen: bool,
+    shape: Shape,
+    unused: bool,
 }
 
 fn draw_row(
@@ -336,9 +449,12 @@ fn draw_row(
         dragged,
         chooses,
         chosen,
+        shape,
+        unused,
     }: RowState,
 ) -> Option<Act> {
-    if !ui.is_rect_visible(rect) {
+    // A tile scrolled out sideways is drawn too, for Tab to come to it.
+    if shape == Shape::Rows && !ui.is_rect_visible(rect) {
         return None;
     }
     let look = view.look;
@@ -359,10 +475,17 @@ fn draw_row(
     ui.painter()
         .rect_stroke(rect, 4, Stroke::new(1.0, edge), StrokeKind::Inside);
     let mut act = None;
-    let line = rect.with_max_y(rect.top() + ROW);
+    // The line of the buttons.
+    let line = match shape {
+        Shape::Rows => rect.with_max_y(rect.top() + ROW).shrink2(vec2(8.0, 0.0)),
+        Shape::Tiles => Rect::from_min_size(
+            rect.min + vec2(6.0, 3.0),
+            vec2(rect.width() - 12.0, Size::Small.height()),
+        ),
+    };
     let mut inner = ui.new_child(
         UiBuilder::new()
-            .max_rect(line.shrink2(vec2(8.0, 0.0)))
+            .max_rect(line)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     let ui_row = &mut inner;
@@ -377,7 +500,7 @@ fn draw_row(
                     egui::Role::CheckBox,
                     enabled,
                     on,
-                    words::row_on(&row.title),
+                    words::row_on(&row.spoken),
                 )
             });
             response
@@ -391,7 +514,7 @@ fn draw_row(
             let response = Button::new(words::OPEN).size(Size::Small).show(ui);
             let enabled = ui.is_enabled();
             response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, enabled, words::row_edit(&row.title))
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, words::row_edit(&row.spoken))
             });
             response
         })
@@ -402,36 +525,58 @@ fn draw_row(
     // The name shortens; what is wrong stays readable and the remove button whole.
     let side = 16.0;
     let cross = Rect::from_center_size(
-        pos2(line.right() - 8.0 - side / 2.0, line.center().y),
+        pos2(line.right() - side / 2.0, line.center().y),
         vec2(side, side),
     );
-    let left = ui_row.cursor().left();
-    let mut room = (cross.left() - 8.0 - left).max(0.0);
-    if let Some(trouble) = row.trouble {
-        let whole = if chooses { rect.width() - 16.0 } else { room };
-        let words = ctl::truncated(ui, trouble, Size::Small, whole.max(0.0), look.caution);
-        let at = if chooses {
-            pos2(rect.left() + 8.0, line.bottom() - 4.0)
-        } else {
-            room = (room - words.size().x - 8.0).max(0.0);
-            pos2(left + room + 8.0, line.center().y - words.size().y / 2.0)
-        };
-        ctl::crisp(ui).galley(at.round(), words, look.caution);
-    }
-    let ink = if row.can_edit {
+    let ink = if row.can_edit && !unused {
         look.text
     } else {
         look.label_dim
     };
-    let name = ctl::truncated(ui_row, &row.title, Size::Regular, room, ink);
-    let at = pos2(left, line.center().y - name.size().y / 2.0).round();
-    let cut = name.elided;
-    ctl::crisp(ui_row).galley(at, name, ink);
-    if cut {
-        let over = line.with_min_x(left).with_max_x(left + room);
+    if shape == Shape::Tiles {
+        // On a line of its own, with as much of what is wrong as there is room for after it.
+        let under = Rect::from_min_max(pos2(line.left(), line.bottom()), rect.max - vec2(6.0, 2.0));
+        let name = ctl::truncated(ui_row, &row.title, Size::Regular, under.width(), ink);
+        let top = |g: &egui::Galley| under.center().y - g.size().y / 2.0;
+        let after = under.left() + name.size().x + 8.0;
+        ctl::crisp(ui_row).galley(pos2(under.left(), top(&name)).round(), name, ink);
+        let mut whole = row.title.clone();
+        if let Some(trouble) = row.trouble {
+            whole = format!("{whole} \u{2013} {trouble}");
+            let room = under.right() - after;
+            if room > 24.0 {
+                let words = ctl::truncated(ui, trouble, Size::Small, room, look.caution);
+                let at = pos2(after, top(&words)).round();
+                ctl::crisp(ui).galley(at, words, look.caution);
+            }
+        }
         ui_row
-            .interact(over, ui_row.scope_id().with("name"), Sense::hover())
-            .on_hover_text(&row.title);
+            .interact(under, ui_row.scope_id().with("name"), Sense::hover())
+            .on_hover_text(whole);
+    } else {
+        let left = ui_row.cursor().left();
+        let mut room = (cross.left() - 8.0 - left).max(0.0);
+        if let Some(trouble) = row.trouble {
+            let whole = if chooses { rect.width() - 16.0 } else { room };
+            let words = ctl::truncated(ui, trouble, Size::Small, whole.max(0.0), look.caution);
+            let at = if chooses {
+                pos2(rect.left() + 8.0, line.bottom() - 4.0)
+            } else {
+                room = (room - words.size().x - 8.0).max(0.0);
+                pos2(left + room + 8.0, line.center().y - words.size().y / 2.0)
+            };
+            ctl::crisp(ui).galley(at.round(), words, look.caution);
+        }
+        let name = ctl::truncated(ui_row, &row.title, Size::Regular, room, ink);
+        let at = pos2(left, line.center().y - name.size().y / 2.0).round();
+        let cut = name.elided;
+        ctl::crisp(ui_row).galley(at, name, ink);
+        if cut {
+            let over = line.with_min_x(left).with_max_x(left + room);
+            ui_row
+                .interact(over, ui_row.scope_id().with("name"), Sense::hover())
+                .on_hover_text(&row.title);
+        }
     }
     let remove = ui_row
         .add_enabled_ui(!locked && row.can_remove, |ui| {
@@ -447,7 +592,7 @@ fn draw_row(
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     enabled,
-                    words::row_remove(&row.title),
+                    words::row_remove(&row.spoken),
                 )
             });
             response

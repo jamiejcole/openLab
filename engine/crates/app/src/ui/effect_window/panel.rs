@@ -14,12 +14,13 @@ use super::{
     BOX_HEIGHT, BOX_WIDTH, Editor, Open, ROW, ROW_GAP, SLIDER_HEIGHT, State, change, commit,
     specs_of,
 };
+use crate::cues;
+use crate::effects::{self, Holder};
 use crate::strings::effects as words;
 use crate::ui::controls::{self as ctl, Button, Size, Tick};
 use crate::ui::inspector::{effects as list, well};
 use crate::ui::theme;
 use crate::ui::window::View;
-use crate::{cues, effects};
 
 /// The width a setting's name has where there is room; all shrink together where there is not.
 const NAME: f32 = 110.0;
@@ -57,6 +58,11 @@ impl State {
     }
 }
 
+/// The effects of a cue's picture.
+fn holder(cue: CueId) -> Holder {
+    Holder::Cue(cue, Medium::Picture)
+}
+
 /// The app's pass: the inspector popped out is drawn inside its workspace window's, and each window
 /// counts passes of its own.
 fn pass_of(ctx: &Context) -> u64 {
@@ -79,10 +85,10 @@ pub fn settle(ctx: &Context, view: &mut View<'_>) {
 fn held(ui: &Ui, view: &mut View<'_>, cue: CueId, now: &Effect, locked: bool) -> Open {
     let (id, kind) = (now.id, now.kind());
     let panel = &mut view.win.effect_windows.panel;
-    let at = (panel.iter()).position(|o| (o.cue, o.effect, o.kind) == (cue, id, kind));
+    let at = (panel.iter()).position(|o| (o.of, o.effect, o.kind) == (holder(cue), id, kind));
     let mut open = at.map_or_else(
         || {
-            let mut open = Open::new(cue, id, Medium::Picture, 0);
+            let mut open = Open::new(holder(cue), id, 0);
             open.kind = kind;
             // A press that is still down began elsewhere.
             open.let_go = ui.input(|i| i.pointer.any_down());
@@ -112,7 +118,7 @@ fn rows(
     let locked = view.doc.edit_locked();
     let mut open = held(ui, view, cue, &now.entry, locked);
     if let Some(kind) = now.entry.kind() {
-        let specs = specs_of(view, cue, kind, Medium::Picture);
+        let specs = specs_of(view, holder(cue), kind);
         // Known by the effect's id, not by how many were drawn before it.
         let known = ui.scope_id().with(("effect", now.entry.id.0));
         let room = ui.available_rect_before_wrap();
@@ -166,7 +172,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect, cue: CueId, now: &effe
         child.add(egui::Label::new(text).wrap());
         return;
     };
-    let specs = specs_of(view, cue, kind, Medium::Picture);
+    let specs = specs_of(view, holder(cue), kind);
     header(ui, view, area, (cue, now, &specs));
     let below = area.with_min_y(area.top() + HEADER + BETWEEN);
     let of = (cue, Some(now.entry.id));
@@ -310,7 +316,7 @@ fn header(
         let values: Vec<_> = (specs.iter())
             .map(|s| (s.key.to_string(), s.default_value()))
             .collect();
-        change(view, (cue, now.entry.id, Medium::Picture), &values, None);
+        change(view, holder(cue), now.entry.id, &values, None);
     }
 }
 
@@ -487,8 +493,8 @@ impl Editor<'_, '_> {
                 response.clicked()
             })
             .inner;
-        if clicked {
-            set_tick(self.view, self.open.cue, now, key, !on);
+        if clicked && let Some(cue) = self.open.of.cue() {
+            set_tick(self.view, cue, now, key, !on);
         }
     }
 
@@ -526,7 +532,12 @@ impl Editor<'_, '_> {
             })
             .collect();
         // As a Text cue's colours: the steps of the picker are one undo step.
-        let join = format!("effect-colour:{}:{}", self.open.cue.0, self.open.effect.0);
+        let cue = self
+            .open
+            .of
+            .cue()
+            .map_or_else(String::new, |c| c.0.to_string());
+        let join = format!("effect-colour:{cue}:{}", self.open.effect.0);
         self.change(&values, Some(join));
     }
 }
@@ -538,7 +549,7 @@ fn set_tick(view: &mut View<'_>, cue: CueId, now: &effects::FadeEffect, key: &st
         return;
     };
     let id = now.entry.id;
-    let edit = |edit| list::edit(cue, Medium::Picture, edit);
+    let edit = |edit| holder(cue.id).edit(edit);
     let command = if now.stored {
         let mut edits = Vec::new();
         if on && !now.entry.on {

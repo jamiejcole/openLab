@@ -2,7 +2,7 @@
 
 //! The words of audio and video effects and of blend modes, as the macOS app's.
 
-use openlab_core::{BlendMode, EffectKind, Unit};
+use openlab_core::{BlendMode, EffectKind, PatchPlace, Unit};
 
 pub const ADD: &str = "Add an Effect";
 pub const HELP: &str = "The sound goes through the effects from the top down, before the cue\u{2019}s levels. Drag a row to change the order.";
@@ -43,6 +43,101 @@ pub const PASTE_PROPERTY: &str = "Effects with their settings";
 
 pub fn full(most: usize) -> String {
     format!("This cue has the most effects a cue can hold ({most}).")
+}
+
+pub fn output_full(most: usize) -> String {
+    format!("This output has the most effects an output can hold ({most}).")
+}
+
+// Effects on the outputs of a patch (the patch editor)
+pub const NONE_ON_OUTPUT: &str = "No effects.";
+pub const ONE_CHANNEL: &str = "1 channel";
+pub const TWO_CHANNELS: &str = "2 channels";
+pub const LAST_ALONE: &str = "The last output has no next one to go with.";
+
+/// An output of a patch by its number, from 0.
+pub fn place(at: PatchPlace) -> String {
+    match at {
+        PatchPlace::Output { output } => format!("Cue output {}", output + 1),
+        PatchPlace::DeviceOutput { device_output } => {
+            format!("Device output {}", device_output.saturating_add(1))
+        }
+    }
+}
+
+/// An output and the next, which go through its effects together.
+pub fn pair(at: PatchPlace) -> String {
+    match at {
+        PatchPlace::Output { output } => format!("Cue outputs {} and {}", output + 1, output + 2),
+        PatchPlace::DeviceOutput { device_output } => format!(
+            "Device outputs {} and {}",
+            device_output.saturating_add(1),
+            device_output.saturating_add(2)
+        ),
+    }
+}
+
+/// `owner` in the middle of a sentence.
+fn within(owner: &str) -> String {
+    let mut chars = owner.chars();
+    let first = chars.next().map(|c| c.to_lowercase().to_string());
+    first.unwrap_or_default() + chars.as_str()
+}
+
+pub fn of_output(title: &str, owner: &str) -> String {
+    format!("{title} of {}", within(owner))
+}
+
+pub fn add_to(owner: &str) -> String {
+    format!("Add an effect to {}", within(owner))
+}
+
+pub fn channels_of(owner: &str) -> String {
+    format!("Channels of {}", within(owner))
+}
+
+/// The choice that takes the next output, `next` from 1, along.
+pub fn two_channels_with(next: usize) -> String {
+    format!("{TWO_CHANNELS}, with output {next}")
+}
+
+/// Why an output cannot be paired: the next is the first of another pair.
+pub fn next_taken(next: usize) -> String {
+    format!("Output {next} is already paired with output {}.", next + 1)
+}
+
+/// What a pair does to the second output's own effects, and what undoing it does.
+pub fn pairing_keeps(second: usize) -> String {
+    format!("Output {second}\u{2019}s own effects are kept, but not used then.")
+}
+
+pub fn unpairing_returns(second: usize) -> String {
+    format!("With 1 channel, output {second} uses its own effects again.")
+}
+
+/// The second output of a pair: its channel pop-up, its box with no effects of its own, the line
+/// over those it has, and the whole of it.
+pub fn with_output(first: usize) -> String {
+    format!("With output {first}")
+}
+
+pub fn through(first: usize) -> String {
+    format!("Uses the effects of output {first}.")
+}
+
+pub fn own_unused(first: usize) -> String {
+    format!("With output {first}, own ones unused")
+}
+
+pub fn own_unused_whole(first: usize) -> String {
+    format!(
+        "This output goes through the effects of output {first} with it. Its own are kept, but not used until output {first} is set to 1 channel."
+    )
+}
+
+/// Whose effect a window shows: the patch, then its output.
+pub fn output_title(patch: &str, output: &str) -> String {
+    format!("{patch} \u{00b7} {output}")
 }
 
 pub fn row_on(title: &str) -> String {

@@ -53,8 +53,9 @@ enum ProblemText {
         return render("problem", p.type, specific: specific, fields: fields, label: label)
     }
 
-    /// Whether `w` is about the effects on an output of a patch, not about a cue's own.
-    static func isOutputEffects(_ w: WireWarning) -> Bool {
+    /// Whether `w` is about the effects on an output of a patch, not about a cue's own: the engine keeps it in
+    /// force while it is so, and its text names the output.
+    static func isOfOutputEffects(_ w: WireWarning) -> Bool {
         w.type == "notice" && w.json["cue"]?.stringValue == nil && w.json["patch"]?.stringValue != nil
             && ["effects_over_budget", "effects_failed", "effect_fault"].contains(w.json["code"]?.stringValue ?? "")
     }
@@ -62,7 +63,7 @@ enum ProblemText {
     static func warning(_ w: WireWarning, label: Label) -> String {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
-            if isOutputEffects(w), let text = text(for: "warning.notice.\(code).output") { return text }
+            if isOfOutputEffects(w), let text = text(for: "warning.output.\(code)") { return fill(text, w.json, label) }
             // A notice that names a patch has words with it and words without.
             if (w.json["patch"] ?? .null) == .null, let text = text(for: "warning.notice.\(code).noPatch") {
                 return text
@@ -382,6 +383,8 @@ enum WarningRows {
         for (prefix, w) in notices {
             // Told on the broken cue's own entry, or past: the cue plays again.
             if w.type == "cue_broken" || isPictureFailure(w) { continue }
+            // The one in force says the same, and goes once they are heard again.
+            if prefix == "r", ProblemText.isOfOutputEffects(w) { continue }
             if w.json["code"]?.stringValue == "load_repair", let id = w.json["cue"]?.stringValue,
                 folded.contains(ModelID(id))
             {
@@ -409,8 +412,6 @@ enum WarningRows {
                 }
                 continue
             }
-            // Effects on a patch's output that are not heard: `warnings` lists them while it is so.
-            if prefix == "r", ProblemText.isOutputEffects(w) { continue }
             if w.type == "notice", let device = w.json["device"]?.stringValue {
                 let code = w.json["code"]?.stringValue ?? ""
                 if prefix == "r", code == "device_lost" { continue }

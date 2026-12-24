@@ -448,21 +448,28 @@ fn notice_text(code: &str) -> Option<&'static str> {
     })
 }
 
-/// What a notice about the effects on an output of a patch says; the engine's sentence under it names the output.
-/// `None`: the code is about no effects. A cue's own effects have [`notice_text`]'s words.
-pub fn output_effects(code: &str) -> Option<&'static str> {
+/// The text for a notice about the effects on an output of `patch`: what happened and what can be
+/// done; the engine's line under it names the output.
+fn output_effects_text(code: &str, patch: &str) -> Option<String> {
     Some(match code {
-        "effects_over_budget" => {
-            "There was no room for all of the audio effects on a patch\u{2019}s outputs. Use fewer effects at once, or a longer buffer on the audio device."
-        }
-        "effects_failed" => {
-            "Audio effects on a patch\u{2019}s output could not be made ready, so it plays without them. Change them to try once more."
-        }
-        "effect_fault" => {
-            "Audio effects on a patch\u{2019}s output failed, so it plays without them. Change them to have them back."
-        }
+        "effects_over_budget" => format!(
+            "There is no room for all the effects on the outputs of patch \u{201c}{patch}\u{201d}. Take some effects off, or give the audio device a longer buffer."
+        ),
+        "effects_failed" => format!(
+            "Effects on an output of patch \u{201c}{patch}\u{201d} could not be made ready. Untick one there and tick it again to try once more."
+        ),
+        "effect_fault" => format!(
+            "Effects on an output of patch \u{201c}{patch}\u{201d} failed and were taken out; the sound goes on without them. Untick one there and tick it again to have them back."
+        ),
         _ => return None,
     })
+}
+
+/// Whether a notice is about the effects on an output of a patch, not a cue's own: the engine
+/// keeps it in force while it is so.
+pub fn is_of_output_effects(warning: &WireWarning) -> bool {
+    matches!(warning, WireWarning::Notice { code, cue: None, patch: Some(_), .. }
+        if output_effects_text(code, "").is_some())
 }
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
@@ -747,8 +754,11 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             if let ("audition_output_missing", Some(patch)) = (code.as_str(), patch) {
                 return audition_patch_away(&label(Item::Patch(*patch)));
             }
-            if let (None, Some(_), Some(text)) = (id, patch, output_effects(code)) {
-                return text.to_owned();
+            if let (None, Some(patch)) = (id, patch) {
+                let named = label(Item::Patch(*patch));
+                if let Some(text) = output_effects_text(code, &named) {
+                    return text;
+                }
             }
             let of_list = id.is_none().then(|| list_notice(code)).flatten();
             if let Some(text) = of_list.or_else(|| notice_text(code)) {

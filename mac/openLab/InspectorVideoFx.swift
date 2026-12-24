@@ -265,7 +265,7 @@ extension InspectorViewController {
             guard let self, !isLocked, let cue, let p, cue.id == p.cue, let shown = p.current else { return }
             // As a Text cue's colours: the steps of the colour panel are one undo step.
             effectEdits.set(
-                values, of: shown, in: .picture, cue: cue.id,
+                values, of: shown, in: .cue(cue.id, .picture),
                 gesture: "effect.colour:\(cue.raw):\(shown.entry.id):\(Self.launchToken)")
         }
         p.controls.settings.onInvalid = { [weak self] in self?.showRefusal($0) }
@@ -275,7 +275,7 @@ extension InspectorViewController {
             else { return }
             messageLabel.stringValue = ""
             let values = spec.params.compactMap { param in param.initial.map { (key: param.key, value: $0) } }
-            effectEdits.set(values, of: shown, in: .picture, cue: cue.id, gesture: nil)
+            effectEdits.set(values, of: shown, in: .cue(cue.id, .picture), gesture: nil)
         }
         let item = NSTabViewItem(identifier: "videoFx")
         item.label = loc("inspector.tab.videoFx")
@@ -334,11 +334,11 @@ extension InspectorViewController {
         case .began:
             guard let cue, let shown else { return }
             gestureHold(true)
-            p.gesture = EffectEdits.gesture(cue.id, shown.entry.id)
+            p.gesture = EffectEdits.gesture(shown.entry.id)
         case .moved, .once:
             guard !isLocked, let cue = cueForKindEdit, let shown else { return }
             let gesture = phase == .moved ? p.gesture : nil
-            if effectEdits.set(values, of: shown, in: .picture, cue: cue.id, gesture: gesture) {
+            if effectEdits.set(values, of: shown, in: .cue(cue.id, .picture), gesture: gesture) {
                 messageLabel.stringValue = ""
             }
         case .ended:
@@ -352,12 +352,10 @@ extension InspectorViewController {
 
     /// Adds an effect of `kind` after the cue's others and shows its controls.
     func addVideoEffect(_ kind: String) {
-        guard !isLocked, let cue, let spec = store.effects?.spec(kind) else { return }
+        guard !isLocked, let cue else { return }
         messageLabel.stringValue = ""
         videoFx.controls.commitTyping()
-        let effect = CueEffect(new: spec)
-        let count = effectEdits.effects(of: cue.id, .picture).count
-        effectEdits.send([.add(effect, at: count)], to: cue.id, in: .picture)
+        guard let effect = effectEdits.add(kind, to: .cue(cue.id, .picture)) else { return }
         videoFx.choose(effect.id)
         videoFx.list.reveal(effect.id)
     }
