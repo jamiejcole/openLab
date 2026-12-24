@@ -33,6 +33,11 @@ fn window_command(ctx: &Context, id: ViewportId, action: Action) {
     ctx.send_viewport_cmd_to(id, command);
 }
 
+/// The actions that close workspaces, which end what is typed in the settings too.
+fn leaves(action: Action) -> bool {
+    matches!(action, Action::Close | Action::CloseAll | Action::Quit)
+}
+
 /// How long the clipboard's text may take after it was asked for: a frame, or for a list window,
 /// whose own drawing passes the request on, two, however long another program holds the clipboard;
 /// and this many seconds, however many frames are drawn.
@@ -954,11 +959,14 @@ impl App {
     ) -> bool {
         let mut waiting = Vec::new();
         let mut refused = false;
-        let since: Vec<_> = keys.iter().map(|k| (*k, self.refusals(*k))).collect();
+        let since: Vec<_> = (keys.iter())
+            .filter(|k| self.holds(**k, action))
+            .map(|k| (*k, self.refusals_for(*k, action)))
+            .collect();
         // An action that has had its wait is not asked for another.
         if self.waited {
             for &key in keys {
-                refused |= self.finish_typing(ctx, key);
+                refused |= self.finish_typing(ctx, key) && self.holds(key, action);
             }
             // Only drawn so far: the engine has still to answer.
             let since = std::mem::take(&mut self.typed_since);
@@ -979,7 +987,7 @@ impl App {
                     waiting.push(key);
                 }
             }
-            refused |= self.finish_typing(ctx, key);
+            refused |= self.finish_typing(ctx, key) && self.holds(key, action);
         }
         // A refused value stops the action, and says why.
         if refused {
@@ -1007,9 +1015,11 @@ impl App {
     /// why and stays, as the macOS app stops a close once.
     pub(super) fn typed_drawn(&mut self, ctx: &Context, key: DocKey) {
         let mut refused = false;
+        let action = self.after_typing.as_ref().map(|a| a.action);
+        let holds = action.is_none_or(|action| self.holds(key, action));
         if let Some(window) = self.window_mut(key) {
             window.inspector.list_ended();
-            refused = window.settings.ended();
+            refused = window.settings.ended() && holds;
         }
         let open: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
         let Some(after) = &mut self.after_typing else {
@@ -1040,6 +1050,19 @@ impl App {
         self.waited = false;
     }
 
+    /// Whether what is typed in `key`'s windows can hold `action` back. Another computer's show
+    /// goes on there: its window closes whatever its host says of the last edit, and `leave.rs`
+    /// alone gives the host its time to answer (the Mac's `leave` and `prepareToQuit`).
+    fn holds(&self, key: DocKey, action: Action) -> bool {
+        !leaves(action) || !self.doc(key).is_some_and(Doc::is_remote)
+    }
+
+    /// [`Self::refusals`], and the settings' for what ends the typing there too.
+    fn refusals_for(&self, key: DocKey, action: Action) -> u64 {
+        let settings = self.doc(key).map_or(0, |d| d.settings_refused);
+        self.refusals(key) + if leaves(action) { settings } else { 0 }
+    }
+
     /// Holds a Save, Close or Quit back until the engine has answered the edits sent before it;
     /// for good when one was refused `since` its typing was ended, as the Mac's does
     /// (`commitPendingEdits`). True: it is not to be carried out now.
@@ -1049,13 +1072,11 @@ impl App {
         key: Option<DocKey>,
         action: Action,
     ) -> bool {
-        if !matches!(
-            action,
-            Action::Save | Action::SaveAs | Action::Close | Action::CloseAll | Action::Quit
-        ) {
+        if !leaves(action) && !matches!(action, Action::Save | Action::SaveAs) {
             return false;
         }
-        if since.iter().any(|(k, before)| self.refusals(*k) > *before) {
+        let refused = |(k, before): &(DocKey, u64)| self.refusals_for(*k, action) > *before;
+        if since.iter().any(refused) {
             return true;
         }
         let (last, at) = (self.client.last_asked(), self.now());
@@ -1065,7 +1086,8 @@ impl App {
             same.last = last;
             return true;
         }
-        if !since.iter().any(|(k, _)| self.client.edits_out(*k, last)) {
+        let settings = leaves(action);
+        if !(since.iter()).any(|(k, _)| self.client.edits_out(*k, last, settings)) {
             return false;
         }
         held.push(AfterAnswers {
@@ -1084,11 +1106,14 @@ impl App {
         let now = self.now();
         while let Some(first) = self.after_answers.first() {
             let out = first.since.iter().any(|(key, _)| {
-                // Another computer's show has no deadline of its own.
+                // A Save in another computer's show has no deadline of its own.
                 let gives_up = self.doc(*key).is_some_and(|d| {
                     d.is_remote() && (d.link_down() || now - first.at >= REMOTE_ANSWER_WAIT)
                 });
-                !gives_up && self.client.edits_out(*key, first.last)
+                !gives_up
+                    && self
+                        .client
+                        .edits_out(*key, first.last, leaves(first.action))
             });
             if out {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -1097,7 +1122,8 @@ impl App {
             let after = self.after_answers.remove(0);
             let gone = after.key.is_some_and(|key| self.doc(key).is_none());
             // A workspace gone meanwhile has none.
-            let refused = (after.since.iter()).any(|(key, before)| self.refusals(*key) > *before);
+            let refused = (after.since.iter())
+                .any(|(key, before)| self.refusals_for(*key, after.action) > *before);
             if !gone && !refused {
                 self.act_typed(ctx, after.key, after.action);
             }

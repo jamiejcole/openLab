@@ -3764,6 +3764,32 @@ fn closing_keeps_what_is_still_typed_in_the_settings_and_stops_once_at_what_is_r
     s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
 }
 
+/// An address typed in the settings that only the engine refuses stops a Quit and a Close once too, and
+/// the settings window says why; Save, which takes nothing typed there, goes on.
+#[test]
+fn a_setting_the_engine_refuses_holds_back_close_and_quit() {
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let at = s.store().workspace().network_patches.len() - 1;
+    let field = words::row_field(words::COL_HOST, at);
+    for quit in [true, false] {
+        left_typing(&mut s, &field, &"h".repeat(300));
+        if quit {
+            s.key_unanswered(CTRL, Key::Q);
+        } else {
+            close_workspace(&mut s);
+        }
+        s.settle();
+        s.settle();
+        assert!(!s.h.state().has_ended() && !s.shows(strings::UNSAVED_TEXT));
+        assert_eq!(s.h.state().windows().len(), 1, "quit {quit}");
+        assert!(s.window().settings.problem.is_some(), "it is said");
+    }
+    s.key_unanswered(CTRL, Key::Q);
+    s.until("nothing typed holds it", |s| s.shows(strings::UNSAVED_TEXT));
+}
+
 #[test]
 fn closing_keeps_what_is_still_typed_in_a_stage_editor() {
     let mut s = stage_editor();
