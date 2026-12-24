@@ -1284,6 +1284,7 @@ fn a_show_opens_with_its_lists_where_they_stood_and_passes_over_what_is_gone() {
                 standby: Some(Standby {
                     playheads: playheads.clone(),
                     active_list: Some(list(active)),
+                    last_heard_ms: None,
                 }),
             },
         );
@@ -1321,6 +1322,7 @@ fn an_autosave_opens_with_its_lists_where_they_stood() {
             standby: Some(Standby {
                 playheads: playheads.clone(),
                 active_list: Some(main),
+                last_heard_ms: None,
             }),
         },
     );

@@ -236,9 +236,13 @@ struct Standby: Hashable, Sendable, Codable {
     var playheads: [PlayheadEntry]
     /// The list a console's GO acts on.
     var activeList: ModelID?
+    /// When the engine that is gone was last heard from (UTC, ms since 1970): the operator is told which
+    /// cues' time of day came since.
+    var lastHeardMs: Int64?
     enum CodingKeys: String, CodingKey {
         case playheads
         case activeList = "active_list"
+        case lastHeardMs = "last_heard_ms"
     }
 }
 

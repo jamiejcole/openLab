@@ -427,15 +427,99 @@ fn a_wall_clock_time_out_of_range_is_refused_over_the_protocol() {
     assert_eq!(*trigger, WallClockTrigger::default());
 }
 
-/// The notices of `code` sent since the last call, by cue.
+/// The notices of `code` sent since the last call, by cue: those that came while running and those of
+/// the last Warnings list.
 fn notices(s: &mut OfflineShow, code: &str) -> Vec<Option<openlab_core::CueId>> {
-    warnings(&s.take_outbound())
+    let sent = s.take_outbound();
+    warnings(&sent)
         .into_iter()
+        .chain(listed(&sent).unwrap_or_default())
         .filter_map(|w| match w {
             WireWarning::Notice { code: c, cue, .. } if c == code => Some(cue),
             _ => None,
         })
         .collect()
+}
+
+/// The last Warnings list in `sent`.
+fn listed(sent: &[ServerMessage]) -> Option<Vec<WireWarning>> {
+    sent.iter().rev().find_map(|m| match m {
+        ServerMessage::Warnings { warnings } => Some(warnings.clone()),
+        _ => None,
+    })
+}
+
+/// Flow: the engine crashes at 18:59:59 and another opens the show a second and a half later. What
+/// fell due at 19:00:00 does not start by itself, however short the gap; Warnings and the log say
+/// which cues and when, at most twenty by name, and one started goes from the list.
+#[test]
+fn times_that_came_while_the_engine_was_being_replaced_are_told_and_not_started_late() {
+    use openlab_core::protocol::Standby;
+    let mut cues: Vec<_> = (1..=25).map(|n| cue(n, CueKind::Memo)).collect();
+    for c in &mut cues {
+        c.triggers.wall_clock = clocked(19, 0, 0);
+    }
+    cues[1].triggers.wall_clock = clocked(18, 59, 59);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("show.openlab");
+    let mut saved = workspace(cues);
+    saved.id = WorkspaceId(Uuid::from_u128(700));
+    std::fs::write(&path, openlab_core::save_show(&saved).unwrap()).unwrap();
+    let gone = hms(MONDAY, 18, 59, 59);
+    let (mut s, clock) = clock_show(vec![cue(90, CueKind::Memo)], gone);
+    clock.set(utc_ms(gone + 1, ZONE, 500));
+    let doc = s
+        .open_doc(DocSource::Open {
+            path,
+            recovery: None,
+            standby: Some(Standby {
+                last_heard_ms: Some(utc_ms(gone, ZONE, 900)),
+                ..Standby::default()
+            }),
+        })
+        .unwrap();
+    s.run(BLOCK);
+    let texts = |list: &[WireWarning]| -> Vec<(String, String)> {
+        list.iter()
+            .filter_map(|w| match w {
+                WireWarning::Notice { code, message, .. } if code.starts_with("wall_clock") => {
+                    Some((code.clone(), message.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let told = texts(&listed(&s.take_outbound()).unwrap());
+    assert_eq!(told.len(), 21, "{told:?}");
+    assert!(
+        told[0].1.starts_with("due at 19:00:00 on Monday, cue 1 "),
+        "{told:?}"
+    );
+    assert!(told[20].1.starts_with("4 more"), "{told:?}");
+    let log = wall_clock_log(&s);
+    assert_eq!(log.iter().filter(|e| e.cue.is_some()).count(), 20);
+    assert!(log.iter().all(|e| e.level == LogLevel::Warn), "{log:?}");
+    let starts = |s: &OfflineShow| {
+        let log = s.control().show_log().tail(500);
+        log.iter().filter(|e| e.kind == LogKind::CueStart).count()
+    };
+    at(&mut s, &clock, gone + 3, 0);
+    assert_eq!(starts(&s), 0, "nothing starts late");
+    s.transport_doc(
+        doc,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
+    s.run(BLOCK);
+    let left = texts(&listed(&s.take_outbound()).unwrap());
+    assert!(left[0].1.contains("cue 3 "), "{left:?}");
+    assert!(left[20].1.starts_with("3 more"), "{left:?}");
+    // A day on, it is no news, and the other triggers fire again.
+    at(&mut s, &clock, gone + DAY - 1, 0);
+    at(&mut s, &clock, gone + DAY + 1, 0);
+    assert!(texts(&listed(&s.take_outbound()).unwrap()).is_empty());
 }
 
 /// Daylight saving starts (Sydney: 01:59:59 to 03:00:00 in one real second): the cue at

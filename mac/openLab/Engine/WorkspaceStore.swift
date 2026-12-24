@@ -382,6 +382,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     private(set) var standbyBefore: Standby?
     /// The list this app's GO fired then.
     private var goListBefore: ModelID?
+    /// When the engine last said anything about this workspace (UTC, ms since 1970).
+    private var lastHeardMs: Int64?
 
     /// The engine run is gone. Another computer's playheads are that computer's.
     func keepStandby() {
@@ -391,7 +393,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         let sorted = lists.filter { $0 == activeList } + lists.filter { $0 != activeList }
         standbyBefore = Standby(
             playheads: sorted.prefix(Standby.maxLists).map { PlayheadEntry(list: $0, cue: playheads[$0]) },
-            activeList: activeList)
+            activeList: activeList, lastHeardMs: lastHeardMs)
         goListBefore = goList
     }
 
@@ -864,6 +866,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Applies one server message. `.gap` means the caller must request a snapshot.
     @discardableResult
     func receive(_ message: ServerMessage) -> ApplyOutcome {
+        lastHeardMs = Int64(Date().timeIntervalSince1970 * 1000)
         switch message {
         case .welcome(_, let snapshot, let catalogue):
             effects = catalogue

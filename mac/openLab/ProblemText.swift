@@ -182,18 +182,18 @@ enum ProblemText {
     static let idQuotingNotices: Set<String> = ["load_repair"]
 
     /// Notice codes whose engine text names what the app's words cannot (a file, a drive, a
-    /// patch, a destination and the system's reason, what an audio fault hit and did): shown as
+    /// patch, a destination and the system's reason, what an audio fault hit and did, when a cue was due): shown as
     /// a second line under ours.
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
         "effects_failed", "effect_fault", "template_unavailable", "audition_failed", "always_audition",
-        "audition_output_missing",
+        "audition_output_missing", "wall_clock_missed",
     ]
 
     /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that
     /// text is their second line, so the row says which one.
-    static let listNamingNotices: Set<String> = ["wall_clock_missed", "list_trigger_clash"]
+    static let listNamingNotices: Set<String> = ["list_trigger_clash"]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
     /// quotes names.

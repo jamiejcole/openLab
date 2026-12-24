@@ -968,6 +968,10 @@ pub struct Standby {
     /// The list a console's GO acts on, whatever became of its cue. Absent: the main list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_list: Option<CueListId>,
+    /// When the engine that is gone was last heard from (UTC, ms since 1970): cues whose time of day
+    /// came since did not start, and the operator is told. Absent: nobody is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heard_ms: Option<i64>,
 }
 
 /// Most lists a [`Standby`] names: far above any real show, and well inside

@@ -10,9 +10,10 @@ use openlab_core::protocol::{
     DeviceState, DeviceStatus, LogEntry, LogKind, LogLevel, OutputStatus, RuntimeChange,
     ServerMessage, TransportAction, WireCueState,
 };
-use openlab_core::{Cue, CueId, CueListId};
+use openlab_core::{Cue, CueId, CueListId, CueState};
 
 use super::devices::OutputKey;
+use super::wall_clock::Missed;
 use super::{Control, ControlConfig, DocCx, DocId, Engine};
 use crate::diag::health::{DiskWatch, DropoutChange, Dropouts, LoadWatch};
 use crate::diag::{Counters, Peek, StatusReporter, outputs_fingerprint};
@@ -735,6 +736,19 @@ impl DocCx<'_> {
     /// with the cue it names. Described from the action's wire form, so a new action is logged
     /// without a change here.
     pub(super) fn observe_transport(&mut self, action: &TransportAction) {
+        if let TransportAction::StartList { list }
+        | TransportAction::Go {
+            list,
+            audition: false,
+        }
+        | TransportAction::GoFrom {
+            list,
+            audition: false,
+            ..
+        } = action
+        {
+            self.missed_time_made_up(Missed::List(*list));
+        }
         let value = serde_json::to_value(action).unwrap_or_default();
         let name = value
             .get("type")
@@ -849,13 +863,21 @@ impl DocCx<'_> {
                                 );
                             }
                         }
-                        (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => self.record(
-                            LogKind::CueStart,
-                            LogLevel::Info,
-                            format!("{label} started"),
-                            Some(*cue),
-                            None,
-                        ),
+                        (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => {
+                            let engine = self.doc.model.engine();
+                            // An audition makes up for nothing.
+                            if !engine.is_auditioning(*cue) || engine.state(*cue) != CueState::Idle
+                            {
+                                self.missed_time_made_up(Missed::Cue(*cue));
+                            }
+                            self.record(
+                                LogKind::CueStart,
+                                LogLevel::Info,
+                                format!("{label} started"),
+                                Some(*cue),
+                                None,
+                            );
+                        }
                         (
                             Idle,
                             Some(PreWaiting | Running | Paused | PostWaiting | Fading | Stopping),

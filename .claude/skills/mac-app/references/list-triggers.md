@@ -25,4 +25,4 @@
 - The shown list's pointer is drawn faint (`CueRowView.isAside`, `syncPointer`) and the sidebar's row of the list GO is on has the pointer (`SidebarViewController.goElsewhere`), both from `syncMasthead` (Q1881). A cart shown marks none.
 
 ## Notices
-- A notice with no cue about a list that starts itself (`ProblemText.listNamingNotices`: a missed time of day, a MIDI clash) has the engine's sentence, which names the list, on its second line.
+- A notice with no cue about a list that starts itself (`ProblemText.listNamingNotices`: a MIDI clash) has the engine's sentence, which names the list, on its second line. A missed time of day (`detailQuotingNotices`) has it for a cue too: it says when it was due.

@@ -67,7 +67,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 
 ## Wall-clock triggers (single home)
 - `WallClockWatch::advance(ws, WallTime { utc, local })` (`wall_clock.rs`) takes whole seconds of real (UTC) and local time (UTC plus the zone's offset) and returns the lists (`start_lists`) and the cues to start (workspace order, children included), the cues passed over (`missed`) and any step where local time did not move with real time (`jump`). The binary starts them with `Input::Start`, so rule 1 and the playhead rules of a hotkey apply.
-- The first look only notes the time. Real time decides whether a step counts: 0 to `MAX_GAP_SECS` (2) real seconds; longer or back fires nothing and reports what local time passed (sleep, a held-up loop, the clock set by hand).
+- The first look only notes the time. Real time decides whether a step counts: 0 to `MAX_GAP_SECS` (2) real seconds; longer or back fires nothing and reports what local time passed (sleep, a held-up loop, the clock set by hand), with when each was due. `take_over` is the first look in a workspace another engine had open until a given second: whatever fell due since is missed, however short the gap (Q2009).
 - Local time decides what fires in a counting step: only its last `real` local seconds (daylight saving starting or a zone change fires the first second after the skip and reports the skipped times missed); local time going back fires nothing. A cue never fires twice for one local instant (`fired`), so the hour daylight saving repeats fires once.
 - A trigger whose time is out of range or with no day never fires; validation switches it off and commands refuse it.
 

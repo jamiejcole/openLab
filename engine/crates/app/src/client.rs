@@ -144,6 +144,8 @@ pub struct Doc {
     /// file although nothing is unsaved.
     pub(crate) maybe_template: bool,
     snapshot_asked: bool,
+    /// When its engine last said anything about it (UTC ms).
+    heard_ms: Option<i64>,
     /// Another computer's show: why the last thing asked of it was not done, and how many such
     /// there have been. The window says it on its strip.
     pub refused: Option<String>,
@@ -155,6 +157,12 @@ pub struct Doc {
 }
 
 const MAX_NOTICES: usize = 100;
+
+/// The time now as the engine dates things: UTC, ms since 1970.
+fn now_ms() -> Option<i64> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(since.ok()?.as_millis()).ok()
+}
 
 #[cfg(test)]
 impl Doc {
@@ -174,6 +182,7 @@ impl Doc {
             turned_down: HashSet::new(),
             maybe_template: false,
             snapshot_asked: false,
+            heard_ms: None,
             refused: None,
             refused_for: None,
             refused_count: 0,
@@ -186,6 +195,7 @@ impl Doc {
     /// Takes in what the engine says of the workspace. In another computer's show a change of what
     /// is allowed, or of the link, ends a refusal it makes untrue.
     pub fn receive(&mut self, message: ServerMessage) -> Applied {
+        self.heard_ms = now_ms();
         let before = self.is_remote().then(|| self.standing());
         let applied = self.store.apply(message);
         if before.is_some_and(|b| b != self.standing()) {
@@ -990,7 +1000,10 @@ impl Client {
                 doc.restore_show_mode |= doc.store.document.show_mode && !doc.is_remote();
                 if doc.restore_standby.is_none() && !doc.is_remote() {
                     doc.restore_standby = Some(LeftAt {
-                        lists: doc.store.standby(),
+                        lists: Standby {
+                            last_heard_ms: doc.heard_ms,
+                            ..doc.store.standby()
+                        },
                         go_list: doc.store.go_list.now(),
                     });
                 }
@@ -1102,6 +1115,7 @@ impl Client {
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
                     maybe_template: self.maybe_template(id),
                     snapshot_asked: false,
+                    heard_ms: now_ms(),
                     refused: None,
                     refused_for: None,
                     refused_count: 0,
@@ -1484,6 +1498,43 @@ mod tests {
         let body = serde_json::json!({ "data": { "type": "opened", "doc": 7 } });
         client.answer(conn, id, Ok(serde_json::from_value(body).unwrap()));
         client.advance_queue();
+    }
+
+    /// The next engine is told when the one that is gone was last heard from, so that it can say which
+    /// times of day came since.
+    #[test]
+    fn a_window_whose_engine_went_says_when_it_was_last_heard_from() {
+        // Its session looks for an engine to start.
+        let _starts = crate::processes::tests::no_starts();
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        run(&mut client, "one", Vec::new());
+        let id = |n| uuid::Uuid::from_u128(n);
+        let workspace = openlab_core::Workspace::new_empty(
+            openlab_core::WorkspaceId(id(1)),
+            CueListId(id(2)),
+            openlab_core::PatchId(id(3)),
+            openlab_core::NetworkPatchId(id(4)),
+        );
+        let snapshot = serde_json::json!({
+            "revision": 1, "runtime_seq": 0,
+            "document": openlab_core::protocol::DocumentState::default(),
+            "workspace": workspace, "cue_states": [], "problems": [], "playheads": [],
+            "warnings": [], "group_warnings": [], "previewing": [], "previews_fading": [],
+            "played": [], "playlist_next": [], "media_durations": [], "auditioning": []
+        });
+        let snapshot = serde_json::from_value(snapshot).unwrap();
+        let mut doc = Doc::unattached(Store::new(snapshot));
+        let before = now_ms();
+        doc.receive(ServerMessage::Warnings {
+            warnings: Vec::new(),
+        });
+        let after = now_ms();
+        client.docs.push(doc);
+        run(&mut client, "two", Vec::new());
+        let heard = client.docs[0].left_at().unwrap().last_heard_ms;
+        assert!(before <= heard && heard <= after, "{heard:?}");
+        client.end(false);
     }
 
     /// An engine that dies between saying that a copy is open and listing it leaves nothing to
