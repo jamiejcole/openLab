@@ -934,6 +934,7 @@ final class RemoteShowTests: XCTestCase {
         let (host, remote) = try await joined()
         try laptop.pressSpace()
         await assertEventually { self.refusal(remote) == loc("collab.refused.needs_control") }
+        remote.remoteStrip.now = { ProcessInfo.processInfo.systemUptime + RemoteStrip.leastShown }  // it was read
         try await give(host, edit: false, control: true, seenBy: remote)
         XCTAssertTrue(remote.masthead.goButton.isEnabled)
         XCTAssertEqual(refusal(remote), "")
@@ -1459,10 +1460,40 @@ final class RemoteShowTests: XCTestCase {
         try laptop.pressSpace()
         await assertEventually { self.refusal(remote) == loc("collab.refused.host_unreachable") }
 
+        remote.remoteStrip.now = { ProcessInfo.processInfo.systemUptime + RemoteStrip.leastShown }  // it was read
         try link(remote, up: true)
         XCTAssertEqual(refusal(remote), "")
         XCTAssertEqual(views.map(\.alphaValue), [1, 1, 1, 1])
         XCTAssertEqual(remote.store.stateMark(intro).style.tint, .systemGreen)
+    }
+
+    /// GO pressed as the link is down, and it is back at once: the operator is told that nothing was done, long
+    /// enough to read it, and not for longer than it is so.
+    func testARefusalIsReadBeforeItGoesHoweverSoonItsReasonIsOver() async throws {
+        let (_, remote) = try await joined(control: true)
+        let strip = remote.remoteStrip
+        var clock: TimeInterval = 0
+        var timers: [(after: TimeInterval, work: @MainActor () -> Void)] = []
+        strip.now = { clock }
+        strip.scheduleClear = { after, work in timers.append((after: after, work: work)) }
+        try link(remote, up: false)
+        try laptop.pressSpace()
+        let said = loc("collab.refused.host_unreachable")
+        await assertEventually { self.refusal(remote) == said }
+        clock = 0.5
+        try link(remote, up: true)
+        XCTAssertEqual(refusal(remote), said)
+        let last = try XCTUnwrap(timers.last)
+        XCTAssertEqual(last.after, RemoteStrip.leastShown - 0.5)
+        last.work()
+        XCTAssertEqual(refusal(remote), "")
+        // One said meanwhile has its own time.
+        strip.showRefusal("first", code: .hostUnreachable)
+        strip.refusalIsOver {}
+        let first = try XCTUnwrap(timers.last)
+        strip.showRefusal("second")
+        first.work()
+        XCTAssertEqual(refusal(remote), "second")
     }
 
     func testACrashOfItsOwnEngineDimsTheRemoteWindowUntilTheShowIsJoinedAgain() async throws {

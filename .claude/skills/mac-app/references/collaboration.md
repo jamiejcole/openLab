@@ -8,7 +8,7 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - **What is known to be refused is not sent** (`editRefusal`, `controlRefusal`, `noteRefusal`; all nil for ours). So nothing pressed while the link is down can happen later.
 - **Space and Esc are never silent** in a remote window: they act there, or the strip says why not.
 - **A path of a remote show is never opened here.** `document.path` is `:/name`, so `CueRowMenu.mediaURL` gives nil for every file of it; do not build a path another way.
-- **A refusal shown is true.** `refused` sends a `RemoteRefusal` with the code it rests on; on every `rightsChanged` the strip and the list windows drop one that `stillHolds` no longer (Control given, the link back, Show Mode left). One about a single press (too late, a file) stays its 12 s. A refusal for a missing right says to have it ticked on the show computer.
+- **A refusal is read, then true.** Who pressed is always told that nothing was done: one whose reason is over goes only after `RemoteStrip.leastShown` (3 s). `refused` sends a `RemoteRefusal` with the code it rests on; on every `rightsChanged` the strip and the list windows drop one that `stillHolds` no longer (Control given, the link back, Show Mode left). One about a single press (too late, a file) stays its 12 s. A refusal for a missing right says to have it ticked on the show computer.
 - **While the link is down nothing looks current** (`isLinkDown`, `isStale` on the cue list, cart, masthead and sidebar): dimmed to `RemoteStrip.staleAlpha`, state marks and progress grey (`stateMark`, `durationProgress`), the playhead an outline, the dots of a stopping cue still.
 - Closing a remote window never closes, stops or asks about the host's show.
 

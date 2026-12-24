@@ -295,6 +295,52 @@ fn link(s: &mut Screen, link: RemoteLink) {
     s.frame();
 }
 
+/// Draws for `seconds` of the frames' time.
+fn pass(s: &mut Screen, seconds: f64) {
+    let time = |s: &Screen| s.h.ctx.input(|i| i.time);
+    let end = time(s) + seconds;
+    while time(s) <= end {
+        s.frame();
+    }
+}
+
+/// GO pressed as the link is down, and it is back before anything is drawn → the operator is told
+/// that nothing was done, long enough to read it, and not for longer than it is so.
+#[test]
+fn a_refusal_is_read_before_it_goes_however_soon_its_reason_is_over() {
+    let mut pair = Pair::joined(false, true);
+    let laptop = &mut pair.laptop;
+    link(laptop, RemoteLink::Retrying);
+    let key = laptop.window().key;
+    let tell = |s: &mut Screen, link| {
+        let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+        let state = Box::new(RemoteShowState {
+            link,
+            rights: CollabRights {
+                view: true,
+                edit: false,
+                control: link == RemoteLink::Connected,
+            },
+            ..doc.store.remote.clone().unwrap()
+        });
+        doc.receive(ServerMessage::RemoteShow { state });
+    };
+    let action = openlab_core::protocol::TransportAction::Go {
+        list: laptop.window().list,
+        audition: false,
+    };
+    laptop.h.state_mut().client.transport(key, action);
+    tell(laptop, RemoteLink::Connected);
+    laptop.frame();
+    let said = refused(ErrorCode::HostUnreachable);
+    assert_eq!(laptop.strip(), said);
+    pass(laptop, 2.5);
+    assert_eq!(laptop.strip(), said);
+    pass(laptop, 1.0);
+    assert_eq!(laptop.strip(), "");
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+}
+
 /// Where words are drawn, whatever cuts them, and how strongly.
 fn drawn(s: &Screen, words: &str) -> Option<(egui::Rect, u8)> {
     fn find(shape: &egui::Shape, words: &str) -> Option<(egui::Rect, u8)> {
@@ -1417,7 +1463,8 @@ fn giving_the_missing_right_takes_the_refusal_away_at_once_and_an_event_stays() 
     };
     tick(&mut pair, words::CONTROL);
     pair.until("Control", |_, l| l.doc().control_refusal().is_none());
-    assert_eq!(pair.laptop.doc().refused, None);
+    pass(&mut pair.laptop, 3.0);
+    assert_eq!(pair.laptop.strip(), "");
     assert!(!pair.laptop.shows(&said));
     // What happened to one press is as true as before.
     let late = refused(ErrorCode::TooLate);
@@ -1498,7 +1545,8 @@ fn the_link_back_takes_its_refusal_away_and_the_cues_are_dimmed_only_while_it_is
     assert_eq!(laptop.strip(), refused(ErrorCode::HostUnreachable));
 
     link(laptop, RemoteLink::Connected);
-    assert_eq!(laptop.doc().refused, None);
+    pass(laptop, 3.0);
+    assert_eq!(laptop.strip(), "");
     assert_eq!((strength(laptop), greens(laptop)), (live, 1));
 }
 

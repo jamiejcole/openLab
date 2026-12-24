@@ -11,6 +11,8 @@ final class RemoteStrip: NSView {
     static let height: CGFloat = 24
     /// How long a refusal stays up.
     static let refusalLifetime: TimeInterval = 12
+    /// How long one stays up at least, though what it rests on is over.
+    static let leastShown: TimeInterval = 3
     private static let side: CGFloat = 12
     private static let gap: CGFloat = 16
     /// Less room than this says nothing: beside a lost link's message a refusal is then left out.
@@ -27,6 +29,12 @@ final class RemoteStrip: NSView {
     /// What the refusal shown rests on (`WorkspaceStore.stillHolds`).
     private(set) var refusalCode: ErrorCode?
     private var refusals = 0
+    /// What the refusal shown rests on is over, and it stays only to be read.
+    private(set) var isRefusalGoing = false
+    /// When the refusal shown came up, on `now`'s clock.
+    private var shownAt: TimeInterval = 0
+    /// Seconds that only go forward (a seam: tests move them by hand).
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private var state: RemoteShowState?
     /// Runs `work` after `delay` seconds on the main queue (a seam: tests fire it by hand).
     var scheduleClear: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
@@ -120,6 +128,8 @@ final class RemoteStrip: NSView {
     func showRefusal(_ text: String, code: ErrorCode? = nil) {
         refusalLabel.stringValue = text
         refusalCode = code
+        shownAt = now()
+        isRefusalGoing = false
         place()
         refusalLabel.toolTip = text.isEmpty ? nil : text
         refusals += 1
@@ -129,6 +139,21 @@ final class RemoteStrip: NSView {
             // An earlier refusal's time never takes a later one away.
             if let self, refusals == mine { showRefusal("") }
         }
+    }
+
+    /// What the refusal shown rests on is over: it goes, but never before it could be read, as who pressed has to
+    /// be told that nothing was done, however soon the link or the right is back. `gone`: run as it goes.
+    func refusalIsOver(gone: @escaping @MainActor () -> Void) {
+        refusalCode = nil
+        isRefusalGoing = true
+        let mine = refusals
+        let go: @MainActor () -> Void = { [weak self] in
+            guard let self, refusals == mine else { return }
+            showRefusal("")
+            gone()
+        }
+        let left = Self.leastShown - (now() - shownAt)
+        if left > 0 { scheduleClear(left, go) } else { go() }
     }
 
     override func draw(_ dirtyRect: NSRect) {

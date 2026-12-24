@@ -15,6 +15,8 @@ use crate::strings::collab as words;
 pub const HEIGHT: f32 = 24.0;
 /// How long a refusal stays up, seconds.
 pub const REFUSAL_FOR: f64 = 12.0;
+/// How long one stays up at least, though what it rests on is over.
+pub const REFUSAL_LEAST: f64 = 3.0;
 const SIDE: f32 = 12.0;
 const GAP: f32 = 16.0;
 const FONT: f32 = 12.0;
@@ -82,9 +84,9 @@ pub fn show(ui: &mut Ui, view: &View<'_>) {
     if let Some((text, room)) = refusal {
         let cell = row.with_min_x(row.right() - room + GAP);
         line(ui, cell, text, FontId::proportional(FONT), ink, true).on_hover_text(text);
-        let left = REFUSAL_FOR - (view.now - view.win.refused_at);
+        let left = refusal_left(view).clamp(0.01, REFUSAL_FOR);
         ui.ctx()
-            .request_repaint_after(Duration::from_secs_f64(left.clamp(0.01, REFUSAL_FOR)));
+            .request_repaint_after(Duration::from_secs_f64(left));
     }
     ui.allocate_rect(whole, Sense::hover());
 }
@@ -105,8 +107,18 @@ pub fn as_last_seen(ui: &mut Ui, view: &mut View<'_>, draw: impl FnOnce(&mut Ui,
 
 /// Why the last thing asked for was not done, while it is still to be read.
 pub fn refusal<'a>(view: &View<'a>) -> Option<&'a str> {
-    let fresh = view.now - view.win.refused_at < REFUSAL_FOR;
+    let fresh = refusal_left(view) > 0.0;
     view.doc.refused.as_deref().filter(|_| fresh)
+}
+
+/// How long the last refusal has yet to stay up, seconds.
+fn refusal_left(view: &View<'_>) -> f64 {
+    let stays = if view.doc.refusal_over {
+        REFUSAL_LEAST
+    } else {
+        REFUSAL_FOR
+    };
+    stays - (view.now - view.win.refused_at)
 }
 
 /// The same reason in the foot of another window of the workspace's that takes its keys: the strip
