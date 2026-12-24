@@ -380,7 +380,7 @@ final class WorkspaceSettingsModel: ObservableObject {
             let mapped = patches.filter { deviceName(of: $0) == device }.flatMap { $0.mapping?.channels ?? [] }
             return mapped.max().map { Int($0) + 1 } ?? 0
         }
-        devices.first { $0.name == device }?.outputChannels ?? 0
+        return devices.first { $0.name == device }?.outputChannels ?? 0
     }
 
     // MARK: Editing
