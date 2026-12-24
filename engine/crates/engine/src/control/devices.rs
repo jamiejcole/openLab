@@ -1491,7 +1491,7 @@ impl Device {
 }
 
 /// The delay before reopen attempt `attempts + 1`.
-fn backoff(attempts: u32) -> Duration {
+pub(super) fn backoff(attempts: u32) -> Duration {
     Duration::from_millis(u64::from(reopen_delay_ms(attempts)))
 }
 

@@ -1282,6 +1282,41 @@ fn unplugged_input_device_needs_two_missed_lists() {
     assert!(r.s.control().engine().is_lost(id(1)), "missed twice: lost");
 }
 
+/// A device that stays listed while no open of it succeeds is tried with the output devices'
+/// backoff (up to 4 s apart), each try logged once: whatever the open says, and with one more try at
+/// the next list if it says that the device is not there. It is back within that time of opening
+/// again.
+#[test]
+fn an_input_that_is_listed_and_does_not_open_is_tried_with_the_backoff() {
+    for (kind, tries) in [
+        (openlab_audio::OpenErrorKind::NotFound, 10),
+        (openlab_audio::OpenErrorKind::Busy, 9),
+    ] {
+        let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, inputs| {
+            inputs.fail_opens(DEVICE, Some(kind));
+        });
+        // Tried at 0, 0.25, 0.75, 1.75, 3.75, 7.75 s, then every 4 s.
+        for _ in 0..200 {
+            r.inputs.advance(Duration::from_millis(100));
+            r.settle();
+        }
+        let opens = r.inputs.opens();
+        assert!(
+            (tries - 1..=tries).contains(&opens),
+            "{kind:?}: {opens} opens in 20 s"
+        );
+        let logged = r.device_log();
+        let logged = logged.iter().filter(|l| l.contains("could not be opened"));
+        assert_eq!(logged.count() as u64, opens, "{kind:?}");
+        r.inputs.fail_opens(DEVICE, None);
+        for _ in 0..41 {
+            r.inputs.advance(Duration::from_millis(100));
+            r.settle();
+        }
+        assert!(r.inputs.is_open(DEVICE), "{kind:?}: still not open");
+    }
+}
+
 /// Different input and output devices: the output device comes back with buffers four times
 /// the input's: the Mic cue started after plays without gaps (its ring holds enough for the
 /// output's larger blocks).
