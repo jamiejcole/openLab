@@ -10,6 +10,7 @@
 //! 1 kHz, so one second is 1000 samples.
 
 use crate::common::*;
+use openlab_core::protocol::{HotkeyPhase, TransportAction};
 use openlab_core::*;
 
 fn config(lookahead: SampleTime) -> EngineConfig {
@@ -2319,4 +2320,86 @@ fn a_go_on_what_was_seen_knows_the_gos_since() {
     rig.ws.cue_lists = lists;
     rig.tick(3_000_001);
     assert_eq!(judged(&rig, seen), HeadSeen::Outdated);
+}
+
+/// An engine made later numbers from where no earlier one came to: what was seen of that one, a cue
+/// that was there and was not started since, says nothing to it.
+#[test]
+fn what_was_seen_of_an_earlier_engine_is_outdated() {
+    let ws = workspace(vec![memo(1), memo(2)]);
+    let list = list();
+    let run = |from| {
+        let mut engine = CueEngine::new(config(0).with_heads_from(from));
+        engine.handle(&ws, Input::Tick, 0);
+        engine
+    };
+    let (earlier, later) = (run(1_000), run(2_000));
+    let (cue, rev) = earlier.head(list).unwrap();
+    let judged = |engine: &CueEngine| engine.head_seen(&ws, list, cue, rev, false);
+    assert_eq!(judged(&earlier), HeadSeen::StandsBy);
+    assert_eq!(judged(&later), HeadSeen::Outdated);
+    assert_eq!(later.head(list), Some((cue, 2_001)));
+}
+
+/// Which lists' playheads a request may move, and where to: a GoTo is found however it is started.
+#[test]
+fn a_request_that_may_run_a_goto_cue_may_move_any_playhead() {
+    let to = |n| CueKind::GoTo {
+        target: Some(id(n)),
+    };
+    let mut leads = memo(3);
+    leads.continue_mode = ContinueMode::AutoContinue;
+    let starts = CueKind::Start {
+        target: Some(id(3)),
+    };
+    let group = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![memo(7), cue(8, to(1))],
+    };
+    let mut again = cue(9, starts.clone());
+    again.triggers.hotkey = Some(Hotkey {
+        key: "g".into(),
+        modifiers: Default::default(),
+    });
+    again.triggers.hotkey_enabled = true;
+    let key = again.triggers.hotkey.clone().unwrap();
+    let ws = workspace(vec![
+        memo(1),
+        memo(2),
+        leads,
+        cue(4, to(1)),
+        memo(5),
+        cue(6, group),
+        again,
+    ]);
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+    let any = vec![(list(), Leaves::Unknown)];
+    for (n, may) in [
+        (1, false),
+        (3, true),
+        (4, true),
+        (5, false),
+        (6, true),
+        (9, true),
+    ] {
+        let moved = ws.heads_moved(&start(n));
+        assert_eq!(moved == any, may, "{n}");
+        assert_eq!(moved.is_empty(), !may, "{n}");
+    }
+    let batch = |n: [u128; 2]| TransportAction::Batch {
+        actions: n.map(start).to_vec(),
+    };
+    assert_eq!(ws.heads_moved(&batch([1, 4])), any);
+    assert_eq!(ws.heads_moved(&batch([1, 5])), []);
+    assert_eq!(ws.heads_moved_by_key(&key, HotkeyPhase::Down), any);
+    assert_eq!(ws.heads_moved_by_key(&key, HotkeyPhase::Up), []);
+    let first = Leaves::Known(Some(id(1)));
+    assert_eq!(
+        ws.heads_moved(&TransportAction::ResetAll),
+        [(list(), first)]
+    );
+    assert_eq!(ws.heads_moved(&TransportAction::StopAll), []);
 }

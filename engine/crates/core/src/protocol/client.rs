@@ -280,8 +280,9 @@ pub enum TransportAction {
 pub enum Seen {
     /// This cue (`null`: none), put there by the playhead change of this number.
     At { cue: Option<CueId>, rev: u64 },
-    /// What stood by once the engine had carried out this request of the same connection, a GO, a
-    /// step or a move on the same list: its answer has not come yet.
+    /// What this request of the same connection left standing by, as the engine carried it out: its
+    /// answer has not come yet. Nothing starts if it was refused, or is none whose result is
+    /// certain (`HeadUse`).
     After(RequestId),
 }
 
@@ -326,23 +327,6 @@ impl TransportAction {
             | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
-        }
-    }
-
-    /// The list whose playhead the action is about: a GO, a step or a move.
-    pub fn head_of(&self) -> Option<CueListId> {
-        match self {
-            Self::Go { list, .. }
-            | Self::GoFrom { list, .. }
-            | Self::GoSeen { list, .. }
-            | Self::StartList { list }
-            | Self::SetPlayhead { list, .. }
-            | Self::SetPlayheadByNumber { list, .. }
-            | Self::PlayheadNext { list }
-            | Self::PlayheadPrevious { list }
-            | Self::PlayheadNextSequence { list }
-            | Self::PlayheadPreviousSequence { list } => Some(*list),
-            _ => None,
         }
     }
 

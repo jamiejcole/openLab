@@ -421,5 +421,6 @@ fn a_go_after_a_request_names_it_as_the_link_knows_it() {
     r.transport(1, after(71));
     r.to = own;
     r.transport(75, after(1));
-    assert_eq!(r.actions(), [after(0), after(0), after(0)]);
+    // A start may run a GoTo cue: whether it moved a playhead the show computer knows.
+    assert_eq!(r.actions(), [after(2), after(0), after(0)]);
 }

@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     PatchMappingEntry, Request, RequestId, ResultData, ServerMessage, TransportAction,
     WireResolution,
 };
-use openlab_core::{Editor, Footprint};
+use openlab_core::{Editor, Footprint, HeadUse};
 
 use super::docs::DocSource;
 use crate::osc::OverrideSwitch;
@@ -740,9 +740,16 @@ impl Control {
                 phase,
             } => {
                 let hotkey = openlab_core::Hotkey { key, modifiers };
+                let heads = |d: &super::Doc| d.model.engine().head_rev();
+                let before: Vec<_> = self.docs.iter().map(|d| (d.id, heads(d))).collect();
                 match phase {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
                     HotkeyPhase::Up => self.hotkey_released(&hotkey),
+                }
+                for (doc, before) in before {
+                    if let Some(mut cx) = self.cx_of(doc) {
+                        cx.note_heads(&HeadUse::Starts(Vec::new()), before, id, to);
+                    }
                 }
                 reply(to, self.acted(id));
             }
@@ -863,13 +870,7 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
-                let list = action.head_of();
-                let done = self.press(action, to, now);
-                // A refused GO is one the next may come after, too.
-                if let Some(list) = list {
-                    self.note_head(list, id, to);
-                }
-                let outcome = match done {
+                let outcome = match self.press(action, id, to, now) {
                     Ok(()) => Outcome::Ok(OkBody {
                         revision: None,
                         data: Some(ResultData::Transport {

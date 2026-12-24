@@ -410,7 +410,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             answeredTransportSeq = max(answeredTransportSeq, seq)
             if sent <= chosenAfter { chosenAtSeq = max(chosenAtSeq, seq) }
         }
-        headAnswered(sent, seq: carriedOut)
+        headAnswered(.transport(sent), seq: carriedOut)
         guard let held = heldActive, !choiceUnsettled else { return }
         heldActive = nil
         if held.seq > chosenAtSeq, setGoList(held.list) { changes.send(.runtime(cues: [], playheads: [])) }
@@ -419,7 +419,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @discardableResult
     func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
         let sent = beginTransport(action)
-        let result = await client.send { .transport(id: $0, self.headSent(action, as: $0)) }
+        let result = await client.send { .transport(id: $0, self.headSent(action, sent, as: $0)) }
         endTransport(sent, result)
         return result
     }
@@ -440,8 +440,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 for id in sent { endTransport(id, .failure(.notConnected)) }
                 return answer.finish()
             }
-            let messages: [(UInt64) -> ClientMessage] = actions.map { action in
-                { .transport(id: $0, self.headSent(action, as: $0)) }
+            let messages: [(UInt64) -> ClientMessage] = zip(actions, sent).map { action, nr in
+                { .transport(id: $0, self.headSent(action, nr, as: $0)) }
             }
             client.sendAllNow(messages) { [self] results in
                 for (id, result) in zip(sent, results) { endTransport(id, result) }
@@ -610,10 +610,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     private var unseenHeads: [ModelID: [UnseenHead]] = [:]
     /// The number of the change that put each playhead where the engine last reported it.
     private var headRevs: [ModelID: UInt64] = [:]
-    /// The last request about each list's playhead.
-    private var headRequests: [ModelID: UInt64] = [:]
-    /// What this app sent about a playhead and is not known to be carried out.
+    /// What this app sent that may move a playhead and is not known to be carried out.
     private var headsAsked: [HeadAsked] = []
+    /// The number of the last of them.
+    private var headNr: UInt64 = 0
+    /// The latest of them that were sent, each with its request.
+    private var headsSent: [(nr: UInt64, request: UInt64)] = []
     /// Seconds since the Mac started (tests: the clock they move).
     var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
@@ -658,51 +660,86 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     }
 
     /// The operator's GO on `list` as it is sent: beside other people it says what they saw standing by, as
-    /// somebody else may have moved the playhead, or pressed GO, as they did.
-    func go(on list: ModelID, audition: Bool) -> TransportAction {
+    /// somebody else may have moved the playhead, or pressed GO, as they did. Nil: it is for a cue nobody
+    /// knows, and is not sent.
+    func go(on list: ModelID, audition: Bool) -> TransportAction? {
         // With nobody else about there is nothing to mistake.
         guard othersHere else { return .go(list: list, audition: audition) }
-        return .goSeen(list: list, seen: seen(list), audition: audition)
+        return seen(list).map { .goSeen(list: list, seen: $0, audition: audition) }
     }
 
-    /// What the operator sees stand by in `list` now. While a GO, a step or a move of their own is on its way
-    /// nobody here knows where it leads: it is what stands by after that, whose number the request gets as it
-    /// is sent (`headSent`).
-    func seen(_ list: ModelID) -> HeadSeen {
-        if headsAsked.contains(where: { $0.list == list }) { return .after(0) }
+    /// What the operator sees stand by in `list` now: after a request of their own that is on its way, what
+    /// that leaves (named by its number here until the GO is sent, `headSent`). Nil: nobody can say, and
+    /// nothing may start.
+    func seen(_ list: ModelID) -> HeadSeen? {
+        if let asked = lastAsked(list) { return asked.lost ? nil : .after(asked.nr) }
+        let (cue, rev) = headShown(list)
+        return .at(cue: cue, rev: rev)
+    }
+
+    /// The cue a step of the playhead goes from: the one the operator put it on last, or saw it on. Unknown: a
+    /// GO of theirs, or a cue that may move it, is on its way.
+    func stepFrom(_ list: ModelID) -> HeadLeaves { lastAsked(list)?.leaves ?? .known(headShown(list).cue) }
+
+    /// Where the playhead of `list` was put last here, if the engine has not said yet that it is there.
+    func headOnItsWay(_ list: ModelID) -> HeadLeaves? { lastAsked(list)?.leaves }
+
+    /// A step from where nobody knows was refused: so is what the operator presses next for it.
+    func loseHead(_ list: ModelID) {
+        guard let at = headsAsked.lastIndex(where: { $0.list == list }) else { return }
+        headsAsked[at].lost = true
+    }
+
+    private func lastAsked(_ list: ModelID) -> HeadAsked? { headsAsked.last { $0.list == list } }
+
+    /// The playhead of `list` as the operator has seen it, and the number of the change that put it there: one
+    /// another person made takes a moment to be seen.
+    private func headShown(_ list: ModelID) -> (cue: ModelID?, rev: UInt64) {
         let now = uptime()
-        // For as long as a new one needs to be seen after another person moved the playhead.
-        if let unseen = unseenHeads[list]?.first(where: { now < $0.until }) {
-            return .at(cue: unseen.from, rev: unseen.since)
-        }
-        return .at(cue: engineHeads[list], rev: headRevs[list] ?? 0)
+        if let unseen = unseenHeads[list]?.first(where: { now < $0.until }) { return (unseen.from, unseen.since) }
+        return (engineHeads[list], headRevs[list] ?? 0)
     }
 
-    /// `action` as it goes to the engine now, by this request.
-    private func headSent(_ action: TransportAction, as request: UInt64) -> TransportAction {
-        guard let list = action.headList else { return action }
-        let before = headRequests.updateValue(request, forKey: list)
-        guard case .goSeen(_, .after, let audition) = action else { return action }
-        // They go in the order pressed, so it is the last one sent.
-        return .goSeen(list: list, seen: .after(before ?? 0), audition: audition)
+    /// `action`, pressed as `sent`, as it goes to the engine now by this request: a GO's own number for the
+    /// request it comes after becomes that of the request. One never sent, or not on this connection, is none
+    /// the engine knows.
+    private func headSent(_ action: TransportAction, _ sent: Int, as request: UInt64) -> TransportAction {
+        defer { headSent(.transport(sent), as: request) }
+        guard case .goSeen(let list, .after(let nr), let audition) = action else { return action }
+        let after = headsSent.first { $0.nr == nr }?.request ?? 0
+        return .goSeen(list: list, seen: .after(after), audition: audition)
+    }
+
+    /// `press` goes to the engine now, by this request of this workspace's connection.
+    func headSent(_ press: HeadPress, as request: UInt64) {
+        headsSent += headsAsked.filter { $0.press == press }.map { (nr: $0.nr, request: request) }
+        // Far more than are on their way.
+        headsSent.removeFirst(max(0, headsSent.count - 256))
     }
 
     /// A transport action is on its way to the engine, by its number.
     private func headAsked(_ sent: Int, _ action: TransportAction) {
-        guard let list = action.headList else { return }
-        let knows = action.movesPlayhead ? headRevs[list] ?? 0 : nil
-        headsAsked.append(HeadAsked(sent: sent, list: list, knows: knows))
+        headsGo(.transport(sent), model?.headsMoved(by: action) ?? [])
     }
 
-    /// The engine answered: `seq` names the runtime message that holds what the action did; nil: it was refused
-    /// or never got there.
-    private func headAnswered(_ sent: Int, seq: UInt64?) {
-        guard let at = headsAsked.firstIndex(where: { $0.sent == sent }) else { return }
-        guard let seq else {
-            headsAsked.remove(at: at)
-            return
+    /// A cue hotkey is on its way to the engine, by its number.
+    func hotkeyAsked(_ nr: Int, _ key: String, _ modifiers: HotkeyModifiers, up: Bool) {
+        headsGo(.hotkey(nr), model?.headsMoved(byKey: key, modifiers, up: up) ?? [])
+    }
+
+    private func headsGo(_ press: HeadPress, _ heads: [(list: ModelID, leaves: HeadLeaves)]) {
+        for (list, leaves) in heads {
+            headNr += 1
+            let knows = leaves == .unknown ? nil : headRevs[list] ?? 0
+            headsAsked.append(HeadAsked(nr: headNr, press: press, list: list, leaves: leaves, knows: knows))
         }
-        headsAsked[at].answered = seq
+    }
+
+    /// The engine answered: `seq` names the runtime message that holds what the press did; nil: it was refused
+    /// or never got there.
+    func headAnswered(_ press: HeadPress, seq: UInt64?) {
+        guard let seq else { return headsAsked.removeAll { $0.press == press } }
+        for at in headsAsked.indices where headsAsked[at].press == press { headsAsked[at].answered = seq }
         settleHeads()
     }
 

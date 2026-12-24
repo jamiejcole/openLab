@@ -28,7 +28,8 @@ struct Command: Hashable, Sendable, Codable {
 enum HeadSeen: Hashable, Sendable, Codable {
     /// This cue (nil: none), put there by the playhead change of this number.
     case at(cue: ModelID?, rev: UInt64)
-    /// What stood by once the engine had carried out this request of the same connection.
+    /// What this request of the same connection left standing by, as the engine carried it out. Nothing starts
+    /// if it was refused, or is none whose result is certain.
     case after(UInt64)
 
     private struct At: Codable {
@@ -122,17 +123,6 @@ enum TransportAction: Hashable, Sendable, Codable {
             .playheadPreviousSequence:
             return true
         default: return false
-        }
-    }
-
-    /// The list whose playhead it is about: a GO, a step or a move.
-    var headList: ModelID? {
-        switch self {
-        case .go(let list, _), .goFrom(let list, _, _), .goSeen(let list, _, _), .startList(let list),
-            .setPlayhead(let list, _), .setPlayheadByNumber(let list, _), .playheadNext(let list),
-            .playheadPrevious(let list), .playheadNextSequence(let list), .playheadPreviousSequence(let list):
-            return list
-        default: return nil
         }
     }
 

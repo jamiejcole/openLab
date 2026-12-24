@@ -1117,7 +1117,7 @@ final class RemoteShowTests: XCTestCase {
         try receive(
             store,
             #"{"type": "runtime", "seq": \#(store.runtimeSeq + 1), "changes": [{"type": "playhead", "#
-                + #""list": "\#(list.raw)", "cue": "\#(cue.raw)", "rev": 1000, "by": {"person": 9}}]}"#)
+                + #""list": "\#(list.raw)", "cue": "\#(cue.raw)", "rev": 9000000000000000, "by": {"person": 9}}]}"#)
     }
 
     func testLock3GoStartsTheCueTheOperatorSawStandingBy() async throws {
@@ -1159,7 +1159,8 @@ final class RemoteShowTests: XCTestCase {
         let (host, remote) = try await joined(control: true)
         _ = try chooseFollow(laptop)
         remote.cueList.selectAsUser([act])
-        XCTAssertEqual(remote.store.seen(list), .after(0), "on its way there")
+        XCTAssertNil(sees(remote.store), "on its way there")
+        XCTAssertEqual(remote.store.stepFrom(list), .known(act))
         await assertEventually("its own move is back") { remote.store.engineHeads[self.list] == self.act }
         await remote.store.client.sendAndWait()
         XCTAssertEqual(sees(remote.store), act)
@@ -1205,6 +1206,87 @@ final class RemoteShowTests: XCTestCase {
         booth.wire.forgetSent()
         try booth.pressSpace()
         await assertEventually { self.booth.transports == [.go(list: self.list)] }
+    }
+
+    func testLock8GosInARemoteWindowStartNothingNobodySawThere() async throws {
+        let (host, remote) = try await joined(control: true)
+        remote.store.uptime = { 100 }
+        try booth.pressSpace()
+        host.cueList.selectAsUser([act])
+        await assertEventually("the news") { remote.store.engineHeads[self.list] == self.act }
+        try laptop.pressSpace()
+        try laptop.pressSpace()
+        await assertEventually("both are told") { self.refusal(remote) == loc("collab.refused.go_outdated") }
+        XCTAssertEqual(host.store.engineHeads[list], act)
+        XCTAssertNotEqual(host.store.cueStates[act]?.state, .running)
+        XCTAssertEqual(host.store.cueStates[intro]?.state, .running, "once, and not stopped")
+    }
+
+    func testLock9AStepInARemoteWindowGoesFromTheCueSeenThere() async throws {
+        let (host, remote) = try await joined(control: true)
+        _ = try chooseFollow(laptop)
+        let next: ModelID = "00000000-0000-0000-0000-00000000000b"
+        var clock: TimeInterval = 100
+        remote.store.uptime = { clock }
+        for step in [{ self.laptop.app.movePlayheadAdjacent(by: 1) }, { remote.cueList.selectAdjacent(by: 1) }] {
+            host.cueList.selectAsUser([intro])
+            await assertEventually { remote.store.engineHeads[self.list] == self.intro }
+            clock += 1
+            host.cueList.selectAsUser([act])
+            await assertEventually("the news") { remote.store.playheads[self.list] == self.act }
+            laptop.wire.forgetSent()
+            step()
+            await assertEventually { self.laptop.transports == [.setPlayhead(list: self.list, cue: next)] }
+            await assertEventually { host.store.engineHeads[self.list] == next }
+            await assertEventually { host.store.playheads[self.list] == next }
+            clock += 1
+        }
+    }
+
+    func testLock10AStepRightAfterAGoIsToldAndStartsNothing() async throws {
+        let (host, remote) = try await joined(control: true)
+        try laptop.pressSpace()
+        laptop.app.movePlayheadAdjacent(by: 1)
+        XCTAssertEqual(refusal(remote), loc("collab.notKnown"))
+        try laptop.pressSpace()
+        await assertEventually { host.store.cueStates[self.intro]?.state == .running }
+        await remote.store.client.sendAndWait()
+        XCTAssertEqual(goes(laptop), [intro], "the first alone was sent")
+        XCTAssertEqual(laptop.transports.count, 1)
+    }
+
+    func testLock11GoRightAfterResetAllStartsTheFirstCue() async throws {
+        let (host, remote) = try await joined(control: true)
+        host.cueList.selectAsUser([act])
+        await assertEventually { remote.store.engineHeads[self.list] == self.act }
+        _ = laptop.app.perform(.resetAll, on: remote)
+        try laptop.pressSpace()
+        await assertEventually("the first") { host.store.cueStates[self.intro]?.state == .running }
+        XCTAssertNotEqual(host.store.cueStates[act]?.state, .running)
+        XCTAssertEqual(goes(laptop), [nil])
+    }
+
+    func testLock12GoRightAfterAGoToCuesKeyStartsItsTarget() async throws {
+        let (host, _) = try await joined(control: true)
+        let target: ModelID = "00000000-0000-0000-0000-000000000023"
+        let goTo: ModelID = "00000000-0000-0000-0000-00000000000b"
+        let kind = JSONValue.object(["type": .string("go_to"), "target": .string(target.raw)])
+        let triggers = CueProperty.triggers(
+            hotkey: KeyChord("g").hotkeyJSON, enabled: true, wallClock: nil, midi: nil, timecode: nil)
+        for property in [.kind(kind), triggers] {
+            guard case .success = await host.store.send(command: .setProperty(goTo, property)) else {
+                return XCTFail("\(property)")
+            }
+        }
+        booth.key = host.window
+        host.cueList.selectAsUser([intro])
+        await host.store.client.sendAndWait()
+        await assertEventually { self.sees(host.store) == self.intro }
+        try booth.press("g", 5)
+        XCTAssertNil(sees(host.store), "it may move any playhead")
+        try booth.pressSpace()
+        await assertEventually("where it goes") { host.store.cueStates[target]?.state == .running }
+        XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
     }
 
     // MARK: Losing and ending

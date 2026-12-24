@@ -272,7 +272,7 @@ impl CueEngine {
             playlist_marks: BTreeMap::new(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
-            head_rev: 0,
+            head_rev: config.heads_from,
             moved_by: BTreeMap::new(),
             event: None,
             cart_left: 0,

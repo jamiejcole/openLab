@@ -27,6 +27,7 @@ pub struct EngineConfig {
     pub(super) sample_rate: NonZeroU32,
     pub(super) lookahead: SampleTime,
     pub(super) seed: u64,
+    pub(super) heads_from: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -70,7 +71,18 @@ impl EngineConfig {
             sample_rate: rate,
             lookahead,
             seed,
+            heads_from: 0,
         })
+    }
+
+    /// Changes of playheads are numbered from above `rev` on. An engine made later is given a
+    /// higher one than any before it came to, so that what somebody saw of an earlier one says
+    /// nothing to it.
+    pub fn with_heads_from(self, rev: u64) -> Self {
+        Self {
+            heads_from: rev,
+            ..self
+        }
     }
 
     pub fn sample_rate(&self) -> NonZeroU32 {

@@ -14,7 +14,7 @@ use openlab_core::protocol::{
     ClientMessage, ErrorBody, ErrorCode, Outcome, Request, RequestId, Seen, ServerMessage,
     TransportAction, encode_client,
 };
-use openlab_core::{CueIndex, GuestClass, GuestRefusal, Workspace, message_class};
+use openlab_core::{CueIndex, GuestClass, GuestRefusal, HeadUse, Workspace, message_class};
 use tokio::sync::mpsc::WeakUnboundedSender;
 use tokio::time::Instant;
 
@@ -118,7 +118,7 @@ pub(super) struct Outbox {
     /// The show computer has parts of a message that was called off.
     take_back: bool,
     sent: BTreeMap<u64, Sent>,
-    /// The latest actions about a playhead: whose, under which id, and the ticket.
+    /// The latest actions that may move a playhead: whose, under which id, and the ticket.
     heads: VecDeque<(WeakUnboundedSender<ServerMessage>, RequestId, u64)>,
 }
 
@@ -224,7 +224,7 @@ impl Outbox {
         let ClientMessage::Transport { action, .. } = message else {
             return;
         };
-        let Some(asked) = asked.first().filter(|_| action.head_of().is_some()) else {
+        let Some(asked) = (asked.first()).filter(|_| action.head_use() != HeadUse::Nothing) else {
             return;
         };
         if let TransportAction::GoSeen {

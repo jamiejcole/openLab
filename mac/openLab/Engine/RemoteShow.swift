@@ -122,14 +122,26 @@ struct UnseenHead: Equatable {
     var until: TimeInterval
 }
 
-/// A move of a playhead, or a GO, that this app sent and is not known to be carried out.
+/// Something the operator fired, by its number as it was pressed.
+enum HeadPress: Hashable {
+    case transport(Int)
+    case hotkey(Int)
+}
+
+/// A request of this app's that may move the playhead of `list` and is not known to be carried out.
 struct HeadAsked {
-    let sent: Int
+    /// Its number among these.
+    let nr: UInt64
+    let press: HeadPress
     let list: ModelID
-    /// A move: the operator who made it needs to be told of no change up to this.
+    let leaves: HeadLeaves
+    /// The operator put the playhead there: they need to be told of no change up to this.
     let knows: UInt64?
     /// The runtime message that holds what it did.
     var answered: UInt64?
+    /// The operator asked for a step from there, and nobody could say to where: what they press now is for a
+    /// cue nobody knows.
+    var lost = false
 }
 
 /// The words of collaboration.

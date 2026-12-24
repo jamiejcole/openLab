@@ -63,7 +63,14 @@ extension AppController {
 
     /// View > Playhead Next / Previous: the front list's playhead moves by `delta` rows.
     func movePlayheadAdjacent(by delta: Int) {
-        frontController?.keyList.movePlayhead(by: delta)
+        guard let front = frontController, !front.keyList.movePlayhead(by: delta) else { return }
+        tellNotKnown(front.store)
+    }
+
+    /// View > Move Playhead to Next / Previous Sequence, of the front list.
+    func movePlayheadBySequence(_ delta: Int) {
+        guard let front = frontController, !front.keyList.movePlayheadBySequence(delta) else { return }
+        tellNotKnown(front.store)
     }
 
     /// View > Select Next / Previous Inspector Tab (the inspector must be showing).
@@ -228,15 +235,26 @@ extension AppController {
             }
             guard let first = failures.first else { return }
             // A second press for one cue is no fault, and nobody in the house needs to hear of it.
-            if case .engine(let code, _) = first, code == .alreadyStarted {
-                if store.isRemote { return store.tellRefusal(first) }
-                controllers[ObjectIdentifier(store)]?.quietNotice(first.detailText, error: false)
+            var isSecond = false
+            if case .engine(.alreadyStarted, _) = first { isSecond = true }
+            if !isSecond { beep() }
+            if store.isRemote { return store.tellRefusal(first) }
+            if case .engine(let code, _) = first, code == .alreadyStarted || code == .goOutdated {
+                let text = RemoteText.reason(first) ?? first.detailText
+                controllers[ObjectIdentifier(store)]?.quietNotice(text, error: !isSecond)
                 return
             }
-            beep()
-            if store.isRemote { return store.tellRefusal(first) }
             for e in failures { log(e, on: store) }
         }
+    }
+
+    /// Says that something was not done, as nobody knew what it was for: a press of the operator's own before it
+    /// is on its way.
+    func tellNotKnown(_ store: WorkspaceStore) {
+        beep()
+        let text = loc("collab.notKnown")
+        if store.isRemote { return store.refused.send(RemoteRefusal(text: text)) }
+        controllers[ObjectIdentifier(store)]?.quietNotice(text, error: true)
     }
 
     /// Takes the guides off every route of `store` that shows them, and the test grids off every
@@ -358,6 +376,10 @@ extension AppController {
             return runAll(cueList.selectedIDs().map { .start(cue: $0, audition: audition) }, on: store)
         }
         guard let list = target ?? wc.goTarget(from: cueList) else { return Task {} }
-        return runAll([store.go(on: list, audition: audition)], on: store)
+        guard let action = store.go(on: list, audition: audition) else {
+            tellNotKnown(store)
+            return Task {}
+        }
+        return runAll([action], on: store)
     }
 }

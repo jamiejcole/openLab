@@ -2493,6 +2493,7 @@
 "collab.refused.code_needed" = "Type the code the show computer shows. It is needed the first time, and again after this computer was forgotten there.";
 "collab.refused.not_let_in" = "The show computer did not let this computer in. To ask again, type the new code it shows.";
 "collab.refused.already_started" = "Not started again: somebody else had just pressed GO for that cue.";
+"collab.notKnown" = "Not done: what you pressed before was still on its way. See what stands by and press again.";
 "collab.refused.go_outdated" = "Not started: the list changed as you pressed GO. See what stands by and press it again.";
 "collab.refused.nobody_answered" = "Nobody at the show computer answered, so this computer was not let in. To ask again, type the new code it shows.";
 "collab.refused.join_locked" = "Too many wrong codes. Wait half a minute, then try again.";

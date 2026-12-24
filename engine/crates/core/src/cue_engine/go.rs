@@ -126,6 +126,22 @@ impl CueEngine {
         self.playheads.get(&list).map(|p| (p.cue, p.rev))
     }
 
+    /// The number of the last change of any playhead.
+    pub fn head_rev(&self) -> u64 {
+        self.head_rev
+    }
+
+    /// The lists whose playhead was moved after change `rev`, and not by a GO, with where it
+    /// stands.
+    pub fn heads_put_since(
+        &self,
+        rev: u64,
+    ) -> impl Iterator<Item = (CueListId, Option<CueId>, u64)> + '_ {
+        (self.playheads.iter())
+            .filter(move |(_, p)| p.rev > rev && p.gone.last().is_none_or(|went| went <= rev))
+            .map(|(list, p)| (*list, p.cue, p.rev))
+    }
+
     /// What becomes of a GO on `list` by somebody who saw `cue` stand by since change `rev`: they
     /// may not know what others did since. `audition`: one of those, which are for themselves.
     pub fn head_seen(

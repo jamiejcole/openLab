@@ -3243,23 +3243,27 @@ impl Rig {
         Seen::At { cue, rev }
     }
 
-    /// Two or more of a guest's, one right after the other: each comes after the one before.
-    fn after_another(&mut self, guest: &mut Guest, first: TransportAction, goes: usize) {
-        let now = self.door.clock().now_ms();
+    /// A guest's requests, one right after the other, then `goes` GOs, each after the request
+    /// before it; how each was answered.
+    fn then_goes(
+        &mut self,
+        guest: &mut Guest,
+        first: TransportAction,
+        goes: usize,
+    ) -> Vec<Result<(), ErrorCode>> {
+        let mut answers = Vec::new();
         let mut before = RequestId(0);
-        let all = std::iter::once(None).chain((0..goes).map(Some));
-        for go_nr in all {
-            let action = match go_nr {
-                None => first.clone(),
-                Some(_) => go_seen(Seen::After(before)),
+        for nr in 0..=goes {
+            let action = if nr == 0 {
+                first.clone()
+            } else {
+                go_seen(Seen::After(before))
             };
-            let sent = |id| {
-                before = id;
-                ClientMessage::Transport { id, action }
-            };
-            assert!(guest.send(sent, Some(now)));
+            let id = guest.id();
+            before = id;
+            answers.push(self.answer(guest, ClientMessage::Transport { id, action }));
         }
-        self.s.tick();
+        answers
     }
 
     /// What a guest sent `ago` milliseconds back is carried out now.
@@ -3465,24 +3469,82 @@ fn the_second_of_two_gos_is_for_what_stood_by_after_the_first() {
     assert_eq!((r.plays(1..=6), r.head()), (vec![1, 2], Some(id(3))));
 }
 
-/// Somebody's GO for 1 comes before a guest's two → the guest's first starts nothing, its second
-/// starts 2. A step or a move before a GO is told apart as well.
+const OUTDATED: Result<(), ErrorCode> = Err(ErrorCode::GoOutdated);
+
+/// A GO right after another that is refused, for somebody pressed GO for that cue first, is refused
+/// too, and so is the one after: nobody there has seen what stands by by then.
 #[test]
-fn two_gos_after_another_persons_start_the_next_cue_once() {
+fn gos_after_a_refused_one_start_nothing() {
     let mut r = rig((1..=6).map(long).collect());
     let mut b = r.join(1, CONTROL);
     let seen = r.sees();
     r.s.transport(go_seen(seen));
-    r.after_another(&mut b, go_seen(seen), 1);
-    assert_eq!((r.plays(1..=6), r.head()), (vec![1, 2], Some(id(3))));
-    let step = TransportAction::PlayheadNext { list: list_id() };
-    r.after_another(&mut b, step, 1);
-    assert_eq!((r.plays(1..=6), r.head()), (vec![1, 2, 4], Some(id(5))));
-    r.after_another(&mut b, head_to(3), 3);
-    assert_eq!(
-        (r.plays(1..=6), r.head()),
-        (vec![1, 2, 3, 4, 5], Some(id(6)))
-    );
+    r.s.transport(head_to(5));
+    let started = Err(ErrorCode::AlreadyStarted);
+    let answers = r.then_goes(&mut b, go_seen(seen), 2);
+    assert_eq!(answers, [started, OUTDATED, OUTDATED]);
+    assert_eq!((r.plays(1..=6), r.head()), (vec![1], Some(id(5))));
+}
+
+/// A GO right after a move to a cue or a reset is for that cue, wherever the playhead was; right
+/// after a step from wherever it was, a GO that says nothing, or one held off it starts nothing.
+#[test]
+fn a_go_is_for_what_the_request_before_it_left_only_if_that_was_certain() {
+    let list = list_id();
+    let mut r = rig((1..=6).map(long).collect());
+    let mut b = r.join(1, CONTROL);
+    r.s.transport(head_to(5));
+    for blind in [
+        TransportAction::PlayheadNext { list },
+        TransportAction::PlayheadPreviousSequence { list },
+        TransportAction::StartList { list },
+        go_on_list(),
+    ] {
+        r.s.transport(TransportAction::StopAll);
+        r.s.transport(head_to(2));
+        let answers = r.then_goes(&mut b, blind.clone(), 1);
+        assert_eq!(answers, [Ok(()), OUTDATED], "{blind:?}");
+        assert!(!r.active(3), "{blind:?}");
+    }
+    r.s.transport(TransportAction::StopAll);
+    let answers = r.then_goes(&mut b, head_to(3), 2);
+    assert_eq!(answers, [Ok(()); 3]);
+    assert_eq!((r.plays(1..=6), r.head()), (vec![3, 4], Some(id(5))));
+    let answers = r.then_goes(&mut b, TransportAction::ResetAll, 1);
+    assert_eq!(answers, [Ok(()); 2]);
+    assert_eq!((r.plays(1..=6), r.head()), (vec![1], Some(id(2))));
+    // It stands on the first already.
+    r.s.transport(head_to(1));
+    r.then_goes(&mut b, TransportAction::ResetAll, 1);
+    assert_eq!(r.plays(1..=6), [1]);
+
+    let setting = WorkspaceSetting::MinGoInterval { value: 0.5 };
+    r.host_edit(Command::SetWorkspaceSetting { setting });
+    r.s.run(48_000);
+    r.s.transport(go_seen(r.sees()));
+    let seen = r.sees();
+    let answers = r.then_goes(&mut b, go_seen(seen), 1);
+    assert_eq!(answers, [Ok(()), OUTDATED], "held off");
+    assert_eq!(r.plays(1..=6), [1, 2]);
+}
+
+/// A GO right after a start that runs a GoTo cue is for the cue it goes to; right after one that
+/// moved no playhead it starts nothing.
+#[test]
+fn a_go_after_a_goto_cue_is_for_its_target() {
+    let target = Some(id(4));
+    let mut cues: Vec<Cue> = (1..=5).map(long).collect();
+    cues.push(cue(6, CueKind::GoTo { target }));
+    let mut r = rig(cues);
+    let mut b = r.join(1, CONTROL);
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+    r.s.transport(head_to(2));
+    assert_eq!(r.then_goes(&mut b, start(5), 1), [Ok(()), OUTDATED]);
+    assert_eq!(r.then_goes(&mut b, start(6), 1), [Ok(()); 2]);
+    assert_eq!((r.plays(1..=5), r.head()), (vec![4, 5], Some(id(5))));
 }
 
 /// A group that is entered: a second GO for it is one for the group, not for the cue inside the

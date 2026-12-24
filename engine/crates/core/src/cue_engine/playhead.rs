@@ -63,6 +63,11 @@ impl Gone {
         self.goes.push_back((rev, cue, audition));
     }
 
+    /// The change the last GO made.
+    pub fn last(&self) -> Option<u64> {
+        self.goes.back().map(|(rev, ..)| *rev)
+    }
+
     /// Whether a GO was for `cue` after change `rev`; `None`: that is too long ago to say.
     pub fn after(&self, rev: u64, cue: CueId, audition: bool) -> Option<bool> {
         let was = |go: &(u64, CueId, bool)| go.0 > rev && (go.1, go.2) == (cue, audition);

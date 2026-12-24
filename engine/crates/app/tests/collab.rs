@@ -15,7 +15,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{Look, Screen, cue_id, launch_as, launch_finding, wav, wave_columns};
+use common::{Look, Screen, cue_id, launch_as, launch_finding, launch_on, wav, wave_columns};
 use eframe::egui::{
     self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Role, ViewportId, ViewportInfo,
 };
@@ -226,7 +226,11 @@ impl Pair {
     /// The show open on Booth and joined from Laptop with these rights, given by the ticks of
     /// Booth's page. The settings window there is closed again.
     fn joined(edit: bool, control: bool) -> Self {
-        let mut pair = Self::new();
+        Self::new().join(edit, control)
+    }
+
+    fn join(self, edit: bool, control: bool) -> Self {
+        let mut pair = self;
         let (address, code) = pair.share();
         pair.connect(&address, &code);
         pair.until("the remote window", |_, l| {
@@ -2752,7 +2756,11 @@ fn lock_3_go_starts_the_cue_the_operator_saw_standing_by() {
 impl Pair {
     /// Laptop's selection moves the playhead; both show five cues of 30 seconds.
     fn following() -> Self {
-        let mut pair = Self::joined(false, true);
+        Self::new().follow()
+    }
+
+    fn follow(self) -> Self {
+        let mut pair = self.join(false, true);
         pair.booth.add_waits(&[30.0; 3]);
         pair.until("five cues", |_, l| l.store().index().len() == 5);
         pair.laptop.menu(menu::VIEW, words::FOLLOW);
@@ -2844,7 +2852,7 @@ fn lock_6_go_in_a_remote_window_starts_the_cue_seen_there() {
         changes: vec![openlab_core::protocol::RuntimeChange::Playhead {
             list,
             cue: Some(cue_id(1)),
-            rev: 1_000,
+            rev: 9_000_000_000_000_000,
             active: false,
             by: Some(openlab_core::protocol::Mover::Person(9)),
         }],
@@ -2991,4 +2999,179 @@ fn lock_11_a_go_for_a_cue_started_since_it_was_seen_starts_nothing() {
     pair.laptop.h.run_steps(30);
     pair.laptop.key_unanswered(NONE, Key::Space);
     pair.until_plays(&[1]);
+}
+
+const CTRL_SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..CTRL
+};
+
+impl Pair {
+    fn told(&mut self, code: ErrorCode) {
+        self.until("it is told", |_, l| l.strip() == refused(code));
+    }
+
+    /// Booth's operator chooses cue `n`.
+    fn head_from_booth(&mut self, n: u128) {
+        let row = self.booth.row(&format!("{n} \u{b7} cue {n}")).center();
+        self.booth.click_at(row, NONE);
+        self.booth
+            .until("Booth's move", |b| head(b) == Some(cue_id(n)));
+    }
+}
+
+/// A remote window shows 1; the show computer's operator presses GO for it and chooses 5; two GOs
+/// there, on their way meanwhile → 1 plays once and nothing else: nobody there saw 5. It is told,
+/// and a GO once the window shows 5 starts that.
+#[test]
+fn lock_12_gos_in_a_remote_window_start_nothing_nobody_saw_there() {
+    let mut pair = Pair::following();
+    let held = pair.laptop.pause_engine();
+    pair.booth.key(NONE, Key::Space);
+    pair.head_from_booth(5);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.told(ErrorCode::GoOutdated);
+    pair.until_plays(&[1]);
+    assert_eq!(head(&pair.booth), Some(cue_id(5)));
+    pair.laptop
+        .until("the news", |l| head(l) == Some(cue_id(5)));
+    pair.laptop.settle();
+    pair.laptop.h.run_steps(30);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[1, 5]);
+}
+
+/// The playhead has just been moved from 1 to 5 by the show computer's operator; in a remote
+/// window it is moved a step down, by its own keys or with the selection it follows, and GO
+/// pressed at once → 2 plays.
+#[test]
+fn lock_13_a_step_in_a_remote_window_goes_from_the_cue_seen_there() {
+    for (modifiers, key) in [(CTRL_SHIFT, Key::ArrowDown), (NONE, Key::ArrowDown)] {
+        let mut pair = Pair::following();
+        pair.head_from_laptop(1);
+        pair.laptop.settle();
+        pair.laptop.h.run_steps(30);
+        pair.head_from_booth(5);
+        pair.laptop
+            .until("the news", |l| head(l) == Some(cue_id(5)));
+        pair.laptop.key_unanswered(modifiers, key);
+        pair.laptop.key_unanswered(NONE, Key::Space);
+        pair.until_plays(&[2]);
+        assert_eq!(head(&pair.booth), Some(cue_id(3)));
+    }
+}
+
+/// GO, a step down and GO in a remote window before the first is answered → the first plays, the
+/// step and what follows it are not done, and the window says so.
+#[test]
+fn lock_14_a_step_right_after_a_go_there_is_told_and_starts_nothing() {
+    let mut pair = Pair::following();
+    let held = pair.laptop.pause_engine();
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.laptop.key_unanswered(CTRL_SHIFT, Key::ArrowDown);
+    assert_eq!(pair.laptop.strip(), words::NOT_KNOWN);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.until_plays(&[1]);
+    pair.until("the next stands by", |b, l| {
+        head(b) == Some(cue_id(2)) && head(l) == Some(cue_id(2))
+    });
+    pair.laptop.settle();
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[1, 2]);
+}
+
+/// A remote window at 4: Reset All and GO at once there → 1 plays, not 4.
+#[test]
+fn lock_15_go_right_after_reset_all_starts_the_first_cue() {
+    let mut pair = Pair::following();
+    pair.head_from_laptop(4);
+    pair.until("it stands by there", |_, l| head(l) == Some(cue_id(4)));
+    pair.laptop.menu(menu::VIEW, strings::menu::SIDEBAR);
+    pair.laptop.settle();
+    let reset = pair.laptop.by_role(Role::Button, "Reset All").unwrap();
+    let held = pair.laptop.pause_engine();
+    pair.laptop.click_at(reset, NONE);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.until_plays(&[1]);
+    assert_eq!(head(&pair.booth), Some(cue_id(2)));
+}
+
+/// The key of a GoTo cue and GO at once on the show computer, another computer there → the cue it
+/// goes to plays.
+#[test]
+fn lock_16_go_right_after_a_goto_cues_key_starts_its_target() {
+    let mut pair = Pair::following();
+    let target = Some(cue_id(4));
+    let mut cue = common::cue(6, openlab_core::CueKind::GoTo { target });
+    cue.triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f5".into(),
+        modifiers: Default::default(),
+    });
+    cue.triggers.hotkey_enabled = true;
+    let list = pair.booth.window().list;
+    let at = openlab_core::Position {
+        list,
+        parent: None,
+        index: 5,
+    };
+    pair.booth.edit(Command::AddCue {
+        at,
+        cue,
+        auto_number: true,
+    });
+    pair.booth.settle();
+    pair.head_from_booth(1);
+    pair.booth.settle();
+    let held = pair.booth.pause_engine();
+    pair.booth.key_unanswered(NONE, Key::F5);
+    pair.booth.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.until_plays(&[4]);
+    assert_eq!(head(&pair.booth), Some(cue_id(5)));
+}
+
+/// The show computer's engine crashes and is started again while a remote window shows 4 standing by
+/// → a GO there meanwhile is told and not sent; once the show is joined again GO starts the cue the
+/// window shows by then, once. What it saw of the engine before says nothing to the new one.
+#[test]
+fn lock_17_go_after_the_show_computers_engine_was_started_again() {
+    let mut pair = Pair::new();
+    let dir = tempfile::tempdir().unwrap();
+    // A port nobody has now, for both runs of the engine.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let launch = launch_on("Booth", dir.path(), port);
+    pair.booth = Screen::starting(launch, Look::default(), dir);
+    open_show(&mut pair.booth, "Demo");
+    let mut pair = pair.follow();
+    pair.head_from_laptop(4);
+    pair.until("it stands by there", |_, l| head(l) == Some(cue_id(4)));
+    let list = pair.laptop.window().list;
+    let before = pair.laptop.store().seen(list, f64::MAX);
+    kill(&pair.booth);
+    pair.laptop
+        .until("the link is down", |l| l.doc().link_down());
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    assert_eq!(pair.laptop.strip(), refused(ErrorCode::HostUnreachable));
+    pair.until("it is joined again", |b, l| {
+        !l.h.state().windows().is_empty() && !l.doc().link_down() && !b.shows("The engine crashed")
+    });
+    pair.booth.settle();
+    pair.laptop.settle();
+    assert_eq!(
+        pair.plays(),
+        [0u128; 0],
+        "nothing pressed meanwhile came late"
+    );
+    assert_ne!(pair.laptop.store().seen(list, f64::MAX), before);
+    let shown = head(&pair.laptop).expect("one stands by");
+    assert_eq!(head(&pair.booth), Some(shown));
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    let n = (1..=5).find(|n| cue_id(*n) == shown).unwrap();
+    pair.until_plays(&[n]);
 }

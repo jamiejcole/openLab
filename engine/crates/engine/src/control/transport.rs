@@ -293,6 +293,8 @@ impl Control {
             let now = cx.now();
             let ws = cx.doc.model.ws();
             let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            // Whoever pressed it is here.
+            cx.doc.mover = Some(Mover::You);
             cx.fire(
                 Fired {
                     lists,
@@ -301,6 +303,7 @@ impl Control {
                 },
                 now,
             );
+            cx.doc.mover = None;
         });
         self.eng.outputs.pump();
     }
@@ -312,6 +315,8 @@ impl Control {
             let now = cx.now();
             let ws = cx.doc.model.ws();
             let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            // Whoever pressed it is here.
+            cx.doc.mover = Some(Mover::You);
             cx.fire(
                 Fired {
                     released_lists: lists,
@@ -320,6 +325,7 @@ impl Control {
                 },
                 now,
             );
+            cx.doc.mover = None;
         });
         self.eng.outputs.pump();
     }

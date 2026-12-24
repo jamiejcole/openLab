@@ -4,7 +4,7 @@
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
-use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty};
+use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Leaves};
 
 use super::actions::{self, Action};
 use super::files::Wanted;
@@ -346,13 +346,12 @@ impl App {
                     self.client.hotkey(&hotkey, HotkeyPhase::Up, Some(key));
                 }
             }
-            Press::Arrow { down, extend } => self.arrow(key, down, extend),
+            Press::Arrow { down, extend } => self.arrow(ctx, key, down, extend),
             Press::Fold { open, inside } => self.fold(key, open, inside),
             Press::Sequence { next } => {
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_sequence(&doc.store, window.list, next)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_sequence(store, window.list, from, next)
                 });
-                self.playhead(key, to);
             }
             Press::Paste(text) => {
                 // An empty clipboard sends no text: what was asked of it is not of the next paste.
@@ -441,11 +440,12 @@ impl App {
             let lead = window.selection.lead()?;
             // With one move on its way, the next is compared with it and not with where the
             // playhead still shows: a choice, another and the first again must end on the first.
-            let now = match window.playhead_asked.get(&window.list) {
-                Some((asked, _)) => Some(*asked),
-                None => doc.store.playhead(window.list),
+            // Where a GO on its way leads is not known here.
+            let there = match doc.store.head_on_its_way(window.list) {
+                Some(leaves) => leaves == Leaves::Known(Some(lead)),
+                None => doc.store.playhead(window.list) == Some(lead),
             };
-            locked.then_some((window.list, (now != Some(lead)).then_some(lead)))
+            locked.then_some((window.list, (!there).then_some(lead)))
         });
         self.leave_list(key);
         // The operator is on the list they choose in, the cue standing by already or not.
@@ -489,12 +489,51 @@ impl App {
         }
     }
 
-    fn arrow(&mut self, key: DocKey, down: bool, extend: bool) {
+    /// Moves the playhead of the list shown a step from where the operator put it last, or saw it.
+    fn step(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        key: DocKey,
+        to: impl FnOnce(&crate::store::Store, &super::Window, Option<CueId>) -> Option<CueId>,
+    ) {
+        let now = ctx.input(|i| i.time);
+        let from = self.with(key, |doc, window| {
+            let from = match doc.store.step_from(window.list, now) {
+                Leaves::Known(from) => from,
+                // Alone, where it shows; what others do since would be missed.
+                Leaves::Unknown if !doc.others_here() => doc.store.playhead(window.list),
+                Leaves::Unknown => return Some(Err(window.list)),
+            };
+            Some(Ok(to(&doc.store, window, from)))
+        });
+        match from {
+            Some(Ok(to)) => self.playhead(key, to),
+            Some(Err(list)) => {
+                if let Some(doc) = self.client.doc_mut(key) {
+                    doc.store.lose_head(list);
+                    doc.not_known();
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn arrow(&mut self, ctx: &eframe::egui::Context, key: DocKey, down: bool, extend: bool) {
+        let time = ctx.input(|i| i.time);
         self.with(key, |doc, window| {
             let count = window.rows.all().len();
-            let now = window
-                .selection
-                .lead()
+            let mut lead = window.selection.lead();
+            // The selection went along with a playhead another person moved, and the operator has
+            // not seen that yet.
+            let (store, list) = (&doc.store, window.list);
+            if doc.locks_playhead()
+                && lead == store.playhead(list)
+                && store.head_on_its_way(list).is_none()
+                && let Leaves::Known(from) = store.step_from(list, time)
+            {
+                lead = from;
+            }
+            let now = lead
                 .and_then(|cue| window.rows.shown(&doc.store, cue))
                 .and_then(|cue| window.rows.index(cue));
             let to = match now {
@@ -1300,13 +1339,12 @@ impl App {
             }
             Action::PlayheadNext | Action::PlayheadPrevious => {
                 let down = action == Action::PlayheadNext;
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_row(&doc.store, window.list, &window.rows, down)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_row(store, from, &window.rows, down)
                 });
-                self.playhead(key, to);
             }
-            Action::SelectNext => self.arrow(key, true, false),
-            Action::SelectPrevious => self.arrow(key, false, false),
+            Action::SelectNext => self.arrow(ctx, key, true, false),
+            Action::SelectPrevious => self.arrow(ctx, key, false, false),
             Action::ToggleInspector => self.layout(key, |l| l.inspector = !l.inspector),
             Action::ToggleToolbar => self.layout(key, |l| l.toolbar = !l.toolbar),
             // The GO area takes the cue toolbar with it; the toolbar keeps its own toggle.
@@ -1367,14 +1405,14 @@ impl App {
     }
 
     /// Beside other people a GO says what its operator saw standing by, as somebody else may have
-    /// moved the playhead, or pressed GO, as they did.
+    /// moved the playhead, or pressed GO, as they did. One for a cue nobody knows is not sent.
     fn as_seen(
-        &self,
+        &mut self,
         key: DocKey,
         messages: Vec<TransportAction>,
         now: f64,
     ) -> Vec<TransportAction> {
-        let Some(doc) = self.client.doc(key) else {
+        let Some(doc) = self.client.doc_mut(key) else {
             return messages;
         };
         // With nobody else about there is nothing to mistake.
@@ -1382,14 +1420,20 @@ impl App {
             return messages;
         }
         let names = |message| match message {
-            TransportAction::Go { list, audition } => TransportAction::GoSeen {
-                list,
-                seen: doc.store.seen(list, now),
-                audition,
+            TransportAction::Go { list, audition } => match doc.store.seen(list, now) {
+                Some(seen) => Some(TransportAction::GoSeen {
+                    list,
+                    seen,
+                    audition,
+                }),
+                None => {
+                    doc.not_known();
+                    None
+                }
             },
-            message => message,
+            message => Some(message),
         };
-        messages.into_iter().map(names).collect()
+        messages.into_iter().filter_map(names).collect()
     }
 
     /// The commands that change only what the window shows.

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! GO beside other people (NET-06): two or three of them move the playhead, step it and press GO
-//! in any order, each over a link that holds everything back by a time of its own. What each app
-//! says its operator saw ([`Store::seen`]) and what the control loop makes of it are compared with
-//! the rule written down plainly here.
+//! GO beside other people (NET-06): two or three of them click, step, press GO, a GoTo cue's key
+//! and Reset All in any order, each over a link that holds everything back by a time of its own,
+//! some so long that it is refused. The model knows what each screen showed and the rule, nothing
+//! of the programs; what each app says and what the control loop makes of it are compared with it.
+//! And whatever the rule says: a GO that starts anything starts the cue its operator pressed it
+//! for.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -12,11 +14,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, Request, RequestId, ResultData, RuntimeChange, Seen,
-    ServerMessage, TransportAction, WireCueState,
+    ClientMessage, ErrorCode, HotkeyPhase, Outcome, Request, RequestId, ResultData, RuntimeChange,
+    Seen, ServerMessage, TransportAction, WireCueState,
 };
 use openlab_core::{
-    CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueListId,
+    CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueListId, Hotkey, Leaves,
 };
 use openlab_engine::control::guests::{
     GuestConfig, GuestDoor, GuestFeed, GuestLine, GuestOutput, JoinAnswer, JoinRequest,
@@ -24,13 +26,20 @@ use openlab_engine::control::guests::{
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{ControlConfig, Inbox, ProbeClock, ReplyRx, ReplyTx, reply_channel};
 
-use crate::store::Store;
+use crate::store::{self, Store};
 use crate::ui::window::head_tests;
 
 const LIST: CueListId = CueListId(uuid::Uuid::from_u128(2));
+/// Where the GoTo cue is.
+const ELSEWHERE: CueListId = CueListId(uuid::Uuid::from_u128(9));
 const CUES: u128 = 7;
 /// It goes on to the next by itself, so a GO on it moves the playhead past both.
 const CHAIN: u128 = 3;
+const GOTO: u128 = 50;
+/// Where that puts the playhead.
+const TARGET: u128 = 5;
+/// The age from which a start or a move is refused, in milliseconds.
+const TOO_LATE: u64 = 1_000;
 
 fn id(n: u128) -> CueId {
     CueId(uuid::Uuid::from_u128(n + 100))
@@ -40,91 +49,131 @@ fn number(cue: CueId) -> u128 {
     cue.0.as_u128() - 100
 }
 
+fn key() -> Hotkey {
+    Hotkey {
+        key: "g".into(),
+        modifiers: Default::default(),
+    }
+}
+
 /// When a show begins, in milliseconds: the zero of the guests' own clock.
 const BEGAN: u64 = 1_000;
 /// A GO is pressed between two passes, never on the moment a cue counts as seen.
 const HALF: u64 = 5;
 
-/// What somebody saw stand by: the cue, and how many GOs, steps and moves had been carried out by
-/// then in the whole show.
+/// What somebody saw stand by: the cue, and how much had been done by then in the whole show.
 type Sight = (Option<u128>, usize);
 
-/// What somebody does.
+/// What somebody presses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Press {
+    Click(u128),
+    Step(bool),
+    Go,
+    Reset,
+    /// The key of the GoTo cue, or its start from another computer.
+    GoTo,
+}
+
+/// What goes to the show computer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Act {
-    Move(u128),
-    Step(bool),
-    /// For what they saw, or for what stands by once their own act of this number is done.
+    Put(u128),
+    /// For what they saw, or for what their act of this number leaves.
     Go(Result<Sight, usize>),
+    Reset,
+    GoTo,
 }
 
 /// The show computer's half of the rule.
 #[derive(Debug)]
 struct Host {
     head: Option<u128>,
-    /// All that was done: the cue a GO was for, and what stood by after.
-    done: Vec<(Option<u128>, Option<u128>)>,
+    /// All that was done: the cue a GO was for.
+    done: Vec<Option<u128>>,
+}
+
+fn after(cue: u128) -> Option<u128> {
+    let next = cue + if cue == CHAIN { 2 } else { 1 };
+    (next <= CUES).then_some(next)
 }
 
 impl Host {
-    fn after(cue: u128) -> Option<u128> {
-        let next = cue + if cue == CHAIN { 2 } else { 1 };
-        (next <= CUES).then_some(next)
+    /// The cues that start, or why nothing does and nothing moves. `left`: what each act of that
+    /// person's before left standing by; `None`: refused, or it did nothing.
+    fn takes(
+        &mut self,
+        act: Act,
+        age: u64,
+        left: &mut Vec<Option<Sight>>,
+    ) -> Result<Vec<u128>, ErrorCode> {
+        let done = self.does(act, age, left);
+        let stands = (self.head, self.done.len());
+        let certain = done.as_ref().is_ok_and(|(_, certain)| *certain);
+        left.push(certain.then_some(stands));
+        done.map(|(started, _)| started)
     }
 
-    /// The cues that start, or why nothing does and nothing moves. `own`: what stood by right after
-    /// each act of that person's.
-    fn takes(&mut self, act: Act, own: &[Sight]) -> Result<Vec<u128>, ErrorCode> {
-        let mut started = Ok(Vec::new());
-        let mut goes = None;
+    fn does(
+        &mut self,
+        act: Act,
+        age: u64,
+        left: &[Option<Sight>],
+    ) -> Result<(Vec<u128>, bool), ErrorCode> {
+        if age > TOO_LATE {
+            return Err(ErrorCode::TooLate);
+        }
+        let was = self.head;
         match act {
-            Act::Move(cue) => self.head = Some(cue),
-            Act::Step(true) => {
-                if let Some(cue) = self.head {
-                    self.head = Some(cue + 1).filter(|next| *next <= CUES);
-                }
-            }
-            Act::Step(false) => {
-                self.head = match self.head {
-                    Some(cue) if cue > 1 => Some(cue - 1),
-                    Some(cue) => Some(cue),
-                    None => Some(CUES),
-                }
-            }
+            Act::Put(cue) => self.head = Some(cue),
+            Act::Reset => self.head = Some(1),
+            Act::GoTo => self.head = Some(TARGET),
             Act::Go(seen) => {
-                let (cue, since) = seen.unwrap_or_else(|nr| own[nr - 1]);
-                match cue {
-                    None if self.head.is_none() => {}
-                    None => started = Err(ErrorCode::GoOutdated),
-                    Some(_) if self.done[since..].iter().any(|(went, _)| *went == cue) => {
-                        started = Err(ErrorCode::AlreadyStarted);
-                    }
-                    Some(cue) => {
-                        goes = Some(cue);
-                        self.head = Self::after(cue);
-                        let along = (cue == CHAIN).then_some(cue + 1);
-                        started = Ok([cue].into_iter().chain(along).collect());
-                    }
+                let seen = seen.or_else(|nr| left[nr - 1].ok_or(ErrorCode::GoOutdated));
+                let (cue, since) = seen?;
+                let Some(cue) = cue else {
+                    return match self.head {
+                        None => Ok((Vec::new(), false)),
+                        Some(_) => Err(ErrorCode::GoOutdated),
+                    };
+                };
+                if self.done[since..].contains(&Some(cue)) {
+                    return Err(ErrorCode::AlreadyStarted);
                 }
+                self.head = after(cue);
+                self.done.push(Some(cue));
+                let along = (cue == CHAIN).then_some(cue + 1);
+                return Ok(([cue].into_iter().chain(along).collect(), true));
             }
         }
-        self.done.push((goes, self.head));
-        started
+        self.done.push(None);
+        Ok((Vec::new(), act != Act::GoTo || self.head != was))
     }
 }
 
-/// What somebody believes, from what has come to them.
+/// Something of somebody's own that is on its way.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    nr: usize,
+    act: Act,
+    /// The cue they expect to stand by after it.
+    expects: Option<u128>,
+    /// The answer's `seq`.
+    answered: Option<u64>,
+    /// They asked for a step from there.
+    lost: bool,
+}
+
+/// What somebody knows, from what has come to them.
 #[derive(Default)]
 struct Belief {
     /// The cue drawn as standing by and those before it that hide it still, each with when it
     /// was drawn first and how many acts of their own had been made as it came.
     drawn: Vec<(Sight, Option<u64>, usize)>,
-    /// Acts of their own on their way: their number, what, and the answer's `seq`.
-    asked: Vec<(usize, Act, Option<u64>)>,
+    asked: Vec<Asked>,
     acts: usize,
     seq: u64,
-    /// What stood by after each act of their own, as the show computer carried it out.
-    left: Vec<Sight>,
+    left: Vec<Option<Sight>>,
 }
 
 impl Belief {
@@ -132,12 +181,11 @@ impl Belief {
     const SEES: u64 = 300;
 
     fn settle(&mut self) {
-        while let Some(at) =
-            (self.asked.iter()).position(|(.., seq)| seq.is_some_and(|seq| seq <= self.seq))
-        {
-            let (nr, act, _) = self.asked.remove(at);
+        let done = |a: &Asked| a.answered.is_some_and(|seq| seq <= self.seq);
+        while let Some(at) = self.asked.iter().position(done) {
+            let Asked { nr, act, .. } = self.asked.remove(at);
             // Whatever had come before their own move is no surprise after it.
-            if !matches!(act, Act::Go(_)) {
+            if matches!(act, Act::Put(_) | Act::Reset) {
                 let last = self.drawn.len() - 1;
                 let known = self.drawn.iter().rposition(|(.., acts)| *acts < nr);
                 self.drawn.drain(..known.unwrap_or(0).min(last));
@@ -145,13 +193,50 @@ impl Belief {
         }
     }
 
-    fn go(&self, now: u64) -> Act {
-        if !self.asked.is_empty() {
-            return Act::Go(Err(self.acts));
-        }
+    fn sees(&self, now: u64) -> Sight {
         let seen = |at: &Option<u64>| at.is_some_and(|at| now >= at + Self::SEES);
         let newest_seen = self.drawn.iter().rposition(|(_, at, _)| seen(at));
-        Act::Go(Ok(self.drawn[newest_seen.unwrap_or(0)].0))
+        self.drawn[newest_seen.unwrap_or(0)].0
+    }
+
+    /// What a press comes to, with the cue they expect to stand by after it, and for a GO the one
+    /// they press it for; `None`: nothing goes out.
+    fn presses(&mut self, press: Press, now: u64) -> Option<(Act, Option<u128>, Option<u128>)> {
+        let sight = self.sees(now);
+        let last = self.asked.last_mut();
+        Some(match press {
+            Press::Click(cue) => (Act::Put(cue), Some(cue), None),
+            Press::Reset => (Act::Reset, Some(1), None),
+            Press::GoTo => (Act::GoTo, Some(TARGET), None),
+            Press::Step(down) => {
+                let from = match last {
+                    Some(last) if !matches!(last.act, Act::Put(_) | Act::Reset) => {
+                        last.lost = true;
+                        return None;
+                    }
+                    Some(last) => last.expects,
+                    None => sight.0,
+                };
+                let to = match (from, down) {
+                    (Some(cue), true) => cue + 1,
+                    (Some(cue), false) => cue - 1,
+                    (None, true) => 1,
+                    (None, false) => CUES,
+                };
+                if !(1..=CUES).contains(&to) {
+                    return None;
+                }
+                (Act::Put(to), Some(to), None)
+            }
+            Press::Go => {
+                let (seen, cue) = match last {
+                    Some(last) if last.lost => return None,
+                    Some(last) => (Err(last.nr), last.expects),
+                    None => (Ok(sight), sight.0),
+                };
+                (Act::Go(seen), cue.and_then(after), cue)
+            }
+        })
     }
 }
 
@@ -161,10 +246,23 @@ struct Person {
     link: Option<(GuestLine, GuestFeed)>,
     /// How long the link holds each thing back, at most.
     slow: u64,
-    up: VecDeque<(u64, u64, RequestId, Act, TransportAction)>,
+    up: VecDeque<Sent>,
     /// The show's news and the answers: each in its own order, one may overtake the other.
     news: VecDeque<(u64, ServerMessage, usize)>,
-    answers: VecDeque<(u64, u64, Option<u64>)>,
+    answers: VecDeque<(u64, usize, Option<u64>)>,
+    /// How the store counts each act, in order.
+    counted: Vec<store::Press>,
+}
+
+/// An act on its way up.
+struct Sent {
+    pressed: u64,
+    arrives: u64,
+    nr: usize,
+    act: Act,
+    /// The cue a GO was pressed for.
+    meant: Option<u128>,
+    message: ClientMessage,
 }
 
 struct Random(u64);
@@ -223,6 +321,18 @@ fn cues() -> Vec<Cue> {
         .collect()
 }
 
+fn go_to() -> Cue {
+    let mut cue = cues().remove(0);
+    cue.id = id(GOTO);
+    cue.number = None;
+    cue.kind = CueKind::GoTo {
+        target: Some(id(TARGET)),
+    };
+    cue.triggers.hotkey = Some(key());
+    cue.triggers.hotkey_enabled = true;
+    cue
+}
+
 impl Show {
     fn new(seed: u64, people: usize) -> Self {
         let mut random = Random(seed);
@@ -230,6 +340,10 @@ impl Show {
         let mut ws = head_tests::workspace(LIST);
         ws.settings.min_go_interval = 0.0;
         ws.cue_lists[0].cues = cues();
+        let mut elsewhere = ws.cue_lists[0].clone();
+        elsewhere.id = ELSEWHERE;
+        elsewhere.cues = vec![go_to()];
+        ws.cue_lists.push(elsewhere);
         let clock = Arc::new(AtomicU64::new(BEGAN));
         let (base, ms) = (Instant::now(), Arc::clone(&clock));
         let guests = GuestConfig::new(ProbeClock::new(move || {
@@ -255,10 +369,11 @@ impl Show {
                     ..Belief::default()
                 },
                 link,
-                slow: if n == 0 { 5 } else { random.below(600) },
+                slow: if n == 0 { 5 } else { random.below(1_400) },
                 up: VecDeque::new(),
                 news: VecDeque::new(),
                 answers: VecDeque::new(),
+                counted: Vec::new(),
             });
         }
         s.take_outbound_tagged();
@@ -282,64 +397,129 @@ impl Show {
         }
     }
 
-    /// Somebody does something, `None`: presses GO; it is on its way from now.
-    fn does(&mut self, who: usize, act: Option<Act>) {
+    /// Somebody presses something: it is on its way from now, if anything is.
+    fn presses(&mut self, who: usize, press: Press) {
         let now = self.now;
-        let request = self.s.request_id();
+        let seconds = (now + HALF) as f64 / 1000.0;
         let person = &mut self.people[who];
-        let act = act.unwrap_or_else(|| person.belief.go(now + HALF));
+        if let Press::Step(down) = press {
+            // As the window has it, whose rows are the cues.
+            let from = person.store.step_from(LIST, seconds);
+            let mut rows = crate::rows::Rows::default();
+            rows.update(&person.store, LIST);
+            let to = match from {
+                Leaves::Known(from) => {
+                    crate::ui::transport::playhead_by_row(&person.store, from, &rows, down)
+                }
+                Leaves::Unknown => {
+                    person.store.lose_head(LIST);
+                    None
+                }
+            };
+            let expected = person.belief.presses(press, now + HALF);
+            let to = to.map(|cue| Act::Put(number(cue)));
+            assert_eq!(to, expected.map(|(act, ..)| act), "{:#?}", self.log);
+            if let Some(Act::Put(cue)) = to {
+                self.presses(who, Press::Click(cue));
+            }
+            return;
+        }
         let list = LIST;
-        let mut action = match act {
-            Act::Move(cue) => TransportAction::SetPlayhead {
+        let seen = (press == Press::Go).then(|| person.store.seen(list, seconds));
+        let Some((act, expects, meant)) = person.belief.presses(press, now + HALF) else {
+            assert_eq!(seen, Some(None), "{who} at {now}: {:#?}", self.log);
+            return;
+        };
+        let action = match act {
+            Act::Put(cue) => TransportAction::SetPlayhead {
                 list,
                 cue: Some(id(cue)),
             },
-            Act::Step(true) => TransportAction::PlayheadNext { list },
-            Act::Step(false) => TransportAction::PlayheadPrevious { list },
-            Act::Go(seen) => {
-                let sent = person.store.seen(LIST, (now + HALF) as f64 / 1000.0);
-                let says = match sent {
+            Act::Reset => TransportAction::ResetAll,
+            Act::GoTo => TransportAction::Start {
+                cue: id(GOTO),
+                audition: false,
+            },
+            Act::Go(sight) => {
+                let seen = seen.flatten().expect("it is known");
+                let says = match seen {
                     Seen::At { cue, .. } => Some(cue.map(number)),
                     Seen::After(_) => None,
                 };
-                let believes = seen.ok().map(|(cue, _)| cue);
+                let believes = sight.ok().map(|(cue, _)| cue);
                 assert_eq!(says, believes, "{who} at {now}: {:#?}", self.log);
                 TransportAction::GoSeen {
                     list,
-                    seen: sent,
+                    seen,
                     audition: false,
                 }
             }
         };
         self.log.push(format!("{now}: {who} {act:?}"));
-        let sent = person.store.transport_sent(&action);
-        person.store.head_request(&mut action, request);
+        let request = self.s.request_id();
         person.belief.acts += 1;
         let nr = person.belief.acts;
-        person.belief.asked.push((nr, act, None));
-        assert_eq!(sent, nr as u64);
-        let at = later(
+        person.belief.asked.push(Asked {
+            nr,
+            act,
+            expects,
+            answered: None,
+            lost: false,
+        });
+        let (counted, message) = if act == Act::GoTo && who == 0 {
+            let Hotkey {
+                key: name,
+                modifiers,
+            } = key();
+            let phase = HotkeyPhase::Down;
+            person.store.hotkey_sent(nr as u64, &key(), phase);
+            let message = ClientMessage::Hotkey {
+                id: request,
+                key: name,
+                modifiers,
+                phase,
+            };
+            (store::Press::Hotkey(nr as u64), message)
+        } else {
+            let mut action = action;
+            let sent = person.store.transport_sent(&action);
+            person.store.number_seen(&mut action);
+            let message = ClientMessage::Transport {
+                id: request,
+                action,
+            };
+            (store::Press::Transport(sent), message)
+        };
+        person.store.head_request(counted, request);
+        person.counted.push(counted);
+        let arrives = later(
             &person.up,
-            |(at, ..)| *at,
+            |sent| sent.arrives,
             now,
             person.slow,
             &mut self.random,
         );
-        person.up.push_back((at, sent, request, act, action));
+        person.up.push_back(Sent {
+            pressed: now,
+            arrives,
+            nr,
+            act,
+            meant,
+            message,
+        });
     }
 
     /// The show computer carries out what has come to it from `who`.
-    fn arrives(
-        &mut self,
-        who: usize,
-        (sent, request): (u64, RequestId),
-        act: Act,
-        action: TransportAction,
-    ) {
-        let message = ClientMessage::Transport {
-            id: request,
-            action,
-        };
+    fn arrives(&mut self, who: usize, sent: Sent) {
+        let Sent {
+            pressed,
+            nr,
+            act,
+            meant,
+            message,
+            ..
+        } = sent;
+        let request = message.request_id().unwrap();
         let mut answers = Vec::new();
         match &self.people[who].link {
             None => {
@@ -352,14 +532,14 @@ impl Show {
                 answers.extend(std::iter::from_fn(|| self.answers.1.try_recv().ok()));
             }
             Some((line, _)) => {
-                line.send(message, Some(self.now - BEGAN)).unwrap();
+                line.send(message, Some(pressed - BEGAN)).unwrap();
                 self.s.tick();
             }
         }
+        let age = if who == 0 { 0 } else { self.now - pressed };
         let left = &mut self.people[who].belief.left;
-        let expected = self.host.takes(act, left);
+        let expected = self.host.takes(act, age, left);
         let done = self.host.done.len();
-        left.push((self.host.head, done));
         self.log.push(format!(
             "{}: carried out {who} {act:?}: {expected:?}",
             self.now
@@ -373,7 +553,7 @@ impl Show {
                         cue,
                         state: WireCueState::Running,
                         ..
-                    } => Some(number(*cue)),
+                    } => Some(number(*cue)).filter(|n| *n <= CUES),
                     _ => None,
                 }));
             }
@@ -407,6 +587,7 @@ impl Show {
         let seq = match outcome.expect("an answer") {
             Outcome::Ok(ok) => match ok.data {
                 Some(ResultData::Transport { seq }) => Ok(seq),
+                Some(ResultData::Acted { docs }) => Ok(docs[0].seq),
                 other => panic!("{other:?}"),
             },
             Outcome::Error(e) => Err(e.code),
@@ -421,7 +602,11 @@ impl Show {
         let person = &mut self.people[who];
         let (now, slow) = (self.now, person.slow);
         let at = later(&person.answers, |(at, ..)| *at, now, slow, &mut self.random);
-        person.answers.push_back((at, sent, seq.ok()));
+        person.answers.push_back((at, nr, seq.ok()));
+        // Whatever the rule says, nobody hears a cue they did not press GO for.
+        if let Some(first) = started.first() {
+            assert_eq!(Some(*first), meant, "{:#?}", self.log);
+        }
         self.same(started, expected.unwrap_or_default());
     }
 
@@ -437,23 +622,22 @@ impl Show {
     /// Everything due by now gets where it goes, and everybody's window is drawn.
     fn deliver(&mut self) {
         for who in 0..self.people.len() {
-            while let Some((_, sent, request, act, action)) =
-                (self.people[who].up).pop_front_if(|(at, ..)| *at <= self.now)
+            while let Some(sent) =
+                (self.people[who].up).pop_front_if(|sent| sent.arrives <= self.now)
             {
-                self.arrives(who, (sent, request), act, action);
+                self.arrives(who, sent);
             }
         }
         for person in &mut self.people {
-            while let Some((_, sent, seq)) = person.answers.pop_front_if(|(at, ..)| *at <= self.now)
-            {
-                person.store.transport_answered(sent, seq);
+            while let Some((_, nr, seq)) = person.answers.pop_front_if(|(at, ..)| *at <= self.now) {
+                match person.counted[nr - 1] {
+                    store::Press::Transport(sent) => person.store.transport_answered(sent, seq),
+                    hotkey => person.store.head_answered(hotkey, seq),
+                }
                 let asked = &mut person.belief.asked;
-                let at = asked
-                    .iter()
-                    .position(|(nr, ..)| *nr as u64 == sent)
-                    .unwrap();
+                let at = asked.iter().position(|a| a.nr == nr).unwrap();
                 match seq {
-                    Some(seq) => asked[at].2 = Some(seq),
+                    Some(seq) => asked[at].answered = Some(seq),
                     None => drop(asked.remove(at)),
                 }
                 person.belief.settle();
@@ -465,7 +649,9 @@ impl Show {
                     panic!("only those are sent");
                 };
                 for change in changes {
-                    if let RuntimeChange::Playhead { cue, by, .. } = change {
+                    if let RuntimeChange::Playhead { list, cue, by, .. } = change
+                        && *list == LIST
+                    {
                         let belief = &mut person.belief;
                         let theirs = matches!(by, Some(openlab_core::protocol::Mover::Person(_)));
                         if !theirs {
@@ -551,27 +737,27 @@ fn a_go_beside_other_people_follows_the_rule_in_any_order() {
             let who = show.random.below(show.people.len() as u64) as usize;
             // More at once than that is refused of a guest, and no hand is that fast.
             if show.people[who].belief.asked.len() < 6 {
-                let act = match show.random.below(8) {
-                    0 | 1 => Some(Act::Move(1 + u128::from(show.random.below(CUES as u64)))),
-                    2 => Some(Act::Step(true)),
-                    3 => Some(Act::Step(false)),
-                    _ => None,
+                let press = match show.random.below(12) {
+                    0 | 1 => Press::Click(1 + u128::from(show.random.below(CUES as u64))),
+                    2 | 3 => Press::Step(true),
+                    4 => Press::Step(false),
+                    5 => Press::GoTo,
+                    6 => Press::Reset,
+                    _ => Press::Go,
                 };
-                show.does(who, act);
+                show.presses(who, press);
             }
             let most = if show.random.below(3) == 0 { 900 } else { 120 };
             let ms = show.random.below(most);
             show.pass(ms);
         }
-        show.pass(3_000);
+        show.pass(4_000);
         // Everything has arrived: everybody sees the same, and GO is for it.
         let head = show.host.head;
         for person in &show.people {
             assert_eq!(person.store.playhead(LIST).map(number), head);
-            let Act::Go(Ok((cue, _))) = person.belief.go(show.now + HALF) else {
-                panic!("something is on its way still");
-            };
-            assert_eq!(cue, head);
+            assert!(person.belief.asked.is_empty(), "{:#?}", show.log);
+            assert_eq!(person.belief.sees(show.now + HALF).0, head);
         }
     }
 }

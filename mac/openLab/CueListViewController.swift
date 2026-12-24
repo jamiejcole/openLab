@@ -219,6 +219,13 @@ final class CueOutlineView: NSOutlineView {
     /// A plain press in the first (playhead) column on a row: the row's index. The press then goes on
     /// as a click on the row; the list uses this to move the playhead when it is not locked to the selection.
     var onStatusPress: ((Int) -> Void)?
+    /// Up or Down was pressed, before the selection moves by it.
+    var onArrow: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        if event.specialKey == .upArrow || event.specialKey == .downArrow { onArrow?() }
+        super.keyDown(with: event)
+    }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -698,6 +705,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             MainActor.assumeIsolated { self?.handle(change) }
         }
         (outlineView as? CueOutlineView)?.onStatusPress = { [weak self] row in self?.statusPressed(row) }
+        (outlineView as? CueOutlineView)?.onArrow = { [weak self] in self?.selectSeenHead() }
         // Published before it changes: use the delivered value.
         overrideSub = store.$status
             .map { OverrideState(status: $0) }
@@ -1182,6 +1190,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// before the first row, or after the last, when nothing is selected), as a click would: the
     /// inspector follows and the playhead moves. At either end nothing changes.
     func selectAdjacent(by delta: Int) {
+        selectSeenHead()
         let count = outlineView.numberOfRows
         guard count > 0 else { return }
         let from = outlineView.selectedRow >= 0 ? outlineView.selectedRow : (delta > 0 ? -1 : count)
@@ -1335,7 +1344,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A cart has no playhead (CL-04): choosing a tile moves none.
         guard let list = listID, !showsCart else { return }
         store.goTo(list: list)
-        guard sentPlayhead != id else { return }
+        // The same again is not sent twice, unless something pressed since may have moved it.
+        guard sentPlayhead != id || store.headOnItsWay(list) != .known(id) else { return }
         sentPlayhead = id
         lastSentHead = id
         playheadSends += 1
@@ -1514,6 +1524,20 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             defer { followingPlayhead = false }
             outlineView.deselectAll(nil)
         }
+    }
+
+    /// The selection went along with a playhead another person moved, and the operator has not seen that yet: a
+    /// step goes from the cue they saw.
+    private func selectSeenHead() {
+        guard locksPlayhead, let list = listID, let head = store.playheads[list], selectedIDs() == [head],
+            store.headOnItsWay(list) == nil, case .known(let seen?) = store.stepFrom(list), seen != head,
+            let node = nodes[seen]
+        else { return }
+        let row = outlineView.row(forItem: node)
+        guard row >= 0 else { return }
+        followingPlayhead = true
+        defer { followingPlayhead = false }
+        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
     }
 
     func isPlayheadRow(_ id: ModelID) -> Bool { listID.flatMap { store.playheads[$0] } == id }
