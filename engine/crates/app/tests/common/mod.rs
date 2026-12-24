@@ -27,20 +27,25 @@ use openlab_app::processes::EngineLaunch;
 use openlab_app::recent_check::Reach;
 use openlab_app::session::{Session, Waker};
 use openlab_app::store::Store;
+use openlab_app::supervisor::Link;
 use openlab_app::ui::files::{Picker, Wanted};
 use openlab_app::ui::window::Window;
 use openlab_app::ui::{self, App, Setup};
-use openlab_core::protocol::{Request, ResultData};
+use openlab_core::protocol::{LogEntry, Request, ResultData, TransportAction};
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueId, CueKind, CueListId, DuckOthers, FadeAndStopOthers,
     Position, SecondTrigger, Triggers,
 };
 
 pub const RATE: u64 = 48_000;
+/// How the engine's log record of an advance that did not render its frames begins.
+const GAVE_UP: &str = "a stepped request gave up";
 
 /// One wait for a message, and how many may pass with none before a test has hung.
 const WAIT: Duration = Duration::from_millis(20);
 const WAITS: u32 = 1_500;
+/// How many frames a wait for something on the screen may draw in all.
+const TURNS: u32 = 1_500;
 
 /// The test-support engine beside the test's own build.
 pub fn engine_program() -> PathBuf {
@@ -65,6 +70,15 @@ pub fn launch(app_support: &Path) -> EngineLaunch {
         arguments: vec!["--virtual-device".into(), "stepped".into()],
         ends_with_app: true,
     }
+}
+
+/// As [`launch`], for an engine that may share its shows and join others' as the computer `name`:
+/// over the loopback alone, on a port the system picks.
+pub fn launch_as(name: &str, app_support: &Path) -> EngineLaunch {
+    let mut launch = launch(app_support);
+    let more = ["--collaboration", name, "--collaboration-port", "0"];
+    launch.arguments.extend(more.map(String::from));
+    launch
 }
 
 pub struct Rig {
@@ -166,6 +180,19 @@ impl Rig {
         }
     }
 
+    /// Moves the engine on, taking in none of its messages, until `done`: what it does meanwhile
+    /// the app learns only from the next message it looks at.
+    pub fn until_unseen(&mut self, what: &str, done: impl Fn() -> bool) {
+        let end = self.waited + WAITS;
+        while !done() {
+            assert!(self.waited < end, "never came: {what}");
+            self.client.app_request(Request::Advance { frames: 0 });
+            if self.woken.recv_timeout(WAIT).is_err() {
+                self.waited += 1;
+            }
+        }
+    }
+
     /// The answer to a request that the engine's document worker answers.
     pub fn worked(&mut self, call: &Call) -> Answer {
         let mut answer = None;
@@ -234,7 +261,7 @@ pub struct Screen {
     pub commands: Vec<egui::ViewportCommand>,
     /// Frames of device time asked for by every advance so far: a stepped engine renders only
     /// those, so its show time must have reached them.
-    asked: u64,
+    pub asked: u64,
 }
 
 pub struct Look {
@@ -390,7 +417,7 @@ impl Screen {
 
     /// Draws frames, taking in messages, until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let mut waited = 0;
+        let (mut waited, mut turns) = (0, 0);
         loop {
             self.frame();
             if done(self) {
@@ -399,20 +426,33 @@ impl Screen {
                 self.frame();
                 return;
             }
-            assert!(waited < WAITS, "never came: {what}");
-            // The document worker's answers are taken in only as device time is asked to move.
-            if self.woken.recv_timeout(WAIT).is_ok() {
-                continue;
-            }
-            waited += 1;
-            if self.h.state().client.is_connected() {
-                let frames = 0;
-                self.h
-                    .state_mut()
-                    .client
-                    .app_request(Request::Advance { frames });
+            // The engine's own news can keep coming while what is waited for does not.
+            turns += 1;
+            assert!(
+                waited < WAITS && turns < TURNS,
+                "never came: {what} ({waited} waits, {turns} turns, {} unanswered)",
+                self.h.state().client.waiting()
+            );
+            if !self.wait() {
+                waited += 1;
             }
         }
+    }
+
+    /// Waits a moment for a message; false when none came.
+    pub fn wait(&mut self) -> bool {
+        if self.woken.recv_timeout(WAIT).is_ok() {
+            return true;
+        }
+        // The document worker's answers are taken in only as device time is asked to move.
+        if self.h.state().client.is_connected() {
+            let frames = 0;
+            self.h
+                .state_mut()
+                .client
+                .app_request(Request::Advance { frames });
+        }
+        false
     }
 
     /// An app-scope request, and its answer.
@@ -560,6 +600,7 @@ impl Screen {
         if self.h.state().client.waiting() > 0 {
             self.settle();
         }
+        let engine = self.engine_pid();
         let frames = (seconds * RATE as f64) as u64;
         self.asked += frames;
         let client = &mut self.h.state_mut().client;
@@ -577,8 +618,7 @@ impl Screen {
             None => false,
         });
         if timed_out {
-            self.slow_advance_done();
-            self.assert_device_reached_asked();
+            self.slow_advance_ended(engine);
         }
         // Runtime changes sent with the answer are behind it on their own connection.
         self.settle();
@@ -599,11 +639,33 @@ impl Screen {
             .app_request(Request::Advance { frames });
     }
 
+    /// An advance whose answer came too late: it has ended, on the engine that was asked, and
+    /// rendered every frame.
+    pub fn slow_advance_ended(&mut self, engine: Option<u32>) {
+        self.slow_advance_done(engine);
+        self.assert_device_reached_asked(engine);
+    }
+
+    /// The process of the engine the app is connected to.
+    pub fn engine_pid(&self) -> Option<u32> {
+        match self.h.state().client.link() {
+            Link::Connected(engine) => Some(engine.pid),
+            _ => None,
+        }
+    }
+
+    /// The app is connected to another engine than `old`, and its windows are bound to it. Being
+    /// connected is not enough after an engine's end: the app may not have noticed that yet.
+    pub fn has_engine_after(&self, old: Option<u32>) -> bool {
+        let now = self.engine_pid();
+        now.is_some() && now != old && !self.h.state().client.is_reattaching()
+    }
+
     /// The app's client counts real time, and a slow machine can take it past its answer
     /// deadline while the engine is still rendering the advance: that is the machine, not a
     /// fault. The engine refuses a second advance until the first is done, so a zero advance it
-    /// accepts means the first has finished.
-    fn slow_advance_done(&mut self) {
+    /// accepts means the first has finished. `engine` is the one that was asked.
+    fn slow_advance_done(&mut self, engine: Option<u32>) {
         let mut done = false;
         let mut call: Option<Call> = None;
         self.until("the slow advance finishes", |s| {
@@ -624,42 +686,75 @@ impl Screen {
             }
             done
         });
+        let now = self.engine_pid();
+        assert!(
+            now == engine,
+            "the engine was started anew during a slow advance: process {engine:?}, now {now:?}"
+        );
+    }
+
+    /// The show log's newest records, and the number of the newest.
+    fn log_tail(&mut self) -> (Vec<LogEntry>, u64) {
+        match self
+            .request(Request::LogTail { max: Some(30) })
+            .unwrap()
+            .data
+        {
+            Some(ResultData::LogTail { entries, seq, .. }) => (entries, seq),
+            other => panic!("not a log_tail answer: {other:?}"),
+        }
+    }
+
+    /// The show time, in frames, of a show-log record made now, and the log's last lines. `None`
+    /// when no record was made.
+    pub fn device_time(&mut self) -> (Option<u64>, String) {
+        let (_, before) = self.log_tail();
+        let client = &mut self.h.state_mut().client;
+        let mut docs = client.docs().iter();
+        let own = docs.find(|d| !d.is_remote() && client.is_bound(d.key));
+        if let Some(doc) = own.map(|d| d.key) {
+            // Every transport action is logged, with the show time at that moment, however many
+            // there are; this one names a cue no show has, so it does nothing else.
+            let cue = CueId(uuid::Uuid::new_v4());
+            client.transport_quiet(doc, TransportAction::TriggerReleased { cue });
+        } else {
+            // With no show open, a trigger; the engine logs only so many of those in ten seconds
+            // of show time.
+            let hotkey = openlab_core::Hotkey {
+                key: "f19".into(),
+                modifiers: Default::default(),
+            };
+            client.hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down, None);
+        }
+        // The show's connection is not the app's, on which the log is asked for: the engine may
+        // read that first, and the newest record would then be one from before.
+        self.settle();
+        let (entries, newest) = self.log_tail();
+        let made = entries.last().filter(|_| newest > before);
+        let time = made.and_then(|e| e.show_time);
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                let at = e.show_time.unwrap_or(f64::NAN);
+                format!("  {at:.4} s {:?} {:?}: {}", e.level, e.kind, e.message)
+            })
+            .collect();
+        (
+            time.map(|t| (t * RATE as f64).round() as u64),
+            lines.join("\n"),
+        )
     }
 
     /// The late answer to a timed-out advance is dropped by the client, so a failure of it (a
-    /// stalled disk stream answered after 30 s) would go unseen: device time, read from the
-    /// show time of a show-log record made now, must have reached every frame asked.
-    fn assert_device_reached_asked(&mut self) {
-        // A trigger is logged with the show time at that moment.
-        let hotkey = openlab_core::Hotkey {
-            key: "f19".into(),
-            modifiers: Default::default(),
-        };
-        self.h
-            .state_mut()
-            .client
-            .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down);
-        let call = self
-            .h
-            .state_mut()
-            .client
-            .app_request(Request::LogTail { max: Some(1) });
-        let mut shown = None;
-        self.until("the show log's newest record", |_| match call.take() {
-            Some(answer) => {
-                shown = Some(answer.unwrap());
-                true
-            }
-            None => false,
-        });
-        let time = match shown.and_then(|b| b.data) {
-            Some(ResultData::LogTail { entries, .. }) => entries.last().and_then(|e| e.show_time),
-            _ => None,
-        };
-        let reached = time.map(|t| (t * RATE as f64).round() as u64);
+    /// stalled disk stream answered after 30 s) would go unseen. The engine logs one that gave
+    /// up, with its reason, and device time must have reached every frame asked; a time that could
+    /// not be read is no proof of that.
+    fn assert_device_reached_asked(&mut self, engine: Option<u32>) {
+        let (reached, log) = self.device_time();
         assert!(
-            reached.is_some_and(|r| r >= self.asked),
-            "the slow advance did not finish its frames: device time reached {reached:?} of {} asked",
+            !log.contains(GAVE_UP) && reached.is_some_and(|r| r >= self.asked),
+            "the slow advance did not finish its frames: device time reached {reached:?} of {} asked; \
+             the same engine, process {engine:?}, answers; the end of its log:\n{log}",
             self.asked
         );
     }
@@ -747,6 +842,25 @@ impl Screen {
             self.send(button, modifiers);
         }
         self.frame();
+        self.frame();
+    }
+
+    /// The primary button goes down at `at`, or comes up there, and the frame is drawn.
+    pub fn button(&mut self, at: Pos2, pressed: bool) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+        self.h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        self.frame();
+    }
+
+    /// The pointer moves to `at`, the buttons as they are.
+    pub fn point(&mut self, at: Pos2) {
+        self.h.event(Event::PointerMoved(at));
         self.frame();
     }
 
@@ -847,7 +961,7 @@ impl Screen {
         self.frame();
     }
 
-    fn key_up(&mut self, modifiers: Modifiers, key: Key) {
+    pub fn key_up(&mut self, modifiers: Modifiers, key: Key) {
         let event = Event::Key {
             key,
             physical_key: None,
@@ -859,16 +973,12 @@ impl Screen {
     }
 
     /// Stops the engine's process until the guard goes, as an engine too busy to answer looks to
-    /// the app: what the app sends meanwhile waits in the connection, in the order sent. Unix
-    /// only; a test that needs it is ignored elsewhere.
+    /// the app: what the app sends meanwhile waits in the connection, in the order sent.
     pub fn pause_engine(&self) -> PausedEngine {
         let info =
             openlab_app::processes::read_info(&self.dir.path().join("openLab").join("engine.json"))
                 .unwrap();
-        if !cfg!(unix) {
-            panic!("stopping a process needs Unix signals");
-        }
-        assert!(signal(info.pid, "STOP"), "the engine could not be stopped");
+        assert!(hold(info.pid, true), "the engine could not be stopped");
         PausedEngine(info.pid)
     }
 
@@ -1063,15 +1173,53 @@ pub struct PausedEngine(u32);
 impl Drop for PausedEngine {
     fn drop(&mut self) {
         // Not checked: a panic here, while a failed test unwinds, would abort the run.
-        let _ = signal(self.0, "CONT");
+        let _ = hold(self.0, false);
     }
 }
 
-fn signal(pid: u32, name: &str) -> bool {
+/// Stops every thread of process `pid`, or lets them go on. Whether it could.
+#[cfg(not(windows))]
+fn hold(pid: u32, stop: bool) -> bool {
+    let signal = if stop { "-STOP" } else { "-CONT" };
     std::process::Command::new("kill")
-        .args([format!("-{name}"), pid.to_string()])
+        .args([signal, &pid.to_string()])
         .status()
         .is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+fn hold(pid: u32, stop: bool) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    }
+    #[link(name = "ntdll", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn NtSuspendProcess(process: *mut c_void) -> i32;
+        fn NtResumeProcess(process: *mut c_void) -> i32;
+    }
+    const PROCESS_SUSPEND_RESUME: u32 = 0x0800;
+
+    // SAFETY: takes plain numbers, and gives a new handle or null.
+    let process = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    // SAFETY: the handle was opened just now and is owned by nothing else.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let raw = process.as_raw_handle();
+    // SAFETY: the handle is open until the end of this function, with the right both calls need.
+    let status = unsafe {
+        if stop {
+            NtSuspendProcess(raw)
+        } else {
+            NtResumeProcess(raw)
+        }
+    };
+    status >= 0
 }
 
 impl std::ops::Drop for Screen {

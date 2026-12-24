@@ -127,7 +127,11 @@ impl State {
     pub fn of(ui: &Ui, response: &Response) -> Self {
         if !ui.is_enabled() {
             Self::Disabled
-        } else if response.is_pointer_button_down_on() {
+        } else if response.is_pointer_button_down_on()
+            // Slid off it, a button lets go of its pressed face, as AppKit's: let go there it does
+            // nothing. What can be dragged keeps it.
+            && (response.sense.senses_drag() || response.contains_pointer())
+        {
             Self::Pressed
         } else if response.hovered() {
             Self::Hovered
@@ -135,6 +139,29 @@ impl State {
             Self::Normal
         }
     }
+}
+
+/// A part of `ui` whose controls are known by `key`, not by how many were drawn before them. For
+/// a row of a list that can change while the button is down: egui gives a press to the control of
+/// its id, and by place alone that is another row's once a row above it has gone.
+pub fn keyed(ui: &mut Ui, key: impl std::hash::Hash + std::fmt::Debug) -> Ui {
+    let id = ui.scope_id().with(("keyed", key));
+    let room = ui.max_rect();
+    ui.new_child(egui::UiBuilder::new().scope_id(id).max_rect(room))
+}
+
+/// Whether the control in `rect` that has the keys, if one does, got them in this pass and by no
+/// press: Tab came to it, so it is to be brought into view.
+pub fn tabbed_into(ui: &Ui, rect: Rect) -> bool {
+    focus_in(ui, rect).is_some_and(|r| r.gained_focus())
+        && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+}
+
+/// The control in `rect` that has the keys.
+pub fn focus_in(ui: &Ui, rect: Rect) -> Option<Response> {
+    let id = ui.memory(|m| m.focused())?;
+    let has = ui.ctx().read_response(id)?;
+    rect.contains(has.rect.center()).then_some(has)
 }
 
 /// The text colour's own tone at `alpha`: white over the dark window, black over the light one.
@@ -564,6 +591,38 @@ pub fn text_width(ui: &Ui, text: &str, size: Size) -> f32 {
         .x
 }
 
+/// The scroll areas of `ui` get AppKit's legacy scroller: 15 points across beside what scrolls, its knob
+/// drawn as long as there is more than fits, the pointer over it or not.
+pub fn legacy_scroller(ui: &mut Ui, look: &Look) {
+    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+        bar_width: 8.0,
+        bar_inner_margin: 4.0,
+        bar_outer_margin: 3.0,
+        foreground_color: true,
+        dormant_handle_opacity: 1.0,
+        active_handle_opacity: 1.0,
+        interact_handle_opacity: 1.0,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        fade: egui::style::ScrollFadeStyle {
+            strength: 0.0,
+            ..Default::default()
+        },
+        ..egui::style::ScrollStyle::solid()
+    };
+    // AppKit's grey knob in each appearance; the scroll area draws it in the widgets' ink.
+    let knob = Color32::from_gray(if look.dark { 149 } else { 124 });
+    let widgets = &mut ui.visuals_mut().widgets;
+    for widget in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        widget.fg_stroke.color = knob;
+    }
+}
+
 /// `text`, or its start and end with an ellipsis between, as wide as `width` at most, so names
 /// that differ only at the end still read apart.
 pub fn middle_cut(painter: &egui::Painter, text: &str, width: f32, font: &FontId) -> String {
@@ -800,9 +859,88 @@ pub fn menu_choice(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
     let text = text.into();
     let item = (mark_atom(Some(on)), text.clone());
     let response = ui.add(eframe::egui::Button::new(item));
+    // Chosen by a key too, which closes no menu of itself.
+    if response.clicked() {
+        ui.close();
+    }
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &text));
     response
+}
+
+/// A small window under the button that opened it, with fields or a picture in it: a pop-up, but
+/// no menu, so the panic and GO keys go past it.
+pub fn popover(button: &Response) -> eframe::egui::Popup<'_> {
+    let id = eframe::egui::Popup::default_response_id(button);
+    button.ctx.data_mut(|data| {
+        let known: &mut Vec<eframe::egui::Id> = data.get_temp_mut_or_default(popovers());
+        if !known.contains(&id) {
+            known.push(id);
+        }
+    });
+    let popup = eframe::egui::Popup::from_toggle_button_response(button);
+    popup.close_behavior(eframe::egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+fn popovers() -> eframe::egui::Id {
+    eframe::egui::Id::unique("popovers")
+}
+
+/// Whether a menu, and not a popover, is open in the window being drawn.
+pub fn menu_shown(ctx: &eframe::egui::Context) -> bool {
+    use eframe::egui::{Id, Popup};
+    if !Popup::is_any_open(ctx) {
+        return false;
+    }
+    let known = ctx.data(|data| data.get_temp::<Vec<Id>>(popovers()));
+    !known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id)))
+}
+
+/// Whether the workspace being drawn has a question or sheet up, noted before its windows are.
+pub fn set_asking(ctx: &eframe::egui::Context, asking: bool) {
+    ctx.data_mut(|d| d.insert_temp(asking_id(), asking));
+}
+
+pub fn asking(ctx: &eframe::egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(asking_id())).unwrap_or(false)
+}
+
+fn asking_id() -> eframe::egui::Id {
+    eframe::egui::Id::unique("asking")
+}
+
+/// Whether the keys are a question's or an open menu's: what is drawn under it takes none, though
+/// it has them again after.
+pub fn keys_elsewhere(ctx: &eframe::egui::Context) -> bool {
+    asking(ctx) || menu_open(ctx)
+}
+
+/// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
+/// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
+/// reaches the app. One whose window was left for another closes, as on the Mac: still open on
+/// the way back it would hold the GO key. The pass that brings the leaving may bring the menu's
+/// last keys too, so it closes in the next one.
+pub fn menu_open(ctx: &eframe::egui::Context) -> bool {
+    use eframe::egui::{Event, Id, Popup};
+    if !menu_shown(ctx) {
+        return false;
+    }
+    let (leaving, left) = ctx.input(|i| {
+        let told = |focused| i.events.contains(&Event::WindowFocused(focused));
+        (told(false), !i.focused || told(true))
+    });
+    if leaving {
+        ctx.request_repaint();
+        return true;
+    }
+    if left {
+        // `Popup::close_all` closes those of the other windows too: this one's only, by opening
+        // none in its place.
+        let none = Id::unique("no-menu");
+        Popup::open_id(ctx, none);
+        Popup::close_id(ctx, none);
+    }
+    !left
 }
 
 /// The line between two groups of a menu's items.
@@ -997,7 +1135,22 @@ pub fn segments(
         .iter()
         .map(|part| width.unwrap_or_else(|| segment_fit(ui, part, size)))
         .collect();
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
+}
+
+/// [`segments`] whose buttons can also be picked up: the pressed one, and each button's response,
+/// which senses a drag.
+pub fn segments_dragging(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    parts: &[Segment<'_>],
+    size: Size,
+    width: f32,
+) -> (Option<usize>, Vec<Response>) {
+    let widths = vec![width; parts.len()];
+    let mut responses = Vec::new();
+    let clicked = segments_at(ui, salt, parts, None, size, &widths, Some(&mut responses));
+    (clicked, responses)
 }
 
 /// A segment's fitting width: its title or icon and the room each side.
@@ -1017,6 +1170,7 @@ fn segments_at(
     chosen: Option<usize>,
     size: Size,
     widths: &[f32],
+    mut drags: Option<&mut Vec<Response>>,
 ) -> Option<usize> {
     let id = ui.make_persistent_id(salt);
     let total = widths.iter().sum::<f32>() + parts.len().saturating_sub(1) as f32;
@@ -1031,11 +1185,15 @@ fn segments_at(
     for (i, (part, w)) in parts.iter().zip(widths).enumerate() {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         let live = enabled && part.enabled;
-        let response = ui.interact(
-            cell,
-            id.with(i),
-            if live { Sense::click() } else { Sense::hover() },
-        );
+        let sense = match (live, drags.is_some()) {
+            (false, _) => Sense::hover(),
+            (true, false) => Sense::click(),
+            (true, true) => Sense::click_and_drag(),
+        };
+        let response = ui.interact(cell, id.with(i), sense);
+        if let Some(all) = drags.as_deref_mut() {
+            all.push(response.clone());
+        }
         let name = part.name.unwrap_or(match part.content {
             Content::Text(text) | Content::Icon(_, text) => text,
         });
@@ -1047,8 +1205,12 @@ fn segments_at(
                 WidgetInfo::labeled(Role::Button, live, name)
             }
         });
+        // A button picked up is let go of its pressed face, as the Mac's is.
+        let carried = drags.is_some() && ui.input(|i| i.pointer.is_decidedly_dragging());
         let state = if !live {
             State::Disabled
+        } else if carried {
+            State::Normal
         } else {
             State::of(ui, &response)
         };
@@ -1940,7 +2102,7 @@ pub fn segments_filling(
 ) -> Option<usize> {
     let fits: Vec<f32> = parts.iter().map(|p| segment_fit(ui, p, size)).collect();
     let widths = filling(&fits, total);
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
 }
 
 /// Each segment's width over `total` (one point between segments): its fitting width and an

@@ -1,0 +1,38 @@
+{
+ "show": "Demo",
+ "about": "The questions before a template is deleted or replaced, over the least workspace window.",
+ "window": {
+  "width": 800,
+  "height": 500
+ },
+ "steps": [
+  {
+   "confirm": "delete_template",
+   "name": "House"
+  },
+  {
+   "shot": "delete"
+  },
+  {
+   "confirm": "delete_template",
+   "name": "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+  },
+  {
+   "shot": "delete-long"
+  },
+  {
+   "confirm": "replace_template",
+   "name": "House"
+  },
+  {
+   "shot": "replace"
+  },
+  {
+   "confirm": "replace_template",
+   "name": "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+  },
+  {
+   "shot": "replace-long"
+  }
+ ]
+}

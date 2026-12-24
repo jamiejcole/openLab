@@ -20,6 +20,8 @@ dirs = "7.0.0"
 # on every machine, through the software adapter (WARP) when there is no usable graphics chip.
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "wgpu"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+# The computer's network adapters, the list the engine sends by.
+openlab-adapters = { version = "0.1.0", path = "../adapters" }
 openlab-core = { version = "0.1.0", path = "../core" }
 # The self-check's picture of the window. Already in the tree (eframe's clipboard images).
 png = "0.18.1"

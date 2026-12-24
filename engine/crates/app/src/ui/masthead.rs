@@ -35,6 +35,8 @@ const SIDE: f32 = 12.0;
 const TOP: f32 = 10.0;
 const GAP: f32 = 12.0;
 const BOX_GAP: f32 = 6.0;
+/// The letters kept of the list's name GO is on where its cue leaves it no room.
+const LIST_NAME_LEAST: usize = 3;
 /// The standing-by box's text inset.
 const INSET: egui::Vec2 = vec2(6.0, 3.0);
 
@@ -89,7 +91,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let m = Metrics::of(show_mode, window);
     let doc = view.doc;
     let store = &doc.store;
-    let standby = store.playhead(view.win.list).and_then(|id| store.cue(id));
+    // GO can be on another list than the one shown: the line says what GO starts, and where.
+    let standby = store
+        .playhead(store.go_from(view.win.list))
+        .and_then(|id| store.cue(id));
     // Notes being typed stay those of their cue, whatever stands by meanwhile.
     let noted = view
         .win
@@ -113,12 +118,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         return;
     }
     let standby_rect = egui::Rect::from_min_size(right.min, vec2(right.width(), m.standby_box));
-    standing_by(ui, view, standby, standby_rect, m.standby_font);
     let notes_rect = egui::Rect::from_min_max(
         egui::pos2(right.left(), standby_rect.bottom() + BOX_GAP),
         right.max,
     );
-    notes(ui, view, noted, notes_rect, m.notes_font, show_mode);
+    super::remote_strip::as_last_seen(ui, view, |ui, view| {
+        standing_by(ui, view, standby, standby_rect, m.standby_font);
+        notes(ui, view, noted, notes_rect, m.notes_font);
+    });
 }
 
 /// The notes field here: apart from the inspector's, which may be open on the same cue.
@@ -127,13 +134,28 @@ pub(super) const NOTES_FIELD: &str = "Notes of the cue standing by";
 fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool) {
     let look = view.look;
     let response = ui.interact(rect, ui.scope_id().with("go"), Sense::click());
-    let on = view.bound;
+    view.win.go_button = rect;
+    let on = view.bound && view.doc.control_refusal().is_none();
+    // Blue, and with a word of its own, while it auditions: what it plays is a try. A cart's Preview
+    // is one either way.
+    let auditions = view.doc.store.always_audition();
     let title = if cart {
         strings::PREVIEW
+    } else if auditions {
+        strings::GO_TRY
     } else {
         strings::action(Action::Go)
     };
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, on, title));
+    let said = if cart {
+        title
+    } else {
+        strings::action(Action::Go)
+    };
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::Button, on, said);
+        info.current_text_value = auditions.then(|| strings::AUDITIONING.to_owned());
+        info
+    });
     let blocked = view.win.flash_until > view.now;
     let protected = view.doc.store.go_protected;
     let painter = ui.painter();
@@ -145,13 +167,16 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
         (look.dim, 3.0)
     } else if protected {
         (look.red, 4.0)
+    } else if auditions {
+        (look.go_audition_edge, 3.0)
     } else {
         (look.green, 3.0)
     };
+    let face = if auditions { look.go_audition } else { look.go };
     let fill = if response.is_pointer_button_down_on() {
-        look.go.gamma_multiply(0.7)
+        face.gamma_multiply(0.7)
     } else {
-        look.go
+        face
     };
     painter.rect(
         rect,
@@ -187,6 +212,9 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
         // A screen reader's press has no pointer.
         view.act(Action::Go);
     }
+    if auditions {
+        response.on_hover_text(strings::GO_AUDITIONS);
+    }
 }
 
 /// The box under GO's top that names the cue standing by.
@@ -199,24 +227,68 @@ fn standing_by(ui: &mut Ui, view: &View<'_>, cue: Option<&Cue>, rect: egui::Rect
         Some(cue) => cues::title(store, cue),
         None => strings::NOTHING_STANDING_BY.to_owned(),
     };
-    let font = if font >= 20.0 {
-        super::theme::display(font)
-    } else {
-        FontId::proportional(font)
+    let cell = rect.shrink2(INSET);
+    let elsewhere = store.go_elsewhere(view.win.list);
+    let (text, (shown, font), ink) = match elsewhere {
+        Some(list) => (
+            strings::standby_elsewhere(list, &text),
+            fitted_elsewhere(ui.painter(), list, &text, cell.width(), font),
+            look.caution,
+        ),
+        None => (text.clone(), (text, line_font(font)), look.text),
     };
-    super::cue_list::clipped(
-        ui.painter(),
-        rect.shrink2(INSET),
-        0.0,
-        &text,
-        &font,
-        look.text,
-    );
+    super::cue_list::clipped(ui.painter(), cell, 0.0, &shown, &font, ink);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
-    if let Some(cue) = cue
+    if let Some(list) = elsewhere {
+        response.on_hover_text(strings::go_elsewhere(list));
+    } else if let Some(cue) = cue
         && let Some(detail) = super::cue_list::state_detail(store, cue.id)
     {
         response.on_hover_text(detail);
+    }
+}
+
+/// The line while GO is on another list and its font, for a room `width` wide. The cue GO fires is what
+/// must be read, its number first: the list's name is cut in the middle to what the cue leaves it, down
+/// to its ends; then the line is set smaller, down to its size outside Show Mode.
+fn fitted_elsewhere(
+    painter: &egui::Painter,
+    list: &str,
+    cue: &str,
+    width: f32,
+    size: f32,
+) -> (String, FontId) {
+    // A point to spare: the line laid out whole is rounded up.
+    let width = width - 1.0;
+    let wide = |text: String, font: &FontId| {
+        painter
+            .layout_no_wrap(text, font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    let least =
+        strings::standby_elsewhere(&super::warnings::middle_cut(list, LIST_NAME_LEAST), cue);
+    let mut size = size;
+    while size > STANDBY_FONT && wide(least.clone(), &line_font(size)) > width {
+        size = (size - 1.0).max(STANDBY_FONT);
+    }
+    let font = line_font(size);
+    let rest = wide(strings::standby_elsewhere("", cue), &font);
+    let name = super::controls::middle_cut(painter, list, width - rest, &font);
+    let line = if name.chars().count() < LIST_NAME_LEAST {
+        least
+    } else {
+        strings::standby_elsewhere(&name, cue)
+    };
+    (line, font)
+}
+
+/// The standing-by line's font at a size.
+fn line_font(size: f32) -> FontId {
+    if size >= 20.0 {
+        super::theme::display(size)
+    } else {
+        FontId::proportional(size)
     }
 }
 
@@ -229,14 +301,7 @@ fn box_fill(look: &super::theme::Look) -> Color32 {
     }
 }
 
-fn notes(
-    ui: &mut Ui,
-    view: &mut View<'_>,
-    cue: Option<&Cue>,
-    rect: egui::Rect,
-    font: f32,
-    show_mode: bool,
-) {
+fn notes(ui: &mut Ui, view: &mut View<'_>, cue: Option<&Cue>, rect: egui::Rect, font: f32) {
     let look = view.look;
     ui.painter().rect(
         rect.shrink(0.5),
@@ -264,7 +329,7 @@ fn notes(
     // box's inset and right under its top.
     child.spacing_mut().button_padding = vec2(3.5, 0.0);
     match cue {
-        Some(cue) if !show_mode => {
+        Some(cue) if !view.doc.notes_locked() => {
             let cue = Chosen::one(&cue);
             basics::notes(
                 &mut child,

@@ -5,8 +5,9 @@
 //! once, a fire-all group's children) wait together while a Video cue among them has its picture
 //! still opening, so pictures and sounds started together stay in step whichever were opened
 //! ahead. Once every picture among them is open they all start, each as far after the sample
-//! it was dated as the first was held, so their spacing is kept and each one's end moves by
-//! the hold (`ActionLength` counts it, for a sound as for a picture).
+//! it was dated as the first was held (those dated alike in the order the call started them: the
+//! later lies on top), so their spacing is kept and each one's end moves by the hold
+//! (`ActionLength` counts it, for a sound as for a picture).
 //!
 //! A sound held so is a start the mixer's voices keep waiting (`Voices::apply_gated`): a stop,
 //! panic, pause, resume or level change on it is carried out on that waiting start as on any
@@ -36,8 +37,8 @@ use openlab_core::{Action, CueId, RunId, SampleTime};
 use openlab_core::protocol::LogLevel;
 use openlab_core::{StageId, seconds_to_samples};
 
-use super::super::voices::{Effects, Env};
-use super::{DocCx, DocId, ToStage, Wait, cue_stage};
+use super::super::voices::{ChainCommand, Effects, Env};
+use super::{DocCx, DocId, ToStage, Wait};
 
 /// The most a stop is held for the sequence that replaces it (seconds).
 const STOP_HOLD_LIMIT_S: f64 = 2.0;
@@ -72,9 +73,28 @@ enum HeldStop {
     Picture(ToStage),
     /// A sound's mixer stop, and its date.
     Sound(SampleTime, CommandKind),
+    /// The same of a sound whose effects ring on.
+    Ringing(SampleTime, ChainCommand),
 }
 
 impl Sequences {
+    /// Sequences numbered from after `first`, for a table that has its own.
+    pub(super) fn numbered(first: u64) -> Self {
+        Self {
+            next: first,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn holds_stops_of(&self, doc: DocId) -> bool {
+        self.stops.iter().any(|h| h.doc == doc)
+    }
+
+    /// Forgets the held stops of pictures: their stage host is gone.
+    pub(super) fn drop_picture_stops(&mut self) {
+        (self.stops).retain(|h| !matches!(h.stop, HeldStop::Picture(..)));
+    }
+
     pub(super) fn batch(&self) -> Option<u64> {
         self.batch
     }
@@ -124,6 +144,11 @@ impl DocCx<'_> {
         (seq.batch, hold)
     }
 
+    /// The sequence of the call being carried out, if it starts a picture.
+    pub(in crate::control) fn sequence_begun(&self) -> Option<u64> {
+        self.eng.pictures.sequence.batch
+    }
+
     /// After one call's picture actions: its sequence starts now if every picture in it is
     /// open. The call's sound stops are held with it, as its picture stops are (`hold_stop`);
     /// a later call's are held with the sequence it held a picture stop with, so a scene
@@ -140,12 +165,18 @@ impl DocCx<'_> {
             .into_iter()
             .partition(|(_, c)| matches!(c, CommandKind::StopVoice { .. }));
         fx.commands = rest;
-        let held = (stops.into_iter()).map(|(at, c)| Held {
+        let (rings, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut fx.chains)
+            .into_iter()
+            .partition(|(_, c)| matches!(c, ChainCommand::Release { .. }));
+        fx.chains = rest;
+        let stops = stops.into_iter().map(|(at, c)| HeldStop::Sound(at, c));
+        let rings = rings.into_iter().map(|(at, c)| HeldStop::Ringing(at, c));
+        let held = stops.chain(rings).map(|stop| Held {
             doc,
             group,
             since,
             shifts,
-            stop: HeldStop::Sound(at, c),
+            stop,
         });
         self.eng.pictures.sequence.stops.extend(held);
         if shifts {
@@ -186,6 +217,7 @@ impl DocCx<'_> {
         if parted {
             return false;
         }
+        members.sort_by_key(|(_, w, ..)| (w.at, w.place));
         let first = (members.iter().map(|(_, w, ..)| w.at))
             .chain(self.doc.voices.gated(group))
             .min();
@@ -250,10 +282,9 @@ impl DocCx<'_> {
         let opening = (pictures.live.values())
             .filter(|l| l.doc == doc && l.stage() == Some(stage))
             .filter_map(|l| l.wait.as_ref().filter(|w| !w.paused)?.group);
-        let ws = self.doc.model.ws();
         let probing = (pictures.held.iter())
             .filter(|h| h.doc == doc && h.start.is_some() && !h.paused)
-            .filter(|h| ws.find_cue(h.cue).and_then(|c| cue_stage(&c.kind)) == Some(stage))
+            .filter(|h| self.shown_on(h.cue) == Some(stage))
             .filter_map(|h| h.group);
         opening.chain(probing).min()
     }
@@ -281,6 +312,9 @@ impl DocCx<'_> {
                     fx.commands
                         .push((at.saturating_add(shift).max(now), command));
                 }
+                HeldStop::Ringing(at, command) => {
+                    fx.chains.push((at.saturating_add(shift).max(now), command));
+                }
             }
         }
     }
@@ -290,7 +324,9 @@ impl DocCx<'_> {
     pub(super) fn start_lone_sounds(&mut self, fx: &mut Effects) {
         let doc = self.doc.id;
         let mut groups = self.doc.voices.gated_groups();
-        self.release_stale_stops();
+        // The auditions' sounds wait for pictures of several tables.
+        groups.retain(|g| self.eng.pictures.numbers(*g));
+        self.release_stale_stops(fx);
         let stops = &self.eng.pictures.sequence.stops;
         groups.extend((stops.iter()).filter(|h| h.doc == doc).map(|h| h.group));
         groups.sort_unstable();
@@ -312,13 +348,17 @@ impl DocCx<'_> {
     /// doc's held stops go now, never before the sample they were dated. Under a Panic the
     /// held sounds are left to it (it fades every voice, an orphan's too) and the held
     /// pictures fade out with it, so nothing it would fade is cut.
-    pub(in crate::control) fn release_held_stops(&mut self, panic_end: Option<SampleTime>) {
+    pub(in crate::control) fn release_held_stops(
+        &mut self,
+        panic_end: Option<SampleTime>,
+        fx: &mut Effects,
+    ) {
         let doc = self.doc.id;
-        self.release_stops_where(|h| h.doc == doc, panic_end);
+        self.release_stops_where(|h| h.doc == doc, panic_end, fx);
     }
 
     /// Stops held `STOP_HOLD_LIMIT_S` go now, their sequence still waiting.
-    fn release_stale_stops(&mut self) {
+    fn release_stale_stops(&mut self, fx: &mut Effects) {
         let doc = self.doc.id;
         let limit = seconds_to_samples(STOP_HOLD_LIMIT_S, self.eng.rate);
         let stale = self.now().saturating_sub(limit);
@@ -327,17 +367,22 @@ impl DocCx<'_> {
                 LogLevel::Warn,
                 format!("a cue's picture was slow to open: its GO's stops went after {STOP_HOLD_LIMIT_S} s"),
             );
-            self.release_stops_where(|h| h.doc == doc && h.since <= stale, None);
+            self.release_stops_where(|h| h.doc == doc && h.since <= stale, None, fx);
         }
     }
 
-    /// Sends the held stops `take` picks now, never before the sample they were dated.
-    fn release_stops_where(&mut self, take: impl Fn(&Held) -> bool, panic_end: Option<SampleTime>) {
+    /// Sends the held stops `take` picks now, never before the sample they were dated; the sounds'
+    /// go in `fx`, as they are carried out for the side turned to.
+    fn release_stops_where(
+        &mut self,
+        take: impl Fn(&Held) -> bool,
+        panic_end: Option<SampleTime>,
+        fx: &mut Effects,
+    ) {
         let now = self.now();
         let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
         let (mine, rest): (Vec<_>, Vec<_>) = (held.into_iter()).partition(|h| take(h));
         self.eng.pictures.sequence.stops = rest;
-        let mut commands = Vec::new();
         for h in mine {
             match h.stop {
                 HeldStop::Picture(ToStage::Stop {
@@ -363,12 +408,10 @@ impl DocCx<'_> {
                     self.eng.send_held_stop(stop);
                 }
                 HeldStop::Picture(other) => self.eng.picture(other),
-                HeldStop::Sound(..) if panic_end.is_some() => {}
-                HeldStop::Sound(at, command) => commands.push((at.max(now), command)),
+                HeldStop::Sound(..) | HeldStop::Ringing(..) if panic_end.is_some() => {}
+                HeldStop::Sound(at, command) => fx.commands.push((at.max(now), command)),
+                HeldStop::Ringing(at, command) => fx.chains.push((at.max(now), command)),
             }
-        }
-        if !commands.is_empty() {
-            self.send_commands(commands);
         }
     }
 

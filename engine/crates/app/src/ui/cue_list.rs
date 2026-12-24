@@ -14,10 +14,10 @@ use openlab_core::protocol::{
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueContainer, CueId, CueKind, CueProperty, GroupMode,
-    Position, RowSize,
+    Position, RowSize, Target,
 };
 
-use super::actions::Action;
+use super::carry::{self, Cargo};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, View};
@@ -59,6 +59,9 @@ const SPARE_ROWS: usize = 3;
 /// The playhead's pointer width, and the patterns' line pitch.
 const POINTER: f32 = 10.0;
 const PITCH: f32 = 8.0;
+/// How strong the pointer is while GO is on another list, and a disarmed row's words.
+const POINTER_ASIDE: f32 = 0.35;
+pub(super) const DISARMED: f32 = 0.5;
 
 /// A row size's height, text size and the scale of its marks and its status and time columns.
 fn row_height(size: RowSize) -> f32 {
@@ -393,12 +396,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             range.start,
             &look,
         );
+        let drawn = range.clone();
         for at in range {
             let Some(row) = view.win.rows.all().get(at).copied() else {
                 break;
             };
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            // By its cue, not its place: a cue removed above it moves the rows under a press.
+            let id = ui.scope_id().with(("cue-row", row.cue.0));
+            let response = ui.interact(rect, id, Sense::click_and_drag());
             let parts = Parts {
                 columns: Columns::new(rect, size, widths.target, least),
                 at,
@@ -408,6 +415,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 drop_at = Some(found);
             }
         }
+        #[allow(clippy::cast_precision_loss)]
+        let row_at = |at: usize| {
+            let top = first + (at as f32 - drawn.start as f32) * height;
+            Rect::from_min_size(pos2(view_rect.left(), top), vec2(width, height))
+        };
+        edit_out_of_view(ui, view, &drawn, |at| {
+            let rect = row_at(at);
+            (Columns::new(rect, size, widths.target, least), rect)
+        });
         // Below the last row a click selects nothing and a drop goes to the end.
         let top = ui.cursor().top();
         let bottom = view_rect.bottom().max(area.bottom());
@@ -417,10 +433,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             if response.clicked() {
                 view.win.selection.clear();
             }
-            if view.win.drag.is_some()
-                && ui
-                    .input(|i| i.pointer.latest_pos())
-                    .is_some_and(|p| rest.contains(p))
+            let list = matches!(view.win.new_drag, Some(Cargo::List(_)));
+            if (view.win.drag.is_some() || view.win.new_drag.is_some())
+                && !list
+                && carry::drag_at(ui, view.win).is_some_and(|p| rest.contains(p))
             {
                 drop_at = Some(Drop::Place {
                     to: cues::end_of(&view.doc.store, view.win.list),
@@ -502,11 +518,13 @@ fn band_colour(at: usize, look: &Look) -> Color32 {
     }
 }
 
-fn scroll_while_dragging(ui: &mut Ui, view: &View<'_>, area: Rect) {
-    if view.win.drag.is_none() {
+pub(super) fn scroll_while_dragging(ui: &mut Ui, view: &View<'_>, area: Rect) {
+    if view.win.drag.is_none() && view.win.new_drag.is_none() {
         return;
     }
-    if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+    // Only near an edge inside the list, as AppKit's: a drag from the toolbar above it, or one
+    // passing outside, moves nothing.
+    if let Some(p) = carry::drag_at(ui, view.win).filter(|p| area.contains(*p)) {
         let delta = if p.y < area.top() + 24.0 {
             6.0
         } else if p.y > area.bottom() - 24.0 {
@@ -531,33 +549,36 @@ enum Drop {
 }
 
 fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
+    if let Some((what, released)) = super::toolbar::carried(ui, view, drop.is_some()) {
+        if !released {
+            drop_line(ui, view, area, drop.as_ref());
+            return;
+        }
+        match (what, drop) {
+            (Cargo::Kind(kind), Some(Drop::Place { to, .. })) => view.out.push(Do::AddAt {
+                kind,
+                at: Some(to),
+                tile: None,
+            }),
+            (Cargo::List(_), Some(Drop::Target(command))) => view.edit(*command),
+            _ => {}
+        }
+        return;
+    }
     let Some(dragged) = view.win.drag.clone() else {
         return;
     };
     let (released, cancelled) = ui.input(|i| {
-        (
-            i.pointer.any_released(),
-            !i.pointer.button_down(PointerButton::Primary) && !i.pointer.any_released(),
-        )
+        let released = i.pointer.button_released(PointerButton::Primary);
+        let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
+        (released, lost || i.key_pressed(egui::Key::Escape))
     });
-    if cancelled || view.doc.show_mode() {
+    if cancelled || view.doc.edit_locked() {
         view.win.drag = None;
         return;
     }
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    if let Some(Drop::Place {
-        line: Some((x, y)), ..
-    }) = &drop
-    {
-        // AppKit's drop line: the accent colour, a ring at its start.
-        let painter = ui.painter_at(area);
-        let accent = view.look.accent;
-        painter.circle_stroke(pos2(*x + 3.0, *y), 3.0, Stroke::new(2.0, accent));
-        painter.line_segment(
-            [pos2(*x + 6.0, *y), pos2(area.right(), *y)],
-            Stroke::new(2.0, accent),
-        );
-    }
+    drop_line(ui, view, area, drop.as_ref());
     if released {
         view.win.drag = None;
         match drop {
@@ -570,6 +591,29 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
             None => {}
         }
     }
+}
+
+/// AppKit's drop line between two rows: the accent colour, a ring at its start.
+fn drop_line(ui: &Ui, view: &View<'_>, area: Rect, drop: Option<&Drop>) {
+    if let Some(Drop::Place {
+        line: Some((x, y)), ..
+    }) = drop
+    {
+        insertion_line(&ui.painter_at(area), pos2(*x, *y), &view.look);
+    }
+}
+
+/// The line itself, from `from` to the right edge of what `painter` draws in.
+pub(super) fn insertion_line(painter: &Painter, from: Pos2, look: &Look) {
+    let stroke = Stroke::new(2.0, look.accent);
+    painter.circle_stroke(from + vec2(3.0, 0.0), 3.0, stroke);
+    painter.line_segment(
+        [
+            from + vec2(6.0, 0.0),
+            pos2(painter.clip_rect().right(), from.y),
+        ],
+        stroke,
+    );
 }
 
 /// The header: each column's title in its own cell, a short line between columns, a mark after
@@ -682,6 +726,87 @@ pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
     })
 }
 
+/// [`state_mark`] of a cue of the store: one whose own run is an audition has a mark of its own in the
+/// running mark's place, and a paused one's bars are blue, so neither reads as playing in the house.
+/// One that has ended while its effects still sound has its own.
+pub fn cue_mark(store: &Store, cue: CueId, look: &Look) -> Option<(Icon, Color32)> {
+    if store.is_ringing(cue) {
+        return Some((Icon::Drawing("state-tailing"), look.caution));
+    }
+    let state = store.state(cue).state;
+    match (state_mark(state, look)?, store.runs_as_audition(cue)) {
+        ((Icon::Running, _), true) => Some((AUDITION, look.blue)),
+        ((Icon::Paused, _), true) => Some((Icon::Paused, look.blue)),
+        (mark, _) => Some(mark),
+    }
+}
+
+/// The audition mark: headphones round a play mark.
+const AUDITION: Icon = Icon::Drawing("audition");
+
+/// A mark of a row's status column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Still(Icon, Color32),
+    /// The turning dots of a cue on its way out.
+    Turning(Color32),
+}
+
+/// A row's marks: its state's, and the one beside it that says it is previewed or auditions. An
+/// audition's own run keeps the audition mark in the state's place for as long as it lasts, with
+/// paused or stopping beside it; a preview's stands beside the state, as its cue may be playing in
+/// the show meanwhile. `still`: nothing turns, as what is shown is only the last heard of.
+fn row_marks(store: &Store, cue: CueId, look: &Look, still: bool) -> (Option<Mark>, Option<Mark>) {
+    let audition = Mark::Still(AUDITION, look.blue);
+    let state = match store.state(cue).state {
+        WireCueState::Stopping if !still => Some(Mark::Turning(look.text)),
+        _ => cue_mark(store, cue, look).map(|(icon, colour)| Mark::Still(icon, colour)),
+    };
+    if store.previewing.contains(&cue) {
+        let preview = Mark::Still(Icon::Preview, look.blue);
+        let auditions = store.auditioning.contains(&cue);
+        return (state, Some(if auditions { audition } else { preview }));
+    }
+    let held = matches!(
+        store.state(cue).state,
+        WireCueState::Paused | WireCueState::Stopping
+    );
+    if held && store.runs_as_audition(cue) {
+        (Some(audition), state)
+    } else {
+        (state, None)
+    }
+}
+
+/// What a cue's row or tile is read out as.
+pub(super) fn row_said(
+    store: &Store,
+    cue: &Cue,
+    title: &str,
+    playhead: bool,
+    held: bool,
+) -> String {
+    let mut said = strings::row(title, store.state(cue.id).state, playhead, held);
+    if store.is_ringing(cue.id) {
+        said.push_str(", ");
+        said.push_str(strings::effects::RINGING);
+    }
+    if store.auditioning.contains(&cue.id) {
+        said.push_str(strings::ROW_AUDITIONING);
+    }
+    said
+}
+
+/// The colour of a cue's progress: green running, yellow held or loaded, and while its effects
+/// ring on.
+pub(super) fn progress_colour(store: &Store, cue: CueId, look: &Look) -> Color32 {
+    match store.state(cue).state {
+        WireCueState::Paused | WireCueState::Loaded => look.caution,
+        _ if store.is_ringing(cue) => look.caution,
+        _ => look.green,
+    }
+}
+
 /// Why a cue is marked, in words.
 pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     let run = store.state(cue);
@@ -690,10 +815,13 @@ pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     }
     let problems = store.problems(cue);
     if !problems.is_empty() {
-        let kind = store.cue(cue).map_or("", |c| c.kind.type_name());
+        let label = super::warnings::labeler(store);
         let words: Vec<String> = problems
             .iter()
-            .map(|p| strings::problem(p, kind, &super::warnings::labeler(store)))
+            .map(|p| match store.cue(cue) {
+                Some(cue) => super::warnings::problem(store, cue, p, &label),
+                None => strings::problem(p, "", &label),
+            })
             .collect();
         return Some(words.join("\n"));
     }
@@ -735,6 +863,19 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
     let resting = resting_shown(cue, store.durations.get(&cue.id));
+    // Effects that ring on: the cell stands where the cue ended.
+    if store.is_ringing(cue.id) {
+        return match store.tail_stand(cue.id) {
+            Some(p) => match p.remaining {
+                Some(left) => (
+                    Some(if gone { p.elapsed } else { left }),
+                    part(p.elapsed, p.elapsed + left).or(Some(1.0)),
+                ),
+                None => (Some(p.elapsed), Some(1.0)),
+            },
+            None => (resting, Some(1.0)),
+        };
+    }
     let Some(p) = store.progress.get(&cue.id) else {
         return (resting, None);
     };
@@ -879,13 +1020,12 @@ fn draw_row(
     let columns = &parts.columns;
     let size = columns.size;
     let selected = view.win.selection.contains(cue.id);
-    let run = store.state(cue.id);
     let playhead = store.playhead(view.win.list) == Some(cue.id);
     let name = cues::name(store, cue);
 
     let title = cues::title(store, cue);
     let held_back = held_back(store, cue);
-    let said = strings::row(&title, run.state, playhead, held_back);
+    let said = row_said(store, cue, &title, playhead, held_back);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
 
     // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
@@ -927,36 +1067,30 @@ fn draw_row(
     let words = if cue.armed {
         ink.text
     } else {
-        ink.text.gamma_multiply(0.5)
+        ink.text.gamma_multiply(DISARMED)
     };
     let words_dim = if cue.armed {
         ink.dim
     } else {
-        ink.dim.gamma_multiply(0.5)
+        ink.dim.gamma_multiply(DISARMED)
     };
     if !cue.armed {
         let line = if on_accent {
             Color32::WHITE.gamma_multiply(0.3)
         } else {
-            look.text.gamma_multiply(0.16 / 0.847)
+            disarmed_line(&look)
         };
         pattern(&painter, rect, line, cue.skipped(cue.armed));
     }
     if playhead {
-        let colour = if on_accent || look.dark {
-            Color32::WHITE
+        let colour = pointer_colour(on_accent || look.dark);
+        // GO fires another list's cue: the pointer steps back.
+        let colour = if store.go_elsewhere(view.win.list).is_some() {
+            colour.gamma_multiply(POINTER_ASIDE)
         } else {
-            Color32::from_gray(38)
+            colour
         };
-        painter.add(Shape::convex_polygon(
-            vec![
-                pos2(rect.left(), rect.top()),
-                pos2(rect.left() + POINTER, rect.center().y),
-                pos2(rect.left(), rect.bottom()),
-            ],
-            colour,
-            Stroke::NONE,
-        ));
+        pointer(&painter, rect, colour, doc.link_down());
     }
     let boxes = boxes(store, view.win.rows.all(), parts.at, row);
     let name_cell = Columns::cell(columns.name, rect);
@@ -974,13 +1108,18 @@ fn draw_row(
             vec2(side.min(w), side),
         )
     };
-    if run.state == WireCueState::Stopping {
-        let time = ui.input(|i| i.time);
-        icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
-    } else if let Some((icon, colour)) = state_mark(run.state, &look) {
-        icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
+    let (state, beside) = row_marks(store, cue.id, &look, doc.link_down());
+    let draw = |at: Rect, mark: Mark| match mark {
+        Mark::Still(icon, colour) => icons::draw(&painter, at, icon, ink.mark(colour)),
+        Mark::Turning(colour) => {
+            let time = ui.input(|i| i.time);
+            icons::turning_dots(&painter, at, ink.mark(colour), time);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    };
+    if let Some(mark) = state {
+        draw(slot(10.0, 16.0), mark);
     } else if store.has_broken_child(cue.id) {
         icons::draw(
             &painter,
@@ -991,13 +1130,8 @@ fn draw_row(
     }
     icons::draw(&painter, slot(28.0, 16.0), kind_icon(cue), ink.dim);
     let flag = flag_mark(cue, row);
-    if store.previewing.contains(&cue.id) {
-        icons::draw(
-            &painter,
-            slot(46.0, 16.0),
-            Icon::Preview,
-            ink.mark(look.blue),
-        );
+    if let Some(mark) = beside {
+        draw(slot(46.0, 16.0), mark);
     } else if held_back {
         icons::draw(
             &painter,
@@ -1094,10 +1228,7 @@ fn draw_row(
     }
     let (shown, part) = duration_shown(view, cue);
     if let Some(part) = part {
-        let colour = match run.state {
-            WireCueState::Paused | WireCueState::Loaded => look.caution,
-            _ => look.green,
-        };
+        let colour = progress_colour(store, cue.id, &look);
         progress(
             &painter,
             Columns::cell(columns.duration, rect),
@@ -1131,6 +1262,10 @@ fn draw_row(
         && let Some(detail) = state_detail(store, cue.id)
             .map(|why| strings::state_reason(shown_state(store, cue.id), &why))
             .or(held_back.then(|| strings::HELD_BACK.to_owned()))
+            .or(store
+                .is_ringing(cue.id)
+                .then(|| strings::effects::RINGING.to_owned()))
+            .or((store.auditioning.contains(&cue.id)).then(|| strings::AUDITIONING.to_owned()))
     {
         // As the Mac's: which cue, then its state and why.
         let named = super::warnings::labeler(store)(strings::problems::Item::Cue(cue.id));
@@ -1398,13 +1533,12 @@ fn draw_target(
         return;
     }
     let shown = if cue.kind.target_type().is_cue() {
-        cue.kind
-            .cue_target()
-            .and_then(|id| store.cue(id))
-            .map(|target| match target.number.as_deref() {
-                Some(number) if !number.is_empty() => number.to_owned(),
-                _ => cues::label(store, target).into_owned(),
-            })
+        cue.kind.cue_target().and_then(|id| store.target(id)).map(
+            |target| match cues::target_number(store, target) {
+                Some(number) => number.to_owned(),
+                None => cues::target_label(store, target).into_owned(),
+            },
+        )
     } else {
         cue.kind.target_patch().and_then(|id| {
             let patches = &store.workspace().patches;
@@ -1461,9 +1595,42 @@ fn progress(painter: &Painter, cell: Rect, part: f32, colour: Color32) {
     }
 }
 
+/// The playhead's pointer's colour: white on dark and on the accent, near black on light.
+pub(super) fn pointer_colour(on_dark: bool) -> Color32 {
+    if on_dark {
+        Color32::WHITE
+    } else {
+        Color32::from_gray(38)
+    }
+}
+
+/// The playhead's pointer at the left edge of a row. With the link to the show computer down it is where
+/// it last was known to be: its outline.
+pub(super) fn pointer(painter: &Painter, rect: Rect, colour: Color32, link_down: bool) {
+    let (fill, edge) = if link_down {
+        (Color32::TRANSPARENT, Stroke::new(1.0, colour))
+    } else {
+        (colour, Stroke::NONE)
+    };
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(rect.left(), rect.top()),
+            pos2(rect.left() + POINTER, rect.center().y),
+            pos2(rect.left(), rect.bottom()),
+        ],
+        fill,
+        edge,
+    ));
+}
+
+/// The lines over a disarmed row that is not on the accent.
+pub(super) fn disarmed_line(look: &Look) -> Color32 {
+    look.text.gamma_multiply(0.16 / 0.847)
+}
+
 /// A disarmed cue's row: lines rising to the right; one that is skipped as well: upright lines
 /// that swing a little to each side.
-fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
+pub(super) fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
     if skipped {
         let mut x = rect.left() + PITCH / 2.0;
         while x < rect.right() {
@@ -1491,6 +1658,35 @@ fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
                 Stroke::new(1.5, colour),
             );
             x += PITCH;
+        }
+    }
+}
+
+/// The cell typed in keeps its field, and so the keys, where its row is scrolled out of view: with
+/// no field drawn the next Space would be GO. One whose row is in no open group any more (its
+/// group was closed) ends its typing, as a click elsewhere does.
+fn edit_out_of_view(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    drawn: &std::ops::Range<usize>,
+    place: impl FnOnce(usize) -> (Columns, Rect),
+) {
+    let Some(cue) = view.win.editing.as_ref().map(|e| e.cue) else {
+        return;
+    };
+    match view.win.rows.index(cue) {
+        Some(at) if drawn.contains(&at) => {}
+        Some(at) => {
+            let depth = view.win.rows.all().get(at).map_or(0, |r| r.depth);
+            let (columns, rect) = place(at);
+            if let Some(cue) = view.doc.store.cue(cue) {
+                edit_cell(ui, view, cue, &columns, rect, f32::from(depth) * INDENT);
+            }
+        }
+        None => {
+            if let Some(editing) = view.win.editing.take() {
+                view.commit(editing.cue, editing.field, &editing.text);
+            }
         }
     }
 }
@@ -1578,7 +1774,7 @@ fn press(
 ) {
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let modifiers = ui.input(|i| i.modifiers);
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
     let field = pointer.and_then(|p| columns.field(p.x));
     let on_disclosure = row.is_group && pointer.is_some_and(|p| disclosure.expand(4.0).contains(p));
 
@@ -1596,6 +1792,18 @@ fn press(
         && ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed());
     if pressed && !on_disclosure && !on_file {
         let secondary = ui.input(|i| i.pointer.secondary_pressed());
+        // A plain press in the status column moves the playhead to the cue. Locked to the
+        // selection it goes with the choice below; unlocked, nothing else would move it.
+        let on_status = pointer.is_some_and(|p| p.x < columns.status.1);
+        let locked = view.doc.store.workspace().settings.lock_playhead;
+        if on_status && !locked && !secondary && !modifiers.any() {
+            view.out
+                .push(Do::Transport(vec![TransportAction::SetPlayhead {
+                    list: view.win.list,
+                    cue: Some(cue.id),
+                }]));
+            view.win.go_to = Some(view.win.list);
+        }
         let selected = view.win.selection.contains(cue.id);
         let Window {
             selection, rows, ..
@@ -1632,21 +1840,43 @@ fn press(
         };
         view.win.drag = Some(cues::top_level(&view.doc.store, &ids));
     }
-    if editable
-        && pointer.is_some_and(|p| p.x >= columns.mode.0)
-        && response.clicked()
-        && !modifiers.any()
-    {
-        if view.win.in_list_window {
-            super::list_window::cycle_continue(view, cue.id);
-        } else {
-            view.act(Action::CycleContinue);
-        }
+    if editable {
+        let on_mode = pointer.is_some_and(|p| p.x >= columns.mode.0);
+        let asked = on_mode && response.clicked() && !modifiers.any();
+        let cell = Columns::cell(columns.mode, response.rect);
+        continue_menu(view, cue, cell, asked, response);
     }
-    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    // No menu comes up while something is carried: its right click does nothing.
+    if view.win.drag.is_none() && view.win.new_drag.is_none() {
+        response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    }
 }
 
 use super::window::Window;
+
+/// A click on a row's continue cell opens the three modes there, the cue's ticked (QLab 5: the
+/// cell is a menu); a choice changes that cue.
+fn continue_menu(view: &mut View<'_>, cue: &Cue, cell: Rect, asked: bool, response: &Response) {
+    let id = egui::Id::unique(("continue-menu", view.win.list.0, cue.id.0));
+    egui::Popup::menu(response)
+        .id(id)
+        .anchor(cell)
+        .open_memory(asked.then_some(egui::SetOpenCommand::Toggle))
+        .show(|ui| {
+            super::controls::menu_rows(ui);
+            for value in [
+                ContinueMode::DoNotContinue,
+                ContinueMode::AutoContinue,
+                ContinueMode::AutoFollow,
+            ] {
+                let on = cue.continue_mode == value;
+                let title = strings::continue_mode(value);
+                if super::controls::menu_choice(ui, on, title).clicked() && !on {
+                    view.edit(cues::set(cue.id, CueProperty::ContinueMode { value }));
+                }
+            }
+        });
+}
 
 /// Where a drag over this row would put its cues.
 fn drop_on(
@@ -1657,9 +1887,16 @@ fn drop_on(
     rect: Rect,
     columns: &Columns,
 ) -> Option<Drop> {
-    let dragged = view.win.drag.as_ref()?;
-    let p: Pos2 = ui.input(|i| i.pointer.latest_pos())?;
-    if !rect.contains(p) {
+    // A new cue's type lands between rows or in a group, and takes no notice of the Target cell.
+    let new = view.win.new_drag.is_some();
+    let dragged: &[CueId] = match &view.win.drag {
+        Some(ids) => ids,
+        None if new => &[],
+        None => return None,
+    };
+    let p: Pos2 = carry::drag_at(ui, view.win)?;
+    // Only what shows of the row: its part under the header or the inspector takes nothing.
+    if !rect.contains(p) || !ui.clip_rect().contains(p) {
         return None;
     }
     let store = &view.doc.store;
@@ -1670,7 +1907,23 @@ fn drop_on(
         painter.rect_filled(frame, 5.0, accent.gamma_multiply(0.25));
         painter.rect_stroke(frame, 5.0, Stroke::new(2.0, accent), StrokeKind::Middle);
     };
-    if p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
+    if let Some(Cargo::List(list)) = view.win.new_drag {
+        // Here a list is only ever a target (Q1901): anywhere but on such a cell nothing would happen.
+        let list = Target::List(store.list(list)?);
+        let on_cell = p.x >= columns.target.0 && p.x < columns.target.1;
+        if !on_cell || cues::target_problem(cue, list).is_some() {
+            return None;
+        }
+        outline(Columns::cell(columns.target, rect));
+        let command = cues::set(
+            cue.id,
+            CueProperty::Target {
+                value: Some(list.id()),
+            },
+        );
+        return Some(Drop::Target(Box::new(command)));
+    }
+    if !new && p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
         let command = target_drop(store, dragged, cue)?;
         outline(Columns::cell(columns.target, rect));
         return Some(Drop::Target(Box::new(command)));
@@ -1714,7 +1967,7 @@ fn drop_on(
     let Drop::Place { to, line } = &drop else {
         return None;
     };
-    if !cues::can_move(store, dragged, to.parent) {
+    if !new && !cues::can_move(store, dragged, to.parent) {
         return None;
     }
     if line.is_none() {
@@ -1728,7 +1981,7 @@ fn drop_on(
 fn target_drop(store: &Store, dragged: &[CueId], onto: &Cue) -> Option<Command> {
     if let [only] = dragged
         && let Some(target) = store.cue(*only)
-        && cues::target_problem(onto, target).is_none()
+        && cues::target_problem(onto, Target::Cue(target)).is_none()
     {
         return Some(cues::set(
             onto.id,
@@ -1740,7 +1993,7 @@ fn target_drop(store: &Store, dragged: &[CueId], onto: &Cue) -> Option<Command> 
     let fits = dragged.iter().all(|id| {
         store
             .cue(*id)
-            .is_some_and(|c| cues::target_problem(c, onto).is_none())
+            .is_some_and(|c| cues::target_problem(c, Target::Cue(onto)).is_none())
     });
     fits.then(|| {
         cues::set_all(
@@ -1774,6 +2027,70 @@ pub fn pause_resume(store: &Store, ids: &[CueId]) -> Vec<TransportAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The audition mark stays in the state's place from start to end of an audition, with paused
+    /// and stopping beside it; a preview's is beside whatever the cue does in the show.
+    #[test]
+    fn an_auditions_mark_stays_in_its_place_while_it_is_paused_or_stops() {
+        use crate::ui::window::head_tests::{store, workspace};
+        use openlab_core::protocol::{RuntimeChange, ServerMessage};
+        let id = uuid::Uuid::from_u128;
+        let mut store = store(workspace(openlab_core::CueListId(id(2))));
+        let look = Look::of(true);
+        let cue = CueId(id(9));
+        let mut seq = 0;
+        let mut told = |store: &mut Store, change| {
+            seq += 1;
+            let changes = vec![change];
+            store.apply(ServerMessage::Runtime { seq, changes });
+        };
+        let state = |state| RuntimeChange::CueState {
+            cue,
+            state,
+            reason: None,
+            tailing: false,
+        };
+        let audition = Mark::Still(AUDITION, look.blue);
+        told(&mut store, RuntimeChange::Auditioning { cue, active: true });
+        for (now, beside) in [
+            (WireCueState::PreWaiting, None),
+            (WireCueState::Running, None),
+            (
+                WireCueState::Paused,
+                Some(Mark::Still(Icon::Paused, look.blue)),
+            ),
+            (WireCueState::Stopping, Some(Mark::Turning(look.text))),
+        ] {
+            told(&mut store, state(now));
+            assert_eq!(
+                row_marks(&store, cue, &look, false),
+                (Some(audition), beside),
+                "{now:?}"
+            );
+        }
+        // The same cue in the show, previewed as an audition.
+        told(
+            &mut store,
+            RuntimeChange::Preview {
+                cue,
+                active: true,
+                fading: false,
+            },
+        );
+        let running = Mark::Still(Icon::Running, look.green);
+        for (now, mark) in [
+            (WireCueState::Running, running),
+            (WireCueState::Stopping, Mark::Turning(look.text)),
+        ] {
+            told(&mut store, state(now));
+            // What the show's run looks like is asked without the audition.
+            assert_eq!(
+                row_marks(&store, cue, &look, false),
+                (Some(mark), Some(audition)),
+                "{now:?}"
+            );
+        }
+    }
 
     /// The Target column's width is worked out once per change of the show, not each frame: a
     /// width kept for the store's edit count is used as it is; one kept for an older count is

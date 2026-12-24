@@ -19,27 +19,37 @@ use openlab_core::RateLine;
 use super::*;
 
 /// The rate a Fade cue moves a run to, on the master clock: it holds for whatever voice plays
-/// the run.
+/// the run, and for a Video cue's picture.
 #[derive(Clone, Debug)]
-pub(super) struct Wish {
-    from: f64,
-    to: f64,
-    start: SampleTime,
-    frames: u64,
-    curve: RampCurve,
+pub(in crate::control) struct Wish {
+    pub from: f64,
+    pub to: f64,
+    pub start: SampleTime,
+    pub frames: u64,
+    pub curve: RampCurve,
 }
 
 /// Rates this close are one: the f32 of a ramp against the f64 of a cue.
 const SAME: f64 = 1e-5;
 
 impl Wish {
-    fn rate(&self, at: SampleTime) -> f64 {
+    pub fn rate(&self, at: SampleTime) -> f64 {
         let pos = at.saturating_sub(self.start);
         self.curve.value(self.from, self.to, pos, self.frames)
     }
 
     fn over(&self, at: SampleTime) -> bool {
         at >= self.start.saturating_add(self.frames)
+    }
+
+    /// What is left of it on sample `at`, for a run held since at rate `held`: the rate it has
+    /// then and the frames it still moves. `None` if the run is there already, or, the fade not
+    /// over, as close as `close`.
+    pub fn left(&self, at: SampleTime, held: f64, close: f64) -> Option<(f64, u64)> {
+        let rate = self.rate(at);
+        let frames = self.start.saturating_add(self.frames).saturating_sub(at);
+        let close = if frames == 0 { SAME } else { close };
+        ((held - rate).abs() > close * rate).then_some((rate, frames))
     }
 
     /// The rate of a voice that starts on `at`, along its own clock.
@@ -124,11 +134,11 @@ pub(super) fn fades_at(
 impl MovePlan {
     /// This plan, of what voice `o` still has to play from sample `swap`, as the voice that
     /// takes over there plays it: at the rate a Fade cue has the run at by then, gliding while
-    /// that still moves.
-    pub(super) fn at_its_rate(mut self, o: &VoiceRec, swap: SampleTime) -> Self {
-        let local = o.scale.local_rate();
+    /// that still moves. `scale`: of the device it plays on.
+    pub(super) fn at_its_rate(mut self, o: &VoiceRec, swap: SampleTime, scale: Scale) -> Self {
+        let local = scale.local_rate();
         let before = o.speed.unwrap_or(Speed::ONE);
-        let (speed, line) = match (&o.wish, NonZeroU32::new(o.scale.master_rate())) {
+        let (speed, line) = match (&o.wish, NonZeroU32::new(scale.master_rate())) {
             (Some(w), Some(master)) => {
                 let keep = before.preserve_pitch();
                 if w.over(swap) {
@@ -153,7 +163,11 @@ impl MovePlan {
                 p.set_speed(speed);
             }
             let scaled = |left: u64| (left as f64 * (from / to)).round() as u64;
-            self.leaves = o.leaves_after(swap).map(scaled);
+            let leaves = match o.phase {
+                Phase::Waiting { .. } => o.leaves,
+                _ => o.leaves_after(swap),
+            };
+            self.leaves = leaves.map(scaled);
         }
         self.speed = Some(speed);
         self.line = line.map(Arc::new);
@@ -208,6 +222,56 @@ impl VoiceRec {
         }
     }
 
+    /// Paused (frozen, or waiting for its resume to start).
+    fn is_held(&self) -> bool {
+        match self.phase {
+            Phase::Playing => self.paused_at.is_some(),
+            Phase::Waiting { paused, .. } => paused,
+            Phase::Ended => false,
+        }
+    }
+
+    /// Whether, paused, it would go on at another rate than a Fade cue has it at on sample `at`.
+    fn held_off_its_rate(&self, at: SampleTime) -> bool {
+        let Some(w) = self.wish.as_ref().filter(|w| at >= w.start) else {
+            return false;
+        };
+        let close = |a: f64, b: f64, by: f64| (a - b).abs() <= by * b;
+        let speed = self.speed.map_or(1.0, |s| s.rate());
+        if w.over(at) {
+            return self.line.is_some() || !close(speed, w.to, SAME);
+        }
+        let own = self.line.as_ref().map_or(speed, |l| {
+            let played = match self.phase {
+                Phase::Playing => self.played_by(at),
+                _ => 0,
+            };
+            l.rate_at(played as f64 / f64::from(self.scale.local_rate().max(1)))
+        });
+        !close(own, w.rate(at), 0.02)
+    }
+
+    /// The plan of this move, paused with no voice left to take over from, once a Fade cue has
+    /// moved its rate on to what it is on sample `at`: what it waits to play, at that rate.
+    fn rest_at_its_rate(&self, at: SampleTime, master: NonZeroU32) -> Option<MovePlan> {
+        let (table, rate) = self.rest.clone()?;
+        let plan = MovePlan {
+            table,
+            rate,
+            offset: self.offset,
+            shown: self.shown,
+            carried_drift: self.carried_drift,
+            carried_slip: self.carried_slip,
+            planned: self.planned.clone(),
+            edited: true,
+            seam: self.hard_swap,
+            speed: self.speed,
+            line: self.line.clone(),
+            leaves: self.leaves,
+        };
+        Some(plan.at_its_rate(self, at, Scale::new(master.get(), rate)))
+    }
+
     /// Whether what it plays is not what a Fade cue has its rate do from sample `at` on.
     fn off_its_rate(&self, at: SampleTime) -> bool {
         let Some(w) = &self.wish else { return false };
@@ -245,7 +309,8 @@ impl Voices {
             return;
         };
         let cue_rate = || cue_of(env, r.cue).and_then(|c| c.kind.playback_rate());
-        let sounds = matches!(r.phase, Phase::Playing) || r.relocated;
+        // Paused, it takes the rate over from what nobody hears: the fade begins on its sample.
+        let sounds = (matches!(r.phase, Phase::Playing) || r.relocated) && !r.is_held();
         let start = if sounds {
             let lead = seconds_to_samples(MOVE_LEAD, env.rate).saturating_add(env.window);
             at.max(env.now.saturating_add(lead))
@@ -278,17 +343,21 @@ impl Voices {
     }
 
     /// Each playing voice that does not play as a Fade cue has its rate is replaced by one that
-    /// does (each tick). `runs`: as for [`Self::follow_plan`].
+    /// does (each tick), and each paused one that would resume at another rate than the Fade cue
+    /// has it at by now, so the resume plays at once and near the Fade's rate (at it once the fade
+    /// is over). `runs`: as for [`Self::follow_plan`].
     pub fn follow_rates(&mut self, runs: Held<'_>, env: &Env<'_>, fx: &mut Effects) {
         let swap = (env.now).saturating_add(seconds_to_samples(MOVE_LEAD, env.rate));
         let mut off: Vec<(CueId, RunId)> = (self.recs.values())
             .filter(|r| {
                 matches!(r.phase, Phase::Playing)
                     && !r.retired
-                    && r.paused_at.is_none()
                     && r.retry_at.is_none()
                     && !r.rate_given_up
-                    && r.off_its_rate(swap.max(r.start_at))
+                    && match r.is_held() {
+                        true => r.held_off_its_rate(env.now),
+                        false => r.off_its_rate(swap.max(r.start_at)),
+                    }
                     && runs(r.cue, r.run)
             })
             .map(|r| (r.cue, r.run))
@@ -298,6 +367,44 @@ impl Voices {
             off.into_iter()
                 .map(|(cue, run)| Input::PlanEdited { cue, run }),
         );
+        self.follow_held_rates(runs, env, fx);
+    }
+
+    /// The paused voices already replaced once (waiting for the resume with nothing in the
+    /// mixer): planned again from the same point at the rate of now, their streams read again,
+    /// no faster than a cue's seeks.
+    fn follow_held_rates(&mut self, runs: Held<'_>, env: &Env<'_>, fx: &mut Effects) {
+        let mut off: Vec<VoiceId> = (self.recs.iter())
+            .filter(|(_, r)| {
+                matches!(
+                    r.phase,
+                    Phase::Waiting {
+                        start: Some(_),
+                        paused: true,
+                        ..
+                    }
+                ) && r.relocated
+                    && r.replaces.is_none()
+                    && r.held_off_its_rate(env.now)
+                    && self.seek_gate_open(r.cue, env.now)
+                    && runs(r.cue, r.run)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        off.sort_by_key(|id| id.0);
+        for id in off {
+            let Some(r) = self.recs.get_mut(&id) else {
+                continue;
+            };
+            let Some(plan) = r.rest_at_its_rate(env.now, env.rate) else {
+                continue;
+            };
+            let counted = r.offset.saturating_add_signed(r.delay);
+            if let Phase::Waiting { prepared, .. } = &mut r.phase {
+                *prepared = None;
+            }
+            r.take_move_plan(plan, counted, fx);
+        }
     }
 
     /// Carries out a devamp of run `run` if the voice that sounds for it glides (the mixer
@@ -369,7 +476,7 @@ impl Voices {
         if stop {
             let voice = sounding;
             fx.commands.push((
-                at.max(o.start_at).max(o.resumed_at.unwrap_or(0)),
+                at.max(o.began()),
                 CommandKind::EndAt {
                     voice,
                     entry: 0,
@@ -394,14 +501,21 @@ impl Voices {
 impl VoiceRec {
     /// Where its table next ends a pass that was under way on `at` or a later one of the same
     /// slice, at `ready` or after it if there is such a pass (else the last), and the frames it
-    /// plays from there once it leaves that slice (`None`: it loops for ever). `None` with
-    /// nothing left to play.
+    /// plays from there once it leaves that slice (`None`: it loops for ever). `None` in a slice
+    /// that does not loop, or with nothing left to play.
     fn next_leave(&self, at: SampleTime, ready: SampleTime) -> Option<(u64, Option<u64>)> {
         let local = self.scale.local_rate();
         let point = |t| reached(self.line.as_deref(), self.played_by(t), local);
         let here = point(at);
         let Located { k, within, .. } = locate(&self.table, &self.cuts, self.devamp_stop, here)?;
         let s = self.table.get(k)?;
+        let master = NonZeroU32::new(self.scale.master_rate())?;
+        let planned = self.planned.as_ref();
+        if !openlab_audio::slice_loops(&self.table, k)
+            && !planned.is_some_and(|p| p.loops(s.index, master))
+        {
+            return None;
+        }
         let pass = within.checked_div(s.frames)?;
         let end = here.saturating_add(s.frames - within.checked_rem(s.frames)?);
         let late = point(ready).saturating_add(1).saturating_sub(end);
@@ -420,4 +534,29 @@ impl VoiceRec {
 /// How long a move asked for now may go on being planned again.
 fn move_limit(env: &Env<'_>) -> SampleTime {
     (env.now).saturating_add(seconds_to_samples(MOVE_LEAD + SEEK_PRIME_WAIT, env.rate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A run held through part of a rate fade takes it up where it is by the resume, over what
+    /// is left of it, or at its end once it is over; one held where the fade is has nothing to
+    /// take up.
+    #[test]
+    fn a_held_run_takes_a_rate_fade_up_where_it_is() {
+        let w = Wish {
+            from: 1.0,
+            to: 2.0,
+            start: 1_000,
+            frames: 4_000,
+            curve: RampCurve::LINEAR,
+        };
+        assert_eq!(w.left(2_000, 1.0, 0.02), Some((1.25, 3_000)));
+        assert_eq!(w.left(2_000, 1.25, 0.02), None);
+        assert_eq!(w.left(9_000, 1.25, 0.02), Some((2.0, 0)));
+        assert_eq!(w.left(9_000, 2.0, 0.02), None);
+        // Before it begins.
+        assert_eq!(w.left(500, 1.0, 0.02), None);
+    }
 }

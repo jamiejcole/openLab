@@ -46,7 +46,7 @@ final class MicCueTests: XCTestCase {
     var app: AppController!
     var engine: TestEngine!
     var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
     var io: MicIOControls { wc.inspector.micIO }
 
@@ -291,7 +291,7 @@ final class MicCueTests: XCTestCase {
         XCTAssertEqual(wc.inspector.targetNote.stringValue, loc("inspector.target.notApplicable"))
         XCTAssertEqual(
             wc.inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "levels", "trim"])
+            ["basics", "triggers", "io", "levels", "trim", "audioFx"])
         // The toolbar's button beside Audio adds another after it.
         let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0.contains(.mic) })
         XCTAssertEqual(CueToolbarView.kinds[group], [.audio, .mic])
@@ -431,13 +431,13 @@ final class MicCueTests: XCTestCase {
         try await go()
         await soon("playing") { self.running(id) }
         wc.cueList.selectAsUser([id])
-        await app.perform(.stopSelected)
+        await app.perform(.stopSelected).value
         try await play(1)
         await soon("stopped") { !self.running(id) && self.status(id) == nil }
         wc.cueList.selectAsUser([id])
         try await go()
         await soon("playing again") { self.running(id) }
-        await app.perform(.panic)
+        await app.perform(.panic).value
         try await play(2)
         await soon("panicked") { !self.running(id) && self.status(id) == nil }
         await show(id, tab: "basics")
@@ -684,7 +684,7 @@ final class MicCueTests: XCTestCase {
         wc.cueList.selectAsUser([id])
         try await go()
         await soon("GO plays it") { self.running(id) }
-        await app.perform(.stopAll)
+        await app.perform(.stopAll).value
         wc.setShowMode(false)
         await soon("Edit Mode") { !self.store.showMode }
         wc.window?.setFrame(NSRect(x: 0, y: 0, width: 800, height: 500), display: true)

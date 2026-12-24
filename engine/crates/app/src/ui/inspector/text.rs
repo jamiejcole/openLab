@@ -15,11 +15,11 @@ use eframe::egui::{
 };
 use openlab_core::protocol::WireProblem;
 use openlab_core::{
-    Command, Cue, CueKind, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_WIDTH, MIN_FONT_SIZE,
-    MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
+    Command, Cue, CueKind, CueProperty, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_WIDTH,
+    MIN_FONT_SIZE, MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
 };
 
-use super::{Chosen, Entry, basics, change, entry, pick_sized, typed_in};
+use super::{Chosen, Entry, basics, change, entry, pick_sized, send_as_typed, typed_in};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::theme::Look;
@@ -90,7 +90,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(now) = style(chosen.first()).cloned() else {
         return;
     };
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let zoom = zoom(view);
     let bar_height = Size::Regular.height();
     let height = (ui.available_height() - bar_height - GAP).max(40.0);
@@ -99,10 +99,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         let (area, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
         ui.painter().rect_filled(area, 0.0, Color32::BLACK);
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(area));
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .id_salt("text-cue")
             .auto_shrink(false)
             .show(&mut inside, |ui| editor(ui, view, chosen, &now, zoom, area));
+        crate::ui::typing::own_area(ui.ctx(), shown.inner, area);
     });
     ui.add_space(GAP);
     bar(ui, view, chosen, &now, free);
@@ -125,7 +126,7 @@ fn editor(
     now: &TextStyle,
     zoom: f32,
     area: Rect,
-) {
+) -> egui::Id {
     #[allow(clippy::cast_possible_truncation)]
     let size = ((now.font_size as f32) * zoom).clamp(1.0, MOST_SHOWN);
     let ink = colour(&now.text_colour);
@@ -182,7 +183,7 @@ fn editor(
         ui.painter().layout_job(job)
     };
     ui.add_space(INSET + lead);
-    ui.horizontal_top(|ui| {
+    let typed = ui.horizontal_top(|ui| {
         ui.add_space(left);
         typed_in(
             ui,
@@ -205,8 +206,24 @@ fn editor(
                 }
                 ui.add(edit)
             },
-        );
+        )
     });
+    // The words are on the stage as they are typed.
+    if typed.inner.changed() {
+        let join = format!("text-typing:{}", chosen.key);
+        send_as_typed(view, chosen, strings::TEXT_FIELD, join, words_command);
+    }
+    typed.inner.id
+}
+
+/// The text typed whatever the cue has now: its styled parts kept where they were not typed over.
+fn words_command(cue: &Cue, text: &str) -> Option<Command> {
+    let old = style(cue)?;
+    let runs = basics::restyle(&old.runs, &old.text, text);
+    let mut value = serde_json::Map::new();
+    value.insert("text".to_owned(), text.into());
+    value.insert("runs".to_owned(), serde_json::to_value(runs).ok()?);
+    Some(cues::set(cue.id, CueProperty::KindFields { value }))
 }
 
 /// How far below the top of its first row egui must start the text for its first baseline to
@@ -225,19 +242,9 @@ fn first_line_drop(own: f32, natural: Option<f32>, drop: f32, spacing: f32) -> f
     (pad + line - natural + drop - (line - own) / 2.0).max(0.0)
 }
 
-/// The text typed: its styled parts kept where they were not typed over.
 fn text_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
-    let Some(old) = style(cue) else {
-        return Ok(None);
-    };
-    if old.text == text {
-        return Ok(None);
-    }
-    let runs = basics::restyle(&old.runs, &old.text, text);
-    Ok(restyle(cue, |s| {
-        s.text = text.to_owned();
-        s.runs.clone_from(&runs);
-    }))
+    let same = style(cue).is_none_or(|old| old.text == text);
+    Ok(if same { None } else { words_command(cue, text) })
 }
 
 fn small_label(ui: &mut Ui, look: &Look, text: &str) {
@@ -314,11 +321,16 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle, fr
                 if step != 0 {
                     let to = ((now.line_spacing + 0.1 * f64::from(step)) * 10.0).round() / 10.0;
                     let to = to.clamp(MIN_LINE_SPACING, MAX_LINE_SPACING);
-                    change(view, chosen, Some("text-spacing".to_owned()), |kind| {
-                        if let CueKind::Text { style, .. } = kind {
-                            style.line_spacing = to;
-                        }
-                    });
+                    change(
+                        view,
+                        chosen,
+                        Some(format!("text-spacing:{}", chosen.key)),
+                        |kind| {
+                            if let CueKind::Text { style, .. } = kind {
+                                style.line_spacing = to;
+                            }
+                        },
+                    );
                 }
                 entry(
                     ui,
@@ -412,51 +424,45 @@ fn font_button(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .bezel(ctl::Bezel::Textured)
         .show(ui)
         .on_hover_text(strings::FONT_CHOOSER);
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                let look = Look::from(&*ui);
-                small_label(ui, &look, strings::FONT);
-                entry(
-                    ui,
-                    view,
-                    chosen,
-                    strings::FONT,
-                    |c| style(c).map(|s| s.font.clone()).unwrap_or_default(),
-                    |_, cue, text| {
-                        let text = text.trim().to_owned();
-                        if let Some(why) = openlab_core::font_name_problem(&text) {
-                            return Err(why);
-                        }
-                        Ok(restyle(cue, |s| s.font.clone_from(&text)))
-                    },
-                    Entry::new(160.0).small(),
-                );
-                entry(
-                    ui,
-                    view,
-                    chosen,
-                    strings::FONT_SIZE,
-                    |c| {
-                        style(c)
-                            .map(|s| geometry::number(s.font_size))
-                            .unwrap_or_default()
-                    },
-                    |_, cue, text| {
-                        let v = number_in(
-                            text,
-                            MIN_FONT_SIZE,
-                            MAX_FONT_SIZE,
-                            strings::RANGE_FONT_SIZE,
-                        )?;
-                        Ok(restyle(cue, |s| s.font_size = v))
-                    },
-                    Entry::new(50.0).small().centred(),
-                );
-            });
+    ctl::popover(&response).show(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let look = Look::from(&*ui);
+            small_label(ui, &look, strings::FONT);
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::FONT,
+                |c| style(c).map(|s| s.font.clone()).unwrap_or_default(),
+                |_, cue, text| {
+                    let text = text.trim().to_owned();
+                    if let Some(why) = openlab_core::font_name_problem(&text) {
+                        return Err(why);
+                    }
+                    Ok(restyle(cue, |s| s.font.clone_from(&text)))
+                },
+                Entry::new(160.0).small(),
+            );
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::FONT_SIZE,
+                |c| {
+                    style(c)
+                        .map(|s| geometry::number(s.font_size))
+                        .unwrap_or_default()
+                },
+                |_, cue, text| {
+                    let v =
+                        number_in(text, MIN_FONT_SIZE, MAX_FONT_SIZE, strings::RANGE_FONT_SIZE)?;
+                    Ok(restyle(cue, |s| s.font_size = v))
+                },
+                Entry::new(50.0).small().centred(),
+            );
         });
+    });
 }
 
 /// The text and background colour wells and the background's clear button.
@@ -464,20 +470,30 @@ fn wells(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle) 
     let ink = colour(&now.text_colour);
     if let Some(picked) = well(ui, ink, strings::TEXT_COLOUR) {
         let text = hex(picked);
-        change(view, chosen, Some("text-colour".to_owned()), |kind| {
-            if let CueKind::Text { style, .. } = kind {
-                style.text_colour.clone_from(&text);
-            }
-        });
+        change(
+            view,
+            chosen,
+            Some(format!("text-colour:{}", chosen.key)),
+            |kind| {
+                if let CueKind::Text { style, .. } = kind {
+                    style.text_colour.clone_from(&text);
+                }
+            },
+        );
     }
     let ground = now.background.as_deref().map_or(Color32::BLACK, colour);
     if let Some(picked) = well(ui, ground, strings::BACKGROUND) {
         let text = hex(picked);
-        change(view, chosen, Some("text-background".to_owned()), |kind| {
-            if let CueKind::Text { style, .. } = kind {
-                style.background = Some(text.clone());
-            }
-        });
+        change(
+            view,
+            chosen,
+            Some(format!("text-background:{}", chosen.key)),
+            |kind| {
+                if let CueKind::Text { style, .. } = kind {
+                    style.background = Some(text.clone());
+                }
+            },
+        );
     }
     let clear = ui
         .add_enabled_ui(now.background.is_some(), |ui| {
@@ -499,10 +515,9 @@ fn wells(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle) 
 }
 
 /// A colour well whose click opens a colour picker under it: the colour picked, if one was.
-fn well(ui: &mut Ui, now: Color32, name: &str) -> Option<Color32> {
+pub fn well(ui: &mut Ui, now: Color32, name: &str) -> Option<Color32> {
     let response = ctl::colour_well(ui, now, name).on_hover_text(name);
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    ctl::popover(&response)
         .show(|ui| {
             let mut picked = now;
             egui::color_picker::color_picker_color32(

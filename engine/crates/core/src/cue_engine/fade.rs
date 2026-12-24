@@ -4,18 +4,21 @@
 //! over the cue's duration, as `Ramp` actions the mixer carries out: absolute for an audio cue,
 //! relative for the audio cues in a group (QLab check F2). A Video target's ticked picture values
 //! (opacity, position, scale, rotation) are faded by the same ramps, which the binary sends to
-//! the stage host instead of the mixer.
+//! the stage host instead of the mixer. So are the ticked effects of its target's sound (AUD-16)
+//! and picture (VID-10).
 
 use std::collections::BTreeSet;
 
 use crate::cue::{Cue, CueKind, TargetType};
 use crate::fade_curve::{AudioDomain, RampCurve};
 use crate::fade_path::{FadePath, PathAxis, PathRamp};
-use crate::model::{CueId, Workspace};
+use crate::model::{CueId, Target, Workspace};
+use crate::tree;
 use crate::video_geometry::{FadeGeometry, Orientation, PictureParam, Turn, VideoGeometry};
 
-use super::group;
+use super::effects::effect_moves;
 use super::level::{self, Level, LevelParam, LevelRamp};
+use super::operations::StopHow;
 use super::run::{FadeRamp, FadeRun, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning};
@@ -24,7 +27,7 @@ use super::{Ctx, CueEngine};
 impl CueEngine {
     /// The action of Fade cue `cue` started on `at`: every playing audio cue it targets ramps
     /// from its current levels to the fade's, ending when the fade's action ends. A group
-    /// target's audio cues, and an audio target of a Fade in relative mode, move by the fade's
+    /// or list target's audio cues, and an audio target of a Fade in relative mode, move by the fade's
     /// levels instead (relative: each level's gain is
     /// multiplied by the fade's, i.e. its dB are added), as QLab does (check F2).
     pub(super) fn fade_begin(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
@@ -38,6 +41,8 @@ impl CueEngine {
             geometry: picture,
             path,
             rate,
+            effects,
+            picture_effects,
             ..
         }) = ws.find_cue(cue).map(|c| &c.kind)
         else {
@@ -70,6 +75,7 @@ impl CueEngine {
         };
         // This run is the one a revert undoes from now on, whatever it moves.
         self.reverts.remove(&cue);
+        self.faded.push(cue);
         // Until a path is followed (below) a looping Fade ends after one pass like any other, so
         // one whose target is gone, not running or not a picture never runs for ever.
         if let Some(Slot::Active(run)) = self.slots.get_mut(&cue)
@@ -85,6 +91,10 @@ impl CueEngine {
             .find_cue(cue)
             .is_some_and(|c| c.kind.target_type() == TargetType::Patch)
         {
+            // Told to leave the patches alone, an audition runs out its time and moves none.
+            if !self.route_of(cue).moves_patches() {
+                return;
+            }
             let level_curve =
                 RampCurve::of_fade(curve, curve.audio_domain, ws.settings.limits().min_db);
             let patch = self.patch_fade_begin(cue, (seq, at, end, offset), cx);
@@ -109,29 +119,41 @@ impl CueEngine {
         let Some(target) = *target else {
             return cx.warn(EngineWarning::NoTarget { cue });
         };
-        let Some(target_model) = ws.find_cue(target) else {
+        let Some(aimed_at) = self.target_in(ws, target) else {
             return cx.warn(EngineWarning::TargetMissing { cue, target });
         };
-        let relative = matches!(target_model.kind, CueKind::Group { .. })
-            || *mode == crate::cue::FadeMode::Relative;
+        let quiet = match aimed_at {
+            Target::Cue(target) => self.warn_in_show(cue, target, cx),
+            // A list with nothing playing in it is no mistake of the Fade's.
+            Target::List(list) => {
+                self.warn_list_in_show(cue, list.id, cx);
+                true
+            }
+        };
+        let relative = aimed_at.holds_cues() || *mode == crate::cue::FadeMode::Relative;
         let limits = ws.settings.limits();
         // Audio levels move in the Fade's audio domain, down to the workspace's minimum; a
         // picture's values follow the same shapes evenly.
         let level_curve = RampCurve::of_fade(curve, curve.audio_domain, limits.min_db);
         let picture_curve = RampCurve::of_fade(curve, AudioDomain::Linear, limits.min_db);
-        let candidates: Vec<&Cue> = match &target_model.kind {
-            // A Video cue's sound fades as an Audio cue's.
-            CueKind::Audio { .. }
-            | CueKind::Mic { .. }
-            | CueKind::Video { .. }
-            | CueKind::Text { .. } => vec![target_model],
-            // A group fades the cues with sound inside it (any depth) that are playing now.
-            CueKind::Group { .. } => group::descendants(target_model)
-                .into_iter()
-                .filter_map(|id| ws.find_cue(id))
+        let candidates: Vec<&Cue> = match aimed_at {
+            Target::Cue(model) => match &model.kind {
+                // A Video cue's sound fades as an Audio cue's.
+                CueKind::Audio { .. }
+                | CueKind::Mic { .. }
+                | CueKind::Video { .. }
+                | CueKind::Text { .. } => vec![model],
+                // A group fades the cues with sound inside it (any depth) that are playing now.
+                CueKind::Group { .. } => tree::descendants(model.children())
+                    .filter(|c| c.kind.levels().is_some())
+                    .collect(),
+                _ => return cx.warn(EngineWarning::TargetWrongKind { cue, target }),
+            },
+            // As a list does.
+            Target::List(list) => (self.running_in(cue, list.id, ws).into_iter())
+                .filter_map(|id| self.cue_in(ws, id))
                 .filter(|c| c.kind.levels().is_some())
                 .collect(),
-            _ => return cx.warn(EngineWarning::TargetWrongKind { cue, target }),
         };
         let mut fade = FadeRun {
             ramps: Vec::new(),
@@ -290,6 +312,45 @@ impl CueEngine {
                     frames,
                 });
             }
+            // The target's effects, those of its sound and its picture; a Group has none.
+            if c.id == target {
+                for m in effect_moves(run, [effects, picture_effects], relative, start) {
+                    let frames = if m.glides { frames } else { 0 };
+                    moved |= m.glides;
+                    cx.out.push(Action::Ramp {
+                        cue: c.id,
+                        run: run.run,
+                        at: start,
+                        param: m.param,
+                        gain: m.to,
+                        frames,
+                        curve: picture_curve.clone(),
+                    });
+                    run.levels.insert(
+                        m.param,
+                        Level {
+                            owner: Some((cue, seq)),
+                            cause: Some((cue, seq)),
+                            from: m.from,
+                            to: m.to,
+                            start,
+                            frames,
+                            curve: picture_curve.clone(),
+                            turn: None,
+                            path: None,
+                        },
+                    );
+                    fade.ramps.push(FadeRamp {
+                        cue: c.id,
+                        seq: run.seq,
+                        param: m.param,
+                        gain: m.to,
+                        from: m.from,
+                        lead: start.saturating_sub(at).saturating_add(offset),
+                        frames,
+                    });
+                }
+            }
             // A picture's values: only of a Video cue the Fade names itself (a group's Fade moves
             // levels only).
             let moves = match &c.kind {
@@ -354,7 +415,7 @@ impl CueEngine {
             }
             self.report(c.id, before, at, cx);
         }
-        if fade.targets.is_empty() {
+        if fade.targets.is_empty() && !quiet {
             cx.warn(EngineWarning::TargetNotRunning { cue, target });
         }
         self.note_revert(cue, seq, &fade.ramps);
@@ -380,7 +441,11 @@ impl CueEngine {
         };
         let seq = run.seq;
         if let Some(target) = fade.stop_target {
-            self.as_of(at, cx, |e, cx| e.stop_tree(target, None, cx));
+            let aimed_at = self.target_in(cx.ws, target);
+            self.as_of(at, cx, |e, cx| match aimed_at {
+                Some(Target::List(list)) => e.stop_list(cue, list.id, cx),
+                _ => e.stop_tree(target, StopHow::Ring, cx),
+            });
         }
         if fade.retimed {
             // Shortened while it ran (QLab 5 keeps the rate): a level still on its way stays
@@ -391,7 +456,7 @@ impl CueEngine {
             let mut held = fade.clone();
             if fade.taken_over {
                 let mut circling = Vec::new();
-                for r in fade.ramps.iter().filter(|r| r.param.picture().is_some()) {
+                for r in fade.ramps.iter().filter(|r| r.param.is_drawn()) {
                     if let Some(level) = self.level_mut(r.cue, r.seq, r.param)
                         && level.owner == Some((cue, seq))
                     {
@@ -403,7 +468,7 @@ impl CueEngine {
                     }
                 }
                 held.ramps
-                    .retain(|r| r.param.picture().is_none() || circling.contains(&r.param));
+                    .retain(|r| !r.param.is_drawn() || circling.contains(&r.param));
             }
             return self.hold_fade(cue, seq, &held, when, false, cx);
         }

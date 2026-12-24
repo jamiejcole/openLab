@@ -6,7 +6,9 @@ use std::num::NonZeroU32;
 
 use std::fmt;
 
+use crate::audition::AuditionOutputs;
 use crate::cue::{FadeCurve, FadeSpec, MediaRef, OscArg};
+use crate::effects::Medium;
 use crate::fade_curve::RampCurve;
 use crate::mic::InputResolution;
 use crate::model::{CueId, CueListId, NetworkPatchId, PatchId, StageId};
@@ -22,9 +24,9 @@ pub const MAX_SAMPLE_RATE: u32 = 384_000;
 /// which checks them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EngineConfig {
-    sample_rate: NonZeroU32,
-    lookahead: SampleTime,
-    seed: u64,
+    pub(super) sample_rate: NonZeroU32,
+    pub(super) lookahead: SampleTime,
+    pub(super) seed: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -109,16 +111,64 @@ pub enum Input {
     Start {
         cue: CueId,
     },
+    /// GO whose cue, and all it starts, plays as an audition (PB-09): on the workspace's audition
+    /// outputs, beside the show. The playhead and double-GO protection go as for [`Self::Go`].
+    AuditionGo {
+        list: CueListId,
+    },
+    /// [`Self::GoFrom`] as an audition.
+    AuditionGoFrom {
+        list: CueListId,
+        cue: CueId,
+    },
+    /// Start a cue, and all it starts, as an audition. No other input starts one: a hotkey, MIDI,
+    /// timecode or the clock start in the show.
+    AuditionStart {
+        cue: CueId,
+    },
+    /// [`Self::Preview`] on the audition outputs.
+    AuditionPreview {
+        cue: CueId,
+    },
+    /// The input, for the show alone: a Stop, Pause or Resume that is not the operator's own hand
+    /// (incoming timecode's) leaves the cue's audition be.
+    InShow(Box<Input>),
     /// The hotkey or MIDI key that triggers `cue` was released (the binary sends it on key-up).
     /// Acts as a second trigger if the cue has `second_trigger_on_release` set and is active;
     /// otherwise it is ignored without a warning.
     TriggerReleased {
         cue: CueId,
     },
-    /// Stop a cue. With a fade of non-zero length a playing audio cue fades out first.
+    /// Start a cue list or cart itself, by its trigger or name (`list_start.rs`): a GO on a list,
+    /// a load of a cart's cues, with the options the list keeps beside its triggers.
+    /// `room`: the most cues a cart may load now (`MAX_CART_LOADS` for all open shows
+    /// together, which only the binary can count).
+    StartList {
+        list: CueListId,
+        room: usize,
+    },
+    /// The starts from here to `EventEnds` come of one incoming event (`event.rs`).
+    EventBegins,
+    EventEnds,
+    /// The hotkey or MIDI key that triggers the list was released.
+    ListTriggerReleased {
+        list: CueListId,
+    },
+    /// Stop a cue. With a fade of non-zero length a playing audio cue fades out first; without,
+    /// it stops at once and its effects ring until they have died away (a cue that is fading out
+    /// already is cut).
     Stop {
         cue: CueId,
         fade_out: Option<FadeSpec>,
+    },
+    /// Stop a cue and everything in it at once, their effects with them: also what they still
+    /// sound of runs that have ended.
+    HardStop {
+        cue: CueId,
+    },
+    /// Several stops, pauses or panics of a cue at one moment, in order (Stop Selected).
+    Each {
+        inputs: Vec<Input>,
     },
     Pause {
         cue: CueId,
@@ -170,7 +220,24 @@ pub enum Input {
         number: String,
     },
     /// Feedback: the run's voice ended by itself (or its fade-out stop finished) at sample `at`.
+    /// Of a voice with effects this is the end of its own sound, not of what they still sound.
     ActionEnded {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+    },
+    /// Feedback, after `ActionEnded` or a `StopVoice` that lets it ring: the voice has nothing
+    /// more to play from sample `at` on, and its effects still sound. The cue shows it from now
+    /// on. Not sent for a paused voice. Nothing waits for it.
+    TailBegan {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+    },
+    /// Feedback: the effects of the ended run have died away, or its voice is gone for another
+    /// reason (also when no `TailBegan` was sent for it). Lost, the tail is cut after
+    /// [`TAIL_LIMIT_SECONDS`](super::TAIL_LIMIT_SECONDS).
+    TailEnded {
         cue: CueId,
         run: RunId,
         at: SampleTime,
@@ -190,6 +257,13 @@ pub enum Input {
         cue: CueId,
         run: RunId,
         reason: BrokenReason,
+    },
+    /// Feedback: the binary did not start or load this run of an audition: skipped as for
+    /// `StartFailed`, `why` told in place of a failure. Ignored for a run of the show.
+    AuditionRefused {
+        cue: CueId,
+        run: RunId,
+        why: AuditionLimit,
     },
     /// From the binary, when it starts (or devamps) a voice whose end it knows in advance: the
     /// run's action is `frames` samples long, counted from the action's start (a load-to-time
@@ -291,7 +365,10 @@ pub enum Input {
     },
     /// Stop All: every cue of every list, at every depth, and every preview, stops at once (no
     /// fades, nothing pending fires). Unlike Panic it starts no fade and leaves no panic window.
+    /// The show cues' effects ring until they have died away.
     StopAll,
+    /// Stop All that silences the effects too, and what still rings.
+    HardStopAll,
     /// One cue's own panic, as its `panic` second trigger: the cue and everything in it fade out
     /// over `panic_duration` (0: stop at once). Other cues and the workspace panic are untouched.
     PanicCue {
@@ -319,8 +396,8 @@ pub enum Input {
     /// their cycles and each list's playhead goes back to its first cue: the workspace as it
     /// was just opened. Arm/Disarm changes and edits are kept (they are the model's).
     ResetAll,
-    /// Availability of a media file, from the binary's probe (M3). Every Audio cue whose `media`
-    /// is this reference uses it. Damaged-but-playable media is `Available` (its warnings are
+    /// Availability of a media file, from the binary's probe (M3). Every Audio and Video cue whose
+    /// `media` is this reference uses it. Damaged-but-playable media is `Available` (its warnings are
     /// the binary's to show).
     MediaStatus {
         media: MediaRef,
@@ -381,6 +458,30 @@ pub enum MediaStatus {
     Missing,
     /// Found but cannot be played; `reason` is the probe's message.
     Unsupported { reason: String },
+    /// A file Audio and Video cues both play, when the two differ: each kind is probed as such,
+    /// and what one can play the other may not. Never nested.
+    ByKind {
+        audio: Box<MediaStatus>,
+        video: Box<MediaStatus>,
+    },
+}
+
+impl MediaStatus {
+    /// What the file is to an Audio cue.
+    pub fn for_audio(&self) -> &Self {
+        match self {
+            Self::ByKind { audio, .. } => audio,
+            other => other,
+        }
+    }
+
+    /// What the file is to a Video cue.
+    pub fn for_video(&self) -> &Self {
+        match self {
+            Self::ByKind { video, .. } => video,
+            other => other,
+        }
+    }
 }
 
 /// Why a cue cannot run, found without running it (CUE-06, NFR-07). A cue may have several.
@@ -416,6 +517,12 @@ pub enum CueProblem {
     },
     /// A Fade cue that sets no level to fade (QLab: "No parameters set to fade").
     NothingToFade,
+    /// A Fade cue has an effect ticked, or a number of one, that its target does not have (any
+    /// more): `effect` is the first such one, by its id in `list` of the target and the Fade.
+    EffectMissing {
+        list: Medium,
+        effect: crate::model::EffectId,
+    },
     /// A Fade cue in Path mode whose path has fewer than two points (VID-05).
     PathTooShort,
     /// An Audio or Video cue with no media file.
@@ -560,7 +667,20 @@ impl fmt::Display for CueProblem {
             Self::NewTargetUnnumbered { target } => {
                 write!(f, "new target {target} has no number")
             }
-            Self::NothingToFade => write!(f, "no levels, rate or picture values set to fade"),
+            Self::NothingToFade => {
+                write!(f, "no levels, rate, effects or picture values set to fade")
+            }
+            Self::EffectMissing { list, effect } => {
+                let of = match list {
+                    Medium::Sound => "",
+                    Medium::Picture => "picture ",
+                };
+                write!(
+                    f,
+                    "its target does not have {of}effect {}, which it fades",
+                    effect.0
+                )
+            }
             Self::PathTooShort => write!(f, "its path needs at least two points"),
             Self::NoMedia => write!(f, "no media file"),
             Self::MissingFont { font } => write!(f, "missing font {font}"),
@@ -791,11 +911,16 @@ pub enum Action {
         offset: SampleTime,
     },
     /// Stop the run's voice on sample `at` (never before its start), optionally fading out.
+    /// `ring` (only without a fade): it plays nothing more of its own from `at`, and its effects
+    /// sound on until they have died away. Otherwise it is silent on `at` or at the fade's end,
+    /// effects included. Also sent for a run that has ended and whose effects may still sound
+    /// (`ring` false); the voice may be gone by then.
     StopVoice {
         cue: CueId,
         run: RunId,
         at: SampleTime,
         fade: Option<StopFade>,
+        ring: bool,
     },
     /// Pause the run's voice on sample `at`; it is then `offset` samples into the action.
     PauseVoice {
@@ -820,6 +945,13 @@ pub enum Action {
         state: CueState,
         at: SampleTime,
     },
+    /// The cue's effects began or ceased to sound after it ended (`CueEngine::is_tailing`). Not a
+    /// state: the cue is idle, or whatever it has been started to since.
+    TailChanged {
+        cue: CueId,
+        tailing: bool,
+        at: SampleTime,
+    },
     /// The list's standing-by cue (CL-06) changed; `None` = past the end or an empty list.
     PlayheadChanged {
         list: CueListId,
@@ -836,7 +968,9 @@ pub enum Action {
     /// Ramp one gain of the run's voice to `gain` (linear amplitude, as the mixer's `Ramp`) over
     /// `frames` samples from sample `at`, with `curve`. The mixer starts the ramp from the value
     /// the gain has on `at`, so an interrupted ramp continues smoothly. `frames` 0 sets the gain
-    /// (de-zippered, or at once on the voice's start sample).
+    /// (de-zippered, or at once on the voice's start sample or on a resume from silence). A value
+    /// of an effect of the cue's sound or of its picture (`LevelParam::Effect`, whose `kind` says
+    /// which) goes the same way in its own unit, always within its range; a switch changes at once.
     Ramp {
         cue: CueId,
         run: RunId,
@@ -890,6 +1024,28 @@ pub enum Action {
         frames: SampleTime,
         cap: f32,
     },
+    /// The effects of the run's cue were edited while it plays: one was added, removed or moved.
+    /// Its sound or its picture (`list`) goes through `effects` in that order from sample `at`
+    /// (without a gap, those that stay keeping what they sound if they can), at the values given
+    /// there, whatever `Ramp`s of that list's effects went before; `Ramp`s that follow put those
+    /// a Fade cue holds or moves where they are. An effect openLab does not have is passed over.
+    SetEffects {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        list: Medium,
+        effects: crate::effects::Effects,
+    },
+    /// Take effect `effect`, of kind `kind`, of the run's sound or picture in or out on sample
+    /// `at` (its tick in the cue was changed); its values stay.
+    SwitchEffect {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        effect: crate::model::EffectId,
+        kind: crate::effects::EffectKind,
+        on: bool,
+    },
     /// Leave the run's voice's current loop at the end of the play under way when the command
     /// applies on sample `at` (the mixer's `Devamp`); `stop` ends the voice there. The audio side
     /// answers with [`Input::DevampScheduled`] or [`Input::DevampIgnored`].
@@ -906,13 +1062,44 @@ pub enum Action {
         cue: CueId,
         armed: bool,
     },
-    /// Start the preview voice of `cue` on sample `at`, from the start of the cue's action. The
-    /// binary plays it on the audition output (PB-09; until there is one, on the cue's own
-    /// patch) and tags feedback with `run`: `Input::ActionEnded` / `ActionFailed` for it end the
-    /// preview. A preview's `run` never equals a show run's.
+    /// The same for a cue list or cart an Arm or Disarm cue is aimed at.
+    SetListArmed {
+        list: CueListId,
+        armed: bool,
+    },
+    /// Start the preview voice of `cue` on sample `at`, from the start of the cue's action, on the
+    /// cue's own patch (an audition's comes in [`Self::Audition`]). The binary tags feedback with
+    /// `run`: `Input::ActionEnded` / `ActionFailed` for it end the preview. A preview's `run`
+    /// never equals a show run's.
     PreviewStart {
         cue: CueId,
         run: RunId,
+        at: SampleTime,
+    },
+    /// An audition's (PB-09): `action`, a voice action or a picture's, is for a run or preview
+    /// that plays on `outputs` as they were when it began, never on the cue's own outputs unless a
+    /// row there says `unchanged`. They say where the voice goes for an action that makes one
+    /// (`LoadVoice`, `LoadVoiceAt`, `StartVoice`, `PreviewStart`, `SeekVoice`, `RelocateVoice`); any
+    /// other acts on the voice its run has. The run ids are apart from the show's
+    /// ([`is_audition_run`](super::is_audition_run)); feedback carries them back as for any run.
+    /// A binary that cannot send it there must drop it.
+    Audition {
+        outputs: AuditionOutputs,
+        action: Box<Action>,
+    },
+    /// The cue started or stopped running or previewing as an audition
+    /// ([`CueEngine::is_auditioning`](super::CueEngine::is_auditioning)).
+    AuditionChanged {
+        cue: CueId,
+        active: bool,
+        at: SampleTime,
+    },
+    /// The state of the cue's audition changed
+    /// ([`CueEngine::audition_state`](super::CueEngine::audition_state)). `StateChanged` is the
+    /// show's alone, whatever auditions.
+    AuditionStateChanged {
+        cue: CueId,
+        state: CueState,
         at: SampleTime,
     },
     /// Stop the preview voice on sample `at` (never before its start), fading out if `fade`.
@@ -927,6 +1114,12 @@ pub enum Action {
     PreviewChanged {
         cue: CueId,
         active: bool,
+        at: SampleTime,
+    },
+    /// A panic began to fade the cue's preview out: it can be previewed afresh, and is told as over
+    /// (`PreviewChanged`) once it is silent.
+    PreviewFading {
+        cue: CueId,
         at: SampleTime,
     },
     /// The cue's static problems changed (CUE-06): `problems` is the full new list, empty when
@@ -985,6 +1178,36 @@ pub enum PreviewIgnoredReason {
     /// A group with no audio cue that can be previewed (armed, without problems, not being
     /// previewed already) inside it.
     NothingToPreview,
+}
+
+impl Input {
+    /// The run whose voice this is feedback about.
+    pub fn run(&self) -> Option<RunId> {
+        match self {
+            Self::ActionEnded { run, .. }
+            | Self::TailBegan { run, .. }
+            | Self::TailEnded { run, .. }
+            | Self::ActionFailed { run, .. }
+            | Self::StartFailed { run, .. }
+            | Self::AuditionRefused { run, .. }
+            | Self::ActionLength { run, .. }
+            | Self::ActionLengthUnknown { run, .. }
+            | Self::DevampScheduled { run, .. }
+            | Self::DevampIgnored { run, .. }
+            | Self::DeviceMoved { run, .. }
+            | Self::PlanEdited { run, .. } => Some(*run),
+            _ => None,
+        }
+    }
+}
+
+/// Why the binary cannot carry out an audition (`Input::AuditionRefused`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditionLimit {
+    /// The window for its picture cannot be opened: the auditions' video output does not run.
+    Window,
+    /// As many cues are auditioned as can be: what the show may need is not theirs to take.
+    Room,
 }
 
 /// Things the operator or the log should hear about. Nothing here stops the show.
@@ -1066,6 +1289,29 @@ pub enum EngineWarning {
     PreviewFailed {
         cue: CueId,
         reason: BrokenReason,
+    },
+    /// An audition was not started, or passed over its target: the cue is playing in the show,
+    /// which an audition never touches. `by`: the auditioned cue aimed at it (or stopping or
+    /// ducking others), `None` when the cue itself was to be auditioned.
+    AuditionInShow {
+        cue: CueId,
+        by: Option<CueId>,
+    },
+    /// An auditioned cue was skipped: `problem` is why its audition output cannot be used. Its
+    /// sequence keeps its time, as for any skipped cue.
+    AuditionOutputUnusable {
+        cue: CueId,
+        problem: CueProblem,
+    },
+    /// An audition's voice or stream failed; its cue is not broken in the show.
+    AuditionFailed {
+        cue: CueId,
+        reason: BrokenReason,
+    },
+    /// The binary did not audition the cue (`Input::AuditionRefused`).
+    AuditionRefused {
+        cue: CueId,
+        why: AuditionLimit,
     },
     /// A devamp of `cue` could not be carried out: the audio side ignored it (no loop to leave),
     /// a devamp of it is already under way, or it is a playlist group that does not loop.

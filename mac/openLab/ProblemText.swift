@@ -15,8 +15,14 @@ enum ProblemText {
     /// device selected (`docs/protocol.md`, `list_patch_mappings`).
     static let systemOutputName = "system output"
 
-    /// `kind` is the wire kind of the cue the problem is on, for the problems whose fix is on another tab for it.
-    static func problem(_ p: WireProblem, label: Label, kind: String? = nil) -> String {
+    /// `kind` is the wire kind of the cue the problem is on, for the problems whose fix is on another tab for it;
+    /// `tabs` are those of a Fade's that have something to tick, for one that moves nothing.
+    static func problem(_ p: WireProblem, label: Label, kind: String? = nil, tabs: [String] = []) -> String {
+        if p.type == "nothing_to_fade", let last = tabs.last {
+            let most = tabs.dropLast().joined(separator: ", ")
+            let named = most.isEmpty ? last : String(format: loc("problem.nothing_to_fade.or"), most, last)
+            return loc("problem.nothing_to_fade") + " " + String(format: loc("problem.nothing_to_fade.where"), named)
+        }
         var fields = p.json
         // The resolution of a device problem is a variant of its own: its fields join the problem's.
         var specific: String?
@@ -38,6 +44,8 @@ enum ProblemText {
         if p.type == "midi_device_missing", (p.json["device"] ?? .null) == .null { specific = "none" }
         // A Timecode cue's patch is chosen on its Settings tab, not the I/O tab.
         if p.type == "patch_missing", kind == "timecode" { specific = "timecode" }
+        // An effect of the target's picture is ticked on another tab than one of its sound.
+        if p.type == "effect_missing" { specific = p.json["list"]?.stringValue }
         // A Mic cue has no file: its missing output patch has words of its own.
         if p.type == "no_patch", kind == "mic" { specific = "mic" }
         // A Fade or Reset cue's patch is its target, chosen on the Basics tab.
@@ -45,9 +53,25 @@ enum ProblemText {
         return render("problem", p.type, specific: specific, fields: fields, label: label)
     }
 
+    /// Whether `w` is about the effects on an output of a patch, not about a cue's own: the engine keeps it in
+    /// force while it is so, and its text names the output.
+    static func isOfOutputEffects(_ w: WireWarning) -> Bool {
+        w.type == "notice" && w.json["cue"]?.stringValue == nil && w.json["patch"]?.stringValue != nil
+            && ["effects_over_budget", "effects_failed", "effect_fault"].contains(w.json["code"]?.stringValue ?? "")
+    }
+
     static func warning(_ w: WireWarning, label: Label) -> String {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
+            if isOfOutputEffects(w), let text = text(for: "warning.output.\(code)") { return fill(text, w.json, label) }
+            // A notice that names a patch has words with it and words without.
+            if (w.json["patch"] ?? .null) == .null, let text = text(for: "warning.notice.\(code).noPatch") {
+                return text
+            }
+            // A notice of a cue's trigger with no cue is about a list or cart that starts itself.
+            if w.json["cue"] == nil, let text = text(for: "warning.notice.\(code).list") {
+                return fill(text, w.json, label)
+            }
             if let text = text(for: "warning.notice.\(code)") { return fill(text, w.json, label) }
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
@@ -162,8 +186,14 @@ enum ProblemText {
     /// a second line under ours.
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
-        "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed",
+        "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
+        "effects_failed", "effect_fault", "template_unavailable", "audition_failed", "always_audition",
+        "audition_output_missing",
     ]
+
+    /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that
+    /// text is their second line, so the row says which one.
+    static let listNamingNotices: Set<String> = ["wall_clock_missed", "list_trigger_clash"]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
     /// quotes names.
@@ -192,7 +222,9 @@ enum ProblemText {
     /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
     /// less the system's error number ("(os error 61)"); nil for any other notice.
     static func namedDetail(_ w: WireWarning) -> String? {
-        guard w.type == "notice", detailQuotingNotices.contains(w.json["code"]?.stringValue ?? ""),
+        let code = w.json["code"]?.stringValue ?? ""
+        let names = detailQuotingNotices.contains(code) || (w.json["cue"] == nil && listNamingNotices.contains(code))
+        guard w.type == "notice", names,
             var message = w.json["message"]?.stringValue, !message.isEmpty
         else { return nil }
         while let r = message.range(of: #"\s*\(os error -?\d+\)"#, options: .regularExpression) {
@@ -264,7 +296,24 @@ enum WarningRows {
     @MainActor
     static func make(store: WorkspaceStore) -> [WarningRow] {
         let model = store.model
-        let label = labeler(model)
+        // Each broken cue asks for others by id: searched for in the show each time, a show whose drive or
+        // device is gone would hold the keys up for the square of its cues at every message about one.
+        var byID: [ModelID: Cue] = [:]
+        func index(_ cues: [Cue]) {
+            for cue in cues {
+                byID[cue.id] = cue
+                index(cue.children)
+            }
+        }
+        for list in model?.cueLists ?? [] { index(list.cues) }
+        // A cue may be aimed at a cue list or cart: found as `WorkspaceModel.targetCue` finds it.
+        for list in model?.cueLists ?? [] where byID[list.id] == nil {
+            guard var stand = ListAsCue.cue(list) else { continue }
+            stand.children = list.cues
+            byID[list.id] = stand
+        }
+        let find = { [byID] (id: ModelID) in byID[id] }
+        let label = labeler(model, find: find)
         let notices = [("w", store.warnings), ("r", store.runtimeWarnings)].flatMap { prefix, list in
             list.map { (prefix, $0) }
         }
@@ -291,7 +340,13 @@ enum WarningRows {
                 let run = store.cueStates[cue.id]
                 let reason = run?.reason
                 if !problems.isEmpty || reason != nil {
-                    var reasons = problems.map { ProblemText.problem($0, label: label, kind: cue.kindType) }
+                    var tabs: [String] = []
+                    if let model, cue.kindType == "fade", !problems.isEmpty {
+                        tabs = InspectorTabs.ticking(cue, model: model, media: store.mediaDurations, find: find)
+                    }
+                    var reasons = problems.map {
+                        ProblemText.problem($0, label: label, kind: cue.kindType, tabs: tabs)
+                    }
                     if reason == .decodeFailed, let why = pictureFailures[cue.id] {
                         reasons.append(why)
                     } else if let reason {
@@ -308,7 +363,7 @@ enum WarningRows {
                     rows.append(
                         WarningRow(
                             id: "c:\(cue.id.raw)", cue: cue.id,
-                            title: cueTitle(cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                            title: cueTitle(cue, name: cue.listName(lookup: find)),
                             detail: reasons.joined(separator: "\n"),
                             canRelink: problems.contains { $0.type == "media_missing" },
                             inspectorTab: problems.contains { basicsProblems.contains($0.type) } ? "basics" : nil,
@@ -329,8 +384,7 @@ enum WarningRows {
                         rows.append(
                             WarningRow(
                                 id: "t:\(cue.id.raw)", cue: cue.id,
-                                title: cueTitle(
-                                    cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                                title: cueTitle(cue, name: cue.listName(lookup: find)),
                                 detail: String(
                                     format: loc("warnings.timecode"), list.name, TimecodeInputText.problem(problem)),
                                 canRelink: false, inspectorTab: "triggers"))
@@ -349,6 +403,8 @@ enum WarningRows {
         for (prefix, w) in notices {
             // Told on the broken cue's own entry, or past: the cue plays again.
             if w.type == "cue_broken" || isPictureFailure(w) { continue }
+            // The one in force says the same, and goes once they are heard again.
+            if prefix == "r", ProblemText.isOfOutputEffects(w) { continue }
             if w.json["code"]?.stringValue == "load_repair", let id = w.json["cue"]?.stringValue,
                 folded.contains(ModelID(id))
             {
@@ -520,9 +576,14 @@ enum WarningRows {
     }
 
     /// Names an id in problem and warning text: a cue's number and name, a patch or list name.
-    static func labeler(_ model: WorkspaceModel?) -> ProblemText.Label {
-        { id in
-            if let model, let cue = model.cue(id) { return cueLabel(cue, name: model.listName(cue)) }
+    /// `find`: how a cue, or a cue list as a stand-in, is found by its id, for a caller that names many (nil:
+    /// searched for in the show).
+    static func labeler(_ model: WorkspaceModel?, find: ((ModelID) -> Cue?)? = nil) -> ProblemText.Label {
+        let find = find ?? { model?.targetCue($0) }
+        return { id in
+            if let cue = find(id), !ListAsCue.isList(cue) {
+                return cueLabel(cue, name: cue.listName(lookup: find))
+            }
             let patches =
                 (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
                 + (model?.inputPatches ?? [])

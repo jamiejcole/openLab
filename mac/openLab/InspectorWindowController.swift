@@ -73,7 +73,7 @@ final class InspectorWindowController: NSWindowController, NSWindowDelegate {
     func refresh() {
         let ids = inspector.selection
         let shown = ids.count == 1 ? ids.first.flatMap { store.model?.cue($0) } : nil
-        let cueName = shown.map { $0.shownName(lookup: { [store] in store.model?.cue($0) }) }
+        let cueName = shown.map { $0.shownName(lookup: { [store] in store.model?.targetCue($0) }) }
         if ids.count > 1 {
             window?.title = String(format: loc("inspector.window.title.cues"), workspaceName, ids.count)
         } else if let cueName, !cueName.isEmpty {
@@ -86,6 +86,14 @@ final class InspectorWindowController: NSWindowController, NSWindowDelegate {
         case 1: countLabel.stringValue = loc("inspector.window.cues.one")
         default: countLabel.stringValue = String(format: loc("inspector.window.cues.many"), ids.count)
         }
+    }
+
+    /// Puts the window on screen with no box holding the caret: ordering it in gives the first one the caret,
+    /// which would take GO's key from the cue list.
+    func show() {
+        guard let window, !window.isVisible else { return }
+        window.orderFront(nil)
+        window.makeFirstResponder(nil)
     }
 
     /// Takes the inspector's view out of this window (it is going back into the workspace window).

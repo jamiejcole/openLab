@@ -11,11 +11,13 @@
 # Real-time gates are the point of their tests and run only as ignored, release-mode jobs.
 engine/crates/audio/tests/cpu_budget.rs | permanent: the CPU budget gate measures real render time (`Instant::now()`); ignored test, release only
 engine/crates/engine/tests/perf.rs | permanent: the performance budget gate measures real time (`Instant::now()`); ignored test, release only
-engine/crates/engine/tests/soak_rt.rs | permanent: the real-time soak runs against the wall clock by design (`Instant::now()`); ignored test, nightly only
+engine/crates/engine/tests/soak_rt.rs | permanent: the real-time soak runs against the wall clock by design (`Instant::now()`); ignored test, run on demand
 engine/crates/audio/src/resample.rs | permanent: an ignored benchmark that prints real render time (`let t = std::time::Instant::now();`)
 engine/crates/engine/src/control/media/catalog/tests/volume.rs | permanent: `let base = Instant::now();` is the origin of the probe clock the test moves by hand
 engine/crates/engine/src/control/waveform_reader/tests.rs | permanent: `let base = Instant::now();` is the origin of the waveform reader clock the test moves by hand
 engine/crates/engine/src/control/media/gate.rs | permanent: `let t0 = Instant::now();` is the origin of the instants the test passes to the gate
+engine/crates/engine/src/net/collab/outbox/tests.rs | permanent: `now: Instant::now(),` is the instant the test gives every message it asks for
+engine/crates/engine/src/net/collab/peer.rs | permanent: `let start = Instant::now();` is the origin of the instants the test passes to the clock and the allowance
 engine/crates/engine/src/net/relaunch.rs | permanent: `let t0 = Instant::now();` is the origin of the instants the test passes to the budget
 engine/crates/engine/tests/persist/writer.rs | permanent: `let t0 = std::time::Instant::now();` is the origin of the instants the test passes to check_stalled
 engine/crates/engine/tests/show/device.rs | permanent: `let base = Instant::now();` is the origin of the fake clock the test moves by hand

@@ -22,13 +22,15 @@ use openlab_core::{
     OscRights, WorkspaceId,
 };
 use openlab_engine::osc::{
-    Address, CUE_VERBS, CueField, CuePattern, DecodeError, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW,
-    HIDDEN_PASSCODE, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH, MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH,
-    MAX_FRAME_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET,
-    MAX_PACKET_BYTES, MAX_PEERS, MAX_RECEIVED_LISTED_PER_CALL, MAX_REPLIES_PER_CALL,
-    MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow,
-    Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE,
-    WORDS, decode_packet, encode_message, parse_address, reply_message, slip_encode, upper,
+    Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, GLOBAL_MAX_FAILURES,
+    GLOBAL_WINDOW, HIDDEN_PASSCODE, HeavyQueries, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH,
+    MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS,
+    MAX_MATCHES, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_PEERS, MAX_QUERIES_WAITING,
+    MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT, MAX_RECEIVED_LISTED_PER_CALL,
+    MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES,
+    Osc, OscInput, OscShow, Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder,
+    SlipEvent, Target, UDP_IDLE, WORDS, decode_packet, encode_message, parse_address,
+    reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -70,9 +72,14 @@ struct Show {
     paused: Vec<CueId>,
     playheads: HashMap<CueListId, CueId>,
     preview: bool,
+    /// Always audition, and whether every audition window is open (`None`: no video output).
+    auditions: bool,
+    windows: Option<bool>,
     controls: OscControls,
     capture: Option<u64>,
     enabled: bool,
+    /// How often the whole show was written out for a `/cueLists`.
+    built: std::cell::Cell<usize>,
 }
 
 impl Show {
@@ -89,9 +96,12 @@ impl Show {
             paused: Vec::new(),
             playheads: HashMap::new(),
             preview: false,
+            auditions: false,
+            windows: Some(false),
             controls: OscControls::default(),
             capture: None,
             enabled: true,
+            built: std::cell::Cell::new(0),
         }
     }
 
@@ -164,6 +174,15 @@ impl OscShow for Show {
     fn live_fade_preview(&self) -> bool {
         self.preview
     }
+    fn always_audition(&self) -> bool {
+        self.auditions
+    }
+    fn audition_windows(&self) -> Option<bool> {
+        self.windows
+    }
+    fn list_by_number(&self, number: &str) -> Option<CueListId> {
+        (number == "Second").then_some(LIST_B)
+    }
     fn osc_control(&self, path: &str) -> Option<OscControlAction> {
         self.controls.action_of(path)
     }
@@ -217,6 +236,7 @@ impl OscShow for Show {
             .then(|| json!({"uniqueID": upper(id), "number": Show::number_of(id).unwrap_or("")}))
     }
     fn cue_lists_object(&self) -> Value {
+        self.built.set(self.built.get() + 1);
         json!([{"uniqueID": upper(LIST.0), "type": "Cue List"}])
     }
 }
@@ -299,7 +319,14 @@ fn each_supported_address_becomes_its_protocol_input() {
     let show = Show::open();
     let mut osc = quiet_osc();
     let cases: Vec<(&str, Vec<OscType>, OscInput)> = vec![
-        ("/go", vec![], transport(TransportAction::Go { list: LIST })),
+        (
+            "/go",
+            vec![],
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false,
+            }),
+        ),
         ("/panic", vec![], transport(TransportAction::Panic)),
         ("/pause", vec![], transport(TransportAction::PauseAll)),
         ("/resume", vec![], transport(TransportAction::ResumeAll)),
@@ -338,7 +365,10 @@ fn each_supported_address_becomes_its_protocol_input() {
         (
             "/cue/1/start",
             vec![],
-            transport(TransportAction::Start { cue: CUE_1 }),
+            transport(TransportAction::Start {
+                cue: CUE_1,
+                audition: false,
+            }),
         ),
         (
             "/cue/2.5/stop",
@@ -387,12 +417,18 @@ fn each_supported_address_becomes_its_protocol_input() {
         (
             "/cue/1/preview",
             vec![],
-            transport(TransportAction::Preview { cue: CUE_1 }),
+            transport(TransportAction::Preview {
+                cue: CUE_1,
+                audition: false,
+            }),
         ),
         (
             "/cue_id/00000000-0000-0000-0000-000000000102/start",
             vec![],
-            transport(TransportAction::Start { cue: CUE_25 }),
+            transport(TransportAction::Start {
+                cue: CUE_25,
+                audition: false,
+            }),
         ),
     ];
     for (addr, args, expected) in cases {
@@ -405,7 +441,7 @@ fn each_supported_address_becomes_its_protocol_input() {
 fn inputs_become_the_messages_the_ui_sends() {
     let input = transport(TransportAction::Panic);
     assert_eq!(
-        input.into_client_message(RequestId(9)),
+        input.into_client_message(RequestId(9)).unwrap(),
         ClientMessage::Transport {
             id: RequestId(9),
             action: TransportAction::Panic
@@ -647,7 +683,10 @@ fn osc_has_no_then_go_stop_fade_out_or_removed_key_action_and_keeps_serving() {
     assert_eq!(osc.stats().unknown_address, 6);
     assert_eq!(
         one_input(&mut osc, &show, "/go", vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
 }
 
@@ -696,7 +735,10 @@ fn unknown_addresses_get_an_error_reply_and_unusable_ones_are_dropped_and_counte
     // A trailing slash is tolerated.
     assert_eq!(
         one_input(&mut osc, &show, "/go/", vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
 }
 
@@ -709,7 +751,10 @@ fn workspace_prefix_with_the_right_id_works_for_every_form() {
     let id = upper(workspace());
     assert_eq!(
         one_input(&mut osc, &show, &format!("/workspace/{id}/go"), vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(
@@ -718,7 +763,10 @@ fn workspace_prefix_with_the_right_id_works_for_every_form() {
             &format!("/workspace/{id}/cue/1/start"),
             vec![]
         ),
-        transport(TransportAction::Start { cue: CUE_1 })
+        transport(TransportAction::Start {
+            cue: CUE_1,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(
@@ -2116,8 +2164,14 @@ fn an_action_through_a_pattern_applies_to_every_match() {
     assert_eq!(
         out.inputs,
         vec![
-            transport(TransportAction::Start { cue: CUE_1 }),
-            transport(TransportAction::Start { cue: CUE_20 }),
+            transport(TransportAction::Start {
+                cue: CUE_1,
+                audition: false
+            }),
+            transport(TransportAction::Start {
+                cue: CUE_20,
+                audition: false
+            }),
         ]
     );
     // `*` acts on the cues in every list and group, not on the cue lists.
@@ -2339,7 +2393,8 @@ fn go_with_a_string_goes_from_that_cue_and_numbers_are_ignored() {
         out.inputs,
         vec![transport(TransportAction::GoFrom {
             list: LIST,
-            cue: CUE_7
+            cue: CUE_7,
+            audition: false
         }),]
     );
     // A cue in the other list goes from that list's playhead.
@@ -2348,14 +2403,18 @@ fn go_with_a_string_goes_from_that_cue_and_numbers_are_ignored() {
         out.inputs,
         vec![transport(TransportAction::GoFrom {
             list: LIST_B,
-            cue: CUE_20
+            cue: CUE_20,
+            audition: false
         }),]
     );
     // Integer and float arguments are ignored: a plain GO.
     for arg in [OscType::Int(7), OscType::Float(7.0), OscType::Double(7.0)] {
         assert_eq!(
             one_input(&mut osc, &show, "/go", vec![arg]),
-            transport(TransportAction::Go { list: LIST })
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false
+            })
         );
     }
     // No such cue, no number, or a cue no playhead can rest on (inside a group): an error, and
@@ -2433,23 +2492,35 @@ fn a_cue_number_is_found_in_any_list_and_go_acts_on_the_active_one() {
     // The active list is the main one: cue 20 of the second list is still reachable.
     assert_eq!(
         one_input(&mut osc, &show, "/cue/20/start", vec![]),
-        transport(TransportAction::Start { cue: CUE_20 })
+        transport(TransportAction::Start {
+            cue: CUE_20,
+            audition: false
+        })
     );
     let out = send(&mut osc, &show, udp(), T0, &msg("/cue/20/name", vec![]));
     assert_eq!(reply_json(&out.replies[0])["data"], "Cue 20");
     assert_eq!(
         one_input(&mut osc, &show, "/go", vec![]),
-        transport(TransportAction::Go { list: LIST })
+        transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })
     );
     // With the second list active `/go` is its GO, and cue 1 is still reachable.
     show.list = Some(LIST_B);
     assert_eq!(
         one_input(&mut osc, &show, "/go", vec![]),
-        transport(TransportAction::Go { list: LIST_B })
+        transport(TransportAction::Go {
+            list: LIST_B,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(&mut osc, &show, "/cue/1/start", vec![]),
-        transport(TransportAction::Start { cue: CUE_1 })
+        transport(TransportAction::Start {
+            cue: CUE_1,
+            audition: false
+        })
     );
     // A playhead set to a cue in another list goes to that list, whichever is active.
     assert_eq!(
@@ -2556,7 +2627,10 @@ fn actions_and_writes_go_through_selected_playhead_and_active() {
     show.playheads.insert(LIST, CUE_1);
     assert_eq!(
         one_input(&mut osc, &show, "/cue/selected/start", vec![]),
-        transport(TransportAction::Start { cue: CUE_1 })
+        transport(TransportAction::Start {
+            cue: CUE_1,
+            audition: false
+        })
     );
     assert_eq!(
         one_input(&mut osc, &show, "/cue/playhead/hardStop", vec![]),
@@ -2691,6 +2765,113 @@ fn the_workspace_queries_answer_with_the_captured_shapes() {
     assert_eq!(old["deprecated"], true);
     assert!(old["warning"].as_str().unwrap().contains("playheadID"));
     assert_eq!(old["address"], format!("/workspace/{}/playheadID", ws()));
+}
+
+/// One console asks for the whole show without end, another presses GO: the GO is taken
+/// before any answer is built. Each query is answered in the end, those past the room for one
+/// host or past the time with an `error`, and another host's in its turn.
+#[test]
+fn a_go_is_taken_however_many_heavy_queries_wait() {
+    let mut show = Show::open();
+    show.running = vec![CUE_1];
+    let mut osc = quiet_osc();
+    osc.set_heavy_queries(HeavyQueries::Waiting);
+    let greedy = Peer::Udp(ip_n(1));
+    let console = Peer::Udp(ip_n(2));
+    let heavy = [
+        "/cueLists",
+        "/runningCues",
+        "/cue/*/name",
+        "/cue/active/name",
+    ];
+    let room = MAX_QUERIES_WAITING_PER_HOST;
+    for i in 0..room + 5 {
+        let addr = heavy[i % heavy.len()];
+        let out = send(&mut osc, &show, greedy, T0, &msg(addr, vec![]));
+        assert!(out.inputs.is_empty());
+        if i < room {
+            assert!(out.replies.is_empty(), "{i}: waits");
+        } else {
+            assert_eq!(reply_json(&out.replies[0])["status"], "error", "{i}");
+        }
+    }
+    let go = send(&mut osc, &show, console, T0, &msg("/go", vec![]));
+    assert_eq!(
+        go.inputs,
+        vec![transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })]
+    );
+    assert_eq!(show.built.get(), 0, "nothing was built ahead of the GO");
+    assert_eq!(osc.stats().queries_refused, 5);
+    // The other console's own query has room, and a light one is answered at once.
+    let ask = |osc: &mut Osc, addr| send(osc, &show, console, T0, &msg(addr, vec![])).replies;
+    assert!(ask(&mut osc, "/cueLists").is_empty());
+    assert_eq!(ask(&mut osc, "/cue/1/name").len(), 1);
+    let docs = [DocShow {
+        doc: SINGLE_DOC,
+        show: &show,
+    }];
+    for i in 0..room {
+        let (peer, replies) = osc.answer_query(T0, &docs).unwrap();
+        assert_eq!(peer, greedy, "in the order they came");
+        let addr = heavy[i % heavy.len()];
+        assert!(replies.iter().all(|r| r.addr == format!("/reply{addr}")));
+        assert!(!replies.is_empty() && replies.iter().any(|r| reply_json(r)["status"] == "ok"));
+    }
+    let (peer, replies) = osc.answer_query(T0, &docs).unwrap();
+    assert_eq!((peer, replies.len()), (console, 1));
+    assert_eq!(reply_json(&replies[0])["data"][0]["type"], "Cue List");
+    assert!(!osc.has_queries());
+
+    // One no time was left for is refused, unbuilt.
+    let built = show.built.get();
+    assert!(ask(&mut osc, "/cueLists").is_empty());
+    let late = T0 + MAX_QUERY_WAIT;
+    assert!(!osc.query_overdue(late - Duration::from_millis(1)) && osc.query_overdue(late));
+    let (_, replies) = osc.answer_query(late, &docs).unwrap();
+    assert_eq!(reply_json(&replies[0])["status"], "error");
+    assert_eq!(show.built.get(), built);
+
+    // All hosts together have a bound too.
+    for i in 0..MAX_QUERIES_WAITING + 1 {
+        let peer = Peer::Udp(ip_n(10 + i));
+        let out = send(&mut osc, &show, peer, T0, &msg("/cueLists", vec![]));
+        assert_eq!(
+            out.replies.len(),
+            usize::from(i == MAX_QUERIES_WAITING),
+            "{i}"
+        );
+    }
+}
+
+/// A waiting query is judged by the rights its peer has when it is answered, and goes with its
+/// connection.
+#[test]
+fn a_waiting_query_answers_nobody_who_may_no_longer_ask() {
+    let show = Show::with_passcode("1234");
+    let mut osc = quiet_osc();
+    osc.set_heavy_queries(HeavyQueries::Waiting);
+    let connect = msg("/connect", vec![s("1234")]);
+    let query = msg("/cueLists", vec![]);
+    let docs = [DocShow {
+        doc: SINGLE_DOC,
+        show: &show,
+    }];
+    let refused = send(&mut osc, &show, udp(), T0, &query);
+    assert_eq!(reply_json(&refused.replies[0])["status"], "denied");
+    send(&mut osc, &show, udp(), T0, &connect);
+    assert!(send(&mut osc, &show, udp(), T0, &query).replies.is_empty());
+    osc.end_sessions();
+    let (_, replies) = osc.answer_query(T0, &docs).unwrap();
+    assert_eq!(reply_json(&replies[0])["status"], "denied");
+    assert_eq!(show.built.get(), 0);
+    send(&mut osc, &show, tcp_peer(1), T0, &connect);
+    send(&mut osc, &show, tcp_peer(1), T0, &query);
+    assert!(osc.has_queries());
+    osc.disconnect(tcp_peer(1));
+    assert!(!osc.has_queries());
 }
 
 #[test]
@@ -3309,7 +3490,10 @@ fn a_tcp_stream_dispatches_and_counts_oversize_and_garbage() {
     assert_eq!(
         inputs,
         vec![
-            transport(TransportAction::Go { list: LIST }),
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false
+            }),
             transport(TransportAction::Panic)
         ]
     );
@@ -3345,7 +3529,10 @@ fn a_bundle_is_flattened_in_order_and_time_tags_are_ignored() {
     assert_eq!(
         out.inputs,
         vec![
-            transport(TransportAction::Go { list: LIST }),
+            transport(TransportAction::Go {
+                list: LIST,
+                audition: false
+            }),
             transport(TransportAction::PauseAll),
             transport(TransportAction::Panic)
         ]
@@ -4616,6 +4803,57 @@ fn every_address_osc_answers_is_in_the_user_reference() {
             "/cue/selected/name",
         ),
         (
+            ("overrides", 2),
+            &[
+                "/overrides/midiInputEnabled",
+                "/overrides/midiOutputEnabled",
+                "/overrides/mscInputEnabled",
+                "/overrides/mscOutputEnabled",
+                "/overrides/sysexInputEnabled",
+                "/overrides/sysexOutputEnabled",
+                "/overrides/networkExternalOutputEnabled",
+                "/overrides/timecodeInputEnabled",
+                "/overrides/timecodeOutputEnabled",
+                "/overrides/toggleMidiInput",
+                "/overrides/toggleMidiOutput",
+                "/overrides/toggleMscInput",
+                "/overrides/toggleMscOutput",
+                "/overrides/toggleSysexInput",
+                "/overrides/toggleSysexOutput",
+                "/overrides/toggleNetworkExternalOutput",
+                "/overrides/toggleTimecodeInput",
+                "/overrides/toggleTimecodeOutput",
+            ],
+            "/overrides/timecodeInputEnabled",
+        ),
+        (
+            ("auditionGo", 2),
+            &["/auditionGo/{number}"],
+            "/auditionGo/5",
+        ),
+        (
+            ("alwaysAudition", 2),
+            &["/alwaysAudition/toggle"],
+            "/alwaysAudition/toggle",
+        ),
+        (
+            ("auditionMonitors", 2),
+            &["/auditionMonitors/toggle"],
+            "/auditionMonitors/toggle",
+        ),
+        (("listen", 2), &["/listen/auditionGo"], "/listen/auditionGo"),
+        (
+            ("listen", 3),
+            &["/listen/auditionGo/{form}"],
+            "/listen/auditionGo/number",
+        ),
+        (("ignore", 2), &["/ignore/auditionGo"], "/ignore/auditionGo"),
+        (
+            ("ignore", 3),
+            &["/ignore/auditionGo/{form}"],
+            "/ignore/auditionGo/uniqueID",
+        ),
+        (
             ("cue_id", 3),
             &["/cue_id/{id}/..."],
             "/cue_id/00000000-0000-0000-0000-000000000001/name",
@@ -4788,6 +5026,188 @@ fn setting_live_fade_preview_needs_control_and_a_read_needs_view() {
     }
 }
 
+// ---- auditions (PB-09; QLab 5's OSC dictionary)
+
+/// Each audition address sends what its show address does, on the audition outputs; a GO of one cue
+/// takes the playhead to it, unless none can rest there. The show addresses stay in the show,
+/// always audition or not.
+#[test]
+fn the_audition_addresses_audition_and_the_show_addresses_never_do() {
+    let mut show = Show::open();
+    show.playheads.insert(LIST, CUE_1);
+    let mut osc = quiet_osc();
+    let go = |list, audition| transport(TransportAction::Go { list, audition });
+    let go_from = |list, cue, audition| {
+        transport(TransportAction::GoFrom {
+            list,
+            cue,
+            audition,
+        })
+    };
+    let start = |cue, audition| transport(TransportAction::Start { cue, audition });
+    let preview = |cue, audition| transport(TransportAction::Preview { cue, audition });
+    for auditions in [false, true] {
+        show.auditions = auditions;
+        for (addr, args, expected) in [
+            ("/auditionGo", vec![], go(LIST, true)),
+            // As `/go`, which takes no notice of an argument that is no string.
+            ("/auditionGo", vec![OscType::Int(20)], go(LIST, true)),
+            ("/auditionGo", vec![s("20")], go_from(LIST_B, CUE_20, true)),
+            ("/auditionGo/20", vec![], go_from(LIST_B, CUE_20, true)),
+            ("/auditionGo", vec![s("Second")], go(LIST_B, true)),
+            ("/auditionGo/Second", vec![], go(LIST_B, true)),
+            ("/cue/1/auditionGo", vec![], go_from(LIST, CUE_1, true)),
+            ("/cue/11/auditionGo", vec![], start(CHILD, true)),
+            ("/cue/Second/auditionGo", vec![], go(LIST_B, true)),
+            ("/cue/1/auditionPreview", vec![], preview(CUE_1, true)),
+            (
+                "/cue/selected/auditionPreview",
+                vec![],
+                preview(CUE_1, true),
+            ),
+            ("/go", vec![], go(LIST, false)),
+            ("/go", vec![s("20")], go_from(LIST_B, CUE_20, false)),
+            ("/cue/1/start", vec![], start(CUE_1, false)),
+            ("/cue/1/preview", vec![], preview(CUE_1, false)),
+        ] {
+            assert_eq!(one_input(&mut osc, &show, addr, args), expected, "{addr}");
+        }
+    }
+    // No such cue or list, one in a group for a GO of the workspace, an argument to a cue's.
+    for (addr, args) in [
+        ("/auditionGo", vec![s("99")]),
+        ("/auditionGo/99", vec![]),
+        ("/auditionGo/11", vec![]),
+        ("/cue/99/auditionGo", vec![]),
+        ("/cue/1/auditionGo", vec![OscType::Int(1)]),
+        ("/cue/1/auditionPreview", vec![OscType::Int(1)]),
+        ("/cue/Second/auditionPreview", vec![]),
+        ("/cue/1/isAuditioning", vec![OscType::Int(1)]),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+        assert_eq!(reply_json(&out.replies[0])["status"], "error", "{addr}");
+    }
+}
+
+/// The two switches: read with no argument, set with a flag, flipped with `toggle`. A set is sent
+/// whatever the copy says, so on and off sent in one breath end off.
+#[test]
+fn always_audition_and_the_audition_windows_are_read_set_and_flipped() {
+    let mut show = Show::open();
+    let mut osc = quiet_osc();
+    let always = |on| OscInput::Request(Request::SetAlwaysAudition { on });
+    // Shown: those of every stage.
+    let windows = |open| OscInput::Request(Request::SetAuditionWindows { open, every: open });
+    for now in [false, true] {
+        (show.auditions, show.windows) = (now, Some(now));
+        for (addr, input) in [
+            ("/alwaysAudition", &always as &dyn Fn(bool) -> OscInput),
+            ("/auditionMonitors", &windows),
+        ] {
+            let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
+            assert!(out.inputs.is_empty(), "{out:?}");
+            assert_eq!(reply_json(&out.replies[0])["data"], now, "{addr}");
+            for (arg, on) in [
+                (OscType::Int(0), false),
+                (OscType::Int(1), true),
+                (OscType::Bool(true), true),
+                (s("toggle"), !now),
+            ] {
+                let sent = one_input(&mut osc, &show, addr, vec![arg.clone()]);
+                assert_eq!(sent, input(on), "{addr} {arg:?}, {now} before");
+            }
+            let flip = one_input(&mut osc, &show, &format!("{addr}/toggle"), vec![]);
+            assert_eq!(flip, input(!now), "{addr}/toggle");
+            for (addr, args) in [
+                (addr.to_owned(), vec![OscType::Float(0.5)]),
+                (addr.to_owned(), vec![OscType::Int(1), OscType::Int(1)]),
+                (format!("{addr}/toggle"), vec![OscType::Int(1)]),
+            ] {
+                let out = send(&mut osc, &show, udp(), T0, &msg(&addr, args));
+                assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+                assert_eq!(reply_json(&out.replies[0])["status"], "error", "{addr}");
+            }
+        }
+        let flip = one_input(&mut osc, &show, "/toggleAuditionMonitors", vec![]);
+        assert_eq!(flip, windows(!now));
+    }
+}
+
+/// What QLab 5 does and openLab cannot is refused with the reason, and does nothing.
+#[test]
+fn an_audition_address_openlab_cannot_carry_out_says_why() {
+    let mut show = Show::open();
+    show.windows = None;
+    let mut osc = quiet_osc();
+    for (addr, args) in [
+        ("/auditionMonitors", vec![OscType::Int(1)]),
+        ("/auditionMonitors/toggle", vec![]),
+        ("/toggleAuditionMonitors", vec![]),
+        ("/listen/auditionGo", vec![]),
+        ("/listen/auditionGo/number", vec![]),
+        ("/listen/auditionGo/name", vec![]),
+        ("/listen/auditionGo/uniqueID", vec![]),
+        ("/ignore/auditionGo", vec![]),
+        ("/ignore/auditionGo/name", vec![]),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+        let reply = reply_json(&out.replies[0]);
+        assert_eq!(reply["status"], "error", "{addr}");
+        assert!(
+            reply["warning"].as_str().is_some_and(|w| w.len() > 20),
+            "{addr}: {reply}"
+        );
+    }
+    let out = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg("/auditionMonitors", vec![]),
+    );
+    assert_eq!(reply_json(&out.replies[0])["data"], false);
+}
+
+/// The rights of QLab 5's table: Control auditions, Edit turns always audition on and off and flips
+/// the windows, Edit or Control shows and hides them, View reads.
+#[test]
+fn the_audition_addresses_need_the_rights_qlab_gives_them() {
+    let show = Show::with_access(table(OscRights::NONE));
+    let one = || vec![OscType::Int(1)];
+    for (addr, args, view, edit, control) in [
+        ("/auditionGo", vec![], false, false, true),
+        ("/auditionGo/1", vec![], false, false, true),
+        ("/cue/1/auditionGo", vec![], false, false, true),
+        ("/cue/1/auditionPreview", vec![], false, false, true),
+        ("/alwaysAudition", vec![], true, true, true),
+        ("/alwaysAudition", one(), false, true, false),
+        ("/alwaysAudition/toggle", vec![], false, true, false),
+        ("/auditionMonitors", vec![], true, true, true),
+        ("/auditionMonitors", one(), false, true, true),
+        ("/auditionMonitors/toggle", vec![], false, true, true),
+        ("/toggleAuditionMonitors", vec![], false, true, false),
+        ("/cue/1/isAuditioning", vec![], true, true, true),
+        ("/cue/10/isChildAuditioning", vec![], true, true, true),
+        ("/listen/auditionGo", vec![], true, true, true),
+    ] {
+        for (code, may) in [
+            (VIEW_ONLY, view),
+            (VIEW_EDIT, edit),
+            (VIEW_CONTROL, control),
+            (EVERYTHING, true),
+        ] {
+            let mut osc = quiet_osc();
+            connect_status(&mut osc, &show, udp(), T0, code);
+            let m = msg(addr, args.clone());
+            assert_eq!(allowed(&mut osc, &show, udp(), &m), may, "{code} {addr}");
+        }
+        let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(addr, args));
+        assert!(was_denied(&out) && out.inputs.is_empty(), "{addr}");
+    }
+}
+
 // ---- custom addresses for workspace actions (Workspace Settings, Controls, OSC)
 
 /// The dictionary address each action runs as, with no arguments (the sequence actions have
@@ -4842,6 +5262,50 @@ fn a_custom_address_runs_its_action_as_the_dictionary_address_does() {
     }
 }
 
+/// An audition row's address asks for GO's or Preview's audition and nothing in the show, answered
+/// as those are; the peer needs the right `/go` needs, and without it nothing is asked for.
+#[test]
+fn a_custom_audition_address_auditions_with_the_right_go_needs() {
+    let mut show = show_with_controls();
+    let audition = true;
+    let rows = [
+        (
+            OscControlAction::AuditionGo,
+            "/go",
+            TransportAction::Go {
+                list: LIST,
+                audition,
+            },
+        ),
+        (
+            OscControlAction::AuditionPreview,
+            "/cue/selected/preview",
+            TransportAction::Preview {
+                cue: CUE_1,
+                audition,
+            },
+        ),
+    ];
+    for allowed in [true, false] {
+        show.access.no_passcode = OscRights {
+            view: true,
+            edit: true,
+            control: allowed,
+        };
+        for (action, dictionary, expected) in &rows {
+            let address = show.controls.get(*action).unwrap().to_owned();
+            let args = vec![OscType::Int(5), s("x")];
+            let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(&address, args));
+            let built_in = send(&mut quiet_osc(), &show, udp(), T0, &msg(dictionary, vec![]));
+            assert_eq!(out.replies.len(), built_in.replies.len(), "{action:?}");
+            assert_eq!(built_in.inputs.is_empty(), !allowed, "{action:?}");
+            let expected = transport(expected.clone());
+            let asked = if allowed { vec![expected] } else { vec![] };
+            assert_eq!(out.inputs, asked, "{action:?}");
+        }
+    }
+}
+
 /// Playhead Previous Sequence and Playhead Next Sequence by custom address move the active
 /// list's playhead one cue sequence, as MSC SEQUENCE- and + do.
 #[test]
@@ -4867,8 +5331,9 @@ fn a_custom_sequence_address_moves_the_playhead_one_cue_sequence() {
 /// idle one alone, and with no cue at the playhead answers as `/cue/selected/resume` does.
 #[test]
 fn pause_or_resume_selected_by_custom_address_follows_the_cue_state() {
-    let address = "/my/4";
     let mut show = show_with_controls();
+    let address = show.controls.get(OscControlAction::PauseResumeSelected);
+    let address = &address.unwrap().to_owned();
     let input = |show: &Show| {
         let out = send(&mut quiet_osc(), show, udp(), T0, &msg(address, vec![]));
         (out.inputs, out.replies.len())
@@ -4908,7 +5373,10 @@ fn pause_or_resume_selected_by_custom_address_follows_the_cue_state() {
 #[test]
 fn a_custom_address_matches_exactly_with_or_without_the_workspace_prefix() {
     let show = show_with_controls();
-    let go = vec![transport(TransportAction::Go { list: LIST })];
+    let go = vec![transport(TransportAction::Go {
+        list: LIST,
+        audition: false,
+    })];
     let mut osc = quiet_osc();
     for addr in [
         "/my/0".to_owned(),
@@ -4961,7 +5429,10 @@ fn a_custom_address_is_refused_as_its_dictionary_address_is() {
     let out = send(&mut osc, &show, udp(), T0, &msg("/my/0", vec![]));
     assert_eq!(
         out.inputs,
-        vec![transport(TransportAction::Go { list: LIST })]
+        vec![transport(TransportAction::Go {
+            list: LIST,
+            audition: false
+        })]
     );
 }
 

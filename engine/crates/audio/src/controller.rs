@@ -13,17 +13,20 @@
 //! [`pump`]: MixerController::pump
 //! [`send`]: MixerController::send
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rtrb::{Consumer, Producer};
 
 use crate::gain::{Fade, MAX_GAIN_DB, SILENCE_DB, db_to_linear};
+use crate::guests::GUEST_COMMANDS;
 use crate::meter::MeterReader;
 use crate::mixer::{
-    COMMAND_CAPACITY, Command, CommandKind, Event, GainTarget, Returned, SampleTime, Shared,
-    VoiceId,
+    AdmittedEffects, AnyCommand, COMMAND_CAPACITY, Command, CommandKind, EffectCommand,
+    EffectEvent, EffectsRefused, Event, GainTarget, OutputCommand, Returned, SampleTime, Shared,
+    VoiceEffects, VoiceId,
 };
 
 /// A batch larger than the command queue can never be delivered atomically.
@@ -41,6 +44,7 @@ impl std::error::Error for BatchTooLarge {}
 pub struct MixerController {
     commands: Producer<Command>,
     events: Consumer<Event>,
+    effect_events: Consumer<EffectEvent>,
     returns: Consumer<Returned>,
     shared: Arc<Shared>,
     cue_outputs: usize,
@@ -51,6 +55,11 @@ pub struct MixerController {
     /// batch is released whole or not at all.
     held: BTreeMap<(SampleTime, u64), Vec<Command>>,
     held_commands: usize,
+    /// The guests' batches waiting, as `held`.
+    guests: BTreeMap<(SampleTime, u64), Vec<Command>>,
+    /// The guests' commands released and maybe not applied yet: each the sample it is applied by.
+    guests_out: BinaryHeap<Reverse<SampleTime>>,
+    silent_patch: usize,
     seq: u64,
     meters: MeterReader,
 }
@@ -60,16 +69,19 @@ impl MixerController {
     pub(crate) fn new(
         commands: Producer<Command>,
         events: Consumer<Event>,
+        effect_events: Consumer<EffectEvent>,
         returns: Consumer<Returned>,
         shared: Arc<Shared>,
         cue_outputs: usize,
         device_outputs: usize,
         sample_rate: u32,
         lookahead: u64,
+        silent_patch: usize,
     ) -> Self {
         MixerController {
             commands,
             events,
+            effect_events,
             returns,
             meters: MeterReader::new(Arc::clone(&shared)),
             shared,
@@ -79,6 +91,9 @@ impl MixerController {
             lookahead,
             held: BTreeMap::new(),
             held_commands: 0,
+            guests: BTreeMap::new(),
+            guests_out: BinaryHeap::with_capacity(GUEST_COMMANDS),
+            silent_patch,
             seq: 0,
         }
     }
@@ -100,11 +115,128 @@ impl MixerController {
         self.sample_rate
     }
 
+    /// The patch matrix after the configured ones: silent, for a guest that is to be heard
+    /// nowhere.
+    pub fn silent_patch(&self) -> usize {
+        self.silent_patch
+    }
+
     /// Schedules a command for sample `at`. Never drops it: if it is beyond the lookahead or the
     /// queue is full, it waits on the control thread until a later [`MixerController::pump`].
     pub fn send(&mut self, at: SampleTime, kind: CommandKind) {
-        self.hold(vec![(at, kind)]);
+        self.hold(vec![(at, AnyCommand::Mixer(kind))]);
         self.pump();
+    }
+
+    /// Lets a voice play through `effects`, if the budget ([`Self::effects_budget`]) has room: ask for
+    /// it when the voice is to start or its effects change, not when a cue is only loaded, for what
+    /// this returns holds its share until it is dropped, played or not. Refused: play the voice
+    /// without, and say so. Voices that only ring do not count, they make way.
+    ///
+    /// The result goes into [`crate::VoiceStart::effects`] or [`EffectCommand::Replace`], for a
+    /// voice of this mixer. `replaces` is the cost of the chain it takes the place of (0 for none),
+    /// which does not count either.
+    pub fn admit_effects(
+        &mut self,
+        effects: VoiceEffects,
+        replaces: u64,
+    ) -> Result<Box<AdmittedEffects>, EffectsRefused> {
+        self.collect_returns();
+        AdmittedEffects::admit(effects, false, replaces, self.sample_rate, &self.shared)
+    }
+
+    /// [`Self::admit_effects`] for a guest's voice ([`crate::VoiceStart::guest`]): against
+    /// [`Self::guest_effects_budget`]. The others are admitted as if there were none.
+    pub fn admit_guest_effects(
+        &mut self,
+        effects: VoiceEffects,
+        replaces: u64,
+    ) -> Result<Box<AdmittedEffects>, EffectsRefused> {
+        self.collect_returns();
+        AdmittedEffects::admit(effects, true, replaces, self.sample_rate, &self.shared)
+    }
+
+    /// What the effects of this mixer may cost together at its device's present block size:
+    /// [`EFFECTS_BUDGET`] from 48 frames up, in proportion less below.
+    ///
+    /// [`EFFECTS_BUDGET`]: crate::EFFECTS_BUDGET
+    pub fn effects_budget(&self) -> u64 {
+        self.shared.effects.budget(false)
+    }
+
+    /// [`Self::effects_budget`] of the guests' voices: at most [`crate::GUEST_EFFECTS_BUDGET`], and no
+    /// more than the others leave free, so it shrinks as those start.
+    pub fn guest_effects_budget(&self) -> u64 {
+        self.shared.effects.budget(true)
+    }
+
+    /// What every chain admitted and not yet freed takes of the budget together, tails included; the
+    /// guests' not counted.
+    pub fn effects_cost(&self) -> u64 {
+        self.shared.effects.held(false)
+    }
+
+    /// [`Self::effects_cost`] without the tails.
+    pub fn effects_playing(&self) -> u64 {
+        self.shared.effects.playing(false)
+    }
+
+    /// [`Self::effects_cost`] of the guests' voices.
+    pub fn guest_effects_cost(&self) -> u64 {
+        self.shared.effects.held(true)
+    }
+
+    /// Schedules a command to a voice's effects for sample `at`, as [`Self::send`] does: among equal
+    /// `at` the two apply in the order they were sent.
+    pub fn send_effects(&mut self, at: SampleTime, cmd: EffectCommand) {
+        self.hold(vec![(at, AnyCommand::Effects(cmd))]);
+        self.pump();
+    }
+
+    /// [`Self::send_effects`] for the effects of an output. Their chains are admitted as a voice's
+    /// ([`Self::admit_effects`]), but make way for none: they hold their share while they are there,
+    /// also when nothing plays through them.
+    pub fn send_outputs(&mut self, at: SampleTime, cmd: OutputCommand) {
+        self.hold(vec![(at, AnyCommand::Outputs(cmd))]);
+        self.pump();
+    }
+
+    /// Bit `k`: effects on outputs of patch `k` sound, or did as the last block ended.
+    pub fn sounding_patches(&self) -> u64 {
+        self.shared.effects.sounding_patches()
+    }
+
+    /// The device's stream was opened again with blocks of `frames` (0: not known): the budget goes
+    /// by them at once ([`Self::effects_budget`]).
+    pub fn expect_blocks(&mut self, frames: u32) {
+        if frames > 0 {
+            self.shared.effects.expect(frames);
+        }
+    }
+
+    /// What happened to effects. Take [`Self::poll_event`]'s events first: a tail's end comes after
+    /// its voice's [`Event::VoiceFinished`].
+    pub fn poll_effect_event(&mut self) -> Option<EffectEvent> {
+        self.effect_events.pop().ok()
+    }
+
+    /// The voices that are finished ([`Event::VoiceFinished`] sent) and only ring. They still take
+    /// ramps, moves, [`EffectCommand::Set`] and a [`CommandKind::StopVoice`], and have meters. Also
+    /// right when an event was lost to a full queue. Effects without a tail take a moment (about 50
+    /// ms) to be found quiet, and count until then.
+    pub fn ringing_voices(&self) -> impl Iterator<Item = VoiceId> + '_ {
+        self.shared.effects.ringing()
+    }
+
+    /// Whether `voice` is finished and only rings ([`Self::ringing_voices`]).
+    pub fn is_ringing(&self, voice: VoiceId) -> bool {
+        self.ringing_voices().any(|v| v == voice)
+    }
+
+    /// Effect chains taken out of their voices because they faulted (each one also an
+    /// [`EffectEvent::Faulted`]).
+    pub fn faulted_effects(&self) -> u64 {
+        self.shared.faulted_effects.load(Ordering::Relaxed)
     }
 
     /// Schedules commands that must reach the mixer together: they are released in one queue
@@ -118,7 +250,11 @@ impl MixerController {
             return Err(BatchTooLarge);
         }
         if !cmds.is_empty() {
-            self.hold(cmds);
+            self.hold(
+                cmds.into_iter()
+                    .map(|(at, kind)| (at, AnyCommand::Mixer(kind)))
+                    .collect(),
+            );
             self.pump();
         }
         Ok(())
@@ -158,7 +294,13 @@ impl MixerController {
     }
 
     /// Stamps each command with its send order and holds the batch, keyed by its earliest `at`.
-    fn hold(&mut self, cmds: Vec<(SampleTime, CommandKind)>) {
+    fn hold(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) {
+        let (key, cmds) = self.stamp(cmds);
+        self.held_commands += cmds.len();
+        self.held.insert(key, cmds);
+    }
+
+    fn stamp(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) -> ((SampleTime, u64), Vec<Command>) {
         let first = self.seq + 1;
         let cmds: Vec<Command> = cmds
             .into_iter()
@@ -172,8 +314,64 @@ impl MixerController {
             })
             .collect();
         let at = cmds.iter().map(|c| c.at).min().unwrap_or(0);
-        self.held_commands += cmds.len();
-        self.held.insert((at, first), cmds);
+        ((at, first), cmds)
+    }
+
+    /// Schedules commands of guests' voices ([`crate::VoiceStart::guest`]). At most
+    /// [`GUEST_COMMANDS`] of them are in the mixer at a time, in room of their own, so they never
+    /// hold up a command sent another way; the rest wait here, in order. A batch longer than that
+    /// is sent in parts.
+    pub fn send_guest_batch(&mut self, cmds: Vec<(SampleTime, CommandKind)>) {
+        let kind = |(at, kind)| (at, AnyCommand::Mixer(kind));
+        self.hold_guests(cmds.into_iter().map(kind).collect());
+    }
+
+    /// [`Self::send_effects`] for guests' voices, in the guests' room ([`Self::send_guest_batch`]).
+    pub fn send_guest_effects(&mut self, cmds: Vec<(SampleTime, EffectCommand)>) {
+        let kind = |(at, cmd)| (at, AnyCommand::Effects(cmd));
+        self.hold_guests(cmds.into_iter().map(kind).collect());
+    }
+
+    fn hold_guests(&mut self, cmds: Vec<(SampleTime, AnyCommand)>) {
+        let mut rest = cmds;
+        while !rest.is_empty() {
+            let later = rest.split_off(rest.len().min(GUEST_COMMANDS));
+            let (key, part) = self.stamp(rest);
+            self.guests.insert(key, part);
+            rest = later;
+        }
+        self.pump();
+    }
+
+    /// Drops the guests' commands still waiting here for which `of` holds (a voice that must not
+    /// start any more). What the mixer has already is applied.
+    pub fn withdraw_guests(&mut self, of: impl Fn(&CommandKind) -> bool) {
+        self.guests.retain(|_, cmds| {
+            cmds.retain(|c| !matches!(&c.kind, AnyCommand::Mixer(kind) if of(kind)));
+            !cmds.is_empty()
+        });
+    }
+
+    fn pump_guests(&mut self, horizon: SampleTime) -> usize {
+        let now = self.samples_rendered();
+        while self.guests_out.peek().is_some_and(|Reverse(by)| *by < now) {
+            self.guests_out.pop();
+        }
+        let mut released = 0;
+        while let Some(batch) = self.guests.first_entry() {
+            let n = batch.get().len();
+            if batch.key().0 > horizon || self.guests_out.len() + n > GUEST_COMMANDS {
+                break;
+            }
+            let Ok(chunk) = self.commands.write_chunk_uninit(n) else {
+                break;
+            };
+            let cmds = batch.remove();
+            // A late one is applied as the next block begins.
+            (self.guests_out).extend(cmds.iter().map(|c| Reverse(c.at.max(now))));
+            released += chunk.fill_from_iter(cmds);
+        }
+        released
     }
 
     /// Frees returned voice starts, then releases held commands due within the lookahead, in
@@ -201,7 +399,7 @@ impl MixerController {
                 None => break,
             }
         }
-        released
+        released + self.pump_guests(horizon)
     }
 
     /// The due batches of stops that only batches of ramps are queued ahead of, in order. A
@@ -212,19 +410,9 @@ impl MixerController {
     fn overtaking_stops(&self, horizon: SampleTime) -> Vec<(SampleTime, u64)> {
         let mut stops = Vec::new();
         for (&key, cmds) in self.held.range(..=(horizon, u64::MAX)) {
-            if cmds
-                .iter()
-                .all(|c| matches!(c.kind, CommandKind::StopVoice { .. }))
-            {
+            if cmds.iter().all(|c| c.kind.is_stop()) {
                 stops.push(key);
-            } else if !cmds.iter().all(|c| {
-                matches!(
-                    c.kind,
-                    CommandKind::Ramp { .. }
-                        | CommandKind::RampSet { .. }
-                        | CommandKind::ShapedRamp(_)
-                )
-            }) {
+            } else if !cmds.iter().all(|c| c.kind.is_ramp()) {
                 break;
             }
         }
@@ -235,6 +423,11 @@ impl MixerController {
     /// or none. `None` if it does not fit (it stays held).
     fn release(&mut self, key: (SampleTime, u64)) -> Option<usize> {
         let n = self.held.get(&key)?.len();
+        // The guests' part of the queue is kept for them, as theirs is all they take.
+        let kept = GUEST_COMMANDS.saturating_sub(self.guests_out.len());
+        if self.commands.slots() < n.saturating_add(kept) {
+            return None;
+        }
         let chunk = self.commands.write_chunk_uninit(n).ok()?;
         let cmds = self.held.remove(&key)?;
         self.held_commands -= n;
@@ -250,7 +443,7 @@ impl MixerController {
         self.events.pop().ok()
     }
 
-    /// Frees voice starts (and their sources) and ramp lists the mixer has finished with. Returns
+    /// Frees voice starts (and their sources), effects and lists the mixer has finished with. Returns
     /// how many.
     pub fn collect_returns(&mut self) -> usize {
         let mut n = 0;
@@ -268,6 +461,12 @@ impl MixerController {
     /// Blocks that panicked and were replaced with silence. Non-zero = engine fault.
     pub fn faults(&self) -> u64 {
         self.shared.faults.load(Ordering::Relaxed)
+    }
+
+    /// Voices a [`CommandKind::StopShow`] cut that nothing had stopped before: the control thread
+    /// had lost track of them. Non-zero = engine fault.
+    pub fn stray_voices(&self) -> u64 {
+        self.shared.stray_voices.load(Ordering::Relaxed)
     }
 
     /// Voices dropped because their render faulted [`FAULT_LIMIT`] blocks within
@@ -338,7 +537,7 @@ impl MixerController {
     }
 
     /// Peak of each cue output of patch matrix `patch` since the last read: its bus as the cues
-    /// send it, before the matrix (its levels, crosspoints and device outputs). Fills `out[o]`
+    /// send it and its effects leave it, before the matrix (its levels, crosspoints and device outputs). Fills `out[o]`
     /// for cue output `o` up to the most rows the patch has ever mixed and returns how many it
     /// filled; the rest of `out` is left alone. Unknown patch: 0. Never blocks the audio thread;
     /// allocates nothing.

@@ -22,6 +22,18 @@ use openlab_core::protocol::*;
 use openlab_core::*;
 use proptest::prelude::*;
 
+/// The list ids the fixtures hold.
+fn list_id(n: u128) -> CueListId {
+    CueListId(uuid::Uuid::from_u128(n))
+}
+
+/// The common workspace, its list under the id the fixtures hold.
+fn workspace(cues: Vec<Cue>) -> Workspace {
+    let mut ws = common::workspace(cues);
+    ws.cue_lists[0].id = list_id(1);
+    ws
+}
+
 enum Sample {
     Client(ClientMessage),
     Server(Box<ServerMessage>),
@@ -91,6 +103,7 @@ fn snapshot() -> Snapshot {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
         workspace: workspace(vec![sample_cue(), {
             // A Fade that moves its target's first input level, the second left alone.
@@ -104,6 +117,7 @@ fn snapshot() -> Snapshot {
             cue: cue_id(10),
             state: WireCueState::Running,
             reason: None,
+            tailing: false,
         }],
         problems: vec![CueProblems {
             cue: cue_id(11),
@@ -114,7 +128,9 @@ fn snapshot() -> Snapshot {
             list: list(),
             cue: Some(cue_id(11)),
         }],
+        active_list: Some(list()),
         previewing: vec![cue_id(10)],
+        previews_fading: Vec::new(),
         played: vec![cue_id(10)],
         playlist_next: vec![PlaylistNextEntry {
             group: cue_id(12),
@@ -139,13 +155,46 @@ fn snapshot() -> Snapshot {
             audio_tracks: Vec::new(),
             audio_track: None,
         }],
+        auditioning: Vec::new(),
     }
+}
+
+/// A list's own settings, each other than a new list's.
+fn sample_list_settings() -> ListSettings {
+    let mut settings = ListSettings {
+        notes: "Fly cues".into(),
+        color: CueColor::Green,
+        flagged: true,
+        armed: false,
+        auto_load: true,
+        second_trigger: SecondTrigger::Panic,
+        second_trigger_on_release: true,
+        ..ListSettings::default()
+    };
+    settings.triggers.hotkey = Some(Hotkey {
+        key: "f5".into(),
+        modifiers: Modifiers::default(),
+    });
+    settings.triggers.hotkey_enabled = true;
+    settings.triggers.wall_clock.enabled = true;
+    settings.triggers.wall_clock.hours = 19;
+    settings.triggers.midi.enabled = true;
+    settings.triggers.timecode.enabled = true;
+    settings.fade_and_stop_others.enabled = true;
+    settings.duck_others.enabled = true;
+    settings
 }
 
 fn all_actions() -> Vec<(&'static str, TransportAction)> {
     let c = cue_id(10);
     vec![
-        ("go", TransportAction::Go { list: list() }),
+        (
+            "go",
+            TransportAction::Go {
+                list: list(),
+                audition: false,
+            },
+        ),
         ("panic", TransportAction::Panic),
         ("pause_all", TransportAction::PauseAll),
         ("resume_all", TransportAction::ResumeAll),
@@ -171,7 +220,13 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "playhead_previous",
             TransportAction::PlayheadPrevious { list: list() },
         ),
-        ("start", TransportAction::Start { cue: c }),
+        (
+            "start",
+            TransportAction::Start {
+                cue: c,
+                audition: false,
+            },
+        ),
         (
             "stop",
             TransportAction::Stop {
@@ -191,7 +246,13 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "trigger_released",
             TransportAction::TriggerReleased { cue: c },
         ),
-        ("preview", TransportAction::Preview { cue: c }),
+        (
+            "preview",
+            TransportAction::Preview {
+                cue: c,
+                audition: false,
+            },
+        ),
         (
             "stop_preview",
             TransportAction::StopPreview { cue: Some(c) },
@@ -205,6 +266,7 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             TransportAction::GoFrom {
                 list: list(),
                 cue: c,
+                audition: false,
             },
         ),
         // Start/Pause Selected: items in selection order, one scheduling time.
@@ -212,8 +274,14 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "batch",
             TransportAction::Batch {
                 actions: vec![
-                    TransportAction::Start { cue: c },
-                    TransportAction::Start { cue: cue_id(11) },
+                    TransportAction::Start {
+                        cue: c,
+                        audition: false,
+                    },
+                    TransportAction::Start {
+                        cue: cue_id(11),
+                        audition: false,
+                    },
                     TransportAction::Pause { cue: cue_id(12) },
                     TransportAction::Resume { cue: cue_id(13) },
                 ],
@@ -236,6 +304,29 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "playhead_previous_sequence",
             TransportAction::PlayheadPreviousSequence { list: list() },
         ),
+        ("start_list", TransportAction::StartList { list: list() }),
+        (
+            "list_trigger_released",
+            TransportAction::ListTriggerReleased { list: list() },
+        ),
+    ]
+}
+
+/// The four actions that can go to the audition outputs (PB-09), doing so.
+fn audition_actions() -> Vec<(&'static str, TransportAction)> {
+    let (list, cue, audition) = (list(), cue_id(10), true);
+    vec![
+        ("go", TransportAction::Go { list, audition }),
+        (
+            "go_from",
+            TransportAction::GoFrom {
+                list,
+                cue,
+                audition,
+            },
+        ),
+        ("start", TransportAction::Start { cue, audition }),
+        ("preview", TransportAction::Preview { cue, audition }),
     ]
 }
 
@@ -247,6 +338,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: None,
+                standby: None,
             },
         ),
         ("save", Request::Save),
@@ -271,6 +363,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: Some("0123456789abcdef".into()),
                 modified_ms: Some(1_700_000_000_000),
+                standby: None,
             },
         ),
         ("scan_recovery", Request::ScanRecovery),
@@ -555,7 +648,100 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 }),
             },
         ),
+        (
+            "set_timecode_input_override",
+            Request::SetTimecodeInputOverride { disabled: true },
+        ),
+        ("list_templates", Request::ListTemplates),
+        (
+            "save_template",
+            Request::SaveTemplate {
+                name: "Panto".into(),
+                replace: false,
+            },
+        ),
+        (
+            "new_from_template",
+            Request::NewFromTemplate {
+                name: Some("Panto".into()),
+            },
+        ),
+        (
+            "rename_template",
+            Request::RenameTemplate {
+                name: "Panto".into(),
+                new_name: "Panto 2027".into(),
+            },
+        ),
+        (
+            "delete_template",
+            Request::DeleteTemplate {
+                name: "Panto".into(),
+            },
+        ),
+        (
+            "set_default_template",
+            Request::SetDefaultTemplate {
+                name: Some("Panto".into()),
+            },
+        ),
+        ("collaboration", Request::Collaboration),
+        ("set_sharing", Request::SetSharing { on: true }),
+        (
+            "set_guest_rights",
+            Request::SetGuestRights {
+                key: collab_key(1),
+                rights: CollabRights {
+                    view: true,
+                    edit: true,
+                    control: false,
+                },
+            },
+        ),
+        ("forget_guest", Request::ForgetGuest { key: collab_key(1) }),
+        (
+            "join_show",
+            Request::JoinShow {
+                address: "192.0.2.10".into(),
+                code: CollabCode::parse("7KQ2M9XTB4"),
+                workspace: None,
+            },
+        ),
+        ("list_hosts", Request::ListHosts),
+        ("forget_host", Request::ForgetHost { key: collab_key(2) }),
+        (
+            "set_always_audition",
+            Request::SetAlwaysAudition { on: true },
+        ),
+        (
+            "set_audition_windows",
+            Request::SetAuditionWindows {
+                open: true,
+                every: false,
+            },
+        ),
     ]
+}
+
+fn collab_key(n: u8) -> CollabKey {
+    CollabKey::from_hash([n; 32])
+}
+
+/// A list on a cue, the active one, and one past its last.
+fn standby() -> Standby {
+    Standby {
+        playheads: vec![
+            PlayheadEntry {
+                list: list_id(1),
+                cue: Some(cue_id(2)),
+            },
+            PlayheadEntry {
+                list: list_id(2),
+                cue: None,
+            },
+        ],
+        active_list: Some(list_id(1)),
+    }
 }
 
 /// Requests with their flags set, beyond the one sample per type of [`all_requests`].
@@ -566,6 +752,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: Some(RecoveryChoice::Restore),
+                standby: None,
             },
         ),
         (
@@ -573,6 +760,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: Some(RecoveryChoice::Ignore),
+                standby: None,
             },
         ),
         (
@@ -581,6 +769,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: None,
                 modified_ms: None,
+                standby: None,
             },
         ),
         ("log_tail_max", Request::LogTail { max: Some(50) }),
@@ -634,6 +823,31 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 name: "USB Interface".into(),
                 channel: 2,
                 code: None,
+            },
+        ),
+        (
+            "join_show_again",
+            Request::JoinShow {
+                address: "booth.local:53101".into(),
+                code: None,
+                workspace: Some(workspace_id(7)),
+            },
+        ),
+        (
+            "open_standby",
+            Request::Open {
+                path: "/Users/sam/Shows/Hamlet.openlab".into(),
+                recovery: None,
+                standby: Some(standby()),
+            },
+        ),
+        (
+            "open_recovery_standby",
+            Request::OpenRecovery {
+                workspace_id: workspace_id(7),
+                path_hash: None,
+                modified_ms: None,
+                standby: Some(standby()),
             },
         ),
     ]
@@ -872,6 +1086,7 @@ fn fixtures() -> Vec<(String, Sample)> {
     let mut video = cue(
         15,
         CueKind::Video {
+            picture: Default::default(),
             media: Some(MediaRef::new("/Volumes/Show/Backdrop.mov")),
             stage: Some(openlab_core::StageId(uuid::Uuid::from_u128(1))),
             duration: None,
@@ -1290,6 +1505,85 @@ fn fixtures() -> Vec<(String, Sample)> {
             }),
         );
     }
+    // A cue's effects: the whole list, and one edit of every kind.
+    let effect_properties = std::iter::once((
+        "effects".to_owned(),
+        CueProperty::Effects {
+            list: Medium::Sound,
+            value: sample_effects(),
+        },
+    ))
+    .chain(
+        [
+            EffectEdit::Add {
+                index: 1,
+                effect: Effect::new(effect_id(3), EffectKind::Reverb),
+            },
+            EffectEdit::Remove { id: effect_id(1) },
+            EffectEdit::Move {
+                id: effect_id(1),
+                index: 1,
+            },
+            EffectEdit::SetOn {
+                id: effect_id(1),
+                value: false,
+            },
+            EffectEdit::SetParam {
+                id: effect_id(1),
+                param: "band_1.freq".into(),
+                value: ParamValue::Number(440.0),
+            },
+        ]
+        .map(|edit| {
+            (
+                format!("edit_effects_{}", tag(&edit)),
+                CueProperty::EditEffects {
+                    list: Medium::Sound,
+                    edit,
+                },
+            )
+        }),
+    );
+    // A picture's effects and blend mode (VID-10), and a Fade's tick of one of its numbers.
+    let picture_properties = [
+        (
+            "blend_mode".to_owned(),
+            CueProperty::BlendMode {
+                value: BlendMode::Multiply,
+            },
+        ),
+        (
+            "effects_picture".to_owned(),
+            CueProperty::Effects {
+                list: Medium::Picture,
+                value: vec![Effect::new(effect_id(1), EffectKind::Tint)].into(),
+            },
+        ),
+        (
+            "edit_effects_set_fade".to_owned(),
+            CueProperty::EditEffects {
+                list: Medium::Picture,
+                edit: EffectEdit::SetFade {
+                    id: effect_id(1),
+                    param: "brightness".into(),
+                    value: true,
+                },
+            },
+        ),
+    ];
+    for (name, property) in effect_properties.chain(picture_properties) {
+        add(
+            &format!("command_set_cue_{name}"),
+            client(ClientMessage::Command {
+                id: rid(3),
+                command: Box::new(Command::SetCueProperty {
+                    id: cue_id(10),
+                    property,
+                }),
+                coalesce: None,
+            }),
+        );
+    }
     for (name, command) in model_commands() {
         add(
             &format!("command_{name}"),
@@ -1373,6 +1667,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             doc: Some(DocId(3)),
             snapshot: Some(Box::new(snapshot())),
             workspaces: None,
+            effects: Some(Box::default()),
         }),
     );
     add(
@@ -1382,6 +1677,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             doc: None,
             snapshot: None,
             workspaces: Some(workspace_list()),
+            effects: None,
         }),
     );
     add(
@@ -1461,6 +1757,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stage: StageId(uuid::Uuid::from_u128(0x80)),
                     panicked: false,
                     monitor: true,
+                    audition_window: true,
                     grids: vec![
                         openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
                         openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
@@ -1474,6 +1771,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stage: StageId(uuid::Uuid::from_u128(0x81)),
                     panicked: true,
                     monitor: false,
+                    audition_window: false,
                     grids: vec![],
                     grid_shade: openlab_core::stage_link::GridShade::Dark,
                     grid_blends_off: false,
@@ -1526,6 +1824,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         ..cue(
                             12,
                             CueKind::Text {
+                                picture: Default::default(),
                                 stage: None,
                                 geometry: Default::default(),
                                 style: Box::new(TextStyle {
@@ -1549,6 +1848,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     index: 0,
                     timecode: Default::default(),
                     cart: None,
+                    settings: Default::default(),
                 },
                 Upsert::CueList {
                     id: list_id(2),
@@ -1560,6 +1860,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         rows: 4,
                         columns: 6,
                     }),
+                    settings: Box::new(sample_list_settings()),
                 },
                 Upsert::Patch {
                     index: 0,
@@ -1610,6 +1911,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
         }),
     );
@@ -1627,6 +1929,17 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: false,
                 live_fade_preview: true,
                 osc_capture: None,
+                always_audition: false,
+            },
+        }),
+    );
+    add(
+        "document_always_audition",
+        server(ServerMessage::Document {
+            document: DocumentState {
+                show_mode: true,
+                always_audition: true,
+                ..DocumentState::default()
             },
         }),
     );
@@ -1644,6 +1957,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: Some(3),
+                always_audition: false,
             },
         }),
     );
@@ -1651,6 +1965,144 @@ fn fixtures() -> Vec<(String, Sample)> {
         "osc_captured",
         server(ServerMessage::OscCaptured {
             address: "/btn/7".into(),
+        }),
+    );
+    add(
+        "collaboration",
+        server(ServerMessage::Collaboration {
+            state: Box::new(collaboration_sample()),
+        }),
+    );
+    add(
+        "result_collaboration",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Collaboration(Box::new(CollaborationState {
+                    error: Some("port 53100 is in use".into()),
+                    sharing: true,
+                    ..Default::default()
+                }))),
+            }),
+        }),
+    );
+    for (name, link) in [
+        ("remote_show", RemoteLink::Connected),
+        ("remote_show_retrying", RemoteLink::Retrying),
+        (
+            "remote_show_show_closed",
+            RemoteLink::Ended {
+                reason: RemoteEnd::ShowClosed,
+            },
+        ),
+        (
+            "remote_show_access_ended",
+            RemoteLink::Ended {
+                reason: RemoteEnd::AccessEnded,
+            },
+        ),
+        (
+            "remote_show_forgotten",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Forgotten,
+            },
+        ),
+        (
+            "remote_show_unreachable",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Unreachable,
+            },
+        ),
+        (
+            "remote_show_host_changed",
+            RemoteLink::Ended {
+                reason: RemoteEnd::HostChanged,
+            },
+        ),
+        (
+            "remote_show_other_version",
+            RemoteLink::Ended {
+                reason: RemoteEnd::OtherVersion,
+            },
+        ),
+        (
+            "remote_show_refused",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Refused,
+            },
+        ),
+        (
+            "remote_show_replaced",
+            RemoteLink::Ended {
+                reason: RemoteEnd::Replaced,
+            },
+        ),
+    ] {
+        add(
+            name,
+            server(ServerMessage::RemoteShow {
+                state: Box::new(RemoteShowState {
+                    host: "Booth".into(),
+                    address: "192.0.2.10".into(),
+                    rights: NEW_GUEST_RIGHTS,
+                    link,
+                }),
+            }),
+        );
+    }
+    add(
+        "result_shared_shows",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::SharedShows {
+                    shows: vec![SharedShow {
+                        workspace_id: workspace_id(7),
+                        name: "Hamlet".into(),
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_hosts",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Hosts {
+                    hosts: vec![CollabHost {
+                        key: collab_key(2),
+                        name: "Booth".into(),
+                        address: "192.0.2.10".into(),
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_outcome_unknown",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Error(ErrorBody::new(
+                ErrorCode::OutcomeUnknown,
+                "the link to the show computer dropped before it answered",
+            )),
+        }),
+    );
+    add(
+        "result_other_version",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Error(ErrorBody {
+                version: Some("0.2.0".into()),
+                ..ErrorBody::new(
+                    ErrorCode::OtherVersion,
+                    "the show computer has openLab 0.2.0, this one 0.1.0",
+                )
+            }),
         }),
     );
     add(
@@ -1729,7 +2181,20 @@ fn fixtures() -> Vec<(String, Sample)> {
                 show_mode: true,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
+        }),
+    );
+    add(
+        "runtime_state_tailing",
+        server(ServerMessage::Runtime {
+            seq: 43,
+            changes: vec![RuntimeChange::CueState {
+                cue: cue_id(10),
+                state: WireCueState::Idle,
+                reason: None,
+                tailing: true,
+            }],
         }),
     );
     add(
@@ -1741,11 +2206,13 @@ fn fixtures() -> Vec<(String, Sample)> {
                     cue: cue_id(10),
                     state: WireCueState::Broken,
                     reason: Some(WireBrokenReason::DeviceLost),
+                    tailing: false,
                 },
                 RuntimeChange::CueState {
                     cue: cue_id(11),
                     state: WireCueState::PreWaiting,
                     reason: None,
+                    tailing: false,
                 },
                 RuntimeChange::Problems {
                     cue: cue_id(10),
@@ -1771,10 +2238,17 @@ fn fixtures() -> Vec<(String, Sample)> {
                 RuntimeChange::Playhead {
                     list: list(),
                     cue: None,
+                    active: true,
+                },
+                RuntimeChange::Playhead {
+                    list: list_id(2),
+                    cue: Some(cue_id(10)),
+                    active: false,
                 },
                 RuntimeChange::Preview {
                     cue: cue_id(10),
                     active: true,
+                    fading: false,
                 },
                 RuntimeChange::Played {
                     cue: cue_id(10),
@@ -2421,6 +2895,27 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_acted",
+        server(ServerMessage::Result {
+            id: rid(66),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Acted {
+                    docs: vec![
+                        DocSeq {
+                            doc: DocId(0),
+                            seq: 42,
+                        },
+                        DocSeq {
+                            doc: DocId(2),
+                            seq: 7,
+                        },
+                    ],
+                }),
+            }),
+        }),
+    );
+    add(
         "result_sequence_span_unknown",
         server(ServerMessage::Result {
             id: rid(64),
@@ -2488,6 +2983,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         stage: StageId(uuid::Uuid::from_u128(0x80)),
                         panicked: false,
                         monitor: false,
+                        audition_window: false,
                         grids: vec![],
                         grid_shade: openlab_core::stage_link::GridShade::Dark,
                     }],
@@ -2702,6 +3198,40 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_templates",
+        server(ServerMessage::Result {
+            id: rid(49),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Templates(Box::new(TemplateList {
+                    templates: vec![
+                        TemplateEntry {
+                            name: "Panto".into(),
+                            valid: true,
+                        },
+                        TemplateEntry {
+                            name: "Tour".into(),
+                            valid: false,
+                        },
+                    ],
+                    default: Some("Panto".into()),
+                    folder: "/Users/sam/Library/Application Support/openLab/Templates".into(),
+                    warning: Some("only the first 200 templates are listed".into()),
+                }))),
+            }),
+        }),
+    );
+    add(
+        "result_already_exists",
+        server(ServerMessage::Result {
+            id: rid(51),
+            outcome: Outcome::Error(ErrorBody::new(
+                ErrorCode::AlreadyExists,
+                "there is a template called Panto already",
+            )),
+        }),
+    );
+    add(
         "result_not_found",
         server(ServerMessage::Result {
             id: rid(50),
@@ -2733,6 +3263,32 @@ fn fixtures() -> Vec<(String, Sample)> {
 }
 
 /// Two open workspaces, a saved one with unsaved edits and an untitled one.
+fn collaboration_sample() -> CollaborationState {
+    CollaborationState {
+        sharing: true,
+        addresses: vec!["192.0.2.10".into(), "booth.local".into()],
+        error: None,
+        code: Some(JoinCode {
+            code: CollabCode::parse("7KQ2M9XTB4").unwrap(),
+            expires_in: 540,
+        }),
+        guests: vec![
+            GuestEntry {
+                key: collab_key(1),
+                name: "Front of house".into(),
+                rights: CollabRights::ALL,
+                address: Some("192.0.2.20".into()),
+            },
+            GuestEntry {
+                key: collab_key(3),
+                name: "Stage manager".into(),
+                rights: NEW_GUEST_RIGHTS,
+                address: None,
+            },
+        ],
+    }
+}
+
 fn workspace_list() -> Vec<WorkspaceInfo> {
     vec![
         WorkspaceInfo {
@@ -2742,6 +3298,8 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             path_hash: Some("0123456789abcdef".into()),
+            from_template: false,
+            host: None,
         },
         WorkspaceInfo {
             doc: DocId(3),
@@ -2750,6 +3308,19 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            from_template: true,
+            host: None,
+        },
+        // Another computer's show, joined from here.
+        WorkspaceInfo {
+            doc: DocId(5),
+            workspace_id: workspace_id(9),
+            name: "Lear".into(),
+            path: None,
+            dirty: false,
+            path_hash: None,
+            from_template: false,
+            host: Some("Booth".into()),
         },
     ]
 }
@@ -3073,14 +3644,16 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Seek { .. }
             | TransportAction::Reset { .. }
             | TransportAction::TriggerReleased { .. }
+            | TransportAction::StartList { .. }
+            | TransportAction::ListTriggerReleased { .. }
             | TransportAction::RevertFade { .. }
             | TransportAction::Preview { .. }
             | TransportAction::StopPreview { .. }
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 54);
+    assert_eq!(all_actions().len(), 30);
+    assert_eq!(all_requests().len(), 70);
 }
 
 #[test]
@@ -3127,6 +3700,86 @@ fn unknown_fields_are_ignored_and_unknown_types_refused() {
         decode_client(r#"{"type":"request","id":1,"request":{"type":"format_disk"}}"#),
         Err(ProtocolError::Malformed(_))
     ));
+}
+
+/// An app reads every message as it is; one with a value from another version is read without that value
+/// alone, which is told; one that is no message, or whose lost part would leave the show wrong, is not.
+#[test]
+fn an_app_leaves_out_only_what_it_does_not_know() {
+    // Each golden message with something unknown beside it is the golden message, taken apart and all.
+    for (name, sample) in fixtures() {
+        let Sample::Server(expected) = sample else {
+            continue;
+        };
+        let text = encode_server(&expected).unwrap();
+        assert_eq!(
+            decode_server_known(&text).unwrap(),
+            (*expected.clone(), Vec::new()),
+            "{name}"
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for list in ["changes", "warnings", "waits", "items", "displays"] {
+            if let Some(all) = value.get_mut(list).and_then(|l| l.as_array_mut()) {
+                all.insert(
+                    0,
+                    serde_json::json!({ "type": "beam", "state": "hovering" }),
+                );
+                let (read, left) = decode_server_known(&value.to_string()).unwrap();
+                assert_eq!(read, *expected, "{name}");
+                assert_eq!(left, [r#"type "beam", state "hovering""#], "{name}");
+                break;
+            }
+        }
+    }
+    let id = "00000000-0000-0000-0000-00000000000a";
+    let read = |text: &str| decode_server_known(text).map(|(message, left)| (message, left.len()));
+    // A step this version has no name for costs its name; a setting, that setting.
+    let document = r#"{"type":"document","document":{"path":null,"dirty":true,"can_undo":true,
+        "can_redo":false,"undo_name":"bend_beam"}}"#;
+    let Ok((ServerMessage::Document { document }, 1)) = read(document) else {
+        panic!("{document}");
+    };
+    assert!(document.can_undo && document.undo_name.is_none());
+    // A cue of an unknown kind and colour in a group of an unknown mode keeps its place, name and wait.
+    let made = |n: u128, kind: serde_json::Value| {
+        let mut made = serde_json::to_value(cue(n, CueKind::Memo)).unwrap();
+        made["kind"] = kind;
+        made
+    };
+    let mut odd = made(11, serde_json::json!({ "type": "hologram" }));
+    odd["name"] = "Beam".into();
+    odd["pre_wait"] = 2.0.into();
+    odd["color"] = "octarine".into();
+    let group = made(
+        10,
+        serde_json::json!({ "type": "group", "mode": { "type": "orbit" }, "children": [odd] }),
+    );
+    let text = serde_json::json!({ "type": "model_changed", "revision": 2, "deletes": [], "upserts": [
+        { "type": "cue", "list": id, "parent": null, "index": 0, "cue": group }
+    ]});
+    let Ok((ServerMessage::ModelChanged { upserts, .. }, 3)) = read(&text.to_string()) else {
+        panic!("{:?}", read(&text.to_string()));
+    };
+    let Upsert::Cue { cue, .. } = &upserts[0] else {
+        panic!("{upserts:?}");
+    };
+    let CueKind::Group { children, .. } = &cue.kind else {
+        panic!("{cue:?}");
+    };
+    let child = &children[0];
+    assert_eq!(
+        (child.name.as_str(), child.pre_wait, &child.kind),
+        ("Beam", 2.0, &CueKind::Memo)
+    );
+    for refused in [
+        r#"{"type":"model_changed","revision":2,"upserts":[{"type":"beam"}],"deletes":[]}"#,
+        r#"{"type":"runtime","seq":"one","changes":[]}"#,
+        r#"{"type":"beam"}"#,
+        r#"{"type":"runtime""#,
+        "[]",
+    ] {
+        assert!(read(refused).is_err(), "{refused}");
+    }
 }
 
 /// Protocol 4 has no output delay (QLab 5 has none): the old patch property is refused, and a
@@ -3290,7 +3943,7 @@ fn malformed_input_is_an_error_never_a_panic() {
             &text[..text.len().min(120)]
         );
         // A client frame is never a valid server frame either way round, and must not panic.
-        let _ = decode_server(text);
+        let _ = decode_server_known(text);
     }
     // A load time may be negative (back from the end) but never not-a-number or infinite.
     assert!(
@@ -3369,6 +4022,50 @@ fn a_waveform_request_out_of_range_is_bad_request() {
     assert!(wave(0.0, 2.0, MAX_WAVEFORM_BUCKETS).is_ok());
     // JSON has no infinity; a huge number is finite and accepted (the engine clamps to the file).
     assert!(wave(0.0, 1e300, 1).is_ok());
+}
+
+/// Both requests that open a show take where at most so many lists stood, and a frame of that many fits.
+#[test]
+fn an_open_with_more_lists_than_the_limit_is_bad_request() {
+    let with = |lists: usize| Standby {
+        playheads: (0..lists as u128)
+            .map(|n| PlayheadEntry {
+                list: list_id(n),
+                cue: Some(cue_id(n)),
+            })
+            .collect(),
+        active_list: None,
+    };
+    let requests = |lists: usize| {
+        [
+            Request::Open {
+                path: "/Users/sam/Shows/Hamlet.openlab".into(),
+                recovery: None,
+                standby: Some(with(lists)),
+            },
+            Request::OpenRecovery {
+                workspace_id: workspace_id(7),
+                path_hash: None,
+                modified_ms: None,
+                standby: Some(with(lists)),
+            },
+        ]
+    };
+    for request in requests(MAX_STANDBY_LISTS) {
+        let id = rid(1);
+        assert!(encode_client(&ClientMessage::Request { id, request }).is_ok());
+    }
+    for request in requests(MAX_STANDBY_LISTS + 1) {
+        // Past `encode_client`, as a hostile peer would write it.
+        let id = rid(1);
+        let text = serde_json::to_string(&ClientMessage::Request { id, request }).unwrap();
+        assert_eq!(
+            decode_client(&text),
+            Err(ProtocolError::OutOfRange {
+                field: "request.standby.playheads"
+            })
+        );
+    }
 }
 
 /// Test support: an `advance` beyond `MAX_ADVANCE_FRAMES` is refused at decode (a stepped
@@ -3567,7 +4264,10 @@ fn a_batch_is_refused_whole_unless_well_formed() {
         decode_client(&text)
     };
     let field = |field| Err(ProtocolError::OutOfRange { field });
-    let start = |n| TransportAction::Start { cue: cue_id(n) };
+    let start = |n| TransportAction::Start {
+        cue: cue_id(n),
+        audition: false,
+    };
     assert_eq!(batch(vec![]), field("transport.batch.actions"));
     assert_eq!(
         batch((0..=MAX_BATCH_ACTIONS as u128).map(start).collect()),
@@ -3586,7 +4286,10 @@ fn a_batch_is_refused_whole_unless_well_formed() {
         field("transport.batch.actions.cue")
     );
     for not_per_cue in [
-        TransportAction::Go { list: list() },
+        TransportAction::Go {
+            list: list(),
+            audition: false,
+        },
         TransportAction::Panic,
         TransportAction::StopAll,
         TransportAction::PauseAll,
@@ -3635,7 +4338,10 @@ fn a_batch_is_refused_whole_unless_well_formed() {
             position: 1.5,
         },
         TransportAction::Reset { cue: cue_id(8) },
-        TransportAction::Preview { cue: cue_id(9) },
+        TransportAction::Preview {
+            cue: cue_id(9),
+            audition: false,
+        },
         TransportAction::StopPreview {
             cue: Some(cue_id(10)),
         },
@@ -3957,7 +4663,8 @@ fn engine_actions_map_to_runtime_changes() {
         Some(RuntimeChange::CueState {
             cue: c,
             state: WireCueState::PostWaiting,
-            reason: None
+            reason: None,
+            tailing: false,
         })
     );
     assert_eq!(
@@ -3967,7 +4674,8 @@ fn engine_actions_map_to_runtime_changes() {
         }),
         Some(RuntimeChange::Playhead {
             list: list(),
-            cue: None
+            cue: None,
+            active: false
         })
     );
     assert_eq!(
@@ -3978,7 +4686,16 @@ fn engine_actions_map_to_runtime_changes() {
         }),
         Some(RuntimeChange::Preview {
             cue: c,
-            active: true
+            active: true,
+            fading: false,
+        })
+    );
+    assert_eq!(
+        map(Action::PreviewFading { cue: c, at: 0 }),
+        Some(RuntimeChange::Preview {
+            cue: c,
+            active: true,
+            fading: true,
         })
     );
     assert_eq!(
@@ -3999,6 +4716,20 @@ fn engine_actions_map_to_runtime_changes() {
         Some(RuntimeChange::PlaylistNext {
             group: c,
             cue: None
+        })
+    );
+    // The state goes with it, as the clients keep one entry a cue.
+    assert_eq!(
+        map(Action::TailChanged {
+            cue: c,
+            tailing: true,
+            at: 0
+        }),
+        Some(RuntimeChange::CueState {
+            cue: c,
+            state: engine.state(c).into(),
+            reason: None,
+            tailing: true,
         })
     );
     assert_eq!(
@@ -4123,7 +4854,7 @@ fn assert_covered(what: &str, seen: impl Iterator<Item = usize>, count: usize) {
 // Each `*_idx` is an exhaustive match: a new variant stops compiling here until it is given
 // the next index and bumped in its `*_COUNT`, and the coverage tests then want a sample for it.
 
-const ENGINE_WARNING_COUNT: usize = 16;
+const ENGINE_WARNING_COUNT: usize = 20;
 fn engine_warning_idx(w: &EngineWarning) -> usize {
     match w {
         EngineWarning::UnknownList { .. } => 0,
@@ -4142,6 +4873,10 @@ fn engine_warning_idx(w: &EngineWarning) -> usize {
         EngineWarning::PreviewIgnored { .. } => 13,
         EngineWarning::PreviewFailed { .. } => 14,
         EngineWarning::DevampIgnored { .. } => 15,
+        EngineWarning::AuditionInShow { .. } => 16,
+        EngineWarning::AuditionOutputUnusable { .. } => 17,
+        EngineWarning::AuditionFailed { .. } => 18,
+        EngineWarning::AuditionRefused { .. } => 19,
     }
 }
 
@@ -4169,7 +4904,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 36;
+const ENGINE_PROBLEM_COUNT: usize = 37;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -4208,6 +4943,7 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::InputPatchMissing { .. } => 33,
         CueProblem::InputUnavailable { .. } => 34,
         CueProblem::InputChannelsMissing { .. } => 35,
+        CueProblem::EffectMissing { .. } => 36,
     }
 }
 
@@ -4249,6 +4985,7 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::InputPatchMissing { .. } => 33,
         WireProblem::InputUnavailable { .. } => 34,
         WireProblem::InputChannelsMissing { .. } => 35,
+        WireProblem::EffectMissing { .. } => 36,
     }
 }
 
@@ -4318,7 +5055,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 17;
+const ERROR_CODE_COUNT: usize = 32;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -4338,6 +5075,21 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::QlabTooOld => 14,
         ErrorCode::QlabTooNew => 15,
         ErrorCode::ShowFileTooNew => 16,
+        ErrorCode::AlreadyExists => 17,
+        ErrorCode::HostOnly => 18,
+        ErrorCode::NoAccess => 19,
+        ErrorCode::NeedsEdit => 20,
+        ErrorCode::NeedsControl => 21,
+        ErrorCode::ShowModeViewOnly => 22,
+        ErrorCode::TooLate => 23,
+        ErrorCode::FileOutsideShow => 24,
+        ErrorCode::HostUnreachable => 25,
+        ErrorCode::WrongCode => 26,
+        ErrorCode::CodeNeeded => 27,
+        ErrorCode::JoinLocked => 28,
+        ErrorCode::HostChanged => 29,
+        ErrorCode::OtherVersion => 30,
+        ErrorCode::OutcomeUnknown => 31,
     }
 }
 
@@ -4456,6 +5208,78 @@ fn warning_table() -> Vec<(EngineWarning, WireWarning)> {
     ]
 }
 
+/// The engine's warnings about auditions, which go as notices: a client that does not know their
+/// codes shows their text.
+fn audition_notices() -> Vec<(EngineWarning, WireWarning)> {
+    let (c, t, _) = ids();
+    let notice = |code: &str, message: &str, patch| WireWarning::Notice {
+        code: code.into(),
+        message: message.into(),
+        cue: Some(c),
+        device: None,
+        patch,
+        count: None,
+    };
+    let patch = patch_id(1);
+    let missing = CueProblem::DeviceUnavailable {
+        patch,
+        resolution: PatchResolution::DeviceMissing {
+            device: "Phones".into(),
+        },
+    };
+    let unusable = format!("not auditioned, and not sent to the show's output: {missing}");
+    vec![
+        (
+            EngineWarning::AuditionInShow { cue: c, by: None },
+            notice(
+                "audition_in_show",
+                "not auditioned: it is playing in the show",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionInShow {
+                cue: c,
+                by: Some(t),
+            },
+            notice(
+                "audition_in_show",
+                "an auditioned cue left it as it is: it is playing in the show",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionOutputUnusable {
+                cue: c,
+                problem: missing,
+            },
+            notice("audition_output_unusable", &unusable, Some(patch)),
+        ),
+        (
+            EngineWarning::AuditionFailed {
+                cue: c,
+                reason: BrokenReason::DeviceLost,
+            },
+            notice(
+                "audition_failed",
+                "its audition ended: its audio device was lost",
+                None,
+            ),
+        ),
+        (
+            EngineWarning::AuditionRefused {
+                cue: c,
+                why: AuditionLimit::Room,
+            },
+            notice(
+                "audition_failed",
+                "not auditioned: too many cues are being auditioned at once",
+                None,
+            ),
+        ),
+    ]
+}
+
 /// One of every wire warning (reasons vary in the dedicated fixtures).
 fn all_warnings() -> Vec<WireWarning> {
     let (c, _, l) = ids();
@@ -4524,6 +5348,7 @@ fn resolution_table() -> Vec<(PatchResolution, WireResolution)> {
 
 fn problem_table() -> Vec<(CueProblem, WireProblem)> {
     let (_, t, _) = ids();
+    let effect = EffectId(uuid::Uuid::from_u128(7));
     let media = || MediaRef::new("audio/storm.wav");
     let resolution = PatchResolution::OutputCountMismatch {
         mapped: 2,
@@ -4541,6 +5366,16 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             WireProblem::TargetWrongKind { target: t },
         ),
         (CueProblem::NothingToFade, WireProblem::NothingToFade),
+        (
+            CueProblem::EffectMissing {
+                list: Medium::Sound,
+                effect,
+            },
+            WireProblem::EffectMissing {
+                list: Medium::Sound,
+                effect,
+            },
+        ),
         (CueProblem::PathTooShort, WireProblem::PathTooShort),
         (
             CueProblem::MissingFont {
@@ -4780,6 +5615,21 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::QlabTooOld,
         ErrorCode::QlabTooNew,
         ErrorCode::ShowFileTooNew,
+        ErrorCode::AlreadyExists,
+        ErrorCode::HostOnly,
+        ErrorCode::NoAccess,
+        ErrorCode::NeedsEdit,
+        ErrorCode::NeedsControl,
+        ErrorCode::ShowModeViewOnly,
+        ErrorCode::TooLate,
+        ErrorCode::FileOutsideShow,
+        ErrorCode::HostUnreachable,
+        ErrorCode::WrongCode,
+        ErrorCode::CodeNeeded,
+        ErrorCode::JoinLocked,
+        ErrorCode::HostChanged,
+        ErrorCode::OtherVersion,
+        ErrorCode::OutcomeUnknown,
     ]
 }
 
@@ -5010,6 +5860,7 @@ fn status_sample() -> SystemStatus {
         log_seq: 42,
         network_output_disabled: false,
         timecode_output_disabled: false,
+        timecode_input_disabled: false,
     }
 }
 
@@ -5029,6 +5880,54 @@ fn runtime(changes: Vec<RuntimeChange>) -> Sample {
 /// One fixture per variant (and per reason) of the nested enums Swift must decode.
 fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     let (c, _, l) = ids();
+    let every = Request::SetAuditionWindows {
+        open: true,
+        every: true,
+    };
+    add(
+        "request_set_audition_windows_every",
+        client(request(310, every)),
+    );
+    for (n, (name, action)) in audition_actions().into_iter().enumerate() {
+        let name = format!("transport_{name}_audition");
+        add(&name, client(transport(300 + n as u64, action)));
+    }
+    add(
+        "runtime_auditioning",
+        runtime(vec![
+            RuntimeChange::Auditioning {
+                cue: c,
+                active: true,
+            },
+            RuntimeChange::Auditioning {
+                cue: cue_id(11),
+                active: false,
+            },
+        ]),
+    );
+    add(
+        "runtime_preview_fading",
+        runtime(vec![RuntimeChange::Preview {
+            cue: cue_id(10),
+            active: true,
+            fading: true,
+        }]),
+    );
+    let mut auditioning = snapshot();
+    auditioning.auditioning = vec![c];
+    auditioning.previews_fading = vec![cue_id(10)];
+    auditioning.workspace.settings.audition = AuditionOutputs {
+        audio: AuditionOutput::Patch(patch_id(1)),
+        video: AuditionVideo::Window,
+        network: AuditionOutput::Unchanged,
+        ..AuditionOutputs::default()
+    };
+    add(
+        "snapshot_auditioning",
+        server(ServerMessage::Snapshot {
+            snapshot: Box::new(auditioning),
+        }),
+    );
     let warnings = |w: WireWarning| server(ServerMessage::Warnings { warnings: vec![w] });
     for w in all_warnings() {
         if !matches!(
@@ -5098,6 +5997,16 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             );
         }
     }
+    add(
+        "runtime_problem_effect_missing_picture",
+        runtime(vec![RuntimeChange::Problems {
+            cue: c,
+            problems: vec![WireProblem::EffectMissing {
+                list: Medium::Picture,
+                effect: EffectId(uuid::Uuid::from_u128(7)),
+            }],
+        }]),
+    );
     for (_, resolution) in resolution_table() {
         let name = format!("runtime_problem_device_unavailable_{}", tag(&resolution));
         let problem = WireProblem::DeviceUnavailable {
@@ -5120,6 +6029,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
                 cue: c,
                 state,
                 reason: None,
+                tailing: false,
             }]),
         );
     }
@@ -5129,6 +6039,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             cue: c,
             state: WireCueState::Broken,
             reason: Some(reason),
+            tailing: false,
         };
         add(&name, runtime(vec![change]));
     }
@@ -5139,6 +6050,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             cue: c,
             state: WireCueState::Paused,
             reason: Some(WireBrokenReason::DeviceLost),
+            tailing: false,
         }]),
     );
     for code in all_error_codes() {
@@ -5384,11 +6296,61 @@ fn model_commands() -> Vec<(String, Command)> {
                 rights: OscRights::NONE,
             },
         ),
+        (
+            "set_cue_list_property",
+            Command::SetCueListProperty {
+                id: list_id(5),
+                property: CueProperty::Triggers {
+                    value: sample_list_settings().triggers,
+                },
+            },
+        ),
     ]
     .into_iter()
     .map(|(name, command)| (name.to_owned(), command))
     .chain(property_commands())
     .collect()
+}
+
+fn effect_id(n: u128) -> EffectId {
+    EffectId(uuid::Uuid::from_u128(n))
+}
+
+/// One of openLab's own and a plug-in, which it does not have.
+fn sample_effects() -> Effects {
+    let plugin = serde_json::json!({
+        "id": effect_id(2), "on": false, "kind": "plugin",
+        "params": {
+            "format": "vst3", "identifier": "ABCDEF", "name": "Room", "state": "c3RhdGU=",
+        },
+    });
+    let mut effects = vec![Effect::new(effect_id(1), EffectKind::Eq)];
+    effects.push(serde_json::from_value(plugin).unwrap());
+    effects.into()
+}
+
+/// Every row of the audition outputs, with each shape its value has.
+fn audition_rows() -> Vec<AuditionRow> {
+    vec![
+        AuditionRow::Audio {
+            value: AuditionOutput::Patch(patch_id(1)),
+        },
+        AuditionRow::Video {
+            value: AuditionVideo::Stage(sample_stage().id),
+        },
+        AuditionRow::Midi {
+            value: AuditionOutput::None,
+        },
+        AuditionRow::Timecode {
+            value: AuditionOutput::Unchanged,
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Patch(net_id(1)),
+        },
+        AuditionRow::PatchCues {
+            value: AuditionPatchCues::Unchanged,
+        },
+    ]
 }
 
 /// One sample of every tagged variant of the setting and property enums, named by its tag.
@@ -5523,7 +6485,20 @@ fn property_commands() -> Vec<(String, Command)> {
                 level_db: -3.0,
                 mute: true,
                 solo: true,
+                chain: Default::default(),
             }],
+        },
+        PatchProperty::Effects {
+            at: PatchPlace::Output { output: 1 },
+            value: sample_effects(),
+        },
+        PatchProperty::EditEffects {
+            at: PatchPlace::DeviceOutput { device_output: 3 },
+            edit: EffectEdit::Remove { id: effect_id(1) },
+        },
+        PatchProperty::Channels {
+            at: PatchPlace::Output { output: 0 },
+            value: 2,
         },
     ];
     let network = [
@@ -5542,6 +6517,11 @@ fn property_commands() -> Vec<(String, Command)> {
         },
     ];
     let mut out = Vec::new();
+    out.extend(audition_rows().into_iter().map(|row| {
+        let setting = WorkspaceSetting::Audition { row };
+        let name = format!("set_workspace_setting_audition_{}", row.name());
+        (name, Command::SetWorkspaceSetting { setting })
+    }));
     for setting in settings {
         out.push((
             format!("set_workspace_setting_{}", tag(&setting)),
@@ -5799,7 +6779,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 42;
+const MODEL_COMMAND_COUNT: usize = 43;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5859,6 +6839,7 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::SetCueListTimecode { .. } => 39,
         Command::AddCart { .. } => 40,
         Command::SetCartGrid { .. } => 41,
+        Command::SetCueListProperty { .. } => 42,
     })
 }
 
@@ -5988,9 +6969,15 @@ fn every_engine_warning_maps_to_its_wire_form() {
     let table = warning_table();
     assert_covered(
         "EngineWarning",
-        table.iter().map(|(e, _)| engine_warning_idx(e)),
+        table
+            .iter()
+            .chain(&audition_notices())
+            .map(|(e, _)| engine_warning_idx(e)),
         ENGINE_WARNING_COUNT,
     );
+    for (engine, wire) in audition_notices() {
+        assert_eq!(WireWarning::from_engine(&engine, rate), wire, "{engine:?}");
+    }
     for (engine, wire) in &table {
         assert_eq!(&WireWarning::from_engine(engine, rate), wire, "{engine:?}");
         // The wire form keeps the engine's variant name as its tag (snake case).
@@ -6094,6 +7081,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
                 cue: c,
                 state,
                 reason: Some(wire),
+                tailing: false,
             }),
             "{changes:?}"
         );
@@ -6112,6 +7100,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
                     cue: c,
                     state: WireCueState::Paused,
                     reason: None,
+                    tailing: false,
                 }),
                 "{changes:?}"
             );
@@ -6140,7 +7129,8 @@ fn a_broken_state_change_carries_the_engines_reason() {
         vec![RuntimeChange::CueState {
             cue: c,
             state: WireCueState::Broken,
-            reason: None
+            reason: None,
+            tailing: false,
         }]
     );
     // A reason is only ever attached to a broken state.
@@ -6154,7 +7144,8 @@ fn a_broken_state_change_carries_the_engines_reason() {
         Some(RuntimeChange::CueState {
             cue: c,
             state: WireCueState::Running,
-            reason: None
+            reason: None,
+            tailing: false,
         })
     );
 }
@@ -6190,7 +7181,8 @@ fn arb_abs_path() -> impl Strategy<Value = String> {
 
 fn arb_action() -> impl Strategy<Value = TransportAction> {
     prop_oneof![
-        arb_list().prop_map(|list| TransportAction::Go { list }),
+        (arb_list(), any::<bool>())
+            .prop_map(|(list, audition)| TransportAction::Go { list, audition }),
         Just(TransportAction::Panic),
         Just(TransportAction::PauseAll),
         Just(TransportAction::ResumeAll),
@@ -6203,7 +7195,10 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         arb_list().prop_map(|list| TransportAction::PlayheadNextSequence { list }),
         arb_list().prop_map(|list| TransportAction::PlayheadPreviousSequence { list }),
         arb_list().prop_map(|list| TransportAction::PlayheadPrevious { list }),
-        arb_cue().prop_map(|cue| TransportAction::Start { cue }),
+        arb_list().prop_map(|list| TransportAction::StartList { list }),
+        arb_list().prop_map(|list| TransportAction::ListTriggerReleased { list }),
+        (arb_cue(), any::<bool>())
+            .prop_map(|(cue, audition)| TransportAction::Start { cue, audition }),
         (arb_cue(), proptest::option::of(arb_time())).prop_map(|(cue, d)| TransportAction::Stop {
             cue,
             fade_out: d.map(|duration| FadeSpec {
@@ -6213,7 +7208,13 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         }),
         arb_cue().prop_map(|cue| TransportAction::HardStop { cue }),
         arb_cue().prop_map(|cue| TransportAction::PanicCue { cue }),
-        (arb_list(), arb_cue()).prop_map(|(list, cue)| TransportAction::GoFrom { list, cue }),
+        (arb_list(), arb_cue(), any::<bool>()).prop_map(|(list, cue, audition)| {
+            TransportAction::GoFrom {
+                list,
+                cue,
+                audition,
+            }
+        }),
         Just(TransportAction::StopAll),
         Just(TransportAction::HardStopAll),
         arb_cue().prop_map(|cue| TransportAction::Pause { cue }),
@@ -6223,7 +7224,8 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         arb_cue().prop_map(|cue| TransportAction::Reset { cue }),
         arb_cue().prop_map(|cue| TransportAction::TriggerReleased { cue }),
         arb_cue().prop_map(|cue| TransportAction::RevertFade { cue }),
-        arb_cue().prop_map(|cue| TransportAction::Preview { cue }),
+        (arb_cue(), any::<bool>())
+            .prop_map(|(cue, audition)| TransportAction::Preview { cue, audition }),
         proptest::option::of(arb_cue()).prop_map(|cue| TransportAction::StopPreview { cue }),
         // Distinct cues: a batch naming one twice is refused by design.
         (
@@ -6234,13 +7236,33 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
                 actions: cues
                     .into_iter()
                     .map(|n| match n % 3 {
-                        0 => TransportAction::Start { cue: cue_id(n) },
+                        0 => TransportAction::Start {
+                            cue: cue_id(n),
+                            audition: false
+                        },
                         1 => TransportAction::Load { cue: cue_id(n), at },
                         _ => TransportAction::HardStop { cue: cue_id(n) },
                     })
                     .collect(),
             }),
     ]
+}
+
+fn arb_standby() -> impl Strategy<Value = Standby> {
+    (
+        prop::collection::vec((any::<u128>(), proptest::option::of(any::<u128>())), 0..4),
+        proptest::option::of(any::<u128>()),
+    )
+        .prop_map(|(heads, active)| Standby {
+            playheads: heads
+                .into_iter()
+                .map(|(list, cue)| PlayheadEntry {
+                    list: list_id(list),
+                    cue: cue.map(cue_id),
+                })
+                .collect(),
+            active_list: active.map(list_id),
+        })
 }
 
 fn arb_request() -> impl Strategy<Value = Request> {
@@ -6251,22 +7273,37 @@ fn arb_request() -> impl Strategy<Value = Request> {
             proptest::option::of(prop_oneof![
                 Just(RecoveryChoice::Restore),
                 Just(RecoveryChoice::Ignore)
-            ])
+            ]),
+            proptest::option::of(arb_standby())
         )
-            .prop_map(|(path, recovery)| Request::Open { path, recovery }),
+            .prop_map(|(path, recovery, standby)| Request::Open {
+                path,
+                recovery,
+                standby
+            }),
         (
             any::<u128>(),
             proptest::option::of("[0-9a-f]{16}"),
             proptest::option::of(any::<i64>()),
+            proptest::option::of(arb_standby()),
         )
-            .prop_map(|(id, path_hash, modified_ms)| {
+            .prop_map(|(id, path_hash, modified_ms, standby)| {
                 Request::OpenRecovery {
                     workspace_id: workspace_id(id),
                     path_hash,
                     modified_ms,
+                    standby,
                 }
             }),
         Just(Request::ScanRecovery),
+        Just(Request::ListTemplates),
+        (".{0,12}", any::<bool>())
+            .prop_map(|(name, replace)| Request::SaveTemplate { name, replace }),
+        proptest::option::of(".{0,12}").prop_map(|name| Request::NewFromTemplate { name }),
+        (".{0,12}", ".{0,12}")
+            .prop_map(|(name, new_name)| Request::RenameTemplate { name, new_name }),
+        ".{0,12}".prop_map(|name| Request::DeleteTemplate { name }),
+        proptest::option::of(".{0,12}").prop_map(|name| Request::SetDefaultTemplate { name }),
         (
             any::<u128>(),
             proptest::option::of("[0-9a-f]{16}"),
@@ -6289,6 +7326,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         Just(Request::ListMidiDevices),
         Just(Request::ListInputDevices),
         any::<bool>().prop_map(|on| Request::SetMidiCapture { on }),
+        any::<bool>().prop_map(|disabled| Request::SetTimecodeInputOverride { disabled }),
         any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
             midi: Default::default(),
             network_disabled,
@@ -6312,6 +7350,31 @@ fn arb_request() -> impl Strategy<Value = Request> {
             }),
         Just(Request::OscState),
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
+        Just(Request::Collaboration),
+        Just(Request::ListHosts),
+        any::<bool>().prop_map(|on| Request::SetSharing { on }),
+        (any::<u8>(), any::<bool>(), any::<bool>()).prop_map(|(k, edit, control)| {
+            Request::SetGuestRights {
+                key: collab_key(k),
+                rights: CollabRights {
+                    view: true,
+                    edit,
+                    control,
+                },
+            }
+        }),
+        any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
+        any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
+        (
+            "[a-z0-9.-]{1,20}(:[1-9][0-9]{0,3})?",
+            proptest::option::of(any::<[u8; 10]>()),
+            proptest::option::of(any::<u128>()),
+        )
+            .prop_map(|(address, code, id)| Request::JoinShow {
+                address,
+                code: code.map(CollabCode::from_random),
+                workspace: id.map(workspace_id),
+            }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),
         any::<u128>().prop_map(|c| Request::SequenceSpan {
@@ -6336,6 +7399,8 @@ fn arb_request() -> impl Strategy<Value = Request> {
             .prop_map(|(device, frames)| Request::SetBufferSize { device, frames }),
         any::<bool>().prop_map(|on| Request::SetShowMode { on }),
         any::<bool>().prop_map(|on| Request::SetLiveFadePreview { on }),
+        any::<bool>().prop_map(|on| Request::SetAlwaysAudition { on }),
+        any::<(bool, bool)>().prop_map(|(open, every)| Request::SetAuditionWindows { open, every }),
         any::<bool>().prop_map(|on| Request::SetOscCapture { on }),
         (
             any::<u128>(),
@@ -6568,6 +7633,8 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
         "cycle_continue",
         "toggle_flag",
         "cycle_target_type",
+        "audition_go",
+        "audition_preview",
     ];
     let all = |extra: &str| {
         let body: Vec<String> = keys.iter().map(|k| format!(r#""{k}":null"#)).collect();
@@ -6684,6 +7751,13 @@ fn worst_problems(kind: &CueKind, media: &MediaRef) -> Vec<Vec<CueProblem>> {
             vec![
                 CueProblem::TargetWrongKind { target },
                 CueProblem::NothingToFade,
+                CueProblem::PathTooShort,
+            ],
+            vec![
+                CueProblem::EffectMissing {
+                    list: Medium::Picture,
+                    effect: EffectId(uuid::Uuid::from_u128(u128::MAX)),
+                },
                 CueProblem::PathTooShort,
             ],
             vec![
@@ -6882,6 +7956,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
                 cue,
                 state: WireCueState::PostWaiting,
                 reason: Some(WireBrokenReason::VoiceRejected),
+                tailing: true,
             })
             .collect(),
         problems: cues
@@ -6904,7 +7979,10 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
                 cue: Some(cue_id(u128::MAX)),
             })
             .collect(),
+        active_list: Some(list()),
         previewing: ids.clone(),
+        previews_fading: Vec::new(),
+        auditioning: ids.clone(),
         played: ids.clone(),
         playlist_next: groups
             .iter()
@@ -7117,4 +8195,220 @@ fn text_past_its_limit_is_cut_to_it_as_json() {
         assert!((95..=100).contains(&json), "{json} bytes: {cut:?}");
         assert!(text.starts_with(cut.trim_end_matches('\u{2026}')));
     }
+}
+
+/// A join code or key that is not one, an address that names no computer, and Edit without View
+/// are refused as the frame is read, and the refusal does not repeat the code.
+#[test]
+fn a_bad_collaboration_request_is_refused_as_it_is_read() {
+    let key = collab_key(1);
+    for bad in [
+        r#"{"type":"join_show","address":""}"#.to_owned(),
+        r#"{"type":"join_show","address":"http://booth/x"}"#.to_owned(),
+        r#"{"type":"join_show","address":"booth","code":"SECRETCODE!"}"#.to_owned(),
+        r#"{"type":"forget_guest","key":"00"}"#.to_owned(),
+        format!(
+            r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true,"control":false}}}}"#,
+            key.as_str()
+        ),
+    ] {
+        let error =
+            decode_client(&format!(r#"{{"type":"request","id":1,"request":{bad}}}"#)).unwrap_err();
+        assert!(!error.to_string().contains("SECRET"), "{error}");
+    }
+    let join = request(
+        1,
+        Request::JoinShow {
+            address: "booth".into(),
+            code: CollabCode::parse("7KQ2M9XTB4"),
+            workspace: None,
+        },
+    );
+    assert!(!format!("{join:?}").contains("7KQ2"), "{join:?}");
+}
+
+/// NET-06: what a guest may send is this list and nothing else. Every message, request, action,
+/// command and cue property the protocol has a sample of is looked up, so one given a class by
+/// mistake shows here (one with no class does not compile).
+#[test]
+fn a_guest_may_send_only_what_is_listed_here() {
+    use GuestClass::*;
+    let allowed: std::collections::BTreeMap<&str, GuestClass> = [
+        ("goodbye", Watch),
+        ("undo", Edit),
+        ("redo", Edit),
+        ("request snapshot", Watch),
+        ("request sequence_span", Watch),
+        ("request waveform", Watch),
+        ("request save", Edit),
+        ("transport go", Run),
+        ("transport go_from", Run),
+        ("transport resume_all", Run),
+        ("transport reset_all", Run),
+        ("transport set_playhead", Run),
+        ("transport set_playhead_by_number", Run),
+        ("transport playhead_next", Run),
+        ("transport playhead_previous", Run),
+        ("transport playhead_next_sequence", Run),
+        ("transport playhead_previous_sequence", Run),
+        ("transport start", Run),
+        ("transport start_list", Run),
+        ("transport list_trigger_released", Stop),
+        ("transport resume", Run),
+        ("transport load", Run),
+        ("transport seek", Run),
+        ("transport reset", Run),
+        ("transport revert_fade", Run),
+        ("transport trigger_released", Stop),
+        ("transport preview", Run),
+        ("transport batch", Run),
+        ("transport panic", Stop),
+        ("transport stop_all", Stop),
+        ("transport hard_stop_all", Stop),
+        ("transport panic_cue", Stop),
+        ("transport pause_all", Stop),
+        ("transport stop", Stop),
+        ("transport hard_stop", Stop),
+        ("transport pause", Stop),
+        ("transport stop_preview", Stop),
+        ("command add_cue", Edit),
+        ("command paste", Edit),
+        ("command paste_clipboard", Edit),
+        ("command remove_cue", Edit),
+        ("command move_cue", Edit),
+        ("command reparent_cue", Edit),
+        ("command set_cue_numbers", Edit),
+        ("command renumber", Edit),
+        ("command add_cue_list", Edit),
+        ("command remove_cue_list", Edit),
+        ("command move_cue_list", Edit),
+        ("command rename_cue_list", Edit),
+        ("command set_cue_list_number", Edit),
+        ("command set_cue_list_timecode", Edit),
+        ("command set_cue_list_property", Edit),
+        ("command add_cart", Edit),
+        ("command set_cart_grid", Edit),
+        ("command move_cart_cue", Edit),
+        ("command swap_cart_cues", Edit),
+        ("property flagged", Annotate),
+        ("property notes", Annotate),
+        ("property name", Edit),
+        ("property color", Edit),
+        ("property second_color", Edit),
+        ("property armed", Edit),
+        ("property auto_load", Edit),
+        ("property skip_if_disarmed", Edit),
+        ("property triggers", Edit),
+        ("property fade_and_stop_others", Edit),
+        ("property duck_others", Edit),
+        ("property group_mode", Edit),
+        ("property kind", Edit),
+        ("property kind_fields", Edit),
+        ("property media", Edit),
+        ("property stage", Edit),
+        ("property effects", Edit),
+        ("property edit_effects", Edit),
+        ("property blend_mode", Edit),
+        ("property destination", Edit),
+        ("property address", Edit),
+        ("property args", Edit),
+        ("property duration", Edit),
+        ("property load_to_time", Edit),
+        ("property pre_wait", Edit),
+        ("property post_wait", Edit),
+        ("property continue_mode", Edit),
+        ("property second_trigger", Edit),
+        ("property second_trigger_on_release", Edit),
+        ("property target", Edit),
+    ]
+    .into();
+    let command = |command: Command| ClientMessage::Command {
+        id: rid(1),
+        command: Box::new(command),
+        coalesce: None,
+    };
+    let set = |property| {
+        command(Command::SetCueProperty {
+            id: cue_id(10),
+            property,
+        })
+    };
+    let at = Position {
+        list: list(),
+        parent: None,
+        index: 0,
+    };
+    let mut messages: Vec<ClientMessage> = fixtures()
+        .into_iter()
+        .filter_map(|(_, sample)| match sample {
+            Sample::Client(message) => Some(message),
+            Sample::Server(_) => None,
+        })
+        .collect();
+    // Those the fixtures leave out.
+    messages.extend([
+        ClientMessage::Goodbye { shutdown: false },
+        ClientMessage::Goodbye { shutdown: true },
+        command(Command::Paste {
+            at: at.clone(),
+            cues: vec![sample_cue()],
+        }),
+        command(Command::RemoveCue { id: cue_id(10) }),
+        command(Command::MoveCue {
+            id: cue_id(10),
+            index: 1,
+        }),
+        command(Command::ReparentCue {
+            id: cue_id(10),
+            to: at,
+        }),
+        command(Command::SetCueNumbers { numbers: vec![] }),
+        set(CueProperty::Flagged { value: true }),
+        set(CueProperty::Color {
+            value: CueColor::Red,
+        }),
+        set(CueProperty::Armed { value: true }),
+        set(CueProperty::PreWait { value: 1.0 }),
+        set(CueProperty::PostWait { value: 1.0 }),
+        set(CueProperty::ContinueMode {
+            value: ContinueMode::AutoFollow,
+        }),
+        set(CueProperty::SecondTrigger {
+            value: SecondTrigger::Stop,
+        }),
+        set(CueProperty::SecondTriggerOnRelease { value: true }),
+        set(CueProperty::Target { value: None }),
+    ]);
+    let ws = snapshot().workspace;
+    let mut seen = BTreeSet::new();
+    for message in messages {
+        let json = serde_json::to_value(&message).unwrap();
+        let kind = |v: &serde_json::Value| v["type"].as_str().unwrap().to_owned();
+        let name = match kind(&json).as_str() {
+            "request" => format!("request {}", kind(&json["request"])),
+            "transport" => format!("transport {}", kind(&json["action"])),
+            "command" => match kind(&json["command"]).as_str() {
+                "set_cue_property" => format!("property {}", kind(&json["command"]["property"])),
+                // Judged by the commands in it: core's own tests.
+                "transaction" => continue,
+                other => format!("command {other}"),
+            },
+            other => other.to_owned(),
+        };
+        let class = message_class(&message, &ws);
+        if message == (ClientMessage::Goodbye { shutdown: true }) {
+            assert_eq!(class, HostOnly);
+            continue;
+        }
+        assert_eq!(
+            class,
+            allowed.get(name.as_str()).copied().unwrap_or(HostOnly),
+            "{name}"
+        );
+        if class != HostOnly {
+            seen.insert(name);
+        }
+    }
+    let listed: BTreeSet<String> = allowed.keys().map(|k| (*k).to_owned()).collect();
+    assert_eq!(seen, listed, "every line of the list has a sample");
 }

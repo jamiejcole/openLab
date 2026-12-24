@@ -279,7 +279,7 @@ pub(crate) struct Ws {
     progress: Vec<(CueId, f64, Option<f64>)>,
     changed: Vec<(Vec<Upsert>, Vec<Delete>)>,
     /// Every message read, in order.
-    seen: Vec<ServerMessage>,
+    pub(crate) seen: Vec<ServerMessage>,
 }
 
 impl Ws {
@@ -318,6 +318,7 @@ impl Ws {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
             states: HashMap::new(),
             playhead: None,
@@ -362,7 +363,7 @@ impl Ws {
 
     /// The next message, folded into this client's copy of the show; checks that revisions and
     /// runtime sequence numbers rise by exactly one.
-    async fn next(&mut self) -> ServerMessage {
+    pub(crate) async fn next(&mut self) -> ServerMessage {
         let m = self.raw().await;
         match &m {
             ServerMessage::Snapshot { snapshot } => self.adopt(snapshot),
@@ -415,7 +416,7 @@ impl Ws {
         }
     }
 
-    async fn call(&mut self, make: impl FnOnce(RequestId) -> ClientMessage) -> Outcome {
+    pub(crate) async fn call(&mut self, make: impl FnOnce(RequestId) -> ClientMessage) -> Outcome {
         self.next_id += 1;
         let want = RequestId(self.next_id);
         let message = make(want);
@@ -430,14 +431,18 @@ impl Ws {
                 if let Outcome::Ok(ok) = &outcome
                     && let Some(r) = ok.revision
                 {
-                    assert_eq!(r, self.revision, "the result came before its model_changed");
+                    // Another person's edit may have come since.
+                    assert!(
+                        r <= self.revision,
+                        "the result came before its model_changed"
+                    );
                 }
                 return outcome;
             }
         }
     }
 
-    async fn command(&mut self, command: Command) -> Outcome {
+    pub(crate) async fn command(&mut self, command: Command) -> Outcome {
         self.call(|id| ClientMessage::Command {
             id,
             command: Box::new(command),
@@ -472,7 +477,7 @@ impl Ws {
 pub(crate) struct App {
     c: WebSocketStream<MaybeTlsStream<TcpStream>>,
     /// Every message read, in order.
-    seen: Vec<ServerMessage>,
+    pub(crate) seen: Vec<ServerMessage>,
 }
 
 impl App {
@@ -518,7 +523,7 @@ impl App {
         }
     }
 
-    async fn next(&mut self) -> ServerMessage {
+    pub(crate) async fn next(&mut self) -> ServerMessage {
         let m = guard("an app connection message", async {
             loop {
                 match self.c.next().await {
@@ -548,7 +553,7 @@ impl App {
     }
 }
 
-fn rename(n: u128, name: &str) -> Command {
+pub(crate) fn rename(n: u128, name: &str) -> Command {
     Command::SetCueProperty {
         id: id(n),
         property: CueProperty::Name { value: name.into() },
@@ -556,7 +561,10 @@ fn rename(n: u128, name: &str) -> Command {
 }
 
 pub(crate) fn go() -> TransportAction {
-    TransportAction::Go { list: list_id() }
+    TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    }
 }
 
 /// Three cues: a 0.375 s clip, a 2 s clip, a memo. 8 kHz, so 3,000 and 16,000 frames.
@@ -741,6 +749,7 @@ async fn a_full_show_session_over_the_websocket() {
     let open = Request::Open {
         path: saved.clone(),
         recovery: None,
+        standby: None,
     };
     match app
         .call(
@@ -998,7 +1007,11 @@ async fn an_undo_that_removes_a_playing_cue_stops_it_over_the_websocket() {
     };
     assert!(matches!(c.command(add).await, Outcome::Ok(_)));
     show.advance(0);
-    c.transport(TransportAction::Start { cue: id(4) }).await;
+    c.transport(TransportAction::Start {
+        cue: id(4),
+        audition: false,
+    })
+    .await;
     assert!(show.advance(1000).peak > 0.2);
     c.wait("cue 4 running", |c| {
         c.state(4) == Some(WireCueState::Running)
@@ -1173,7 +1186,10 @@ fn spawn_virtual(mode: &str) -> (Engine, tempfile::TempDir, u16, String) {
 }
 
 /// [`spawn_virtual`] with more options.
-fn spawn_virtual_with(mode: &str, more: &[&str]) -> (Engine, tempfile::TempDir, u16, String) {
+pub(crate) fn spawn_virtual_with(
+    mode: &str,
+    more: &[&str],
+) -> (Engine, tempfile::TempDir, u16, String) {
     let support = tempfile::tempdir().unwrap();
     let mut engine = Engine::spawn(
         std::process::Command::new(ENGINE)
@@ -1188,13 +1204,13 @@ fn spawn_virtual_with(mode: &str, more: &[&str]) -> (Engine, tempfile::TempDir, 
 }
 
 /// Ends a spawned engine as its parent going away does (stdin closes); it must exit cleanly.
-fn end(mut engine: Engine) {
+pub(crate) fn end(mut engine: Engine) {
     drop(engine.child.stdin.take());
     let status = engine.exit_status();
     assert!(status.success(), "{status}: {:?}", engine.seen);
 }
 
-fn request(id: RequestId, request: Request) -> ClientMessage {
+pub(crate) fn request(id: RequestId, request: Request) -> ClientMessage {
     ClientMessage::Request { id, request }
 }
 
@@ -1228,6 +1244,7 @@ pub(crate) async fn open_show(app: &mut App, id: u64, show: &std::path::Path) ->
                 Request::Open {
                     path: show.to_string_lossy().into_owned(),
                     recovery: None,
+                    standby: None,
                 },
             ),
         )

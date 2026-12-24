@@ -6,15 +6,17 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::lists::GoList;
 use openlab_core::protocol::{
-    CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry, MediaCopyReport, OutputMeter,
-    PatchLiveLevel, ProgressItem, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
+    CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
+    MAX_STANDBY_LISTS, MediaCopyReport, OutputMeter, PatchLiveLevel, PlayheadEntry, ProgressItem,
+    RemoteShowState, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, Standby,
     SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason,
     WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
-    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, VoiceMessage,
-    Workspace,
+    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
+    Target, VoiceMessage, Workspace,
 };
 
 /// Warnings kept for the window; older ones are in the show log.
@@ -80,14 +82,32 @@ pub struct Store {
     revision: u64,
     runtime_seq: u64,
     pub document: DocumentState,
+    /// Always audition as the window shows it and GO sends it: the operator's switch at once, else
+    /// the engine's word in `document`.
+    always_audition: bool,
+    /// Switches of it not answered yet: until then an earlier `document` does not move it.
+    always_audition_unanswered: usize,
     states: HashMap<CueId, RunState>,
+    /// The cues that have ended and still sound: their effects ring on. None of them runs.
+    tailing: HashSet<CueId>,
+    /// Where a cue stood when it last ended, until it starts again. The engine says that its
+    /// effects ring on a moment after it says that it ended.
+    tail_stands: HashMap<CueId, ProgressItem>,
+    /// The audio effects this engine has; `None` from one without any.
+    pub effects: Option<EffectCatalogue>,
     /// The runtime message each active cue started in: how the Active Cues list is ordered. A
     /// snapshot does not say when its cues started, so they have none and come first.
     started: HashMap<CueId, u64>,
     problems: HashMap<CueId, Vec<WireProblem>>,
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
+    /// Which list this app's GO fires.
+    pub go_list: GoList,
     pub previewing: HashSet<CueId>,
+    /// Those of `previewing` a panic is fading out: still heard, and can be previewed afresh.
+    pub previews_fading: HashSet<CueId>,
+    /// The cues running or previewing on the audition outputs; their state comes as any cue's.
+    pub auditioning: HashSet<CueId>,
     pub played: HashSet<CueId>,
     pub playlist_next: HashMap<CueId, CueId>,
     pub progress: HashMap<CueId, ProgressItem>,
@@ -111,6 +131,8 @@ pub struct Store {
     log_seq: u64,
     /// Records were missed: a log window reads `log_tail` again.
     pub log_gap: bool,
+    /// The connections made so far: each may be a new engine run, whose records count from 1.
+    pub log_run: u64,
     pub meters: Meters,
     pub copying: Copying,
     /// The end of a copy, for the window to take and tell.
@@ -139,6 +161,14 @@ pub struct Store {
     /// When each list in `timecode_inputs` last began to run on its code, in the order shared by
     /// every store, so the monitor can show the stream that started last.
     pub timecode_run_since: HashMap<CueListId, u64>,
+    /// The name of the computer whose show this is, for one joined over the network; `None`: ours.
+    pub host: Option<String>,
+    /// What the show computer allows here and how the link to it is, once it has said.
+    pub remote: Option<RemoteShowState>,
+    /// Who may join this show from another computer (a show of ours), once the engine has said.
+    pub collaboration: Option<CollaborationState>,
+    /// Counts what the engine said of that: a join code's time counts from the saying.
+    pub collaboration_said: u64,
 }
 
 /// The MIDI input and output devices by name.
@@ -175,19 +205,27 @@ impl Store {
     pub fn new(snapshot: Snapshot) -> Self {
         let index = CueIndex::build(&snapshot.workspace);
         let mut store = Self {
+            go_list: GoList::first(&snapshot.workspace, snapshot.active_list),
             index,
             workspace: snapshot.workspace,
             structure: 0,
             edits: 0,
             revision: snapshot.revision,
             runtime_seq: snapshot.runtime_seq,
+            always_audition: snapshot.document.always_audition,
+            always_audition_unanswered: 0,
             document: snapshot.document,
             states: HashMap::new(),
+            tailing: HashSet::new(),
+            tail_stands: HashMap::new(),
+            effects: None,
             started: HashMap::new(),
             problems: HashMap::new(),
             group_warnings: HashSet::new(),
             playheads: HashMap::new(),
             previewing: HashSet::new(),
+            previews_fading: HashSet::new(),
+            auditioning: HashSet::new(),
             played: HashSet::new(),
             playlist_next: HashMap::new(),
             progress: HashMap::new(),
@@ -204,6 +242,7 @@ impl Store {
             log: VecDeque::new(),
             log_seq: 0,
             log_gap: false,
+            log_run: 0,
             meters: Meters::default(),
             copying: Copying::default(),
             copied: None,
@@ -218,7 +257,17 @@ impl Store {
             video: None,
             timecode_inputs: HashMap::new(),
             timecode_run_since: HashMap::new(),
+            host: None,
+            remote: None,
+            collaboration: None,
+            collaboration_said: 0,
         };
+        store.tailing = snapshot
+            .cue_states
+            .iter()
+            .filter(|e| e.tailing)
+            .map(|e| e.cue)
+            .collect();
         store.states = snapshot
             .cue_states
             .into_iter()
@@ -239,6 +288,8 @@ impl Store {
             .filter_map(|p| Some((p.list, p.cue?)))
             .collect();
         store.previewing = snapshot.previewing.into_iter().collect();
+        store.previews_fading = snapshot.previews_fading.into_iter().collect();
+        store.auditioning = snapshot.auditioning.into_iter().collect();
         store.played = snapshot.played.into_iter().collect();
         store.playlist_next = snapshot
             .playlist_next
@@ -257,6 +308,14 @@ impl Store {
     fn replace(&mut self, snapshot: Snapshot) {
         let mut new = Self::new(snapshot);
         new.structure = self.structure + 1;
+        if self.always_audition_unanswered > 0 {
+            new.always_audition = self.always_audition;
+            new.always_audition_unanswered = self.always_audition_unanswered;
+        }
+        let before = std::mem::take(&mut self.go_list);
+        new.go_list.take_snapshot(before, &new.workspace);
+        new.effects = self.effects.take();
+        new.tail_stands = std::mem::take(&mut self.tail_stands);
         new.edits = self.edits + 1;
         new.durations_changed = self.durations_changed + 1;
         new.go_blocked = self.go_blocked;
@@ -264,6 +323,7 @@ impl Store {
         new.log = std::mem::take(&mut self.log);
         new.log_seq = self.log_seq;
         new.log_gap = self.log_gap;
+        new.log_run = self.log_run;
         new.meters.count = self.meters.count + 1;
         new.copying = std::mem::take(&mut self.copying);
         new.copied = self.copied.take();
@@ -285,10 +345,33 @@ impl Store {
         new.timecode_inputs.retain(|l, _| lists.contains(l));
         new.timecode_run_since = std::mem::take(&mut self.timecode_run_since);
         new.timecode_run_since.retain(|l, _| lists.contains(l));
+        new.host = self.host.take();
+        new.remote = self.remote.take();
+        new.collaboration = self.collaboration.take();
+        new.collaboration_said = self.collaboration_said;
         *self = new;
     }
 
+    /// Always audition was switched, and the engine is being told.
+    pub fn switch_always_audition(&mut self, on: bool) {
+        self.always_audition = on;
+        self.always_audition_unanswered += 1;
+    }
+
+    /// The engine answered a switch of always audition: with none left to answer, one it did not
+    /// take goes back to what the engine holds.
+    pub fn always_audition_answered(&mut self, taken: bool) {
+        self.always_audition_unanswered = self.always_audition_unanswered.saturating_sub(1);
+        if !taken && self.always_audition_unanswered == 0 {
+            self.always_audition = self.document.always_audition;
+        }
+    }
+
     // Reading
+
+    pub fn always_audition(&self) -> bool {
+        self.always_audition
+    }
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
@@ -318,12 +401,59 @@ impl Store {
         self.index.locate(&self.workspace, id)
     }
 
+    /// What a cue's target `id` names: a cue, else a cue list or cart.
+    pub fn target(&self, id: CueId) -> Option<Target<'_>> {
+        let list = || self.list(CueListId(id.0)).map(Target::List);
+        self.cue(id).map(Target::Cue).or_else(list)
+    }
+
     pub fn list(&self, id: CueListId) -> Option<&CueList> {
         self.workspace.cue_lists.iter().find(|l| l.id == id)
     }
 
     pub fn playhead(&self, list: CueListId) -> Option<CueId> {
         self.playheads.get(&list).copied()
+    }
+
+    /// Where the lists stand by now, for a new engine to open the workspace with. The active one first,
+    /// so that a show with more lists than can be named keeps it.
+    pub fn standby(&self) -> Standby {
+        let active = self.go_list.active();
+        let mut lists: Vec<CueListId> = (self.workspace.cue_lists.iter())
+            .filter(|l| !l.is_cart())
+            .map(|l| l.id)
+            .collect();
+        lists.sort_by_key(|l| Some(*l) != active);
+        lists.truncate(MAX_STANDBY_LISTS);
+        Standby {
+            playheads: (lists.into_iter())
+                .map(|list| PlayheadEntry {
+                    list,
+                    cue: self.playhead(list),
+                })
+                .collect(),
+            active_list: active,
+        }
+    }
+
+    /// The operator went to `list` (picked it, or a cue in it, or came to its window): GO goes with
+    /// them.
+    pub fn go_to(&mut self, list: CueListId) {
+        self.go_list.go_to(&self.workspace, list);
+    }
+
+    /// The list a GO from a view on `shown` fires, whose standing-by cue its GO area names: the list
+    /// GO is on, but a cart's own (a cart has no playhead: its GO starts the selected tiles).
+    pub fn go_from(&self, shown: CueListId) -> CueListId {
+        let cart = self.list(shown).is_some_and(CueList::is_cart);
+        self.go_list.now().filter(|_| !cart).unwrap_or(shown)
+    }
+
+    /// The name of the list GO fires when that is not `shown`, the one on screen.
+    pub fn go_elsewhere(&self, shown: CueListId) -> Option<&str> {
+        let list = self.go_from(shown);
+        let elsewhere = self.list(list).filter(|_| list != shown);
+        elsewhere.map(|l| l.name.as_str())
     }
 
     /// A cue's problems that keep it from playing.
@@ -365,6 +495,37 @@ impl Store {
             .map(|(id, run)| (*id, *run))
     }
 
+    /// The cue has ended and its effects still sound. One started again meanwhile runs, and one
+    /// that has become broken says so.
+    pub fn is_ringing(&self, cue: CueId) -> bool {
+        let run = self.state(cue);
+        self.tailing.contains(&cue)
+            && matches!(run.state, WireCueState::Idle | WireCueState::Loaded)
+    }
+
+    /// The cue is being previewed: a press does not preview it again. One a panic is fading out can
+    /// be.
+    pub fn is_previewing(&self, cue: CueId) -> bool {
+        self.previewing.contains(&cue) && !self.previews_fading.contains(&cue)
+    }
+
+    /// Whether any cue's effects sound on after it.
+    pub fn any_tail(&self) -> bool {
+        !self.tailing.is_empty()
+    }
+
+    /// Where a ringing cue stood when it ended. One that played to its end stands there: the
+    /// last time heard of it came a moment before.
+    pub fn tail_stand(&self, cue: CueId) -> Option<ProgressItem> {
+        let stood = self.tail_stands.get(&cue)?;
+        let mut stood = *stood;
+        if let Some(left) = stood.remaining.filter(|left| *left < 0.15) {
+            stood.elapsed += left;
+            stood.remaining = Some(0.0);
+        }
+        Some(stood)
+    }
+
     pub fn is_playing(&self) -> bool {
         self.active().next().is_some() || !self.previewing.is_empty()
     }
@@ -373,14 +534,19 @@ impl Store {
 
     pub fn apply(&mut self, message: ServerMessage) -> Applied {
         match message {
-            ServerMessage::Welcome { snapshot, .. } => {
+            ServerMessage::Welcome {
+                snapshot, effects, ..
+            } => {
                 let Some(snapshot) = snapshot else {
                     return Applied::Ignored;
                 };
                 self.replace(*snapshot);
+                self.effects = effects.map(|e| *e);
                 // A new connection's health is not known yet, and the engine run may be another,
-                // counting its records from 1.
+                // counting its records from 1: the old one's would stand after them.
                 self.status = None;
+                self.log.clear();
+                self.log_run += 1;
                 self.log_seq = 0;
                 self.log_gap = true;
                 self.copying = Copying::default();
@@ -395,7 +561,12 @@ impl Store {
                 deletes,
             } => return self.model_changed(revision, &upserts, &deletes),
             ServerMessage::Runtime { seq, changes } => return self.runtime(seq, changes),
-            ServerMessage::Document { document } => self.document = document,
+            ServerMessage::Document { document } => {
+                if self.always_audition_unanswered == 0 {
+                    self.always_audition = document.always_audition;
+                }
+                self.document = document;
+            }
             ServerMessage::Progress {
                 items,
                 waits,
@@ -421,9 +592,7 @@ impl Store {
                 self.log_gap |= self.log_seq > 0 && seq - self.log_seq > 1;
                 self.log_seq = seq;
                 self.log.push_back((seq, entry));
-                if self.log.len() > MAX_LOG_ENTRIES {
-                    self.log.pop_front();
-                }
+                self.trim_log();
             }
             ServerMessage::VideoOutputs {
                 displays,
@@ -464,29 +633,61 @@ impl Store {
             | ServerMessage::WaveformPartial { .. }
             | ServerMessage::Result { .. }
             | ServerMessage::Error { .. } => return Applied::Ignored,
+            ServerMessage::Collaboration { state } => self.set_collaboration(*state),
+            ServerMessage::RemoteShow { state } => self.remote = Some(*state),
         }
         Applied::Yes
+    }
+
+    pub fn set_collaboration(&mut self, state: CollaborationState) {
+        self.collaboration = Some(state);
+        self.collaboration_said += 1;
     }
 
     /// The answer to a `log_tail`: it takes the place of the live entries.
     pub fn set_log(&mut self, entries: Vec<LogEntry>, seq: u64) {
         let first = seq.saturating_sub(u64::try_from(entries.len()).unwrap_or(0));
         let newer: Vec<_> = self.log.drain(..).filter(|(s, _)| *s > seq).collect();
+        // Records missed while the answer was on its way are asked for again.
+        let mut whole = seq;
+        for (s, _) in &newer {
+            if s - whole > 1 {
+                break;
+            }
+            whole = *s;
+        }
+        let newest = self.status.as_ref().map_or(0, |s| s.log_seq);
         self.log = entries
             .into_iter()
             .enumerate()
             .map(|(i, e)| (first + u64::try_from(i).unwrap_or(0) + 1, e))
             .chain(newer)
             .collect();
+        self.trim_log();
         self.log_seq = self.log_seq.max(seq);
-        self.log_gap = false;
+        self.log_gap = whole < self.log_seq.max(newest);
+    }
+
+    fn trim_log(&mut self) {
+        let over = self.log.len().saturating_sub(MAX_LOG_ENTRIES);
+        self.log.drain(..over);
+    }
+
+    /// With the effects the engine said it has.
+    pub fn with_effects(mut self, effects: Option<EffectCatalogue>) -> Self {
+        self.effects = effects;
+        self
     }
 
     /// The engine is gone: nothing plays any more.
     pub fn clear_runtime(&mut self) {
+        self.tailing.clear();
+        self.tail_stands.clear();
         self.states.retain(|_, run| !is_active(run.state));
         self.started.clear();
         self.previewing.clear();
+        self.previews_fading.clear();
+        self.auditioning.clear();
         self.progress.clear();
         self.gauges.clear();
         self.waits.clear();
@@ -523,6 +724,7 @@ impl Store {
             }
             self.index = CueIndex::build(&self.workspace);
             self.structure += 1;
+            self.go_list.keep(&self.workspace);
         }
         self.revision = revision;
         self.edits += 1;
@@ -584,7 +786,13 @@ impl Store {
 
     fn change(&mut self, change: RuntimeChange) {
         match change {
-            RuntimeChange::CueState { cue, state, reason } => {
+            RuntimeChange::CueState {
+                cue,
+                state,
+                reason,
+                tailing,
+            } => {
+                set(&mut self.tailing, cue, tailing);
                 if !is_active(state) {
                     self.started.remove(&cue);
                 } else if !is_active(self.state(cue).state) {
@@ -595,8 +803,14 @@ impl Store {
                 } else {
                     self.states.insert(cue, RunState { state, reason });
                 }
-                if !is_running(state) && state != WireCueState::Loaded {
-                    self.progress.remove(&cue);
+                if is_running(state) {
+                    self.tail_stands.remove(&cue);
+                }
+                if !is_running(state)
+                    && state != WireCueState::Loaded
+                    && let Some(stood) = self.progress.remove(&cue)
+                {
+                    self.tail_stands.insert(cue, stood);
                 }
                 if !is_active(state) {
                     self.waits.remove(&cue);
@@ -614,21 +828,32 @@ impl Store {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, group, warning);
             }
-            RuntimeChange::Playhead { list, cue } => match cue {
-                Some(cue) => {
-                    self.playheads.insert(list, cue);
+            RuntimeChange::Playhead { list, cue, active } => {
+                match cue {
+                    Some(cue) => {
+                        self.playheads.insert(list, cue);
+                    }
+                    None => {
+                        self.playheads.remove(&list);
+                    }
                 }
-                None => {
-                    self.playheads.remove(&list);
+                if active {
+                    self.go_list.moved(list, self.runtime_seq);
                 }
-            },
-            RuntimeChange::Preview { cue, active } => {
+            }
+            RuntimeChange::Preview {
+                cue,
+                active,
+                fading,
+            } => {
+                set(&mut self.previews_fading, cue, active && fading);
                 set(&mut self.previewing, cue, active);
                 if !active && !is_running(self.state(cue).state) {
                     self.progress.remove(&cue);
                 }
             }
             RuntimeChange::Played { cue, played } => set(&mut self.played, cue, played),
+            RuntimeChange::Auditioning { cue, active } => set(&mut self.auditioning, cue, active),
             RuntimeChange::PlaylistNext { group, cue } => match cue {
                 Some(cue) => {
                     self.playlist_next.insert(group, cue);
@@ -645,6 +870,12 @@ impl Store {
             }
             RuntimeChange::TimecodeInput(status) => self.timecode_input(status),
         }
+    }
+
+    /// The cue's own run is an audition: the engine gives a cue one state, its audition's only while
+    /// it does not play in the show. One that is previewed may be the show's.
+    pub fn runs_as_audition(&self, cue: CueId) -> bool {
+        self.auditioning.contains(&cue) && !self.previewing.contains(&cue)
     }
 
     fn timecode_input(&mut self, status: TimecodeInputStatus) {
@@ -724,6 +955,7 @@ impl Store {
         self.gauges = gauges;
         // A sound fading out after its cue has ended (a panic) is still reported, and nothing is
         // once all is quiet: taken for the ended cue, the item would stand for good.
+        let gone = std::mem::take(&mut self.progress);
         self.progress = items
             .into_iter()
             .filter(|item| {
@@ -734,6 +966,11 @@ impl Store {
             })
             .map(|item| (item.cue, item))
             .collect();
+        for (cue, stood) in gone {
+            if !self.progress.contains_key(&cue) && !is_running(self.state(cue).state) {
+                self.tail_stands.insert(cue, stood);
+            }
+        }
         self.waits.clear();
         for wait in waits {
             let both = self.waits.entry(wait.cue).or_default();

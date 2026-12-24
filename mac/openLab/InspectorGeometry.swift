@@ -342,15 +342,15 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         commit(f)
     }
 
-    /// Esc puts the shown value back.
+    /// Esc puts the shown value back and gives the keys to the cue list, as in the other boxes.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let f = control as? NSTextField else {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else {
             // Return commits and gives the field up, so the next press on it drags.
             return control.endTyping(by: selector)
         }
         typing = nil
+        _ = control.endTyping(by: selector)
         render(shown, stage: thumbnail.stage, picture: thumbnail.picture)
-        f.currentEditor()?.selectAll(nil)
         return true
     }
 
@@ -667,7 +667,7 @@ extension InspectorViewController {
         geometry.render(VideoGeometry(kind: cue.raw["kind"]), stage: stage, picture: picture)
         // A picture not probed yet (no file, missing) is drawn as the stage's shape, named.
         if picture == nil, let stage { geometry.thumbnail.picture = stage }
-        geometry.thumbnail.label = cue.displayName
+        geometry.thumbnail.label = previewLabel(cue)
         geometry.isLocked = isLocked
         if let text {
             // No file to read: the preview is the text drawn.
@@ -678,6 +678,12 @@ extension InspectorViewController {
         } else {
             loadMediaFrame(for: cue, into: geometry.thumbnail, shown: \.geometry.shownMedia)
         }
+    }
+
+    /// What stands in a preview for a picture that is not read: the cue's name, and for a file on another
+    /// computer that its picture is only seen there.
+    func previewLabel(_ cue: Cue) -> String {
+        store.isRemote ? String(format: loc("collab.preview"), cue.displayName) : cue.displayName
     }
 
     /// The Geometry tab is the one shown.

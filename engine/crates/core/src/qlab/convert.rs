@@ -26,6 +26,7 @@ use crate::fade_curve::{
     AudioDomain, CurvePoint, CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, FadeCueCurve,
     MAX_CURVE_POINTS,
 };
+use crate::list_settings::ListSettings;
 use crate::mic::{InputDevice, InputPatch, MAX_INPUT_CHANNEL, MAX_MIC_CHANNELS};
 use crate::model::{
     CueId, CueList, CueListId, DeviceOutputLevel, InputPatchId, NetworkPatch, NetworkPatchId,
@@ -90,6 +91,8 @@ pub(super) fn convert(
         numbers: HashMap::new(),
         numbers_added: Vec::new(),
         pending: Vec::new(),
+        list_ids: HashMap::new(),
+        list_numbers: HashMap::new(),
         patches: Vec::new(),
         net_patches: Vec::new(),
         input_patches: Vec::new(),
@@ -205,6 +208,9 @@ struct Converter<'a, 'b> {
     /// The keys of `numbers` in the order they were added, so a damaged cue's can be removed.
     numbers_added: Vec<String>,
     pending: Vec<Pending>,
+    /// The file's cue lists and carts by QLab id and by number: a target may be one.
+    list_ids: HashMap<String, CueListId>,
+    list_numbers: HashMap<String, CueListId>,
     /// QLab id, new id, cue outputs.
     patches: Vec<(String, PatchId, u32)>,
     net_patches: Vec<(String, NetworkPatchId, bool)>,
@@ -374,6 +380,8 @@ impl Converter<'_, '_> {
             cycle_continue: None,
             toggle_flag: None,
             cycle_target_type: None,
+            audition_go: None,
+            audition_preview: None,
         };
         for (name, value) in entries {
             let slot = match name.as_str() {
@@ -394,7 +402,7 @@ impl Converter<'_, '_> {
                 "cycleContinue" => &mut keys.cycle_continue,
                 "flag" => &mut keys.toggle_flag,
                 "cycleTargetType" => &mut keys.cycle_target_type,
-                // QLab actions openLab lacks (audition): nothing to keep and nothing the
+                // QLab actions the import does not read (audition): nothing to keep and nothing the
                 // operator needs told (owner, 2026-11-26).
                 _ => continue,
             };
@@ -482,6 +490,7 @@ impl Converter<'_, '_> {
                         level_db: matrix.db(i, 0),
                         mute: false,
                         polarity_inverted: false,
+                        chain: Default::default(),
                     })
                     .collect(),
                 crosspoints: Vec::new(),
@@ -496,6 +505,7 @@ impl Converter<'_, '_> {
                         level_db,
                         mute: false,
                         solo: false,
+                        chain: Default::default(),
                     });
                 }
             }
@@ -791,19 +801,65 @@ impl Converter<'_, '_> {
             } else {
                 None
             };
+            let (number, settings) = self.list_settings(&f, id, &name)?;
             lists.push(CueList {
                 id,
                 name,
-                number: None,
+                number,
                 cues,
                 timecode: Default::default(),
                 cart,
+                settings: Box::new(settings),
             });
         }
         if !lists.is_empty() {
             ws.cue_lists = lists;
         }
         Ok(())
+    }
+
+    /// A list's or cart's number and own settings, read as a cue's are (a list is a cue in the
+    /// file). Ones that cannot be read are a new list's, with a note: its cues still come.
+    fn list_settings(
+        &mut self,
+        f: &Fields<'_>,
+        id: CueListId,
+        name: &str,
+    ) -> Result<(Option<String>, ListSettings), QlabError> {
+        let mark = self.mark();
+        match self.read_list_settings(f, id) {
+            Err(QlabError::Damaged(_) | QlabError::NotKeyedArchive | QlabError::NotPlist) => {
+                self.roll_back(mark);
+                let detail = format!(
+                    "The number, notes and triggers of cue list \u{201c}{name}\u{201d} could not be \
+                     read, so they were not kept."
+                );
+                self.note(None, QlabNoteKind::Structure, detail);
+                Ok((None, ListSettings::default()))
+            }
+            other => other,
+        }
+    }
+
+    fn read_list_settings(
+        &mut self,
+        f: &Fields<'_>,
+        id: CueListId,
+    ) -> Result<(Option<String>, ListSettings), QlabError> {
+        let ar = self.ar;
+        let qlab = cut_id(ar.string(f.get("uniqueID"))?);
+        self.list_ids.entry(qlab).or_insert(id);
+        let common = self.common(f)?;
+        let number = common.number.clone();
+        self.list_numbers.entry(number).or_insert(id);
+        let mut cue = base_cue(CueId(uuid::Uuid::nil()), &common);
+        cue.color = colour(ar.string(f.get("colorName"))?.as_deref());
+        cue.flagged = ar.boolean(f.get("flagged"))?.unwrap_or(false);
+        cue.armed = ar.boolean(f.get("armed"))?.unwrap_or(true);
+        cue.auto_load = ar.boolean(f.get("autoLoad"))?.unwrap_or(false);
+        self.triggers(f, &common, &mut cue)?;
+        let number = Some(common.number).filter(|n| !n.is_empty());
+        Ok((number, ListSettings::from_cue(cue)))
     }
 
     /// The tile of each of a cart's cues: `cartUniqueIDs` pairs a tile with a cue's unique id,
@@ -1452,6 +1508,7 @@ impl Converter<'_, '_> {
             preload: false,
             rate: self.rate(f, common, "rate")?,
             preserve_pitch: ar.boolean(f.get("doPitchShift"))?.unwrap_or(false),
+            effects: Default::default(),
         })
     }
 
@@ -1492,6 +1549,7 @@ impl Converter<'_, '_> {
             patch: Some(patch).filter(|p| p.0 != Uuid::nil()),
             duration: time(ar.number(f.get("duration"))?),
             levels: Box::new(levels),
+            effects: Default::default(),
         })
     }
 
@@ -1801,6 +1859,7 @@ impl Converter<'_, '_> {
             to: self.rate(f, common, "rate")?,
         });
         Ok(CueKind::Fade {
+            picture_effects: Default::default(),
             target: None,
             duration: time(ar.number(f.get("duration"))?),
             curve,
@@ -1817,6 +1876,7 @@ impl Converter<'_, '_> {
             target_patch: None,
             patch_levels: Box::new(patch_levels),
             rate,
+            effects: Default::default(),
         })
     }
 
@@ -1920,8 +1980,8 @@ impl Converter<'_, '_> {
     /// A Network cue's duration, fade, rate, values and number type (`duration`, `fadeType` 0 no
     /// fade / 1 one value / 2 two, `fps`, `startValue`, `endValue`, `fadingFloats`, and the
     /// `upShape` of its `fade`). A fade whose message lacks its token becomes a resend, as
-    /// openLab would show it broken; a 2D fade keeps only its X values and a straight line, QLab's
-    /// path being a drawing openLab has no place for. Values outside openLab's ranges are put at
+    /// openLab would show it broken; a 2D fade comes without its path, how QLab writes its points
+    /// not being known, so it is broken until one is drawn. Values outside openLab's ranges are put at
     /// their nearest end.
     fn network_send(
         &mut self,
@@ -1962,10 +2022,11 @@ impl Converter<'_, '_> {
             }
         }
         if send.fade_type == NetworkFadeType::Fade2d {
-            self.note(
+            self.note_as(
                 Some(common),
                 QlabNoteKind::FadeCurve,
-                "Its 2D fade's path was not kept: X runs from the start to the end value and Y from 0 to 1, in straight lines.",
+                QlabNoteSeverity::Error,
+                "Its 2D fade's path was not kept, so it does not play until a path is drawn on its Settings tab.",
             );
         } else if send.fade_type == NetworkFadeType::Fade1d {
             let fade = ar.fields(f.get("fade").unwrap_or(Value::Null))?;
@@ -2090,6 +2151,7 @@ impl Converter<'_, '_> {
             .filter(|d| *d > 0.0)
             .map(round_time);
         Ok(CueKind::Video {
+            picture: Default::default(),
             media,
             stage,
             duration: duration.map(|d| d.min(MAX_TIME)),
@@ -2109,12 +2171,15 @@ impl Converter<'_, '_> {
         })
     }
 
-    /// Points every target at its converted cue; a target that did not convert becomes none.
+    /// Points every target at its converted cue, list or cart; a target that did not convert
+    /// becomes none.
     fn resolve_targets(&mut self, ws: &mut Workspace) {
         for pending in std::mem::take(&mut self.pending) {
             let (cue, found) = match &pending {
-                Pending::Target { cue, qlab } => (*cue, self.cue_ids.get(qlab).copied()),
-                Pending::NewTarget { cue, number } => (*cue, self.numbers.get(number).copied()),
+                Pending::Target { cue, qlab } => (*cue, named(&self.cue_ids, &self.list_ids, qlab)),
+                Pending::NewTarget { cue, number } => {
+                    (*cue, named(&self.numbers, &self.list_numbers, number))
+                }
             };
             let Some(target) = ws.find_cue_mut(cue) else {
                 continue;
@@ -2129,7 +2194,6 @@ impl Converter<'_, '_> {
                     }
                 }
                 (_, None) => {
-                    let detail = "Its target is not in the file, so it has none.";
                     let note = QlabNote {
                         qlab_id: self
                             .cue_order
@@ -2140,7 +2204,7 @@ impl Converter<'_, '_> {
                         name: target.name.clone(),
                         kind: QlabNoteKind::Target,
                         severity: QlabNoteKind::Target.severity(),
-                        detail: detail.to_owned(),
+                        detail: "Its target is not in the file, so it has none.".to_owned(),
                     };
                     if self.report.notes.len() < super::MAX_QLAB_NOTES {
                         self.report.notes.push(note);
@@ -2151,6 +2215,16 @@ impl Converter<'_, '_> {
             }
         }
     }
+}
+
+/// The cue `key` names, else the list or cart.
+fn named(
+    cues: &HashMap<String, CueId>,
+    lists: &HashMap<String, CueListId>,
+    key: &str,
+) -> Option<CueId> {
+    let list = || lists.get(key).map(|l| l.as_target());
+    cues.get(key).copied().or_else(list)
 }
 
 /// The QLab network patch type that sends OSC messages.

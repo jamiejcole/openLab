@@ -833,6 +833,10 @@ impl Control {
                 }
                 match result {
                     Ok(opened) => {
+                        // A Mic cue's effects are built for the channels and rate it gives.
+                        for doc in &mut self.docs {
+                            doc.primes_dirty = true;
+                        }
                         let callbacks = opened.taps.monitor().callbacks();
                         opened.taps.set_block(inputs.table.block);
                         inputs.table.open.insert(
@@ -1006,13 +1010,15 @@ impl DocCx<'_> {
         let mut moved = Vec::new();
         let mut lost: Vec<(CueId, RunId, String)> = Vec::new();
         let ws = self.doc.model.ws();
-        let engine = self.doc.model.engine();
         let inputs = &self.eng.inputs;
-        for (voice, cue, run) in self.doc.voices.sounding() {
-            let Some((taps, first, channels)) = self.doc.voices.live_tap(voice) else {
+        let shows = self.doc.voices.sounding();
+        for (voice, cue, run) in shows.into_iter().chain(self.doc.auditions.sounding()) {
+            let tap =
+                (self.doc.voices.live_tap(voice)).or_else(|| self.doc.auditions.live_tap(voice));
+            let Some((taps, first, channels)) = tap else {
                 continue;
             };
-            if engine.run_of(cue) != Some(run) {
+            if !self.doc.model.holds_run(cue, run) {
                 continue;
             }
             let Some(CueKind::Mic {
@@ -1082,7 +1088,6 @@ impl DocCx<'_> {
     /// output device (the cue shows paused with its time frozen), with an `input_lost` notice.
     fn fail_live(&mut self, name: &str) {
         let ws = self.doc.model.ws();
-        let engine = self.doc.model.engine();
         let default = self.eng.inputs.table.default.as_deref();
         let reads = |cue: CueId| {
             let Some(CueKind::Mic {
@@ -1099,8 +1104,9 @@ impl DocCx<'_> {
                 == Some(name)
         };
         let mut runs: Vec<(CueId, RunId)> = Vec::new();
-        for (_, cue, run) in self.doc.voices.sounding() {
-            if engine.run_of(cue) == Some(run) && reads(cue) && !runs.contains(&(cue, run)) {
+        let shows = self.doc.voices.sounding();
+        for (_, cue, run) in shows.into_iter().chain(self.doc.auditions.sounding()) {
+            if self.doc.model.holds_run(cue, run) && reads(cue) && !runs.contains(&(cue, run)) {
                 runs.push((cue, run));
             }
         }

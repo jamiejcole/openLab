@@ -18,6 +18,20 @@ pub enum Action {
     ForgetRecent(usize),
     Recover,
     NewFromQlab,
+    /// The window that opens a copy of a template.
+    ChooseTemplate,
+    /// A new workspace from the template at this place of the list, blank first.
+    FromTemplate(usize),
+    /// The save sheet for a template, and its Save, under the name the sheet holds for it.
+    SaveAsTemplate,
+    StoreTemplate,
+    ManageTemplates,
+    /// The templates are read again: a list of them is about to be looked at.
+    ListTemplates,
+    /// Return in the launcher with a template window over it.
+    TemplateReturn,
+    /// Joins a show on another computer.
+    Connect,
     Find,
     FindNext,
     FindPrevious,
@@ -28,6 +42,9 @@ pub enum Action {
     /// The Timecode Status window, one for the app.
     TimecodeStatus,
     About,
+    Help,
+    CrashReports,
+    Licences,
     Close,
     CloseAll,
     Save,
@@ -60,6 +77,11 @@ pub enum Action {
     PanicSelected,
     LoadSelected,
     PreviewSelected,
+    /// GO and Preview Selected on the audition outputs, always audition on or off.
+    AuditionGo,
+    AuditionPreview,
+    /// The app's own GO and Preview audition, until switched off again.
+    AlwaysAudition,
 
     LoadToTime,
     Renumber,
@@ -123,7 +145,9 @@ const CTRL_ALT: Modifiers = Modifiers {
 const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::PasteProperties, CTRL_SHIFT, Key::V),
     (Action::New, CTRL, Key::N),
+    (Action::ChooseTemplate, CTRL_SHIFT, Key::N),
     (Action::Open, CTRL, Key::O),
+    (Action::Connect, CTRL_SHIFT, Key::K),
     (Action::Close, CTRL, Key::W),
     (Action::CloseAll, CTRL_ALT, Key::W),
     (Action::Save, CTRL, Key::S),
@@ -273,6 +297,26 @@ pub fn key_text(key: Key) -> &'static str {
         Key::Minus => "-",
         key => key.symbol_or_name(),
     }
+}
+
+/// Whether the command is the show computer's alone: its settings, its Show Mode, its files and
+/// its outputs.
+pub fn is_host_only(action: Action) -> bool {
+    matches!(
+        action,
+        Action::SaveAs
+            | Action::SaveAsTemplate
+            | Action::StoreTemplate
+            | Action::Settings
+            | Action::SettingsPage(_)
+            | Action::EditMode
+            | Action::ShowMode
+            | Action::CopyMedia
+            | Action::FindMissing
+            | Action::LiveFadePreview
+            | Action::AlwaysAudition
+            | Action::Overrides
+    )
 }
 
 /// Whether the command edits the show, so Show Mode locks it.

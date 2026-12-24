@@ -14,7 +14,7 @@ mod pattern;
 mod session;
 mod text;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use openlab_core::protocol::DocId;
@@ -30,10 +30,10 @@ pub use codec::{
 pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS};
 pub use dispatch::{
     Address, CUE_VERBS, CueField, CueRef, DocShow, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
-    MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow, Parsed,
-    PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope,
-    ServerInfo, Target, Verb, WORDS, find_doc, parse_address, reply_message, required_right,
-    resolve, upper,
+    MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
+    OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED,
+    STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_allowed,
+    is_heavy_query, override_message, parse_address, reply_message, resolve, upper,
 };
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,
@@ -88,6 +88,8 @@ pub struct OscStats {
     /// Messages whose pattern or `/cue/active` matched more cues than [`MAX_MATCHES`] or used up
     /// the matching budget: the cues found were used, the rest were not.
     pub matches_capped: u64,
+    /// Heavy queries answered with an error for want of room or time ([`HeavyQueries::Waiting`]).
+    pub queries_refused: u64,
     /// Inputs not produced because one call already had [`MAX_INPUTS_PER_CALL`].
     pub inputs_capped: u64,
 }
@@ -108,6 +110,38 @@ pub const MAX_INPUTS_PER_CALL: usize = 1024;
 /// of a few hundred bytes are far under it; it stops a wildcard over large notes from making
 /// us build gigabytes for one small message.
 pub const MAX_REPLY_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
+
+/// Heavy queries ([`is_heavy_query`]) waiting for their answer, of one host and in all. More are
+/// refused with an `error`. A console asks a handful at a time; one that asks without end must
+/// not leave others no room.
+pub const MAX_QUERIES_WAITING_PER_HOST: usize = 32;
+pub const MAX_QUERIES_WAITING: usize = 256;
+/// A heavy query not answered by then is refused with an `error`: input has left no time for it.
+pub const MAX_QUERY_WAIT: Duration = Duration::from_secs(2);
+
+/// What becomes of heavy queries ([`is_heavy_query`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeavyQueries {
+    /// Answered as they are handled.
+    Answered,
+    /// Put in line for [`Osc::answer_query`], so that the messages behind them are not held up
+    /// by the building of answers.
+    Waiting,
+    /// Not answered (the peer is sent no replies).
+    Ignored,
+}
+
+/// A heavy query in line for its answer.
+#[derive(Debug)]
+struct WaitingQuery {
+    peer: Peer,
+    doc: DocId,
+    /// The workspace the doc held as it was asked: another one's cues are not the answer.
+    workspace: openlab_core::WorkspaceId,
+    asked: String,
+    parsed: Parsed,
+    since: Duration,
+}
 
 /// Most received messages one datagram or stream read lists for the show log; the rest are
 /// counted. The log keeps 50 per source per 10 s anyway, so text past that would be built only
@@ -205,9 +239,14 @@ pub struct Osc {
     /// Whether received messages are listed in [`Outcome::received`] (an open workspace logs
     /// OSC input). Off: no text is built.
     log_received: bool,
+    /// The Override Controls switches that are off ([`OverrideSwitch::bit`]).
+    overrides_off: u16,
     /// Per doc, the capture wait that already took its message: the copy says a wait is on
     /// until the engine's answer comes back, and a second message must not fill it again.
     captured: HashMap<DocId, u64>,
+    heavy: HeavyQueries,
+    /// Oldest first; at most [`MAX_QUERIES_WAITING`].
+    queries: VecDeque<WaitingQuery>,
 }
 
 impl Default for Osc {
@@ -263,8 +302,90 @@ impl Osc {
             call_reply_bytes: 0,
             call_match_budget: MATCH_BUDGET,
             log_received: false,
+            overrides_off: 0,
             captured: HashMap::new(),
+            heavy: HeavyQueries::Answered,
+            queries: VecDeque::new(),
         }
+    }
+
+    /// What becomes of the heavy queries handled from now on ([`HeavyQueries::Answered`] by
+    /// default).
+    pub fn set_heavy_queries(&mut self, heavy: HeavyQueries) {
+        self.heavy = heavy;
+    }
+
+    /// Whether a query waits for [`Osc::answer_query`].
+    pub fn has_queries(&self) -> bool {
+        !self.queries.is_empty()
+    }
+
+    /// Whether a query of `peer`'s waits for [`Osc::answer_query`].
+    pub fn has_queries_of(&self, peer: Peer) -> bool {
+        self.queries.iter().any(|q| q.peer == peer)
+    }
+
+    /// Whether the oldest waiting query is past [`MAX_QUERY_WAIT`]: answering it is only a
+    /// refusal, and costs next to nothing.
+    pub fn query_overdue(&self, now: Duration) -> bool {
+        self.queries
+            .front()
+            .is_some_and(|q| now.saturating_sub(q.since) >= MAX_QUERY_WAIT)
+    }
+
+    /// Answers the oldest waiting query from the docs as they are now, with the rights its peer
+    /// has now: the peer and the replies to it. `None`: none waits, or what it asked is gone.
+    pub fn answer_query(
+        &mut self,
+        now: Duration,
+        docs: &[DocShow<'_>],
+    ) -> Option<(Peer, Vec<OscMessage>)> {
+        let query = self.queries.pop_front()?;
+        let show = docs.iter().find(|d| d.doc == query.doc)?.show;
+        if show.workspace_id() != query.workspace {
+            return None;
+        }
+        let mut out = Outcome::default();
+        self.start_call(docs);
+        let ask = self.doc_asked(
+            query.peer,
+            now,
+            (query.doc, show),
+            &query.asked,
+            &query.parsed.path,
+        );
+        if !(show.enabled() && ask.authed) {
+            self.stats.denied += 1;
+            self.push_reply(&ask, &Reply::denied(), &mut out);
+        } else if now.saturating_sub(query.since) >= MAX_QUERY_WAIT {
+            self.refuse_query(&ask, &mut out);
+        } else {
+            self.answer(query.doc, show, &query.parsed, &[], &ask, &mut out);
+        }
+        Some((query.peer, out.replies))
+    }
+
+    /// Puts a heavy query in line, or refuses it if its host or all of them have too many there.
+    fn queue_query(&mut self, doc: DocId, parsed: &Parsed, ask: &Asked<'_>, out: &mut Outcome) {
+        let ip = ask.peer.ip();
+        let of_host = self.queries.iter().filter(|q| q.peer.ip() == ip).count();
+        if of_host >= MAX_QUERIES_WAITING_PER_HOST || self.queries.len() >= MAX_QUERIES_WAITING {
+            self.refuse_query(ask, out);
+            return;
+        }
+        self.queries.push_back(WaitingQuery {
+            peer: ask.peer,
+            doc,
+            workspace: ask.workspace,
+            asked: ask.asked.to_owned(),
+            parsed: parsed.clone(),
+            since: ask.now,
+        });
+    }
+
+    fn refuse_query(&mut self, ask: &Asked<'_>, out: &mut Outcome) {
+        self.stats.queries_refused += 1;
+        self.push_reply(ask, &Reply::error(), out);
     }
 
     /// How close an identical message from the same peer must follow another to be dropped
@@ -277,6 +398,12 @@ impl Osc {
     /// show log. Off by default, as a workspace's OSC input log is.
     pub fn set_log_received(&mut self, on: bool) {
         self.log_received = on;
+    }
+
+    /// The Override Controls switches that are off, for the messages handled from now on
+    /// (`/overrides/...` reads and toggles).
+    pub fn set_overrides_off(&mut self, off: u16) {
+        self.overrides_off = off;
     }
 
     pub fn stats(&self) -> &OscStats {
@@ -374,6 +501,7 @@ impl Osc {
         }
         self.wishes.remove(&peer);
         self.dedupe.forget(peer);
+        self.queries.retain(|q| q.peer != peer);
     }
 
     /// Drops every `/connect`, subscription and known address of every doc.
@@ -654,7 +782,9 @@ impl Osc {
         match decode_packet(bytes) {
             Ok(messages) => {
                 for message in &messages {
+                    let before = out.inputs.len();
                     self.handle_message(peer, now, arrived, message, docs, out);
+                    self.note_overrides(out.inputs.get(before..).unwrap_or_default());
                 }
             }
             Err(_) => self.stats.malformed += 1,
@@ -690,6 +820,42 @@ impl Osc {
                 Some(Budget::Open)
             } else {
                 Some(Budget::Strict)
+            },
+        }
+    }
+
+    /// What one message set, for the reads and toggles of those after it. Only once it has
+    /// reached every workspace: a toggle fanned out to two must flip once.
+    fn note_overrides(&mut self, inputs: &[OscInput]) {
+        for input in inputs {
+            if let OscInput::Override { switch, enabled } = input {
+                self.overrides_off = switch.apply(self.overrides_off, *enabled);
+            }
+        }
+    }
+
+    /// What a reply about `doc` needs: View there lets it be large, and it is held to a byte
+    /// budget unless the peer connected with a real passcode.
+    fn doc_asked<'a>(
+        &self,
+        peer: Peer,
+        now: Duration,
+        (doc, show): (DocId, &dyn OscShow),
+        asked: &'a str,
+        path: &'a str,
+    ) -> Asked<'a> {
+        let connected = self.is_connected_in(doc, peer);
+        Asked {
+            peer,
+            now,
+            workspace: show.workspace_id(),
+            asked,
+            path,
+            authed: self.may_ask(doc, peer, show),
+            budget: match (connected, show.access().requires_passcode()) {
+                (true, true) => None,
+                (false, true) => Some(Budget::Strict),
+                (_, false) => Some(Budget::Open),
             },
         }
     }
@@ -837,20 +1003,7 @@ impl Osc {
         self.sessions(doc)
             .set_strangers_may_view(access.no_passcode.allows(OscRight::View));
         let rights = self.rights_of(doc, peer, show);
-        let connected = self.is_connected_in(doc, peer);
-        let ask = Asked {
-            peer,
-            now,
-            workspace: show.workspace_id(),
-            asked: &message.addr,
-            path: &parsed.path,
-            authed: rights.allows(OscRight::View),
-            budget: match (connected, access.requires_passcode()) {
-                (true, true) => None,
-                (false, true) => Some(Budget::Strict),
-                (_, false) => Some(Budget::Open),
-            },
-        };
+        let ask = self.doc_asked(peer, now, (doc, show), &message.addr, &parsed.path);
         if !show.enabled() {
             self.stats.denied += 1;
             self.push_reply(&ask, &Reply::denied(), out);
@@ -897,12 +1050,37 @@ impl Osc {
             }
             None => (parsed, &message.args[..]),
         };
-        if required_right(&parsed.address, args).is_some_and(|r| !rights.allows(r)) {
+        if !is_allowed(rights, &parsed.address, args) {
             self.stats.denied += 1;
             self.push_reply(&ask, &Reply::denied(), out);
             return false;
         }
-        let resolved = resolve(show, parsed, args, &mut self.call_match_budget);
+        if is_heavy_query(&parsed.address, args) {
+            match self.heavy {
+                HeavyQueries::Answered => {}
+                HeavyQueries::Waiting => {
+                    self.queue_query(doc, parsed, &ask, out);
+                    return false;
+                }
+                HeavyQueries::Ignored => return false,
+            }
+        }
+        self.answer(doc, show, parsed, args, &ask, out);
+        false
+    }
+
+    /// Carries out an allowed message: its inputs and replies to `out`.
+    fn answer(
+        &mut self,
+        doc: DocId,
+        show: &dyn OscShow,
+        parsed: &Parsed,
+        args: &[rosc::OscType],
+        ask: &Asked<'_>,
+        out: &mut Outcome,
+    ) {
+        let resolved = override_message(&parsed.address, args, self.overrides_off)
+            .unwrap_or_else(|| resolve(show, parsed, args, &mut self.call_match_budget));
         if resolved.unknown {
             self.stats.unknown_address += 1;
         }
@@ -921,9 +1099,8 @@ impl Osc {
             if reply.status == STATUS_ERROR {
                 self.stats.rejected += 1;
             }
-            self.push_reply(&ask, reply, out);
+            self.push_reply(ask, reply, out);
         }
-        false
     }
 
     /// `/updates 1` and `/updates 0`, for every open doc and any opened later (an application

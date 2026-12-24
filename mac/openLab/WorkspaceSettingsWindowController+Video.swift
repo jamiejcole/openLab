@@ -101,8 +101,11 @@ extension WorkspaceSettingsWindowController {
     /// Whether `window` is this window or one of its editors (Edit > Undo then acts on this
     /// workspace).
     func owns(_ window: NSWindow) -> Bool {
-        self.window === window || stageEditors.values.contains { $0.window === window }
+        self.window === window || patchEditors.values.contains { $0.window === window }
+            || stageEditors.values.contains { $0.window === window }
             || routeEditor?.window === window
             || stageEditors.values.contains { $0.resizeDialog?.window === window }
+            || templatesPane.inspector.effectWindows.owns(window)
+            || patchEditors.values.contains { $0.window === window }
     }
 }

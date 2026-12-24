@@ -14,6 +14,7 @@ use super::{
 };
 use crate::command::CommandError;
 use crate::cue::Cue;
+use crate::effects::EffectCatalogue;
 use crate::model::{
     CueId, CueListId, NetworkPatch, NetworkPatchId, NetworkProtocol, OutputPatch, PatchId,
     Workspace, WorkspaceId, WorkspaceSettings,
@@ -44,6 +45,8 @@ pub const SERVER_TYPES: &[&str] = &[
     "waveform_partial",
     "result",
     "error",
+    "collaboration",
+    "remote_show",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -60,6 +63,10 @@ pub enum ServerMessage {
         snapshot: Option<Box<Snapshot>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspaces: Option<Vec<WorkspaceInfo>>,
+        /// The effects this engine has, with their parameters and ranges, for the client's
+        /// editors. Only on a connection bound to a workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Box<EffectCatalogue>>,
     },
     /// The whole state again, after the `snapshot` request (or a resync). A client replaces
     /// everything it holds.
@@ -216,6 +223,111 @@ pub enum ServerMessage {
         /// The engine's own version, so the client can say what it needs.
         protocol_version: u32,
     },
+    /// To the connections bound to a workspace of this computer: who may join it changed
+    /// (NET-06), as `collaboration` answers. Replaces the previous one.
+    Collaboration {
+        state: Box<CollaborationState>,
+    },
+    /// To the connections bound to a workspace that is another computer's (NET-06): what this
+    /// computer may do in it and how the link is. After every snapshot, and when it changes.
+    /// Replaces the previous one.
+    RemoteShow {
+        state: Box<RemoteShowState>,
+    },
+}
+
+/// Who may join a workspace from another computer (NET-06). The rights and the list are this
+/// computer's, for every show shared on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollaborationState {
+    /// Whether this workspace is shared.
+    pub sharing: bool,
+    /// The addresses other computers can reach this one at while it is shared, to be typed there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
+    /// Why it cannot be joined although it is shared (the port is taken); absent: it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The code a new computer joins with; absent: not shared, or not listening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<JoinCode>,
+    /// Every computer that has joined a show here and was not forgotten, by name.
+    pub guests: Vec<GuestEntry>,
+}
+
+/// The join code now, good for one computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinCode {
+    pub code: crate::CollabCode,
+    /// Whole seconds until another one replaces it.
+    pub expires_in: u32,
+}
+
+/// A computer that has joined.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestEntry {
+    /// What `set_guest_rights` and `forget_guest` name.
+    pub key: crate::CollabKey,
+    /// The name it gave itself.
+    pub name: String,
+    /// The rights it was given; in Show Mode it has View alone.
+    pub rights: crate::CollabRights,
+    /// Where it is joined to this workspace from; absent: it is not joined now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+/// A workspace that is another computer's, as this one has joined it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteShowState {
+    /// The show computer's name.
+    pub host: String,
+    pub address: String,
+    /// What this computer may do now. Edit and Control are off while the show is in Show Mode
+    /// (`document.show_mode` says so) and while the link is not `connected`.
+    pub rights: crate::CollabRights,
+    pub link: RemoteLink,
+}
+
+/// How the link to the show computer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteLink {
+    Connected,
+    /// It dropped: what is shown is as it was then, and the engine tries again by itself.
+    Retrying,
+    /// It is over; `closed` follows, and the engine does not try again.
+    Ended {
+        reason: RemoteEnd,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteEnd {
+    /// The show was closed on the show computer.
+    ShowClosed,
+    /// The show is not shared any more, or this computer may not see it any more.
+    AccessEnded,
+    /// The show computer forgot this one: joining again needs a code.
+    Forgotten,
+    /// It dropped, and the engine has stopped trying to get back.
+    Unreachable,
+    /// It dropped, and another computer than the one joined answers at that address now.
+    HostChanged,
+    /// It dropped, and the show computer has another openLab version now.
+    OtherVersion,
+    /// It dropped, and the show computer takes no more computers now.
+    Refused,
+    /// This computer joined that show computer again: the newer link holds.
+    Replaced,
+}
+
+/// A show another computer shares, to choose from when it shares several.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedShow {
+    pub workspace_id: WorkspaceId,
+    pub name: String,
 }
 
 /// Outcome of a request: `{"ok": {...}}` or `{"error": {...}}` next to the id.
@@ -252,6 +364,21 @@ pub struct WorkspaceInfo {
     /// doc never saved. Absent from an engine that predates it: read as `null`.
     #[serde(default)]
     pub path_hash: Option<String>,
+    /// Copied from a template and never saved: not blank, though `dirty` may be false. Its
+    /// autosave is written as it opens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_template: bool,
+    /// The show computer's name, for a workspace that is another computer's (NET-06; its `path`
+    /// is `null`). Absent: one of this computer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+}
+
+/// A doc's runtime `seq` once an action was handled there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocSeq {
+    pub doc: DocId,
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -294,6 +421,8 @@ pub enum ResultData {
     QlabReport(Box<crate::QlabReport>),
     /// Answer to `scan_recovery`, newest first.
     RecoveryEntries { entries: Vec<RecoveryEntryInfo> },
+    /// Answer to `list_templates`. Boxed, as the relink report is.
+    Templates(Box<TemplateList>),
     /// Answer to `log_tail`: the newest show-log entries, oldest first.
     LogTail {
         entries: Vec<LogEntry>,
@@ -321,6 +450,10 @@ pub enum ResultData {
     /// `runtime` change the action made has a `seq` up to this one, so a client that has applied
     /// `seq` sees everything the action did (the broadcast can reach it after this result).
     Transport { seq: u64 },
+    /// Answer to `panic` and `hotkey`: as [`Self::Transport`], for every open doc. Of two actions in a doc,
+    /// the one with the higher `seq` was carried out later, whatever connections they came on and in
+    /// whatever order their answers arrive; with the same one, the later changed nothing.
+    Acted { docs: Vec<DocSeq> },
     /// Answer to `preferences` and `set_preferences`: the app preferences.
     Preferences {
         autosave_interval: u32,
@@ -367,6 +500,15 @@ pub enum ResultData {
         frame: Option<u16>,
         colours: Vec<[u8; 4]>,
     },
+    /// Answer to `collaboration`. Boxed, as the reports are.
+    Collaboration(Box<CollaborationState>),
+    /// `join_show` reached a computer that shares several shows, and joined none: send it again
+    /// with a `workspace`. The code is used by then and is not needed again.
+    SharedShows { shows: Vec<SharedShow> },
+    /// Answer to `list_hosts`: the computers whose shows this one has joined, the latest first.
+    Hosts {
+        hosts: Vec<crate::settings::CollabHost>,
+    },
 }
 
 /// Test support: one message a virtual MIDI output was sent: the device and the bytes.
@@ -408,6 +550,10 @@ pub struct StageEntry {
     /// The stage's monitor window is open (`set_stage_monitor`). Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub monitor: bool,
+    /// The window its pictures are auditioned in is open (PB-09, `set_audition_windows`). Absent:
+    /// `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audition_window: bool,
     /// The regions whose test grid shows (`set_region_grids`). Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grids: Vec<crate::RegionId>,
@@ -693,6 +839,10 @@ pub struct SystemStatus {
     /// send no LTC. The UI must show this plainly while it is true.
     #[serde(default)]
     pub timecode_output_disabled: bool,
+    /// The timecode input override is on: incoming LTC and MTC act on nothing. The UI must
+    /// show this plainly while it is true.
+    #[serde(default)]
+    pub timecode_input_disabled: bool,
     /// The MIDI input and output overrides on (each kind switches on its own); absent: all
     /// off. The UI must show these plainly while any is on.
     #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
@@ -774,6 +924,28 @@ pub enum OutputState {
     Closed,
     /// Will not come back without a restart.
     Failed,
+}
+
+/// The templates, by name. Blank is built in and not listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateList {
+    pub templates: Vec<TemplateEntry>,
+    /// The template `new` copies; absent: Blank. It may name one that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// The Templates folder (empty: this engine has none).
+    pub folder: String,
+    /// Why the list is empty or short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// One template in the Templates folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateEntry {
+    pub name: String,
+    /// It can be opened; an invalid one can only be renamed or deleted.
+    pub valid: bool,
 }
 
 /// One autosave file found by `scan_recovery`.
@@ -918,6 +1090,9 @@ pub struct ErrorBody {
     pub code: ErrorCode,
     /// English, for logs and a fallback; the UI localises from `code`.
     pub message: String,
+    /// With `other_version`: the openLab version of the other computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 impl ErrorBody {
@@ -925,6 +1100,7 @@ impl ErrorBody {
         Self {
             code,
             message: message.into(),
+            version: None,
         }
     }
 }
@@ -960,6 +1136,9 @@ pub enum ErrorCode {
     AlreadyOpen,
     /// A file could not be read or written.
     Io,
+    /// A template of that name is there already (`save_template` without `replace`,
+    /// `rename_template`).
+    AlreadyExists,
     /// A show file the engine could not load (damaged, unreadable as JSON, over a limit, or not
     /// a show file; one from a newer openLab is `ShowFileTooNew`); also a QLab workspace file
     /// that is damaged or over a limit.
@@ -974,6 +1153,37 @@ pub enum ErrorCode {
     QlabTooNew,
     Unsupported,
     Internal,
+    /// Collaboration (NET-06), what a guest sent: only the show computer may do it, whatever
+    /// the guest's rights.
+    HostOnly,
+    /// The guest has no View right, or the show is not shared; also an answer to `join_show`.
+    NoAccess,
+    /// The guest has no Edit right.
+    NeedsEdit,
+    /// The guest has no Control right.
+    NeedsControl,
+    /// The guest has the right, but the show is in Show Mode.
+    ShowModeViewOnly,
+    /// A start or a playhead move that took over a second to arrive.
+    TooLate,
+    /// The edit names a file that is not inside the show folder.
+    FileOutsideShow,
+    /// `join_show`: nothing at that address answers as a computer sharing a show. Of a joined
+    /// show: the link is down, and what was asked was not sent.
+    HostUnreachable,
+    /// `join_show`: the code is wrong, used or expired.
+    WrongCode,
+    /// `join_show`: the show computer does not know this one, and no code was given.
+    CodeNeeded,
+    /// `join_show`: too many wrong codes from here; wait and try again.
+    JoinLocked,
+    /// `join_show`: another computer than the one joined before answers at that address.
+    HostChanged,
+    /// `join_show`: the other computer has another openLab version (`version`).
+    OtherVersion,
+    /// The link to the show computer dropped before it answered: what was asked may have been
+    /// done or not. It is not sent again.
+    OutcomeUnknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1018,6 +1228,10 @@ pub struct DocumentState {
     /// As `osc_capture`, for a MIDI voice message (`set_midi_capture`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_capture: Option<u64>,
+    /// The workspace's always audition is on (`set_always_audition`): kept by the engine while it
+    /// runs, not saved. Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub always_audition: bool,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and
@@ -1032,7 +1246,7 @@ pub enum Upsert {
         index: u64,
         cue: Box<Cue>,
     },
-    /// A list's name, number, timecode settings, cart grid and place among the lists; its cues arrive as
+    /// A list's name, number, timecode and own settings, cart grid and place among the lists; its cues arrive as
     /// `cue` upserts.
     CueList {
         id: CueListId,
@@ -1047,6 +1261,10 @@ pub enum Upsert {
         /// A cart's grid; absent: a cue list (CL-04).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cart: Option<crate::CartGrid>,
+        /// Its colour, notes, armed state, triggers and the rest of its own settings; absent: a
+        /// new list's.
+        #[serde(default, skip_serializing_if = "crate::ListSettings::is_default")]
+        settings: Box<crate::ListSettings>,
     },
     Patch {
         index: u64,
@@ -1113,7 +1331,14 @@ pub struct Snapshot {
     /// Groups with a broken descendant.
     pub group_warnings: Vec<CueId>,
     pub playheads: Vec<PlayheadEntry>,
+    /// The list a console's GO acts on; later changes come as `playhead` runtime changes with
+    /// `active`. Absent: the first that is not a cart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_list: Option<CueListId>,
     pub previewing: Vec<CueId>,
+    /// Those of `previewing` a panic is fading out (`preview` with `fading`). Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews_fading: Vec<CueId>,
     /// Cues started since they were last reset (their rows show a second colour if they have
     /// one); later changes come as `played` runtime changes. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1128,6 +1353,10 @@ pub struct Snapshot {
     /// later changes come as `media_duration` runtime changes. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_durations: Vec<CueMediaDuration>,
+    /// Cues running or previewing on the audition outputs; later changes come as `auditioning`
+    /// runtime changes. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auditioning: Vec<CueId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1136,6 +1365,9 @@ pub struct CueStateEntry {
     pub state: WireCueState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<WireBrokenReason>,
+    /// As in the `cue_state` runtime change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tailing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1338,6 +1570,8 @@ impl ServerMessage {
             Self::WaveformPartial { .. } => "waveform_partial",
             Self::Result { .. } => "result",
             Self::Error { .. } => "error",
+            Self::Collaboration { .. } => "collaboration",
+            Self::RemoteShow { .. } => "remote_show",
         }
     }
 }

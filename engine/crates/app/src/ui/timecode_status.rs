@@ -53,6 +53,8 @@ pub struct Shared {
     pub float: bool,
     /// What the window's level was last set to.
     floated: bool,
+    /// Where the window floats on the screen, in pixels: what is under it takes no drop.
+    pub float_rect: Option<Rect>,
     /// The monitor, while it is open, and the section it shows.
     pub monitor: Option<Section>,
     frames: Frames,
@@ -175,6 +177,7 @@ pub(super) fn window(
         let mut open = true;
         let mut float = shared.float;
         let mut show = None;
+        let mut floats = None;
         let shown = tool_window::show_in(
             ctx,
             &mut shared.frames,
@@ -186,6 +189,8 @@ pub(super) fn window(
             &mut open,
             |ui| {
                 take_keys(ui, keys_for, &mut taken, &mut has_keys);
+                floats = super::carry::screen_rect(ui.ctx())
+                    .filter(|_| float && !ui.ctx().embed_viewports());
                 let whole = super::settings::inside(ui);
                 show = contents(ui, view, whole, rows, &mut float);
                 // The level is the system's: asked for again when the box changes.
@@ -212,6 +217,7 @@ pub(super) fn window(
             view.out.push(Do::Act(super::actions::Action::Panic));
         }
         shared.open = open;
+        shared.float_rect = floats.filter(|_| open);
         if std::mem::take(&mut shared.front) {
             super::settings::to_front(ctx, OWNER, which);
         }
@@ -664,7 +670,10 @@ mod tests {
     #[test]
     fn go_and_the_hotkeys_pressed_in_the_status_window_or_its_monitor_reach_the_workspace() {
         let f5 = super::super::keys::hotkey(Key::F5, Modifiers::NONE).unwrap();
-        let want = vec![Press::GoKey, Press::HotkeyDown(f5.clone())];
+        let want = vec![
+            Press::GoKey(Key::Space),
+            Press::HotkeyDown(Key::F5, f5.clone()),
+        ];
         let mut shared = status_open();
         let main = Some((MAIN, Doing::default()));
         assert_eq!(pressed_in(&mut shared, main), want, "the status window");
@@ -682,7 +691,7 @@ mod tests {
         let settings = Some((Front::Settings { typing: false }, Doing::default()));
         assert_eq!(
             pressed_in(&mut shared, settings),
-            vec![Press::HotkeyDown(f5)]
+            vec![Press::HotkeyDown(Key::F5, f5)]
         );
     }
 
@@ -721,7 +730,7 @@ mod tests {
         let mut shared = status_open();
         let got = pressed_in(&mut shared, Some((typing, Doing::default())));
         assert!(
-            !got.contains(&Press::GoKey),
+            !got.contains(&Press::GoKey(Key::Space)),
             "a field being typed in: {got:?}"
         );
         let recording = Doing {
@@ -736,7 +745,7 @@ mod tests {
             Some(&Press::Record(space)),
             "a hotkey being set"
         );
-        assert!(!got.contains(&Press::GoKey));
+        assert!(!got.contains(&Press::GoKey(Key::Space)));
     }
 
     /// A long list name is cut before its workspace is, so the row still says which workspace.

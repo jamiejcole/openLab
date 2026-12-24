@@ -69,7 +69,7 @@ passcode and the rights it gives:
 | Right | Lets a remote |
 |---|---|
 | View | read cue properties and the cue lists, receive updates, edit cue notes, set its reply port |
-| Edit | change cue names, numbers, waits, durations, armed and flagged, and move the selection |
+| Edit | change cue names, numbers, waits, durations, armed and flagged, move the selection, and switch always audition |
 | Control | GO, stop, pause, panic, reset, move the playhead, switch live fade preview, and start, stop or load single cues |
 
 Edit and Control need View. The **No Passcode** row says what a remote may do before it sends a
@@ -157,7 +157,8 @@ sent, with one string argument holding JSON:
 ```
 
 - `status` is `ok`, `error` (no such cue, a wrong argument, an address openLab does not answer, a
-  value out of range) or `denied` (no right, or locked out).
+  value out of range) or `denied` (no right, or locked out). An `error` for something QLab does and
+  openLab cannot has a `warning` that says why.
 - `address` is the full address with the workspace prefix; for a pattern or `selected`,
   `playhead` and `active` it is the matched cue's own address.
 - `workspace_id` names the workspace that answered. `data` is there only when there is a value.
@@ -199,6 +200,54 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
 | `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
 
+### Auditions
+
+An audition plays a cue on the outputs chosen on **Workspace Settings > Audition**, beside the show.
+Only these addresses audition: `/go`, `/cue/{number}/start`, `/cue/{number}/preview` and every other
+address play in the show, whether always audition is on or not.
+
+| Address | Arguments | Right | Does |
+|---|---|---|---|
+| `/auditionGo` | none, or a cue number string | Control | what `/go` does, on the audition outputs: the playhead moves on. With the number of a cue list: a GO of that list |
+| `/auditionGo/{number}` | none | Control | the same, with the number in the address |
+| `/alwaysAudition` | none to read, or 1 or true / 0 or false to set, or `"toggle"` | View to read, Edit to set | the workspace's always audition, the Tools menu item: the app's own GO and Preview audition while it is on. A read replies `true` or `false`. Works in Show Mode; off when the workspace is opened |
+| `/alwaysAudition/toggle` | none | Edit | flips always audition. No reply |
+| `/auditionMonitors` | none to read, or 1 or true / 0 or false to set, or `"toggle"` | View to read, Edit or Control to set | shows or hides the audition windows of every stage. A read replies `true` when all of them are open. Hiding them stops no cue. With no video output, an `error` whose `warning` says so |
+| `/auditionMonitors/toggle` | none | Edit or Control | hides them when all are open, else shows them all. No reply |
+| `/toggleAuditionMonitors` | none | Edit | the same (QLab 5 gives this spelling to Edit alone) |
+| `/listen/auditionGo` | none | View | refused: openLab does not broadcast show control events. An `error` whose `warning` says so; use [updates](#updates) and ask `isAuditioning` |
+| `/listen/auditionGo/{form}` | none | View | the same, for `number`, `name` and `uniqueID` |
+| `/ignore/auditionGo` | none | View | the same |
+| `/ignore/auditionGo/{form}` | none | View | the same |
+
+### Override Controls
+
+The switches of Override Controls. Each is the engine's, for every open workspace, and is on
+again after an engine restart. The right is needed in the workspace the message reaches. A read
+replies `true` (on) or `false`. A set or a toggle has no reply and sends no update; the next read or toggle sees it. There is no
+address for OSC received, which openLab has no switch for.
+
+| Address | Arguments | Right | Does |
+|---|---|---|---|
+| `/overrides/midiInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MIDI voice messages received |
+| `/overrides/toggleMidiInput` | none | Control | flips MIDI voice messages received |
+| `/overrides/midiOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MIDI voice messages sent |
+| `/overrides/toggleMidiOutput` | none | Control | flips MIDI voice messages sent |
+| `/overrides/mscInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MSC received |
+| `/overrides/toggleMscInput` | none | Control | flips MSC received |
+| `/overrides/mscOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MSC sent |
+| `/overrides/toggleMscOutput` | none | Control | flips MSC sent |
+| `/overrides/sysexInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | SysEx received |
+| `/overrides/toggleSysexInput` | none | Control | flips SysEx received |
+| `/overrides/sysexOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | SysEx sent |
+| `/overrides/toggleSysexOutput` | none | Control | flips SysEx sent |
+| `/overrides/networkExternalOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | what Network cues send, to this computer too |
+| `/overrides/toggleNetworkExternalOutput` | none | Control | flips what Network cues send, to this computer too |
+| `/overrides/timecodeInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | incoming timecode |
+| `/overrides/toggleTimecodeInput` | none | Control | flips incoming timecode |
+| `/overrides/timecodeOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the LTC Timecode cues send |
+| `/overrides/toggleTimecodeOutput` | none | Control | flips the LTC Timecode cues send |
+
 ### Questions about the workspace
 
 All need View. Each replies with `data` as shown.
@@ -211,6 +260,12 @@ All need View. Each replies with `data` as shown.
 | `/cueLists` | every cue list and cart with its cues, groups nested; a cart's `type` is `Cart` |
 | `/playheadID` | the unique id of the cue at the active playhead, or `"none"` |
 | `/playheadId` | the same, with a note that the spelling is old: use `/playheadID` |
+
+The first four of these, and reading a property of many cues at once (`/cue/*/name`,
+`/cue/active/name`), can take a while to answer in a big show. openLab first takes every message
+that has arrived, from any sender, and then answers them one by one, so a GO never waits for them
+and a reply can come after the reply to a later message. A sender may have 32 of them waiting; one
+more, or one still waiting after 2 seconds, gets an `error` reply: ask again.
 
 A cue in these lists has `number`, `uniqueID`, `name`, `listName`, `type`, `colorName`,
 `colorName/live`, `flagged`, `armed` and, for a group, its `cues`.
@@ -230,6 +285,8 @@ All need Control and take no argument unless shown.
 | `/cue/{number}/load` | loads it ready to start; with a number of seconds (0 or more), loads it that far in |
 | `/cue/{number}/reset` | stops it and puts it back to how it was before it ran |
 | `/cue/{number}/preview` | plays it on its own without moving the playhead (a Network cue sends its message) |
+| `/cue/{number}/auditionGo` | moves the playhead to the cue, then a GO on the audition outputs; a cue inside a group or cart is auditioned where it is and the playhead stays. A cue list named by its number or id: a GO of that list |
+| `/cue/{number}/auditionPreview` | as `preview`, on the audition outputs |
 
 ### Cue properties
 
@@ -251,6 +308,8 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/isRunning` | read only | true while waiting, playing, fading or stopping |
 | `/cue/{number}/isPaused` | read only | |
 | `/cue/{number}/isBroken` | read only | |
+| `/cue/{number}/isAuditioning` | read only | true while it runs or previews on the audition outputs |
+| `/cue/{number}/isChildAuditioning` | read only | true while a cue inside it does, at any depth. Groups, cue lists and carts only: any other cue answers `error` |
 | `/cue/{number}/opacity` | 0 to 1 | Video cues only (as are the rows below) |
 | `/cue/{number}/layer` | whole number, 0 (bottom) to 1000 (top) | |
 | `/cue/{number}/fillStage` | 1 or 0, or true or false | fill the stage (true) or custom geometry |
@@ -261,9 +320,11 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/cropBottom` | pixels, 0 to 16384 | |
 | `/cue/{number}/cropLeft` | pixels, 0 to 16384 | |
 | `/cue/{number}/cropRight` | pixels, 0 to 16384 | |
-| `/cue/{number}/pathSmooth` | flag | A Fade cue's path: smooth (a curve through its points) or straight; Fade cues only |
+| `/cue/{number}/pathSmooth` | flag | The path of a Fade cue or of a Network cue's 2D fade: smooth (a curve through its points) or straight. Fade and Network cues only |
 | `/cue/{number}/targetMode` | int | What a Fade or Reset cue acts on: `0` its cue target, `1` an output patch (`patchTargetID`). Another value is an error. Fade and Reset cues only |
 | `/cue/{number}/patchTargetID` | string | The unique id of the output patch a Fade or Reset cue acts on when its `targetMode` is `1` (empty: none). A patch the workspace lacks is accepted and the cue shows broken. Fade and Reset cues only |
+| `/cue/{number}/cueTargetNumber` | cue number (text or a number) | The cue, cue list or cart the cue is aimed at, by number; a cue comes before a list with the same number. Empty text clears it. A number nothing has, a target the cue cannot act on, or a cue that takes no target is an error and changes nothing. Reads empty for a target with no number, or none |
+| `/cue/{number}/cueTargetID` | string | The same by unique id; `none` or empty text clears it. Reads `none` when there is no target |
 | `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only (every Network patch sends OSC, so every Network cue can fade) |
 | `/cue/{number}/fadeFrom` | number, within 1e9 either way | A 1D fade's start value. A write on a cue not set to a 1D fade changes nothing (no error); a read gives the stored value. Network cues only |
 | `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.
@@ -332,11 +393,13 @@ what it shows. Updates carry no values themselves (`{ws}` is the workspace id):
 
 | Message | Sent when |
 |---|---|
-| `/update/workspace/{ws}/cue_id/{id}` | that cue changed: a property, its state (started, paused, stopped, finished), or it was added, moved or removed. Its groups and list are named too |
+| `/update/workspace/{ws}/cue_id/{id}` | that cue changed: a property, its state (started, paused, stopped, finished, auditioned), or it was added, moved or removed. Its groups and list are named too |
 | `/update/workspace/{ws}/cue_id/__root__` | the cue lists changed shape, or too many cues changed at once to name them: ask for everything again |
 | `/update/workspace/{ws}/cueList/{list}/playbackPosition` | a playhead moved; the argument is the id of the cue it is on (none when it is past the end) |
 | `/update/workspace/{ws}/dashboard` | a cue started or a playhead moved |
 | `/update/workspace/{ws}/liveFadePreview` | live fade preview was switched, from OSC, the Tools menu or a Preview button: ask `/liveFadePreview` |
+| `/update/workspace/{ws}/alwaysAudition` | always audition was switched, from OSC or the app: ask `/alwaysAudition` |
+| `/update/workspace/{ws}/auditionMonitors` | the last of the audition windows opened, or one closed when all were open: ask `/auditionMonitors` |
 
 Updates go only to a remote with View. Over UDP they stop after 60 seconds of silence from the
 remote (see [Connecting](#passcodes-and-rights)); a remote that falls behind loses updates and

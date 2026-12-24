@@ -3,8 +3,6 @@
 //! OSC Access: whether OSC reaches the workspace, its ports, what a peer may do with and without
 //! a passcode, and what the log records of it.
 
-use std::sync::mpsc::TryRecvError;
-
 use crate::ui::theme::semibold;
 use eframe::egui::{Color32, FontId, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{
@@ -185,35 +183,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.end(ui);
 }
 
-/// Starts reading this computer's addresses, afresh each time the page is shown.
-pub(super) fn read_addresses(state: &mut State) {
-    let (send, receive) = std::sync::mpsc::channel();
-    let started = std::thread::Builder::new()
-        .name("own addresses".into())
-        .spawn(move || {
-            // The page may be gone by the time they are known: nobody to tell is fine.
-            let _ = send.send(crate::addresses::ipv4());
-        });
-    state.addresses_reading = started.is_ok().then_some(receive);
-}
-
 /// The line that tells the computer's addresses, empty until they are read.
 fn addresses(ui: &Ui, state: &mut State) -> String {
-    if let Some(reading) = &state.addresses_reading {
-        match reading.try_recv() {
-            Ok(found) => {
-                state.addresses = Some(found);
-                state.addresses_reading = None;
-            }
-            Err(TryRecvError::Empty) => {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
-            }
-            Err(TryRecvError::Disconnected) => state.addresses_reading = None,
-        }
-    }
-    let found = state.addresses.as_deref();
-    found.map_or_else(String::new, words::addresses)
+    super::take_adapters(ui, state);
+    let found = state.adapters.as_deref().map(crate::addresses::ipv4);
+    found.map_or_else(String::new, |found| words::addresses(&found))
 }
 
 /// A port's label and field on one row: the port typed, once it is one.
@@ -319,6 +293,7 @@ fn passcodes(ui: &mut Ui, view: &mut View<'_>, table: Rect, access: &OscAccess) 
             y += CHECK_ROW + ROW_GAP;
             let field_h = Size::Regular.field_height();
             for (at, row) in access.passcodes.iter().enumerate() {
+                let ui = &mut controls::keyed(ui, &row.passcode);
                 let added = &mut view.win.settings.osc_added;
                 if added.take_if(|code| *code == row.passcode).is_some() {
                     ui.scroll_to_rect(cell_at(0, y, CODE_FIELD, field_h), None);

@@ -20,7 +20,9 @@ extension AppController {
             }
         }.map { _ in () }
         // `$timecodeInputs` publishes before it changes: hop one turn so the store holds the new value.
-        timecodeSubs[ObjectIdentifier(store)] = store.$timecodeInputs.map { _ in () }.merge(with: changes)
+        let inputSwitch = store.$status.map { $0?.timecodeInputDisabled }.removeDuplicates().map { _ in () }
+        timecodeSubs[ObjectIdentifier(store)] = store.$timecodeInputs.map { _ in () }
+            .merge(with: changes, inputSwitch)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncTimecodeStatus() } }
     }
@@ -55,7 +57,10 @@ extension AppController {
             let settings = list.timecodeSettings
             let status = store.timecodeInputs[list.id]
             guard settings.sync || status != nil else { return nil }
+            let off = store.status?.timecodeInputDisabled == true
             var detail = TimecodeInputText.state(status, settings: settings)
+            // First, so that a narrow window keeps it.
+            if off { detail = loc("timecodeStatus.inputOff") + " – " + detail }
             let seen = settings.follows ? TimecodeInputText.mismatch(status, format: settings.format) : nil
             if let seen { detail += " – " + TimecodeInputText.mismatchLine(seen: seen, list: settings.format) }
             let share: Double? =
@@ -64,7 +69,8 @@ extension AppController {
             return TimecodeIncomingRow(
                 id: "\(doc.raw):\(list.id.raw)", list: list.name, workspace: workspace,
                 source: sourceText(settings, model: model), state: status?.state, problem: status?.problem,
-                code: TimecodeInputText.frame(status, format: settings.format), detail: detail, mismatch: seen != nil,
+                code: TimecodeInputText.frame(status, format: settings.format), detail: detail,
+                mismatch: seen != nil || off,
                 freewheelLeft: share, onStop: settings.onStop,
                 order: status?.state == .running || status?.state == .freewheel
                     ? store.timecodeRunSince[list.id] ?? 0 : 0)

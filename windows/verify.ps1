@@ -108,7 +108,9 @@ if (-not [OpenLabResources]::Has($app, 14, 1)) { Bad "$app has no icon" }
 # what the release programs import now; a new import fails here until it is checked and added.
 $systemDlls = @(
     "advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-core-winrt-error-l1-1-0.dll",
-    "bcryptprimitives.dll", "combase.dll", "dwmapi.dll", "dxgi.dll", "gdi32.dll", "imm32.dll",
+    # Random numbers for the collaboration link's encryption (every Windows since Vista).
+    "bcrypt.dll",
+    "bcryptprimitives.dll", "combase.dll", "dwmapi.dll", "dxgi.dll", "gdi32.dll", "imm32.dll", "iphlpapi.dll",
     "kernel32.dll", "mmdevapi.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll", "opengl32.dll",
     "setupapi.dll", "shell32.dll", "uiautomationcore.dll", "user32.dll", "uxtheme.dll", "winmm.dll", "ws2_32.dll",
     # The stage host's graphics and text (Direct3D 11, its shader compiler, Direct2D,

@@ -416,7 +416,11 @@ fn remove_button(ui: &mut Ui, rect: Rect, said: &str) -> bool {
 
 /// Opens this computer's display settings.
 fn open_displays_settings(view: &mut View<'_>) {
-    let target = if cfg!(windows) {
+    // A unit test that types and clicks through this page presses its button too: nothing is
+    // to open on the computer it runs on.
+    let target = if cfg!(test) {
+        None
+    } else if cfg!(windows) {
         Some(("explorer", "ms-settings:display"))
     } else if cfg!(target_os = "macos") {
         Some((
@@ -447,12 +451,6 @@ enum NewStage {
     OnRoute(RouteId),
 }
 
-/// Ctrl+N on the page opens its add pull-down, as Command-N does on the Mac.
-fn new_key_pressed(ui: &Ui) -> bool {
-    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
-    ui.input_mut(|i| i.consume_shortcut(&shortcut))
-}
-
 /// The add pull-down is named by what it does, not by its key, and opens when the key was
 /// pressed.
 fn add_key(ui: &Ui, response: &egui::Response, name: &str, title: &str, pressed: bool) {
@@ -467,7 +465,7 @@ fn add_key(ui: &Ui, response: &egui::Response, name: &str, title: &str, pressed:
 }
 
 pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
-    let new_key = new_key_pressed(ui);
+    let new_key = super::new_pressed(ui);
     let look = view.look;
     let doc = view.doc;
     let stages = doc.store.workspace().stages.clone();
@@ -499,6 +497,9 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                     {
                         chosen = Some(NewStage::OnRoute(route.id));
                     }
+                }
+                if chosen.is_some() {
+                    ui.close();
                 }
                 chosen
             },
@@ -549,10 +550,11 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             let Some(stage) = stages.get(at) else {
                 return 0.0;
             };
+            let ui = &mut controls::keyed(ui, stage.id.0);
             rects.push(grip.union(*cross));
             let id = ui.make_persistent_id(("stage grip", stage.id.0));
             let response = super::grip(ui, *grip, id, &words::drag_to_move(&stage.name));
-            if let Some(to) = super::dropped_at(ui, &response, &rects, at) {
+            if let Some(to) = super::dropped_at(ui, &response, &rects, at, super::Along::Down) {
                 moved = Some((stage.id, to));
             }
             let field = words::row_field(words::COL_NAME, at);
@@ -721,7 +723,7 @@ enum NewRoute {
 }
 
 pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
-    let new_key = new_key_pressed(ui);
+    let new_key = super::new_pressed(ui);
     let look = view.look;
     let routes = view.doc.store.workspace().routes.clone();
     let displays = view.win.settings.displays.clone().unwrap_or_default();
@@ -759,6 +761,9 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
                 }
                 if ui.button(words::ADD_ROUTE_NONE).clicked() {
                     chosen = Some(NewRoute::Nowhere);
+                }
+                if chosen.is_some() {
+                    ui.close();
                 }
                 chosen
             },
@@ -802,12 +807,13 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             let Some(route) = routes.get(at) else {
                 return 0.0;
             };
+            let ui = &mut controls::keyed(ui, route.id.0);
             let entry = entries.iter().find(|e| e.route == route.id);
             let row_h = Size::Small.field_height();
             rects.push(grip.union(*cross));
             let id = ui.make_persistent_id(("route grip", route.id.0));
             let response = super::grip(ui, *grip, id, &words::drag_to_move(&route.name));
-            if let Some(to) = super::dropped_at(ui, &response, &rects, at) {
+            if let Some(to) = super::dropped_at(ui, &response, &rects, at, super::Along::Down) {
                 moved = Some((route.id, to));
             }
             let field = words::row_field(words::COL_NAME, at);
@@ -1156,20 +1162,18 @@ fn guides_cell(
     }
     painter.circle_stroke(swatch.center(), radius, Stroke::new(1.0, look.label_dim));
     let response = response.on_hover_text(words::GUIDE_COLOUR_TIP);
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let mut picked = colour.unwrap_or(Color32::WHITE);
-            if egui::color_picker::color_picker_color32(
-                ui,
-                &mut picked,
-                egui::color_picker::Alpha::Opaque,
-            ) {
-                let value = Some(GuideColour([picked.r(), picked.g(), picked.b()]));
-                put(view, route.id, RouteProperty::GuideColour { value });
-                super::route_displays(view);
-            }
-        });
+    controls::popover(&response).show(|ui| {
+        let mut picked = colour.unwrap_or(Color32::WHITE);
+        if egui::color_picker::color_picker_color32(
+            ui,
+            &mut picked,
+            egui::color_picker::Alpha::Opaque,
+        ) {
+            let value = Some(GuideColour([picked.r(), picked.g(), picked.b()]));
+            put(view, route.id, RouteProperty::GuideColour { value });
+            super::route_displays(view);
+        }
+    });
 }
 
 // MARK: Output Devices

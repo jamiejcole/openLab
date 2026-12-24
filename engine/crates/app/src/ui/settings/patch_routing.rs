@@ -19,7 +19,7 @@ use super::State;
 use crate::levels;
 use crate::strings::settings as words;
 use crate::ui::controls;
-use crate::ui::matrix;
+use crate::ui::matrix::{self, Travel, follow};
 use crate::ui::theme::Look;
 
 /// The matrix's measures, as the macOS app's: a row, the header over the rows, the label, level
@@ -83,13 +83,11 @@ pub(super) fn crosses(matrix: &Matrix<'_>) -> BTreeMap<(u32, u32), f64> {
     crosses
 }
 
+/// An edit the matrix asks for, and the fader's drag it is part of.
+pub type Edit = (PatchProperty, Option<String>);
+
 /// Draws the matrix in `area`, bordered, scrolling when it is bigger.
-pub(super) fn show(
-    ui: &mut Ui,
-    state: &mut State,
-    look: &Look,
-    matrix: &Matrix<'_>,
-) -> Vec<PatchProperty> {
+pub(super) fn show(ui: &mut Ui, state: &mut State, look: &Look, matrix: &Matrix<'_>) -> Vec<Edit> {
     let area = ui.max_rect();
     super::list_border(ui, area);
     let rows = matrix.patch.outputs.len();
@@ -142,7 +140,7 @@ fn draw(
     matrix: &Matrix<'_>,
     whole: Rect,
     seen: Rect,
-    edits: &mut Vec<PatchProperty>,
+    edits: &mut Vec<Edit>,
 ) {
     let split = seen.min + vec2(CROSS_X, HEADER_H);
     let scrolled = seen.min - whole.min;
@@ -177,7 +175,7 @@ fn row_heads(
     state: &mut State,
     look: &Look,
     matrix: &Matrix<'_>,
-    edits: &mut Vec<PatchProperty>,
+    edits: &mut Vec<Edit>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -224,7 +222,7 @@ fn row_heads(
         ) {
             edits.extend(
                 levels::typed(&typed, matrix.limits)
-                    .map(|value| PatchProperty::OutputLevel { output: o, value }),
+                    .map(|value| (PatchProperty::OutputLevel { output: o, value }, None)),
             );
         }
         if let Some(peak) = matrix.peaks.get(o).filter(|p| p.is_finite() && **p > 0.0) {
@@ -249,7 +247,7 @@ fn crosspoints(
     look: &Look,
     matrix: &Matrix<'_>,
     width: f32,
-    edits: &mut Vec<PatchProperty>,
+    edits: &mut Vec<Edit>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -273,14 +271,13 @@ fn crosspoints(
                 let id = pane.ui.make_persistent_id(&name);
                 // Selected once, as the box opens: the draft is kept from its second frame, and selecting
                 // there again would let the next key replace the first.
-                let was = matches!(&state.draft, Some((k, _)) if *k == id)
-                    || pane.ui.memory(|m| m.has_focus(id));
+                let was = state.draft.holds(id) || pane.ui.memory(|m| m.has_focus(id));
                 let shown = level.map(levels::text).unwrap_or_default();
                 let typed = level_box(&mut pane.ui, state, look, &name, &shown, cell, look.text);
                 if !was {
                     pane.ui.memory_mut(|m| m.request_focus(id));
                     crate::ui::cue_list::select_all(pane.ui.ctx(), id);
-                } else if !matches!(&state.draft, Some((k, _)) if *k == id) {
+                } else if !state.draft.holds(id) {
                     state.patch_typing = None;
                 }
                 if let Some(typed) = typed {
@@ -288,11 +285,12 @@ fn crosspoints(
                     let listed = patch.crosspoint(o as u32, d);
                     if let Some(value) = typed_cross(&typed, matrix.limits, mapped, listed) {
                         let (o, d) = (o as u32, d);
-                        edits.push(PatchProperty::Crosspoint {
+                        let cross = PatchProperty::Crosspoint {
                             output: o,
                             device_output: d,
                             value,
-                        });
+                        };
+                        edits.push((cross, None));
                     }
                 }
                 continue;
@@ -336,7 +334,7 @@ fn main_strip(
     state: &mut State,
     look: &Look,
     matrix: &Matrix<'_>,
-    edits: &mut Vec<PatchProperty>,
+    edits: &mut Vec<Edit>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -344,7 +342,7 @@ fn main_strip(
     painter.rect_filled(pane.at(0.0, 0.0, CROSS_X, HEADER_H), 0.0, look.window);
     let main_mid = LABEL_W + 2.0 + (LEVEL_W - 6.0) / 2.0;
     let rect = pane.at(main_mid - FADER_W / 2.0, FADER_Y, FADER_W, FADER_H);
-    if let Some(db) = fader(
+    if let Some((value, drag)) = fader(
         &mut pane.ui,
         look,
         Id::unique(("patch main fader", patch.id.0)),
@@ -353,7 +351,7 @@ fn main_strip(
         matrix.limits,
         words::MAIN_LEVEL,
     ) {
-        edits.push(PatchProperty::MasterDb { value: db });
+        edits.push((PatchProperty::MasterDb { value }, Some(drag)));
     }
     let rect = pane.at(LABEL_W + 2.0, STRIP_BOX_Y, LEVEL_W - 6.0, ROW_H - 2.0);
     let shown = levels::text(patch.master_db);
@@ -367,7 +365,8 @@ fn main_strip(
         look.text,
     ) {
         edits.extend(
-            levels::typed(&typed, matrix.limits).map(|value| PatchProperty::MasterDb { value }),
+            levels::typed(&typed, matrix.limits)
+                .map(|value| (PatchProperty::MasterDb { value }, None)),
         );
     }
     centred(
@@ -401,7 +400,7 @@ fn strips(
     look: &Look,
     matrix: &Matrix<'_>,
     width: f32,
-    edits: &mut Vec<PatchProperty>,
+    edits: &mut Vec<Edit>,
 ) {
     let patch = matrix.patch;
     let painter = pane.ui.painter().clone();
@@ -421,7 +420,7 @@ fn strips(
         let mid = CROSS_X + (d as f32 + 0.5) * CELL_W;
         let name = words::device_output(d);
         let rect = pane.at(mid - FADER_W / 2.0, FADER_Y, FADER_W, FADER_H);
-        if let Some(value) = fader(
+        if let Some((value, drag)) = fader(
             &mut pane.ui,
             look,
             Id::unique(("patch device fader", patch.id.0, d)),
@@ -430,10 +429,11 @@ fn strips(
             matrix.limits,
             &name,
         ) {
-            edits.push(PatchProperty::DeviceOutputLevel {
+            let level = PatchProperty::DeviceOutputLevel {
                 device_output: d,
                 value,
-            });
+            };
+            edits.push((level, Some(drag)));
         }
         let toggles = [
             (
@@ -466,7 +466,7 @@ fn strips(
             let said = format!("{long} {name}");
             response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &said));
             if response.clicked() {
-                edits.push(if k == 0 {
+                let toggled = if k == 0 {
                     PatchProperty::DeviceOutputMute {
                         device_output: d,
                         value: !on,
@@ -476,7 +476,8 @@ fn strips(
                         device_output: d,
                         value: !on,
                     }
-                });
+                };
+                edits.push((toggled, None));
             }
         }
         let rect = pane.at(
@@ -496,10 +497,11 @@ fn strips(
             look.text,
         ) {
             edits.extend(levels::typed(&typed, matrix.limits).map(|value| {
-                PatchProperty::DeviceOutputLevel {
+                let level = PatchProperty::DeviceOutputLevel {
                     device_output: d,
                     value,
-                }
+                };
+                (level, None)
             }));
         }
         let label = pane.at(CROSS_X + d as f32 * CELL_W, STRIP_LABEL_Y, CELL_W, 14.0);
@@ -585,11 +587,7 @@ fn level_box(
     colour: Color32,
 ) -> Option<String> {
     let id = ui.make_persistent_id(name);
-    let shown = shown.to_owned();
-    let mut text = match &state.draft {
-        Some((d, text)) if *d == id => text.clone(),
-        _ => shown.clone(),
-    };
+    let mut text = state.draft.text(id, shown);
     let focused = ui.memory(|m| m.has_focus(id));
     let painter = ui.painter();
     painter.rect_filled(rect, 3, look.well);
@@ -613,19 +611,11 @@ fn level_box(
     );
     crate::ui::cue_list::select_on_tab(&response);
     super::named(&response, name, &text);
-    if response.has_focus() || response.changed() {
-        state.draft = Some((id, text));
-    }
-    if response.lost_focus()
-        && let Some((_, text)) = state.draft.take_if(|(d, _)| *d == id)
-    {
-        return (text != shown).then_some(text);
-    }
-    None
+    state.draft.drawn(&response, text, shown)
 }
 
-/// A vertical fader from the least level to the most: a press or a drag puts its knob under the
-/// pointer. The level, when the operator lets it go somewhere new.
+/// A vertical fader from the least level to the most, moved as the Levels tab's are
+/// (`matrix::follow`). Each new level as it moves, and the drag's own name.
 fn fader(
     ui: &mut Ui,
     look: &Look,
@@ -634,30 +624,29 @@ fn fader(
     db: f64,
     limits: LevelLimits,
     name: &str,
-) -> Option<f64> {
+) -> Option<(f64, String)> {
     let response = ui.interact(rect, id, Sense::click_and_drag());
-    let low = limits.min_db;
-    let span = (limits.max_db - low).max(1.0);
     let knob_h = 18.0;
-    let travel = rect.height() - knob_h;
-    let held = ui.data(|d| d.get_temp::<f64>(id));
-    let at_pointer = |y: f32| {
-        let part = ((rect.bottom() - knob_h / 2.0 - y) / travel).clamp(0.0, 1.0);
-        let db = low + f64::from(part) * span;
-        (db * 10.0).round() / 10.0
+    let travel = Travel {
+        bottom: rect.bottom() - knob_h / 2.0,
+        points: rect.height() - knob_h,
+        low: limits.min_db,
+        high: limits.max_db,
     };
-    let mut done = None;
-    if (response.is_pointer_button_down_on() || response.drag_stopped() || response.clicked())
-        && let Some(pointer) = response.interact_pointer_pos()
-    {
-        let now = at_pointer(pointer.y);
-        ui.data_mut(|d| d.insert_temp(id, now));
-        if response.drag_stopped() || response.clicked() {
-            ui.data_mut(|d| d.remove::<f64>(id));
-            done = (now != db).then_some(now);
-        }
+    // The level the drag has come to and the drag's name, until the engine has said it back.
+    let held = ui.data(|d| d.get_temp::<(f64, String)>(id));
+    let shown = held.as_ref().map_or(db, |(db, _)| *db).max(travel.low);
+    let mut moved = None;
+    if let Some((now, first)) = follow(ui, &response, travel, Some(shown)) {
+        let drag = held
+            .filter(|_| !first)
+            .map_or_else(|| uuid::Uuid::new_v4().to_string(), |(_, drag)| drag);
+        moved = Some((now, drag.clone()));
+        ui.data_mut(|d| d.insert_temp(id, (now, drag)));
     }
-    let shown = held.unwrap_or(db).max(low);
+    if !response.is_pointer_button_down_on() {
+        ui.data_mut(|d| d.remove::<(f64, String)>(id));
+    }
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::Slider, true, format!("{name} fader"));
         info.value = Some(shown);
@@ -666,10 +655,9 @@ fn fader(
     let painter = ui.painter();
     let groove = Rect::from_center_size(rect.center(), vec2(4.0, rect.height() - 4.0));
     painter.rect_filled(groove, CornerRadius::same(2), controls::tone(look, 0.22));
-    let part = ((shown - low) / span).clamp(0.0, 1.0) as f32;
-    let y = rect.bottom() - knob_h / 2.0 - part * travel;
-    crate::ui::matrix::knob(painter, look, pos2(rect.center().x, y));
-    done
+    let y = travel.place(shown);
+    matrix::knob(painter, look, pos2(rect.center().x, y));
+    moved
 }
 
 /// A device output's mute or solo toggle: a small square button, filled red (mute) or yellow

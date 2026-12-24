@@ -8,12 +8,13 @@ use std::collections::VecDeque;
 use openlab_audio::Curve;
 use openlab_core::protocol::{LogLevel, RuntimeChange, WireWarning};
 use openlab_core::{
-    Action, CueId, Footprint, Input, PatchId, PatchParam, RampCurve, SampleTime, Workspace,
+    Action, CueEngine, CueId, CueListId, Footprint, Input, PatchId, PatchParam, PlayheadMove,
+    RampCurve, SampleTime, Workspace, is_audition_run,
 };
 
 use super::patches::LiveRamp;
 use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
-use super::{DocCx, FEEDBACK_LIMIT, ProbeAnswer};
+use super::{DocCx, MAX_CARRIES, ProbeAnswer, output_chains};
 
 /// A runtime notice from the binary.
 fn notice_change(
@@ -27,6 +28,11 @@ fn notice_change(
         *c = count;
     }
     RuntimeChange::Warning { warning }
+}
+
+/// Whether an input is feedback of an audition, which is counted apart from the show's.
+fn of_audition(input: &Input) -> bool {
+    input.run().is_some_and(is_audition_run)
 }
 
 impl DocCx<'_> {
@@ -99,7 +105,12 @@ impl DocCx<'_> {
             };
             self.doc.voices.media_ready(&key, &mut env, &mut fx);
             self.follow(fx, now);
-            self.release_pictures(&key, now);
+            let fx = self.with_auditions(now, |v, _, env, fx| v.media_ready(&key, env, fx));
+            self.follow_auditions(fx, now);
+            let mut fx = Effects::default();
+            self.release_pictures(&key, now, &mut fx);
+            self.follow(fx, now);
+            self.each_audition_place(now, |cx, fx| cx.release_pictures(&key, now, fx));
         }
     }
 
@@ -128,13 +139,33 @@ impl DocCx<'_> {
         self.doc.voices.follow_rates(&runs, &env, fx);
     }
 
+    /// The reports whose sample has passed, in order, at most a wake's worth.
     pub(super) fn deliver_deferred(&mut self, now: SampleTime) {
+        for audition in [false, true] {
+            let (carried, carries) = self.doc.carries.of(audition);
+            *carries = if std::mem::take(carried) {
+                carries.saturating_add(1)
+            } else {
+                0
+            };
+        }
         if self.doc.deferred.is_empty() {
             return;
         }
+        let limit = self.eng.config.feedback_limit;
+        let (mut show, mut auditions) = (limit, limit);
         let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.doc.deferred)
             .into_iter()
-            .partition(|(at, _)| *at < now);
+            .partition(|(at, input)| {
+                let room = if of_audition(input) {
+                    &mut auditions
+                } else {
+                    &mut show
+                };
+                let take = *at < now && *room > 0;
+                *room -= usize::from(take);
+                take
+            });
         self.doc.deferred = wait;
         for (_, input) in due {
             self.feed(input, now);
@@ -144,18 +175,26 @@ impl DocCx<'_> {
     /// Hands `input` to the engine and carries out what it says, then the feedback that causes.
     pub(super) fn feed(&mut self, input: Input, now: SampleTime) {
         let mut queue = VecDeque::from([input]);
-        let mut rounds = 0;
+        let limit = self.eng.config.feedback_limit;
+        let (mut show, mut auditions) = (0, 0);
+        let mut rest = VecDeque::new();
         while let Some(input) = queue.pop_front() {
-            rounds += 1;
-            if rounds > FEEDBACK_LIMIT {
-                self.eng.seen.feedback_overflow += 1;
-                self.log(
-                    LogLevel::Error,
-                    format!("feedback loop cut after {FEEDBACK_LIMIT} rounds"),
-                );
-                break;
+            // The auditions' feedback counts for itself: theirs never holds up the show's.
+            let count = if of_audition(&input) {
+                &mut auditions
+            } else {
+                &mut show
+            };
+            if *count >= limit {
+                rest.push_back(input);
+                continue;
             }
+            *count += 1;
+            let silences = output_chains::silences(&input);
+            let (room, auditions) = (self.eng.cart_room(), self.eng.audition_cart_room());
+            self.doc.model.set_cart_room(room, auditions);
             let actions = self.doc.model.handle(input, now);
+            self.observe_list_acts();
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
                 self.doc.seen_unsignalled = unsignalled;
@@ -172,16 +211,57 @@ impl DocCx<'_> {
                 self.doc.primes_dirty = true;
             }
             queue.extend(self.execute(&actions, now));
+            self.silence_with(silences, now);
         }
+        if !rest.is_empty() {
+            self.carry(rest);
+        }
+    }
+
+    /// Feedback past what one wake follows: due at the next (dated 0, so [`Self::wait_hint`]
+    /// asks for that at once), ahead of the reports that wait for their sample. A loop among the
+    /// auditions loses theirs alone.
+    ///
+    /// [`Self::wait_hint`]: super::Control::wait_hint
+    fn carry(&mut self, mut rest: VecDeque<Input>) {
+        for audition in [false, true] {
+            let side = |input: &Input| of_audition(input) == audition;
+            if !rest.iter().any(side) {
+                continue;
+            }
+            let carries = self.doc.carries.of(audition);
+            if carries.1 < MAX_CARRIES {
+                carries.0 = true;
+                continue;
+            }
+            rest.retain(|input| !side(input));
+            let whose = if audition { "the auditions' " } else { "" };
+            self.log(
+                LogLevel::Error,
+                format!(
+                    "{whose}feedback loop cut after {MAX_CARRIES} wakes in a row carried it on"
+                ),
+            );
+        }
+        let after = self.doc.deferred.partition_point(|(at, _)| *at == 0);
+        self.doc
+            .deferred
+            .splice(after..after, rest.into_iter().map(|input| (0, input)));
     }
 
     /// Carries out one `handle` call's actions: runtime changes to the clients, `SetArmed` to the
     /// model, voice actions to the mixer and streams. Returns feedback to hand back at once.
     pub(super) fn execute(&mut self, actions: &[Action], now: SampleTime) -> Vec<Input> {
         let mut changes = Vec::new();
-        let mut armed = Vec::new();
+        let mut armed = Footprint::default();
         let mut fx = Effects::default();
+        // The active list may be gone since: GO is on the main list then, and stays there.
+        self.doc.active_list = self.active_list();
         self.log_playback(actions);
+        for action in actions {
+            self.doc.voices.follow_hush(action);
+            self.note_start(action);
+        }
         // A Video cue's picture is a voice of the stage host's, not the mixer's.
         let pictures: Vec<bool> = actions.iter().map(|a| self.is_picture_action(a)).collect();
         // Sound starts of a call that starts a picture wait with it (one GO's sequence).
@@ -203,8 +283,19 @@ impl DocCx<'_> {
                 window: self.eng.block,
                 floor,
             };
+            self.doc.voices.hold_together(actions.iter());
             for ((action, picture), held) in actions.iter().zip(&pictures).zip(&hold) {
-                if let Some(change) = RuntimeChange::from_action(action, self.doc.model.engine()) {
+                if let Some(mut change) =
+                    RuntimeChange::from_action(action, self.doc.model.engine())
+                {
+                    if let RuntimeChange::Playhead { active, .. } = &mut change {
+                        *active = follow_active(
+                            &mut self.doc.active_list,
+                            self.doc.model.engine(),
+                            action,
+                            self.doc.guest_acts,
+                        );
+                    }
                     changes.push(change);
                 }
                 if matches!(action, Action::PlayheadChanged { .. }) {
@@ -244,7 +335,16 @@ impl DocCx<'_> {
                     let applied = set_armed(&mut edit, *cue, *value);
                     edit.touched(&Footprint::edited([*cue]));
                     if applied {
-                        armed.push(*cue);
+                        armed.edited.insert(*cue);
+                    }
+                }
+                Action::SetListArmed { list, armed: value } => {
+                    // The guard tells the engine: the lists changed.
+                    let mut edit = self.doc.model.edit();
+                    let found = edit.cue_lists.iter_mut().find(|l| l.id == *list);
+                    if let Some(found) = found.filter(|l| l.settings.armed != *value) {
+                        found.settings.armed = *value;
+                        armed.lists.changed.insert(*list);
                     }
                 }
                 Action::SendOsc {
@@ -257,9 +357,12 @@ impl DocCx<'_> {
                 Action::SendMidi {
                     cue, patch, bytes, ..
                 } => self.send_midi(*cue, *patch, bytes.clone()),
-                Action::PlayheadChanged { list, .. } => self.doc.active_list = Some(*list),
                 _ => {}
             }
+        }
+        if (changes.iter()).any(|c| matches!(c, RuntimeChange::CueState { .. })) {
+            let loaded = self.doc.model.engine().loaded_count();
+            self.eng.loaded.insert(self.doc.id, loaded);
         }
         if !changes.is_empty() {
             self.observe_changes(&changes);
@@ -267,9 +370,11 @@ impl DocCx<'_> {
         }
         let mut feedback = self.after(fx);
         if !armed.is_empty() {
-            feedback.extend(self.model_changed(&Footprint::edited(armed)));
+            feedback.extend(self.model_changed(&armed));
             self.document();
         }
+        // After the show's, in batches of their own: its commands go out as without them.
+        feedback.extend(self.execute_auditions(actions, now));
         feedback
     }
 
@@ -329,9 +434,10 @@ impl DocCx<'_> {
 
     /// Sends the mixer commands and notices of `fx`; queues its deferred feedback; returns its
     /// immediate feedback (which `feed` hands to the engine).
-    fn after(&mut self, fx: Effects) -> Vec<Input> {
+    pub(super) fn after(&mut self, fx: Effects) -> Vec<Input> {
         let Effects {
             commands,
+            chains,
             feedback,
             deferred,
             notices,
@@ -341,6 +447,8 @@ impl DocCx<'_> {
             pictured,
             hand_overs,
         } = fx;
+        let mut commands = commands;
+        let mut notices = notices;
         // Of a Video cue's voice only failures are passed on: its run's length, end and
         // devamp are its picture's to tell. Dropped here, where every report of the voices
         // passes, whichever way it was made (an event, a lost event made up for, a device
@@ -355,16 +463,21 @@ impl DocCx<'_> {
             }
         }
         for (run, at, frames) in late {
-            self.picture_late(run, at, frames, &mut feedback);
+            self.at_run(run, |cx| cx.picture_late(run, at, frames, &mut feedback));
         }
         // After the late ones: a picture takes its hand-over from where those leave it.
         for (run, news) in hand_overs {
-            self.picture_hand_over(run, news, &mut feedback);
+            self.at_run(run, |cx| cx.picture_hand_over(run, news, &mut feedback));
         }
         for message in warnings {
             self.log(LogLevel::Warn, message);
         }
+        let chains = self.place_chains(false, &mut commands, chains, &mut notices);
         self.send_commands(commands);
+        for (at, command) in chains {
+            self.eng.send_effects(at, command);
+        }
+        self.order_chains(false);
         self.doc.deferred.extend(deferred);
         for key in reprobe {
             self.doc.media.reprobe(&key);
@@ -430,4 +543,29 @@ impl DocCx<'_> {
 fn set_armed(ws: &mut Workspace, cue: CueId, armed: bool) -> bool {
     ws.find_cue_mut(cue)
         .is_some_and(|c| std::mem::replace(&mut c.armed, armed) != armed)
+}
+
+/// Whether a playhead's move makes its list the one GO acts on, and makes it so: only a move the
+/// operator made does, or a GoTo cue of the list the operator is on. A trigger, a reset, an edit
+/// or the first report of a list never takes GO away from it. Nor does a move by a person at
+/// another computer (`guest`): the operator here, and what is wired to this computer, stay on
+/// their list.
+fn follow_active(
+    active: &mut Option<CueListId>,
+    engine: &CueEngine,
+    action: &Action,
+    guest: bool,
+) -> bool {
+    let Action::PlayheadChanged { list, .. } = action else {
+        return false;
+    };
+    let follows = match engine.playhead_move(*list) {
+        Some(PlayheadMove::Operator) => !guest,
+        Some(PlayheadMove::GoTo(from)) => from.is_some() && from == *active,
+        None => false,
+    };
+    if follows {
+        *active = Some(*list);
+    }
+    follows
 }

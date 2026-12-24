@@ -15,7 +15,6 @@ pub const LIST_POST_WAIT: &str = "Post-Wait";
 pub const LIST_TARGET: &str = "Target";
 pub const LIST_NOTES: &str = "Notes";
 pub const LIST_COLOUR: &str = "Color";
-pub const NO_TRIGGERS: &str = "A cue list has no triggers here.";
 pub const TAB: &str = "Timecode";
 
 // The list's Timecode tab
@@ -85,6 +84,7 @@ pub fn lookback_refused(max: &str) -> String {
 pub const NOT_SYNCED: &str = "Not in sync";
 pub const NO_SOURCE: &str = "Not in sync: no source chosen";
 pub const RUNNING: &str = "In sync";
+pub const INPUT_OFF: &str = "Input off";
 
 pub fn freewheeling(left: f64) -> String {
     format!("Freewheeling ({left:.2} s left)")

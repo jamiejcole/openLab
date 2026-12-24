@@ -30,6 +30,11 @@ final class CueRowView: NSTableRowView {
     /// Find's match (the bar is up and this cue contains the text): a yellow tint.
     var isFound = false { didSet { if isFound != oldValue { needsDisplay = true } } }
     var isPlayhead = false { didSet { if isPlayhead != oldValue { needsDisplay = true } } }
+    /// The playhead is where it last was known to be (the link to the show computer is down): only its outline.
+    var isStale = false { didSet { if isStale != oldValue { needsDisplay = true } } }
+    /// GO fires another list's cue: this list's pointer is drawn faint.
+    var isAside = false { didSet { if isAside != oldValue { needsDisplay = true } } }
+    static let asideAlpha: CGFloat = 0.35
     /// Disarmed or skipped: drawn over the colour, and over the highlight of a selected row.
     var pattern: RowPattern? { didSet { if pattern != oldValue { needsDisplay = true } } }
     /// The parts of the group boxes that cross this row's Name cell (`GroupBoxes`).
@@ -134,8 +139,15 @@ final class CueRowView: NSTableRowView {
         path.line(to: NSPoint(x: 0, y: bounds.height))
         path.close()
         // White on the dark list and on a highlighted row; the text colour on a light list.
-        (isSelected && isEmphasized ? NSColor.white : PlayheadStyle.colour).setFill()
-        path.fill()
+        let full = isSelected && isEmphasized ? NSColor.white : PlayheadStyle.colour
+        let colour = isAside ? full.withAlphaComponent(Self.asideAlpha) : full
+        if isStale {
+            colour.setStroke()
+            path.stroke()
+        } else {
+            colour.setFill()
+            path.fill()
+        }
     }
 }
 
@@ -323,7 +335,8 @@ final class CueCell: NSTableCellView {
     private var trailing: NSLayoutConstraint?
 
     let images = [NSImageView(), NSImageView(), NSImageView(), NSImageView(), NSImageView()]
-    /// A fading cue's state mark: a turning cluster of dots over the state slot (image 1 keeps the label and tooltip).
+    /// The state mark of a cue on its way out: a turning cluster of dots over the state's image, which keeps the
+    /// label and tooltip.
     let fadingDots = PulsingDots()
     /// The first column's slots, left to right, as (image, x from the cell's left edge, width). Each mark
     /// has its own place whether or not the others are shown, so every row's marks line up down the list:
@@ -395,13 +408,7 @@ final class CueCell: NSTableCellView {
             fadingDots.isHidden = true
             fadingDots.translatesAutoresizingMaskIntoConstraints = false
             addSubview(fadingDots)
-            let slot = images[1]
-            NSLayoutConstraint.activate([
-                fadingDots.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
-                fadingDots.widthAnchor.constraint(equalTo: slot.widthAnchor),
-                fadingDots.heightAnchor.constraint(equalTo: slot.heightAnchor),
-                fadingDots.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
-            ])
+            placeDots()
         } else {
             let views: [NSView] = [images[0], label, images[1], images[2], images[3]]
             let stack = NSStackView(views: views)
@@ -465,9 +472,15 @@ final class CueCell: NSTableCellView {
     /// Shows the Target cell's button.
     /// `file`: the cue's file as the show holds it, its tooltip under the label. `copying`: the file is
     /// being copied into the show folder (WS-04), drawn as such until the cue switches to the copy.
-    func showChoose(missing: Bool, copying: Bool = false, file: String? = nil, onChoose: @escaping () -> Void) {
-        let label = loc(
-            copying ? "cuelist.target.copying" : missing ? "cuelist.target.fileMissing" : "inspector.target.choose")
+    /// `remote`: the show and its file are another computer's.
+    func showChoose(
+        missing: Bool, copying: Bool = false, remote: Bool = false, file: String? = nil,
+        onChoose: @escaping () -> Void
+    ) {
+        var key = missing ? "cuelist.target.fileMissing" : "inspector.target.choose"
+        if remote { key = missing ? "collab.file.missing" : "collab.files" }
+        if copying { key = "cuelist.target.copying" }
+        let label = loc(key)
         let icon: Icon = copying ? .targetFileCopying : missing ? .targetFileMissing : .targetFile
         let image = icon.image(label, compact: true)
         // Plain, not a template, for the same reason as `setImage`.
@@ -500,25 +513,45 @@ final class CueCell: NSTableCellView {
         view.toolTip = tooltip ?? label
     }
 
-    /// Shows the moving dots of a cue on its way out in place of state image 1's picture (on) or the picture again (off). The
+    /// Shows the moving dots of a cue on its way out in place of the picture of its state mark (on) or the
+    /// picture again (off): image `i`, 1 but for an audition, whose state stands beside its own mark (2). The
     /// image view keeps its label and tooltip either way.
-    func showStopping(_ on: Bool) {
+    func showStopping(_ on: Bool, in i: Int = 1) {
         showsDots = on
         fadingDots.isHidden = !on
+        if on, i != dotsSlot {
+            dotsSlot = i
+            placeDots()
+        }
         // The still picture is taken out of the image view, not faded to nothing: an image view that only
         // had its alpha lowered still holds the old mark, and anything that sets its image again (a
         // selection's tint) drew it back under the dots.
         if on {
-            images[1].image = nil
-        } else if let mark = tints[1] {
-            images[1].image = tinted(mark.image, mark.tint, mark.label)
+            images[i].image = nil
+        } else if let mark = tints[i] {
+            images[i].image = tinted(mark.image, mark.tint, mark.label)
         }
-        images[1].alphaValue = 1
-        if on, let mark = tints[1] { fadingDots.colour = drawnColour(mark.tint) }
+        images[i].alphaValue = 1
+        if on, let mark = tints[i] { fadingDots.colour = drawnColour(mark.tint) }
     }
 
-    /// The dots stand in for state image 1's picture.
+    /// The dots stand in for the picture of image `dotsSlot`.
     private(set) var showsDots = false
+    private(set) var dotsSlot = 1
+    private var dotsPlace: [NSLayoutConstraint] = []
+
+    /// Lays the dots over image `dotsSlot`.
+    private func placeDots() {
+        let slot = images[dotsSlot]
+        NSLayoutConstraint.deactivate(dotsPlace)
+        dotsPlace = [
+            fadingDots.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
+            fadingDots.widthAnchor.constraint(equalTo: slot.widthAnchor),
+            fadingDots.heightAnchor.constraint(equalTo: slot.heightAnchor),
+            fadingDots.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
+        ]
+        NSLayoutConstraint.activate(dotsPlace)
+    }
 
     private func tinted(_ image: NSImage, _ tint: NSColor, _ label: String) -> NSImage {
         TimeHeaderCell.tinted(image, drawnColour(tint), size: image.size, description: label)
@@ -540,10 +573,10 @@ final class CueCell: NSTableCellView {
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet {
             guard backgroundStyle != oldValue else { return }
-            for (i, mark) in tints where !(i == 1 && showsDots) {
+            for (i, mark) in tints where !(i == dotsSlot && showsDots) {
                 images[i].image = tinted(mark.image, mark.tint, mark.label)
             }
-            if let mark = tints[1] { fadingDots.colour = drawnColour(mark.tint) }
+            if let mark = tints[dotsSlot] { fadingDots.colour = drawnColour(mark.tint) }
         }
     }
 }
@@ -982,7 +1015,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         (outlineView as? CueOutlineView)?.onDragExit = { [weak self] in
             self?.showTargetOutline(nil)
         }
-        outlineView.registerForDraggedTypes([Self.dragType, CueToolbarView.dragType, .fileURL])
+        outlineView.registerForDraggedTypes([
+            Self.dragType, SidebarViewController.listDragType, CueToolbarView.dragType, .fileURL,
+        ])
         outlineView.setDraggingSourceOperationMask(.move, forLocal: true)
         outlineView.target = self
         outlineView.action = #selector(clicked)
@@ -1087,12 +1122,17 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         return lists.first { $0.id == chosenList } ?? lists.first { !$0.isCart } ?? lists.first
     }
 
-    /// Shows another cue list (the sidebar's selection). Unknown ids are ignored.
-    func showList(_ id: ModelID) {
-        guard id != listID, store.model?.cueLists.contains(where: { $0.id == id }) == true else { return }
+    /// Shows another cue list (the sidebar's selection). Unknown ids are ignored. The operator going to a
+    /// list takes GO there with them; `takingGo` false only shows it (a Warnings row's cue), and GO stays.
+    /// What is typed in a cell goes to its cue first: the cue is only out of view.
+    func showList(_ id: ModelID, takingGo: Bool = true) {
+        guard store.model?.isList(id) == true else { return }
+        if takingGo { store.goTo(list: id) }
+        guard id != listID else { return }
+        if let typed = takeCellEdit() { send(typed) }
         chosenList = id
         rebuild()
-        followAfterLoad()
+        followAfterLoad(sameList: false)
         onModelApplied?()
     }
 
@@ -1106,9 +1146,29 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             refresh(Set(nodes.keys), columns: ["target"])
         }
     }
+    /// The link to the show computer is down: the rows are drawn as they last were, dimmed, their marks grey.
+    var isStale = false {
+        didSet {
+            guard isStale != oldValue else { return }
+            for v in [outlineView, cartGrid] as [NSView] { v.alphaValue = isStale ? RemoteStrip.staleAlpha : 1 }
+            refresh(Set(nodes.keys))
+            refreshCart(Set(nodes.keys))
+        }
+    }
+    /// Notes and flags are locked too (`CueEditor.isNotesLocked`).
+    var areNotesLocked = false
+
+    /// The list takes no edits now; in another computer's show the operator is told why. Asked where an edit
+    /// is begun with a click or a key.
+    private func refusesEdit() -> Bool {
+        guard isEditLocked else { return false }
+        _ = store.refuses(store.editRefusal)
+        return true
+    }
+
     /// A validated drop: the cues go before child `index` of the parent (nil: top level).
     var onMove: (([ModelID], ModelID?, Int) -> Void)?
-    /// A validated drop on a Target cell: the cues to set, and the cue they now target.
+    /// A validated drop on a Target cell: the cues to set, and the cue, cue list or cart they now target.
     var onDropTarget: (([ModelID], ModelID) -> Void)?
     var dragged: [CueNode] = []
     static let dragType = NSPasteboard.PasteboardType("dev.openlab.cue-id")
@@ -1125,8 +1185,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         selectAsUser([node.id])
     }
 
+    /// The operator chose cues by a command, also the ones already selected: the inspector shows them.
+    var onSelectAsUser: (() -> Void)?
+
     /// Selects and shows `ids` as a click would: the inspector follows and the playhead moves.
     func selectAsUser(_ ids: [ModelID]) {
+        onSelectAsUser?()
         for id in ids { if let node = nodes[id] { openGroups(above: node) } }
         let rows = IndexSet(ids.compactMap { nodes[$0] }.map { outlineView.row(forItem: $0) }.filter { $0 >= 0 })
         outlineView.selectRowIndexes(rows, byExtendingSelection: false)
@@ -1176,6 +1240,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func outlineViewSelectionDidChange(_ notification: Notification) {
         refreshRelated()
         if showsCart { syncCart() }
+        // A cue chosen after the list was shown stays chosen when what held the selection ends.
+        if !rebuilding, !batching, !followingPlayhead { shownListHeld = false }
         // Programmatic restores (select, rebuild, batches) are not the user's choice.
         if !restoringSelection && !batching { onSelectionChange?(selectedIDs()) }
         let selected = selectedIDs()
@@ -1238,7 +1304,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// A press in a row's playhead column (QLab 5): the playhead goes to that cue. Locked to the
     /// selection, the row click that follows moves it; unlocked, nothing else would.
     func statusPressed(_ row: Int) {
-        guard !locksPlayhead, let node = outlineView.item(atRow: row) as? CueNode else { return }
+        guard !locksPlayhead, let node = outlineView.item(atRow: row) as? CueNode,
+            !store.refuses(store.controlRefusal)
+        else { return }
         sendPlayhead(node.id)
     }
 
@@ -1252,27 +1320,32 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Workspace Settings, General, "lock playhead to selection" (on by default): the selection and
     /// the playhead move together. Off, a click or an arrow key moves only the selection and a GO
     /// or an OSC move of the playhead only the playhead. A new workspace window still opens on the
-    /// playhead's cue.
-    private var locksPlayhead: Bool { store.isOn(.lockPlayhead) != false }
+    /// playhead's cue. In another computer's show the selection is this computer's own and moves nothing.
+    private var locksPlayhead: Bool { !store.isRemote && store.isOn(.lockPlayhead) != false }
 
     /// Moves the playhead to `id` for the selection. Compared only with what was last sent: A, B, A
     /// within one round trip must still end on A, and the store's playhead can be behind the engine's
     /// (a move on its way), where a click that sent nothing would leave GO on another cue.
     private func sendPlayhead(_ id: ModelID) {
         // A cart has no playhead (CL-04): choosing a tile moves none.
-        guard let list = listID, sentPlayhead != id, !showsCart else { return }
+        guard let list = listID, !showsCart else { return }
+        store.goTo(list: list)
+        guard sentPlayhead != id else { return }
         sentPlayhead = id
-        lastSentHead = id
-        playheadSends += 1
+        headMoves[list, default: HeadMoves(last: id)].open += 1
+        headMoves[list]?.last = id
         store.showPlayheadAhead(list: list, cue: id)
         // The store, not this controller, is held while the engine answers: a window closed meanwhile
         // is not kept alive by its answer.
+        let answer = store.press(.setPlayhead(list: list, cue: id))
         Task { [weak self, store] in
-            let result = await store.transport(.setPlayhead(list: list, cue: id))
             var seq: UInt64?
-            if case .success(let ok) = result {
+            let result = await answer.value
+            if case .success(let ok)? = result {
                 // An answer without a seq (none is expected) settles at once.
                 if case .transport(let s)? = ok.data { seq = s } else { seq = store.runtimeSeq }
+            } else if case .failure(let e)? = result, store.isRemote {
+                store.tellRefusal(e)
             }
             store.playheadAnswered(list: list, seq: seq)
             self?.playheadSendAnswered(list: list)
@@ -1281,18 +1354,27 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// The selection is being moved to the playhead: the inspector follows, nothing is sent.
     private(set) var followingPlayhead = false
-    /// `set_playhead`s sent for the selection and not yet answered. Until they are, the engine may
-    /// still echo an earlier one, so the selection does not follow the playhead meanwhile.
-    private var playheadSends = 0
-    /// The cue the last of those was for.
-    private var lastSentHead: ModelID?
-    /// The list's playhead moved while sends were unanswered.
-    private var headMovedWhileSending = false
+    /// One list's `set_playhead`s sent for the selection and not yet answered. Until they are, the engine
+    /// may still echo an earlier one, so the selection does not follow that list's playhead meanwhile.
+    private struct HeadMoves {
+        var open = 0
+        /// The cue the last of them was for.
+        var last: ModelID
+        /// The list's playhead moved meanwhile.
+        var headMoved = false
+        /// The tree was replaced meanwhile, with the same list shown.
+        var reloaded = false
+    }
+    /// By list: a move unanswered in one list holds back no other list shown meanwhile.
+    private var headMoves: [ModelID: HeadMoves] = [:]
     /// The list's playhead as last seen here: the selection follows only a change of this list's
     /// own playhead (another list's, or a runtime batch that leaves it, must not reopen groups).
     private var seenHead: ModelID?
     /// The selection did not follow a playhead move because of `isTextEditing` or a `FollowHold`.
     private(set) var followHeld = false
+    /// What was held is the selection of a list just shown or loaded anew, which goes to its playhead
+    /// unlocked too.
+    private var shownListHeld = false
     private var followHolds = Set<FollowHold>()
     /// Whether the left mouse button is down as a key arrives (tests: the mouse they stand in for).
     var isLeftButtonDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
@@ -1323,30 +1405,41 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func playheadSendAnswered(list: ModelID) {
-        playheadSends = max(0, playheadSends - 1)
-        guard playheadSends == 0 else { return }
+        guard var moves = headMoves[list] else { return }
+        moves.open -= 1
+        headMoves[list] = moves.open > 0 ? moves : nil
         // The last send is answered, so a repeat click may send again. A send that failed, or that the
         // engine only warned about (a cue deleted meanwhile), leaves no echo, so it must be allowed to.
-        sentPlayhead = nil
-        let moved = headMovedWhileSending
-        headMovedWhileSending = false
-        // The list changed meanwhile: its follow waited for this answer.
-        guard list == listID else { return followPlayhead(force: true) }
-        // On the cue sent last: its echo is in and the selection is already there. Elsewhere, it
-        // moved on by itself after the click (a GO straight after it, another client): follow.
-        if moved, store.playheads[list] != lastSentHead { followPlayhead() }
+        if headMoves.isEmpty { sentPlayhead = nil }
+        // Another list is shown by now: its selection went to its own playhead as it was shown, and what
+        // was chosen in it since stays.
+        guard moves.open <= 0, list == listID else { return }
+        if moves.reloaded {
+            followPlayhead(force: true)
+        } else if moves.headMoved, store.playheads[list] != moves.last {
+            // On the cue sent last: its echo is in and the selection is already there. Elsewhere, it
+            // moved on by itself after the click (a GO straight after it, another client): follow.
+            followPlayhead()
+        }
     }
 
     /// The tree was replaced (a show loaded, a reconnect's or a resync's snapshot, another list shown):
     /// the selection goes to the list's playhead, as for any other move, and the inspector is told
     /// even if that moves nothing, as a rebuild's own restore of the selection does not tell it.
-    private func followAfterLoad() {
-        if playheadSends > 0 { headMovedWhileSending = true } else { followPlayhead(force: true) }
+    /// With the same list shown again (`sameList`) and a move of its playhead unanswered, the restored
+    /// selection is that move's cue and waits for the answer. Another list's rows come up with nothing
+    /// selected, so they never wait: the store's playhead already holds the operator's last move there.
+    private func followAfterLoad(sameList: Bool) {
+        if sameList, let list = listID, headMoves[list] != nil {
+            headMoves[list]?.reloaded = true
+        } else {
+            followPlayhead(force: true)
+        }
         onSelectionChange?(selectedIDs())
     }
 
     /// A window opened on a store that already holds the workspace: the selection goes to the playhead's cue.
-    func followPlayheadAtOpen() { followAfterLoad() }
+    func followPlayheadAtOpen() { followAfterLoad(sameList: false) }
 
     /// This list's playhead may have moved (a runtime change): follow it if it did.
     private func playheadChanged() {
@@ -1358,8 +1451,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             headRemovedWhileSelected = false
             return
         }
-        if playheadSends > 0 {
-            headMovedWhileSending = true
+        if headMoves[list] != nil {
+            headMoves[list]?.headMoved = true
         } else {
             followPlayhead()
         }
@@ -1403,7 +1496,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func followHeldNow() {
         guard followHeld, !isTextEditing, followHolds.isEmpty else { return }
         followHeld = false
-        followPlayhead()
+        followPlayhead(force: shownListHeld)
     }
 
     /// The playhead and the selection stay together (QLab 5's default, its workspace setting that
@@ -1414,12 +1507,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// is being typed in the window, or a `FollowHold` lasts, the selection stays, and follows once
     /// that ends.
     private func followPlayhead(force: Bool = false) {
-        guard playheadSends == 0, force || locksPlayhead, let list = listID, !showsCart else { return }
+        guard force || locksPlayhead, let list = listID, !showsCart else { return }
         if isTextEditing || !followHolds.isEmpty {
             followHeld = true
+            if force { shownListHeld = true }
             return
         }
         followHeld = false
+        shownListHeld = false
         let selected = selectedIDs()
         let head = store.playheads[list]
         if let head {
@@ -1446,8 +1541,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         switch change {
         case .reset:
             applyRowSize()
+            let shown = listID
             rebuild()
-            followAfterLoad()
+            followAfterLoad(sameList: shown == listID)
             onModelApplied?()
         case .model(let upserts, let deletes):
             applyRowSize()
@@ -1541,7 +1637,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             // the inspector is told as for a list chosen in the sidebar.
             let hadList = listID != nil
             rebuild()
-            if hadList { followAfterLoad() }
+            if hadList { followAfterLoad(sameList: false) }
             return
         }
         guard let listID else { return }
@@ -1555,6 +1651,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A group's hollow flag depends on its descendants, so every group above a changed cue
         // (before and after the change) redraws its status cell.
         var flagGroups = Set<ModelID>()
+        let renamed = listsSharingANumber(upserts)
         func noteAncestors(_ id: ModelID) {
             var n = nodes[id]?.parent
             while let g = n {
@@ -1589,6 +1686,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // (targets can loop, so each cue once).
         var pointing = Set<ModelID>()
         var pending = Array(batchTouched)
+        // So do those aimed at a cue list renamed, renumbered, added or removed.
+        for upsert in upserts { if case .cueList(let id, _, _, _, _, _, _) = upsert { pending.append(id) } }
+        for delete in deletes { if case .cueList(let id) = delete { pending.append(id) } }
+        pending += renamed
         while let id = pending.popLast() {
             for t in targeters[id] ?? [] where pointing.insert(t).inserted { pending.append(t) }
         }
@@ -1607,6 +1708,26 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         updatePatchTargetNames()
         refreshBoxes()
         placeCellEditor()
+    }
+
+    /// The lists shown by their name in a Target cell because a cue has their number too (`targetText`).
+    private var sharedNumbers = Set<ModelID>()
+
+    /// The lists aimed at here whose cells may go over from their number to their name, or back, with
+    /// `upserts`: a cue comes to have a list's number too, or the one that had it may have it no longer. Only
+    /// their cells look the number up again: a search of every cue for each edit would hold up a drag.
+    private func listsSharingANumber(_ upserts: [Upsert]) -> Set<ModelID> {
+        let aimed = (store.model?.cueLists ?? []).filter { targeters[$0.id]?.isEmpty == false && $0.number != nil }
+        guard !aimed.isEmpty else { return [] }
+        var numbers = Set<String>()
+        func note(_ cue: Cue) {
+            if let number = cue.number { numbers.insert(number) }
+            cue.children.forEach(note)
+        }
+        for case .cue(_, _, _, let cue) in upserts { note(cue) }
+        let again = sharedNumbers.union(aimed.filter { numbers.contains($0.number ?? "") }.map(\.id))
+        sharedNumbers = []
+        return again
     }
 
     private func remove(_ id: ModelID, expanded: inout Set<ModelID>) {
@@ -1761,7 +1882,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         view.isRelated = highlightRelated && relatedIDs.contains(node.id)
         view.isFound = foundIDs.contains(node.id)
         view.isPlayhead = isPlayheadRow(node.id)
+        view.isAside = store.goListElsewhere(notShown: listID) != nil
+        view.isStale = store.isLinkDown
         view.boxes = boxParts(node)
+    }
+
+    /// GO went to another list or came back to this one: the pointer steps back or stands as before.
+    func syncPointer() {
+        let aside = store.goListElsewhere(notShown: listID) != nil
+        outlineView.enumerateAvailableRowViews { view, _ in (view as? CueRowView)?.isAside = aside }
     }
 
     /// The group boxes `node`'s row draws: every open group around it, and its own when it is an open
@@ -1905,6 +2034,28 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             && outlineView.tableColumns[column].identifier.rawValue == "target"
     }
 
+    /// The cue list or cart a drag from this workspace's own sidebar carries; nil for any other drag (another
+    /// workspace's, made from the same template, can have lists with the same ids).
+    private func draggedList(_ info: NSDraggingInfo) -> ModelID? {
+        guard let table = info.draggingSource as? NSTableView,
+            let sidebar = table.dataSource as? SidebarViewController, sidebar.store === store
+        else { return nil }
+        return info.draggingPasteboard.string(forType: SidebarViewController.listDragType).map { ModelID($0) }
+    }
+
+    /// The cue whose Target cell a cue list dragged from the sidebar is over at `point` (in the outline),
+    /// when that cue can act on the list; nil anywhere else, where the drop does nothing (Q1901).
+    func listDropCue(_ list: ModelID, at point: NSPoint) -> CueNode? {
+        let column = outlineView.column(at: point)
+        guard !isEditLocked, !showsCart, outlineView.tableColumns.indices.contains(column),
+            outlineView.tableColumns[column].identifier.rawValue == "target",
+            let node = outlineView.item(atRow: outlineView.row(at: point)) as? CueNode,
+            let target = store.model?.listAsCue(list),
+            InspectorEdit.targetRejection(of: node.cue, target: target) == nil
+        else { return nil }
+        return node
+    }
+
     /// What a drop of files from Finder would do.
     enum FileDrop: Equatable {
         case replace(ModelID, URL)
@@ -1924,6 +2075,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     var onFileDrop: ((FileDrop, Int) -> Void)?
     /// The Target cell's button of an Audio cue was clicked.
     var onChooseFile: ((ModelID) -> Void)?
+
+    /// The drag of files last refused over another computer's show.
+    private var refusedDrag: Int?
 
     /// The file URLs of a drag from Finder (empty for a drag of our own rows).
     private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
@@ -1965,7 +2119,21 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             outlineView.setDropItem(place.parent, dropChildIndex: place.index)
             return .copy
         }
+        if let list = draggedList(info) {
+            let onto = listDropCue(list, at: outlineView.convert(info.draggingLocation, from: nil))
+            showTargetOutline(onto.map { ($0, .sets) })
+            guard let onto else { return [] }
+            // Near the row's edge AppKit proposes the place between the rows: the drop is on the cell.
+            outlineView.setDropItem(onto, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .move
+        }
         let files = fileURLs(info)
+        // Said once for each drag: this is asked again with every movement.
+        if !files.isEmpty, store.isRemote {
+            if refusedDrag != info.draggingSequenceNumber { _ = store.refusesFiles() }
+            refusedDrag = info.draggingSequenceNumber
+            return []
+        }
         showTargetOutline(targetOutlineFor(dragged, at: outlineView.convert(info.draggingLocation, from: nil)))
         if !files.isEmpty {
             guard let plan = fileDropPlan(files, item: item, index: index) else { return [] }
@@ -1991,6 +2159,13 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             guard !isEditLocked else { return false }
             let place = dropTarget(item, index)
             onKindDrop?(kind, place.parent?.id, place.index)
+            return true
+        }
+        if let list = draggedList(info) {
+            guard let onto = listDropCue(list, at: outlineView.convert(info.draggingLocation, from: nil)) else {
+                return false
+            }
+            onDropTarget?([onto.id], list)
             return true
         }
         let files = fileURLs(info)
@@ -2061,7 +2236,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         guard !showsCart else { return true }
         let selected = selectedIDs()
         if selected.count > 1 {
-            if !isEditLocked, let field = Self.editableColumns[column], Self.severalCueFields.contains(field) {
+            if !refusesEdit(), let field = Self.editableColumns[column], Self.severalCueFields.contains(field) {
                 onEditSeveral?(field, selected)
             }
             return true
@@ -2069,7 +2244,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         guard let id = selected.first else { return true }
         // A file cue's target is chosen in the file chooser, a cue target's typed as a cue number.
         if column == "target", store.model?.cue(id)?.takesFile == true {
-            guard !isEditLocked, onChooseFile != nil else { return true }
+            guard !refusesEdit(), onChooseFile != nil else { return true }
             // The chooser is modal: opening it inside the key monitor would nest its loop there.
             Task { @MainActor [weak self] in
                 guard let self, !self.isEditLocked else { return }
@@ -2088,7 +2263,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func beginNotesFromKey() -> Bool {
         guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
-        guard !isEditLocked, !selected.isEmpty, selected.allSatisfy({ nodes[$0] != nil }) else { return true }
+        if areNotesLocked {
+            _ = store.refuses(store.noteRefusal)
+            return true
+        }
+        guard !selected.isEmpty, selected.allSatisfy({ nodes[$0] != nil }) else { return true }
         onEditNotes?(selected)
         return true
     }
@@ -2109,7 +2288,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func performEditKey(_ key: TransportKeys.EditKey) -> Bool {
         guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
-        guard !isEditLocked, let first = selected.first.flatMap({ node($0) })?.cue else { return true }
+        // The editor tells why a flag is refused.
+        guard key == .toggleFlag || !refusesEdit(), let first = selected.first.flatMap({ node($0) })?.cue else {
+            return true
+        }
         let property: CueProperty
         switch key {
         case .cell, .notes: return true
@@ -2149,7 +2331,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         if column == "target", let cue = nodes[id]?.cue, PatchTarget.isPatch(cue) {
             return showPatchMenu(for: id)
         }
-        guard !isEditLocked, let field = Self.editableColumns[column], let node = nodes[id],
+        guard !refusesEdit(), let field = Self.editableColumns[column], let node = nodes[id],
             outlineView.row(forItem: node) >= 0,
             field != .duration || InspectorEdit.editsDuration(node.cue, media: store.mediaDurations[id]),
             field != .target || InspectorEdit.targetKinds.contains(node.cue.kindType),
@@ -2188,7 +2370,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// menu instead of a number field (QLab 5 manual p. 121); choosing one aims the cue at it. False
     /// in Show Mode or with no patch.
     private func showPatchMenu(for id: ModelID) -> Bool {
-        guard !isEditLocked, let model = store.model, let cue = model.cue(id), let node = nodes[id],
+        guard !refusesEdit(), let model = store.model, let cue = model.cue(id), let node = nodes[id],
             !model.patches.isEmpty
         else { return false }
         let row = outlineView.row(forItem: node)
@@ -2431,20 +2613,36 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             if isPlayheadRow(node.id) {
                 cell.setImage(0, icon: .playhead, label: loc("cue.playhead"), tint: .clear)
             }
-            let (state, detail) = displayState(node.id)
-            let style = CueStateStyle.style(for: state)
-            if let icon = style.icon {
+            let (style, state, detail) = store.stateMark(node.id)
+            let audition = store.auditionMark(node.id)
+            // An audition paused or on its way out keeps its mark where it was, with the state's own beside it.
+            let held = audition == .run && (state == .paused || state == .stopping)
+            // Grey while the link is down, as the state's mark (`stateMark`).
+            let linkDown = store.isLinkDown
+            let auditionTint = linkDown ? NSColor.secondaryLabelColor : MarkColour.audition
+            if held {
+                cell.setImage(1, icon: .audition, label: loc("cue.auditioning"), tint: auditionTint)
+            } else if let icon = style.icon {
                 cell.setImage(
                     1, icon: icon, label: style.label, tint: style.tint,
                     tooltip: detail.map {
                         "\(WarningRows.cueLabel(cue, name: store.model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)))\n\(style.label): \($0)"
                     })
             }
-            cell.showStopping(state == .stopping)
             // A preview is outside the show, so it has its own mark next to the cue's state.
             cell.images[2].setAccessibilityIdentifier("cue-preview")
-            if store.previewing.contains(node.id) {
-                cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: .systemBlue)
+            if held, let icon = style.icon {
+                cell.images[2].setAccessibilityIdentifier("cue-audition-state")
+                cell.setImage(2, icon: icon, label: style.label, tint: style.tint)
+            } else if audition == .beside {
+                cell.images[2].setAccessibilityIdentifier("cue-audition")
+                let preview = store.previewing.contains(node.id)
+                cell.setImage(
+                    2, icon: .audition, label: loc(preview ? "cue.audition.previewing" : "cue.auditioning"),
+                    tint: auditionTint)
+            } else if store.previewing.contains(node.id) {
+                let tint: NSColor = linkDown ? .secondaryLabelColor : .systemBlue
+                cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: tint)
             } else if (cue.kindType == "network" && networkOutputDisabled)
                 || (cue.kindType == "timecode" && timecodeOutputDisabled)
                 || (cue.kindType == "midi"
@@ -2472,6 +2670,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 mark.toolTip = label
             case nil: break
             }
+            cell.showStopping(state == .stopping && !store.isLinkDown, in: held ? 2 : 1)
             if let style = CueKindStyle.typeStyle(kind: cue.raw["kind"]) {
                 cell.setImage(4, icon: style.icon, label: style.label)
             }
@@ -2533,7 +2732,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The name the list shows for `cue` (see `Cue.shownName`), found through the list's own tree.
     func shownName(_ cue: Cue) -> String { cue.shownName(lookup: cueLookup) }
 
-    private var cueLookup: (ModelID) -> Cue? { { [weak self] in self?.nodes[$0]?.cue ?? self?.store.model?.cue($0) } }
+    private var cueLookup: (ModelID) -> Cue? {
+        { [weak self] in self?.nodes[$0]?.cue ?? self?.store.model?.targetCue($0) }
+    }
 
     /// An Audio cue's Target cell is one button that chooses its file: a file glyph, or a trash can while the
     /// file is missing. It is empty in a locked (Show Mode) list, as QLab's Target column is.
@@ -2543,18 +2744,21 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A file that is gone shows a trash can until it is back (the engine re-checks, so it clears itself).
         let missing = (store.problems[id] ?? []).contains { $0.type == "media_missing" }
         let file = cue.raw["kind"]?["media"]?.stringValue
-        cell.showChoose(missing: missing, copying: store.copyingMedia.contains(id), file: file) { [weak self] in
-            guard let self, !self.isEditLocked else { return }
+        cell.showChoose(
+            missing: missing, copying: store.copyingMedia.contains(id), remote: store.isRemote, file: file
+        ) { [weak self] in
+            guard let self, !self.refusesEdit() else { return }
             self.onChooseFile?(id)
         }
     }
 
-    /// The target's number, or its name if it has none; nil with no target or one that is gone.
+    /// The number of the target (a cue, cue list or cart), or its name if it has none; nil with no target or
+    /// one that is gone.
     private func targetText(_ cue: Cue) -> String? {
-        guard let id = cue.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }),
-            let target = cueLookup(id)
+        guard let id = cue.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), let target = cueLookup(id)
         else { return nil }
-        if let number = target.number, !number.isEmpty { return number }
+        if let number = store.model?.targetNumber(target) { return number }
+        if ListAsCue.isList(target), target.number != nil { sharedNumbers.insert(id) }
         return target.listName(lookup: cueLookup)
     }
 
@@ -2568,6 +2772,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The seconds the Duration cell reads, nil for none; the column widths are worked out from the same.
     private func shownDurationSeconds(_ node: CueNode) -> Double? {
         let remaining = timeShown["duration"] == .remaining
+        // The time of a cue whose effects ring on stands where it ended.
+        if let p = tailStand(node) { return shownRunningTime(node, p) }
         // A cue loaded to a time stands there like a paused one: its Duration reads the point.
         if let stand = loadedStand(node) {
             guard let length = stand.length else { return stand.at }
@@ -2576,6 +2782,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         if let p = store.shownProgress(node.id) { return shownRunningTime(node, p) }
         // A still with no duration shows zero, as QLab's list does (it stays up until stopped).
         return restingDuration(node) ?? (isStill(node) ? 0 : nil)
+    }
+
+    /// Where a cue whose effects ring on stood when it ended. One that played to its end stands there: the last
+    /// time heard of it came a moment before.
+    private func tailStand(_ node: CueNode) -> ProgressItem? {
+        guard store.isRingingOut(node.id), let stood = store.tailStands[node.id] else { return nil }
+        guard let left = stood.remaining, left < 0.15 else { return stood }
+        return ProgressItem(cue: stood.cue, elapsed: stood.elapsed + left, remaining: 0, position: stood.position)
     }
 
     private func isStill(_ node: CueNode) -> Bool {
@@ -2616,8 +2830,19 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// How far a running, paused or previewing cue is, drawn in its Duration cell: green running,
-    /// yellow paused (the Active Cues bar's colours).
+    /// yellow paused (the Active Cues bar's colours), yellow too while its effects ring on.
     func durationProgress(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
+        guard let bar = progressBar(node) else { return nil }
+        return (bar.fraction, store.isLinkDown ? .secondaryLabelColor : bar.colour)
+    }
+
+    private func progressBar(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
+        if store.isRingingOut(node.id) {
+            guard let p = tailStand(node), let left = p.remaining, p.elapsed + left > 0 else {
+                return (1, MarkColour.caution)
+            }
+            return (p.elapsed / (p.elapsed + left), MarkColour.caution)
+        }
         if let stand = loadedStand(node) {
             guard let length = stand.length else { return nil }
             return (stand.at / length, MarkColour.caution)

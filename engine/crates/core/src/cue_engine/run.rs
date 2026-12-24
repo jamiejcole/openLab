@@ -171,6 +171,8 @@ pub(super) struct Run {
     pub faders: BTreeSet<CueId>,
     /// Audio cues with a started voice: what the voice has been given (`live_levels.rs`).
     pub given: Option<Given>,
+    /// The effects its sound and its picture go through, from the voice's start (`effects.rs`).
+    pub effects: super::effects::RunEffects,
     /// Video cues whose picture a Fade has moved: the cue's geometry in the model as of the
     /// last comparison, so an edit of a value a Fade holds takes it over (`live_levels.rs`).
     pub geometry: Option<crate::video_geometry::VideoGeometry>,
@@ -248,6 +250,9 @@ pub(super) struct Given {
     /// The rate its file plays at from the start (no Fade has moved it yet); an edit of the
     /// cue's is heard from its next start.
     pub rate: Option<f32>,
+    /// Its sound has gone through an effect that is on: something may sound on after its end,
+    /// also when an edit has taken the effect away since (the edit may have come too late).
+    pub may_ring: bool,
 }
 
 /// What a playlist child that broke while paused still owes its playlist on the resume.
@@ -268,6 +273,8 @@ pub(super) struct DevampWait {
     pub start_next: bool,
     /// End the voice there ("stop target when slice ends").
     pub stop: bool,
+    /// The sample it is of: the voice leaves the loop under way then.
+    pub sent: SampleTime,
     /// Where the voice leaves the loop, once the audio side has said (`DevampScheduled`).
     pub at: Option<SampleTime>,
 }
@@ -422,6 +429,7 @@ impl Run {
             levels: BTreeMap::new(),
             faders: BTreeSet::new(),
             given: None,
+            effects: Default::default(),
             geometry: None,
             devamp: None,
             move_pending: false,
@@ -494,6 +502,14 @@ impl Run {
     /// Nothing left to do: the action is complete and no post-wait or fade-out is pending.
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Done && self.post_wait.is_none() && self.stop_end.is_none()
+    }
+
+    /// The rate its file plays at on sample `at`, if it has one.
+    pub fn rate(&self, at: SampleTime) -> Option<f64> {
+        let faded = self.levels.get(&LevelParam::Rate).map(|l| l.value(at));
+        faded
+            .or_else(|| self.given.as_ref().and_then(|g| g.rate))
+            .map(f64::from)
     }
 
     /// Samples into the action the voice has reached at sample `at` (the action offset while

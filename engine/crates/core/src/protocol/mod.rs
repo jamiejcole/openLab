@@ -11,10 +11,12 @@
 //! bumps [`PROTOCOL_VERSION`]. Times are seconds (f64), never samples.
 
 mod client;
+mod known;
 mod server;
 mod wire;
 
 pub use client::*;
+pub use known::*;
 pub use server::*;
 pub use wire::*;
 
@@ -24,7 +26,9 @@ use serde::{Deserialize, Serialize};
 /// client only on an equal version.
 /// 2: connections bind to one of several open workspaces.
 /// 3: the key map lost `playhead_next` and `playhead_previous` (show-file format 6).
-pub const PROTOCOL_VERSION: u32 = 5;
+/// 6: `go`, `go_from`, `start` and `preview` carry `audition`; an engine that ignored it would
+/// start the cue in the show.
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// Longest frame the engine reads from a client. Commands and requests are small; a big paste is
 /// well under this. Decoding buffers a frame several times over, so the limit bounds the memory

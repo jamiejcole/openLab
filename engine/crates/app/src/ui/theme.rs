@@ -41,6 +41,9 @@ pub(crate) fn is_font(bytes: &[u8]) -> bool {
     )
 }
 
+/// The box of a value a Fade is ticked to move stands out on this.
+pub const TICKED: egui::Color32 = egui::Color32::from_rgb(133, 130, 33);
+
 /// The family of large text (the GO area's names, big headings): the system font drawn as
 /// AppKit draws it from 20 points up. The Mac's variable system font has a display cut there,
 /// set tighter than its text cut; elsewhere it is the text family's fonts.
@@ -202,6 +205,11 @@ pub fn install(ctx: &egui::Context) -> bool {
     fonts
         .families
         .insert(FontFamily::Name(DISPLAY.into()), display);
+    // Where typing ends, first: it can hold a press back, and the rule after it works on the input
+    // as the window takes it.
+    super::typing::install(ctx);
+    // How long and how far a press may go and still act, for every control.
+    ctx.add_plugin(super::press::Presses::default());
     super::cue_fonts::set_base(ctx, &fonts);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {
@@ -279,6 +287,9 @@ pub struct Look {
     /// The GO button's face and its words.
     pub go: Color32,
     pub on_go: Color32,
+    /// Its face and edge while always audition is on.
+    pub go_audition: Color32,
+    pub go_audition_edge: Color32,
 }
 
 /// AppKit's white or black at an alpha, as it gives its label and separator colours.
@@ -324,6 +335,8 @@ impl Look {
                 caution: rgb(255, 214, 0),
                 go,
                 on_go: Color32::WHITE,
+                go_audition: rgb(13, 102, 222),
+                go_audition_edge: rgb(115, 184, 255),
             }
         } else {
             Self {
@@ -353,7 +366,20 @@ impl Look {
                 caution: rgb(184, 135, 0),
                 go,
                 on_go: Color32::WHITE,
+                go_audition: rgb(13, 102, 222),
+                go_audition_edge: rgb(115, 184, 255),
             }
+        }
+    }
+
+    /// The same without the colours that say a cue plays, is held, or is previewed: for cues shown
+    /// as they last were.
+    pub fn at_rest(self) -> Self {
+        Self {
+            green: self.dim,
+            caution: self.dim,
+            blue: self.dim,
+            ..self
         }
     }
 

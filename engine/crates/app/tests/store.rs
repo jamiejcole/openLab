@@ -51,11 +51,14 @@ fn snapshot(workspace: &Workspace) -> Snapshot {
         problems: Vec::new(),
         group_warnings: Vec::new(),
         playheads: Vec::new(),
+        active_list: None,
         previewing: Vec::new(),
+        previews_fading: Vec::new(),
         played: Vec::new(),
         playlist_next: Vec::new(),
         warnings: Vec::new(),
         media_durations: Vec::new(),
+        auditioning: Vec::new(),
     }
 }
 
@@ -218,6 +221,7 @@ fn run_states_problems_and_refusals_show_as_they_are() {
                 cue: c,
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             },
         ],
     );
@@ -303,6 +307,7 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     let playhead = |cue| RuntimeChange::Playhead {
         list,
         cue: Some(cue_id(cue)),
+        active: true,
     };
     runtime(&mut held, vec![playhead(1)]);
     let by = |held: &Store, next| transport::playhead_by_sequence(held, list, next);
@@ -320,6 +325,32 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     rows.set_open(cue_id(2), false);
     rows.update(&held, list);
     assert_eq!(down(&held, &rows), Some(cue_id(5)));
+}
+
+/// A missed time of day of a list has our words, then the engine's, which name the list; a cue's is
+/// under the cue's title and names no list.
+#[test]
+fn a_missed_time_of_day_of_a_list_names_the_list() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let missed = |cue| RuntimeChange::Warning {
+        warning: WireWarning::Notice {
+            code: "wall_clock_missed".to_owned(),
+            message: "time of day: list \"Doors\" was not started: its time passed".to_owned(),
+            cue,
+            device: None,
+            patch: None,
+            count: None,
+        },
+    };
+    runtime(&mut held, vec![missed(None), missed(Some(first))]);
+    let all = rows(&held);
+    let list = all.iter().find(|r| r.cue.is_none()).unwrap();
+    assert!(list.title.contains("a cue list or cart"), "{list:?}");
+    assert!(list.detail.contains("\u{201c}Doors\u{201d}"), "{list:?}");
+    let cue = all.iter().find(|r| r.cue == Some(first)).unwrap();
+    assert!(!cue.detail.contains("Doors"), "{cue:?}");
 }
 
 /// The Warnings list says each thing once (WarningRows): refusals count on their cue's row, a late
@@ -414,6 +445,86 @@ fn the_warnings_list_coalesces_repeats_and_devices() {
     assert_eq!(under.len(), 1, "{titles:?}");
     assert!(under[0].title.ends_with("(3 times)"), "{under:?}");
     assert_eq!(all.len(), 5, "{titles:?}");
+}
+
+/// Effects not drawn for a cue are that cue's rows, one for each reason however often it comes. The
+/// words are the app's, never the engine's.
+#[test]
+fn video_effects_not_drawn_are_rows_of_their_cue() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let notice = |code: &str, cue| RuntimeChange::Warning {
+        warning: WireWarning::notice(code, "engine words".to_owned(), cue),
+    };
+    let own = [
+        ("video_effects_unavailable", "on this computer cannot draw"),
+        (
+            "video_effects_off",
+            "are off because the video output failed",
+        ),
+        ("video_effects_failed", "are not all drawn"),
+        (
+            "video_effects_overloaded",
+            "The graphics card cannot keep up",
+        ),
+    ];
+    let mut changes: Vec<_> = own.iter().map(|(c, _)| notice(c, Some(first))).collect();
+    changes.push(notice("video_effects_overloaded", Some(first)));
+    runtime(&mut held, changes);
+    let all = rows(&held);
+    let of = |words: &str| -> Vec<Option<openlab_core::CueId>> {
+        (all.iter())
+            .filter(|r| format!("{} {}", r.title, r.detail).contains(words))
+            .map(|r| r.cue)
+            .collect()
+    };
+    for (code, words) in own {
+        assert_eq!(of(words), [Some(first)], "{code}: {all:?}");
+    }
+    assert!(of("engine words").is_empty(), "{all:?}");
+}
+
+/// Effects on a patch's output that are not heard are one row while the engine lists them, in words
+/// about the output, which the engine's sentence names; the same code on a cue keeps the cue's.
+#[test]
+fn effects_of_a_patchs_output_not_heard_are_one_row_while_they_are_listed() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let said = "too many effects at once: cue output 2 of patch \"Main\" plays without its effects";
+    let mut warning = WireWarning::notice("effects_over_budget", said.to_owned(), None);
+    if let WireWarning::Notice { patch, .. } = &mut warning {
+        *patch = Some(openlab_core::PatchId(Uuid::from_u128(0xf0)));
+    }
+    let before = rows(&held).len();
+    let told = RuntimeChange::Warning {
+        warning: warning.clone(),
+    };
+    runtime(&mut held, vec![told]);
+    held.warnings = vec![warning];
+    let all = rows(&held);
+    assert_eq!(all.len(), before + 1, "{all:?}");
+    let row = all.last().unwrap();
+    assert_eq!(row.cue, None);
+    assert!(
+        row.title.contains("effects on the outputs of patch"),
+        "{row:?}"
+    );
+    assert!(
+        row.detail
+            .contains("cue output 2 of patch \u{201c}Main\u{201d}"),
+        "{row:?}"
+    );
+    held.warnings.clear();
+    assert_eq!(rows(&held).len(), before, "heard again");
+    let warning = WireWarning::notice("effects_failed", "m".to_owned(), Some(first));
+    runtime(&mut held, vec![RuntimeChange::Warning { warning }]);
+    let all = rows(&held);
+    assert!(
+        (all.iter()).any(|r| r.cue == Some(first) && r.detail.contains("Start it again")),
+        "{all:?}"
+    );
 }
 
 #[test]
@@ -663,4 +774,85 @@ mod timecode_rules {
         };
         assert_eq!(shared.monitor_text(&sending).0, "4 · Sender");
     }
+}
+
+/// Always audition shows as the operator switched it before the engine answers, whatever an earlier
+/// `document` or whole state says, and a refused switch goes back to what the engine holds.
+#[test]
+fn always_audition_is_shown_as_switched_and_put_back_when_refused() {
+    let told = |on| ServerMessage::Document {
+        document: DocumentState {
+            always_audition: on,
+            ..DocumentState::default()
+        },
+    };
+    for on in [true, false] {
+        let mut s = store(&workspace());
+        s.apply(told(!on));
+        s.switch_always_audition(on);
+        assert_eq!(s.always_audition(), on);
+        s.apply(told(!on));
+        assert_eq!(s.always_audition(), on, "sent before the switch came");
+        let snapshot = Box::new(Snapshot {
+            document: s.document.clone(),
+            ..snapshot(&workspace())
+        });
+        s.apply(ServerMessage::Snapshot { snapshot });
+        assert_eq!(s.always_audition(), on, "a whole state too");
+        s.always_audition_answered(false);
+        assert_eq!(s.always_audition(), !on, "refused");
+
+        s.switch_always_audition(on);
+        s.always_audition_answered(true);
+        assert_eq!(s.always_audition(), on, "taken");
+        s.apply(told(!on));
+        assert_eq!(s.always_audition(), !on, "the engine's word again");
+    }
+}
+
+/// Records missed while the log was being read are asked for again; what the records of a new
+/// connection hold (perhaps a new engine's, counted from 1) never stands behind the old one's.
+#[test]
+fn the_log_asks_again_for_what_a_read_missed_and_starts_anew_with_a_new_connection() {
+    use openlab_core::protocol::{LogEntry, LogKind, LogLevel};
+    let entry = |n: u64| LogEntry {
+        time_ms: 0,
+        show_time: None,
+        level: LogLevel::Info,
+        kind: LogKind::Engine,
+        source: None,
+        cue: None,
+        message: format!("record {n}"),
+    };
+    let mut store = store(&workspace());
+    let push = |store: &mut Store, seq: u64| {
+        store.apply(ServerMessage::LogEntry {
+            seq,
+            entry: entry(seq),
+        });
+    };
+    let newest = |store: &Store| store.log.back().map(|(_, e)| e.message.clone());
+    push(&mut store, 1);
+    push(&mut store, 4);
+    assert!(store.log_gap);
+    // 6 is missed after the answer was made; 5 came.
+    push(&mut store, 5);
+    push(&mut store, 7);
+    store.set_log((1..=4).map(entry).collect(), 4);
+    assert!(store.log_gap, "6 is still missing");
+    store.set_log((1..=7).map(entry).collect(), 7);
+    assert!(!store.log_gap);
+    assert_eq!(store.log.len(), 7);
+
+    let run = store.log_run;
+    store.apply(ServerMessage::Welcome {
+        protocol_version: 0,
+        doc: None,
+        workspaces: None,
+        snapshot: Some(Box::new(snapshot(&workspace()))),
+        effects: None,
+    });
+    assert_ne!(store.log_run, run);
+    store.set_log((1..=2).map(entry).collect(), 2);
+    assert_eq!(newest(&store).as_deref(), Some("record 2"));
 }

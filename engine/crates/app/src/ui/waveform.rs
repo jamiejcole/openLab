@@ -142,6 +142,12 @@ impl Wave<'_> {
         if self.editable {
             self.input(ui, &response, waves, &x, &t_at, &mut drag, &mut events);
         }
+        if self.chosen_point().is_some() && !super::curve::keeps_keys(ui, response.id) {
+            events.push(Event::Marks(Marks {
+                point: None,
+                ..self.marks
+            }));
+        }
         self.zoom_and_pan(ui, &response, &t_at, &mut events);
         match &drag {
             Some(d) => {
@@ -149,6 +155,13 @@ impl Wave<'_> {
             }
             None => ui.data_mut(|m| m.remove::<Drag>(drag_id)),
         }
+        // As the marks will be: what was just chosen holds Delete at once.
+        let marked = events.iter().rev().find_map(|e| match e {
+            Event::Marks(m) => Some(m.point.is_some()),
+            _ => None,
+        });
+        let chosen = marked.unwrap_or_else(|| self.chosen_point().is_some());
+        super::curve::holds_keys(ui, response.id, chosen, false);
         self.paint(ui, rect, waves, (a, b), drag.as_ref());
         events
     }
@@ -178,6 +191,56 @@ impl Wave<'_> {
         }
     }
 
+    /// What a press at `origin` takes hold of: a fade's handle along the top, a fade's point, a trim
+    /// or marker, a new point on a fade's line, else a section of the file; nothing on a slice's
+    /// count.
+    fn press_at(
+        &self,
+        origin: Pos2,
+        waves: Rect,
+        x: &dyn Fn(f64) -> f32,
+        t_at: &dyn Fn(f32) -> f64,
+    ) -> Option<Drag> {
+        let seen = self.seen;
+        let near = |t: f64| (origin.x - x(t)).abs() <= GRAB;
+        let top = waves.top() + FADE_INSET;
+        let handle = |t: f64| Pos2::new(x(t), top).distance(origin) <= GRAB + 2.0;
+        if let Some((_, fade_in, fade_out, _)) = self.fade_ends()
+            && origin.y < waves.top() + 12.0
+        {
+            if handle(fade_in) {
+                return Some(Drag::FadeIn(fade_in));
+            }
+            if handle(fade_out) {
+                return Some(Drag::FadeOut(fade_out));
+            }
+        }
+        if let Some(point) = self.point_at(origin, waves, x, false) {
+            return Some(point);
+        }
+        if near(seen.start) {
+            return Some(Drag::Start(seen.start));
+        }
+        if let Some(end) = seen.end_or(self.file).filter(|e| near(*e)) {
+            return Some(Drag::End(end));
+        }
+        if let Some(mark) = seen.slices.iter().find(|m| near(m.time)) {
+            return Some(Drag::Slice {
+                from: mark.time,
+                to: mark.time,
+                out: false,
+            });
+        }
+        if let Some(point) = self.point_at(origin, waves, x, true) {
+            return Some(point);
+        }
+        if self.count_at(origin, waves, x).is_some() {
+            return None;
+        }
+        let t = t_at(origin.x).max(0.0);
+        Some(Drag::Section(t, t))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn input(
         &self,
@@ -189,56 +252,22 @@ impl Wave<'_> {
         drag: &mut Option<Drag>,
         events: &mut Vec<Event>,
     ) {
-        let seen = self.seen;
-        let end = seen.end_or(self.file);
-        let near = |px: f32, t: f64| (px - x(t)).abs() <= GRAB;
         if response.drag_started()
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
             response.request_focus();
-            let fades = self.fade_ends();
-            let top = waves.top() + FADE_INSET;
-            let handle = |t: f64| Pos2::new(x(t), top).distance(origin) <= GRAB + 2.0;
-            let top_band = origin.y < waves.top() + 12.0;
-            *drag = if let Some((_, fade_in, _, _)) = fades
-                && top_band
-                && handle(fade_in)
+            *drag = self.press_at(origin, waves, x, t_at);
+            if let Some(Drag::Point {
+                rising,
+                points,
+                index,
+            }) = drag
             {
-                Some(Drag::FadeIn(fade_in))
-            } else if let Some((_, _, fade_out, _)) = fades
-                && top_band
-                && handle(fade_out)
-            {
-                Some(Drag::FadeOut(fade_out))
-            } else if let Some(point) = self.point_at(origin, waves, x) {
-                if let Drag::Point {
-                    rising,
-                    points,
-                    index,
-                } = &point
-                {
-                    events.push(Event::Marks(Marks {
-                        point: points.get(*index).map(|p| (*rising, p.t)),
-                        ..self.marks
-                    }));
-                }
-                Some(point)
-            } else if near(origin.x, seen.start) {
-                Some(Drag::Start(seen.start))
-            } else if let Some(e) = end.filter(|e| near(origin.x, *e)) {
-                Some(Drag::End(e))
-            } else if let Some(m) = seen.slices.iter().find(|m| near(origin.x, m.time)) {
-                Some(Drag::Slice {
-                    from: m.time,
-                    to: m.time,
-                    out: false,
-                })
-            } else if self.count_at(origin, waves, x).is_some() {
-                None
-            } else {
-                let t = t_at(origin.x).max(0.0);
-                Some(Drag::Section(t, t))
-            };
+                events.push(Event::Marks(Marks {
+                    point: points.get(*index).map(|p| (*rising, p.t)),
+                    ..self.marks
+                }));
+            }
         }
         if let Some(pointer) = response
             .interact_pointer_pos()
@@ -247,10 +276,10 @@ impl Wave<'_> {
             let t = round_ms(t_at(pointer.x).max(0.0));
             let file = self.file.unwrap_or(f64::INFINITY);
             match drag {
-                Some(Drag::Start(at)) => *at = t.min(file),
-                Some(Drag::End(at)) => *at = t.min(file),
-                Some(Drag::Slice { to, out, .. }) => {
-                    *to = t;
+                Some(Drag::Start(at)) => *at = self.seen.start_near(t, self.file),
+                Some(Drag::End(at)) => *at = self.seen.end_near(t, file),
+                Some(Drag::Slice { from, to, out }) => {
+                    *to = self.seen.marker_near(*from, t, self.file);
                     *out = pointer.y < waves.top() - TEAR || pointer.y > waves.bottom() + TEAR;
                 }
                 Some(Drag::FadeIn(at)) => *at = t,
@@ -293,9 +322,11 @@ impl Wave<'_> {
         {
             response.request_focus();
             let t = round_ms(t_at(pointer.x).max(0.0));
-            // A press on a slice's count is for typing it (a double-click): it neither moves
-            // the cue nor places the line.
-            if let Some(which) = self.count_at(pointer, waves, x) {
+            // A press on a fade's point or line takes or adds a point, and one on a slice's count is
+            // for typing it (a double-click): neither moves the cue nor places the line.
+            if let Some(point @ Drag::Point { .. }) = self.press_at(pointer, waves, x, t_at) {
+                self.commit(point, events);
+            } else if let Some(which) = self.count_at(pointer, waves, x) {
                 if response.double_clicked() || response.triple_clicked() {
                     events.push(Event::Count(which));
                 }
@@ -309,7 +340,7 @@ impl Wave<'_> {
                 events.push(Event::Seek(t));
             }
         }
-        if response.has_focus() {
+        if response.has_focus() && !super::controls::keys_elsewhere(ui.ctx()) {
             let pressed = |key: Key, mods: Modifiers| ui.input_mut(|i| i.consume_key(mods, key));
             let here_start = self
                 .marks
@@ -439,8 +470,9 @@ impl Wave<'_> {
         Some(self.count_box(waves, &x, (from, to)))
     }
 
-    /// A point of a hand-drawn fade under the pointer.
-    fn point_at(&self, at: Pos2, waves: Rect, x: &dyn Fn(f64) -> f32) -> Option<Drag> {
+    /// A point of a hand-drawn fade under the pointer, or with `add` a new one on the fade's line
+    /// there.
+    fn point_at(&self, at: Pos2, waves: Rect, x: &dyn Fn(f64) -> f32, add: bool) -> Option<Drag> {
         let shape = self.shape().filter(|s| curve::has_points(s.rising.kind))?;
         let (from, fade_in, fade_out, to) = self.fade_ends()?;
         for (rising, side, left, right) in [
@@ -468,15 +500,18 @@ impl Wave<'_> {
                     index,
                 });
             }
-            // A press on the line adds a point there.
+            if !add {
+                continue;
+            }
             let t = (f64::from(at.x - x(left)) / f64::from(x(right) - x(left))).clamp(0.0, 1.0);
             let drawn = curve::eval(side, rising).drawn(rising, t);
             let y = area.bottom() - drawn as f32 * area.height();
-            let on_line = (y - at.y).abs() <= GRAB + 2.0 && at.x > x(left) && at.x < x(right);
-            if on_line
-                && let Some((points, index)) =
-                    curve::adding(CurvePoint { t, v: drawn }, &side.points)
-            {
+            // Clear of its ends, where the trims are.
+            let inside = at.x > x(left) + GRAB && at.x < x(right) - GRAB;
+            if inside && (y - at.y).abs() <= GRAB + 2.0 {
+                // One that finds no room for a point is still the fade's, and takes none.
+                let (points, index) = curve::adding(CurvePoint { t, v: drawn }, &side.points)
+                    .unwrap_or_else(|| (side.points.clone(), usize::MAX));
                 return Some(Drag::Point {
                     rising,
                     points,
@@ -553,6 +588,13 @@ impl Wave<'_> {
                     point: points.get(index).map(|p| (rising, p.t)),
                     ..self.marks
                 }));
+                let shape = self.shape();
+                let stored = shape
+                    .as_ref()
+                    .map(|s| if rising { &s.rising } else { &s.falling });
+                if stored.is_some_and(|side| side.points == points) {
+                    return;
+                }
                 Change::FadePoints { rising, points }
             }
             Drag::Section(a, b) => {

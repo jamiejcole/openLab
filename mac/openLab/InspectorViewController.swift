@@ -52,6 +52,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
     let cueListView = CueListInspectorView()
+    /// The notes being shown: the list's own while one is.
+    var shownNotes: NotesTextView { shownCueList == nil ? notesView : cueListView.notesView }
     /// The pins of `cueListView` to the inspector: active only while it is shown, since a hidden view's
     /// constraints still count and its content's height held the inspector above its least.
     var cueListPins: [NSLayoutConstraint] = []
@@ -88,6 +90,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let secondTriggerPopup = NSPopUpButton()
     /// The second trigger's question, drawn beside or over its menu.
     let secondTriggerQuestion = NSTextField(labelWithString: "")
+    let othersHeading = NSTextField(labelWithString: "")
+    /// The Triggers tab's columns in their scroll view.
+    private(set) var triggersPage: TriggersPage?
     let onReleaseCheck = NSButton(checkboxWithTitle: loc("inspector.onRelease"), target: nil, action: nil)
     /// Seams: the workspace's transport keys and the menu bar's keys, for hotkey validation.
     var transportKeys: (() -> TransportKeys)?
@@ -113,6 +118,14 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let fadeGeometry = FadeGeometryPanel()
     /// A Fade's Audio FX tab: its rate fade.
     let fadeRate = FadeRatePanel()
+    /// An Audio, Mic or Video cue's effects tab, the edits of effects and the windows opened from here.
+    let cueEffects = CueEffectsPanel()
+    /// The Video FX tab of a Video or Text cue, and a Fade's.
+    let videoFx = VideoFxPanel()
+    let fadeVideoFx = FadeVideoFxPanel()
+    let effectEdits: EffectEdits
+    let effectWindows: EffectWindows
+    var effectSubs: Set<AnyCancellable> = []
     var levelsItem: NSTabViewItem?
     var trimItem: NSTabViewItem?
     var curveItem: NSTabViewItem?
@@ -200,14 +213,17 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The output-patch pop-up ends with an item for a patch the shown cue names and the
     /// workspace no longer has.
     var outputPatchGone = false
-    let networkMessageField = NSTextField()
+    let networkMessageField = LinesField()
     let networkSendButton = NSButton(title: loc("inspector.network.send"), target: nil, action: nil)
     /// The Network cue's fade (none or resend, 1D, 2D), its send rate and its duration, in the patch
     /// row as QLab's. `networkRateItems[i]` is the rate item i stands for.
     let networkFadePopup = NSPopUpButton()
     let networkRatePopup = NSPopUpButton()
     let networkDurationField = NSTextField()
-    /// Under the message: says where a 1D or 2D fade puts its values while the message has no place for them.
+    /// Its fade's controls, and the tab's layout for each kind of fade.
+    let networkFade = NetworkFadePanel()
+    /// Under the message: what to type, and where a fade's values go; in the caution colour while the
+    /// message cannot be sent as it is.
     let networkTokenHint = NSTextField(wrappingLabelWithString: "")
     var networkRateItems: [Int] = []
     var networkPatchIDs: [ModelID?] = []
@@ -248,6 +264,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let fadeCurvePreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// And at the foot of its Audio FX tab's.
     let fadeFxPreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
+    /// And of its Video FX tab's.
+    let fadeVideoFxPreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// Choose... next to an Audio cue's file: opens the file chooser (set by the window controller).
     let chooseButton = NSButton(title: loc("inspector.target.choose"), target: nil, action: nil)
     var onChooseFile: ((ModelID) -> Void)?
@@ -257,6 +275,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var onGestureHold: ((Bool) -> Void)?
     /// Sends a transport action (set by the window controller).
     var onTransport: ((TransportAction) -> Void)?
+    /// A Send button was pressed: the action goes once the text typed has been taken (the closure; false: it
+    /// was refused, and nothing is sent).
+    var onSend: ((TransportAction, @escaping @MainActor () async -> Bool) -> Void)?
     private var connectionSub: AnyCancellable?
     private var liveFadeSub: AnyCancellable?
 
@@ -274,6 +295,17 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
     }
 
+    /// Locked, but for the shown cues' notes and flag: what View alone allows in another computer's show.
+    var notesOpen = false {
+        didSet { if notesOpen != oldValue, isLocked { applyLock() } }
+    }
+
+    /// `notesOpen` for what is shown: a cue list's or cart's own notes and flag take the right to edit.
+    private var cueNotesOpen: Bool { notesOpen && shownCueList == nil }
+
+    /// The edit sent under `key` is one `notesOpen` leaves open.
+    func opens(_ key: String) -> Bool { cueNotesOpen && (key == "\(InspectorField.notes)" || key == "flagged") }
+
     private(set) var selection: [ModelID] = []
     private var subscription: AnyCancellable?
     /// Fields typed in since their last commit or cancel. Only these count as "being edited": a
@@ -283,18 +315,28 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var editSeq: [String: Int] = [:]
     private var inFlight: [Int: Task<Void, Never>] = [:]
     private var nextTask = 0
-    private var sendFailures = 0
+    /// How many entries and edits were refused so far, here or by the engine, or could not be sent: whoever
+    /// waits for typed text (`commitPendingEdits`, the Cue Templates page) sees from it that some was not taken.
+    /// What was refused in an effect's window counts, an output's too.
+    var refusals: Int { ownRefusals + effectEdits.refusals }
+    private var ownRefusals = 0
 
     init(store: WorkspaceStore) {
         self.store = store
+        effectEdits = EffectEdits(store: store)
+        effectWindows = EffectWindows(edits: effectEdits)
         super.init(nibName: nil, bundle: nil)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    /// What the inspector is on: the cue list chosen in the sidebar while one is, else the cues selected.
+    var shownIDs: [ModelID] { shownCueList.map { [$0] } ?? selection }
+
+    /// The one cue shown; a cue list chosen in the sidebar as the cue its settings are read on (`ListAsCue`).
     var cue: Cue? {
-        guard selection.count == 1, let id = selection.first else { return nil }
+        guard shownIDs.count == 1, let id = shownIDs.first else { return nil }
         return modelCue(id)
     }
 
@@ -326,13 +368,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     }
 
     /// The cue `id` as this inspector shows it: its template while it is the type's template id, else the
-    /// workspace's cue.
-    private func modelCue(_ id: ModelID) -> Cue? {
+    /// workspace's cue, or the stand-in of the list or cart that has the id.
+    func modelCue(_ id: ModelID) -> Cue? {
         if let kind = templateKind {
             guard id == CueTemplates.id(for: kind), let model = store.model else { return nil }
             return CueTemplates.shown(kind, in: model)
         }
-        return store.model?.cue(id)
+        return store.model?.listAsCue(id) ?? store.model?.cue(id)
     }
 
     /// `triggers`, `fade_and_stop_others` and `duck_others` are each replaced whole, so an edit made
@@ -376,10 +418,17 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         geometry.thumbnail.endDrag()
         geometry.endScrubbing()
         fadeGeometry.endScrubbing()
+        fadeGeometry.path.canvas.endDrag()
+        fadeSettings.endDrag()
+        networkFade.endDrag()
         audioLevels.endGesture()
         trimLevels.endGesture()
 
         fadeLevels.endGesture()
+        cueEffects.list.letGo()
+        videoFx.list.letGo()
+        videoFx.controls.letGo()
+        fadeVideoFx.list.letGo()
         gestureHold(false)
     }
 
@@ -399,6 +448,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         case .duckTime: return duckTimeField
         case .wallClock: return wallClockField
         case .networkDuration: return networkDurationField
+        case .networkFrom: return networkFade.fromField
+        case .networkTo: return networkFade.toField
         case .notes: return nil
         }
     }
@@ -419,6 +470,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             (fadeOthersTimeField, "inspector-fade-others-time"),
             (duckDbField, "inspector-duck-others-db"), (duckTimeField, "inspector-duck-others-time"),
             (wallClockField, AX.inspectorWallClockTime), (networkDurationField, "inspector-network-duration"),
+            (networkFade.fromField, "inspector-network-from"), (networkFade.toField, "inspector-network-to"),
         ] {
             f.setAX(id)
             f.delegate = self
@@ -426,17 +478,19 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             f.usesSingleLineMode = true
         }
         notesView.setAX(AX.inspectorNotes)
-        notesView.delegate = self
-        // Styled, as QLab 5's notes are (manual p. 127); pictures are not kept.
-        notesView.isRichText = true
-        notesView.importsGraphics = false
-        notesView.isAutomaticQuoteSubstitutionEnabled = false
-        notesView.isAutomaticDashSubstitutionEnabled = false
-        notesView.isVerticallyResizable = true
-        notesView.autoresizingMask = .width
-        notesView.font = .systemFont(ofSize: NSFont.systemFontSize)
-        notesView.typingAttributes = notesView.styleBase.attributes
-        notesView.textContainerInset = NSSize(width: 2, height: 4)
+        for notes in [notesView, cueListView.notesView] {
+            notes.delegate = self
+            // Styled, as QLab 5's notes are (manual p. 127); pictures are not kept.
+            notes.isRichText = true
+            notes.importsGraphics = false
+            notes.isAutomaticQuoteSubstitutionEnabled = false
+            notes.isAutomaticDashSubstitutionEnabled = false
+            notes.isVerticallyResizable = true
+            notes.autoresizingMask = .width
+            notes.font = .systemFont(ofSize: NSFont.systemFontSize)
+            notes.typingAttributes = notes.styleBase.attributes
+            notes.textContainerInset = NSSize(width: 2, height: 4)
+        }
         colourPopup.setAX(AX.inspectorColour)
         continuePopup.setAX(AX.inspectorContinue)
         flaggedCheck.setAX(AX.inspectorFlagged)
@@ -674,10 +728,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let fadeGeometryItem = fadeGeometryTab()
         buildLevelsTabs()
         let fadeAudioFxItem = fadeAudioFxTab()
+        let audioFxItem = audioFxTab()
+        let fadeVideoFxItem = fadeVideoFxTab()
         buildTimeLoopsTab()
         for i in [
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
-            timecodeItem, midiItem, fadeAudioFxItem,
+            timecodeItem, midiItem, fadeAudioFxItem, audioFxItem, fadeVideoFxItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, trimItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 }
             )
@@ -701,7 +757,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         popButton.target = self
         popButton.action = #selector(popClicked)
         showPopButton()
-        for v in [tabBar, tabView, cueListView, emptyLabel, messageLabel, popButton] {
+        // The tab view is over the list's view: it shows a list's Triggers tab in the list's own pane.
+        for v in [tabBar, cueListView, tabView, emptyLabel, messageLabel, popButton] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -902,10 +959,20 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         columns.rows = [hotkeyRow, midiRow, clockRow, timecodeRow] + rightRows
         columns.alignment = .height
         columns.spacing = 12
-        Self.clipsAtTheBottom(columns)
+        let page = TriggersPage(columns: columns, insets: Self.pageInsets)
+        triggersPage = page
+        let content = NSView()
+        page.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(page)
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo: content.topAnchor),
+            page.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            page.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            page.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
         let item = NSTabViewItem(identifier: "triggers")
         item.label = loc("inspector.tab.triggers")
-        item.view = columns
+        item.view = content
         // Tab goes down the left column, then down the right, and round again, so the time-of-day
         // field is reached from the keyboard (the hotkey box lets Tab pass when Tab brought the
         // focus to it). Controls that cannot take the focus (off, or without the system's full
@@ -1155,20 +1222,23 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         send(InspectorEdit.setTriggers(cue, hotkey: .some(nil), enabled: false), cue: cue.id, key: "hotkey", revert: [])
     }
 
-    private func fillPopups() {
-        for popup in [colourPopup, secondColourPopup] {
-            for key in Self.colourItems {
-                guard let key else {
-                    popup.menu?.addItem(.separator())
-                    continue
-                }
-                let title = loc(CueKindStyle.colours[key]?.labelKey ?? "cue.colour.none")
-                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-                item.image = CueKindStyle.swatch(key)
-                item.representedObject = key
-                popup.menu?.addItem(item)
+    /// The colours a cue or a list can have, as a pop-up's items (`colourItems`).
+    static func fillColours(_ popup: NSPopUpButton) {
+        for key in colourItems {
+            guard let key else {
+                popup.menu?.addItem(.separator())
+                continue
             }
+            let title = loc(CueKindStyle.colours[key]?.labelKey ?? "cue.colour.none")
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            item.image = CueKindStyle.swatch(key)
+            item.representedObject = key
+            popup.menu?.addItem(item)
         }
+    }
+
+    private func fillPopups() {
+        for popup in [colourPopup, secondColourPopup] { Self.fillColours(popup) }
         for key in Self.continueModes {
             continuePopup.menu?.addItem(
                 NSMenuItem(title: loc("inspector.continue.\(key)"), action: nil, keyEquivalent: ""))
@@ -1189,7 +1259,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// before typing ends, and the text must still be offered.
     private var notesTypedFor: ModelID?
 
+    /// A refusal shown in a place of its own (the Grid Size tab's line).
+    func countRefusal() { ownRefusals += 1 }
+
     func showRefusal(_ message: String) {
+        countRefusal()
         messageLabel.stringValue = message
         refusalOutlivesFollow = isFollowHeld?() == true
     }
@@ -1198,7 +1272,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// the end of what is there. Nothing for other cues than the ones shown, or while locked.
     @discardableResult
     func beginNotes(of ids: [ModelID]) -> Bool {
-        guard !isLocked, shows(ids), let window = view.window else { return false }
+        guard !isLocked || notesOpen, shows(ids), let window = view.window else { return false }
         tabView.selectTabViewItem(withIdentifier: "basics")
         guard window.makeFirstResponder(notesView) else { return false }
         notesView.setSelectedRange(NSRange(location: (notesView.string as NSString).length, length: 0))
@@ -1260,6 +1334,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         {
             window.makeFirstResponder(nil)
         }
+        // The playhead taking the selection with it (the list's own trigger or a GO) is not the operator
+        // choosing a cue: the list stays shown, and the cues now selected wait behind it.
+        if byFollow, shownCueList != nil {
+            selection = ids
+            onSelectionApplied?()
+            return
+        }
         // Another cue shown (not an announcement of the one already there) leaves the cue list.
         shownCueList = nil
         // A click on a Fade's level box waiting out the double-click time belongs to the cue it was on.
@@ -1293,7 +1374,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Puts the model's values in the controls. A field being edited keeps its text unless `force`.
     func render(force: Set<InspectorField> = []) {
         _ = view
-        if renderCueList() { return }
+        if renderCueList(force: force) { return }
         if isBatch, let model = store.model, case let cues = batchCues, !cues.isEmpty {
             return renderBatch(cues, model: model, force: force)
         }
@@ -1322,7 +1403,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let kind = cue.kindType
         // An unnamed cue shows the name it defaults to as a hint (the field stays empty: nothing is stored),
         // its kind when it has none; an Audio cue's file name is the field's text.
-        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.cue($0) }) } ?? ""
+        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.targetCue($0) }) } ?? ""
         nameField.placeholderString = followed.isEmpty ? CueKindStyle.kindLabel(kind) : followed
         // The same drawing and label as the row's type column, so a Group shows its mode's.
         let style = CueKindStyle.typeStyle(kind: cue.raw["kind"])
@@ -1348,24 +1429,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Auto-follow takes its post-wait from the action's end (core: not used), so it is not editable.
         // Nor is a cart's cue's: nothing follows it.
         postWaitField.isEnabled = mode != "auto_follow" && cue.cartPosition == nil
-        let shownTriggers = (cueForEdit ?? cue).raw["triggers"]
-        let hotkey = shownTriggers?["hotkey"].flatMap { $0 == .null ? nil : $0 }
-        hotkeyField.stringValue = hotkey.map { KeyChord(hotkey: $0)?.display ?? ($0["key"]?.stringValue ?? "") } ?? ""
-        hotkeyClear.isEnabled = hotkey != nil
-        onReleaseCheck.isEnabled = hotkey != nil
-        // The box shows the stored switch and can be ticked before a key is typed (QLab 5, manual p. 128);
-        // a key switched off stays shown, faint.
-        let hotkeyOn = shownTriggers?["hotkey_enabled"] != .bool(false)
-        hotkeyEnableCheck.state = hotkeyOn ? .on : .off
-        hotkeyEnableCheck.isEnabled = !isLocked
-        hotkeyField.textColor = hotkeyOn ? .controlTextColor : .disabledControlTextColor
-        renderWallClock(cueForEdit ?? cue)
-        renderMidiTrigger(cueForEdit ?? cue)
-        renderTimecodeTrigger(cueForEdit ?? cue)
-        renderOthers(cueForEdit ?? cue)
-        onReleaseCheck.state = cue.raw["second_trigger_on_release"] == .bool(true) ? .on : .off
-        let secondTrigger = cue.raw["second_trigger"]?.stringValue ?? "nothing"
-        secondTriggerPopup.selectItem(at: Self.secondTriggers.firstIndex(of: secondTrigger) ?? 0)
+        renderTriggers(cueForEdit ?? cue)
         flaggedCheck.state = cue.raw["flagged"] == .bool(true) ? .on : .off
         armedCheck.state = cue.raw["armed"] == .bool(false) ? .off : .on
         renderMode(cue)
@@ -1380,17 +1444,44 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderLevels(cueForEdit ?? cue, model: model)
         renderFadeGeometry(cueForKindEdit ?? cue, model: model)
         renderTimeLoops(cueForEdit ?? cue)
+        renderEffects(cue)
+        renderVideoFx(cueForKindEdit ?? cue)
         updatePreviewButton()
         if isLocked { applyLock() }
+    }
+
+    /// The Triggers tab of one cue, or of a list or cart as a cue (its typed fields are filled by the caller).
+    func renderTriggers(_ cue: Cue) {
+        let triggers = cue.raw["triggers"]
+        let hotkey = triggers?["hotkey"].flatMap { $0 == .null ? nil : $0 }
+        hotkeyField.stringValue = hotkey.map { KeyChord(hotkey: $0)?.display ?? ($0["key"]?.stringValue ?? "") } ?? ""
+        hotkeyClear.isEnabled = hotkey != nil && !isLocked
+        let releases = InspectorEdit.releases(cue)
+        onReleaseCheck.isEnabled = releases && !isLocked
+        onReleaseCheck.toolTip = releases ? nil : loc("inspector.onRelease.off")
+        // The box shows the stored switch and can be ticked before a key is typed (QLab 5, manual p. 128);
+        // a key switched off stays shown, faint.
+        let hotkeyOn = triggers?["hotkey_enabled"] != .bool(false)
+        hotkeyEnableCheck.state = hotkeyOn ? .on : .off
+        hotkeyEnableCheck.isEnabled = !isLocked
+        hotkeyField.textColor = hotkeyOn ? .controlTextColor : .disabledControlTextColor
+        renderWallClock(cue)
+        renderMidiTrigger(cue)
+        renderTimecodeTrigger(cue)
+        renderOthers(cue)
+        onReleaseCheck.state = cue.raw["second_trigger_on_release"] == .bool(true) ? .on : .off
+        let secondTrigger = cue.raw["second_trigger"]?.stringValue ?? "nothing"
+        secondTriggerPopup.selectItem(at: Self.secondTriggers.firstIndex(of: secondTrigger) ?? 0)
     }
 
     /// Show Mode does not lock a preview button: a preview plays outside the show and edits nothing (QLab's docs
     /// do not say; the safe reading is that the operator can still audition).
     func updatePreviewButton(connected: Bool? = nil) {
-        let active = cue.map { store.previewing.contains($0.id) } ?? false
+        let active = cue.map { store.isPreviewing($0.id) } ?? false
         // A template is no cue to play.
         let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
         for button in fadePreviewButtons { button.isEnabled = cue?.kindType == "fade" && on }
+        networkFade.previewButton.isEnabled = editCues.contains { $0.kindType == "network" } && on
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)
     }
 
@@ -1402,20 +1493,26 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     /// The Preview button of each of a Fade's tabs that has one.
     private var fadePreviewButtons: [NSButton] {
-        [fadePreviewButton, fadeCurvePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton]
+        [
+            fadePreviewButton, fadeCurvePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton,
+            fadeVideoFxPreviewButton,
+        ]
     }
 
-    /// A Fade's Preview buttons stand for the workspace's live fade preview (QLab 5 manual pp. 199,
+    /// A Fade's Preview buttons, and a Network cue's 2D fade's, stand for the workspace's live fade preview (QLab 5 manual pp. 199,
     /// 246): off they show a red outline and a cross, on they are plain.
     func showLiveFadePreview(_ on: Bool) {
-        for button in fadePreviewButtons {
+        for button in fadePreviewButtons + [networkFade.previewButton] {
             button.image = on ? nil : NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
             button.imagePosition = on ? .noImage : .imageLeading
             button.wantsLayer = true
             button.layer?.borderColor = NSColor.systemRed.cgColor
             button.layer?.borderWidth = on ? 0 : 1.5
             button.layer?.cornerRadius = 5
-            button.toolTip = loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
+            button.toolTip =
+                button === networkFade.previewButton
+                ? loc(on ? "inspector.network.preview.tip.on" : "inspector.network.preview.tip.off")
+                : loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
             button.setAccessibilityValue(on ? "1" : "0")
         }
     }
@@ -1427,7 +1524,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             store.setLiveFadePreview(!store.liveFadePreview)
             return
         }
-        onTransport?(store.previewing.contains(id) ? .stopPreview(cue: id) : .preview(cue: id))
+        onTransport?(
+            store.isPreviewing(id)
+                ? .stopPreview(cue: id) : .preview(cue: id, audition: store.alwaysAudition))
     }
 
     private var lockedControls: [NSControl] {
@@ -1451,20 +1550,31 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         _ = view
         // Callers commit first (`WorkspaceWindowController.requestShowMode`); text still dirty here
         // is dropped and the model's text put back, never left on screen as if saved.
-        let stale = dirty
+        let kept: Set<InspectorField> = cueNotesOpen ? [.notes] : []
+        let stale = dirty.subtracting(kept)
         if isLocked {
-            dirty = []
-            view.window?.makeFirstResponder(nil)
+            dirty.formIntersection(kept)
+            // Another computer's show is locked with its inspector in view and drawn again all the time: only
+            // typing that is locked ends, not the notes left open nor what is typed elsewhere in the window.
+            let held = view.window?.firstResponder as? NSView
+            let mine = held?.isDescendant(of: view) == true && !(notesOpen && held === notesView)
+            if !store.isRemote || mine { view.window?.makeFirstResponder(nil) }
         }
         for c in lockedControls { c.isEnabled = !isLocked }
         markTemplateNumber()
-        notesView.isEditable = !isLocked
+        notesView.isEditable = !isLocked || notesOpen
+        flaggedCheck.isEnabled = !isLocked || notesOpen
         audioLevels.isLocked = isLocked
         trimLevels.isLocked = isLocked
         fadeLevels.isLocked = isLocked
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
+        networkFade.isLocked = isLocked
         fadeRate.isLocked = isLocked
+        cueEffects.isLocked = isLocked
+        videoFx.isLocked = isLocked
+        fadeVideoFx.isLocked = isLocked
+        effectWindows.isLocked = isLocked
         timeLoops.isLocked = isLocked
         batchLoops.isLocked = isLocked
         geometry.isLocked = isLocked
@@ -1487,20 +1597,26 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         dirty.remove(f)
         let typedFor = f == .notes ? notesTypedFor : nil
         if f == .notes { notesTypedFor = nil }
-        guard !isLocked, isBatch || cueForEdit != nil, let model = store.model else {
+        // The list went while its notes were typed: they are offered, never taken for a cue's.
+        if wasDirty, shownCueList == nil, let typedFor, typedFor == cueListView.listID {
+            if !isLocked { onNotesNotSaved?(typedFor, cueListView.notesView.string, .notConnected) }
+            return true
+        }
+        let open = !isLocked || (f == .notes && cueNotesOpen)
+        guard open, isBatch || cueForEdit != nil, let model = store.model else {
             // The cue went while its notes were typed: the text is offered, not dropped.
-            if wasDirty, !isLocked, let typedFor {
-                let text = notesView.string
+            if wasDirty, open, let typedFor {
+                let text = shownNotes.string
                 onNotesNotSaved?(typedFor, text, .notConnected)
             }
             return true
         }
-        let text = f == .notes ? notesView.string : (field(f)?.stringValue ?? "")
+        let text = f == .notes ? shownNotes.string : (field(f)?.stringValue ?? "")
         if isBatch { return commitBatch(f, text: text, typed: wasDirty) }
         guard let cue = cueForEdit else { return true }
         switch InspectorEdit.command(
             f, text: text, cue: cue, model: model, typed: wasDirty, media: store.mediaDurations[cue.id],
-            notesRuns: f == .notes ? notesView.styledRuns : nil)
+            notesRuns: f == .notes ? shownNotes.styledRuns : nil)
         {
         case .failure(let r):
             show(rejection: r)
@@ -1524,23 +1640,49 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The notes typed and not yet committed, for a Quit that cannot reach the engine (they are then
     /// written to the notes file). Taking them clears the pending state.
     func takePendingNotes() -> String? {
-        guard dirty.contains(.notes), !isLocked else { return nil }
+        guard dirty.contains(.notes), !isLocked || cueNotesOpen else { return nil }
         dirty.remove(.notes)
-        return notesView.string
+        return shownNotes.string
     }
 
-    /// Commits every field typed in and not yet committed, then waits for the sends to be answered.
-    /// False when an edit was invalid or refused: the caller (Save, Close, Quit) must not go on.
+    /// Commits whatever is typed and not yet committed, in any box of any tab, then waits for the sends to be
+    /// answered. False when an edit was invalid or refused: the caller (Save, Close, Quit) must not go on.
     func commitPendingEdits() async -> Bool {
+        let before = refusals
+        // First: a box still open when `commit` has sent its text sends it again as its typing ends, since the
+        // model does not hold the first yet.
+        commitTypingInPlace()
         var ok = true
         // A level typed in a Levels panel is sent like the fields below; before the lock, which would refuse it.
         audioLevels.commitTyping()
         trimLevels.commitTyping()
         fadeLevels.commitTyping()
+        for p in [fadeGeometry.path, networkFade.path] { ok = p.commitTyping() && ok }
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
-        let failuresBefore = sendFailures
+        effectWindows.commitTypingInPlace()
+        await answered()
+        return ok && refusals == before
+    }
+
+    /// Returns once every edit sent so far is answered, those of the effects too.
+    func answered() async {
+        _ = await effectEdits.settle()
         for task in Array(inFlight.values) { await task.value }
-        return ok && sendFailures == failuresBefore
+    }
+
+    /// Commits what is typed in the box of this inspector that holds the caret, and leaves the caret there.
+    private func commitTypingInPlace() {
+        if !isLocked { view.window?.commitTypingInPlace(in: view) }
+    }
+
+    /// Runs `work`, an edit sent without `send`, as one that `answered` waits for.
+    func track(_ work: @escaping @MainActor () async -> Void) {
+        nextTask += 1
+        let id = nextTask
+        inFlight[id] = Task { [weak self] in
+            await work()
+            self?.inFlight[id] = nil
+        }
     }
 
     /// Esc: drops the edit and shows the model's text. Nothing is left to commit, so the
@@ -1557,10 +1699,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         _ command: Command, cue: ModelID, key: String, revert: Set<InspectorField>, coalesce: String? = nil,
         kinds: [ModelID: JSONValue] = [:], notes: String? = nil, refusedAs: String? = nil
     ) {
-        guard !isLocked else { return }
-        // The selection the edit was made for: a several-cue edit's refusal shows their values again
+        guard !isLocked || opens(key) else { return }
+        // The cues the edit was made for: a several-cue edit's refusal shows their values again
         // only while the same cues are shown.
-        let shown = selection
+        let shown = shownIDs
         let seqKey = "\(shown.count > 1 ? "batch" : cue.raw)/\(key)"
         let n = (editSeq[seqKey] ?? 0) + 1
         editSeq[seqKey] = n
@@ -1598,31 +1740,33 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0, setUp: setsUp) }
             }
             if setsUp, let kind = templateKind { templateSetups.insert(kind) }
-            let outcome = await store.send(command: sent ?? command, coalesce: coalesce)
+            // A list's edits go as the list's own.
+            let lists = Set(store.model?.cueLists.map(\.id) ?? [])
+            let outcome = await store.send(
+                command: ListAsCue.rewrite(sent ?? command, lists: lists), coalesce: coalesce)
             if setsUp, let kind = templateKind { templateSetups.remove(kind) }
             // Answered: the model holds the edit (or refused it), so the unanswered copy must not hide it
             // from the render below.
             if let sentKind, pendingKinds[cue] == sentKind {
                 pendingKinds[cue] = nil
                 // The panels were last drawn with the overlay; show the model's kind now it is gone.
-                if selection == [cue] { render() }
+                if shownIDs == [cue] { render() }
             }
             if !kinds.isEmpty, kinds.contains(where: { pendingKinds[$0.key] == $0.value }) {
                 for (id, kind) in kinds where pendingKinds[id] == kind { pendingKinds[id] = nil }
-                if selection == shown { render() }
+                if shownIDs == shown { render() }
             }
             if case .failure(let error) = outcome {
                 if key == "\(InspectorField.notes)", let text = property?["value"]?.stringValue ?? notes {
                     // The notice carries the text (Copy Text); the field shows what the cue holds, and
                     // Close and Save go on.
                     onNotesNotSaved?(cue, text, error)
-                    guard selection == [cue] || (shown.count > 1 && selection == shown), editSeq[seqKey] == n else {
+                    guard shownIDs == [cue] || (shown.count > 1 && shownIDs == shown), editSeq[seqKey] == n else {
                         return
                     }
                     render(force: revert.subtracting(dirty))
                     return
                 }
-                sendFailures += 1
                 if case .engine = error, let refusedAs {
                     showRefusal(refusedAs)
                 } else if case .engine = error {
@@ -1631,7 +1775,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                     showRefusal(loc("inspector.failed"))
                 }
                 // A newer edit of the same thing is in flight or being typed: it decides what shows.
-                guard selection == [cue] || (shown.count > 1 && selection == shown), editSeq[seqKey] == n else {
+                guard shownIDs == [cue] || (shown.count > 1 && shownIDs == shown), editSeq[seqKey] == n else {
                     return
                 }
                 render(force: revert.subtracting(dirty))
@@ -1680,23 +1824,29 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let type = property["type"]?.stringValue
         if type == "kind" { return property["value"] }
         if type == "kind_fields", let fields = property["value"]?.objectValue,
-            let edited = cueForEdit, edited.id == cue, var kind = edited.raw["kind"]
+            let edited = cueForEdit, edited.id == cue, let kind = edited.raw["kind"]
         {
-            for (field, value) in fields {
-                // A Video cue's pair or crop, or a Fade's picture values, may carry only their changed
-                // parts, a pair's parts too (the engine merges them).
-                if VideoGeometry.partialFields.contains(field), case .object = value, case .object? = kind[field] {
-                    kind.set(field, Self.merged(kind[field] ?? .null, value))
-                } else {
-                    kind.set(field, value)
-                }
-            }
-            return kind
+            return Self.kind(kind, with: fields)
         }
         guard let type, type == "duration" || type == "load_to_time", let value = property["value"],
             let edited = cueForEdit, edited.id == cue, var kind = edited.raw["kind"]
         else { return nil }
         kind.set(type, value)
+        return kind
+    }
+
+    /// `kind` once the kind fields `fields` land in it.
+    static func kind(_ kind: JSONValue, with fields: [String: JSONValue]) -> JSONValue {
+        var kind = kind
+        for (field, value) in fields {
+            // A Video cue's pair or crop, or a Fade's picture values, may carry only their changed
+            // parts, a pair's parts too (the engine merges them).
+            if VideoGeometry.partialFields.contains(field), case .object = value, case .object? = kind[field] {
+                kind.set(field, merged(kind[field] ?? .null, value))
+            } else {
+                kind.set(field, value)
+            }
+        }
         return kind
     }
 
@@ -1781,7 +1931,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     }
 
     @objc private func checkChanged(_ sender: NSButton) {
-        guard !isLocked else { return }
+        guard !isLocked || (notesOpen && sender === flaggedCheck) else { return }
         // A click on a mixed box sets the value on every cue; the box takes two states from then on.
         let on = sender.state != .off
         sender.allowsMixedState = false
@@ -1854,6 +2004,44 @@ extension NSTextView {
             #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)),
             #selector(NSResponder.insertLineBreak(_:)), #selector(NSResponder.insertTab(_:)),
         ].contains(selector)
+    }
+}
+
+extension NSEvent {
+    /// Return or Enter with Shift alone. Only the modifiers count: Caps Lock and the keypad's flag say
+    /// nothing about what was meant.
+    var isShiftReturn: Bool {
+        (keyCode == 36 || keyCode == 76)
+            && modifierFlags.intersection([.shift, .option, .control, .command]) == .shift
+    }
+}
+
+/// A box of several lines: Shift-Return makes a new line there, as Option-Return does, and keeps the
+/// caret; plain Return is the box's delegate's. AppKit gives Shift-Return the same command as Return, so
+/// the box's own editor takes the key.
+final class LinesField: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { LinesCell.self }
+        set {}
+    }
+    fileprivate lazy var editor: NSTextView = {
+        let view = LinesEditor()
+        view.isFieldEditor = true
+        return view
+    }()
+}
+
+private final class LinesCell: NSTextFieldCell {
+    override func fieldEditor(for controlView: NSView) -> NSTextView? { (controlView as? LinesField)?.editor }
+}
+
+private final class LinesEditor: NSTextView {
+    override func keyDown(with event: NSEvent) {
+        if isEditable, event.isShiftReturn {
+            insertNewlineIgnoringFieldEditor(nil)
+        } else {
+            super.keyDown(with: event)
+        }
     }
 }
 
@@ -1936,12 +2124,29 @@ final class NotesTextView: NSTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        let isReturn = event.keyCode == 36 || event.keyCode == 76
-        // Only the modifiers: Caps Lock and the keypad's flag say nothing about what was meant.
-        if isReturn, isEditable, event.modifierFlags.intersection([.shift, .option, .control, .command]) == .shift {
+        if isEditable, event.isShiftReturn {
             insertText("\n", replacementRange: selectedRange())
         } else {
             super.keyDown(with: event)
         }
+    }
+}
+
+extension NSWindow {
+    /// Ends the typing in the box of `view` that holds the caret, so that it commits as when the operator leaves
+    /// it, and puts the caret back: a Save does not take the operator out of the box, where the next Space would
+    /// be GO. (A box laid over a level closes as its typing ends.)
+    /// It asks for no list of boxes, so one added later is covered.
+    func commitTypingInPlace(in view: NSView) {
+        guard let text = firstResponder as? NSText, text.isEditable, text.isDescendant(of: view) else { return }
+        let box: NSView = text.delegate as? NSControl ?? text
+        let caret = text.selectedRange
+        makeFirstResponder(nil)
+        guard box.window === self, !box.isHiddenOrHasHiddenAncestor, box.acceptsFirstResponder,
+            makeFirstResponder(box), let typing = (box as? NSControl)?.currentEditor() ?? box as? NSText
+        else { return }
+        let length = (typing.string as NSString).length
+        let start = min(caret.location, length)
+        typing.selectedRange = NSRange(location: start, length: min(caret.length, length - start))
     }
 }

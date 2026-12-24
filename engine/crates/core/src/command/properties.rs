@@ -7,8 +7,10 @@ use crate::cue::{
     ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, PatchFadeLevels, SecondTrigger,
     TargetType, Triggers,
 };
+use crate::effects::{EffectIssue, Medium};
 use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
+use crate::picture::BlendMode;
 use crate::playback_rate::{FadeRate, hold_rate};
 use crate::tree::{cue_at, cue_at_mut, find_path};
 use crate::validate::{
@@ -16,7 +18,7 @@ use crate::validate::{
     subtree_issues,
 };
 
-use super::{Command, CommandError, CueProperty, Inverse, no_change, refuse};
+use super::{Command, CommandError, CueProperty, Inverse, edited_effects, no_change, refuse};
 
 // ---------------------------------------------------------------------------------------------
 // Properties
@@ -95,6 +97,13 @@ impl CueProperty {
                 }
                 _ => return None,
             },
+            Self::Effects { list, .. } | Self::EditEffects { list, .. } => Self::Effects {
+                list: *list,
+                value: cue.kind.effects_in(*list)?.clone(),
+            },
+            Self::BlendMode { .. } => Self::BlendMode {
+                value: cue.kind.picture_look()?.blend_mode,
+            },
             Self::Destination { .. } => match &cue.kind {
                 CueKind::Network { destination, .. } => Self::Destination {
                     value: *destination,
@@ -141,6 +150,15 @@ impl CueProperty {
     /// Whether `other` sets the same field (`History` coalescing).
     pub(crate) fn same_slot(&self, other: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
+            && self.effect_list() == other.effect_list()
+    }
+
+    /// Which list of effects it sets, if it sets one: a different list is a different value.
+    pub(crate) fn effect_list(&self) -> Option<Medium> {
+        match self {
+            Self::Effects { list, .. } | Self::EditEffects { list, .. } => Some(*list),
+            _ => None,
+        }
     }
 
     /// Sets the property. Returns `false`, changing nothing, if `cue` cannot have it.
@@ -187,6 +205,24 @@ impl CueProperty {
                 CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage = *value,
                 _ => return false,
             },
+            Self::Effects { list, value } => {
+                let effects = match list {
+                    Medium::Sound => cue.kind.effects_mut(),
+                    Medium::Picture => cue.kind.picture_effects_mut(),
+                };
+                match effects {
+                    Some(effects) => effects.clone_from(value),
+                    None => return false,
+                }
+            }
+            Self::BlendMode { value } => match &mut cue.kind {
+                CueKind::Video { picture, .. } | CueKind::Text { picture, .. } => {
+                    picture.blend_mode = *value;
+                }
+                _ => return false,
+            },
+            // Resolved to an `Effects` by `set_property` before anything is written.
+            Self::EditEffects { .. } => return false,
             Self::Destination { value } => match &mut cue.kind {
                 CueKind::Network { destination, .. } => *destination = *value,
                 _ => return false,
@@ -231,7 +267,6 @@ impl CueProperty {
     }
 }
 
-/// A cue with every field valid, to check one new value on its own.
 /// The size [`IssueKind::TooLarge`] bounds for `field` of the one cue in `cue` (bytes; entries
 /// for `args`; the longest string argument for `args.value`).
 fn sized(cue: &[Cue; 1], field: &str) -> usize {
@@ -257,7 +292,16 @@ fn sized(cue: &[Cue; 1], field: &str) -> usize {
     }
 }
 
-fn blank_cue(id: CueId) -> Cue {
+/// As [`sized`], for the effects past a size limit.
+fn effects_oversize([cue]: &[Cue; 1]) -> usize {
+    [cue.kind.effects(), cue.kind.picture_effects()]
+        .into_iter()
+        .flatten()
+        .fold(0, |sum: usize, e| sum.saturating_add(e.oversize()))
+}
+
+/// A cue with every field valid, to check one new value on its own.
+pub(crate) fn blank_cue(id: CueId) -> Cue {
     Cue {
         id,
         number: None,
@@ -303,7 +347,11 @@ pub const PARTIAL_KIND_FIELDS: [&str; 7] = [
 
 /// Kind fields, by kind, a file leaves out at their default (so they are missing from the kind
 /// as it is now) that a `KindFields` edit may still name.
-const OMITTED_FIELDS: [(&str, &str); 7] = [
+const OMITTED_FIELDS: [(&str, &str); 16] = [
+    ("audio", "effects"),
+    ("mic", "effects"),
+    ("video", "effects"),
+    ("fade", "effects"),
     ("fade", "rate"),
     ("fade", "target_type"),
     ("fade", "target_patch"),
@@ -311,6 +359,12 @@ const OMITTED_FIELDS: [(&str, &str); 7] = [
     ("reset", "target_type"),
     ("reset", "target_patch"),
     ("text", "runs"),
+    // Pictures' blend modes and effects (VID-10).
+    ("video", "picture_effects"),
+    ("video", "blend_mode"),
+    ("text", "picture_effects"),
+    ("text", "blend_mode"),
+    ("fade", "picture_effects"),
 ];
 
 /// What a kind field a file leaves out at its default stands for, for a kind of `kind_type`
@@ -324,7 +378,8 @@ pub fn omitted_kind_field(kind_type: &str, key: &str) -> Option<serde_json::Valu
             "rate" => serde_json::to_value(FadeRate::default()).unwrap_or_default(),
             "target_type" => serde_json::to_value(TargetType::default()).unwrap_or_default(),
             "patch_levels" => serde_json::to_value(PatchFadeLevels::default()).unwrap_or_default(),
-            "runs" => Value::Array(Vec::new()),
+            "runs" | "effects" | "picture_effects" => Value::Array(Vec::new()),
+            "blend_mode" => serde_json::to_value(BlendMode::default()).unwrap_or_default(),
             _ => Value::Null,
         })
 }
@@ -378,17 +433,26 @@ fn merge_kind_fields(
     {
         merged.remove("runs");
     }
-    let mut kind = serde_json::from_value(serde_json::Value::Object(merged))
+    let mut merged_kind = serde_json::from_value(serde_json::Value::Object(merged))
         .map_err(|_| CommandError::InvalidValue("a kind field has a value of the wrong type"))?;
     if fields.contains_key("rate") {
-        match &mut kind {
+        match &mut merged_kind {
             CueKind::Audio { rate, .. } => hold_rate(rate),
             CueKind::Video { timing, .. } => hold_rate(&mut timing.rate),
             CueKind::Fade { rate, .. } => hold_rate(&mut rate.to),
             _ => {}
         }
     }
-    Ok(kind)
+    // A Network cue's curve is drawn in the values its fade runs between: a new one of them
+    // without a curve of its own leaves a line with no points (QLab 5, seen 2026-12-23).
+    if let (CueKind::Network { send: was, .. }, CueKind::Network { send, .. }) =
+        (kind, &mut merged_kind)
+        && !fields.contains_key("fade_curve")
+        && (send.fade_from, send.fade_to) != (was.fade_from, was.fade_to)
+    {
+        send.fade_curve.points.clear();
+    }
+    Ok(merged_kind)
 }
 
 /// Sets each of `parts` in `now`, an object part by its own parts; a part `now` lacks is refused.
@@ -434,6 +498,15 @@ pub(super) fn set_property(
                 value: merge_kind_fields(id, &cue.kind, &value)?,
             }
         }
+        CueProperty::EditEffects { list, edit } => CueProperty::Effects {
+            list,
+            value: edited_effects(
+                cue.kind
+                    .effects_in(list)
+                    .ok_or(CommandError::PropertyNotApplicable(id))?,
+                &edit,
+            )?,
+        },
         other => other,
     };
     // A level beyond the workspace limits is put at them, as QLab does for every way a level is
@@ -490,7 +563,10 @@ pub(super) fn set_property(
     // A value inside the kind is judged in a copy of the cue's kind, so the probe has the field.
     let in_kind = matches!(
         property,
-        CueProperty::Duration { .. } | CueProperty::LoadToTime { .. }
+        CueProperty::Duration { .. }
+            | CueProperty::LoadToTime { .. }
+            | CueProperty::Effects { .. }
+            | CueProperty::BlendMode { .. }
     );
     let blank = || {
         let mut c = blank_cue(id);
@@ -528,6 +604,10 @@ pub(super) fn set_property(
                     IssueKind::TooLarge { field, .. } if existing.contains(i) => {
                         sized(&probe, field) > sized(&was, field)
                     }
+                    IssueKind::Effect {
+                        issue: EffectIssue::TooLarge { .. },
+                        ..
+                    } if existing.contains(i) => effects_oversize(&probe) > effects_oversize(&was),
                     _ => !existing.contains(i),
                 })
                 .collect();

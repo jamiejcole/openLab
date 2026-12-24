@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, RichText, ScrollArea, TextEdit, Ui, vec2};
 use openlab_core::protocol::PatchLiveLevel;
 use openlab_core::{
     Cue, CueKind, FadeMode, LevelLimits, MAX_CHANNELS, MAX_DB, MAX_DEVICE_OUTPUTS, OutputPatch,
-    SILENCE_DB, TargetType,
+    SILENCE_DB, Target, TargetType,
 };
 
 use super::{Chosen, change, pick, tick_sized, typed};
@@ -85,6 +85,14 @@ fn outputs(store: &Store, cue: &Cue, levels: &Levels) -> u32 {
     patch_of(store, cue).map_or(levels.outputs.len() as u32, |p| p.outputs.len() as u32)
 }
 
+/// The most channels and outputs any cue with sound among `cues` has ([`extent`]).
+fn extent_of(store: &Store, cues: &[Cue]) -> (u32, u32) {
+    cues.iter().fold((0, 0), |(rows, columns), cue| {
+        let (r, c) = extent(store, cue);
+        (rows.max(r), columns.max(c))
+    })
+}
+
 /// The channels and outputs a cue with sound has, or the most any cue with sound in a Group has.
 fn extent(store: &Store, cue: &Cue) -> (u32, u32) {
     let own = Levels::of(&cue.kind)
@@ -92,17 +100,15 @@ fn extent(store: &Store, cue: &Cue) -> (u32, u32) {
         .map_or((0, 0), |l| {
             (channels(store, cue, &l), outputs(store, cue, &l))
         });
-    cue.children().iter().fold(own, |(rows, columns), child| {
-        let (r, c) = extent(store, child);
-        (rows.max(r), columns.max(c))
-    })
+    let inside = extent_of(store, cue.children());
+    (own.0.max(inside.0), own.1.max(inside.1))
 }
 
-fn target<'a>(store: &'a Store, cue: &Cue) -> Option<&'a Cue> {
+fn target<'a>(store: &'a Store, cue: &Cue) -> Option<Target<'a>> {
     match cue.kind {
         CueKind::Fade {
             target: Some(id), ..
-        } => store.cue(id),
+        } => store.target(id),
         _ => None,
     }
 }
@@ -149,12 +155,16 @@ fn shape(store: &Store, cue: &Cue, side: Side, levels: &Levels) -> Shape {
                 inputs: true,
             },
             Some(target) => {
-                let (inputs, outputs) = extent(store, target);
+                let (inputs, outputs) = match target {
+                    Target::Cue(target) => extent(store, target),
+                    Target::List(list) => extent_of(store, &list.cues),
+                };
+                let own = target.cue();
                 Shape {
                     rows: rows.max(inputs).max(if inputs == 0 { 2 } else { 0 }),
                     outputs: columns.max(outputs),
-                    names: names(patch_of(store, target)),
-                    inputs: sounds(store, target),
+                    names: names(own.and_then(|target| patch_of(store, target))),
+                    inputs: own.is_some_and(|target| sounds(store, target)),
                 }
             }
         },
@@ -174,11 +184,11 @@ fn shape(store: &Store, cue: &Cue, side: Side, levels: &Levels) -> Shape {
     }
 }
 
-/// The limits levels are held to. A Fade of a Group moves levels by its own, which the workspace's
+/// The limits levels are held to. A Fade of a Group or a cue list moves levels by its own, which the workspace's
 /// highest level does not limit.
 fn limits(store: &Store, cue: &Cue, side: Side) -> LevelLimits {
     let limits = store.workspace().settings.limits();
-    let group = target(store, cue).is_some_and(|t| matches!(t.kind, CueKind::Group { .. }));
+    let group = target(store, cue).is_some_and(Target::holds_cues);
     if side == Side::Fade && group {
         LevelLimits {
             max_db: MAX_DB,
@@ -243,7 +253,11 @@ fn side_button(ui: &mut Ui, enabled: bool, text: &str, on: Option<bool>) -> bool
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let store = &view.doc.store;
     let cue = chosen.first();
-    let shown: Vec<Levels> = chosen.iter().filter_map(|c| read(&c.kind, side)).collect();
+    // As the edits not answered yet leave them: a drag begun now starts from the level typed.
+    let shown: Vec<Levels> = chosen
+        .iter()
+        .filter_map(|c| read(&view.win.sent.cue(view.out, c).kind, side))
+        .collect();
     let Some(first) = shown.first() else {
         return;
     };
@@ -256,7 +270,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let limits = limits(store, cue, side);
     let picked = view.win.inspector.levels;
     let selected = picked.selected.unwrap_or(Slot::Main);
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let height = ui.available_height();
     let mut events = Vec::new();
     let meters = matches!(side, Side::Cue | Side::Trim)
@@ -311,6 +325,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
                     }
                 });
             });
+        view.win.inspector.take_keys(board.keys_id());
     });
     for event in events {
         handle(view, chosen, side, limits, event);
@@ -509,7 +524,7 @@ fn set_active(
     let store = &view.doc.store;
     let commands = chosen.iter().filter_map(|cue| {
         let start = start_level(store, cue, slot);
-        cues::change(cue, |kind| {
+        cues::change(&view.win.sent.cue(view.out, cue), |kind| {
             apply(kind, side, |l| match (on, l.db(slot)) {
                 (true, None) => l.set(slot, start, false, limits),
                 (false, Some(_)) => l.leave(slot),
@@ -536,7 +551,7 @@ fn left(
 ) {
     let store = &view.doc.store;
     let top = ui.min_rect().top();
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     ui.spacing_mut().item_spacing.y = 8.0;
     let all = |view: &mut View<'_>, edit: &dyn Fn(&mut Levels)| {
         change(view, chosen, None, |kind| apply(kind, side, edit));
@@ -557,6 +572,7 @@ fn left(
     let edit_patch = |ui: &mut Ui, view: &mut View<'_>| {
         if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None)
             && let Some(patch) = patch
+            && !view.refuses_settings()
         {
             view.win.settings.open_patch(patch);
         }
@@ -598,7 +614,8 @@ fn left(
             let from = side == Side::Fade
                 && chosen
                     .iter()
-                    .all(|c| target(store, c).is_some_and(|t| sounds(store, t)));
+                    .filter_map(|c| target(store, c).map(Target::cue))
+                    .all(|t| t.is_some_and(|t| sounds(store, t)));
             if side_button(ui, free && from, strings::LEVEL_FROM_TARGET, None) {
                 take_from_target(view, chosen, limits(store, chosen.first(), side));
             }
@@ -647,10 +664,10 @@ fn left(
 fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits) {
     let store = &view.doc.store;
     let commands = chosen.iter().filter_map(|cue| {
-        let target = target(store, cue)?;
+        let target = target(store, cue)?.cue()?;
         let levels = Levels::of(&target.kind).filter(|l| l.side == Side::Cue)?;
         let inputs = channels(store, target, &levels);
-        cues::change(cue, |kind| {
+        cues::change(&view.win.sent.cue(view.out, cue), |kind| {
             apply(kind, Side::Fade, |l| {
                 l.take(&levels, inputs);
                 l.main = l.main.map(|db| limits.apply(db));
@@ -671,7 +688,7 @@ pub fn foot(
     (mode_width, preview_width): (f32, f32),
     apart: f32,
 ) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     stop_tick(ui, view, chosen);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = apart;
@@ -697,7 +714,7 @@ pub fn foot(
 
 /// Whether a Fade stops its target when it is done.
 pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let stops = |c: &Cue| {
         matches!(
             c.kind,
@@ -726,16 +743,18 @@ pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// A Fade's Preview button, `width` wide: the workspace's live fade preview, on or off. It runs
 /// nothing.
 pub fn preview(ui: &mut Ui, view: &mut View<'_>, width: f32) {
+    let tips = (strings::LIVE_PREVIEW_ON, strings::LIVE_PREVIEW_OFF);
+    preview_told(ui, view, width, tips);
+}
+
+/// [`preview`] with its own words for what it does while on and off.
+pub fn preview_told(ui: &mut Ui, view: &mut View<'_>, width: f32, tips: (&str, &str)) {
     let on = view.doc.store.document.live_fade_preview;
     let button = ctl::Button::new(strings::PREVIEW)
         .size(Size::Small)
         .width(width)
         .crossed(!on);
-    let tip = if on {
-        strings::LIVE_PREVIEW_ON
-    } else {
-        strings::LIVE_PREVIEW_OFF
-    };
+    let tip = if on { tips.0 } else { tips.1 };
     let shown = ui.add_enabled_ui(view.bound, |ui| button.show(ui)).inner;
     if shown.on_hover_text(tip).clicked() {
         view.act(Action::LiveFadePreview);

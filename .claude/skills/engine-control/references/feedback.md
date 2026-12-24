@@ -21,9 +21,13 @@ Mixer events, stream state and probe answers become cue-engine inputs. `StartFai
 
 - **An ended paused voice's record is kept only while the cue engine still holds its run** (`DocModel::holds_run`: a show run that is not broken, or the cue's preview).
   For a run dropped since the pause (its device was lost, and the voice is settled without the mixer's report: the device parked, or the report lost) no resume can come, so the record goes like any ended voice's. A kept record would block the cue's prime for the session.
+- **Effects that ring on** after a `VoiceFinished`, and `TailBegan` / `TailEnded`: reference `effects`.
+- **No feedback is dropped for its number**: one wake follows at most `ControlConfig::feedback_limit` rounds per input (`FEEDBACK_LIMIT`, 4096) and carries the rest, in order, to the next, which comes at once (`DocCx::carry`: `deferred`, dated 0), so a GO of thousands of cues with no stream left still ends. Feedback carried on for more than `MAX_CARRIES` (64) wakes in a row is taken for a loop: logged as an error and dropped.
+  - The auditions' feedback is counted, carried and dropped apart from the show's.
+
 - **No feedback before its sample**: a report dated `at` (a re-reported end on a resume sample, the end of an empty action) is held until `now > at`. Mixer events report rendered samples, so qualify at once.
 - The id a voice had before its latest resume stays an **alias** until the voice is gone (an end before the resume applied arrives under it); older ids are named for one more meter read only, so many pauses keep one alias.
-- **Orphaned tails**: after an underrun a voice can sound past the end the engine completed its cue on. Panic, Stop All, Hard Stop All, Reset All, hard stop (`stop` without fade) and Reset stop every such voice in their scope (whole show, or the cue and descendants): Panic with a fade ending on the panic's end, the others at once.
+- **Orphaned tails**: after an underrun a voice can sound past the end the engine completed its cue on. Panic, Stop All, Hard Stop All, Reset All, hard stop (`stop` without fade) and Reset stop every such voice in their scope (whole show, or the cue and descendants): Panic with a fade ending on the panic's end, the others at once. One whose run the cue engine lets ring (`lets_ring`) is released instead, or left to ring.
   A cue failed with `device_lost` (its device lost, or its patch moved to a device that cannot play) has its tail stopped at once the same way, also in its post-wait within the block the engine completes a known end ahead. A cue's own `panic_cue` leaves the tail to the cue's own end (a later Stop All or Panic cuts it).
 - Resuming a voice that had ended is reachable only for an action whose length the engine was not told (a loop).
 

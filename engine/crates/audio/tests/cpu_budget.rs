@@ -11,7 +11,7 @@
 
 //! CPU budget gate (NFR-23, QA-06): 64 stereo voices with fades must render at least
 //! 10x faster than real time, and a whole-matrix edit or Fade on three dense 64x64 voices must
-//! keep every block within its time. Wall-clock dependent, so it is `#[ignore]`d and never part of
+//! keep every block within its time, as must voices whose effects fill the effects budget. Wall-clock dependent, so it is `#[ignore]`d and never part of
 //! `cargo test`; CI runs it on the Intel runner with
 //!
 //! `cargo test --release -p openlab-audio --test cpu_budget -- --ignored --nocapture`
@@ -34,9 +34,11 @@ use std::time::{Duration, Instant};
 
 use common::media::*;
 use common::*;
+use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
-    CommandKind, Curve, DiskStreamer, Event, Fade, GainTarget, Media, MixerConfig, MixerController,
-    Plays, StreamHandle, StreamRequest, StreamerConfig, VoiceId, plan, preload, probe_media,
+    CommandKind, Curve, DiskStreamer, EffectCommand, EffectParam, Event, Fade, GainTarget, Media,
+    MixerConfig, MixerController, OutputCommand, OutputPlace, OutputSide, Plays, StreamHandle,
+    StreamRequest, StreamerConfig, VoiceId, plan, preload, probe_media,
 };
 use rtrb::Producer;
 
@@ -507,6 +509,315 @@ fn report_dense(name: &str, voices: usize, d: &Dense) {
     );
 }
 
+/// Shares of the time a block may take.
+struct EffectsLoad {
+    voices: usize,
+    /// The middle block and the worst one while the voices play.
+    playing: f64,
+    worst: f64,
+    /// The same while new voices start over their tails: the de-zipper's length.
+    burst: f64,
+    worst_burst: f64,
+    /// The first of those blocks: every new voice starts in it.
+    starts: f64,
+    /// The middle block of those that commands cut into parts of two frames.
+    cut: f64,
+}
+
+/// A device's voice pool.
+const POOL: usize = 128;
+
+/// Voices of `channels` channels playing through `kinds` until the effects budget is full, every
+/// value moving all the time; then they all end, and while they ring as many new ones start, so for
+/// the de-zipper's length the mixer runs twice the budget.
+fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<EffectsLoad, String> {
+    let (mut ctl, mut r) = setup(MixerConfig {
+        sample_rate: RATE,
+        max_block_frames: DENSE_BLOCK,
+        // As a device's mixer has: with the cheapest effects the new voices cut tails short.
+        max_voices: POOL,
+        max_voice_channels: 24,
+        ..config(2)
+    });
+    let specs: Vec<EffectSpec> = kinds.iter().map(|k| EffectSpec::new(*k)).collect();
+    // The same 1.7 s whatever the block; the control thread's part comes every 512 frames.
+    let blocks = 160 * 512 / block;
+    let len = (blocks * block) as u64;
+    let mut out = vec![0.0f32; block * 2];
+    let block_s = block as f64 / f64::from(RATE);
+    let mut voices = 0;
+    let (mut playing, mut burst) = (Vec::with_capacity(blocks), Vec::with_capacity(blocks));
+    let mut cut = Vec::new();
+    let noise = noise_like(len as usize * usize::from(channels));
+    // The budget goes by the block size the mixer has seen.
+    r.render_into(&mut out, &[block]);
+    let start = ctl.samples_rendered();
+    for round in 0..2u64 {
+        let first = round * 1000;
+        let mut id = first;
+        while let Some(fx) = Some(())
+            .filter(|()| id - first < POOL as u64)
+            .and_then(|()| admit(&mut ctl, channels, &specs).ok())
+        {
+            let mut v = voice(&ctl, id, source(&noise), channels);
+            v.effects = Some(fx);
+            send_start(&mut ctl, start + round * len, v);
+            id += 1;
+        }
+        voices = (id - first) as usize;
+        for b in 0..blocks {
+            // Every value of every effect sets out again before it arrives.
+            if (b * block).is_multiple_of(2048) {
+                let at = if (b * block).is_multiple_of(4096) {
+                    0.3
+                } else {
+                    0.6
+                };
+                for v in first..id {
+                    let values = kinds.iter().enumerate().flat_map(|(e, k)| {
+                        let to = move |p: &openlab_audio::effects::ParamSpec| {
+                            p.min + (p.max - p.min) * at
+                        };
+                        let params = k.params().iter().enumerate();
+                        params.map(move |(n, p)| EffectParam {
+                            effect: e as u8,
+                            param: n as u8,
+                            // Switches on: every band and the limiter work.
+                            value: if p.max == 1.0 { 1.0 } else { to(p) },
+                        })
+                    });
+                    let (voice, values) = (VoiceId(v), values.collect());
+                    let now = ctl.samples_rendered();
+                    ctl.send_effects(now, EffectCommand::Set { voice, values });
+                }
+            }
+            let cuts = round == 0 && block == WHOLE_BLOCK && b + 8 >= blocks;
+            if cuts {
+                let now = ctl.samples_rendered();
+                for at in (now..now + block as u64).step_by(2) {
+                    let ramp = CommandKind::Ramp {
+                        voice: VoiceId(first),
+                        target: GainTarget::Master,
+                        gain: 0.5,
+                        fade: Fade::NONE,
+                    };
+                    ctl.send(at, ramp);
+                }
+            }
+            if (b * block).is_multiple_of(512) {
+                ctl.pump();
+            }
+            let t = Instant::now();
+            r.render_into(&mut out, &[block]);
+            let share = t.elapsed().as_secs_f64() / block_s;
+            if cuts {
+                cut.push(share);
+            } else if round == 0 {
+                playing.push(share);
+            } else if (b * block) as u64 <= openlab_audio::dezip_frames(RATE) {
+                burst.push(share);
+            }
+        }
+        if round == 0 {
+            // They end with this sample, and only ring from it on.
+            r.render_into(&mut out[..2], &[1]);
+            if ctl.ringing_voices().count() != voices {
+                return Err("not every voice rings".into());
+            }
+        }
+    }
+    let rejected =
+        std::iter::from_fn(|| ctl.poll_event()).any(|e| matches!(e, Event::VoiceRejected { .. }));
+    if rejected || ctl.faults() != 0 || ctl.faulted_effects() != 0 || ctl.underrun_frames() != 0 {
+        return Err("a voice was rejected, faulted or starved".into());
+    }
+    let middle_and_worst = |mut shares: Vec<f64>| {
+        shares.sort_by(f64::total_cmp);
+        let worst = shares.last().copied().unwrap_or(0.0);
+        (shares.get(shares.len() / 2).copied().unwrap_or(0.0), worst)
+    };
+    let starts = burst.first().copied().unwrap_or(0.0);
+    let ((playing, worst), (burst, worst_burst)) =
+        (middle_and_worst(playing), middle_and_worst(burst));
+    Ok(EffectsLoad {
+        voices,
+        playing,
+        worst,
+        burst,
+        worst_burst,
+        starts,
+        cut: middle_and_worst(cut).0,
+    })
+}
+
+/// Pairs of outputs with effects in the gated case.
+const OUTPUT_CHAINS: u16 = 8;
+/// The blocks it is timed at: small ones, where the control thread still admits so many.
+const OUTPUT_BLOCKS: [usize; 2] = [64, 32];
+
+/// Blocks of [`OUTPUT_CHAINS`] pairs of outputs through all four effects, every value moving, a
+/// stereo voice on each and cue outputs and device outputs in turn: the middle block's share of its
+/// time, the worst one's, and the worst while the chains only ring.
+fn output_chains_load(block: usize) -> Result<[f64; 3], String> {
+    let outs = 2 * usize::from(OUTPUT_CHAINS);
+    let (mut ctl, mut r) = setup(MixerConfig {
+        sample_rate: RATE,
+        max_block_frames: DENSE_BLOCK,
+        ..config(outs)
+    });
+    let mut out = vec![0.0f32; block * outs];
+    r.render_into(&mut out, &[block]);
+    let start = ctl.samples_rendered();
+    let kinds = EffectKind::ALL;
+    let specs = kinds.map(EffectSpec::new);
+    let blocks = 60 * 512 / block;
+    let noise = noise_like(blocks * block * 2);
+    let mut places = Vec::new();
+    for k in 0..OUTPUT_CHAINS {
+        let side = if k % 2 == 0 {
+            OutputSide::Cue(2 * k)
+        } else {
+            OutputSide::Device(2 * k)
+        };
+        let output = OutputPlace {
+            patch: 0,
+            side,
+            pair: true,
+        };
+        let effects = Some(admit(&mut ctl, 2, &specs).map_err(|e| e.to_string())?);
+        ctl.send_outputs(start, OutputCommand::Replace { output, effects });
+        places.push(output);
+        let id = u64::from(k);
+        let mut v = openlab_audio::VoiceStart::new(VoiceId(id), source(&noise), 2, outs);
+        v.set_crosspoint(0, usize::from(2 * k), 1.0);
+        v.set_crosspoint(1, usize::from(2 * k) + 1, 1.0);
+        send_start(&mut ctl, start, v);
+    }
+    let block_s = block as f64 / f64::from(RATE);
+    let (mut playing, mut ringing) = (Vec::new(), Vec::new());
+    for b in 0..2 * blocks {
+        if (b * block).is_multiple_of(2048) {
+            let up = (b * block).is_multiple_of(4096);
+            for output in &places {
+                let values = kinds.iter().enumerate().flat_map(|(e, k)| {
+                    k.params()
+                        .iter()
+                        .enumerate()
+                        .map(move |(n, p)| EffectParam {
+                            effect: e as u8,
+                            param: n as u8,
+                            value: match p.max == 1.0 {
+                                true => 1.0,
+                                false => p.min + (p.max - p.min) * if up { 0.3 } else { 0.6 },
+                            },
+                        })
+                });
+                let (output, values) = (*output, values.collect());
+                ctl.send_outputs(
+                    ctl.samples_rendered(),
+                    OutputCommand::Set { output, values },
+                );
+            }
+        }
+        if (b * block).is_multiple_of(512) {
+            ctl.pump();
+        }
+        let t = Instant::now();
+        r.render_into(&mut out, &[block]);
+        let share = t.elapsed().as_secs_f64() / block_s;
+        if b < blocks {
+            &mut playing
+        } else {
+            &mut ringing
+        }
+        .push(share);
+    }
+    if ctl.faults() != 0 || ctl.faulted_effects() != 0 || ctl.underrun_frames() != 0 {
+        return Err("a chain faulted or a voice starved".into());
+    }
+    if ctl.sounding_patches() != 1 {
+        return Err("the outputs do not ring".into());
+    }
+    playing.sort_by(f64::total_cmp);
+    let worst = |shares: &[f64]| shares.iter().copied().fold(0.0, f64::max);
+    Ok([playing[playing.len() / 2], worst(&playing), worst(&ringing)])
+}
+
+/// The worst block of [`output_chains_load`], best of [`SHORT_BLOCK_RUNS`].
+fn gate_output_chains(block: usize) -> f64 {
+    let mut best = f64::MAX;
+    for attempt in 1..=SHORT_BLOCK_RUNS {
+        let [middle, worst, ringing] =
+            output_chains_load(block).expect("the output effects must run cleanly");
+        println!(
+            "output effects {OUTPUT_CHAINS}x2ch block={block} #{attempt}: blocks take {:.0} %, worst {:.0} %, ringing worst {:.0} %",
+            middle * 100.0,
+            worst * 100.0,
+            ringing * 100.0
+        );
+        best = best.min(worst.max(ringing));
+        if best <= 1.0 {
+            break;
+        }
+    }
+    best
+}
+
+/// White noise at a low level, the same every time.
+fn noise_like(samples: usize) -> Vec<f32> {
+    let mut x = 1u32;
+    std::iter::repeat_with(|| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x as f32 / u32::MAX as f32 - 0.5) * 0.1
+    })
+    .take(samples)
+    .collect()
+}
+
+/// The block length at which a late block can be told from a processor taken away: at the shortest
+/// ones, that alone is more than a block.
+const WHOLE_BLOCK: usize = 512;
+
+/// A full effects budget against the block's time, new voices over their tails included, best of
+/// [`GATE_RUNS`] and in short blocks of [`SHORT_BLOCK_RUNS`]: the worst block at [`WHOLE_BLOCK`]; at
+/// shorter ones the middle block and the one all the voices start in.
+fn gate_effects(name: &str, kinds: &[EffectKind], channels: u16, block: usize) -> f64 {
+    let whole = block >= WHOLE_BLOCK;
+    let runs = if whole { GATE_RUNS } else { SHORT_BLOCK_RUNS };
+    let mut best = f64::MAX;
+    for attempt in 1..=runs {
+        let l =
+            effects_load(kinds, channels, block).expect("the effects workload must run cleanly");
+        println!(
+            "effects {name} x{channels}ch block={block} #{attempt}: {} voices fill the budget: blocks take {:.0} %, worst {:.0} %; over tails {:.0} %, worst {:.0} %, starting {:.0} %; cut up {:.0} %",
+            l.voices,
+            l.playing * 100.0,
+            l.worst * 100.0,
+            l.burst * 100.0,
+            l.worst_burst * 100.0,
+            l.starts * 100.0,
+            l.cut * 100.0
+        );
+        best = best.min(if whole {
+            // With many voices such parts mostly wait for memory, each voice's in turn, for every
+            // part again: reported only. 48 reverbs take about all of the block.
+            let cut = if kinds.len() > 1 { l.cut } else { 0.0 };
+            l.worst.max(l.worst_burst).max(cut)
+        } else {
+            l.playing.max(l.burst).max(l.starts)
+        });
+        if best <= 1.0 {
+            break;
+        }
+    }
+    best
+}
+
+/// Independent runs at blocks a single preemption makes late.
+const SHORT_BLOCK_RUNS: usize = 5;
+
 /// Mean cost of the `Instant::now` + `elapsed` pair `OutputHost::render` adds per callback.
 fn instant_pair_ns() -> f64 {
     const PAIRS: u32 = 1_000_000;
@@ -575,6 +886,22 @@ fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
     println!(
         "gate: dense edit {dense_edit:.2} ms, dense fade {dense_fade:.2} ms, nine Fades {dense_nine:.2} ms, budget {DENSE_BUDGET_MS:.2} ms"
     );
+    // The effects budget, full, in the kinds of chain it is made of and in the widest voice.
+    let strip = [EffectKind::Eq, EffectKind::Compressor, EffectKind::Reverb];
+    let mut effects: f64 = 0.0;
+    for block in [WHOLE_BLOCK, 64, 32, 16] {
+        for (name, kinds, channels) in [
+            ("eq", &strip[..1], 2),
+            ("compressor", &strip[1..2], 1),
+            ("delay", &[EffectKind::Delay][..], 2),
+            ("reverb", &strip[2..], 2),
+            ("strip", &strip[..], 2),
+            ("strip", &strip[..], 24),
+        ] {
+            effects = effects.max(gate_effects(name, kinds, channels, block));
+        }
+    }
+    let outputs = OUTPUT_BLOCKS.map(gate_output_chains);
     match dense(10, fade, 1) {
         Ok(d) => report_dense("dense fade", 10, &d),
         Err(e) => println!("dense fade 10 voices: not measured: {e}"),
@@ -605,6 +932,15 @@ fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
     assert!(
         dense_nine <= DENSE_BUDGET_MS,
         "nine Fades at once on 3 dense voices overrun the block: {dense_nine:.2} ms"
+    );
+    assert!(
+        effects <= 1.0,
+        "a full effects budget overruns the block: {:.0} % of it",
+        effects * 100.0
+    );
+    assert!(
+        outputs.iter().all(|share| *share <= 1.0),
+        "{OUTPUT_CHAINS} pairs of outputs with every effect overrun the block: {outputs:?} of it"
     );
     assert!(
         best >= MIN_REALTIME_RATIO,

@@ -9,7 +9,7 @@ import Combine
 /// inspector sends them, `CueTemplates.rewrite`), so it is undoable, and the engine refuses what it refuses on a
 /// cue. A reset button gives the type its built-in default again. Show Mode locks the page.
 @MainActor
-final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, SettingsPane {
     let store: WorkspaceStore
     let inspector: InspectorViewController
     let view = NSStackView()
@@ -40,6 +40,7 @@ final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelega
                 DispatchQueue.main.async { self.syncReset() }
             })
         inspector.isLocked = store.showMode
+        inspector.effectWindows.beside = { [weak self] in self?.view.window }
         inspector.onChooseFile = { [weak self] _ in self?.chooseFile() }
         select(.group)
     }
@@ -88,6 +89,12 @@ final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelega
         inspectorView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(250), for: .vertical)
         inspectorView.heightAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
     }
+
+    // MARK: Typed text
+
+    var messageLabel: NSTextField { inspector.messageLabel }
+    var refusals: Int { inspector.refusals }
+    func answered() async { await inspector.answered() }
 
     // MARK: Picking
 

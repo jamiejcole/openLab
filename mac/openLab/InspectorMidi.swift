@@ -170,8 +170,10 @@ final class MidiTriggerRow: NSObject, NSTextFieldDelegate {
         commit(field)
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommand selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else { return false }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else {
+            return control.endTyping(by: selector)
+        }
         if let field = control as? NSTextField {
             field.stringValue = field === byte1Field ? spec.byte1.text : spec.byte2.text
         }
@@ -226,7 +228,7 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
     let qListField = NSTextField()
     let qPathField = NSTextField()
 
-    let sysexField = NSTextField()
+    let sysexField = LinesField()
 
     private let voiceView = NSStackView()
     private let mscView = NSGridView()
@@ -613,13 +615,15 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
 
     private var cancelled = false
 
-    func control(_ control: NSControl, textView: NSTextView, doCommand selector: Selector) -> Bool {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         // Return in the SysEx text ends it, as in the other fields; Option-Return is a new line there.
         if selector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)), control === sysexField {
             textView.insertNewlineIgnoringFieldEditor(nil)
             return true
         }
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else { return false }
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else {
+            return control.endTyping(by: selector)
+        }
         cancelled = true
         if let field = control as? NSTextField { render(spec: spec, field: field) }
         control.window?.makeFirstResponder(nil)
@@ -731,9 +735,8 @@ extension InspectorViewController {
         guard let cue, cue.kindType == "midi" else { return }
         let id = cue.id
         view.window?.makeFirstResponder(nil)
-        Task { @MainActor [weak self] in
-            guard let self, await commitPendingEdits() else { return }
-            onTransport?(.preview(cue: id))
+        onSend?(.preview(cue: id, audition: store.alwaysAudition)) { [weak self] in
+            await self?.commitPendingEdits() ?? false
         }
     }
 
@@ -815,7 +818,7 @@ extension InspectorViewController {
             showRefusal(loc("settings.midiControls.captureUnusable"))
             return render()
         }
-        let cues = ids.compactMap { store.model?.cue($0) }.map(withPendingEdits)
+        let cues = ids.compactMap(modelCue).map(withPendingEdits)
         let commands = cues.compactMap { cue in
             InspectorEdit.setMidiTrigger(cue) { t in
                 t.command = command

@@ -99,6 +99,7 @@ async fn app(server: &WsServer) -> (Client, Vec<WorkspaceInfo>) {
             doc: None,
             snapshot: None,
             workspaces: Some(list),
+            effects: None,
             ..
         } => (c, list),
         other => panic!("{other:?}"),
@@ -179,6 +180,7 @@ fn open(id: u64, path: &std::path::Path) -> ClientMessage {
         Request::Open {
             path: path.to_string_lossy().into_owned(),
             recovery: None,
+            standby: None,
         },
     )
 }

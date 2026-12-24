@@ -66,6 +66,7 @@ final class ScenarioRunner {
         case menuCommand(String)
         /// `{"tool": "load_to_time"}`: Tools > Load to Time, which cycles the bar open, to its field, closed.
         /// `{"tool": "find"}`: Edit > Find, the find bar open and its field focused.
+        /// `{"tool": "always_audition"}`: Tools > Always Audition, on or off again.
         case tool(String)
         /// `{"list": "Main"}`: the sidebar's Lists row of that name chosen, as a click on it (its label takes
         /// a scripted press without passing it on).
@@ -80,9 +81,11 @@ final class ScenarioRunner {
         /// the question answered so.
         case deleteList(name: String, answer: String)
         /// `{"confirm": "close_show_mode"}`: the confirmation asked before a workspace in Show Mode with
-        /// nothing else to ask is closed (`quit_show_mode`: before the app quits), drawn over the window
-        /// in the next shots; nothing is closed.
-        case confirm(String)
+        /// nothing else to ask is closed (`quit_show_mode`: before the app quits, `final_delete`: before
+        /// two cues are deleted while another computer can edit the show), drawn over the window
+        /// in the next shots; nothing is closed. `delete_template` and `replace_template` (`name`: the
+        /// template's): the question before one is deleted, or replaced by the save sheet.
+        case confirm(String, name: String)
         /// `{"remove_stage": "Stage 1", "answer": "show"}`: the Video Outputs page's remove button of that
         /// stage (the settings window focused). `show`: the confirmation a stage cues use asks for, drawn
         /// over the window in the next shots and nothing removed; `delete` or `cancel`: answered so.
@@ -150,6 +153,10 @@ final class ScenarioRunner {
         /// Missing Files. The next steps and shots act on the tool's window (`focus` `sheet`: its
         /// question, shown over it); `focus` `workspace` goes back.
         case findMissingFiles([String], folder: String)
+        /// `{"receive": {"type": "remote_show", "state": {...}}}`: a message as the engine would send it, given
+        /// to the window's store: what another computer's link brings (`remote_show`, `collaboration`), which a
+        /// run on one engine cannot.
+        case receive(String)
     }
 
     enum DeviceChange: String {
@@ -207,13 +214,27 @@ final class ScenarioRunner {
         var state = "ready"
         var size: CGSize?
         var notice = false
+        /// The templates listed ("Name!": a file that cannot be used), the default one, and for the
+        /// launcher its tab ("templates").
+        var templates: [String] = []
+        var defaultTemplate: String?
+        var tab = "recent"
+    }
+
+    static let templateFocus = ["template-new", "template-manage", "template-save", "template-rename"]
+
+    private static func listing(_ look: LauncherLook) -> TemplateListing {
+        TemplateListing(
+            entries: look.templates.map {
+                TemplateEntry(name: $0.hasSuffix("!") ? String($0.dropLast()) : $0, valid: !$0.hasSuffix("!"))
+            }, defaultName: look.defaultTemplate, known: look.state != "starting")
     }
 
     static let stepKinds = [
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
-        "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu",
+        "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -337,8 +358,8 @@ final class ScenarioRunner {
             "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"],
             "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
-            "delete_list": ["answer"], "remove_stage": ["answer"],
-            "focus": ["recents", "state", "size", "notice"],
+            "delete_list": ["answer"], "remove_stage": ["answer"], "confirm": ["name"],
+            "focus": ["recents", "state", "size", "notice", "templates", "default", "list_tab"],
         ]
         let allowed = options[kind, default: []].union([kind])
         if let extra = o.keys.first(where: { !allowed.contains($0) }) {
@@ -428,8 +449,8 @@ final class ScenarioRunner {
             return .menuCommand(name)
         case "tool":
             let name = try string("tool")
-            guard ["load_to_time", "find"].contains(name) else {
-                throw Failure("unknown tool \"\(name)\"; known: load_to_time, find")
+            guard ["load_to_time", "find", "always_audition"].contains(name) else {
+                throw Failure("unknown tool \"\(name)\"; known: load_to_time, find, always_audition")
             }
             return .tool(name)
         case "list": return .list(try string("list"))
@@ -440,10 +461,11 @@ final class ScenarioRunner {
             return .contextMenu(row: true, name: "tile " + (try string(kind)), path: o["path"] as? [String] ?? [])
         case "confirm":
             let name = try string("confirm")
-            guard ["close_show_mode", "quit_show_mode"].contains(name) else {
-                throw Failure("unknown confirmation \"\(name)\"; known: close_show_mode, quit_show_mode")
+            let known = ["close_show_mode", "quit_show_mode", "final_delete", "delete_template", "replace_template"]
+            guard known.contains(name) else {
+                throw Failure("unknown confirmation \"\(name)\"; known: \(known.joined(separator: ", "))")
             }
-            return .confirm(name)
+            return .confirm(name, name: name.hasSuffix("_template") ? try string("name") : "")
         case "delete_list":
             let answer = o["answer"] as? String ?? "show"
             guard ["show", "delete", "cancel"].contains(answer) else {
@@ -532,6 +554,12 @@ final class ScenarioRunner {
             return .resize(try size(a[0], a[1], "resize"))
         case "tab": return .tab(try string("tab"))
         case "inside": return .inside(id: try string("inside"), of: try string("of"))
+        case "receive":
+            guard let message = o["receive"] as? [String: Any], message["type"] is String else {
+                throw Failure("\"receive\" must be a message of the engine's, an object with its \"type\"")
+            }
+            let data = try JSONSerialization.data(withJSONObject: message, options: .sortedKeys)
+            return .receive(String(decoding: data, as: UTF8.self))
         case "set_media": return .setMedia(try string("set_media"), file: try string("file"))
         case "choose": return .choose(id: try string("choose"), item: try string("item"))
         case "find_missing_files":
@@ -545,18 +573,21 @@ final class ScenarioRunner {
             return .findMissingFiles(files, folder: folder)
         case "focus":
             let which = try string("focus")
-            let known = [
-                "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
-                "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
-                "inspector-window", "timecode-status",
-            ]
+            let known =
+                [
+                    "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
+                    "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
+                    "inspector-window", "effect-window", "timecode-status", "connect", "remote-ended",
+                ] + Self.templateFocus
             guard known.contains(which) else {
                 throw Failure(
-                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"timecode-status\" or \"sheet\""
+                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\", \"connect\", \"remote-ended\" or \"sheet\""
                 )
             }
-            guard which == "launcher" else {
-                if let extra = ["recents", "state", "size", "notice"].first(where: { o[$0] != nil }) {
+            guard which == "launcher" || Self.templateFocus.contains(which) else {
+                if let extra = ["recents", "state", "size", "notice", "templates", "default", "list_tab"].first(where: {
+                    o[$0] != nil
+                }) {
                     throw Failure("\"\(extra)\" is for {\"focus\": \"launcher\"}")
                 }
                 return .focus(which, launcher: nil)
@@ -579,6 +610,9 @@ final class ScenarioRunner {
                 look.size = try size(a[0], a[1], "the launcher's")
             }
             look.notice = o["notice"] as? Bool ?? false
+            look.templates = o["templates"] as? [String] ?? []
+            look.defaultTemplate = o["default"] as? String
+            look.tab = o["list_tab"] as? String ?? "recent"
             return .focus(which, launcher: look)
         default:
             let name = try string("shot")
@@ -677,6 +711,10 @@ final class ScenarioRunner {
         {
             return tool.window!
         }
+        // An effect's window goes with the effect: the steps are back on the workspace.
+        if let f = focused, f.identifier?.rawValue == AX.effectWindow, !wc.inspector.effectWindows.owns(f) {
+            return wc.window!
+        }
         return focused ?? wc.window!
     }
 
@@ -735,6 +773,8 @@ final class ScenarioRunner {
 
     private func finish() {
         prefs?.window?.close()
+        connectWindow?.window?.close()
+        app?.endedAlert = nil
         MeterView.countsWindowsOffScreen = false
         if let shippedCovered { MeterView.defaultWindowIsCovered = shippedCovered }
         if let shippedClickWait { LevelMatrixView.clickWait = shippedClickWait }
@@ -760,16 +800,36 @@ final class ScenarioRunner {
             return .cancel
         }
         wc.sidebar.presentAlert = cancel
+        wc.presentAlert = cancel
         wc.existingSettingsWindow?.videoPane.presentAlert = cancel
     }
 
     /// The launcher, once a step focused it.
     private var launcherWindow: LauncherWindowController?
+    private var templateWindow: NSWindowController?
     /// The About window, once a step focused it.
     private var aboutWindow: AboutWindowController?
     /// The QLab import steps and their report, once a step focused them.
     private var qlabImport: (QlabImportController, QlabReport)?
     private var qlabNotes: QlabNotesController?
+    /// The Connect to Show window, once a step focused it, and what its computers answer.
+    private var connectWindow: ConnectWindowController?
+    private static let hosts = [
+        CollabHost(key: String(repeating: "a", count: 64), name: "Booth", address: "192.168.1.20:53100"),
+        CollabHost(
+            key: String(repeating: "b", count: 64), name: "The rehearsal room's old computer beside the piano",
+            address: "rehearsal-room.local:53100"),
+    ]
+
+    private static func joinAnswer(address: String, code: String?) -> Result<JoinAnswer, EngineError> {
+        switch address {
+        case "several": return .success(.choose([SharedShow(workspaceId: "1", name: "Hamlet")]))
+        case "other-version": return .failure(.otherVersion("0.2.0"))
+        case "nobody": return .failure(.engine(code: .hostUnreachable, message: ""))
+        default: return .failure(.engine(code: code == nil ? .codeNeeded : .wrongCode, message: ""))
+        }
+    }
+
     /// The application preferences, once a step focused them.
     private var prefs: PreferencesWindowController?
     /// What new meter views asked before the run (restored when it ends).
@@ -828,6 +888,7 @@ final class ScenarioRunner {
         // The sheet is never put on screen, and copies stay off the user's pasteboard and settings.
         wc.presentSheet = { _ in }
         wc.settingsWindow.presentsEditors = false
+        wc.inspector.effectWindows.presents = false
         let board = NSPasteboard.withUniqueName()
         wc.cuePasteboard = board
         wc.pasteDefaults = UserDefaults(suiteName: "openlab-scenario-\(UUID().uuidString)") ?? .standard
@@ -925,15 +986,16 @@ final class ScenarioRunner {
         app.isRecordingKey = { [unowned self] in self.window.firstResponder is HotkeyRecorder }
         app.beep = { [unowned self] in self.note("  the app beeped") }
         self.app = app
-        wc.onGo = { Task { await app.go(store) } }
-        wc.onPauseAll = { Task { await app.run(.pauseAll, on: store) } }
-        wc.onResumeAll = { Task { await app.run(.resumeAll, on: store) } }
+        wc.onGo = { app.go(store) }
+        wc.onPauseAll = { app.run(.pauseAll, on: store) }
+        wc.onResumeAll = { app.run(.resumeAll, on: store) }
         wc.onPanic = { [unowned self] in Task { await self.panic() } }
-        wc.onResetAll = { Task { await app.run(.resetAll, on: store) } }
+        wc.onResetAll = { app.run(.resetAll, on: store) }
         wc.onCommand = { [unowned self] command, cues in
-            Task { await app.perform(command, on: self.wc, cues: cues) }
+            app.perform(command, on: self.wc, cues: cues)
         }
-        wc.onCueAction = { action in Task { await app.run(action, on: store) } }
+        wc.onCueAction = { action in app.run(action, on: store) }
+        wc.inspector.onSend = { action, text in app.run(action, on: store, after: text) }
         wc.onShowTimecodeStatus = { [unowned self] in self.note("  the Timecode Status window was asked for") }
     }
 
@@ -1117,6 +1179,9 @@ final class ScenarioRunner {
             if name == "find" {
                 wc.openFind()
                 note("tool find")
+            } else if name == "always_audition" {
+                _ = await wc.store.setAlwaysAudition(!wc.store.alwaysAudition).value
+                note("tool always_audition: \(wc.store.alwaysAudition ? "on" : "off")")
             } else {
                 wc.toggleLoadToTime()
                 note("tool load_to_time")
@@ -1174,10 +1239,16 @@ final class ScenarioRunner {
                 current = sub
             }
             (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
-        case .confirm(let name):
+        case .confirm(let name, let template):
             contextLevels = []
-            let spec = name == "close_show_mode" ? AlertSpec.closeShowMode(workspace: wc.workspaceName) : .quitShowMode
-            let alert = AppKitAlerts.alert(spec)
+            let alert: NSAlert
+            switch name {
+            case "delete_template": alert = TemplateCenter.deleteQuestion(template) { _ in }.alert
+            case "replace_template": alert = TemplateCenter.replaceQuestion(template)
+            case "close_show_mode": alert = AppKitAlerts.alert(.closeShowMode(workspace: wc.workspaceName))
+            case "final_delete": alert = AppKitAlerts.alert(.finalDelete(cues: 2))
+            default: alert = AppKitAlerts.alert(.quitShowMode)
+            }
             alert.layout()
             alertWindow = alert.window
             note("confirm \(name): \"\(alert.messageText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]")
@@ -1201,7 +1272,8 @@ final class ScenarioRunner {
                 alertWindow = nil
                 let kept = sidebar.presentAlert
                 sidebar.presentAlert = { alert in
-                    answer == "delete" ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                    let title = loc(answer == "delete" ? "sidebar.list.delete.ok" : "edit.cancel")
+                    return alert.buttons.first?.title == title ? .alertFirstButtonReturn : .alertSecondButtonReturn
                 }
                 await sidebar.confirmAndDelete(list: list.id)
                 sidebar.presentAlert = kept
@@ -1420,9 +1492,32 @@ final class ScenarioRunner {
                 if look.notice, let gone = urls.first(where: { $0.path.hasPrefix("/Volumes/") }) {
                     launcher.showUnreachable(gone)
                 }
+                launcher.reload(templates: Self.listing(look))
+                if look.tab == "templates" { launcher.show(tab: 1) }
                 if let size = look.size { w.setContentSize(size) }
                 launcher.window?.contentView?.layoutSubtreeIfNeeded()
                 launcherWindow = launcher
+                focused = w
+            } else if Self.templateFocus.contains(which), let look {
+                // A template window drawn off screen with a listing of the scenario's own.
+                let w: NSWindow
+                if which == "template-rename" {
+                    let box = TemplateRenameController(name: look.templates.first ?? "Name")
+                    templateWindow = box
+                    w = try XCTUnwrap(box.window)
+                } else {
+                    let mode: TemplateWindowController.Mode =
+                        which == "template-new" ? .new : which == "template-manage" ? .manage : .save
+                    let controller = TemplateWindowController(mode: mode)
+                    templateWindow = controller
+                    w = try XCTUnwrap(controller.window)
+                    if let size = look.size {
+                        w.setContentSize(size)
+                    }
+                    controller.show(Self.listing(look), available: true, busy: false)
+                }
+                w.appearance = wc.window?.appearance
+                w.contentView?.layoutSubtreeIfNeeded()
                 focused = w
             } else if which == "preferences" {
                 // The application preferences on this run's engine, their launch choice kept
@@ -1446,6 +1541,7 @@ final class ScenarioRunner {
                 w.appearance = wc.window?.appearance
                 await sc.model.refresh()
                 sc.render()
+                sc.show(templates: TemplateListing(known: true))
                 focused = w
             } else if which == "list-window" {
                 // The list the workspace window shows, in a window of its own, drawn off screen.
@@ -1458,6 +1554,14 @@ final class ScenarioRunner {
                 // The main inspector popped out into its own window, drawn off screen.
                 if wc.inspectorWindow == nil { wc.popOutInspector(present: false) }
                 guard let w = wc.inspectorWindow?.window else { throw Failure("the inspector could not be popped out") }
+                w.appearance = wc.window?.appearance
+                w.contentView?.layoutSubtreeIfNeeded()
+                focused = w
+            } else if which == "effect-window" {
+                // The window of the effect opened last (by an add or a row's button), drawn off screen.
+                guard let w = wc.inspector.effectWindows.open.last?.window else {
+                    throw Failure("no effect window is open")
+                }
                 w.appearance = wc.window?.appearance
                 w.contentView?.layoutSubtreeIfNeeded()
                 focused = w
@@ -1511,6 +1615,7 @@ final class ScenarioRunner {
                 wc = WorkspaceWindowController(store: rig.store)
                 wc.presentSheet = { _ in }
                 wc.settingsWindow.presentsEditors = false
+                wc.inspector.effectWindows.presents = false
                 wireApp()
                 wc.window?.appearance = appearance
                 wc.window?.setContentSize(scenario.size)
@@ -1525,6 +1630,26 @@ final class ScenarioRunner {
                 notes.window.appearance = appearance
                 qlabNotes = notes
                 focused = notes.window
+            } else if which == "connect" {
+                // Connect to Show, drawn off screen, with answers of its own: by the address typed, a computer that
+                // asks for a code, shares several shows, has another version or does not answer.
+                let connect =
+                    connectWindow
+                    ?? ConnectWindowController(
+                        join: { address, code, _ in Self.joinAnswer(address: address, code: code) },
+                        listHosts: { [hosts = Self.hosts] in .success(hosts) }, forgetHost: { _ in .success(()) })
+                connectWindow = connect
+                let w = try XCTUnwrap(connect.window)
+                w.appearance = wc.window?.appearance
+                await connect.readHosts()
+                focused = w
+            } else if which == "remote-ended" {
+                // The alert saying why another computer's show closed here, drawn off screen.
+                app.presentEnded = { _ in }
+                app.remoteShowEnded("0", show: wc.workspaceName, host: "Booth", reason: .showClosed)
+                guard let w = app.endedAlert?.window else { throw Failure("no alert was raised") }
+                w.appearance = wc.window?.appearance
+                focused = w
             } else if which == "timecode-status" {
                 // The app's Timecode Status window, drawn off screen and kept up to date as if shown.
                 let w = app.timecodeStatus.drawOffscreen()
@@ -1606,6 +1731,11 @@ final class ScenarioRunner {
                 throw Failure("\"\(id)\" at \(frame) is not inside \"\(container)\" \(room)")
             }
             note("inside \(id) of \(container)")
+        case .receive(let text):
+            let message: ServerMessage
+            do { message = try ServerMessage.decode(text) } catch { throw Failure("not a message: \(error)") }
+            guard rig.store.receive(message) == .applied else { throw Failure("the store did not take the message") }
+            note("receive \(text)")
         case .setMedia(let what, let file):
             let node = try cue(what)
             guard case .success = await rig.store.send(command: .setProperty(node.id, .media(file))) else {
@@ -2441,7 +2571,7 @@ final class ScenarioRunner {
         case .list(let name): return "list \(name)"
         case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
         case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
-        case .confirm(let name): return "confirm \(name)"
+        case .confirm(let name, _): return "confirm \(name)"
         case .removeStage(let name, let answer): return "remove_stage \(name) \(answer)"
         case .type(let id, _, _): return "type \(id)"
         case .key(let k, let m): return "key \(modifierText(m))\(k)"
@@ -2460,6 +2590,7 @@ final class ScenarioRunner {
         case .setMedia(let cue, let file): return "set_media \(cue) \(file)"
         case .choose(let id, let item): return "choose \(id) \(item)"
         case .findMissingFiles(let files, _): return "find_missing_files \(files.count) file(s)"
+        case .receive(let text): return "receive \(text.prefix(60))"
         }
     }
 

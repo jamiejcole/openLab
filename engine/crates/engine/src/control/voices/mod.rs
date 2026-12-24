@@ -19,21 +19,22 @@
 //! sound). The other frame counts of its commands are converted where commands are routed to
 //! the device.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, FadeShape, FinishReason,
     GainTarget, KeptFile, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind,
-    ShapeSide, ShapedRamp, Slice, Speed, StreamHandle, StreamRequest, VoiceId, VoiceStart,
-    total_frames,
+    ShapeSide, ShapedRamp, Slice, Speed, StreamFor, StreamHandle, StreamRequest, VoiceId,
+    VoiceStart, total_frames,
 };
 use openlab_core::stage_link::FileId;
 use openlab_core::{
-    Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
-    FadeCurve, FadeSpec, Input, LevelParam, PatchId, RampCurve, RampShape, RateLine, RunId,
-    SampleTime, ShapeEval, StopFade, Workspace, db_to_gain, seconds_to_samples,
+    Action, AudioDomain, AuditionOutput, AuditionOutputs, BrokenReason, Cue, CueEngine, CueId,
+    CueKind, CueLevels, CurveType, FadeCurve, FadeSpec, Input, LevelParam, PatchId, RampCurve,
+    RampShape, RateLine, RunId, SampleTime, ShapeEval, StopFade, Workspace, db_to_gain,
+    seconds_to_samples,
 };
 
 use super::media::{self, MediaCatalog, Probe};
@@ -50,6 +51,8 @@ const GONE_LIMIT: usize = 4096;
 pub struct Effects {
     /// Mixer commands, in the order the actions came (sent as one batch).
     pub commands: Vec<(SampleTime, CommandKind)>,
+    /// What to do to the voices' effects, sent after `commands`, in order.
+    pub chains: Vec<(SampleTime, ChainCommand)>,
     /// Feedback to hand to the engine at once (no sample of its own: failures).
     pub feedback: Vec<Input>,
     /// Feedback dated `at`, handed to the engine only once `now > at`.
@@ -119,8 +122,8 @@ pub struct Env<'a> {
     /// The commit window: a voice start dated before `now + window` is in it; one later waits
     /// (a later stop must be able to reach it).
     pub window: SampleTime,
-    /// During a device outage: the sample the mixer renders first when it is back. Stops are
-    /// dated there (see [`Voices::stop_date`]).
+    /// While the primary device is away: the sample its mixer renders first when it is back.
+    /// Stops of the voices on it are dated there (see [`Voices::stop_date`]).
     pub floor: Option<SampleTime>,
 }
 
@@ -163,6 +166,9 @@ pub struct VoiceRec {
     pub cue: CueId,
     pub run: RunId,
     pub preview: bool,
+    /// Where its sound goes: its cue's own patch (`Unchanged`, every voice of the show's), or
+    /// what its audition began with, which nothing done to the cue since changes.
+    outlet: AuditionOutput<PatchId>,
     phase: Phase,
     stream: Option<StreamHandle>,
     /// Offset into the action the voice started at, and the sample it started on.
@@ -220,6 +226,9 @@ pub struct VoiceRec {
     /// The mixer patch slot it plays through: the one its start was routed through, or the one
     /// it was moved to when its cue's patch changed ([`Voices::follow_patches`]).
     slot: Option<u16>,
+    /// It plays in the primary device's mixer (as taken until it starts): only that mixer
+    /// stands still during the primary's outage ([`Voices::stop_date`]).
+    on_primary: bool,
     /// The workspace patch `slot` belongs to.
     patch: Option<PatchId>,
     /// Slots it was moved off: its crossfade out of them may still be playing, so they count as
@@ -262,6 +271,9 @@ pub struct VoiceRec {
     /// A move to another device given up (its stream was not ready in time) is tried again
     /// from this sample on (`Voices::take_due_moves`).
     retry_at: Option<SampleTime>,
+    /// Paused before a move to its cue's edited slices swapped in: tried again from the resume
+    /// (`Voices::keep_for_resume`).
+    edit_waits: bool,
     /// Moves of its run given up so far: each retry waits twice as long as the one before.
     gave_up: u32,
     /// Made by a move to another device: the voice it moves from (kept when a pause lets that
@@ -308,6 +320,9 @@ pub struct VoiceRec {
     /// Taking over from a voice with a devamp answered: frames of its table to where it leaves
     /// that loop, told again as it starts (at another rate that is another sample).
     leaves: Option<u64>,
+    /// Where it is paused, by the plan it had then: what each edit of its cue's times is planned
+    /// from until the resume ([`replan::Frozen`]).
+    frozen: Option<Box<replan::Frozen>>,
     /// The time and loops its table was planned from (`None`: not known, a table handed on
     /// from elsewhere without them), for an end time edited while it plays.
     planned: Option<Box<Planned>>,
@@ -321,6 +336,15 @@ pub struct VoiceRec {
     /// Its run's built-in fades, once a voice of the run has started (or taken from the voice
     /// it moves from): its start, or a move's, plays them.
     fades: Option<Box<Fades>>,
+    /// Its source's channels, once it is in the mixer.
+    channels: u16,
+    /// The effects it plays through; `None` for a cue that never had any.
+    rack: Option<Box<chains::Rack>>,
+    /// It was told to stop, its effects ringing on.
+    released: bool,
+    hushed: hush::Hushed,
+    /// The mixer lists it as only ringing, though its end was not reported yet.
+    rings_untold: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -408,6 +432,8 @@ struct Reads {
     /// Gliding: its rate along the frames it plays, and the fades its stream then makes.
     line: Option<Arc<RateLine>>,
     fades: Option<Fades>,
+    /// Where its voice's sound goes, whose device's rate it is made at.
+    outlet: AuditionOutput<PatchId>,
 }
 
 /// Where a voice's stream starts.
@@ -527,6 +553,35 @@ impl VoiceRec {
         self.hard_swap = plan.seam;
     }
 
+    /// The sample its start, or its latest pause or resume, is dated: nothing for it is dated
+    /// earlier.
+    fn began(&self) -> SampleTime {
+        (self.start_at)
+            .max(self.resumed_at.unwrap_or(0))
+            .max(self.paused_at.unwrap_or(0))
+    }
+
+    /// Its sound is `late` frames further behind the cue engine's count of its run than it was
+    /// (ahead: negative): the engine is told the run's length anew, so its end stays the voice's.
+    fn put_back(&mut self, late: i64, fx: &mut Effects) {
+        if late == 0 {
+            return;
+        }
+        self.delay = self.delay.saturating_add(late);
+        if let Some(total) = self.total
+            && !self.preview
+        {
+            let frames = (self.offset)
+                .saturating_add(total)
+                .saturating_add_signed(self.delay);
+            fx.feedback.push(Input::ActionLength {
+                cue: self.cue,
+                run: self.run,
+                frames,
+            });
+        }
+    }
+
     /// The frame of its table (its device's frames) its sound has reached once its position
     /// is `played` master frames past its start: its device's drift and its slips on, its
     /// underruns back.
@@ -634,7 +689,7 @@ fn other_file(r: &VoiceRec, env: &Env<'_>) -> Other {
     let (Some(kept), Some(c)) = (&r.source, cue_of(env, r.cue)) else {
         return Other::Not;
     };
-    match priming::cue_file(c, env) {
+    match priming::cue_file(c, r.outlet, env) {
         Ok((ready, media))
             if ready.path != kept.probe.path && ready.probed.info == kept.probe.probed.info =>
         {
@@ -725,6 +780,7 @@ impl VoiceRec {
             speed: self.speed,
             line: self.line.clone(),
             fades: self.fades.as_deref().copied(),
+            outlet: self.outlet,
         }
     }
 
@@ -801,11 +857,36 @@ pub struct Voices {
     /// Per cue, the sample before which a seek (or a load at a point of the file) prepares no
     /// stream ([`SEEK_PREPARE_INTERVAL`]).
     seek_gate: HashMap<CueId, SampleTime>,
+    /// No pause of the call being carried out is dated earlier ([`Voices::hold_together`]).
+    hold: SampleTime,
     /// A show cue's record left since the last [`Voices::take_freed`]: a priming pass skips a
     /// cue that still has one, so the one after it is gone may prime the cue again.
     freed: bool,
     /// While set, starts are held with this sequence (`Voices::apply_gated`).
     gating: Option<u64>,
+    /// Voices let go for one that took over their run (or was to), which they sound on for: their
+    /// effects, or a stop's fade.
+    trails: HashMap<VoiceId, RunId>,
+    /// Voices without effects crossfading out to the one that took over their run, and the sample
+    /// they are gone by: a stop of the run that is over sooner takes them with it.
+    outgoing: HashMap<VoiceId, (RunId, SampleTime)>,
+    /// Voices that are over and whose effects ring on.
+    rings: HashMap<VoiceId, chains::Ring>,
+    /// Runs with effects whose own voice is over, until the cue engine was told that nothing of
+    /// them sounds any more.
+    left: BTreeMap<RunId, chains::Left>,
+    /// Per cue that may start, its effects with their chain made ahead (`Voices::chains_ahead`).
+    spares: HashMap<CueId, Box<chains::Rack>>,
+    /// Those whose chains are to be asked for, most urgent first.
+    ahead: Vec<CueId>,
+    /// The sample the values Fade cues move are sent on next.
+    next_step: SampleTime,
+    /// The voices are auditions' ([`Voices::for_auditions`]).
+    auditions: bool,
+    /// Runs a hush has reached: a voice they get is not heard ([`Voices::hush`]).
+    hushed: BTreeSet<RunId>,
+    /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
+    outlet: AuditionOutput<PatchId>,
 }
 
 /// Why a move could not be made in step (`Voices::give_up_move`).
@@ -844,6 +925,15 @@ impl Voices {
         Self::default()
     }
 
+    /// The table of a doc's auditions, apart from the show's: nothing that goes through the
+    /// show's voices, primes or seeks finds an audition, nor the other way round.
+    pub fn for_auditions() -> Self {
+        Self {
+            auditions: true,
+            ..Self::default()
+        }
+    }
+
     /// Each playing voice takes its device's drift now, `drift(id)` in master frames (where a
     /// move to another device plans from).
     pub fn note_drifts(&mut self, drift: impl Fn(VoiceId) -> f64) {
@@ -880,7 +970,7 @@ impl Voices {
             return;
         }
         r.slipped = r.slipped.saturating_add(frames);
-        let at = now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+        let at = now.max(r.began());
         fx.commands
             .push((at, CommandKind::SlipVoice { voice, frames }));
     }
@@ -981,15 +1071,21 @@ impl Voices {
 }
 
 mod actions;
+mod chains;
 mod end_time;
 mod events;
+mod hush;
 mod priming;
 mod queries;
 mod rate;
-pub(in crate::control) use rate::respeed;
+pub(in crate::control) use rate::{Wish, respeed};
 mod replan;
 
+pub(super) use chains::{
+    ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
+};
 pub(super) use end_time::{Planned, new_end};
+pub(super) use hush::Hush;
 pub(super) use replan::replanned;
 
 impl VoiceRec {
@@ -1226,6 +1322,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         cue,
         run,
         preview,
+        outlet: AuditionOutput::Unchanged,
         phase: Phase::Playing,
         stream: None,
         offset: 0,
@@ -1250,6 +1347,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         delay: 0,
         start_id: None,
         slot: None,
+        on_primary: true,
         patch: None,
         former: Vec::new(),
         moves: 0,
@@ -1263,8 +1361,10 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         release_fade: Fade::NONE,
         relocated: false,
         rest: None,
+        frozen: None,
         swap_limit: 0,
         retry_at: None,
+        edit_waits: false,
         gave_up: 0,
         moved_from: None,
         devamps_out: 0,
@@ -1285,6 +1385,11 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         hard_swap: false,
         hands_over: false,
         fades: None,
+        channels: 0,
+        rack: None,
+        released: false,
+        hushed: hush::Hushed::No,
+        rings_untold: false,
     }
 }
 
@@ -1495,7 +1600,7 @@ pub fn to_curve(c: FadeCurve) -> Curve {
 }
 
 /// The mixer gain `p` names; `None` for a picture's value (VID-05), which no voice has, and for
-/// the rate, which is its stream's.
+/// the rate, which is its stream's, or an effect's value (`Voices::fade_effect`).
 fn target(p: LevelParam) -> Option<GainTarget> {
     let clamp = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
     Some(match p {
@@ -1508,7 +1613,7 @@ fn target(p: LevelParam) -> Option<GainTarget> {
         LevelParam::Input(i) => GainTarget::Input(clamp(i)),
         LevelParam::Trim => GainTarget::Trim,
         LevelParam::OutputTrim(o) => GainTarget::CueOutputTrim(clamp(o)),
-        LevelParam::Picture(_) | LevelParam::Rate => return None,
+        LevelParam::Picture(_) | LevelParam::Rate | LevelParam::Effect { .. } => return None,
     })
 }
 
@@ -1602,27 +1707,23 @@ static NO_FADE: FadeSpec = FadeSpec {
     curve: FadeCurve::Linear,
 };
 
-/// What a cue's voice is routed and faded by: its patch, its levels and its integrated fades
+/// What a cue's voice is levelled and faded by: its levels and its integrated fades
 /// (an Audio cue's, or those of a Video cue with a patch for its sound).
-fn sound_of(kind: &CueKind) -> Option<(PatchId, &CueLevels, &FadeSpec, &FadeSpec)> {
+fn sound_of(kind: &CueKind) -> Option<(&CueLevels, &FadeSpec, &FadeSpec)> {
     match kind {
         CueKind::Audio {
-            patch,
             levels,
             fade_in,
             fade_out,
             ..
-        } => Some((*patch, levels, fade_in, fade_out)),
-        CueKind::Video { timing, sound, .. } => Some((
-            sound.patch?,
-            &sound.levels,
-            &timing.fade_in,
-            &timing.fade_out,
-        )),
+        } => Some((levels, fade_in, fade_out)),
+        CueKind::Video { timing, sound, .. } => {
+            Some((&sound.levels, &timing.fade_in, &timing.fade_out))
+        }
         // No levels or fades of its own: `voice_start` routes it to its one output.
-        CueKind::Timecode { patch, .. } => Some((*patch, &NO_LEVELS, &NO_FADE, &NO_FADE)),
+        CueKind::Timecode { .. } => Some((&NO_LEVELS, &NO_FADE, &NO_FADE)),
         // Levels of its own and no built-in fades (a Fade cue fades it).
-        CueKind::Mic { patch, levels, .. } => Some(((*patch)?, &**levels, &NO_FADE, &NO_FADE)),
+        CueKind::Mic { levels, .. } => Some((&**levels, &NO_FADE, &NO_FADE)),
         _ => None,
     }
 }
@@ -1636,18 +1737,52 @@ pub(super) fn cue_of<'a>(env: &Env<'a>, id: CueId) -> Option<&'a Cue> {
         .or_else(|| env.ws.find_cue(id))
 }
 
-/// The rate a voice of `cue` plays at: its patch's device's (the master clock's while the
-/// patch has no mixer slot).
-fn rate_for(env: &Env<'_>, cue: CueId) -> u32 {
-    let master = env.rate.get();
-    let Some(patch) = cue_of(env, cue).and_then(|c| c.kind.sound_patch()) else {
-        return master;
+/// Where a voice of a cue of `kind` whose sound goes to `outlet` plays: the only lookup from a
+/// cue to a mixer slot.
+pub(super) struct Place {
+    /// `None`: nowhere (the silent slot).
+    pub patch: Option<PatchId>,
+    pub slot: u16,
+    /// The patch's outputs (nowhere: those of the cue's own patch, which its levels name).
+    pub outputs: usize,
+}
+
+/// The patch a cue of `kind` plays through when its sound goes to `outlet`.
+pub(super) fn outlet_patch(kind: &CueKind, outlet: AuditionOutput<PatchId>) -> Option<PatchId> {
+    match outlet {
+        AuditionOutput::Unchanged => kind.sound_patch(),
+        AuditionOutput::Patch(patch) => Some(patch),
+        AuditionOutput::None => None,
+    }
+}
+
+fn place(
+    patches: &Patches,
+    doc: super::DocId,
+    kind: &CueKind,
+    outlet: AuditionOutput<PatchId>,
+) -> Option<Place> {
+    let patch = outlet_patch(kind, outlet);
+    let (slot, sized) = if outlet == AuditionOutput::None {
+        (patches.silent(), kind.sound_patch())
+    } else {
+        (patches.mixer_patch(doc, patch?)?, patch)
     };
-    env.patches
-        .mixer_patch(env.doc, patch)
-        .and_then(|slot| env.patches.slot_output(slot))
+    Some(Place {
+        patch,
+        slot,
+        outputs: sized.map_or(0, |p| patches.outputs(doc, p)),
+    })
+}
+
+/// The rate a voice of `cue` whose sound goes to `outlet` plays at: its patch's device's (the
+/// master clock's while the patch has no mixer slot).
+fn rate_for(env: &Env<'_>, cue: CueId, outlet: AuditionOutput<PatchId>) -> u32 {
+    cue_of(env, cue)
+        .and_then(|c| place(env.patches, env.doc, &c.kind, outlet))
+        .and_then(|p| env.patches.slot_output(p.slot))
         .and_then(|key| env.rates.get(key).copied())
-        .unwrap_or(master)
+        .unwrap_or(env.rate.get())
 }
 
 fn sig_of(env: &Env<'_>, cue: CueId) -> Option<Sig> {
@@ -1682,7 +1817,7 @@ fn sig_of(env: &Env<'_>, cue: CueId) -> Option<Sig> {
             return Some(Sig {
                 media: format!(
                     "timecode {rate:?} {start_frame} {end_frame:?} {}",
-                    rate_for(env, cue)
+                    rate_for(env, cue, AuditionOutput::Unchanged)
                 ),
                 probe: 0,
                 preloaded: false,
@@ -1739,7 +1874,7 @@ impl Fades {
     /// (`fade_in` false) without.
     fn of(env: &Env<'_>, cue: CueId, fade_in: bool, speed: Speed) -> Option<Self> {
         let c = env.ws.find_cue(cue)?;
-        let (_, _, cue_fade_in, fade_out) = sound_of(&c.kind)?;
+        let (_, cue_fade_in, fade_out) = sound_of(&c.kind)?;
         let envelope = fade_envelope(env, &c.kind, speed);
         let start = match &c.kind {
             CueKind::Audio { start_time, .. } => *start_time,
@@ -1764,7 +1899,7 @@ impl Fades {
 /// frames, as that is past the fade-in's start) and the `crossfade` it takes over on
 /// (`Fade::NONE` for a start). `gliding`: its stream glides and has made the fades.
 fn voice_start(
-    muted: bool,
+    (muted, guest, outlet): (bool, bool, AuditionOutput<PatchId>),
     env: &Env<'_>,
     cue: CueId,
     prepared: PreparedStream,
@@ -1773,17 +1908,23 @@ fn voice_start(
     (first, crossfade, gliding): (u64, Fade, bool),
 ) -> Option<(Box<VoiceStart>, StreamHandle)> {
     let c = env.ws.find_cue(cue)?;
-    let (patch, levels, _, _) = sound_of(&c.kind)?;
-    let mixer_patch = env.patches.mixer_patch(env.doc, patch)?;
-    let patch_outputs = env.patches.outputs(env.doc, patch);
+    let (levels, _, _) = sound_of(&c.kind)?;
+    let to = place(env.patches, env.doc, &c.kind, outlet)?;
+    let patch_outputs = to.outputs;
     // As many cue outputs as the patch has (a voice costs the mixer only those); a later move
     // to a bigger patch widens it with the ramps that give the new outputs their levels.
     let width = patch_outputs.clamp(1, env.cue_outputs.max(1));
     let (mut vs, handle) = prepared.into_voice(id, width);
-    vs.patch = mixer_patch;
+    vs.patch = to.slot;
+    vs.guest = guest;
+    vs.show = env.doc.0;
     // A Timecode cue's LTC goes at its own level to its one output, and nowhere else.
     if let CueKind::Timecode { channel, .. } = &c.kind {
         let output = usize::from(*channel).checked_sub(1)?;
+        if to.patch.is_none() {
+            // Nowhere: heard on no output, so it needs none.
+            return Some((Box::new(vs), handle));
+        }
         if output >= patch_outputs.min(width) {
             return None;
         }

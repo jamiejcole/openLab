@@ -54,10 +54,20 @@ pub struct State {
     pub least_level: usize,
     /// Records up to this number were emptied from the page.
     pub cleared_up_to: u64,
+    /// The connection the records are of (`Store::log_run`): another's count from 1 again.
+    pub log_run: u64,
+    /// The Logs page's list is at its end, and follows new records there.
+    pub log_at_end: bool,
+    /// The engine's newest records could not be read.
+    pub tail_failed: bool,
+    /// Records the engine could not write to its log file, as of the last read.
+    pub log_dropped: u64,
     /// The engine's newest records are on their way.
     pub log_asked: bool,
     /// The Logs page has read the engine's newest records since the window opened.
     pub tail_read: bool,
+    /// Where the window floats on the screen, in pixels: what is under it takes no drop.
+    pub float_rect: Option<Rect>,
 }
 
 impl Default for State {
@@ -71,8 +81,13 @@ impl Default for State {
             search: String::new(),
             least_level: 0,
             cleared_up_to: 0,
+            log_run: 0,
+            log_at_end: true,
+            tail_failed: false,
+            log_dropped: 0,
             log_asked: false,
             tail_read: false,
+            float_rect: None,
         }
     }
 }
@@ -84,9 +99,11 @@ pub fn open(win: &mut super::window::Window, page: Page) {
     }
     win.warnings_open = true;
     win.status.page = page;
+    win.status.log_at_end = true;
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    view.win.status.float_rect = None;
     if !view.win.warnings_open {
         return;
     }
@@ -94,14 +111,19 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         super::log::read_tail(view);
     }
     let mut open = true;
-    let title = strings::status_title(view.doc.name());
+    let title = strings::status_title(&view.doc.titled());
     tool_window::show(
         ctx,
         view,
         Which::of(Tool::Status),
         &title,
         &mut open,
-        contents,
+        |ui, view| {
+            if !ui.ctx().embed_viewports() {
+                view.win.status.float_rect = super::carry::screen_rect(ui.ctx());
+            }
+            contents(ui, view);
+        },
     );
     view.win.warnings_open = open;
 }
@@ -152,6 +174,8 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) {
         .inner;
     if let Some(page) = clicked.and_then(|i| Page::ALL.get(i)) {
         view.win.status.page = *page;
+        // The Logs page opens on its newest record.
+        view.win.status.log_at_end = true;
     }
 
     let page = Rect::from_min_max(
@@ -254,14 +278,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     };
     // Workspace.
     title(y, titles[0]);
-    put_label(
-        ui,
-        pos2(value_x, y),
-        &name,
-        column,
-        look.label,
-        "status-info-name",
-    );
+    put_label(ui, pos2(value_x, y), &name, column, look.label, titles[0]);
     y += line + row_gap;
     // Its id, with Copy at the right of it, the two centred on the button.
     let row_h = copy_size.y;
@@ -285,8 +302,7 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     y += row_h + row_gap;
     // The file, cut in its middle to the values' width.
     title(y, titles[2]);
-    let shown = controls::middle_cut(ui.painter(), &file, column, &controls::font(Size::Regular));
-    put_label(ui, pos2(value_x, y), &shown, column, look.label, titles[2]);
+    put_label(ui, pos2(value_x, y), &file, column, look.label, titles[2]);
     y += line + 12.0;
     let note = painter.layout(
         strings::STATUS_ID_NOTE.to_owned(),
@@ -301,12 +317,16 @@ fn info(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     );
 }
 
-/// A one-line value at `at`, `width` wide, cut at its tail, read out after its row's title.
+/// A one-line value at `at`, `width` wide, cut in its middle, whose words can be selected and
+/// copied, read out after its row's title.
 fn put_label(ui: &mut Ui, at: Pos2, text: &str, width: f32, colour: Color32, name: &str) {
     let rect = Rect::from_min_size(at, vec2(width, Size::Regular.line()));
+    let font = controls::font(Size::Regular);
+    let shown = controls::middle_cut(ui.painter(), text, width, &font);
+    let words = egui::RichText::new(shown).font(font).color(colour);
     ui.new_child(UiBuilder::new().max_rect(rect)).scope(|ui| {
-        let response =
-            controls::label(ui, text, controls::font(Size::Regular), colour, Some(width));
+        let label = egui::Label::new(words).extend().selectable(true);
+        let response = ui.add(label);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{name} {text}"))
         });

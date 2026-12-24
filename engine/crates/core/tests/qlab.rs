@@ -1686,6 +1686,7 @@ fn a_mic_cue_imports_with_its_input_patch_channels_and_levels() {
         patch,
         duration,
         levels,
+        ..
     } = &by_number(ws, "1").kind
     else {
         panic!("{:?}", by_number(ws, "1").kind)
@@ -2221,8 +2222,8 @@ fn a_network_cues_integer_values_come_through_and_an_out_of_range_rate_is_clampe
 }
 
 /// Flow: a 2D fade, and a fade whose message has no token, import with their message and
-/// duration. The 2D fade keeps its type and X values and a note names the path left out; the
-/// fade without a token resends instead and a note says so. Both workspaces open.
+/// duration. The 2D fade keeps its type, has no path to follow until one is drawn, and a note
+/// says so; the fade without a token resends instead and a note says so. Both workspaces open.
 #[test]
 fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
     let mut a = Archive::new();
@@ -2258,7 +2259,7 @@ fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
     assert_eq!(address, "/pos");
     assert_eq!(send.duration, 3.0);
     assert_eq!(send.fade_type, NetworkFadeType::Fade2d);
-    assert_eq!((send.fade_from, send.fade_to), (0.25, 0.75));
+    assert!(send.path.points.is_empty() && send.path_too_short());
     let CueKind::Network { address, send, .. } = &by_number(ws, "N3").kind else {
         panic!("not a Network cue");
     };
@@ -2270,4 +2271,91 @@ fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
     // The converted workspace is one the show file holds and loads back.
     let json = serde_json::to_string(ws).unwrap();
     assert!(serde_json::from_str::<Workspace>(&json).is_ok());
+}
+
+/// A QLab list is a cue in its file: its number, colour, flag, notes, armed state, auto-load and
+/// triggers come with it. A list whose own data cannot be read keeps its cues and says so.
+#[test]
+fn a_qlab_lists_own_settings_and_triggers_import() {
+    let mut cues = Archive::new();
+    let a = memo(&mut cues, "a", &[]);
+    let b = memo(&mut cues, "b", &[]);
+    let text = |cues: &mut Archive, s: &str| cues.string(s);
+    let fields = vec![
+        ("groupMode", V::Int(0)),
+        ("number", text(&mut cues, "FX")),
+        ("notes", text(&mut cues, "Fly cues")),
+        ("colorName", text(&mut cues, "green")),
+        ("flagged", V::Bool(true)),
+        ("armed", V::Bool(false)),
+        ("autoLoad", V::Bool(true)),
+        ("useWallClock", V::Bool(true)),
+        ("wallHours", V::Int(19)),
+        ("secondTriggerAction", V::Int(2)),
+    ];
+    let bad = vec![("groupMode", V::Int(0)), ("notes", V::Ref(99_999))];
+    let lists = vec![("Effects", fields, vec![a]), ("Broken", bad, vec![b])];
+    let file = qlab_file_with("lists", Archive::new(), None, cues, lists);
+    let import = read(&file).unwrap();
+    let notes = import.report.notes.clone();
+    let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+    let list = &ws.cue_lists[0];
+    assert_eq!(list.number.as_deref(), Some("FX"));
+    let s = &list.settings;
+    assert_eq!((s.notes.as_str(), s.color), ("Fly cues", CueColor::Green));
+    assert!(s.flagged && !s.armed && s.auto_load);
+    assert!(s.triggers.wall_clock.enabled);
+    assert_eq!(s.triggers.wall_clock.hours, 19);
+    assert_eq!(s.second_trigger, SecondTrigger::Stop);
+    assert!(ws.cue_lists[1].settings.is_default());
+    assert_eq!(ws.cue_lists[1].cues.len(), 1);
+    assert!(
+        notes.iter().any(|n| n.detail.contains("Broken")),
+        "{notes:?}"
+    );
+}
+
+/// Start, Fade and Target cues aimed at a cue list or a cart keep that target, with no note; one
+/// aimed at what the file lacks has none, and its note says so.
+#[test]
+fn cues_aimed_at_a_cue_list_or_a_cart_arrive_with_that_target_and_no_note() {
+    let mut cues = Archive::new();
+    let aim = |cues: &mut Archive, class: &str, id: &str, at: &str, more: &[(&str, V)]| {
+        let at = cues.string(at);
+        let mut fields = vec![("cueTargetUniqueID", at)];
+        fields.extend(more.iter().cloned());
+        qcue(cues, class, id, &fields)
+    };
+    let start = aim(&mut cues, "StartCue", "a", "list-1", &[]);
+    let fade = aim(&mut cues, "FadeCue", "b", "list-2", &[]);
+    let lost = aim(&mut cues, "StartCue", "c", "gone", &[]);
+    let number = cues.string("E");
+    let target = aim(
+        &mut cues,
+        "TargetCue",
+        "d",
+        "a",
+        &[("targetCueNumber", number)],
+    );
+    let effects = vec![("groupMode", V::Int(0)), ("number", number)];
+    let lists = vec![
+        ("Main", vec![], vec![start, fade, lost, target]),
+        ("Effects", effects, vec![]),
+        ("Spots", vec![("groupMode", V::Int(5))], vec![]),
+    ];
+    let file = qlab_file_with("targets", Archive::new(), None, cues, lists);
+    let import = read(&file).unwrap();
+    let notes: Vec<_> = (import.report.notes.iter())
+        .filter(|n| n.kind == QlabNoteKind::Target)
+        .map(|n| (n.qlab_id.clone(), n.detail.contains("not in the file")))
+        .collect();
+    assert_eq!(notes, [(Some("c".to_owned()), true)]);
+    let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+    let list = |n: usize| Some(ws.cue_lists[n].id.as_target());
+    let kinds: Vec<_> = ws.cue_lists[0].cues.iter().map(|c| &c.kind).collect();
+    assert_eq!(kinds[0].target(), list(1));
+    assert_eq!(kinds[1].target(), list(2));
+    assert_eq!(kinds[2].target(), None);
+    assert_eq!(kinds[3].target(), Some(ws.cue_lists[0].cues[0].id));
+    assert_eq!(kinds[3].new_target(), list(1));
 }

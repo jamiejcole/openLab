@@ -54,6 +54,7 @@ extension InspectorViewController {
         fadeSettings.onChange = { [weak self] change in self?.sendFade(change) }
         fadeSettings.onInvalid = { [weak self] message in self?.showRefusal(message) }
         fadeSettings.onGestureEnd = { [weak self] in self?.render() }
+        fadeSettings.onHold = { [weak self] in self?.gestureHold($0) }
 
         // Under a Fade's level buttons, at the foot of the column: whether the target stops when the
         // fade is done, then how the levels are read and Preview.
@@ -82,26 +83,26 @@ extension InspectorViewController {
 
         let levels = NSTabViewItem(identifier: "levels")
         levels.label = loc("inspector.tab.levels")
-        levels.view = padded(audioLevels.view)
+        levels.view = Self.padded(audioLevels.view)
         levelsItem = levels
         // After Levels, as in QLab (manual p. 183).
         let trim = NSTabViewItem(identifier: "trim")
         trim.label = loc("inspector.tab.trim")
-        trim.view = padded(trimLevels.view)
+        trim.view = Self.padded(trimLevels.view)
         trimItem = trim
 
         // The curve comes before the levels, as in QLab (Basics, Triggers, Curve, Levels).
         let curve = NSTabViewItem(identifier: "curve")
         curve.label = loc("inspector.tab.curve")
-        curve.view = padded(fadeSettings.view)
+        curve.view = Self.padded(fadeSettings.view)
         curveItem = curve
         let fadeLevelsTab = NSTabViewItem(identifier: "fadeLevels")
         fadeLevelsTab.label = loc("inspector.tab.levels")
-        fadeLevelsTab.view = padded(fadeLevels.view)
+        fadeLevelsTab.view = Self.padded(fadeLevels.view)
         fadeLevelsItem = fadeLevelsTab
     }
 
-    private func padded(_ content: NSView) -> NSView {
+    static func padded(_ content: NSView) -> NSView {
         let box = NSView()
         content.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(content)
@@ -178,15 +179,17 @@ extension InspectorViewController {
     }
 
     /// The panels draw and read levels in the workspace's limits, which a settings edit can change
-    /// under a shown cue. A Fade aimed at a Group holds changes in dB, which the maximum does not limit.
+    /// under a shown cue. A Fade aimed at a Group or a cue list holds changes in dB,
+    /// which the maximum does not limit.
     func followVolumeLimits() {
         let limits = store.volumeLimits
         audioLevels.limits = limits
         trimLevels.limits = limits
 
-        let target = cue?.raw["kind"]?["target"]?.stringValue.flatMap { store.model?.cue(ModelID($0)) }
+        let target = cue?.raw["kind"]?["target"]?.stringValue.flatMap { store.model?.targetCue(ModelID($0)) }
+        let holdsChanges = target.map { $0.kindType == "group" || ListAsCue.isList($0) } ?? false
         fadeLevels.limits =
-            target?.kindType == "group" ? VolumeLimits(max: LevelText.maxDb, min: limits.min) : limits
+            holdsChanges ? VolumeLimits(max: LevelText.maxDb, min: limits.min) : limits
     }
 
     private func showFadeLevels(kind: JSONValue, model: WorkspaceModel, onlyIfRowsChange: Bool = false) {
@@ -199,7 +202,7 @@ extension InspectorViewController {
             return LevelText.silence
         }
         let set = LevelSet(kind: kind)
-        let target = kind["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
+        let target = kind["target"]?.stringValue.flatMap { model.targetCue(ModelID($0)) }
         let extent =
             target.map { Self.levelExtent(of: $0, durations: store.mediaDurations, model: model) }
             ?? (inputs: 0, outputs: 0)

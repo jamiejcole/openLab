@@ -873,18 +873,18 @@ final class NetworkMessageTests: XCTestCase {
 @MainActor
 final class NetworkInspectorTests: XCTestCase {
     private var app: AppController!
-    private var engine: TestEngine!
+    var engine: TestEngine!
     private let wire = WireTap()
     private let sessionScheduler = ManualScheduler()
     private var doc: ModelID = "none"
-    private var wc: WorkspaceWindowController { app.windows[doc]! }
-    private var store: WorkspaceStore { wc.store }
-    private var inspector: InspectorViewController { wc.inspector }
-    private var list: ModelID { wc.cueList.listID! }
-    private var one: UDPListener!
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
+    var store: WorkspaceStore { wc.store }
+    var inspector: InspectorViewController { wc.inspector }
+    var list: ModelID { shownList(of: wc) }
+    var one: UDPListener!
     private var two: UDPListener!
-    private var net: ModelID = "none"
-    private var memo: ModelID = "none"
+    var net: ModelID = "none"
+    var memo: ModelID = "none"
     private let patch1: ModelID = "00000000-0000-0000-0000-0000000000b1"
     private let patch2: ModelID = "00000000-0000-0000-0000-0000000000b2"
     /// The workspace's own OSC port, for what a console on the network does.
@@ -907,7 +907,9 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually {
             self.app.windows[new]?.store.model != nil && self.app.windows[new]?.cueList.listID != nil
         }
-        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
+        app.isTextEditing = { [unowned self] in
+            (app.windows[doc]?.window?.firstResponder as? NSText)?.isEditable == true
+        }
         wc.window?.setFrame(NSRect(x: 0, y: 0, width: 1400, height: 900), display: false)
         wc.window?.makeKeyAndOrderFront(nil)
         // The workspace has the patches "Network 1" and "Network 2", each to one of the test's sockets.
@@ -945,9 +947,31 @@ final class NetworkInspectorTests: XCTestCase {
         engine?.stop()
     }
 
+    /// Shift-Return and Option-Return in the message make a new line and keep the caret; no GO fires.
+    func testShiftAndOptionReturnKeepTheCaretInTheNetworkMessage() async throws {
+        let window = try XCTUnwrap(wc.window)
+        for (name, flags) in [("Shift", NSEvent.ModifierFlags.shift), ("Option", .option)] {
+            XCTAssertTrue(window.makeFirstResponder(inspector.networkMessageField))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText("/a", replacementRange: editor.selectedRange())
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: "\r",
+                    charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            if let passed = app.handleKeyDown(event) { window.sendEvent(passed) }
+            let kept = try XCTUnwrap(window.firstResponder as? NSTextView, "\(name)-Return keeps the caret")
+            XCTAssertEqual(kept.string, "/a\n", "\(name)-Return makes a new line")
+            XCTAssertNotNil(app.handleKeyDown(try key(" ")), "\(name)-Return: Space types, no GO")
+            window.makeFirstResponder(nil)
+        }
+        XCTAssertEqual(store.engineHeads[list], net, "no GO fired")
+    }
+
     // MARK: Doing what the operator does
 
-    private func key(_ chars: String, code: UInt16 = 0) throws -> NSEvent {
+    func key(_ chars: String, code: UInt16 = 0) throws -> NSEvent {
         try XCTUnwrap(
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -956,19 +980,19 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Types `text` one key at a time through the app's key path and the window to its first responder.
-    private func type(_ text: String) throws {
+    func type(_ text: String) throws {
         let window = try XCTUnwrap(wc.window)
         for ch in text {
             if let passed = app.handleKeyDown(try key(String(ch))) { window.sendEvent(passed) }
         }
     }
 
-    private func press(_ chars: String, code: UInt16) throws {
+    func press(_ chars: String, code: UInt16) throws {
         let window = try XCTUnwrap(wc.window)
         if let passed = app.handleKeyDown(try key(chars, code: code)) { window.sendEvent(passed) }
     }
 
-    private func tab() throws { try press("\t", code: 48) }
+    func tab() throws { try press("\t", code: 48) }
     private func returnKey() throws { try press("\r", code: 36) }
 
     /// A click in the message field, then `text` replacing what is there.
@@ -980,16 +1004,16 @@ final class NetworkInspectorTests: XCTestCase {
         if text.isEmpty { try press("\u{7f}", code: 51) } else { try type(text) }
     }
 
-    private func click(_ id: ModelID) { wc.cueList.selectAsUser([id]) }
+    func click(_ id: ModelID) { wc.cueList.selectAsUser([id]) }
 
     /// The Space key as the key monitor gets it, with the focus on the cue list.
-    private func go() throws {
+    func go() throws {
         wc.window?.makeFirstResponder(nil)
         XCTAssertNil(app.handleKeyDown(try key(" ")), "Space is GO")
     }
 
     /// The next message `listener` got, running the engine's clock on until it comes.
-    private func received(_ listener: UDPListener) async -> String? {
+    func received(_ listener: UDPListener) async -> String? {
         var got: String?
         _ = await eventually {
             try? await self.engine.advance(seconds: 0.1)
@@ -1000,7 +1024,7 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Runs the clock on for a while and says whether either socket heard anything.
-    private func quiet() async throws -> Bool {
+    func quiet() async throws -> Bool {
         for _ in 0..<5 { try await engine.advance(seconds: 0.1) }
         await settle()
         return one.receiveMessage() == nil && two.receiveMessage() == nil
@@ -1019,7 +1043,7 @@ final class NetworkInspectorTests: XCTestCase {
         return cell.images[index]
     }
 
-    private func isBroken(_ id: ModelID) -> Bool { status(id, 1)?.accessibilityLabel() == loc("cue.state.broken") }
+    func isBroken(_ id: ModelID) -> Bool { status(id, 1)?.accessibilityLabel() == loc("cue.state.broken") }
 
     private func targetCell(_ id: ModelID) -> String? {
         let ov = wc.cueList.outlineView
@@ -1029,7 +1053,7 @@ final class NetworkInspectorTests: XCTestCase {
             .stringValue
     }
 
-    private var kind: JSONValue? { store.model?.cue(net)?.raw["kind"] }
+    var kind: JSONValue? { store.model?.cue(net)?.raw["kind"] }
 
     private func choosePatch(at index: Int) {
         let popup = inspector.networkPatchPopup
@@ -1038,7 +1062,7 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Types `text` in the message field, ends the typing with Tab and waits for the cue to hold it.
-    private func setMessageAndWait(_ text: String) async throws {
+    func setMessageAndWait(_ text: String) async throws {
         try typeMessage(text)
         try tab()
         let parsed = try NetworkMessage.parse(text).get()
@@ -1062,10 +1086,10 @@ final class NetworkInspectorTests: XCTestCase {
             XCTAssertGreaterThan(content, 300, when)
             XCTAssertEqual(tabArea.frame.width, content, accuracy: 1, "\(when): the tab's view spans the tab")
             XCTAssertEqual(field.frame.width, content - 24, accuracy: 1, "\(when): fills the tab")
-            // And its height: the area runs from under the patch row to the tab's foot (8 pt inset).
+            // And its height: the area runs from under the patch row to the help line's (8 pt inset).
             let area = field.convert(field.bounds, to: tabArea)
             let foot = tabArea.isFlipped ? tabArea.bounds.maxY - area.maxY : area.minY
-            XCTAssertEqual(foot, 8, accuracy: 2, "\(when): reaches the tab's foot")
+            XCTAssertEqual(foot, NetworkFadePanel.footHeight + 9, accuracy: 2, "\(when): reaches the help line")
             XCTAssertGreaterThan(area.height, tabArea.bounds.height / 2, when)
         }
         try assertFilled("first shown")
@@ -1201,6 +1225,16 @@ final class NetworkInspectorTests: XCTestCase {
         inspector.networkSendButton.performClick(nil)
         let got = await received(one)
         XCTAssertEqual(got, "/typed i:1", "what the field shows is what goes out")
+    }
+
+    /// Send with text still being typed, then Esc: the text is stored, and nothing is sent after the stop.
+    func testEscCallsOffASendWaitingForItsText() async throws {
+        try typeMessage("/typed 1")
+        inspector.networkSendButton.performClick(nil)
+        XCTAssertNotNil(app.handleKeyDown(try key("\u{1B}", code: 53)))
+        await assertEventually("the text is stored") { self.kind?["address"]?.stringValue == "/typed" }
+        let silent = try await quiet()
+        XCTAssertTrue(silent, "nothing goes out after Esc")
     }
 
     func testSendEndsTheTypingSoSpaceFiresGo() async throws {
@@ -1343,7 +1377,7 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Types `text` in the Settings tab's Duration field and ends the typing with Tab.
-    private func typeDuration(_ text: String) throws {
+    func typeDuration(_ text: String) throws {
         let field = inspector.networkDurationField
         XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
         field.currentEditor()?.selectAll(nil)
@@ -1351,7 +1385,7 @@ final class NetworkInspectorTests: XCTestCase {
         try tab()
     }
 
-    private func choose(_ popup: NSPopUpButton, _ title: String) {
+    func choose(_ popup: NSPopUpButton, _ title: String) {
         popup.selectItem(withTitle: title)
         XCTAssertEqual(popup.titleOfSelectedItem, title)
         XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
@@ -1486,7 +1520,7 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually("running") { self.runState(self.net) == loc("cue.state.running") }
         try await engine.advance(seconds: 1)
         click(net)
-        app.performNow(.pauseResumeSelected, isRepeat: false)
+        app.perform(.pauseResumeSelected)
         await assertEventually("the list shows it paused") { self.runState(self.net) == loc("cue.state.paused") }
         _ = try await quiet()  // the last progress report before the pause lands
         _ = drain(one)
@@ -1494,11 +1528,11 @@ final class NetworkInspectorTests: XCTestCase {
         let silentPaused = try await quiet()
         XCTAssertTrue(silentPaused, "nothing is sent while paused")
         XCTAssertEqual(listText("duration"), frozen, "the countdown stands still")
-        app.performNow(.pauseResumeSelected, isRepeat: false)
+        app.perform(.pauseResumeSelected)
         await assertEventually("running again") { self.runState(self.net) == loc("cue.state.running") }
         let again = await received(one)
         XCTAssertEqual(again, "/x i:1", "sending carries on")
-        app.performNow(.stopSelected, isRepeat: false)
+        app.perform(.stopSelected)
         await assertEventually("Stop ended the cue in the list") {
             try? await self.engine.advance(seconds: 0.1)
             return self.runState(self.net) == nil
@@ -1507,9 +1541,9 @@ final class NetworkInspectorTests: XCTestCase {
         let silentStopped = try await quiet()
         XCTAssertTrue(silentStopped, "nothing is sent after Stop")
         click(net)
-        app.performNow(.startSelected, isRepeat: false)
+        app.perform(.startSelected)
         await assertEventually("running a second time") { self.runState(self.net) == loc("cue.state.running") }
-        app.performNow(.panicSelected, isRepeat: false)
+        app.perform(.panicSelected)
         await assertEventually("Panic ended the cue in the list") {
             try? await self.engine.advance(seconds: 0.1)
             return self.runState(self.net) == nil
@@ -1528,12 +1562,13 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually { self.inspector.networkRatePopup.isEnabled }
         choose(inspector.networkRatePopup, String(format: loc("inspector.network.rate"), 120))
         await assertEventually("the cue holds the rate") { self.kind?["fps"]?.doubleValue == 120 }
-        XCTAssertTrue(inspector.networkTokenHint.isHidden, "no fade: no help line")
+        XCTAssertEqual(inspector.networkTokenHint.stringValue, loc("inspector.network.hint"))
+        XCTAssertEqual(inspector.networkTokenHint.textColor, .secondaryLabelColor)
         choose(inspector.networkFadePopup, loc("inspector.network.fade1d"))
         await assertEventually("the cue holds the fade") { self.kind?["fade_type"]?.stringValue == "fade_1d" }
         await assertEventually("shown broken") { self.isBroken(self.net) }
         await assertEventually("the help line says where the value goes") {
-            !self.inspector.networkTokenHint.isHidden
+            self.inspector.networkTokenHint.textColor == MarkColour.caution
                 && self.inspector.networkTokenHint.stringValue == loc("inspector.network.tokenHint1d")
         }
         inspector.view.window?.contentView?.layoutSubtreeIfNeeded()
@@ -1549,14 +1584,14 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually { self.inspector.cue?.id == self.net }
         try await setMessageAndWait("/x #v#")
         await assertEventually("whole again") { !self.isBroken(self.net) }
-        XCTAssertTrue(inspector.networkTokenHint.isHidden, "the token given: no help line")
+        XCTAssertEqual(inspector.networkTokenHint.textColor, .secondaryLabelColor, "the token given: plain help")
         // A 2D fade wants both of its tokens; one is not enough.
         choose(inspector.networkFadePopup, loc("inspector.network.fade2d"))
         await assertEventually { self.inspector.networkTokenHint.stringValue == loc("inspector.network.tokenHint2d") }
         try await setMessageAndWait("/x #x#")
-        XCTAssertFalse(inspector.networkTokenHint.isHidden, "#y# still missing")
+        XCTAssertEqual(inspector.networkTokenHint.textColor, MarkColour.caution, "#y# still missing")
         try await setMessageAndWait("/x #x# #y#")
-        await assertEventually("both given") { self.inspector.networkTokenHint.isHidden }
+        await assertEventually("both given") { self.inspector.networkTokenHint.textColor == .secondaryLabelColor }
     }
 
     func testShowModeLocksTheSettings() async throws {
@@ -2116,6 +2151,29 @@ final class CueTargetFlowTests: XCTestCase {
         XCTAssertFalse(inspector.isEditing(.target))
     }
 
+    /// A cue aimed at a cue list shows the list's number in its cell and field, its name beside the field,
+    /// and the name in the cell once it has no number; never that the target is gone.
+    func testATargetThatIsACueListShowsItsNumberOrElseItsName() async throws {
+        await select(Self.fade)
+        let effects = ModelID(UUID().uuidString.lowercased())
+        for command: Command in [
+            .addCueList(id: effects, name: "Effects", index: 1), .setCueListNumber(id: effects, number: "E"),
+            .setProperty(Self.fade, .target(effects)),
+        ] {
+            guard case .success = await rig.store.send(command: command) else { return XCTFail("\(command)") }
+        }
+        await assertEventually { self.targetCell(Self.fade) == "E" }
+        await assertEventually { self.inspector.targetNote.stringValue == "Effects" }
+        XCTAssertEqual(inspector.targetField.stringValue, "E")
+        XCTAssertTrue(inspector.clearTargetButton.isEnabled)
+        guard case .success = await rig.store.send(command: .setCueListNumber(id: effects, number: nil)) else {
+            return XCTFail("the number")
+        }
+        await assertEventually { self.targetCell(Self.fade) == "Effects" }
+        XCTAssertEqual(inspector.targetField.stringValue, "")
+        XCTAssertEqual(inspector.targetNote.stringValue, "Effects")
+    }
+
     /// A render from an edit elsewhere must leave a number being typed alone.
     func testAModelChangeLeavesANumberBeingTyped() async throws {
         await select(Self.fade)
@@ -2227,6 +2285,380 @@ final class CueTargetFlowTests: XCTestCase {
         let log = CueEditingTests.SendLog(rig)
         await wc.editor.setTarget(of: [Self.fade], to: Self.pad)
         XCTAssertEqual(log.sent, 0, "a drop on its way is refused too")
+    }
+}
+
+// MARK: Cues aimed at a cue list or cart (#1010), flows named after the issue's
+
+extension CueTargetFlowTests {
+    private static let effects: ModelID = "00000000-0000-0000-0000-0000000000e1"
+    private static let spots: ModelID = "00000000-0000-0000-0000-0000000000e2"
+
+    private func send(_ commands: Command..., line: UInt = #line) async {
+        for command in commands {
+            if case .failure(let error) = await rig.store.send(command: command) {
+                XCTFail("\(command): \(error)", line: line)
+            }
+        }
+    }
+
+    /// The list "Effects", number E, with a Memo in it, and the empty cart "Spots", number S.
+    private func addEffectsAndSpots() async throws {
+        let memo = try XCTUnwrap(
+            NewCueKind.memo.cueJSON(id: ModelID(UUID().uuidString.lowercased()), patch: nil, networkPatch: nil))
+        await send(
+            .addCueList(id: Self.effects, name: "Effects", index: 1),
+            .setCueListNumber(id: Self.effects, number: "E"),
+            .addCue(memo, list: Self.effects, parent: nil, index: 0),
+            .addCart(id: Self.spots, name: "Spots", index: 2, grid: CartGrid(rows: 4, columns: 4)),
+            .setCueListNumber(id: Self.spots, number: "S"))
+        await assertEventually { self.rig.store.model?.targetCue(Self.spots)?.number == "S" }
+    }
+
+    private func broken(_ id: ModelID) -> Bool { rig.store.displayState(id).state == .broken }
+
+    /// Opens the Target cell of `id`, types `text` in it (nil: leaves it as it is) and presses Return.
+    private func typeInCell(_ text: String?, of id: ModelID) throws {
+        XCTAssertTrue(wc.cueList.beginCellEdit(id, column: "target"))
+        let editor = try XCTUnwrap(wc.cueList.cellEditor.currentEditor() as? NSTextView)
+        if let text {
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+        }
+        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    }
+
+    /// The drag of the sidebar row of `list`, over the `column` cell of `cue` at `height` of the row.
+    private func drag(
+        _ list: ModelID, over cue: ModelID, column: String = "target", height: CGFloat = 0.5,
+        in view: CueListViewController? = nil
+    ) throws -> ToolbarDrag {
+        let sidebar = wc.sidebar
+        let at = try XCTUnwrap(sidebar.lists.firstIndex { $0.id == list })
+        let row = try XCTUnwrap(sidebar.listRows.firstIndex(of: .list(at)))
+        let item = try XCTUnwrap(
+            sidebar.tableView(sidebar.listTable, pasteboardWriterForRow: row) as? NSPasteboardItem)
+        let view = view ?? wc.cueList
+        let outline = view.outlineView
+        outline.window?.contentView?.layoutSubtreeIfNeeded()
+        let cell = outline.frameOfCell(
+            atColumn: outline.column(withIdentifier: NSUserInterfaceItemIdentifier(column)),
+            row: outline.row(forItem: try XCTUnwrap(view.node(cue))))
+        let point = NSPoint(x: cell.midX, y: cell.minY + cell.height * height)
+        return ToolbarDrag(item, from: sidebar.listTable, at: outline.convert(point, to: nil))
+    }
+
+    /// The list's answer to `drag` with AppKit proposing `cue`'s row, and whether it then took the drop.
+    @discardableResult
+    private func drop(_ drag: ToolbarDrag, on cue: ModelID, in view: CueListViewController? = nil)
+        -> (shown: NSDragOperation, outlined: Bool, taken: Bool)
+    {
+        let view = view ?? wc.cueList
+        let outline = view.outlineView
+        let node = view.node(cue)
+        let shown = view.outlineView(outline, validateDrop: drag, proposedItem: node, proposedChildIndex: Self.on)
+        let outlined = view.targetOutline.superview === outline && view.targetOutline.kind == .sets
+        let taken = view.outlineView(outline, acceptDrop: drag, item: node, childIndex: Self.on)
+        XCTAssertNil(view.targetOutline.superview, "no outline is left behind")
+        return (shown, outlined, taken)
+    }
+
+    /// T1, T3: a list's number, or a cart's, typed in the Target cell.
+    func testT1AndT3AListsOrCartsNumberTypedInTheTargetCellIsTheTarget() async throws {
+        try await addEffectsAndSpots()
+        for (number, name, id) in [("E", "Effects", Self.effects), ("S", "Spots", Self.spots)] {
+            let start = try await add(.start)
+            await assertEventually { self.broken(start) }
+            XCTAssertEqual(targetCell(start), "?")
+            try typeInCell(number, of: start)
+            await assertEventually { self.targetCell(start) == number && !self.broken(start) }
+            XCTAssertEqual(target(start), id.raw)
+            XCTAssertTrue(nameCell(start).hasSuffix(name), nameCell(start))
+            await wc.editor.undo()
+            await assertEventually { self.targetCell(start) == "?" && self.broken(start) }
+            XCTAssertEqual(nameCell(start), "")
+        }
+    }
+
+    /// T2: typed in the inspector, then cleared.
+    func testT2AListsNumberTypedInTheInspectorAndCleared() async throws {
+        try await addEffectsAndSpots()
+        await select(Self.fade)
+        try typeTarget("E")
+        await assertEventually { self.inspector.targetNote.stringValue == "Effects" }
+        XCTAssertEqual(inspector.targetField.stringValue, "E")
+        XCTAssertTrue(inspector.jumpTargetButton.isEnabled)
+        try click(inspector.clearTargetButton)
+        await assertEventually { self.targetCell(Self.fade) == "?" && self.broken(Self.fade) }
+        assertNoTargetShown()
+    }
+
+    /// T4: a list with no number dragged from the sidebar onto a Target cell, near the row's edge too, in
+    /// this window and in a list window.
+    func testT4AListDraggedFromTheSidebarOntoATargetCellIsTheTarget() async throws {
+        try await addEffectsAndSpots()
+        await send(.setCueListNumber(id: Self.effects, number: nil))
+        let start = try await add(.start)
+        let (before, shownList) = (order, list)
+        let lists = rig.store.model?.cueLists.map(\.id)
+        let result = drop(try drag(Self.effects, over: start, height: 0.05), on: start)
+        XCTAssertEqual(result.shown, .move)
+        XCTAssertTrue(result.outlined, "the cell is outlined as for a dragged cue")
+        XCTAssertTrue(result.taken)
+        await assertEventually { self.targetCell(start) == "Effects" }
+        XCTAssertEqual(order, before)
+        XCTAssertEqual(rig.store.model?.cueLists.map(\.id), lists)
+        XCTAssertEqual(list, shownList, "the list on screen stays")
+        await wc.editor.undo()
+        await assertEventually { self.targetCell(start) == "?" }
+        // The same onto a cell of a list window.
+        let other = try XCTUnwrap(wc.openListWindow(shownList, present: false)).cueList
+        XCTAssertTrue(drop(try drag(Self.effects, over: start, in: other), on: start, in: other).taken)
+        await assertEventually { self.target(start) == Self.effects.raw }
+    }
+
+    /// A press on a list's row that may become a drag leaves the list on screen; the button coming up in
+    /// place chooses it.
+    func testT4ThePressThatStartsTheDragLeavesTheListOnScreen() async throws {
+        try await addEffectsAndSpots()
+        let shownList = list
+        wc.sidebar.listTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        XCTAssertEqual(list, Self.effects, "with no press under way a row chosen is shown")
+        wc.sidebar.chooseList(atRow: 0)
+        XCTAssertEqual(list, shownList)
+        wc.sidebar.chooseList(atRow: 1)
+        XCTAssertEqual(list, Self.effects, "as the button comes up on another list's row")
+        XCTAssertEqual(inspector.shownCueList, Self.effects)
+    }
+
+    /// T5: dropped anywhere else a list does nothing.
+    func testT5AListDroppedAnywhereElseChangesNothing() async throws {
+        try await addEffectsAndSpots()
+        let start = try await add(.start)
+        let devamp = try await add(.devamp)
+        let retarget = try await add(.target)
+        let (before, revision) = (order, rig.store.revision)
+        for (cue, column) in [
+            (start, "name"), (start, "number"), (Self.memo, "target"), (Self.intro, "target"), (devamp, "target"),
+            (retarget, "target"),
+        ] {
+            let result = drop(try drag(Self.effects, over: cue, column: column), on: cue)
+            XCTAssertEqual(result.shown, [], column)
+            XCTAssertFalse(result.outlined, column)
+            XCTAssertFalse(result.taken, column)
+        }
+        // Nor is a list of another workspace taken, whose lists can have the same ids.
+        let item = NSPasteboardItem()
+        item.setString(Self.effects.raw, forType: SidebarViewController.listDragType)
+        let foreign = ToolbarDrag(item, from: NSTableView(), at: try drag(Self.effects, over: start).draggingLocation)
+        XCTAssertFalse(drop(foreign, on: start).taken)
+        await settle()
+        XCTAssertEqual(order, before)
+        XCTAssertEqual(rig.store.revision, revision)
+    }
+
+    /// T6: pairs that cannot be are refused where the operator typed.
+    func testT6ADevampAndATargetCueRefuseAList() async throws {
+        try await addEffectsAndSpots()
+        for kind in [NewCueKind.devamp, .target] {
+            let cue = try await add(kind)
+            await select(cue)
+            try typeTarget("E")
+            XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.invalid.wrongTargetKind"))
+            XCTAssertEqual(targetCell(cue), "?")
+            XCTAssertNil(target(cue))
+        }
+    }
+
+    /// T7: a cue and a list with one number: typed, it is the cue; the list shows by its name.
+    func testT7OneNumberOnACueAndAList() async throws {
+        try await addEffectsAndSpots()
+        await send(.setCueListNumber(id: Self.effects, number: "1"))
+        let start = try await add(.start)
+        try typeInCell("1", of: start)
+        await assertEventually { self.target(start) == Self.intro.raw }
+        XCTAssertTrue(drop(try drag(Self.effects, over: start), on: start).taken)
+        await assertEventually { self.target(start) == Self.effects.raw }
+        await assertEventually { self.targetCell(start) == "Effects" }
+        try typeInCell(nil, of: start)
+        await settle()
+        XCTAssertEqual(target(start), Self.effects.raw, "a cell left as it was changes nothing")
+        XCTAssertEqual(targetCell(start), "Effects")
+        // The cue has the number no longer, and has it again.
+        await send(.setNumber(Self.intro, "11"))
+        await assertEventually { self.targetCell(start) == "1" }
+        await send(.setNumber(Self.intro, "1"))
+        await assertEventually { self.targetCell(start) == "Effects" }
+        try typeInCell("1", of: start)
+        await assertEventually { self.target(start) == Self.intro.raw }
+    }
+
+    /// T8: the cell, an unnamed cue's name, and the names made from that name follow the list.
+    func testT8TheCellAndTheNamesFollowTheListsNameAndNumber() async throws {
+        try await addEffectsAndSpots()
+        let start = try await add(.start)
+        let stop = try await add(.stop)
+        await send(.setProperty(start, .target(Self.effects)), .setProperty(stop, .target(start)))
+        await select(start)
+        await send(.renameCueList(id: Self.effects, name: "Storm"), .setCueListNumber(id: Self.effects, number: "20"))
+        await assertEventually { self.targetCell(start) == "20" && self.nameCell(start).hasSuffix("Storm") }
+        XCTAssertTrue(nameCell(stop).hasSuffix("Storm"), nameCell(stop))
+        XCTAssertEqual(inspector.targetField.stringValue, "20")
+        XCTAssertEqual(inspector.targetNote.stringValue, "Storm")
+        await send(.setCueListNumber(id: Self.effects, number: nil))
+        await assertEventually { self.targetCell(start) == "Storm" }
+    }
+
+    /// T10: the list deleted while the cue aimed at it is shown, and brought back.
+    func testT10TheListDeletedAndBroughtBack() async throws {
+        try await addEffectsAndSpots()
+        await send(.setProperty(Self.fade, .target(Self.effects)))
+        await select(Self.fade)
+        await assertEventually { self.targetCell(Self.fade) == "E" }
+        await wc.sidebar.delete(list: Self.effects)
+        await assertEventually { self.targetCell(Self.fade) == "?" && self.broken(Self.fade) }
+        XCTAssertEqual(inspector.targetNote.stringValue, loc("inspector.target.missing"))
+        XCTAssertFalse(inspector.jumpTargetButton.isEnabled)
+        await wc.editor.undo()
+        await assertEventually { self.targetCell(Self.fade) == "E" }
+        XCTAssertEqual(inspector.targetNote.stringValue, "Effects")
+    }
+
+    /// T11: the show button and the Tools command go to the list as a click on its row does.
+    func testT11ShowingATargetThatIsAListChoosesTheList() async throws {
+        try await addEffectsAndSpots()
+        let main = list
+        await send(.setProperty(Self.fade, .target(Self.effects)))
+        await select(Self.fade)
+        await assertEventually { self.inspector.jumpTargetButton.isEnabled }
+        await assertEventually { self.rig.store.engineHeads[main] == Self.fade }
+        let heads = rig.store.engineHeads
+        let ways: [() throws -> Void] = [
+            { try self.click(self.inspector.jumpTargetButton) }, { self.wc.jumpToTargets() },
+        ]
+        for show in ways {
+            wc.cueList.showList(main)
+            await select(Self.fade)
+            XCTAssertTrue(wc.canJumpToTargets)
+            try show()
+            XCTAssertEqual(list, Self.effects)
+            XCTAssertEqual(inspector.shownCueList, Self.effects)
+            let row = wc.sidebar.listRows[wc.sidebar.listTable.selectedRow]
+            XCTAssertEqual(row, .list(1))
+            await settle()
+            try await rig.advance()
+            XCTAssertEqual(rig.store.engineHeads, heads, "no playhead moves")
+        }
+    }
+
+    /// T12: a long list name at the least window stays inside the Target cell and the inspector's row.
+    func testT12ALongListNameIsCutAtTheLeastWindow() async throws {
+        try await addEffectsAndSpots()
+        let long = "Thunder, rain and wind effects for the whole of the second act and the storm after it"
+        await send(
+            .renameCueList(id: Self.effects, name: long), .setCueListNumber(id: Self.effects, number: nil),
+            .setProperty(Self.fade, .target(Self.effects)))
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        await select(Self.fade)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(window.frame.size, window.minSize, "the name does not widen the window")
+        let label = try XCTUnwrap(cell("target", Self.fade)?.label)
+        XCTAssertEqual(label.stringValue, long)
+        let column = wc.cueList.outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier("target"))
+        XCTAssertLessThanOrEqual(label.frame.width, wc.cueList.outlineView.tableColumns[column].width)
+        func frame(_ v: NSView) -> NSRect { v.convert(v.bounds, to: nil) }
+        let (note, clear) = (frame(inspector.targetNote), frame(inspector.clearTargetButton))
+        XCTAssertEqual(inspector.targetNote.stringValue, long)
+        XCTAssertEqual(inspector.targetNote.lineBreakMode, .byTruncatingTail)
+        XCTAssertGreaterThanOrEqual(note.minX, frame(inspector.targetField).maxX)
+        XCTAssertLessThanOrEqual(note.maxX, clear.minX)
+        XCTAssertLessThanOrEqual(frame(inspector.jumpTargetButton).maxX, frame(inspector.tabView).maxX)
+    }
+
+    /// T13: a list dragged onto one of several selected cues sets that one; a number typed sets them all.
+    func testT13SeveralCuesSelected() async throws {
+        try await addEffectsAndSpots()
+        var stops: [ModelID] = []
+        for _ in 0..<3 { stops.append(try await add(.stop)) }
+        wc.cueList.selectAsUser(stops)
+        await assertEventually { self.inspector.shownIDs == stops }
+        XCTAssertTrue(drop(try drag(Self.effects, over: stops[1]), on: stops[1]).taken)
+        await assertEventually { self.target(stops[1]) == Self.effects.raw }
+        XCTAssertNil(target(stops[0]))
+        XCTAssertNil(target(stops[2]))
+        inspector.tabView.selectTabViewItem(at: 0)
+        try typeTarget("S")
+        await assertEventually { stops.allSatisfy { self.target($0) == Self.spots.raw } }
+        await wc.editor.undo()
+        await assertEventually { self.target(stops[0]) == nil }
+        XCTAssertEqual(target(stops[1]), Self.effects.raw, "one undo takes all three back")
+        XCTAssertNil(target(stops[2]))
+    }
+
+    /// D8: a Fade aimed at a list has the tabs and controls of one aimed at a Group.
+    func testD8AFadeAimedAtAListHasAGroupFadesTabsAndControls() async throws {
+        try await addEffectsAndSpots()
+        let group = try await add(.group)
+        func seen() -> (tabs: [String], inputs: Bool, most: Double, takes: Bool) {
+            (
+                inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
+                inspector.fadeLevels.matrix.showsInputs, inspector.fadeLevels.limits.max,
+                inspector.canSetFadeLevelsFromTarget
+            )
+        }
+        await send(.setProperty(Self.fade, .target(group)))
+        await select(Self.fade)
+        let wanted = seen()
+        XCTAssertEqual(wanted.tabs, ["basics", "triggers", "curve", "fadeLevels"])
+        await send(.setProperty(Self.fade, .target(Self.effects)))
+        await assertEventually { self.inspector.targetNote.stringValue == "Effects" }
+        let list = seen()
+        XCTAssertEqual(list.tabs, wanted.tabs)
+        XCTAssertEqual(list.inputs, wanted.inputs)
+        XCTAssertEqual(list.most, wanted.most)
+        XCTAssertEqual(list.takes, wanted.takes)
+        // With only a rate to fade it has nothing to do on a list.
+        let kind = try XCTUnwrap(rig.store.model?.cue(Self.fade)?.raw["kind"])
+        var set = try XCTUnwrap(LevelSet(kind: kind))
+        set.master = nil
+        set.outputs = set.outputs.map { _ in LevelSet.Output(db: nil) }
+        set.crosspoints = [:]
+        let levels = try XCTUnwrap(set.json(into: kind)["levels"])
+        let rate = JSONValue.object(["on": .bool(true), "to": .double(2)])
+        await send(.setProperty(Self.fade, .kindFields(["levels": levels, "rate": rate])))
+        await assertEventually { self.broken(Self.fade) }
+        // Its row in Warnings has the name the cue list shows, and names the one tab it has to tick in.
+        let model = try XCTUnwrap(rig.store.model)
+        let row = try XCTUnwrap(WarningRows.make(store: rig.store).first { $0.cue == Self.fade })
+        XCTAssertTrue(row.title.hasSuffix(model.listName(try XCTUnwrap(model.cue(Self.fade)))), row.title)
+        let why = try XCTUnwrap(rig.store.problems[Self.fade]?.first { $0.type == "nothing_to_fade" })
+        let levelsTab = [loc("inspector.tab.levels")]
+        XCTAssertEqual(rig.store.tickingTabs(Self.fade), levelsTab)
+        let words = ProblemText.problem(why, label: WarningRows.labeler(model), kind: "fade", tabs: levelsTab)
+        XCTAssertTrue(row.detail.contains(words), row.detail)
+        // Named in a sentence a list is its name alone.
+        XCTAssertEqual(WarningRows.labeler(model)(Self.effects), "Effects")
+    }
+
+    /// X1: Show Mode sets no target; the show command still goes to the list.
+    func testX1ShowModeRefusesAListAsATargetAndStillShowsIt() async throws {
+        try await addEffectsAndSpots()
+        await send(.setProperty(Self.fade, .target(Self.effects)))
+        await select(Self.fade)
+        let dragged = try drag(Self.spots, over: Self.fade)
+        wc.setShowMode(true)
+        await assertEventually { self.inspector.isLocked }
+        XCTAssertFalse(drop(dragged, on: Self.fade).taken, "a drag under way as Show Mode comes on")
+        XCTAssertNil(
+            wc.sidebar.tableView(wc.sidebar.listTable, pasteboardWriterForRow: 1), "no list's row is dragged")
+        XCTAssertFalse(wc.cueList.beginCellEdit(Self.fade, column: "target"))
+        XCTAssertFalse(inspector.targetField.isEnabled)
+        XCTAssertFalse(inspector.clearTargetButton.isEnabled)
+        XCTAssertTrue(inspector.jumpTargetButton.isEnabled)
+        XCTAssertEqual(target(Self.fade), Self.effects.raw)
+        wc.jumpToTargets()
+        XCTAssertEqual(list, Self.effects)
     }
 }
 
@@ -3066,7 +3498,8 @@ final class UserTestFlowTests: XCTestCase {
         guard
             case .failure = await rig.store.send(
                 command: .setNetworkPatch(
-                    try XCTUnwrap(rig.store.model?.networkPatches.first?.id), "interface", .string("not valid")))
+                    try XCTUnwrap(rig.store.model?.networkPatches.first?.id), "interface",
+                    .string(String(repeating: "e", count: 257))))
         else { return XCTFail("the engine accepted a bad interface name") }
         XCTAssertNil(stored())
     }
@@ -3146,7 +3579,7 @@ final class UserTestFlowTests: XCTestCase {
         await select(Self.intro)
         XCTAssertEqual(
             inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "timeLoops", "levels", "trim"])
+            ["basics", "triggers", "io", "timeLoops", "levels", "trim", "audioFx"])
         inspector.tabView.selectTabViewItem(withIdentifier: "io")
         wc.window?.layoutIfNeeded()
         let popup = inspector.outputPatchPopup

@@ -7,10 +7,11 @@
 
 pub mod basics;
 mod controls;
+pub mod effects;
 mod fade;
 mod fade_geometry;
 mod fade_path;
-mod fade_rate;
+pub mod fade_rate;
 mod geometry;
 mod io;
 mod levels;
@@ -18,28 +19,32 @@ mod list;
 mod mic;
 mod midi;
 mod network;
+mod network_fade;
 mod scrub;
 mod text;
 mod time_loops;
 mod timecode;
 pub mod triggers;
+pub mod video_fx;
 
 use std::collections::HashMap;
 
 use eframe::egui::{
     self, Align, Frame, Id, Margin, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
-use openlab_core::{Command, Cue, CueId, CueKind};
+use openlab_core::{Command, Cue, CueId, CueKind, CueListId};
+
+pub use text::well;
 
 use super::controls::{self as ctl, Size};
 use super::keys;
 use super::theme::{self, Look};
 use super::tool_window::{self, Spec, Tool, Which};
 use super::window::{Do, View};
-use crate::client::Doc;
+use crate::client::{Doc, DocKey};
 use crate::rows::Selection;
 use crate::store::Store;
-use crate::{cues, strings};
+use crate::{cues, lists, strings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -78,7 +83,10 @@ impl Tab {
                 | Self::TimeLoops
                 | Self::Geometry
                 | Self::Text
+                | Self::Network
                 | Self::FadeGeometry
+                | Self::AudioFx
+                | Self::VideoFx
         )
     }
 }
@@ -149,10 +157,18 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
         CueKind::Audio { .. } if chosen.many() => {
             tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels]);
         }
-        CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels, Tab::Trim]),
-        // As an Audio cue's, less QLab's Objects and Audio FX, which openLab's Audio cue lacks
-        // too; several show the common tabs only, as the Mac's.
-        CueKind::Mic { .. } if !chosen.many() => tabs.extend([Tab::Io, Tab::Levels, Tab::Trim]),
+        CueKind::Audio { .. } => tabs.extend([
+            Tab::Io,
+            Tab::TimeLoops,
+            Tab::Levels,
+            Tab::Trim,
+            Tab::AudioFx,
+        ]),
+        // As an Audio cue's, less QLab's Objects, which openLab's Audio cue lacks too; several
+        // show the common tabs only, as the Mac's.
+        CueKind::Mic { .. } if !chosen.many() => {
+            tabs.extend([Tab::Io, Tab::Levels, Tab::Trim, Tab::AudioFx])
+        }
         CueKind::Fade { .. } if !chosen.many() => {
             let sides = chosen.same(levels::fade_side);
             let sounds = |c: &Cue| match c.kind {
@@ -175,6 +191,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             if chosen.iter().all(|c| fade_rate::shown(store, c)) {
                 tabs.push(Tab::AudioFx);
             }
+            if chosen.iter().all(|c| video_fx::shown(store, c)) {
+                tabs.push(Tab::VideoFx);
+            }
         }
         CueKind::Video { .. } => {
             tabs.push(Tab::Io);
@@ -186,8 +205,11 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             if chosen.iter().all(|c| levels::sounds(store, c)) {
                 tabs.push(Tab::Levels);
                 if !chosen.many() {
-                    tabs.push(Tab::Trim);
+                    tabs.extend([Tab::Trim, Tab::AudioFx]);
                 }
+            }
+            if !chosen.many() {
+                tabs.push(Tab::VideoFx);
             }
         }
         CueKind::Text { .. } if !chosen.many() => {
@@ -213,6 +235,8 @@ struct Draft {
     /// What the field held when typing began: text left as it was is not sent.
     shown: String,
     text: String,
+    /// What was sent of it as it was typed, for a field whose every change is an edit.
+    sent: Option<String>,
     commit: Commit,
     /// The pass it was last drawn in.
     pass: u64,
@@ -222,6 +246,8 @@ struct Draft {
     /// each an edit as they are typed, and the notes beside GO, which its Esc keeps); else it
     /// drops it.
     kept: bool,
+    /// A cue's notes: what cannot be stored of them is kept in a file.
+    notes: bool,
 }
 
 /// A type's template as the inspector's tabs show it on the settings' Cue Templates page: a cue
@@ -305,6 +331,8 @@ type Commit = Box<dyn Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static
 
 #[derive(Default)]
 pub struct State {
+    /// The workspace window's key, which its fields' ids hold.
+    owner: u64,
     /// The tab shown: the one last chosen for this type of cue, if the cue has it.
     tab: Tab,
     chosen: HashMap<&'static str, Tab>,
@@ -320,11 +348,16 @@ pub struct State {
     /// How high the Triggers tab's rows were when last drawn.
     triggers_height: f32,
     wave: time_loops::WaveState,
+    /// Peaks are asked for and have not come, for whatever cue was shown then.
+    wave_reading: bool,
     counts: time_loops::Counts,
     /// An edit of one curve of a Fade is not made to the other.
     curves_apart: bool,
     /// The widgets drawn this frame that take keys of the list's while they have the focus.
     keys: Vec<Id>,
+    /// Popped out and in front, its text is typed in, a control held or a menu open: the list it
+    /// edits the choice of stays on that choice.
+    pub busy: bool,
     /// The line at the foot: why the last thing typed or set was refused.
     pub refusal: Option<String>,
     /// Put the caret in the notes.
@@ -333,6 +366,8 @@ pub struct State {
     pub focus_field: Option<crate::cues::Field>,
     /// The next key pressed becomes this cue's hotkey.
     pub recording: Option<CueId>,
+    /// The pass the row that waits for it was last drawn in.
+    recording_pass: u64,
     /// The second colour's lock was opened, and no colour picked yet.
     pub second_unlocked: bool,
     /// A move to the window or back, made once the frame is drawn.
@@ -359,10 +394,31 @@ pub struct State {
     devices: io::Devices,
 }
 
+/// The place beside `now` in a strip of tabs.
+fn step(now: usize, next: bool) -> Option<usize> {
+    if next {
+        now.checked_add(1)
+    } else {
+        now.checked_sub(1)
+    }
+}
+
 impl State {
+    pub fn of(owner: DocKey) -> Self {
+        Self {
+            owner: owner.0,
+            ..Self::default()
+        }
+    }
+
     /// Whether the Triggers tab is the one shown.
     pub fn on_triggers(&self) -> bool {
         self.tab == Tab::Triggers
+    }
+
+    /// Whether a list shown is on its Triggers tab.
+    pub fn on_list_triggers(&self) -> bool {
+        self.list_page == list::Page::Triggers
     }
 
     /// Esc: what was typed is thrown away, but for a Text cue's words and the notes beside GO.
@@ -396,16 +452,25 @@ impl State {
         self.draft.is_some() || self.list_draft.is_some()
     }
 
-    /// The tab beside the one shown, round the ends.
-    pub fn step_tab(&mut self, doc: &Doc, selection: &Selection, next: bool) {
+    /// The tab beside the one shown, which stays at an end, as AppKit's; of `list`'s while it is shown.
+    pub fn step_tab(
+        &mut self,
+        doc: &Doc,
+        selection: &Selection,
+        list: Option<CueListId>,
+        next: bool,
+    ) {
+        if let Some(list) = list.and_then(|l| doc.store.list(l)) {
+            self.list_page = self.list_page.beside(list.is_cart(), next);
+            return;
+        }
         let all = selected(doc, selection);
         let Some(chosen) = Chosen::new(&all) else {
             return;
         };
         let tabs = tabs(&doc.store, chosen);
         let now = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
-        let step = if next { 1 } else { tabs.len() - 1 };
-        if let Some(tab) = tabs.get((now + step) % tabs.len().max(1)) {
+        if let Some(tab) = step(now, next).and_then(|at| tabs.get(at)) {
             self.open(*tab);
         }
     }
@@ -451,13 +516,13 @@ impl State {
         let [cue] = draft.cues.as_slice() else {
             return None;
         };
-        (draft.id == field_id(cue.0.as_u128(), name)).then_some(*cue)
+        (draft.id == field_id(self.owner, cue.0.as_u128(), name)).then_some(*cue)
     }
 
     /// What is typed in a field of these cues now.
     fn typed_text(&self, chosen: Chosen<'_>, name: &str) -> Option<&str> {
         let draft = self.draft.as_ref()?;
-        (draft.id == field_id(chosen.key, name)).then_some(draft.text.as_str())
+        (draft.id == field_id(self.owner, chosen.key, name)).then_some(draft.text.as_str())
     }
 
     /// Selects every point of the path whose canvas has the keys, if one does.
@@ -503,6 +568,12 @@ fn selected<'a>(doc: &'a Doc, selection: &Selection) -> Vec<&'a Cue> {
         .collect()
 }
 
+/// The app's pass: the inspector popped out is drawn inside its workspace window's, and each window
+/// counts passes of its own.
+fn pass_of(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)
+}
+
 /// Sends a draft whose field is gone from the window (another cue was chosen, the tab or the
 /// inspector closed): nothing typed is lost by a click elsewhere.
 pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
@@ -510,10 +581,21 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.inspector.set_popped(popped, ctx);
     }
     view.win.inspector.path.frame_ended();
-    let pass = ctx.cumulative_pass_nr();
+    let pass = pass_of(ctx);
+    // The row a key is waited for in is no longer shown: the key goes to the show again.
+    let state = &mut view.win.inspector;
+    if state.recording.is_some() && state.recording_pass != pass {
+        state.recording = None;
+    }
     if let Some(draft) = view.win.inspector.draft.take_if(|d| d.pass != pass) {
         send(view, draft);
     }
+}
+
+/// The notes being typed, of a window that goes with its workspace.
+pub(super) fn take_notes(state: &mut State) -> Option<String> {
+    let draft = state.draft.take_if(|d| d.notes)?;
+    (draft.text != draft.shown).then_some(draft.text)
 }
 
 /// Sends what is being typed now, before something that needs it: a save, a close.
@@ -530,10 +612,19 @@ pub fn commit_now(view: &mut View<'_>) {
 
 /// What is typed goes to every cue it was typed for, or, refused for one, to none.
 fn send(view: &mut View<'_>, draft: Draft) {
-    if draft.text == draft.shown {
+    if draft.text == *draft.sent.as_ref().unwrap_or(&draft.shown) {
         return;
     }
     let store = &view.doc.store;
+    if draft.notes
+        && !draft
+            .cues
+            .iter()
+            .any(|id| lists::subject(store, *id).is_some())
+    {
+        view.out.push(Do::NotesLost(draft.text));
+        return;
+    }
     if let Some(template) = &draft.template {
         match (draft.commit)(store, &template.cue, &draft.text) {
             Ok(command) => {
@@ -548,21 +639,46 @@ fn send(view: &mut View<'_>, draft: Draft) {
     let commands: Result<Vec<Option<Command>>, &'static str> = draft
         .cues
         .iter()
-        .filter_map(|id| store.cue(*id))
-        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, cue), &draft.text))
+        .filter_map(|id| lists::subject(store, *id))
+        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, &cue), &draft.text))
         .collect();
     match commands {
         Ok(commands) => {
             if let Some(command) = cues::all(commands.into_iter().flatten().collect()) {
-                view.edit(command);
+                view.out.push(match draft.cues.first() {
+                    Some(cue) if draft.notes => Do::Notes(command, *cue, draft.text),
+                    _ => Do::Edit(command, None),
+                });
             }
         }
         Err(why) => view.out.push(Do::Refuse(why.to_owned())),
     }
 }
 
-fn field_id(key: u128, name: &str) -> Id {
-    Id::unique(("typed", key, name))
+/// Sends what is typed in a field now, without ending the typing; `join` makes the edits one undo
+/// step. `make` gives the edit whatever the cue holds: it may have the edit before still to come.
+fn send_as_typed(
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    name: &str,
+    join: String,
+    make: impl Fn(&Cue, &str) -> Option<Command>,
+) {
+    let id = field_id(view.win.inspector.owner, chosen.key, name);
+    let Some(draft) = view.win.inspector.draft.as_mut().filter(|d| d.id == id) else {
+        return;
+    };
+    draft.sent = Some(draft.text.clone());
+    let commands = chosen.iter().filter_map(|cue| make(cue, &draft.text));
+    if let Some(command) = cues::all(commands.collect()) {
+        view.out.push(Do::Edit(command, Some(join)));
+    }
+}
+
+/// `owner`: the workspace window's key. A copy of a template or of a show has the same cue ids as
+/// what it was copied from, and its fields are not the same fields.
+fn field_id(owner: u64, key: u128, name: &str) -> Id {
+    Id::unique(("typed", owner, key, name))
 }
 
 /// A text field over a value of the chosen cues: it shows what `text` reads, and what is typed is
@@ -734,7 +850,7 @@ pub fn entry(
                 } else {
                     egui::Align2::LEFT_TOP
                 });
-            match entry.tall {
+            let response = match entry.tall {
                 Some(_) => {
                     let inner = rect.shrink2(egui::vec2(8.0, 5.0));
                     // A child of its own: the bezel already took the room in the row.
@@ -787,7 +903,10 @@ pub fn entry(
                     crate::ui::cue_list::select_on_tab(&response);
                     response
                 }
-            }
+            };
+            // Its frame and scroll bar are the field's too.
+            crate::ui::typing::own_area(ui.ctx(), id, rect);
+            response
         },
     )
 }
@@ -834,14 +953,16 @@ fn typed_in(
     commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
     add: impl FnOnce(&mut Ui, &mut String, Id, bool) -> egui::Response,
 ) -> egui::Response {
-    let id = field_id(chosen.key, name);
-    let pass = ui.ctx().cumulative_pass_nr();
+    let id = field_id(view.win.inspector.owner, chosen.key, name);
+    let pass = pass_of(ui.ctx());
     let mine = view.win.inspector.draft.take_if(|d| d.id == id);
     let same = chosen.same(text);
     let mixed = same.is_none();
     let now = same.unwrap_or_default();
     let (shown, mut typing) = match &mine {
-        Some(draft) if draft.text != draft.shown => (draft.shown.clone(), draft.text.clone()),
+        Some(draft) if draft.sent.is_some() || draft.text != draft.shown => {
+            (draft.shown.clone(), draft.text.clone())
+        }
         _ => (now.clone(), now),
     };
     let response = add(ui, &mut typing, id, mixed);
@@ -856,10 +977,12 @@ fn typed_in(
             cues: chosen.iter().map(|c| c.id).collect(),
             shown,
             text: typing,
+            sent: mine.and_then(|d| d.sent),
             commit: Box::new(commit),
             pass,
             template: view.win.inspector.template.clone(),
             kept: name == strings::TEXT_FIELD || name == crate::ui::masthead::NOTES_FIELD,
+            notes: name == strings::NOTES || name == crate::ui::masthead::NOTES_FIELD,
         });
         if let Some(old) = old {
             send(view, old);
@@ -881,7 +1004,9 @@ pub fn change(
     join: Option<String>,
     edit: impl Fn(&mut CueKind),
 ) {
-    let commands = chosen.iter().filter_map(|cue| cues::change(cue, &edit));
+    let commands = chosen
+        .iter()
+        .filter_map(|cue| cues::change(&view.win.sent.cue(view.out, cue), &edit));
     if let Some(command) = cues::all(commands.collect()) {
         view.out.push(Do::Edit(command, join));
     }
@@ -920,15 +1045,30 @@ pub fn tick_sized(
     size: Size,
     read: impl Fn(&Cue) -> bool,
 ) -> Option<bool> {
+    tick_told(ui, chosen, name, size, None, read)
+}
+
+/// The same with a tooltip, on or off.
+pub fn tick_told(
+    ui: &mut Ui,
+    chosen: Chosen<'_>,
+    name: &str,
+    size: Size,
+    tip: Option<&str>,
+    read: impl Fn(&Cue) -> bool,
+) -> Option<bool> {
     let now = chosen.same(read);
     let mark = match now {
         None => ctl::Tick::Mixed,
         Some(true) => ctl::Tick::On,
         Some(false) => ctl::Tick::Off,
     };
-    ctl::check(ui, mark, name, size)
-        .clicked()
-        .then_some(now != Some(true))
+    let response = ctl::check(ui, mark, name, size);
+    let clicked = response.clicked();
+    if let Some(tip) = tip {
+        response.on_hover_text(tip).on_disabled_hover_text(tip);
+    }
+    clicked.then_some(now != Some(true))
 }
 
 /// Whether an Audio, Mic or Video cue's levels send any channel to an output: a crosspoint
@@ -979,6 +1119,19 @@ pub fn pick_sized<T: PartialEq + Clone>(
     now: Option<&T>,
     items: &[(T, String)],
 ) -> Option<T> {
+    pick_ruled(ui, name, width, size, now, items, &[])
+}
+
+/// [`pick_sized`] with a line over each item whose place is in `rules`.
+pub fn pick_ruled<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    size: Size,
+    now: Option<&T>,
+    items: &[(T, String)],
+    rules: &[usize],
+) -> Option<T> {
     let text = match now {
         None => strings::MIXED,
         Some(now) => items
@@ -988,7 +1141,10 @@ pub fn pick_sized<T: PartialEq + Clone>(
     };
     let mut picked = None;
     let (response, _) = ctl::popup(ui, text, Some(width), size, false, |ui| {
-        for (item, text) in items {
+        for (at, (item, text)) in items.iter().enumerate() {
+            if rules.contains(&at) {
+                ctl::menu_separator(ui);
+            }
             if ctl::menu_choice(ui, now == Some(item), text).clicked() && now != Some(item) {
                 picked = Some(item.clone());
             }
@@ -1021,6 +1177,7 @@ const TAB_MARGIN: Margin = Margin {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     view.win.inspector.keys.clear();
+    crate::ui::curve::set_home(ui);
     let look = view.look;
     let doc = view.doc;
     let all = selected(doc, &view.win.selection);
@@ -1084,7 +1241,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ui.set_clip_rect(room.intersect(ui.clip_rect()));
-        tab(ui, view, chosen);
+        tab(ui, view, chosen, view.win.inspector.tab);
     });
     ui.advance_cursor_after_rect(whole);
 }
@@ -1175,13 +1332,22 @@ fn strip(
 }
 
 /// The chosen tab's contents, in the room under the strip.
-fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let tab = view.win.inspector.tab;
+fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
+    // What a tab shows may be read all the same in Show Mode and in another computer's show. Those of
+    // effects lock their own parts, so that another effect can be opened or chosen to be read; so
+    // does I/O, whose stage can still be watched.
+    let reads = matches!(tab, Tab::AudioFx | Tab::VideoFx | Tab::Io);
+    if !reads && view.doc.show_mode() {
+        ui.disable();
+    }
     if tab.fills() {
         // A Geometry tab's columns and preview run to the tab's edges.
-        let edges = matches!(tab, Tab::Geometry | Tab::FadeGeometry);
+        let edges = matches!(tab, Tab::Geometry | Tab::Network | Tab::FadeGeometry);
         let margin = if edges { Margin::ZERO } else { TAB_MARGIN };
         Frame::new().inner_margin(margin).show(ui, |ui| {
+            if !reads && view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
             ui.set_min_size(ui.available_size());
             match tab {
                 Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
@@ -1190,7 +1356,13 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 Tab::TimeLoops => time_loops::show(ui, view, chosen),
                 Tab::Geometry => geometry::show(ui, view, chosen),
                 Tab::Text => text::show(ui, view, chosen),
+                Tab::Network => network::show(ui, view, chosen),
                 Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
+                Tab::AudioFx if matches!(chosen.first().kind, CueKind::Fade { .. }) => {
+                    fade_rate::show(ui, view, chosen);
+                }
+                Tab::AudioFx => effects::show(ui, view, chosen),
+                Tab::VideoFx => video_fx::show(ui, view, chosen),
                 _ => {
                     let side = levels::fade_side(chosen.first());
                     levels::show(ui, view, chosen, side);
@@ -1200,7 +1372,10 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         return;
     }
     let mut margin = TAB_MARGIN;
+    let style = ui.style().clone();
     if tab == Tab::Triggers {
+        // In a short inspector its last rows are below the foot: the bar says that there is more.
+        ctl::legacy_scroller(ui, &view.look);
         // Rows higher than the tab take its margins, the lower first, then the empty line under
         // it, before they scroll, as the Mac's.
         let room = ui.max_rect();
@@ -1220,27 +1395,34 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .id_salt(("inspector", tab))
         .auto_shrink(false)
         .content_margin(margin)
-        .show(ui, |ui| match tab {
-            Tab::Basics => basics::show(ui, view, chosen),
-            Tab::Triggers => triggers::show(ui, view, chosen),
-            Tab::Io => io::show(ui, view, chosen),
-            Tab::Mode => controls::mode(ui, view, chosen),
-            Tab::LoadTime => controls::load_time(ui, view, chosen),
-            Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
-            Tab::Devamp => controls::devamp(ui, view, chosen),
-            Tab::Network => network::show(ui, view, chosen),
-            Tab::Midi => midi::show(ui, view, chosen),
-            Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::AudioFx => fade_rate::show(ui, view, chosen),
-            Tab::VideoFx => controls::video_fx(ui),
-            Tab::Levels
-            | Tab::Trim
-            | Tab::FadeLevels
-            | Tab::Curve
-            | Tab::TimeLoops
-            | Tab::Geometry
-            | Tab::Text
-            | Tab::FadeGeometry => {}
+        .show(ui, |ui| {
+            ui.set_style(style);
+            // The notes and the flag in Basics are for those who may only watch, too.
+            if tab != Tab::Basics && view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
+            match tab {
+                Tab::Basics => basics::show(ui, view, chosen),
+                Tab::Triggers => triggers::show(ui, view, chosen),
+                Tab::Io => io::show(ui, view, chosen),
+                Tab::Mode => controls::mode(ui, view, chosen),
+                Tab::LoadTime => controls::load_time(ui, view, chosen),
+                Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
+                Tab::Devamp => controls::devamp(ui, view, chosen),
+                Tab::Midi => midi::show(ui, view, chosen),
+                Tab::Timecode => timecode::show(ui, view, chosen),
+                Tab::Levels
+                | Tab::Trim
+                | Tab::FadeLevels
+                | Tab::Curve
+                | Tab::TimeLoops
+                | Tab::Geometry
+                | Tab::Text
+                | Tab::Network
+                | Tab::FadeGeometry
+                | Tab::AudioFx
+                | Tab::VideoFx => {}
+            }
         });
 }
 
@@ -1252,13 +1434,14 @@ const POPPED_FOOTER: f32 = 28.0;
 /// selected cues. Closing the window puts it back in the workspace window; hiding the inspector
 /// hides the window; Show Mode only locks it.
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    view.win.inspector.busy = false;
     if !view.win.inspector.popped || !view.win.layout.inspector {
         return;
     }
     let all = selected(view.doc, &view.win.selection);
-    let workspace = view.doc.name();
+    let workspace = &view.doc.titled();
     let title = match all.as_slice() {
-        [] => workspace.to_owned(),
+        [] => workspace.clone(),
         [one] => {
             let name = cues::title(&view.doc.store, one);
             strings::inspector_window_title(workspace, &name)
@@ -1271,7 +1454,6 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         size: view.win.inspector.popped_size,
         ..Tool::Inspector.spec()
     };
-    let locked = view.doc.show_mode();
     let mut open = true;
     let mut frames = std::mem::take(&mut view.win.tools);
     let shown = tool_window::show_in(
@@ -1319,7 +1501,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             // Drawn in children that do not count toward the window's size: the edge-to-edge
             // parts reach past its inside, and counting them would widen the window each frame.
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(body));
-            inside.add_enabled_ui(!locked, |ui| show(ui, view));
+            show(&mut inside, view);
             let mut footer = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(foot.shrink2(egui::vec2(12.0, 0.0)))
@@ -1332,7 +1514,18 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
                 look.label_dim,
                 None,
             );
+            let mut free = footer.max_rect();
+            free.min.x = footer.min_rect().right() + 12.0;
+            super::remote_strip::foot(ui, view, free);
             ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
+            // Once drawn, so a field the keys have just gone to counts at once. Only while this
+            // window is in front: a field left half typed must not hold the list as it runs.
+            let front = ui.input(|i| i.viewport().focused).unwrap_or(false);
+            view.win.inspector.busy = front
+                && !ui.ctx().embed_viewports()
+                && (ui.ctx().text_edit_focused()
+                    || ui.input(|i| i.pointer.any_down())
+                    || egui::Popup::is_any_open(ui.ctx()));
         },
     );
     view.win.tools = frames;
@@ -1391,7 +1584,7 @@ mod window_tests {
     use super::*;
     use crate::ui::keys::Press;
     use crate::ui::tool_window::tests::{
-        click_elsewhere, doc_of, drawn, drawn_on, edits, key, panics, typed_in_each,
+        click_elsewhere, doc_of, drawn, drawn_apart, drawn_on, edits, key, panics, typed_in_each,
     };
     use crate::ui::window::Window;
     use egui::{Event, Key, Modifiers};
@@ -1410,6 +1603,57 @@ mod window_tests {
     fn shown(ui: &mut Ui, view: &mut View<'_>) {
         window(ui.ctx(), view);
         settle(ui.ctx(), view);
+    }
+
+    /// The inspector popped out after its workspace window has drawn a few passes, so the two count
+    /// theirs apart; `at` is done to the window before the second pass it is out for.
+    fn popped_later(
+        kind: &'static str,
+        tab: Tab,
+        events: Vec<Vec<Event>>,
+        at: impl Fn(&mut Window, CueId),
+    ) -> (Vec<Do>, Window) {
+        let doc = doc_of(kind);
+        let cue = doc.store.workspace().cue_lists[0].cues[0].id;
+        let mut frames = vec![Vec::new(); 5];
+        frames.extend(events);
+        let mut pass = 0;
+        drawn_apart(&doc, frames, popped(&doc, kind, tab), |ui, view| {
+            view.win.inspector.popped = pass >= 3;
+            if pass == 4 {
+                at(view.win, cue);
+            }
+            pass += 1;
+            shown(ui, view);
+        })
+    }
+
+    /// A key waited for in the inspector's own window is the hotkey, and does nothing in the show.
+    #[test]
+    fn a_hotkey_waited_for_in_the_inspectors_window_takes_the_next_key() {
+        let space = key(Key::Space, Modifiers::NONE);
+        let (out, _) = popped_later("memo", Tab::Triggers, vec![vec![space]], |w, cue| {
+            w.inspector.recording = Some(cue);
+        });
+        let presses: Vec<_> = out.iter().filter(|d| matches!(d, Do::Press(_))).collect();
+        assert!(
+            matches!(presses.as_slice(), [Do::Press(Press::Record(Some(_)))]),
+            "one press, the hotkey's"
+        );
+    }
+
+    /// What is typed in the inspector's own window is sent when the typing ends, not as it goes.
+    #[test]
+    fn typing_in_the_inspectors_window_is_not_sent_a_letter_at_a_time() {
+        let mut fields = 0;
+        for tabs in 1..16 {
+            let mut frames = vec![vec![key(Key::Tab, Modifiers::NONE)]; tabs];
+            frames.extend(["7", "5"].map(|t| vec![Event::Text(t.into())]));
+            let (out, win) = popped_later("memo", Tab::Basics, frames, |_, _| {});
+            assert_eq!(edits(&out), 0, "{tabs} tabs in");
+            fields += usize::from(win.inspector.is_typing());
+        }
+        assert!(fields >= 3, "{fields} fields typed in");
     }
 
     /// Esc in a field of the inspector's own window panics and drops what was typed, on every
@@ -1503,6 +1747,7 @@ mod window_tests {
         let doc = doc_of("text");
         let set = popped(&doc, "text", Tab::Text);
         let words = field_id(
+            doc.key.0,
             doc.store.workspace().cue_lists[0].cues[0].id.0.as_u128(),
             strings::TEXT_FIELD,
         );
@@ -1541,11 +1786,128 @@ mod window_tests {
             },
             |ui, view| window(ui.ctx(), view),
         );
-        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))));
+        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKey(_)))));
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(h)) if h.key == "f5"))
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(_, h)) if h.key == "f5"))
         );
         assert!(win.tool_has_keys);
+    }
+
+    /// Copy, Cut and Paste in the inspector's window are the cues', as on the Mac; in a field typed
+    /// in they are its text's, and under a question no one's.
+    #[test]
+    fn copy_cut_and_paste_in_the_inspectors_window_are_the_cues_unless_text_is_typed() {
+        use crate::ui::actions::Action;
+        use crate::ui::keys::Press;
+        let doc = doc_of("memo");
+        let keys = || vec![Event::Copy, Event::Cut, Event::Paste("cues".to_owned())];
+        let pressed = |typing: bool, asking: bool| {
+            let set = |w: &mut Window| {
+                popped(&doc, "memo", Tab::Basics)(w);
+                w.asking = asking;
+            };
+            let cue = doc.store.workspace().cue_lists[0].cues[0].id;
+            let name = field_id(
+                doc.key.0,
+                cue.0.as_u128(),
+                strings::field(crate::cues::Field::Name),
+            );
+            let mut at = 0;
+            let (out, _) = drawn_on(
+                &doc,
+                vec![Vec::new(), Vec::new(), keys()],
+                set,
+                |ui, view| {
+                    at += 1;
+                    if at == 2 && typing {
+                        ui.memory_mut(|m| m.request_focus(name));
+                    }
+                    shown(ui, view);
+                },
+            );
+            out.into_iter()
+                .filter_map(|d| match d {
+                    Do::Press(press) => Some(press),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            pressed(false, false),
+            [
+                Press::Act(Action::Copy),
+                Press::Act(Action::Cut),
+                Press::Paste("cues".to_owned())
+            ]
+        );
+        assert_eq!(pressed(true, false), []);
+        assert_eq!(pressed(false, true), []);
+    }
+
+    /// Typing in the inspector's window holds the choice of cues it edits while the playhead moves
+    /// on (an OSC GO), as on the Mac; once it ends the choice follows. A field taken away would
+    /// make the next Space GO.
+    #[test]
+    fn typing_in_the_inspectors_window_holds_the_selection_while_the_playhead_moves() {
+        use openlab_core::protocol::{RuntimeChange, ServerMessage, Upsert};
+        let mut doc = doc_of("memo");
+        let list = doc.store.workspace().cue_lists[0].id;
+        let first = doc.store.workspace().cue_lists[0].cues[0].id;
+        let (command, second) =
+            crate::cues::add(&doc.store, list, &[], "wait", None, None).unwrap();
+        let Command::AddCue { cue, .. } = command else {
+            panic!("an add");
+        };
+        doc.store.apply(ServerMessage::ModelChanged {
+            revision: 2,
+            upserts: vec![Upsert::Cue {
+                list,
+                parent: None,
+                index: 1,
+                cue: Box::new(cue),
+            }],
+            deletes: Vec::new(),
+        });
+        let playhead = |doc: &mut Doc, seq, cue| {
+            let changes = vec![RuntimeChange::Playhead {
+                list,
+                cue: Some(cue),
+                active: true,
+            }];
+            doc.store.apply(ServerMessage::Runtime { seq, changes });
+        };
+        playhead(&mut doc, 1, first);
+        let name = field_id(
+            doc.key.0,
+            first.0.as_u128(),
+            strings::field(crate::cues::Field::Name),
+        );
+        for typing in [true, false] {
+            let set = |w: &mut Window| {
+                w.sync(&doc, false, 0.0);
+                w.inspector.popped = true;
+                w.layout.inspector = true;
+            };
+            let mut at = 0;
+            let (_, mut win) = drawn_on(&doc, vec![Vec::new(); 4], set, |ui, view| {
+                at += 1;
+                if at == 2 && typing {
+                    ui.memory_mut(|m| m.request_focus(name));
+                }
+                shown(ui, view);
+            });
+            assert_eq!(win.selection.one(), Some(first));
+            let mut moved = Doc::unattached(crate::ui::window::head_tests::store(
+                doc.store.workspace().clone(),
+            ));
+            playhead(&mut moved, 1, second);
+            win.sync(&moved, false, 0.0);
+            let held = if typing { first } else { second };
+            assert_eq!(win.selection.one(), Some(held), "typing: {typing}");
+            win.inspector.busy = false;
+            win.sync(&moved, false, 0.0);
+            assert_eq!(win.selection.one(), Some(second));
+        }
     }
 }

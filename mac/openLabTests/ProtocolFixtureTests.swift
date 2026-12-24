@@ -33,6 +33,8 @@ final class ProtocolFixtureTests: XCTestCase {
         case .midiDevices: return "midi_devices"
         case .inputDevices: return "input_devices"
         case .waveformPartial: return "waveform_partial"
+        case .collaboration: return "collaboration"
+        case .remoteShow: return "remote_show"
         case .unknown(_): return "?"
         }
     }
@@ -87,6 +89,15 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .transport(_, .seek(let cue, let position)) = m else { return XCTFail("seek") }
         XCTAssertEqual(cue, "00000000-0000-0000-0000-00000000000a")
         XCTAssertEqual(position, 3.5)
+    }
+
+    func testTheTimecodeInputOverrideRequestDecodesFromItsFixture() throws {
+        let text = try Fixtures.text("client", "request_set_timecode_input_override")
+        guard
+            case .request(_, .setTimecodeInputOverride(let disabled)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(text.utf8))
+        else { return XCTFail("set_timecode_input_override") }
+        XCTAssertTrue(disabled)
     }
 
     func testOutputDeviceAndPatchMappingMessagesDecodeFromTheirFixtures() throws {
@@ -188,6 +199,14 @@ final class ProtocolFixtureTests: XCTestCase {
             case .transport(let seq)? = ok.data
         else { return XCTFail("result_transport") }
         XCTAssertEqual(seq, 42)
+    }
+
+    /// A panic's or a hotkey's answer names the runtime `seq` of every open workspace.
+    func testActedResultCarriesTheSeqOfEveryWorkspace() throws {
+        guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_acted")),
+            case .acted(let docs)? = ok.data
+        else { return XCTFail("result_acted") }
+        XCTAssertEqual(docs, [DocSeq(doc: "0", seq: 42), DocSeq(doc: "2", seq: 7)])
     }
 
     /// A cue loaded to a time: how far into its action it stands, and a voice's file point beside it.
@@ -416,7 +435,9 @@ final class ProtocolFixtureTests: XCTestCase {
     }
 
     func testDecodedValuesAreRight() throws {
-        guard case .welcome(let v, let snap) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard
+            case .welcome(let v, let snap, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome"))
+        else {
             return XCTFail("welcome")
         }
         XCTAssertEqual(v, protocolVersion)
@@ -456,6 +477,40 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(p.capped)
     }
 
+    /// AUD-16: the effect catalogue comes with the welcome, each parameter with its range, and `tailing`
+    /// with a cue's state (absent: false).
+    func testTheEffectCatalogueAndTailingDecodeFromTheEngineFixtures() throws {
+        guard
+            case .welcome(_, _, let sent) = try ServerMessage.decode(try Fixtures.text("server", "welcome")),
+            let effects = sent
+        else { return XCTFail("welcome effects") }
+        XCTAssertEqual(effects.maxPerCue, 8)
+        XCTAssertEqual(effects.maxPerOutput, 4)
+        XCTAssertEqual(
+            effects.kinds.map(\.kind),
+            [
+                "eq", "compressor", "delay", "reverb", "colour", "exposure", "gamma", "tint", "invert",
+                "temperature", "key", "shutter", "blur", "sharpen", "bloom", "shadow",
+            ])
+        XCTAssertEqual(
+            effects.kinds.map(\.medium),
+            Array(repeating: "sound", count: 4) + Array(repeating: "picture", count: 12))
+        let tint = try XCTUnwrap(effects.kinds.first { $0.kind == "tint" }).params
+        XCTAssertEqual(tint.filter { $0.group == "colour" }.map(\.key), ["red", "green", "blue"])
+        let eq = try XCTUnwrap(effects.kinds.first).params
+        func range(_ key: String) -> EffectParam.Range? { eq.first { $0.key == key }?.range }
+        XCTAssertEqual(range("high_pass.on"), .toggle(initial: false))
+        XCTAssertEqual(range("band_1.freq"), .number(min: 20, max: 20000, initial: 200, unit: "hz"))
+        XCTAssertEqual(range("low_pass.slope"), .choice(values: [12, 24], initial: 12, unit: "db_per_octave"))
+        for (fixture, expected) in [("runtime_state_tailing", true), ("runtime_state_idle", false)] {
+            guard case .runtime(_, let changes) = try ServerMessage.decode(try Fixtures.text("server", fixture)),
+                case .cueState(_, let state, _, let tailing)? = changes.first
+            else { return XCTFail(fixture) }
+            XCTAssertEqual(state, .idle, fixture)
+            XCTAssertEqual(tailing, expected, fixture)
+        }
+    }
+
     /// The workspace's live fade preview reaches the app from its own fixture; absent reads as false, and
     /// the request decodes from the engine's fixture.
     func testLiveFadePreviewDecodesFromTheEngineFixtureAndTheRequestMatchesIt() throws {
@@ -472,6 +527,54 @@ final class ProtocolFixtureTests: XCTestCase {
                 ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_live_fade_preview").utf8))
         else { return XCTFail("set_live_fade_preview") }
         XCTAssertTrue(asked)
+    }
+
+    /// PB-09: audition from the engine's fixtures: the actions, the document flag, the runtime change,
+    /// the snapshot list with its settings, and the settings command the app builds.
+    func testAuditionDecodesFromTheEngineFixturesAndTheCommandMatchesThem() throws {
+        for (fixture, expected) in [
+            ("transport_start_audition", true), ("transport_start", false),
+        ] {
+            let text = try Fixtures.text("client", fixture)
+            guard
+                case .transport(_, .start(_, let audition)) = try JSONDecoder().decode(
+                    ClientMessage.self, from: Data(text.utf8))
+            else { return XCTFail(fixture) }
+            XCTAssertEqual(audition, expected, fixture)
+        }
+        guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_always_audition"))
+        else { return XCTFail("document_always_audition") }
+        XCTAssertTrue(on.alwaysAudition)
+        let windows = try Fixtures.text("client", "request_set_audition_windows_every")
+        guard
+            case .request(_, .setAuditionWindows(let open, let every)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(windows.utf8))
+        else { return XCTFail("request_set_audition_windows_every") }
+        XCTAssertTrue(open && every)
+        let runtime = try Fixtures.text("server", "runtime_auditioning")
+        guard case .runtime(_, let changes) = try ServerMessage.decode(runtime),
+            case .auditioning(_, let active)? = changes.first
+        else { return XCTFail("runtime_auditioning") }
+        XCTAssertTrue(active)
+        guard case .snapshot(let s) = try ServerMessage.decode(try Fixtures.text("server", "snapshot_auditioning"))
+        else { return XCTFail("snapshot_auditioning") }
+        XCTAssertEqual(s.auditioning?.count, 1)
+        XCTAssertEqual(s.previewsFading, s.previewing)
+        let fades = try Fixtures.text("server", "runtime_preview_fading")
+        guard case .runtime(_, let faded) = try ServerMessage.decode(fades),
+            case .preview(_, let still, let fading)? = faded.first
+        else { return XCTFail("runtime_preview_fading") }
+        XCTAssertTrue(still && fading)
+        XCTAssertEqual(s.workspace.audition[.video], .window)
+        XCTAssertEqual(s.workspace.audition[.midi], AuditionValue.none)
+        XCTAssertEqual(s.workspace.audition[.network], .unchanged)
+        XCTAssertEqual(s.workspace.audition[.patchCues], AuditionValue.none)
+        // A chosen stage is one of the show, where the audience sees it.
+        let front = AuditionOutputs(json: .object(["video": .object(["stage": .string("front")])]))
+        XCTAssertEqual(front.inShow, [.audio, .video])
+        let edit = try JSONValue.parse(Fixtures.text("client", "command_set_workspace_setting_audition_audio"))
+        let patch = try XCTUnwrap(edit?["command"]?["setting"]?["row"]?["value"]?["patch"]?.stringValue)
+        XCTAssertEqual(edit?["command"], Command.setAudition(.audio, .patch(ModelID(patch))).json)
     }
 
     /// The capture wait (Workspace Settings, Controls, OSC) from the engine's fixtures: the wait's
@@ -550,7 +653,9 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(on.showMode)
         XCTAssertEqual(on.undoName, "rename_route")
         XCTAssertEqual(on.redoName, "add_region")
-        guard case .welcome(_, let snapshot) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard
+            case .welcome(_, let snapshot, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome"))
+        else {
             return XCTFail("welcome")
         }
         XCTAssertFalse(snapshot.document.showMode)
@@ -617,6 +722,41 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(changes.count, 2)
     }
 
+    /// A cue state, a reason and a wait of another version cost themselves and not the message: the other
+    /// cues' states and times beside them are taken, and a show in which one is so opens.
+    func testAnUnknownStateLeavesOutThatCueAlone() throws {
+        let m = try ServerMessage.decode(
+            #"{"type":"runtime","seq":1,"changes":[{"type":"cue_state","cue":"a","state":"hovering"},"#
+                + #"{"type":"cue_state","cue":"b","state":"broken","reason":"beam_lost"},"#
+                + #"{"type":"playhead","list":"l","cue":"b"}]}"#)
+        guard case .runtime(1, let changes) = m, changes.count == 2,
+            case .cueState("b", .broken, nil, false) = changes[0], case .playhead(let list, let head, _) = changes[1]
+        else { return XCTFail("\(m)") }
+        XCTAssertEqual(list, "l")
+        XCTAssertEqual(head, "b")
+
+        let times = try ServerMessage.decode(
+            #"{"type":"progress","items":[{"cue":"b","elapsed":1,"remaining":2}],"waits":["#
+                + #"{"cue":"a","wait":"beam_wait","elapsed":1,"remaining":2},"#
+                + #"{"cue":"b","wait":"post_wait","elapsed":1,"remaining":2}]}"#)
+        guard case .progress(let items, let waits, let patches) = times else { return XCTFail("progress") }
+        XCTAssertEqual(items.map(\.cue), ["b"])
+        XCTAssertEqual(waits.map(\.cue), ["b"])
+        XCTAssertEqual(patches, [])
+
+        var golden = try XCTUnwrap(JSONValue.parse(try Fixtures.text("server", "welcome")))
+        var snapshot = try XCTUnwrap(golden["snapshot"])
+        snapshot.set(
+            "cue_states",
+            .array([
+                .object(["cue": .string("a"), "state": .string("hovering")]),
+                .object(["cue": .string("b"), "state": .string("running")]),
+            ]))
+        golden.set("snapshot", snapshot)
+        guard case .welcome(_, let shown, _) = try ServerMessage.decode(try golden.text()) else { return XCTFail("welcome") }
+        XCTAssertEqual(shown.cueStates.map(\.cue), ["b"])
+    }
+
     func testNonJSONFrameThrows() {
         XCTAssertThrowsError(try ServerMessage.decode("not json"))
         XCTAssertThrowsError(try ServerMessage.decode(#"{"no_type":1}"#))
@@ -646,7 +786,9 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertNil(list.first?.pathHash, "an engine before path_hash: no hash")
         guard case .workspaces(let listed) = try ServerMessage.decode(try Fixtures.text("server", "workspaces"))
         else { return XCTFail("workspaces") }
-        XCTAssertEqual(listed.map(\.pathHash), ["0123456789abcdef", nil])
+        XCTAssertEqual(listed.map(\.pathHash), ["0123456789abcdef", nil, nil])
+        XCTAssertEqual(listed.map(\.fromTemplate), [false, true, false])
+        XCTAssertEqual(listed.map(\.host), [nil, nil, "Booth"], "the last is another computer's show")
         let closed = try ServerMessage.decode(#"{"type":"closed","doc":4}"#)
         guard case .closed(let d) = closed else { return XCTFail() }
         XCTAssertEqual(d, "4")
@@ -658,6 +800,48 @@ final class ProtocolFixtureTests: XCTestCase {
         let close = ClientMessage.close(id: 5, doc: "4", discardChanges: true)
         let again = try JSONDecoder().decode(ClientMessage.self, from: Data(try close.text().utf8))
         XCTAssertEqual(again, close)
+    }
+
+    /// NET-06: who may join, the state of a joined show and the answers to joining one decode from
+    /// their fixtures.
+    func testCollaborationMessagesDecodeFromTheirFixtures() throws {
+        guard case .collaboration(let state) = try ServerMessage.decode(try Fixtures.text("server", "collaboration"))
+        else { return XCTFail("collaboration") }
+        XCTAssertTrue(state.sharing)
+        XCTAssertEqual(state.code, JoinCode(code: "7KQ2M9XTB4", expiresIn: 540))
+        XCTAssertEqual(state.guests.map(\.name), ["Front of house", "Stage manager"])
+        XCTAssertEqual(state.guests.map(\.address), ["192.0.2.20", nil])
+        XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
+        for (fixture, link) in [
+            ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
+            ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),
+            ("remote_show_forgotten", .ended(.forgotten)), ("remote_show_unreachable", .ended(.unreachable)),
+            ("remote_show_host_changed", .ended(.hostChanged)),
+            ("remote_show_other_version", .ended(.otherVersion)), ("remote_show_refused", .ended(.refused)),
+            ("remote_show_replaced", .ended(.replaced)),
+        ] {
+            guard case .remoteShow(let show) = try ServerMessage.decode(try Fixtures.text("server", fixture))
+            else { return XCTFail(fixture) }
+            XCTAssertEqual(show.link, link, fixture)
+        }
+        let otherVersion = try Fixtures.text("server", "result_other_version")
+        guard case .result(_, .error(let refused)) = try ServerMessage.decode(otherVersion)
+        else { return XCTFail("other_version") }
+        XCTAssertEqual(refused.code, .otherVersion)
+        XCTAssertEqual(refused.version, "0.2.0")
+        let unknown = try Fixtures.text("server", "result_outcome_unknown")
+        guard case .result(_, .error(let dropped)) = try ServerMessage.decode(unknown)
+        else { return XCTFail("outcome_unknown") }
+        XCTAssertEqual(dropped.code, .outcomeUnknown)
+        for (fixture, expected) in [("result_shared_shows", "Hamlet"), ("result_hosts", "Booth")] {
+            guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", fixture))
+            else { return XCTFail(fixture) }
+            switch ok.data {
+            case .sharedShows(let shows): XCTAssertEqual(shows.map(\.name), [expected])
+            case .hosts(let hosts): XCTAssertEqual(hosts.map(\.name), [expected])
+            default: XCTFail(fixture)
+            }
+        }
     }
 
     /// The Basics and Triggers properties encode as core's fixtures (`command_set_cue_*`).
@@ -688,6 +872,14 @@ final class ProtocolFixtureTests: XCTestCase {
             let encoded = normalised(JSONValue.parse(try Command.setProperty(cue, property).json.text()))
             XCTAssertEqual(encoded, normalised(try Fixtures.json("client", name)["command"]), name)
         }
+        let blend = Command.setProperty("00000000-0000-0000-0000-00000000000a", .blendMode("multiply"))
+        XCTAssertEqual(
+            normalised(JSONValue.parse(try blend.json.text())),
+            normalised(try Fixtures.json("client", "command_set_cue_blend_mode")["command"]))
+        let tick = EffectEdit.setFade("00000000-0000-0000-0000-000000000001", key: "brightness", true)
+        XCTAssertEqual(
+            normalised(tick.property(in: .picture)),
+            normalised(try Fixtures.json("client", "command_set_cue_edit_effects_set_fade")["command"]?["property"]))
         XCTAssertEqual(
             normalised(JSONValue.parse(try Command.setNewCuesAutoLoad(true).json.text())),
             normalised(try Fixtures.json("client", "command_set_workspace_setting_new_cues_auto_load")["command"]))

@@ -70,7 +70,7 @@ extension VideoCueTests {
 
     /// The Text toolbar button (beside Video) or Cues > Text (Cmd-5) adds a Text cue after the selection: the
     /// text icon, named after its placeholder text, zero duration and waits, the six tabs with Video FX
-    /// offering nothing; with no stage assigned the row shows the broken mark and its reason.
+    /// empty; with no stage assigned the row shows the broken mark and its reason.
     func testAddATextCue() async throws {
         try await openNewWorkspace()
         let firstStage = try XCTUnwrap(store.model?.stages.first?.id)
@@ -95,7 +95,7 @@ extension VideoCueTests {
         XCTAssertEqual(tabs, ["basics", "triggers", "io", "geometry", "text", "videoFx"])
         XCTAssertNil(brokenTip(id), "it has a stage")
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "videoFx")
-        XCTAssertTrue(wc.inspector.tabView.selectedTabViewItem?.view?.subviews.count ?? 0 > 0, "present, with a note")
+        XCTAssertEqual(wc.inspector.videoFx.list.note.stringValue, loc("effect.none"), "present, with no effects yet")
 
         // Cues > Text (Cmd-5).
         let delegate = AppDelegate()
@@ -195,6 +195,18 @@ extension VideoCueTests {
     }
 
     // MARK: Flow: Width, line spacing and the size readout
+
+    /// Return in the Width and Line spacing boxes gives the keys back, so Space is GO again.
+    func testReturnInTheTextBoxesGivesTheKeysBack() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        try typeInto(textPanel.widthField, "600")
+        XCTAssertFalse(wc.window?.firstResponder is NSText, "Width")
+        await soon("600") { self.textKind(id)?["width"]?.doubleValue == 600 }
+        try typeInto(textPanel.spacingField, "2")
+        XCTAssertFalse(wc.window?.firstResponder is NSText, "Line spacing")
+        await soon("2") { self.textKind(id)?["line_spacing"]?.doubleValue == 2 }
+    }
 
     /// A width of 600 makes the picture 600 wide and the readout says so; clearing it returns to auto; line spacing
     /// moves the lines apart (the picture grows); a width of 0, a negative or a non-number is refused with the
@@ -591,7 +603,6 @@ extension VideoCueTests {
     private func formatMenu() -> (delegate: AppDelegate, format: [TextFormat: NSMenuItem], pasteMatch: NSMenuItem) {
         let delegate = AppDelegate()
         delegate.appController = app
-        app.keyWindow = { [weak self] in self?.wc.window }
         let edit = MainMenu.make().edit
         func all(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
         let items = all(edit)
@@ -1163,6 +1174,10 @@ extension VideoCueTests {
         let path = engine.folder.appendingPathComponent("styled-\(UUID().uuidString).openlab").path
         guard case .success = await store.saveAs(path: path) else { return XCTFail("save") }
         _ = await app.session.close(doc: doc, discardChanges: true)
+        // The reopened show's window can become key before `open` returns, and the app asks then which window
+        // is key: with `doc` still the closed show that is none.
+        await assertEventually("the closed show's window goes") { self.app.windows.isEmpty }
+        XCTAssertNil(app.keyWindow(), "no window is key between the two")
         guard case .success(let opened) = await app.session.open(path: path) else { return XCTFail("open") }
         doc = opened
         await assertEventually("the window shows the workspace") {

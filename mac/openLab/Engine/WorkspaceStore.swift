@@ -41,6 +41,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var patchMappingRevision = 0
     @Published private(set) var document: DocumentState?
     @Published private(set) var cueStates: [ModelID: CueRunState] = [:]
+    /// The cues that have ended and still sound: their effects ring on (AUD-16). None of them runs.
+    @Published private(set) var tailing: Set<ModelID> = []
+    /// Where a cue stood when it last ended, until it starts again. The engine says that its effects ring on a
+    /// moment after it says that it ended, and the Duration cell keeps the time while they do.
+    private(set) var tailStands: [ModelID: ProgressItem] = [:]
+    /// The audio effects this engine has; nil from an engine without any.
+    @Published private(set) var effects: EffectCatalogue?
     @Published private(set) var problems: [ModelID: [WireProblem]] = [:]
     @Published private(set) var groupWarnings: Set<ModelID> = []
     @Published private(set) var playheads: [ModelID: ModelID] = [:]
@@ -54,7 +61,29 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Per list, the runtime `seq` at which the head shown goes back to the engine's: the answer to
     /// the last move came before the `runtime` messages up to its `seq` (they travel separately).
     private var settleAt: [ModelID: UInt64] = [:]
+    /// The list the engine says GO acts on (`snapshot.active_list`, a `playhead` that is `active`): what a
+    /// MIDI or OSC GO fires.
+    private(set) var activeList: ModelID?
+    /// The list this app's GO fires: the engine's active list, or the list the operator has gone to here
+    /// since the engine last said (`goTo(list:)`; the engine hears of that with the next GO or playhead move
+    /// there). Never a cart. It moves with no list shown: the views say when it is not the one they show.
+    private(set) var goList: ModelID?
+    /// The transport messages sent, numbered, and those not answered yet.
+    private var transportsSent = 0
+    private var transportsOpen: Set<Int> = []
+    /// The highest runtime `seq` an answer has named.
+    private var answeredTransportSeq: UInt64 = 0
+    /// The last message sent before the operator chose the GO list, and the runtime `seq` its answers reach:
+    /// a move the engine reports up to there was asked for before the choice and does not undo it.
+    private var chosenAfter = 0
+    private var chosenAtSeq: UInt64 = 0
+    /// The last active list reported while those messages were unanswered.
+    private var heldActive: (list: ModelID, seq: UInt64)?
     @Published private(set) var previewing: Set<ModelID> = []
+    /// Those of `previewing` a panic is fading out: still heard, and can be previewed afresh.
+    private(set) var previewsFading: Set<ModelID> = []
+    /// The cues running or previewing on the audition outputs (PB-09). Their state comes as any cue's.
+    @Published private(set) var auditioning: Set<ModelID> = []
     /// The levels of each output patch a Fade cue has moved, as the engine last reported them (none:
     /// every level at the patch's saved value). Runtime only: the patch in the model is unchanged.
     @Published private(set) var livePatchLevels: [ModelID: [PatchLiveLevel]] = [:]
@@ -157,6 +186,11 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var showMode = false
     /// The workspace's live fade preview (QLab 5 Tools menu): the engine keeps it, so a reconnect or relaunch takes its word.
     @Published private(set) var liveFadePreview = false
+    /// Always audition (PB-09): the app's own GO and Preview go to the audition outputs. What the GO button
+    /// shows, so what is sent goes by it. The engine keeps it: off when a show is opened, never saved.
+    @Published private(set) var alwaysAudition = false
+    /// Switches of `alwaysAudition` not answered yet: until then an earlier `document` does not move it.
+    private var alwaysAuditionUnanswered = 0
     /// `showMode` is not known to have reached the engine (a send failed or is under way): the
     /// next snapshot is told it rather than taken from it.
     private var showModeUnsent = false
@@ -189,9 +223,14 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         if !touched.isEmpty { changes.send(.runtime(cues: touched, playheads: [])) }
     }
 
-    init(client: EngineClient) {
+    /// What the operator fires here waits its turn in it, with what is fired in the other workspaces.
+    let line: PressLine
+
+    init(client: EngineClient, line: PressLine = PressLine()) {
         self.client = client
+        self.line = line
         client.delegate = self
+        client.onConnected = { [weak self] in self?.standsByAgain() }
         connectionState = client.state
         stateSub = client.$state.sink { [weak self] state in
             self?.connectionState = state
@@ -229,6 +268,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         rateGauges = next
     }
 
+    /// The cue is being previewed: a press does not preview it again. One a panic is fading out can be.
+    func isPreviewing(_ id: ModelID) -> Bool { previewing.contains(id) && !previewsFading.contains(id) }
+
     /// A dropped connection leaves nothing known to be previewing (the next snapshot says what is).
     private func clearPreviewing() {
         let ticking = Set(previews.keys)
@@ -237,6 +279,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         guard !previewing.isEmpty else { return }
         let old = previewing
         previewing = []
+        previewsFading = []
+        // An audition's preview goes with it; an auditioned run keeps its state, and its mark, as a run does.
+        auditioning = auditioning.filter { !old.contains($0) || cueStates[$0]?.state.isActive == true }
         changes.send(.runtime(cues: old, playheads: []))
     }
 
@@ -245,11 +290,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// next snapshot replaces them; they claim nothing is playing).
     func clearRuntime() {
         meters.reset()
-        let live = Set(cueStates.filter { $0.value.state.isActive }.keys).union(previewing)
+        let live = Set(cueStates.filter { $0.value.state.isActive }.keys).union(previewing).union(tailing)
         let ticking = Set(progress.keys).union(previews.keys)
+        tailing = []
+        tailStands = [:]
         let waiting = Set(waits.keys)
         cueStates = cueStates.filter { !$0.value.state.isActive }
         previewing = []
+        previewsFading = []
+        auditioning = []
         progress = [:]
         previews = [:]
         rateGauges = [:]
@@ -311,14 +360,129 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return heads
     }
 
-    @discardableResult
-    func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
-        await client.send { .transport(id: $0, action) }
+    /// The operator went to `list` (chose it, or a cue in it, or its window): this app's GO fires it from
+    /// now on, until the engine reports a later move of GO to another. A cart has no playhead and takes none.
+    func goTo(list id: ModelID) {
+        guard let list = model?.cueLists.first(where: { $0.id == id }), !list.isCart else { return }
+        chosenAfter = transportsSent
+        chosenAtSeq = answeredTransportSeq
+        heldActive = nil
+        if setGoList(id) { changes.send(.runtime(cues: [], playheads: [])) }
     }
 
-    /// Several actions sent together (Start Selected and the like); one result each, in order.
-    func transport(_ actions: [TransportAction]) async -> [Result<OkBody, EngineError>] {
-        await client.sendAll(actions.map { action in { .transport(id: $0, action) } })
+    private func setGoList(_ id: ModelID?) -> Bool {
+        guard goList != id else { return false }
+        goList = id
+        return true
+    }
+
+    /// Where the lists stood by in an engine run that is gone: the next one opens the show with them
+    /// (`EngineSession.rebind`). Kept until this store is connected to one that did, as engines can go one
+    /// after the other.
+    private(set) var standbyBefore: Standby?
+    /// The list this app's GO fired then.
+    private var goListBefore: ModelID?
+
+    /// The engine run is gone. Another computer's playheads are that computer's.
+    func keepStandby() {
+        guard standbyBefore == nil, !isRemote, let model else { return }
+        // The active one first, so that a show with more lists than can be named keeps it.
+        let lists = model.cueLists.filter { !$0.isCart }.map(\.id)
+        let sorted = lists.filter { $0 == activeList } + lists.filter { $0 != activeList }
+        standbyBefore = Standby(
+            playheads: sorted.prefix(Standby.maxLists).map { PlayheadEntry(list: $0, cue: playheads[$0]) },
+            activeList: activeList)
+        goListBefore = goList
+    }
+
+    /// The first state of a new run is in: it has the lists where they stood.
+    private func standsByAgain() {
+        guard standbyBefore != nil else { return }
+        standbyBefore = nil
+        if let list = goListBefore { goTo(list: list) }
+        goListBefore = nil
+    }
+
+    /// A transport message is sent and not answered yet.
+    var isAwaitingTransport: Bool { !transportsOpen.isEmpty }
+
+    /// Messages sent before the operator's choice of the GO list are still unanswered.
+    private var choiceUnsettled: Bool { transportsOpen.contains { $0 <= chosenAfter } }
+
+    /// The engine made `list` the active one in the runtime message `seq`. Whether the GO list moved.
+    private func takeActive(_ list: ModelID, seq: UInt64) -> Bool {
+        activeList = list
+        if choiceUnsettled {
+            heldActive = (list, seq)
+            return false
+        }
+        return seq > chosenAtSeq && setGoList(list)
+    }
+
+    private func beginTransport() -> Int {
+        transportsSent += 1
+        transportsOpen.insert(transportsSent)
+        return transportsSent
+    }
+
+    private func endTransport(_ sent: Int, _ result: Result<OkBody, EngineError>) {
+        transportsOpen.remove(sent)
+        if case .success(let ok) = result, case .transport(let seq)? = ok.data {
+            answeredTransportSeq = max(answeredTransportSeq, seq)
+            if sent <= chosenAfter { chosenAtSeq = max(chosenAtSeq, seq) }
+        }
+        guard let held = heldActive, !choiceUnsettled else { return }
+        heldActive = nil
+        if held.seq > chosenAtSeq, setGoList(held.list) { changes.send(.runtime(cues: [], playheads: [])) }
+    }
+
+    @discardableResult
+    func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
+        let sent = beginTransport()
+        let result = await client.send { .transport(id: $0, action) }
+        endTransport(sent, result)
+        return result
+    }
+
+    /// What one press of the operator's fires, in the order pressed (`PressLine`): the actions go together,
+    /// one result each, in order. `text`: what the engine must have taken first; false sends nothing. The
+    /// task gives nil when the press was called off.
+    @discardableResult
+    func press(
+        _ actions: [TransportAction], after text: (@MainActor () async -> Bool)? = nil
+    ) -> Task<[Result<OkBody, EngineError>]?, Never> {
+        let (answers, answer) = AsyncStream.makeStream(of: [Result<OkBody, EngineError>].self)
+        // Counted from the press, not from its turn: a list the operator goes to while it waits is a later
+        // choice than what it fires (`goTo`).
+        let sent = actions.map { _ in beginTransport() }
+        let end: (Bool) -> Void = { [self] goes in
+            guard goes else {
+                for id in sent { endTransport(id, .failure(.notConnected)) }
+                return answer.finish()
+            }
+            client.sendAllNow(actions.map { action in { .transport(id: $0, action) } }) { [self] results in
+                for (id, result) in zip(sent, results) { endTransport(id, result) }
+                answer.yield(results)
+                answer.finish()
+            }
+        }
+        if actions.contains(where: \.stopsEverything) {
+            line.stop(in: self)
+            end(true)
+        } else {
+            line.add(in: self, movesPlayhead: actions.allSatisfy(\.movesPlayhead), after: text, end: end)
+        }
+        return Task {
+            for await results in answers { return results }
+            return nil
+        }
+    }
+
+    /// `press` for one action.
+    @discardableResult
+    func press(_ action: TransportAction) -> Task<Result<OkBody, EngineError>?, Never> {
+        let answers = press([action])
+        return Task { await answers.value?.first }
     }
 
     func go(list: ModelID) async -> Result<OkBody, EngineError> { await transport(.go(list: list)) }
@@ -424,6 +588,65 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return span
     }
 
+    // MARK: Collaboration (NET-06)
+
+    /// Who may join this show from other computers, as the engine last said; nil: it has not said, or the
+    /// show is another computer's.
+    @Published private(set) var collaboration: CollaborationState?
+    /// This show is another computer's, as this one has joined it; nil: ours, or not heard of yet.
+    @Published private(set) var remote: RemoteShowState?
+    /// The show is another computer's, known from the moment it is joined: nothing may be done in it
+    /// before its first `remote_show` says what.
+    private(set) var joined = false
+    /// What may be done in another computer's show has changed (its rights, its link or its Show Mode).
+    /// Sent once the store holds the new values.
+    let rightsChanged = PassthroughSubject<Void, Never>()
+    /// Why something the operator asked for in another computer's show was not done, in words for the
+    /// window to say.
+    let refused = PassthroughSubject<RemoteRefusal, Never>()
+
+    /// The show is another computer's. Its requests wait as long as the engine's link to that computer
+    /// does: a slow one is no sign that our engine is gone.
+    func markJoined() {
+        joined = true
+        client.waitsForAnotherComputer = true
+    }
+
+    /// Our engine is gone, and the link it kept with it: nothing is allowed in another computer's show, and
+    /// what is shown is old, until it has been joined again and says otherwise.
+    func loseLink() {
+        guard let now = remote, now.link == .connected else { return }
+        remote = RemoteShowState(host: now.host, address: now.address, rights: now.rights, link: .retrying)
+        rightsChanged.send()
+    }
+
+    /// The answer to what only the show computer may do.
+    private static let hostOnly: Result<OkBody, EngineError> = .failure(.engine(code: .hostOnly, message: ""))
+
+    /// Asks who may join; later changes come by themselves.
+    func refreshCollaboration() async -> EngineError? {
+        switch await client.send({ .request(id: $0, .collaboration) }) {
+        case .success(let ok):
+            if case .collaboration(let state)? = ok.data { collaboration = state }
+            return nil
+        case .failure(let e): return e
+        }
+    }
+
+    /// Lets other computers join this show, or lets all of them go.
+    func setSharing(_ on: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setSharing(on: on)) }
+    }
+
+    func setGuestRights(_ key: String, _ rights: CollabRights) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setGuestRights(key: key, rights: rights)) }
+    }
+
+    /// Lets the computer go; it needs a code to come back.
+    func forgetGuest(_ key: String) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .forgetGuest(key: key)) }
+    }
+
     /// The pre-show check (SM-06): one report of what would keep the show from running.
     func preshowCheck() async -> Result<PreshowReport, EngineError> {
         switch await client.send({ .request(id: $0, .preshowCheck) }) {
@@ -439,6 +662,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The task's value is the engine's answer (tests wait on it).
     @discardableResult
     func setShowMode(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        // Another computer's show enters and leaves Show Mode there.
+        if refuses(isRemote ? .hostOnly : nil) { return Task { Self.hostOnly } }
         showMode = on
         showModeUnsent = true
         return Task { await sendShowMode() }
@@ -447,6 +672,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Turns the live fade preview on or off; the engine answers with its `document`, whose word stands.
     @discardableResult
     func setLiveFadePreview(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        if refuses(isRemote ? .hostOnly : nil) { return Task { Self.hostOnly } }
         liveFadePreview = on
         return Task { [client] in
             let result = await client.send { .request(id: $0, .setLiveFadePreview(on: on)) }
@@ -454,6 +680,26 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 engineLog.error(
                     "Live fade preview was not told to the engine: \(String(describing: e), privacy: .public)")
                 if self.liveFadePreview == on { self.liveFadePreview = self.document?.liveFadePreview ?? false }
+            }
+            return result
+        }
+    }
+
+    /// Turns always audition on or off. The button and the footer follow at once, and so does what GO sends;
+    /// a switch the engine did not take goes back to what the engine holds.
+    @discardableResult
+    func setAlwaysAudition(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        alwaysAudition = on
+        alwaysAuditionUnanswered += 1
+        return Task { [client] in
+            let result = await client.send { .request(id: $0, .setAlwaysAudition(on: on)) }
+            self.alwaysAuditionUnanswered -= 1
+            if case .failure(let e) = result {
+                engineLog.error(
+                    "Always audition was not told to the engine: \(String(describing: e), privacy: .public)")
+                if self.alwaysAuditionUnanswered == 0 {
+                    self.alwaysAudition = self.document?.alwaysAudition ?? false
+                }
             }
             return result
         }
@@ -477,6 +723,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// Asks the engine for its MIDI device lists; later changes come by themselves.
     func refreshMidiDevices() async {
+        // On another computer's show the answer would be this Mac's devices, which that show never reads.
+        guard !isRemote else { return }
         if case .success(let ok) = await client.send({ .request(id: $0, .listMidiDevices) }),
             case .midiDevices(let inputs, let outputs)? = ok.data
         {
@@ -486,6 +734,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// CT-02: asks for the audio input devices and the microphone access.
     func refreshInputDevices() async {
+        guard !isRemote else { return }  // as `refreshMidiDevices`
         if case .success(let ok) = await client.send({ .request(id: $0, .listInputDevices) }),
             case .inputDevices(let devices, let access)? = ok.data
         {
@@ -538,6 +787,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// or a send failed) is sent again; otherwise the engine's mode is taken (the app restarted
     /// while the engine kept the workspace in Show Mode).
     private func reconcileShowMode(engine: Bool) {
+        // Another computer's show has that computer's mode, never one kept here.
+        if isRemote {
+            showModeUnsent = false
+            if showMode != engine { showMode = engine }
+            return
+        }
         if showModeUnsent || (showMode && !engine) {
             if showMode != engine { Task { _ = await sendShowMode() } } else { showModeUnsent = false }
         } else if showMode != engine {
@@ -610,7 +865,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @discardableResult
     func receive(_ message: ServerMessage) -> ApplyOutcome {
         switch message {
-        case .welcome(_, let snapshot):
+        case .welcome(_, let snapshot, let catalogue):
+            effects = catalogue
             // A new connection may be a new engine run, whose records count from 1 again; a same-run
             // resync (`snapshot`) keeps the number, or the first entry after it could not show a gap.
             logSeq = 0
@@ -626,8 +882,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             let engineChanged = d.showMode != (document?.showMode ?? false)
             document = d
             if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
+            if alwaysAuditionUnanswered == 0, d.alwaysAudition != alwaysAudition { alwaysAudition = d.alwaysAudition }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
+            if engineChanged, isRemote { rightsChanged.send() }
         case .progress(let items, let w, let moved):
             let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })
             if patchLevels != livePatchLevels { livePatchLevels = patchLevels }
@@ -645,6 +903,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             // nothing once all is quiet, so an item taken for an ended cue would never be cleared.
             let live = shown.filter { item in cueStates[item.cue].map { Self.keepsProgress($0.state) } ?? true }
             progress = Dictionary(live.map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
+            // A cue that has ended can leave the progress before the engine says that it ended.
+            for (cue, stood) in old where progress[cue] == nil { tailStands[cue] = stood }
             let oldLoaded = loadedAt
             loadedAt = Dictionary(
                 shown.compactMap { item in
@@ -706,6 +966,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
+        case .collaboration(let state):
+            collaboration = state
+        case .remoteShow(let state):
+            markJoined()
+            guard state != remote else { break }
+            remote = state
+            rightsChanged.send()
         }
         return .applied
     }
@@ -717,6 +984,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         runtimeSeq = s.runtimeSeq
         cueStates = Dictionary(
             s.cueStates.map { ($0.cue, CueRunState(state: $0.state, reason: $0.reason)) }, uniquingKeysWith: { $1 })
+        // Where a cue already ringing stood is not in a snapshot: its row shows its duration, tinted.
+        tailing = Set(s.cueStates.filter { $0.tailing == true }.map(\.cue))
+        tailStands = tailStands.filter { !(cueStates[$0.key].map { Self.keepsProgress($0.state) } ?? false) }
         problems = Dictionary(s.problems.map { ($0.cue, $0.problems) }, uniquingKeysWith: { $1 })
         groupWarnings = Set(s.groupWarnings)
         // The engine reports them again after a snapshot.
@@ -726,7 +996,16 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         movesInFlight = [:]
         answeredSeq = [:]
         settleAt = [:]
+        // A snapshot that says what the engine last said (a resync) leaves the operator on the list they chose.
+        let active = s.activeList ?? s.workspace.mainList
+        if active != activeList || goList.map(s.workspace.isList) != true { goList = active }
+        activeList = active
+        answeredTransportSeq = 0
+        chosenAtSeq = 0
+        heldActive = nil
         previewing = Set(s.previewing)
+        previewsFading = Set(s.previewsFading ?? [])
+        auditioning = Set(s.auditioning ?? [])
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
         mediaDurations = Dictionary((s.mediaDurations ?? []).map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
@@ -749,7 +1028,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         status = nil
         reconcileShowMode(engine: s.document.showMode)
         liveFadePreview = s.document.liveFadePreview
+        if alwaysAuditionUnanswered == 0 { alwaysAudition = s.document.alwaysAudition }
         changes.send(.reset)
+        if isRemote { rightsChanged.send() }
     }
 
     private func applyModelChange(revision rev: UInt64, upserts: [Upsert], deletes: [Delete]) -> ApplyOutcome {
@@ -788,8 +1069,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 } else {
                     m.cueLists[li].cues.insert(cue, at: min(max(index, 0), m.cueLists[li].cues.count))
                 }
-            case .cueList(let id, let name, let number, let index, let timecode, let cart):
-                var list = CueList(id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart)
+            case .cueList(let id, let name, let number, let index, let timecode, let cart, let settings):
+                var list = CueList(
+                    id: id, name: name, number: number, cues: [], timecode: timecode, cart: cart, settings: settings)
                 if let old = m.cueLists.firstIndex(where: { $0.id == id }) {
                     list.cues = m.cueLists.remove(at: old).cues
                 }
@@ -818,6 +1100,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .unknown: return .gap
             }
         }
+        // The active list is gone: GO is on the main list then, as the engine has it, and says nothing.
+        if let gone = activeList, !m.isList(gone) { activeList = m.mainList }
+        if let gone = goList, !m.isList(gone) { goList = activeList }
         model = m
         revision = rev
         changes.send(.model(upserts: upserts, deletes: deletes))
@@ -885,19 +1170,26 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var progressEnded = Set<ModelID>()
         var waitsEnded = Set<ModelID>()
         var noticed = false
+        var goMoved = false
         for change in changes {
             switch change {
-            case .cueState(let cue, let state, let reason):
+            case .cueState(let cue, let state, let reason, let rings):
                 cueStates[cue] = CueRunState(state: state, reason: reason)
                 cues.insert(cue)
+                if rings == true {
+                    tailing.insert(cue)
+                } else {
+                    tailing.remove(cue)
+                }
+                if Self.keepsProgress(state) { tailStands[cue] = nil }
                 // A paused or stopping cue keeps its (frozen or elapsed) progress: the engine still
                 // reports it, and dropping it here would only have the next `progress` put it back.
                 if state != .loaded, loadedAt[cue] != nil {
                     loadedAt[cue] = nil
                     progressEnded.insert(cue)
                 }
-                if !Self.keepsProgress(state), progress[cue] != nil {
-                    progress[cue] = nil
+                if !Self.keepsProgress(state), let stood = progress.removeValue(forKey: cue) {
+                    tailStands[cue] = stood
                     progressEnded.insert(cue)
                 }
                 // Stop, Reset and Panic end the countdowns with the run (no last `progress` comes).
@@ -911,8 +1203,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .groupWarning(let group, let on):
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
-            case .playhead(let list, let cue):
+            case .playhead(let list, let cue, let active):
                 engineHeads[list] = cue
+                if active, takeActive(list, seq: seq) { goMoved = true }
                 // While a move is unanswered, or answered with its echo still to come, the head shown
                 // ahead stays (an earlier move's echo must not pull it back); the settle reconciles.
                 if movesInFlight[list] == nil, settleAt[list] == nil {
@@ -920,7 +1213,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                     if let cue { heads.insert(cue) }
                     playheads[list] = cue
                 }
-            case .preview(let cue, let active):
+            case .preview(let cue, let active, let fading):
+                if active, fading { previewsFading.insert(cue) } else { previewsFading.remove(cue) }
                 if active { previewing.insert(cue) } else { previewing.remove(cue) }
                 cues.insert(cue)
                 // The preview's line and count go with it (its fading voice may still be reported).
@@ -936,6 +1230,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 cues.insert(group)
             case .goProtection(let active):
                 goProtected = active
+            case .auditioning(let cue, let active):
+                if active { auditioning.insert(cue) } else { auditioning.remove(cue) }
+                cues.insert(cue)
             case .warning(let w):
                 // A GO inside the protection time is the protection working, not a fault: the GO
                 // button flashes instead of a warning being listed.
@@ -989,7 +1286,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             }
             if runtimeWarnings.count != before { noticed = true }
         }
-        if !cues.isEmpty || !heads.isEmpty { self.changes.send(.runtime(cues: cues, playheads: heads)) }
+        if !cues.isEmpty || !heads.isEmpty || goMoved {
+            self.changes.send(.runtime(cues: cues, playheads: heads))
+        }
         if !progressEnded.isEmpty { self.changes.send(.progress(progressEnded)) }
         if !waitsEnded.isEmpty { self.changes.send(.waits(waitsEnded)) }
         if noticed { self.changes.send(.notices) }
@@ -1014,11 +1313,12 @@ extension WorkspaceStore {
     /// Whether any of `cues` (all cues when nil) is held paused: Resume has something to resume.
     func anyPaused(in cues: [ModelID]? = nil) -> Bool { states(of: cues).contains(.paused) }
 
-    /// Whether any of `cues` (all cues when nil) is live, or one of them is previewing: Stop and
+    /// Whether any of `cues` (all cues when nil) is live, previewing or still ringing: Stop and
     /// Panic have something to end.
     func anyActive(in cues: [ModelID]? = nil) -> Bool {
         let previews = cues.map { previewing.intersection($0) } ?? previewing
-        return states(of: cues).contains { $0.isActive } || !previews.isEmpty
+        let tails = cues.map { tailing.intersection($0) } ?? tailing
+        return states(of: cues).contains { $0.isActive } || !previews.isEmpty || !tails.isEmpty
     }
 
     private func states(of cues: [ModelID]?) -> [WireCueState] {

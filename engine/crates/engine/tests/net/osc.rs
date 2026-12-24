@@ -25,6 +25,7 @@ use openlab_core::protocol::{
     ClientMessage, DocumentState, OkBody, Outcome, Request, RequestId, RuntimeChange,
     ServerMessage, Snapshot, TransportAction, Upsert, WireCueState,
 };
+use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
     Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
@@ -35,6 +36,7 @@ use openlab_engine::net::{
     OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
 use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
+use openlab_engine::stage::StageHostConfig;
 use rosc::{OscMessage, OscType};
 use serde_json::{Value, json};
 use tokio::net::{TcpStream, UdpSocket};
@@ -185,17 +187,27 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
         workspace: ws.clone(),
         cue_states: vec![],
         problems: vec![],
         group_warnings: vec![],
-        playheads: vec![],
+        // Every list has an entry, as in the engine's.
+        playheads: (ws.cue_lists.iter())
+            .map(|l| openlab_core::protocol::PlayheadEntry {
+                list: l.id,
+                cue: None,
+            })
+            .collect(),
+        active_list: None,
         previewing: vec![],
+        previews_fading: Vec::new(),
         played: vec![],
         playlist_next: vec![],
         warnings: vec![],
         media_durations: vec![],
+        auditioning: Vec::new(),
     }
 }
 
@@ -232,6 +244,8 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    from_template: false,
+                    host: None,
                 };
                 let mut workspaces = vec![info(DOC, &ws)];
                 if let Some(second) = c.second.lock().unwrap().as_ref() {
@@ -274,7 +288,9 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 c.answer_or_hold(&c.hold_second, reply, answer);
                 c.changed.notify_one();
             }
-            Inbox::Client { message, reply } | Inbox::Conn { message, reply, .. } => {
+            Inbox::Client { message, reply }
+            | Inbox::Conn { message, reply, .. }
+            | Inbox::Osc { message, reply, .. } => {
                 c.seen.lock().unwrap().push(message.clone());
                 match message {
                     ClientMessage::Request {
@@ -347,6 +363,8 @@ impl Out {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
+                host: None,
             }],
         };
         tx.try_send(Outgoing::all(list)).unwrap();
@@ -686,7 +704,10 @@ fn ws_id() -> String {
 fn go() -> ClientMessage {
     ClientMessage::Transport {
         id: RequestId(0),
-        action: TransportAction::Go { list: list_id() },
+        action: TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        },
     }
 }
 
@@ -742,7 +763,10 @@ async fn go_over_udp_reaches_control() {
         inputs[2],
         ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }
     );
 }
@@ -961,6 +985,62 @@ async fn tcp_replies_are_slip_framed_on_the_same_connection() {
     assert_eq!(body(&reply)["data"], "Opening");
 }
 
+/// Heavy queries wait behind the rest of what has arrived: of one read, the message after them
+/// is answered first and the GO after that carried out, and then each of them is answered.
+#[tokio::test]
+async fn heavy_queries_are_answered_after_the_input_behind_them() {
+    let f = fixture(test_workspace()).await;
+    let mut t = f.tcp().await;
+    let mut read = Vec::new();
+    for addr in ["/cueLists", "/cue/*/name", "/cue/1/name", "/go"] {
+        read.extend(slip_encode(&encode_message(&msg(addr, vec![])).unwrap()));
+    }
+    t.write(&read).await;
+    let mut order: Vec<String> = Vec::new();
+    while order.last().is_none_or(|a| a != "/reply/cue/*/name") {
+        order.push(t.recv().await.unwrap().addr);
+    }
+    order.dedup();
+    assert_eq!(
+        order,
+        ["/reply/cue/1/name", "/reply/cueLists", "/reply/cue/*/name"]
+    );
+    f.control
+        .wait_seen("/go", |seen| seen.iter().any(is_input))
+        .await;
+}
+
+/// A client that asks and ends its side of the connection at once, as a script does, still gets
+/// each answer, and then the connection ends.
+#[tokio::test]
+async fn a_client_that_half_closes_after_its_queries_gets_the_answers() {
+    // Held until the queries and the close behind them are both in.
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
+    let mut t = f.tcp().await;
+    let mut read = Vec::new();
+    for addr in ["/cueLists", "/runningCues", "/cue/*/name"] {
+        read.extend(slip_encode(&encode_message(&msg(addr, vec![])).unwrap()));
+    }
+    t.write(&read).await;
+    socket2::SockRef::from(&t.stream)
+        .shutdown(std::net::Shutdown::Write)
+        .unwrap();
+    f.wait_stats("the read and the close held", |s| s.held_inputs == 2)
+        .await;
+    f.control.release();
+    let mut order: Vec<String> = Vec::new();
+    while let Some(m) = t.recv().await {
+        order.push(m.addr);
+    }
+    order.dedup();
+    assert_eq!(
+        order,
+        ["/reply/cueLists", "/reply/runningCues", "/reply/cue/*/name"]
+    );
+    f.wait_stats("the connection gone", |s| s.tcp_connections == 0)
+        .await;
+}
+
 #[tokio::test]
 async fn slip_frames_split_across_reads_and_joined_in_one_read() {
     let f = fixture(test_workspace()).await;
@@ -1054,6 +1134,7 @@ async fn disconnect_frees_the_session() {
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1110,6 +1191,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -1129,6 +1211,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -1139,6 +1222,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: None,
+                active: true,
             }],
         })
         .await
@@ -1156,6 +1240,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(2),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1183,6 +1268,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(2),
                 state: WireCueState::Idle,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1205,6 +1291,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1237,6 +1324,7 @@ async fn updates_go_to_the_ip_on_the_reply_port_whatever_port_the_subscriber_sen
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -1258,6 +1346,7 @@ async fn updates_over_tcp_arrive_on_that_connection_only() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -1593,6 +1682,7 @@ async fn updates_to_a_subscriber_are_not_held_to_the_byte_budget_of_a_stranger()
                         WireCueState::Running
                     },
                     reason: None,
+                    tailing: false,
                 }],
             })
             .await
@@ -1757,6 +1847,15 @@ impl RealLoop {
 
     /// As [`RealLoop::start`], with an application folder in `dir` (what Save As and Open need).
     async fn start_in(ws: Workspace, dir: Option<&std::path::Path>) -> Self {
+        Self::start_on(ws, dir, None).await
+    }
+
+    /// As [`RealLoop::start_in`], with `stage` for the show's stage host and the auditions'.
+    async fn start_on(
+        ws: Workspace,
+        dir: Option<&std::path::Path>,
+        stage: Option<StageHostConfig>,
+    ) -> Self {
         let (ctl, mixer) = Mixer::new(show::mixer_config()).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
@@ -1781,6 +1880,7 @@ impl RealLoop {
         config.app_dirs = dir.map(|d| openlab_engine::persist::AppDirs::new(d.join("support")));
         // As the engine does: the control loop opens the workspaces' own ports.
         config.osc = server.osc_server();
+        config.stage_host = stage;
         let control = Control::new(
             ws.clone(),
             ctl,
@@ -1810,6 +1910,25 @@ impl RealLoop {
             request,
         })
         .await;
+    }
+
+    /// The show as a client that connects now gets it.
+    async fn snapshot(&self) -> Snapshot {
+        let (tx, mut rx) = openlab_engine::control::reply_channel();
+        let message = ClientMessage::Request {
+            id: RequestId(9),
+            request: Request::Snapshot,
+        };
+        self.inbox
+            .send(Inbox::Client { message, reply: tx })
+            .unwrap();
+        loop {
+            if let ServerMessage::Snapshot { snapshot } =
+                guard("a snapshot", rx.recv()).await.unwrap()
+            {
+                return *snapshot;
+            }
+        }
     }
 
     /// Sends an app message to the control loop and returns what its `ok` result carries.
@@ -1894,6 +2013,7 @@ impl RealLoop {
                 request: Request::Open {
                     path: path.to_string_lossy().into_owned(),
                     recovery: None,
+                    standby: None,
                 },
             })
             .await;
@@ -2087,6 +2207,226 @@ async fn a_custom_address_the_app_sets_fires_go_over_the_wire_and_undo_puts_the_
     real.stop();
 }
 
+/// Flow "Audition GO on the OSC page: set it, use it, it auditions", in the real control loop: the
+/// address an app sets for the row starts the cue as an audition, never in the show.
+#[tokio::test]
+async fn a_custom_audition_go_address_auditions_over_the_wire() {
+    use openlab_core::{Command, OscControlAction, WorkspaceSetting};
+    let mut ws = test_workspace();
+    ws.cue_lists[0]
+        .cues
+        .insert(0, cue(3, CueKind::Wait { duration: 600.0 }));
+    let first = ws.cue_lists[0].cues[0].id;
+    let real = RealLoop::start(ws).await;
+    real.edit(Some(Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::OscControl {
+            action: OscControlAction::AuditionGo,
+            address: Some("/my/try".into()),
+        },
+    }))
+    .await;
+    // Sent until the OSC side has the edit; once taken, the playhead is past the cue.
+    let seen = loop {
+        real.send(msg("/my/try", vec![])).await;
+        let seen = real.snapshot().await;
+        if !seen.auditioning.is_empty() {
+            break seen;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(seen.auditioning[0], first);
+    assert!(seen.played.is_empty(), "started in the show");
+    real.stop();
+}
+
+/// Flow 15, "Always audition ... OSC `/go` plays in the house", in the real control loop: a remote
+/// turns always audition on, is told and reads it back, and its `/go` still starts the cue in the
+/// show; `/auditionGo` tries the next one beside it, which `isAuditioning` says of the cue, and
+/// `isChildAuditioning` of its group and list.
+#[tokio::test]
+async fn always_audition_over_osc_leaves_go_in_the_show_and_audition_go_tries_a_cue() {
+    let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
+    let group = CueKind::Group {
+        mode: GroupMode::StartFirstAndEnter,
+        children: vec![wait(23)],
+    };
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues = vec![wait(21), wait(22), cue(30, group)];
+    let list = ws.cue_lists[0].id;
+    let ws_id = ws.id.to_string().to_uppercase();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    real.send(msg("/alwaysAudition", vec![])).await;
+    let read = real.recv_at("/reply/alwaysAudition").await;
+    assert_eq!(body(&read)["data"], false);
+    real.send(msg("/alwaysAudition", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/alwaysAudition"))
+        .await;
+    assert!(real.snapshot().await.document.always_audition);
+
+    real.send(msg("/go", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(21)))
+        .await;
+    let seen = real.snapshot().await;
+    assert!(seen.auditioning.is_empty(), "OSC GO auditioned");
+    assert_eq!(seen.played, [id(21)]);
+
+    real.send(msg("/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(22)))
+        .await;
+    let seen = real.snapshot().await;
+    assert_eq!(seen.auditioning, [id(22)]);
+    assert_eq!(seen.played, [id(21)], "the audition ran in the show");
+    assert_eq!(real.read("21", "isAuditioning").await["data"], false);
+    assert_eq!(real.read("22", "isAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], false);
+
+    // A cue inside a group: started where it is, the playhead stays.
+    real.send(msg("/cue/23/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isAuditioning").await["data"], false);
+    assert_eq!(
+        real.read("21", "isChildAuditioning").await["status"],
+        "error"
+    );
+    let of_list = format!(
+        "/cue_id/{}/isChildAuditioning",
+        list.to_string().to_uppercase()
+    );
+    real.send(msg(&of_list, vec![])).await;
+    let read = real.recv_at(&format!("/reply{of_list}")).await;
+    assert_eq!(body(&read)["data"], true);
+    // Stopped, it is over for OSC too.
+    real.send(msg("/stop", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("23", "isAuditioning").await["data"], false);
+    real.stop();
+}
+
+/// A Start cue aimed at a cue list, auditioned over OSC, auditions the cue its GO starts there; so
+/// does an audition GO by the list's number. Nothing of it runs in the show, and OSC says of the list
+/// that a cue inside it auditions.
+#[tokio::test]
+async fn an_audition_over_osc_of_a_cue_aimed_at_a_list_auditions_the_list() {
+    let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
+    let mut ws = test_workspace();
+    let mut other = ws.cue_lists[0].clone();
+    other.id = openlab_core::CueListId(uuid::Uuid::from_u128(0x11_0000));
+    (other.number, other.cues) = (Some("E".into()), vec![wait(51), wait(52)]);
+    let target = Some(other.id.as_target());
+    ws.cue_lists[0].cues = vec![cue(21, CueKind::Start { target })];
+    let list = other.id.to_string().to_uppercase();
+    ws.cue_lists.push(other);
+    let ws_id = ws.id.to_string().to_uppercase();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let inside = format!("/cue_id/{list}/isChildAuditioning");
+    for (address, started) in [("/cue/21/auditionGo", 51), ("/auditionGo/E", 52)] {
+        real.send(msg(address, vec![])).await;
+        real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(started)))
+            .await;
+        let seen = real.snapshot().await;
+        assert!(seen.auditioning.contains(&id(started)), "{address}");
+        assert!(seen.played.is_empty(), "{address} ran in the show");
+        real.send(msg(&inside, vec![])).await;
+        let read = real.recv_at(&format!("/reply{inside}")).await;
+        assert_eq!(body(&read)["data"], true, "{address}");
+    }
+    real.stop();
+}
+
+/// A stand-in stage host that says whether it has video output and answers pings.
+fn stage_host(video: bool) -> StageHostConfig {
+    let hello = encode(&FromStage::Hello {
+        version: LINK_VERSION,
+        pid: 7,
+        video,
+        effects: false,
+        memory: None,
+    })
+    .unwrap();
+    let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    '{"type":"hello"'*) printf '%s\n' "$1" ;;
+    '{"type":"ping"'*) seq=${line#*'"seq":'}; printf '{"type":"pong","seq":%s\n' "$seq" ;;
+    '{"type":"quit"'*) exit 0 ;;
+  esac
+done
+"#;
+    let mut host = StageHostConfig::new(crate::show::process::shell());
+    host.args = ["-c", script, "sh", hello.trim_end()]
+        .map(str::to_owned)
+        .to_vec();
+    host
+}
+
+/// The audition windows over OSC, from the control loop through the OSC side's own feed: a toggle
+/// opens the window of every stage, which a listener is told and a read says, and the next closes
+/// them; an app that closes them is heard of too. With no video output, or no stage host at all, a
+/// remote is told why nothing opens.
+#[tokio::test]
+async fn the_audition_windows_are_read_and_switched_over_the_wire() {
+    let mut ws = test_workspace();
+    ws.stages = [0xF1, 0xF2]
+        .map(|n| {
+            let id = openlab_core::StageId(uuid::Uuid::from_u128(n));
+            openlab_core::Stage::new(id, "Stage", 640, 360)
+        })
+        .to_vec();
+    let ws_id = ws.id.to_string().to_uppercase();
+    let changed = format!("/update/workspace/{ws_id}/auditionMonitors");
+    let real = RealLoop::start_on(ws.clone(), None, Some(stage_host(true))).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let read = async || {
+        real.send(msg("/auditionMonitors", vec![])).await;
+        body(&real.recv_at("/reply/auditionMonitors").await)["data"].clone()
+    };
+    assert_eq!(read().await, false);
+    // Refused until the stage host has said that it has video output; a refusal may be lost to the
+    // peer's reply budget, so the message is sent again after a while.
+    guard("the windows to open", async {
+        loop {
+            real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+                .await;
+            let told = real.recv_at(&changed);
+            if (tokio::time::timeout(Duration::from_millis(200), told).await).is_ok() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert_eq!(read().await, true);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, true);
+    real.ask(Request::SetAuditionWindows {
+        open: false,
+        every: false,
+    })
+    .await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.stop();
+
+    for stage in [Some(stage_host(false)), None] {
+        let real = RealLoop::start_on(ws.clone(), None, stage).await;
+        real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+            .await;
+        let reply = body(&real.recv_at("/reply/auditionMonitors").await);
+        assert_eq!(reply["status"], "error");
+        assert!(reply["warning"].as_str().unwrap().contains("no video"));
+        real.stop();
+    }
+}
+
 /// Flow: live fade preview over OSC in the real control loop. The toggle turns it on and a read
 /// answers so (and the engine's own `document` says the same, which is what the app's menu item
 /// follows); an operator's switch (the app's request) is read back and told to `/updates`
@@ -2167,6 +2507,7 @@ async fn a_saved_show_goes_by_its_file_name_over_osc() {
     real.ask(Request::Open {
         path: again.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // The OSC side learns of the new doc a moment after the app's reply.
@@ -2200,6 +2541,7 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
     real.ask(Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // Names read by id on the app-wide port (this loop drops no repeats).
@@ -2257,6 +2599,7 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
     real.ask(Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // Names read by id on the app-wide port (this loop drops no repeats).
@@ -2483,7 +2826,10 @@ async fn inputs_of_one_go(f: &Fix, port: u16) -> usize {
         .await;
     let marker = ClientMessage::Transport {
         id: RequestId(0),
-        action: TransportAction::Start { cue: id(2) },
+        action: TransportAction::Start {
+            cue: id(2),
+            audition: false,
+        },
     };
     let is_marker = |m: &ClientMessage| blank_ids(vec![m.clone()]) == vec![marker.clone()];
     f.control
@@ -2554,6 +2900,7 @@ async fn a_workspace_that_moves_off_a_shared_port_to_a_held_one_is_not_reached_t
 #[tokio::test]
 async fn an_osc_client_sets_and_reads_a_duration_by_number() {
     let fade = CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(id(1)),
         duration: 5.0,
         curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -2572,6 +2919,7 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, CueKind::Wait { duration: 2.0 }),
@@ -2690,6 +3038,13 @@ async fn unanswered_requests_are_capped_and_the_rest_dropped() {
         })
         .await;
     assert!(sent <= 256, "{sent}");
+    // A stop still finds room.
+    f.udp_send(&msg("/panic", vec![])).await;
+    f.control
+        .wait_seen("the panic", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() as u64 == sent + 1
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -2723,6 +3078,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
     };
     // Same path: nothing to do. Another path: the workspace may be another one.
@@ -2966,6 +3322,8 @@ impl Fix {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    from_template: false,
+                    host: None,
                 },
                 openlab_core::protocol::WorkspaceInfo {
                     doc: DOC2,
@@ -2974,6 +3332,8 @@ impl Fix {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    from_template: false,
+                    host: None,
                 },
             ],
         };
@@ -3619,12 +3979,17 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
         cues: vec![c],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let f = fixture(ws).await;
     let go_list = |f: &Fix| -> Option<openlab_core::CueListId> {
         f.control.inputs().iter().rev().find_map(|m| match m {
             ClientMessage::Transport {
-                action: TransportAction::Go { list },
+                action:
+                    TransportAction::Go {
+                        list,
+                        audition: false,
+                    },
                 ..
             } => Some(*list),
             _ => None,
@@ -3637,6 +4002,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
             changes: vec![RuntimeChange::Playhead {
                 list: second,
                 cue: Some(id(20)),
+                active: true,
             }],
         })
         .await
@@ -3662,6 +4028,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
         })
         .await
@@ -3743,6 +4110,7 @@ async fn updates_follow_the_reply_port() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -4358,6 +4726,7 @@ async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
 #[tokio::test]
 async fn an_osc_client_sets_and_reads_a_video_cues_geometry_and_out_of_range_is_refused() {
     let video = CueKind::Video {
+        picture: Default::default(),
         media: None,
         stage: None,
         duration: None,
@@ -4421,6 +4790,7 @@ async fn an_osc_client_sets_and_reads_a_video_cues_geometry_and_out_of_range_is_
 #[tokio::test]
 async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
     let video = CueKind::Video {
+        picture: Default::default(),
         media: None,
         stage: None,
         duration: None,
@@ -4479,10 +4849,12 @@ async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
 
 /// #870 "Smooth and straight": an OSC client sets and reads a Fade cue's path smoothing
 /// (`pathSmooth`, QLab 5 manual p. 559), the same setting the Geometry tab's box shows; on a cue
-/// that is not a Fade, or with an argument that is no flag, it gets an error and nothing changes.
+/// with no path, or with an argument that is no flag, it gets an error and nothing changes. A
+/// Network cue's 2D path is set the same way.
 #[tokio::test]
-async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
+async fn an_osc_client_sets_and_reads_a_paths_smoothing() {
     let fade = CueKind::Fade {
+        picture_effects: Default::default(),
         target: None,
         duration: 5.0,
         curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -4501,16 +4873,28 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
-    let ws = workspace(vec![cue(1, fade), cue(2, CueKind::Memo)]);
+    let network = CueKind::Network {
+        destination: openlab_core::NetworkPatchId(uuid::Uuid::from_u128(9)),
+        address: "/pan".into(),
+        args: vec![],
+        send: Default::default(),
+    };
+    let ws = workspace(vec![cue(1, fade), cue(2, CueKind::Memo), cue(3, network)]);
     let real = RealLoop::start(ws.clone()).await;
     real.send(msg("/updates", vec![OscType::Int(1)])).await;
-    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(1));
-    assert_eq!(real.read("1", "pathSmooth").await["data"], json!(false));
-    real.send(msg("/cue/1/pathSmooth", vec![OscType::Int(1)]))
-        .await;
-    real.recv_at(&updated).await;
-    assert_eq!(real.read("1", "pathSmooth").await["data"], json!(true));
+    for n in [1, 3] {
+        let (number, updated) = (
+            n.to_string(),
+            format!("/update/workspace/{}/cue_id/{}", ws_id(), id(n)),
+        );
+        assert_eq!(real.read(&number, "pathSmooth").await["data"], json!(false));
+        real.send(msg(&format!("/cue/{n}/pathSmooth"), vec![OscType::Int(1)]))
+            .await;
+        real.recv_at(&updated).await;
+        assert_eq!(real.read(&number, "pathSmooth").await["data"], json!(true));
+    }
     for (number, arg) in [("1", OscType::String("yes".into())), ("2", OscType::Int(1))] {
         real.send(msg(&format!("/cue/{number}/pathSmooth"), vec![arg.clone()]))
             .await;
@@ -4530,6 +4914,7 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
 #[tokio::test]
 async fn crop_edges_sent_back_to_back_or_in_one_bundle_both_hold() {
     let video = CueKind::Video {
+        picture: Default::default(),
         media: None,
         stage: None,
         duration: None,
@@ -4622,6 +5007,108 @@ async fn an_osc_client_reads_and_writes_a_fade_or_resets_target_type_and_patch()
     real.stop();
 }
 
+/// "OSC": a cue is aimed at a cue list by the list's number or id, and reads them back; `none` or an
+/// empty id clears it, an unknown number, a refused pair or a cue without targets is an error and
+/// changes nothing, a list without a number reads empty with its id, and a peer needs Edit.
+#[tokio::test]
+async fn an_osc_client_aims_a_cue_at_a_cue_list_by_number_and_by_id() {
+    let devamp = CueKind::Devamp {
+        target: None,
+        start_next_cue: false,
+        stop_target_when_slice_ends: false,
+        devamp_mode: Default::default(),
+    };
+    let cues = vec![
+        cue(1, CueKind::Memo),
+        cue(2, CueKind::Start { target: None }),
+        cue(3, devamp),
+    ];
+    let mut ws = workspace(cues);
+    let mut list = ws.cue_lists[0].clone();
+    list.id = openlab_core::CueListId(uuid::Uuid::from_u128(0xEEE));
+    (list.name, list.number) = ("Effects".into(), Some("E".into()));
+    list.cues.clear();
+    ws.cue_lists.push(list.clone());
+    // The same number as a cue's: the cue is meant.
+    list.id = openlab_core::CueListId(uuid::Uuid::from_u128(0xFFF));
+    list.number = Some("1".into());
+    ws.cue_lists.push(list);
+    let effects = ws.cue_lists[1].id.0.to_string().to_uppercase();
+    let real = RealLoop::start(ws.clone()).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(2));
+    let text = |s: &str| OscType::String(s.into());
+    // Both addresses, and whether an update came before their answers.
+    let read = async || {
+        let (mut data, mut news) = (Vec::new(), false);
+        for field in ["cueTargetNumber", "cueTargetID"] {
+            real.send(msg(&format!("/cue/2/{field}"), vec![])).await;
+            loop {
+                let m = real.recv().await;
+                if m.addr == format!("/reply/cue/2/{field}") {
+                    data.push(body(&m)["data"].clone());
+                    break;
+                }
+                news |= m.addr == updated;
+            }
+        }
+        (data, news)
+    };
+    let now = async |number: &str, target: &str| {
+        assert_eq!(read().await.0, [json!(number), json!(target)]);
+    };
+    now("", "none").await;
+    let one = id(1).to_string().to_uppercase();
+    for (field, arg, number, target) in [
+        ("cueTargetNumber", text("E"), "E", effects.as_str()),
+        ("cueTargetID", text("none"), "", "none"),
+        ("cueTargetID", text(&effects), "E", &effects),
+        ("cueTargetID", text(""), "", "none"),
+        ("cueTargetNumber", OscType::Int(1), "1", &one),
+        ("cueTargetNumber", text("E"), "E", &effects),
+    ] {
+        real.send(msg(&format!("/cue/2/{field}"), vec![arg])).await;
+        // The cue is broken or mended with it, which is an update of its own.
+        real.recv_at(&updated).await;
+        loop {
+            let (data, news) = read().await;
+            if data == [json!(number), json!(target)] {
+                break;
+            }
+            if !news {
+                real.recv_at(&updated).await;
+            }
+        }
+    }
+    for (number, field, arg) in [
+        ("2", "cueTargetNumber", text("nobody")),
+        ("2", "cueTargetID", text("not an id")),
+        ("2", "cueTargetNumber", text("2")),
+        ("3", "cueTargetNumber", text("E")),
+        ("1", "cueTargetNumber", text("E")),
+    ] {
+        real.send(msg(&format!("/cue/{number}/{field}"), vec![arg.clone()]))
+            .await;
+        let reply = body(&real.recv_at(&format!("/reply/cue/{number}/{field}")).await);
+        assert_eq!(reply["status"], json!("error"), "{number} {field} {arg:?}");
+    }
+    now("E", &effects).await;
+    real.stop();
+
+    ws.cue_lists[1].number = None;
+    let list = ws.cue_lists[1].id.as_target();
+    ws.cue_lists[0].cues[1].kind.set_target(Some(list));
+    ws.settings.osc_access.no_passcode.edit = false;
+    let real = RealLoop::start(ws).await;
+    assert_eq!(real.read("2", "cueTargetNumber").await["data"], json!(""));
+    assert_eq!(real.read("2", "cueTargetID").await["data"], json!(effects));
+    real.send(msg("/cue/2/cueTargetNumber", vec![text("1")]))
+        .await;
+    let reply = body(&real.recv_at("/reply/cue/2/cueTargetNumber").await);
+    assert_eq!(reply["status"], json!("denied"));
+    real.stop();
+}
+
 // ---- the plain-text port (#690)
 
 /// A fixture with the plain-text port open (the OS picks it).
@@ -4665,7 +5152,10 @@ async fn a_text_datagram_acts_as_the_osc_message_to_the_osc_port() {
         blank_ids(f.control.inputs())[1],
         ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }
     );
 }
@@ -5165,7 +5655,10 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
         blank_ids(starts),
         vec![ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }]
     );
     assert!(
@@ -5308,7 +5801,11 @@ async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_wh
     let [
         ClientMessage::Command { command, .. },
         ClientMessage::Transport {
-            action: TransportAction::Start { cue },
+            action:
+                TransportAction::Start {
+                    cue,
+                    audition: false,
+                },
             ..
         },
     ] = inputs.as_slice()
@@ -5352,6 +5849,7 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
             rows: 4,
             columns: 6,
         }),
+        settings: Default::default(),
     });
     let text = openlab_core::save_show(&ws).unwrap();
     let ws = openlab_core::load_show(&text).unwrap().workspace;
@@ -5376,7 +5874,8 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     assert_eq!(real.read("C", "cartRows").await["data"], json!(4));
     assert_eq!(real.read("C", "cartColumns").await["data"], json!(6));
     assert_eq!(real.read("C", "number").await["data"], json!("C"));
-    assert_eq!(real.read("C", "armed").await["status"], json!("error"));
+    assert_eq!(real.read("C", "armed").await["data"], json!(true));
+    assert_eq!(real.read("C", "preWait").await["status"], json!("error"));
     // A pattern reaches it by its number and names it so.
     let found = real.read("C*", "cartRows").await;
     assert_eq!(found["data"], json!(4));
@@ -5392,7 +5891,7 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     for addr in [
         by_id(list_id().0, "cartRows"),
         by_id(id(2).0, "cartColumns"),
-        by_id(cart.0, "armed"),
+        by_id(cart.0, "duration"),
     ] {
         assert_eq!(ask(addr.clone()).await["status"], json!("error"), "{addr}");
     }
@@ -5455,6 +5954,7 @@ async fn osc_go_with_a_cart_first_or_after_naming_a_carts_cue_fires_the_main_lis
             cues: vec![tile],
             timecode: Default::default(),
             cart: Some(openlab_core::CartGrid::default()),
+            settings: Default::default(),
         },
     );
     let real = RealLoop::start(ws).await;
@@ -5484,5 +5984,239 @@ async fn osc_go_with_a_cart_first_or_after_naming_a_carts_cue_fires_the_main_lis
         "OSC /go after /playhead/C1 (a cart's cue) started nothing",
     )
     .await;
+    real.stop();
+}
+
+/// A list named by its number starts as its triggers start it (QLab 5 manual p. 134), its armed
+/// state is written and read as a cue's, and `/go` after it still acts on the list it acted on
+/// before. A pattern starts no list.
+#[tokio::test]
+async fn osc_start_naming_a_list_is_a_go_on_it_and_leaves_go_on_the_active_list() {
+    let mut ws = workspace(vec![
+        cue(1, CueKind::Wait { duration: 60.0 }),
+        cue(2, CueKind::Wait { duration: 60.0 }),
+    ]);
+    ws.cue_lists.push(openlab_core::CueList {
+        id: openlab_core::CueListId(uuid::Uuid::from_u128(950)),
+        name: "Effects".into(),
+        number: Some("FX".into()),
+        cues: vec![
+            cue(3, CueKind::Wait { duration: 60.0 }),
+            cue(4, CueKind::Wait { duration: 60.0 }),
+        ],
+        timecode: Default::default(),
+        cart: None,
+        settings: Default::default(),
+    });
+    let real = RealLoop::start(ws).await;
+    let running = |n: &'static str| {
+        let real = &real;
+        async move { real.read(n, "isRunning").await["data"].clone() }
+    };
+    real.send(msg("/cue/F*/start", vec![])).await;
+    real.send(msg("/cue/FX/armed", vec![OscType::Int(0)])).await;
+    until(async || real.read("FX", "armed").await["data"] == json!(false)).await;
+    real.send(msg("/cue/FX/start", vec![])).await;
+    real.send(msg("/cue/FX/armed", vec![OscType::Int(1)])).await;
+    until(async || real.read("FX", "armed").await["data"] == json!(true)).await;
+    // Neither the pattern nor the start while it was disarmed started anything.
+    assert_eq!(running("3").await, json!(false));
+    real.send(msg("/cue/FX/start", vec![])).await;
+    until(async || running("3").await == json!(true)).await;
+    real.send(msg("/go", vec![])).await;
+    until(async || running("1").await == json!(true)).await;
+    assert_eq!(
+        running("4").await,
+        json!(false),
+        "GO went to the triggered list"
+    );
+    real.stop();
+}
+
+/// Waits, within the guard, until `met` holds.
+async fn until(met: impl AsyncFn() -> bool) {
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        while !met().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "not met in time");
+}
+
+// ---- Override Controls over OSC (PB-10)
+
+/// The nine switches: the word that reads and sets each, and the word that flips it.
+const OVERRIDE_WORDS: [(&str, &str); 9] = [
+    ("midiInputEnabled", "toggleMidiInput"),
+    ("midiOutputEnabled", "toggleMidiOutput"),
+    ("mscInputEnabled", "toggleMscInput"),
+    ("mscOutputEnabled", "toggleMscOutput"),
+    ("sysexInputEnabled", "toggleSysexInput"),
+    ("sysexOutputEnabled", "toggleSysexOutput"),
+    (
+        "networkExternalOutputEnabled",
+        "toggleNetworkExternalOutput",
+    ),
+    ("timecodeInputEnabled", "toggleTimecodeInput"),
+    ("timecodeOutputEnabled", "toggleTimecodeOutput"),
+];
+
+/// What `/overrides/{word}` reads in the first workspace to answer.
+async fn override_reads(real: &RealLoop, word: &str) -> bool {
+    let addr = format!("/overrides/{word}");
+    real.send(msg(&addr, vec![])).await;
+    body(&real.recv_at(&format!("/reply{addr}")).await)["data"]
+        .as_bool()
+        .unwrap()
+}
+
+/// Asks until `/overrides/{word}` reads `want`: the control loop applies a set in its own time.
+async fn override_becomes(real: &RealLoop, word: &str, want: bool) {
+    guard(word, async {
+        while override_reads(real, word).await != want {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// Every Override Controls switch is read, set and flipped over UDP, on its own, in the real
+/// control loop; the app's requests are what OSC reads.
+#[tokio::test]
+async fn each_override_switch_is_read_set_and_flipped_over_osc() {
+    let real = RealLoop::start(test_workspace()).await;
+    for (word, toggle) in OVERRIDE_WORDS {
+        assert!(override_reads(&real, word).await, "{word}: on at start");
+        let set = format!("/overrides/{word}");
+        real.send(msg(&set, vec![OscType::Int(0)])).await;
+        override_becomes(&real, word, false).await;
+        for (other, _) in OVERRIDE_WORDS.iter().filter(|(o, _)| *o != word) {
+            assert!(
+                override_reads(&real, other).await,
+                "{word} leaves {other} alone"
+            );
+        }
+        real.send(msg(&format!("/overrides/{toggle}"), vec![]))
+            .await;
+        override_becomes(&real, word, true).await;
+    }
+    real.ask(Request::SetTimecodeInputOverride { disabled: true })
+        .await;
+    override_becomes(&real, "timecodeInputEnabled", false).await;
+    real.ask(Request::SetOutputOverrides {
+        network_disabled: true,
+        timecode_disabled: false,
+        midi: Default::default(),
+    })
+    .await;
+    override_becomes(&real, "networkExternalOutputEnabled", false).await;
+    assert!(!override_reads(&real, "timecodeInputEnabled").await);
+    real.stop();
+}
+
+/// One toggle without a workspace prefix reaches both open workspaces and flips the engine's
+/// switch once.
+#[tokio::test]
+async fn a_toggle_reaching_two_workspaces_flips_the_switch_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = RealLoop::start(test_workspace()).await;
+    let mut other = test_workspace();
+    other.id = WorkspaceId(uuid::Uuid::from_u128(0x77));
+    other.name = "other".into();
+    real.open_doc(&other, dir.path()).await;
+    guard("both workspaces to be listed", async {
+        while !real.workspace_names().await.contains(&"other".to_owned()) {}
+    })
+    .await;
+    // The second copy answers once it is ready: two replies.
+    guard("both copies to be ready", async {
+        loop {
+            real.send(msg("/overrides/midiInputEnabled", vec![])).await;
+            let first = real.recv_at("/reply/overrides/midiInputEnabled").await;
+            let second = real.recv_at("/reply/overrides/midiInputEnabled").await;
+            if body(&first)["workspace_id"] != body(&second)["workspace_id"] {
+                break;
+            }
+        }
+    })
+    .await;
+    real.send(msg("/overrides/toggleTimecodeInput", vec![]))
+        .await;
+    override_becomes(&real, "timecodeInputEnabled", false).await;
+    // Whatever else that message made has been applied by now: an app request answers after it.
+    real.ask(Request::SetStandBack { on: false }).await;
+    assert!(!override_reads(&real, "timecodeInputEnabled").await);
+    real.stop();
+}
+
+/// A remote with View reads a switch and is refused setting or flipping it; arguments that are
+/// not one flag (or, for a toggle, any at all) are an error. Neither changes anything.
+#[tokio::test]
+async fn an_override_address_needs_control_and_refuses_bad_arguments() {
+    let real = RealLoop::start(with_table(rights_table(rights(true, true, false)))).await;
+    for (addr, args) in [
+        ("/overrides/timecodeInputEnabled", vec![OscType::Int(0)]),
+        ("/overrides/toggleTimecodeInput", vec![]),
+    ] {
+        real.send(msg(addr, args)).await;
+        let reply = real.recv_at(&format!("/reply{addr}")).await;
+        assert_eq!(status(&reply), "denied", "{addr}");
+    }
+    assert!(override_reads(&real, "timecodeInputEnabled").await);
+    real.stop();
+
+    let real = RealLoop::start(with_table(rights_table(rights(true, true, true)))).await;
+    for (addr, args) in [
+        ("/overrides/midiInputEnabled", vec![text("off")]),
+        (
+            "/overrides/midiInputEnabled",
+            vec![OscType::Int(0), OscType::Int(0)],
+        ),
+        ("/overrides/toggleMidiInput", vec![OscType::Int(1)]),
+        ("/overrides/oscInputEnabled", vec![OscType::Int(0)]),
+    ] {
+        real.send(msg(addr, args.clone())).await;
+        let reply = real.recv_at(&format!("/reply{addr}")).await;
+        assert_eq!(status(&reply), "error", "{addr} {args:?}");
+    }
+    assert!(override_reads(&real, "midiInputEnabled").await);
+    real.stop();
+}
+
+/// A read or a toggle sees what an earlier message set, in the same bundle or in the datagram
+/// just before it, whether or not the control loop has applied it yet.
+#[tokio::test]
+async fn an_override_read_or_toggle_sees_the_set_sent_before_it() {
+    let real = RealLoop::start(test_workspace()).await;
+    let bundle = |content: Vec<OscMessage>| {
+        rosc::encoder::encode(&rosc::OscPacket::Bundle(rosc::OscBundle {
+            timetag: (0, 1).into(),
+            content: content.into_iter().map(rosc::OscPacket::Message).collect(),
+        }))
+        .unwrap()
+    };
+    let set_off = || msg("/overrides/mscOutputEnabled", vec![OscType::Int(0)]);
+    let bytes = bundle(vec![set_off(), msg("/overrides/toggleMscOutput", vec![])]);
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    assert!(
+        override_reads(&real, "mscOutputEnabled").await,
+        "off, then on"
+    );
+
+    let bytes = bundle(vec![set_off(), msg("/overrides/mscOutputEnabled", vec![])]);
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    let reply = real.recv_at("/reply/overrides/mscOutputEnabled").await;
+    assert_eq!(body(&reply)["data"], false);
+
+    // Datagram after datagram, with no wait.
+    for want in [true, false, true, false] {
+        real.send(msg(
+            "/overrides/mscOutputEnabled",
+            vec![OscType::Int(want.into())],
+        ))
+        .await;
+        assert_eq!(override_reads(&real, "mscOutputEnabled").await, want);
+    }
     real.stop();
 }

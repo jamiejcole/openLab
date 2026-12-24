@@ -6,7 +6,9 @@ import Foundation
 /// Controls, OSC): core's `OscControlAction`, in the page's order.
 enum OscControlAction: String, CaseIterable, Sendable {
     case go
+    case auditionGo = "audition_go"
     case previewSelected = "preview_selected"
+    case auditionPreview = "audition_preview"
     case loadSelected = "load_selected"
     case panicSelected = "panic_selected"
     case pauseResumeSelected = "pause_resume_selected"

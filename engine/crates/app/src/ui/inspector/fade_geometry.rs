@@ -21,8 +21,6 @@ use crate::ui::window::View;
 const MIDDLE: f32 = picture::MIDDLE_W + 14.0;
 const TICKS: f32 = 78.0;
 const BOX: f32 = picture::BOX;
-/// A ticked value's boxes stand out on this.
-const TICKED: egui::Color32 = egui::Color32::from_rgb(133, 130, 33);
 
 fn values(cue: &Cue) -> FadeGeometry {
     match &cue.kind {
@@ -64,7 +62,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
         }
         _ => strings::geometry_field(f),
     };
-    let fill = on.then_some(TICKED);
+    let fill = on.then_some(crate::ui::theme::TICKED);
     let response = picture::flat(ui, fill, picture::FADE_BOX_H, false, |ui| {
         typed(
             ui,
@@ -92,7 +90,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
             },
         )
     });
-    scrub::number(ui, view, chosen, &response, |kind, up| {
+    scrub::number(ui, view, chosen, (&response, &name), |kind, up| {
         let mut kind = kind.clone();
         if let CueKind::Fade { geometry, .. } = &mut kind {
             **geometry = geometry::fade_dragged(f, geometry, up);
@@ -102,7 +100,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let held = view.win.inspector.scrubbed(ui, chosen.first().id);
     let held = held.as_ref();
     let chosen = held.as_ref().map_or(chosen, Chosen::one);
@@ -129,9 +127,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             if along_path {
                 return ui.min_rect().bottom();
             }
-            let has = !chosen.many() && target(&view.doc.store, chosen.first()).is_some();
+            // With no picture to take from it does nothing, as the Mac's.
             let take = ui
-                .add_enabled_ui(free && has, |ui| {
+                .add_enabled_ui(free, |ui| {
                     ctl::Button::new(strings::TAKE_GEOMETRY)
                         .size(Size::Small)
                         .show(ui)
@@ -221,12 +219,8 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                         let locked = now.scale_locked;
                         let icon = if locked { Icon::Locked } else { Icon::Unlocked };
                         if picture::glyph(ui, icon, strings::SCALE_LOCK, locked).clicked() {
-                            edit(view, chosen, None, move |f| {
-                                f.scale_locked = !locked;
-                                if !locked {
-                                    f.scale.y = f.scale.x;
-                                }
-                            });
+                            // The lock alone: the scale the Fade moves to stays as it is.
+                            edit(view, chosen, None, move |f| f.scale_locked = !locked);
                         }
                         field(ui, view, chosen, Field::ScaleY, BOX, ticked);
                     }
@@ -281,7 +275,10 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
         return;
     };
     painter.rect_filled(rect, 0, picture::SURROUND);
-    let stage = picture::stage_size(store, target).unwrap_or((1920, 1080));
+    let Some(stage) = picture::stage_size(store, target) else {
+        picture::no_stage(&painter, rect);
+        return;
+    };
     let (area, fit) = picture::stage_area(rect, stage);
     let from = geometry::geometry(&target.kind)
         .cloned()
@@ -305,7 +302,7 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
 pub fn shown(store: &Store, cue: &Cue) -> bool {
     match &cue.kind {
         CueKind::Fade { target: aim, .. } => {
-            let none = aim.is_none_or(|id| store.cue(id).is_none());
+            let none = aim.is_none_or(|id| store.target(id).is_none());
             cue.kind.target_type().is_cue() && (none || target(store, cue).is_some())
         }
         _ => false,

@@ -48,37 +48,42 @@ extension KeyChord {
 }
 
 extension WorkspaceModel {
-    /// Every cue with a hotkey trigger that is on, with its chord (keys the app cannot match are left
-    /// out). A trigger switched off keeps its key but takes no key press and clashes with no cue.
+    /// Every cue list, cart and cue with a hotkey trigger that is on, with its chord (keys the app cannot
+    /// match are left out), the lists first as the engine starts them. A trigger switched off keeps its key
+    /// but takes no key press and clashes with none. `cue` is the list's id for a list (`isList`).
     var cueHotkeys: [(cue: ModelID, chord: KeyChord)] { hotkeys(includingOff: false) }
 
-    /// Every cue's hotkey, switched off or not: the workspace key map may not take one (the engine
-    /// refuses a cue's key there whether its trigger is on or off).
+    /// Every list's, cart's and cue's hotkey, switched off or not: the workspace key map may not take one
+    /// (the engine refuses such a key there whether its trigger is on or off).
     var storedCueHotkeys: [(cue: ModelID, chord: KeyChord)] { hotkeys(includingOff: true) }
 
     private func hotkeys(includingOff: Bool) -> [(cue: ModelID, chord: KeyChord)] {
         var out: [(ModelID, KeyChord)] = []
+        func take(_ id: ModelID, _ triggers: JSONValue?) {
+            guard let triggers, includingOff || triggers["hotkey_enabled"] != .bool(false),
+                let hk = triggers["hotkey"], hk != .null, let chord = KeyChord(hotkey: hk)
+            else { return }
+            out.append((id, chord))
+        }
         func walk(_ cues: [Cue]) {
             for c in cues {
-                if let triggers = c.raw["triggers"], includingOff || triggers["hotkey_enabled"] != .bool(false),
-                    let hk = triggers["hotkey"], hk != .null, let chord = KeyChord(hotkey: hk)
-                {
-                    out.append((c.id, chord))
-                }
+                take(c.id, c.raw["triggers"])
                 walk(c.children)
             }
         }
+        for l in cueLists { take(l.id, l.settings?["triggers"]) }
         for l in cueLists { walk(l.cues) }
         return out
     }
 }
 
-/// Which chords a cue's hotkey may take. Pure: the inspector and the loader share it.
+/// Which chords a cue's, cue list's or cart's hotkey may take. Pure: the inspector and the loader share it.
 enum HotkeyRules {
-    /// Why `chord` cannot be `cue`'s hotkey; nil if it can. Esc and Up/Down with any
+    /// Why `chord` cannot be `cue`'s hotkey (a cue's or a list's id); nil if it can. Esc and Up/Down with any
     /// modifiers are refused as in QLab 5 (left/right are fine); a key of the workspace map (a
-    /// cue-editing key included), a menu command's key and another cue's hotkey are refused so one key press never does two
-    /// things (QLab refuses keys already assigned in Workspace Settings).
+    /// cue-editing key included), a menu command's key and the hotkey of another cue, list or cart are
+    /// refused so one key press never does two things (QLab refuses keys already assigned in Workspace
+    /// Settings).
     static func validate(
         _ chord: KeyChord, for cue: ModelID, in model: WorkspaceModel, keys: TransportKeys, menuChords: Set<KeyChord>
     ) -> KeyBindError? {
@@ -88,7 +93,9 @@ enum HotkeyRules {
             return action.editKey != nil ? .editKey : .duplicate(of: action)
         }
         if menuChords.contains(chord) { return .menuKey }
-        if model.cueHotkeys.contains(where: { $0.chord == chord && $0.cue != cue }) { return .cueHotkey }
+        if let other = model.cueHotkeys.first(where: { $0.chord == chord && $0.cue != cue })?.cue {
+            return model.isList(other) ? .listHotkey : .cueHotkey
+        }
         return nil
     }
 
@@ -97,6 +104,7 @@ enum HotkeyRules {
         case .reserved: return "inspector.hotkey.reserved"
         case .duplicate: return "inspector.hotkey.transport"
         case .cueHotkey: return "inspector.hotkey.otherCue"
+        case .listHotkey: return "inspector.hotkey.otherList"
         case .menuKey: return "inspector.hotkey.menu"
         case .unsupported: return "inspector.hotkey.unsupported"
         case .editKey: return "inspector.hotkey.editKey"
@@ -105,7 +113,7 @@ enum HotkeyRules {
 
     /// Key equivalents of the menu bar except the playhead's next and previous sequence (the unmodified
     /// `=` and `-`, which the list takes only with itself focused and no text being typed; a cue hotkey
-    /// on one still fires).
+    /// on one still fires) and the audition items, whose keys are the workspace key map's own.
     @MainActor
     static func currentMenuChords() -> Set<KeyChord> { NSApp?.mainMenu.map(menuChords(in:)) ?? [] }
 
@@ -115,7 +123,9 @@ enum HotkeyRules {
         func walk(_ menu: NSMenu) {
             for item in menu.items {
                 if let sub = item.submenu { walk(sub) }
-                guard !item.keyEquivalent.isEmpty, !AppDelegate.isSequenceItem(item) else { continue }
+                guard !item.keyEquivalent.isEmpty, !AppDelegate.isSequenceItem(item),
+                    !AppDelegate.isKeyMapItem(item)
+                else { continue }
                 // macOS adds items of its own that need the fn key (Enter Full Screen is fn-F). A chord has
                 // no fn, so such an item would otherwise read as the plain key and take it from cues.
                 if item.keyEquivalentModifierMask.contains(.function) { continue }

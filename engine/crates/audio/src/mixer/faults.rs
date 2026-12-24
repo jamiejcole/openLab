@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::render::render_one;
 use super::{
-    CommandKind, Event, FinishReason, MAX_OUTPUT_CHANNELS, MAX_PATCHES, Mixer, SampleTime, Voice,
-    VoiceId,
+    AnyCommand, CommandKind, Event, FinishReason, MAX_OUTPUT_CHANNELS, MAX_PATCHES, Mixer,
+    SampleTime, Voice, VoiceId,
 };
 
 /// Faulted blocks, each blamed on the same unit (a voice, a patch, a device output, the master
@@ -124,11 +124,17 @@ pub(super) enum Stage {
 
 impl Stage {
     /// The unit a command acts on.
-    pub(super) fn of(kind: &CommandKind) -> Self {
+    pub(super) fn of(kind: &AnyCommand) -> Self {
         let on = |voice, alt, start| Stage::VoiceCommand { voice, alt, start };
+        let kind = match kind {
+            AnyCommand::Mixer(kind) => kind,
+            AnyCommand::Effects(cmd) => return on(cmd.voice(), cmd.voice(), false),
+            AnyCommand::Outputs(cmd) => return Stage::Patch(usize::from(cmd.output().patch)),
+        };
         match kind {
             CommandKind::StartVoice(s) => on(s.voice, s.voice, true),
             CommandKind::StopVoice { voice, .. }
+            | CommandKind::HushVoice { voice, .. }
             | CommandKind::Ramp { voice, .. }
             | CommandKind::RampSet { voice, .. }
             | CommandKind::Devamp { voice, .. }
@@ -138,11 +144,14 @@ impl Stage {
             | CommandKind::PauseVoice { voice } => on(*voice, *voice, false),
             CommandKind::ShapedRamp(r) => on(r.voice, r.voice, false),
             CommandKind::ResumeVoice { voice, new_id } => on(*voice, *new_id, false),
-            CommandKind::SetPatchRouting { patch, .. } | CommandKind::SnapPatch { patch } => {
-                Stage::Patch(usize::from(*patch))
-            }
+            CommandKind::SetPatchRouting { patch, .. }
+            | CommandKind::SnapPatch { patch }
+            | CommandKind::SplitOutput { patch, .. }
+            | CommandKind::ClearOutputs { patch } => Stage::Patch(usize::from(*patch)),
+            CommandKind::SilenceOutputs { .. } => Stage::Idle,
             CommandKind::RampPatch(r) => Stage::Patch(usize::from(r.patch)),
             CommandKind::SetMaster { .. } => Stage::Master,
+            CommandKind::StopShow { .. } => Stage::Idle,
         }
     }
 }
@@ -176,7 +185,8 @@ pub(crate) struct DisabledFlags {
     meters: AtomicBool,
 }
 
-// A unit past bit 63 would never be published, so a lost report of it would go unfound.
+// A unit past bit 63 would never be published, so a lost report of it would go unfound (the silent
+// patch after 64 others may be: disabled, it is as silent).
 const _: () = assert!(MAX_PATCHES <= 64 && MAX_OUTPUT_CHANNELS <= 64);
 
 impl DisabledFlags {
@@ -342,7 +352,9 @@ impl Mixer {
                 };
                 p.reset();
                 let stage = FaultStage::Patch(u16::try_from(k).unwrap_or(u16::MAX));
-                (stage, p.health.fault(block))
+                let disabled = p.health.fault(block);
+                self.reset_outputs(k);
+                (stage, disabled)
             }
             Stage::Output(o) => {
                 let Some(h) = self.out_health.get_mut(o) else {
@@ -442,6 +454,7 @@ impl Mixer {
             p.reset();
             p.health = Health::OK;
         }
+        (0..self.patches.len()).for_each(|k| self.reset_outputs(k));
         self.out_health.fill(Health::OK);
         self.master.set(1.0);
         self.master_health = Health::OK;
@@ -1027,5 +1040,103 @@ mod tests {
         assert!(m.process_guarded(&mut buf, 64));
         assert_eq!(ctl.output_meters(), vec![0.5, 0.0]);
         assert_eq!(ctl.voice_meters(), vec![(VoiceId(1), vec![0.5, 0.0])]);
+    }
+
+    /// Effects that panic or give what is not a number are taken out and reported once; their voice
+    /// plays on dry, the other one is not touched, and no block is lost. A voice that only
+    /// rang is over with them.
+    #[test]
+    fn effects_that_fault_are_taken_out_and_the_voice_plays_on_dry() {
+        use crate::effects::{EffectKind, EffectSpec, Sabotage};
+        use crate::mixer::{EffectEvent, VoiceEffects};
+        let mut eq = EffectSpec::new(EffectKind::Eq);
+        assert!(eq.set(EffectKind::Eq.param("high_pass.on").unwrap(), 1.0));
+        for (how, len) in [
+            (Sabotage::Panic, 8192),
+            (Sabotage::NotFinite, 8192),
+            (Sabotage::Panic, 640),
+            (Sabotage::NotFinite, 640),
+        ] {
+            let (mut ctl, mixer) = Mixer::new(MixerConfig::default()).unwrap();
+            for id in [1u64, 2] {
+                let (mut tx, rx) = RingBuffer::new(8192);
+                tx.push_entire_slice(&vec![0.5; if id == 1 { len } else { 8192 }])
+                    .unwrap();
+                let mut v = VoiceStart::new(VoiceId(id), rx, 1, 2);
+                v.set_crosspoint(0, id as usize - 1, 1.0);
+                if id == 1 {
+                    let fx = VoiceEffects::new(48_000, 1, &[eq]).unwrap();
+                    v.effects = Some(ctl.admit_effects(fx, 0).unwrap());
+                }
+                ctl.send(0, CommandKind::StartVoice(Box::new(v)));
+            }
+            let mut r = OfflineRenderer::new(mixer);
+            play(&mut r, 11);
+            assert_eq!(ctl.is_ringing(VoiceId(1)), len == 640);
+            r.mixer_mut().voices[0].fx.sabotage(how);
+            let mut out = vec![0.0; 2 * 1024];
+            for part in out.chunks_mut(128) {
+                assert!(r.mixer_mut().process_guarded(part, 64));
+            }
+            assert!(out.chunks(2).all(|f| f[0].is_finite() && f[1] == 0.5));
+            let dry = if len == 640 { 0.0 } else { 0.5 };
+            assert!(out.chunks(2).skip(320).all(|f| f[0] == dry));
+            let told: Vec<_> = std::iter::from_fn(|| ctl.poll_effect_event()).collect();
+            let voice = VoiceId(1);
+            assert_eq!(told[0], EffectEvent::Faulted { voice, at: 704 });
+            assert_eq!(told.len(), if len == 640 { 2 } else { 1 }, "{told:?}");
+            assert!(!ctl.is_ringing(voice));
+            assert_eq!((ctl.faults(), ctl.faulted_voices()), (0, 0));
+            assert_eq!(ctl.faulted_effects(), 1);
+        }
+    }
+
+    /// Checklist 13: a fault in the effects of one output takes out those alone; another output's
+    /// ring on, and a patch that is reset leaves none ringing.
+    #[test]
+    fn effects_of_an_output_that_fault_are_taken_out_alone() {
+        use crate::effects::{EffectKind, EffectSpec, Sabotage};
+        use crate::mixer::{EffectEvent, OutputCommand, OutputPlace, OutputSide, VoiceEffects};
+        let mut eq = EffectSpec::new(EffectKind::Eq);
+        assert!(eq.set(EffectKind::Eq.param("high_pass.on").unwrap(), 1.0));
+        let on = |patch, side| OutputPlace {
+            patch,
+            side,
+            pair: false,
+        };
+        for side in [OutputSide::Cue(0), OutputSide::Device(0)] {
+            for how in [Sabotage::Panic, Sabotage::NotFinite] {
+                let (mut ctl, mut r) = two_voices_on([0, 1]);
+                let healthy = on(1, OutputSide::Cue(1));
+                for output in [on(0, side), healthy] {
+                    let fx = VoiceEffects::new(48_000, 1, &[eq]).unwrap();
+                    let effects = Some(ctl.admit_effects(fx, 0).unwrap());
+                    ctl.send_outputs(64, OutputCommand::Replace { output, effects });
+                }
+                play(&mut r, 10);
+                let m = r.mixer_mut();
+                (m.output_mut(on(0, side)).unwrap()).sabotage(how);
+                let mut out = vec![0.0; 2 * 1024];
+                for part in out.chunks_mut(128) {
+                    assert!(r.mixer_mut().process_guarded(part, 64));
+                }
+                assert!(out.iter().all(|x| x.is_finite()));
+                assert!(out.chunks(2).skip(320).all(|f| f[0] == 0.5), "dry");
+                assert!(out.chunks(2).all(|f| f[1] < 0.4), "still through its own");
+                let told: Vec<_> = std::iter::from_fn(|| ctl.poll_effect_event()).collect();
+                let output = on(0, side);
+                assert_eq!(told, [EffectEvent::OutputFaulted { output, at: 704 }]);
+                assert_eq!((ctl.faults(), ctl.faulted_effects()), (0, 1));
+
+                // A fault of the patch itself: its gains are sent again, its effects stay.
+                r.mixer_mut().stage.panic_at = Some(Stage::Patch(1));
+                fault(&mut r);
+                r.mixer_mut().stage.panic_at = None;
+                assert!(r.mixer_mut().output_mut(healthy).is_some());
+                route(&mut ctl, 1, 1, 1.0);
+                assert_eq!(play(&mut r, 8)[0], 0.5);
+                assert!(play(&mut r, 1)[1] > 0.0);
+            }
+        }
     }
 }

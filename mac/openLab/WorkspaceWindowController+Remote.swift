@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+import Combine
+
+/// A window on another computer's show (NET-06): marked as such in its title, its strip and its footer, with
+/// what its rights leave out greyed and, when asked for all the same, refused with the reason. And, in a window
+/// on a show of ours, the question before a delete that another editor's presence makes final.
+extension WorkspaceWindowController {
+    /// Cues cannot be edited now: Show Mode, or another computer's show that does not allow it.
+    var isEditLocked: Bool { isShowMode || store.editRefusal != nil }
+
+    /// Notes and flags cannot be changed either.
+    var isNotesLocked: Bool { isShowMode || store.noteRefusal != nil }
+
+    /// The workspace's name in titles: another computer's show names that computer.
+    var titledName: String {
+        guard store.isRemote, let host = store.remote?.host else { return workspaceName }
+        return String(format: loc("collab.window.title"), workspaceName, host)
+    }
+
+    func followRemote() {
+        remoteSubs = [
+            store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.remoteChanged() } },
+            store.refused.sink { [weak self] refusal in MainActor.assumeIsolated { self?.sayRefused(refusal) } },
+        ]
+        if store.isRemote { remoteChanged() }
+    }
+
+    private func remoteChanged() {
+        guard store.isRemote else { return }
+        applyLocks()
+        if remoteStrip.isHidden {
+            remoteStrip.isHidden = false
+            syncRowSizeMinimums()
+        }
+        dropUntrueRefusals()
+        remoteStrip.show(store.remote)
+        footer.showRemote(RemoteText.rights(store.remote, showMode: store.document?.showMode == true))
+        refreshTitle()
+    }
+
+    /// Why something asked for in another computer's show was not done: on the strip (and in the list window
+    /// the keys are in), and in the show log. Never an alert: it would hold the keys of a show that runs.
+    private func sayRefused(_ refusal: RemoteRefusal) {
+        _ = store.receive(.log(.warn, refusal.text))
+        remoteStrip.showRefusal(refusal.text, code: refusal.code)
+        let keys = keyWindow()?.withHosts() ?? []
+        for open in listWindows {
+            open.showRefusal(keys.contains { $0 === open.window } ? refusal.text : "", code: refusal.code)
+        }
+    }
+
+    /// The rights or the link changed: what was refused for want of them and is not any more is no longer said.
+    private func dropUntrueRefusals() {
+        if !store.stillHolds(remoteStrip.refusalCode) { remoteStrip.showRefusal("") }
+        for open in listWindows where !store.stillHolds(open.refusalCode) { open.showRefusal("") }
+    }
+
+    /// The settings of another computer's show, its patches, stages and Show Mode are that computer's: says so.
+    /// False for a show of ours.
+    func refusesSettings() -> Bool { store.refuses(store.isRemote ? .hostOnly : nil) }
+
+    /// Notes half typed when they are locked are not sent, and not lost: they go to the notes file.
+    func keepTypedNotes() {
+        var typed: [String] = []
+        if let notes = masthead.pendingNotes(),
+            notes.text != store.model?.cue(notes.id)?.raw["notes"]?.stringValue ?? ""
+        {
+            typed.append(notes.text)
+        }
+        if let text = inspector.takePendingNotes() { typed.append(text) }
+        for text in typed {
+            let reason = "\(window?.title ?? "workspace"): locked by the show computer while typed"
+            guard let file = NotesKeeper.keep(text, reason: reason) else { continue }
+            quietNotice(String(format: loc("notes.kept.footer"), file.lastPathComponent), error: true)
+        }
+    }
+
+    // MARK: A delete nobody can undo
+
+    /// True to go on. `host`: the window of the list the delete is in (this one when nil).
+    func confirmFinalDelete(cues: Int, over host: NSWindow? = nil) async -> Bool {
+        guard finalQuestion == nil else { return false }
+        questionHost = host
+        defer { questionHost = nil }
+        // Cancel is the default: a stray key must not lose cues for good.
+        return await presentAlert(AppKitAlerts.alert(.finalDelete(cues: cues))) == .alertSecondButtonReturn
+    }
+
+    func askInSheet(_ alert: NSAlert) async -> NSApplication.ModalResponse {
+        guard let window = questionHost ?? window, window.attachedSheet == nil else { return .cancel }
+        finalQuestion = alert.window
+        let answer = await withCheckedContinuation {
+            (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
+            StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
+        }
+        finalQuestion = nil
+        return answer
+    }
+
+    /// Ends the question as its Cancel would: Show Mode has nothing over the show, and what is locked is not
+    /// deleted.
+    func endFinalQuestion() {
+        guard let sheet = finalQuestion, let host = sheet.sheetParent else { return }
+        host.endSheet(sheet, returnCode: .cancel)
+    }
+}
+
+extension AlertSpec {
+    /// Before cues go that nobody can bring back, as another person can edit the show now.
+    static func finalDelete(cues: Int) -> AlertSpec {
+        AlertSpec(
+            title: cues == 1 ? loc("collab.delete.one") : String(format: loc("collab.delete.many"), cues),
+            message: loc("collab.delete.final"), buttons: [loc("alert.cancel"), loc("collab.delete.confirm")])
+    }
+}

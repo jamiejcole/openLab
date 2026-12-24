@@ -12,6 +12,7 @@ pub const WINDOW: &str = "Window";
 pub const HELP: &str = "Help";
 
 pub const NEW: &str = "New Workspace";
+pub const NEW_FROM_TEMPLATE: &str = "New Copy of a Template\u{2026}";
 pub const NEW_FROM_QLAB: &str = "New Workspace from QLab File\u{2026}";
 pub const OPEN: &str = "Open\u{2026}";
 pub const OPEN_RECENT: &str = "Open Recent";
@@ -22,6 +23,10 @@ pub const CLOSE: &str = "Close";
 pub const CLOSE_ALL: &str = "Close All";
 pub const SAVE: &str = "Save";
 pub const SAVE_AS: &str = "Save As\u{2026}";
+pub const SAVE_AS_TEMPLATE: &str = "Save a Copy as Template\u{2026}";
+pub const TEMPLATES: &str = "Saved Templates";
+pub const TEMPLATES_NEW: &str = "Start From";
+pub const MANAGE_TEMPLATES: &str = "Organize Templates\u{2026}";
 pub const SHOW_FILES: &str = "Show Files";
 pub const COPY_MEDIA: &str = "Copy Media into Show Folder";
 pub const WORKSPACE_SETTINGS: &str = "Workspace Settings";
@@ -44,6 +49,7 @@ pub const LOAD_TO_TIME: &str = "Load to Time\u{2026}";
 pub const RENUMBER: &str = "Renumber Selected Cues\u{2026}";
 pub const DELETE_NUMBERS: &str = "Delete Numbers of Selected Cues";
 pub const LIVE_FADE_PREVIEW: &str = "Live Fade Preview";
+pub const ALWAYS_AUDITION: &str = "Always Audition";
 pub const JUMP_TO_TARGETS: &str = "Jump to Targets of Selected Cues";
 pub const FIND_MISSING: &str = "Find Missing Files\u{2026}";
 
@@ -78,6 +84,8 @@ pub const TIMECODE_STATUS: &str = "Timecode Status";
 pub const BRING_ALL: &str = "Bring All to Front";
 
 pub const ABOUT: &str = "About openLab";
+pub const CRASH_REPORTS: &str = "Show Crash Reports in Explorer";
+pub const LICENCES: &str = "Licences...";
 
 /// "New Audio Cue".
 pub fn new_cue(kind: &str) -> String {

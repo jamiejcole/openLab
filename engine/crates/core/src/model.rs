@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::cue::{
     Cue, DEFAULT_OUTPUT_MAX_DB, DEFAULT_OUTPUT_MIN_DB, Hotkey, LevelLimits, Modifiers,
 };
+use crate::effects::OutputChain;
 use crate::osc_access::OscAccess;
 
 macro_rules! id_type {
@@ -54,6 +55,11 @@ id_type!(
 id_type!(
     /// Stable audio input patch id.
     InputPatchId
+);
+id_type!(
+    /// An effect's id, its own within its chain (`effects.rs`). A Fade cue names its target's
+    /// effects by it.
+    EffectId
 );
 id_type!(
     /// Stable video stage id.
@@ -119,6 +125,9 @@ fn bool_or_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bo
 }
 
 impl Workspace {
+    /// The name of a new workspace.
+    pub const UNTITLED: &str = "Untitled";
+
     /// A new, empty workspace (WS-02): one empty cue list, one stereo patch and one network patch
     /// that sends OSC to this computer over UDP (QLab 5 manual p. 111: a new workspace starts with
     /// a network patch set up to send to itself), the defaults of docs/file-format.md section 4.
@@ -135,10 +144,11 @@ impl Workspace {
             level_db: 0.0,
             mute: false,
             polarity_inverted: false,
+            chain: Default::default(),
         };
         Self {
             id,
-            name: "Untitled".to_owned(),
+            name: Self::UNTITLED.to_owned(),
             settings: WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
@@ -174,6 +184,7 @@ impl Workspace {
                 midi_controls: crate::midi::MidiControls::default(),
                 log_midi_in: false,
                 log_midi_out: false,
+                audition: crate::AuditionOutputs::default(),
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -203,6 +214,7 @@ impl Workspace {
                 cues: Vec::new(),
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         }
     }
@@ -222,6 +234,19 @@ impl Workspace {
     /// Finds a cue by id in any list, at any group depth.
     pub fn find_cue(&self, id: CueId) -> Option<&Cue> {
         self.cues().find(|cue| cue.id == id)
+    }
+
+    /// What the target id `id` names: a cue, else the cue list or cart whose id it is (QLab 5 manual
+    /// p. 134: a cue may target a cue list), else nothing. The one place that says so.
+    pub fn target(&self, id: CueId) -> Option<Target<'_>> {
+        Target::named(id, |id| self.find_cue(id), &self.cue_lists)
+    }
+
+    /// What a typed target number names: the first cue with it, else the list or cart with it.
+    pub fn target_numbered(&self, number: &str) -> Option<Target<'_>> {
+        let cue = self.cues().find(|c| c.number.as_deref() == Some(number));
+        let list = || (self.cue_lists.iter()).find(|l| l.number.as_deref() == Some(number));
+        cue.map(Target::Cue).or_else(|| list().map(Target::List))
     }
 
     /// [`Workspace::find_cue`], for changing the cue.
@@ -259,6 +284,65 @@ impl Workspace {
     }
 }
 
+/// What a cue's target is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target<'w> {
+    Cue(&'w Cue),
+    /// A cue list or cart.
+    List(&'w CueList),
+}
+
+impl<'w> Target<'w> {
+    /// What `id` names, `cue_of` finding a cue: the cue, else the list or cart.
+    pub(crate) fn named(
+        id: CueId,
+        cue_of: impl FnOnce(CueId) -> Option<&'w Cue>,
+        lists: &'w [CueList],
+    ) -> Option<Self> {
+        let list = || lists.iter().find(|l| l.id.as_target() == id);
+        cue_of(id).map(Self::Cue).or_else(|| list().map(Self::List))
+    }
+
+    /// The id a cue's target holds for it.
+    pub fn id(self) -> CueId {
+        match self {
+            Self::Cue(cue) => cue.id,
+            Self::List(list) => list.id.as_target(),
+        }
+    }
+
+    pub fn number(self) -> Option<&'w str> {
+        match self {
+            Self::Cue(cue) => cue.number.as_deref(),
+            Self::List(list) => list.number.as_deref(),
+        }
+    }
+
+    /// The cue; `None` for a list or cart.
+    pub fn cue(self) -> Option<&'w Cue> {
+        match self {
+            Self::Cue(cue) => Some(cue),
+            Self::List(_) => None,
+        }
+    }
+
+    /// Whether a Fade of it is one of the cues inside it: relative, and of their sound alone (a
+    /// list is faded as a Group is).
+    pub fn holds_cues(self) -> bool {
+        match self {
+            Self::Cue(cue) => matches!(cue.kind, crate::cue::CueKind::Group { .. }),
+            Self::List(_) => true,
+        }
+    }
+}
+
+impl CueListId {
+    /// The list as a cue's target holds it: targets are ids of cues, and one may be a list's.
+    pub fn as_target(self) -> CueId {
+        CueId(self.0)
+    }
+}
+
 /// A cue list with its own playhead (CL-01), or a cart (CL-04), which has none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CueList {
@@ -276,6 +360,10 @@ pub struct CueList {
     /// cue list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cart: Option<crate::cart::CartGrid>,
+    /// Its colour, flag, notes, armed state, auto-load and triggers. Left out when they are a new
+    /// list's; absent: those.
+    #[serde(default, skip_serializing_if = "crate::ListSettings::is_default")]
+    pub settings: Box<crate::ListSettings>,
 }
 
 impl CueList {
@@ -352,6 +440,7 @@ impl OutputPatch {
                 level_db: 0.0,
                 mute: false,
                 solo: false,
+                chain: OutputChain::default(),
             })
     }
 }
@@ -381,12 +470,15 @@ pub struct DeviceOutputLevel {
     pub mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
+    /// Its effects, after everything the patch sends there.
+    #[serde(flatten)]
+    pub chain: OutputChain,
 }
 
 impl DeviceOutputLevel {
-    /// 0 dB, unmuted and not soloed: what a device output not listed has.
+    /// 0 dB, unmuted, not soloed and without effects: what a device output not listed has.
     pub fn is_default(&self) -> bool {
-        self.level_db == 0.0 && !self.mute && !self.solo
+        self.level_db == 0.0 && !self.mute && !self.solo && self.chain.is_default()
     }
 }
 
@@ -399,6 +491,9 @@ pub struct PatchOutput {
     pub level_db: f64,
     pub mute: bool,
     pub polarity_inverted: bool,
+    /// Its effects, shared by every cue that plays through it.
+    #[serde(flatten)]
+    pub chain: OutputChain,
 }
 
 /// A destination for Network cues.
@@ -561,6 +656,11 @@ pub struct WorkspaceSettings {
     /// Logs, MIDI output). Absent in a file: off.
     #[serde(default)]
     pub log_midi_out: bool,
+    /// Where auditioned cues go (PB-09; QLab 5, Workspace Settings, Audition). A patch or stage it
+    /// names is in the workspace. Absent in a file: [`AuditionOutputs`](crate::AuditionOutputs)'
+    /// defaults.
+    #[serde(default, skip_serializing_if = "crate::AuditionOutputs::is_default")]
+    pub audition: crate::AuditionOutputs,
 }
 
 /// The display size of a cue list's rows or a cart's tiles: small shows the most cues, large
@@ -644,6 +744,33 @@ pub struct TransportHotkeys {
     /// (one saved before it existed) gets Option-T.
     #[serde(default = "cycle_target_type_key")]
     pub cycle_target_type: Option<Hotkey>,
+    /// Audition GO (PB-09; QLab: Option-Space). A file without it gets that key, unless a cue or
+    /// another key of its map has it (`load_show`).
+    #[serde(default = "audition_go_key")]
+    pub audition_go: Option<Hotkey>,
+    /// Audition Preview of the selected cue (QLab: Option-V); a file without it as `audition_go`.
+    #[serde(default = "audition_preview_key")]
+    pub audition_preview: Option<Hotkey>,
+}
+
+fn option_key(key: &str) -> Option<Hotkey> {
+    Some(Hotkey {
+        key: key.into(),
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    })
+}
+
+/// Option-Space, the default Audition GO key.
+fn audition_go_key() -> Option<Hotkey> {
+    option_key("space")
+}
+
+/// Option-V, the default Audition Preview key.
+fn audition_preview_key() -> Option<Hotkey> {
+    option_key("v")
 }
 
 /// Option-T, the default key that steps a Fade or Reset cue's target type.
@@ -659,7 +786,7 @@ fn cycle_target_type_key() -> Option<Hotkey> {
 
 impl TransportHotkeys {
     /// Every key with its field name (`"go"`, `"pause_all"`, ...), in declaration order.
-    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 17] {
+    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 19] {
         [
             ("go", &self.go),
             ("pause_all", &self.pause_all),
@@ -678,6 +805,8 @@ impl TransportHotkeys {
             ("cycle_continue", &self.cycle_continue),
             ("toggle_flag", &self.toggle_flag),
             ("cycle_target_type", &self.cycle_target_type),
+            ("audition_go", &self.audition_go),
+            ("audition_preview", &self.audition_preview),
         ]
     }
 
@@ -711,6 +840,8 @@ pub(crate) fn hotkey_field(name: &str) -> &'static str {
         "cycle_continue" => "settings.hotkeys.cycle_continue",
         "toggle_flag" => "settings.hotkeys.toggle_flag",
         "cycle_target_type" => "settings.hotkeys.cycle_target_type",
+        "audition_go" => "settings.hotkeys.audition_go",
+        "audition_preview" => "settings.hotkeys.audition_preview",
         _ => "settings.hotkeys",
     }
 }
@@ -748,6 +879,8 @@ impl Default for TransportHotkeys {
             cycle_continue: key("c"),
             toggle_flag: key("f"),
             cycle_target_type: cycle_target_type_key(),
+            audition_go: audition_go_key(),
+            audition_preview: audition_preview_key(),
         }
     }
 }

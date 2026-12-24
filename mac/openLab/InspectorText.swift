@@ -505,6 +505,10 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         guard let field = notification.object as? NSTextField else { return }
         if field === widthField { widthCommitted() } else if field === spacingField { spacingCommitted() }
     }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        control.endTyping(by: selector)
+    }
 }
 
 extension InspectorViewController {
@@ -516,25 +520,6 @@ extension InspectorViewController {
         let item = NSTabViewItem(identifier: "text")
         item.label = loc("inspector.tab.text")
         item.view = p.view
-        return item
-    }
-
-    /// The Video FX tab: present for a Text cue as QLab 5's is, with nothing to set yet.
-    func videoFxTab() -> NSTabViewItem {
-        let note = NSTextField(wrappingLabelWithString: loc("inspector.videoFx.none"))
-        note.textColor = .secondaryLabelColor
-        note.setAX("inspector-video-fx-note")
-        let content = NSView()
-        note.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(note)
-        NSLayoutConstraint.activate([
-            note.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
-            note.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            note.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
-        ])
-        let item = NSTabViewItem(identifier: "videoFx")
-        item.label = loc("inspector.tab.videoFx")
-        item.view = content
         return item
     }
 

@@ -8,7 +8,7 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::{
-    CueId, CueListId, InputPatchId, InputResolution, MidiPatchId, NetworkPatchId, PatchId,
+    CueId, CueListId, InputPatchId, InputResolution, Medium, MidiPatchId, NetworkPatchId, PatchId,
     SysExProblem,
 };
 
@@ -43,6 +43,17 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// Of a Fade that moves nothing; `tabs`: those of its tabs that have something to tick.
+pub fn nothing_to_fade(tabs: &[&str]) -> String {
+    let words = "Nothing is ticked to fade.";
+    let named = match tabs {
+        [] => return words.to_owned(),
+        [one] => (*one).to_owned(),
+        [most @ .., last] => format!("{} or {last}", most.join(", ")),
+    };
+    format!("{words} Tick what it is to change on its {named} tab.")
+}
+
 /// What is wrong with a cue and what to do. `kind`: the wire kind of the cue (`timecode`, `fade`,
 /// `reset`...), for the problems whose fix is on another tab for it.
 pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
@@ -59,11 +70,18 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             "{} is a kind of cue this cue cannot act on. Choose another target on the Basics tab.",
             cue(*target)
         ),
-        WireProblem::NothingToFade => {
-            "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.".into()
-        }
+        WireProblem::NothingToFade => nothing_to_fade(&[]),
+        WireProblem::EffectMissing { list, .. } => match list {
+            Medium::Sound => {
+                "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()
+            }
+            Medium::Picture => {
+                "It fades a picture effect its target no longer has. Untick it on the Video FX tab."
+                    .into()
+            }
+        },
         WireProblem::PathTooShort => {
-            "Its path has fewer than two points. Draw at least two on the Geometry tab.".into()
+            "Its path has fewer than two points. Draw at least two on the Geometry tab, or on the Settings tab of a Network cue.".into()
         }
         WireProblem::NoMedia => "No file is chosen yet. Choose one on the Basics tab.".into(),
         WireProblem::MediaMissing { media } => format!(
@@ -285,6 +303,33 @@ fn state_words(state: WireCueState) -> &'static str {
     }
 }
 
+/// A cue skipped because the patch its audition goes to cannot play.
+pub fn audition_patch_unusable(patch: &str) -> String {
+    format!(
+        "Not auditioned, and not played in the show instead: the audition output \u{201c}{patch}\u{201d} cannot be used. Check that its device is connected, or choose another in Workspace Settings > Audition."
+    )
+}
+
+/// While always audition is on: a patch auditions go to cannot play.
+fn audition_patch_away(patch: &str) -> String {
+    format!(
+        "The audition output \u{201c}{patch}\u{201d} cannot be used now, so what is auditioned there is skipped. Check that its device is connected, or choose another in Workspace Settings > Audition."
+    )
+}
+
+/// The text for a notice about a cue list or cart that starts itself, which names no cue.
+fn list_notice(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "wall_clock_missed" => {
+            "The time of day set for a cue list or cart passed without starting it."
+        }
+        "list_trigger_clash" => {
+            "The MIDI trigger of a cue list or cart is also a MIDI control of this workspace, which wins."
+        }
+        _ => return None,
+    })
+}
+
 /// The text for a notice's code, or `None` for a code only the binary knows.
 fn notice_text(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -297,6 +342,17 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "disk_behind" => {
             "Disk reads are falling behind: cues playing from disk may drop out or play late."
         }
+        "always_audition" => {
+            "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off before a performance in the Tools menu on the computer that runs the show."
+        }
+        "audition_in_show" => "It is playing in the show, so the audition left it as it is.",
+        "audition_output_unusable" => {
+            "Not auditioned, and not played in the show instead: its audition output cannot be used. Check Workspace Settings > Audition."
+        }
+        "audition_output_missing" => {
+            "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition."
+        }
+        "audition_failed" => "Its audition did not start or ended early. The show was not touched.",
         "wall_clock_missed" => {
             "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late."
         }
@@ -320,6 +376,18 @@ fn notice_text(code: &str) -> Option<&'static str> {
         }
         "preload_failed" => {
             "A media file could not be loaded into memory, so it plays from the disk. If it drops out, copy it to the computer\u{2019}s own drive."
+        }
+        "effects_late" => {
+            "Its audio effects were not ready when it started, so it began without them; they come in as soon as they are."
+        }
+        "effects_over_budget" => {
+            "There was no room for all of its audio effects. Use fewer effects at once, or a longer buffer on the audio device."
+        }
+        "effects_failed" => {
+            "Its audio effects could not be made ready, so it plays without them. Start it again to try once more."
+        }
+        "effect_fault" => {
+            "Its audio effects failed while it played, so it played on without them. Start it again to have them back."
         }
         "audio_fault" => "openLab\u{2019}s audio processing had a fault.",
         "realtime_allocation" => {
@@ -356,14 +424,60 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "video_decode_failed" => {
             "Its picture could not be decoded, so the cue stopped. Try a different copy of the file."
         }
+        "video_effects_failed" => {
+            "Its blend mode and video effects are not all drawn, so it plays without what is missing."
+        }
+        "video_effects_off" => {
+            "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows."
+        }
+        "video_effects_overloaded" => {
+            "The graphics card cannot keep up, so it plays without some or all of its video effects until it is started again."
+        }
+        "video_effects_unavailable" => {
+            "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
+        }
+        // The engine's sentence under it says what opened, which template was not used and why.
+        "template_unavailable" => {
+            "Put the default template back, or choose another in File > Saved Templates > Organize Templates."
+        }
+        "undo_left_out" => {
+            "Part of that undo or redo was left out, as somebody else has changed the same cues since."
+        }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,
     })
 }
 
+/// The text for a notice about the effects on an output of `patch`: what happened and what can be
+/// done; the engine's line under it names the output.
+fn output_effects_text(code: &str, patch: &str) -> Option<String> {
+    Some(match code {
+        "effects_over_budget" => format!(
+            "There is no room for all the effects on the outputs of patch \u{201c}{patch}\u{201d}. Take some effects off, or give the audio device a longer buffer."
+        ),
+        "effects_failed" => format!(
+            "Effects on an output of patch \u{201c}{patch}\u{201d} could not be made ready. Untick one there and tick it again to try once more."
+        ),
+        "effect_fault" => format!(
+            "Effects on an output of patch \u{201c}{patch}\u{201d} failed and were taken out; the sound goes on without them. Untick one there and tick it again to have them back."
+        ),
+        _ => return None,
+    })
+}
+
+/// Whether a notice is about the effects on an output of a patch, not a cue's own: the engine
+/// keeps it in force while it is so.
+pub fn is_of_output_effects(warning: &WireWarning) -> bool {
+    matches!(warning, WireWarning::Notice { code, cue: None, patch: Some(_), .. }
+        if output_effects_text(code, "").is_some())
+}
+
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 9] = [
+const DETAIL_NOTICES: [&str; 16] = [
+    "effect_fault",
+    "effects_over_budget",
+    "effects_failed",
     "damaged_media",
     "preload_over_budget",
     "preload_failed",
@@ -373,6 +487,10 @@ const DETAIL_NOTICES: [&str; 9] = [
     "patch_no_device",
     "mixer_patches_exhausted",
     "network_send_failed",
+    "template_unavailable",
+    "audition_failed",
+    "always_audition",
+    "audition_output_missing",
 ];
 
 /// Straight double quotes made curly, in pairs.
@@ -389,6 +507,11 @@ fn curly_quotes(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// The engine's own words as a sentence, its quotes curly.
+pub(super) fn engine_sentence(text: &str) -> String {
+    sentence(text, true)
 }
 
 /// The engine's English as a sentence of the list: a first word in lower case capitalised, and a
@@ -456,10 +579,15 @@ fn naming_ids(text: &str, label: Label) -> String {
 /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
 /// less the system's error number; `None` for any other warning.
 pub fn named_detail(warning: &WireWarning) -> Option<String> {
-    let WireWarning::Notice { code, message, .. } = warning else {
+    let WireWarning::Notice {
+        code, message, cue, ..
+    } = warning
+    else {
         return None;
     };
-    if !DETAIL_NOTICES.contains(&code.as_str()) || message.is_empty() {
+    // A notice about a list that starts itself names it in the engine's words alone.
+    let of_list = cue.is_none() && list_notice(code).is_some();
+    if !(of_list || DETAIL_NOTICES.contains(&code.as_str())) || message.is_empty() {
         return None;
     }
     let mut text = message.clone();
@@ -617,9 +745,23 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             code,
             message,
             cue: id,
+            patch,
             ..
         } => {
-            if let Some(text) = notice_text(code) {
+            if let ("audition_output_unusable", Some(patch)) = (code.as_str(), patch) {
+                return audition_patch_unusable(&label(Item::Patch(*patch)));
+            }
+            if let ("audition_output_missing", Some(patch)) = (code.as_str(), patch) {
+                return audition_patch_away(&label(Item::Patch(*patch)));
+            }
+            if let (None, Some(patch)) = (id, patch) {
+                let named = label(Item::Patch(*patch));
+                if let Some(text) = output_effects_text(code, &named) {
+                    return text;
+                }
+            }
+            let of_list = id.is_none().then(|| list_notice(code)).flatten();
+            if let Some(text) = of_list.or_else(|| notice_text(code)) {
                 return text.to_owned();
             }
             // A notice only the binary knows: its own (English) message beats an opaque code.

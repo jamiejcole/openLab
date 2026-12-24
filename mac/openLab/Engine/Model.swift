@@ -282,6 +282,9 @@ struct CueList: Hashable, Sendable, Decodable {
     var timecode: JSONValue? = nil
     /// CL-04: the grid of a cart; nil: a cue list.
     var cart: CartGrid? = nil
+    /// The list's or cart's own settings (notes, colour, flag, armed, auto-load, triggers and the options
+    /// beside them), the show-file `settings` object as sent; nil: a new list's.
+    var settings: JSONValue? = nil
 
     var isCart: Bool { cart != nil }
 }
@@ -341,8 +344,11 @@ struct WorkspaceModel: Sendable, Decodable {
         return value
     }
 
-    func shownName(_ cue: Cue) -> String { cue.shownName(lookup: { self.cue($0) }) }
-    func listName(_ cue: Cue) -> String { cue.listName(lookup: { self.cue($0) }) }
+    /// Where auditioned cues go (`settings.audition`), each absent row at its default.
+    var audition: AuditionOutputs { AuditionOutputs(json: settings["audition"]) }
+
+    func shownName(_ cue: Cue) -> String { cue.shownName(lookup: { targetCue($0) }) }
+    func listName(_ cue: Cue) -> String { cue.listName(lookup: { targetCue($0) }) }
 
     /// Every cue of every list, groups' children included (the footer's count).
     var cueCount: Int {
@@ -361,6 +367,27 @@ struct WorkspaceModel: Sendable, Decodable {
         }
         for l in cueLists { if let hit = find(l.cues) { return hit } }
         return nil
+    }
+
+    /// What a cue's target `id` names: the cue, else the cue list or cart as a stand-in cue that holds its
+    /// cues as a Group does (`ListAsCue`); nil when it is gone.
+    func targetCue(_ id: ModelID) -> Cue? {
+        if let cue = cue(id) { return cue }
+        guard let list = cueLists.first(where: { $0.id == id }), var stand = ListAsCue.cue(list) else { return nil }
+        stand.children = list.cues
+        return stand
+    }
+
+    /// The number `target` (of `targetCue`) is shown and typed by; none for a cue list or cart whose number a cue
+    /// has too, since typed it means the cue (Q1900): the list is shown by its name.
+    func targetNumber(_ target: Cue) -> String? {
+        guard let number = target.number, !number.isEmpty else { return nil }
+        return ListAsCue.isList(target) && cue(number: number) != nil ? nil : number
+    }
+
+    /// What a typed target number names: the cue that has it, else the cue list or cart (Q1900).
+    func targetCue(number: String) -> Cue? {
+        cue(number: number) ?? cueLists.first { $0.number == number }.flatMap { targetCue($0.id) }
     }
 }
 
@@ -398,6 +425,8 @@ struct DocumentState: Hashable, Sendable, Decodable {
     var oscCapture: UInt64?
     /// The workspace waits for one MIDI message (`set_midi_capture`), as `oscCapture`.
     var midiCapture: UInt64?
+    /// The engine holds the workspace's always audition on (`set_always_audition`); absent means false.
+    var alwaysAudition: Bool
     enum CodingKeys: String, CodingKey {
         case path, dirty
         case canUndo = "can_undo"
@@ -408,6 +437,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         case liveFadePreview = "live_fade_preview"
         case oscCapture = "osc_capture"
         case midiCapture = "midi_capture"
+        case alwaysAudition = "always_audition"
     }
 
     init(from decoder: Decoder) throws {
@@ -422,6 +452,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         liveFadePreview = try c.decodeIfPresent(Bool.self, forKey: .liveFadePreview) ?? false
         oscCapture = try c.decodeIfPresent(UInt64.self, forKey: .oscCapture)
         midiCapture = try c.decodeIfPresent(UInt64.self, forKey: .midiCapture)
+        alwaysAudition = try c.decodeIfPresent(Bool.self, forKey: .alwaysAudition) ?? false
     }
 }
 
@@ -434,7 +465,8 @@ struct FadeSpec: Hashable, Sendable, Codable {
 enum Upsert: Sendable, Decodable {
     case cue(list: ModelID, parent: ModelID?, index: Int, cue: Cue)
     case cueList(
-        id: ModelID, name: String, number: String?, index: Int, timecode: JSONValue? = nil, cart: CartGrid? = nil)
+        id: ModelID, name: String, number: String?, index: Int, timecode: JSONValue? = nil, cart: CartGrid? = nil,
+        settings: JSONValue? = nil)
     case patch(index: Int, patch: ModelObject)
     case networkPatch(index: Int, patch: ModelObject)
     case midiPatch(index: Int, patch: ModelObject)
@@ -459,7 +491,8 @@ enum Upsert: Sendable, Decodable {
                 number: try c.decodeIfPresent(String.self, forKey: "number"),
                 index: try c.decode(Int.self, forKey: "index"),
                 timecode: try c.decodeIfPresent(JSONValue.self, forKey: "timecode"),
-                cart: try c.decodeIfPresent(CartGrid.self, forKey: "cart"))
+                cart: try c.decodeIfPresent(CartGrid.self, forKey: "cart"),
+                settings: try c.decodeIfPresent(JSONValue.self, forKey: "settings"))
         case "patch":
             self = .patch(
                 index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))

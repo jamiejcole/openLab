@@ -105,6 +105,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     Some(text.width().max(0.0)),
                 );
                 if response.clicked() {
+                    // What is typed is the type's shown until now: its field, drawn after this,
+                    // gives it up. A press has ended the typing, a screen reader's click has not.
+                    ui.memory_mut(eframe::egui::Memory::stop_text_input);
                     view.win.settings.template = Some(kind);
                 }
                 y += ROW;
@@ -500,10 +503,7 @@ fn notes_box(ui: &mut Ui, view: &mut View<'_>, rect: Rect, now: &str) -> Option<
     let name = words::template_field(strings::NOTES);
     let id = cell.make_persistent_id(&name);
     let state = &mut view.win.settings;
-    let mut text = match &state.draft {
-        Some((d, text)) if *d == id => text.clone(),
-        _ => now.to_owned(),
-    };
+    let mut text = state.draft.text(id, now);
     let look = view.look;
     let response = cell.add_sized(
         rect.shrink(4.0).size(),
@@ -515,15 +515,7 @@ fn notes_box(ui: &mut Ui, view: &mut View<'_>, rect: Rect, now: &str) -> Option<
             .margin(eframe::egui::Vec2::ZERO),
     );
     super::named(&response, &name, &text);
-    if response.has_focus() || response.changed() {
-        state.draft = Some((id, text));
-    }
-    if response.lost_focus()
-        && let Some((_, text)) = state.draft.take_if(|(d, _)| *d == id)
-    {
-        return (text != now).then_some(text);
-    }
-    None
+    state.draft.drawn(&response, text, now)
 }
 
 /// Sends the edits: to the stored template, or, the first time, the template openLab makes

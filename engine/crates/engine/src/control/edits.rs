@@ -3,15 +3,71 @@
 //! After an edit to the model: the revision, the cue engine's and mixer's view of the change,
 //! and a transaction whose rollback failed (an edit nobody can undo).
 
-use openlab_core::protocol::{LogLevel, ServerMessage};
+use openlab_core::protocol::{LogLevel, RuntimeChange, ServerMessage, WireWarning};
 use openlab_core::{
-    CommandError, CueId, Footprint, Input, SampleTime, model_changes, model_changes_indexed,
+    Command, CommandError, CueId, EditBy, EditCost, Editor, Footprint, Input, MAX_GUEST_EDIT,
+    SampleTime, Stepped, edit_cost, model_changes, model_changes_indexed,
 };
 
 use super::DocCx;
 use super::voices::{Effects, Env};
 
 impl DocCx<'_> {
+    /// Who makes `command`, and beside whom.
+    pub(super) fn edit_by(&self, who: Editor, command: &Command) -> EditBy {
+        EditBy {
+            who,
+            shared: self.eng.shared_with_editors(self.doc.id, who),
+            cost: who.map_or_else(EditCost::default, |_| {
+                edit_cost(command, self.doc.model.ws(), MAX_GUEST_EDIT)
+            }),
+        }
+    }
+
+    /// An undo or redo that could not do all its step says: somebody else has changed or removed
+    /// the rest.
+    pub(super) fn tell_left_out(&mut self, undo: bool, done: &Stepped) {
+        let what = if undo { "undo" } else { "redo" };
+        let mut told = Vec::new();
+        if done.left_out > 0 {
+            let some = if done.changed { "part of it" } else { "it" };
+            told.push((
+                format!(
+                    "{what}: {some} was left out, as the cues have been changed or removed since"
+                ),
+                None,
+            ));
+        }
+        for (cues, why) in [
+            (
+                &done.unnumbered,
+                "came back without its number, which another cue has now",
+            ),
+            (
+                &done.misplaced,
+                "came back at the end of the list, as its place is gone",
+            ),
+        ] {
+            if let Some(cue) = cues.first() {
+                let label = self.cue_label(*cue);
+                let more = match cues.len() - 1 {
+                    0 => String::new(),
+                    more => format!(" ({more} more did too)"),
+                };
+                told.push((format!("{what}: {label} {why}{more}"), Some(*cue)));
+            }
+        }
+        let changes: Vec<RuntimeChange> = (told.into_iter())
+            .map(|(message, cue)| RuntimeChange::Warning {
+                warning: WireWarning::notice("undo_left_out", message, cue),
+            })
+            .collect();
+        if !changes.is_empty() {
+            self.observe_changes(&changes);
+            self.runtime(changes);
+        }
+    }
+
     /// A command, undo or redo changed the workspace.
     pub(super) fn edited(&mut self, now: SampleTime, footprint: &Footprint) {
         // A route that went takes its guides with it, so its undo brings it back without them.
@@ -84,6 +140,7 @@ impl DocCx<'_> {
         }
         self.follow(fx, now);
         self.follow_plans(now, footprint.edited.iter().copied().collect());
+        self.follow_audition_ends(now, &footprint.edited.iter().copied().collect());
     }
 
     /// Slice markers or play counts edited while their cue plays are heard at once: each
@@ -146,6 +203,7 @@ impl DocCx<'_> {
         // meanwhile must not find them pending).
         self.doc.media.sync(self.doc.model.ws());
         self.follow_picture_geometry();
+        self.follow_audition_looks();
         let inputs = self.sync_workspace(false);
         self.document();
         for input in inputs {
@@ -166,6 +224,7 @@ impl DocCx<'_> {
         // the cost of the edit's cues. The walk is the fallback.
         self.doc.media.sync_cues(self.doc.model.ws(), footprint);
         self.follow_picture_geometry();
+        self.follow_audition_looks();
         self.touch_fonts(
             footprint
                 .added
@@ -217,7 +276,7 @@ impl DocCx<'_> {
         self.map_unmapped_patches();
         // A slot belongs to one doc's patch at a time, so only this doc's voices can be on its
         // slots: its own slots in use are all that hold a retired one back.
-        let busy = self.doc.voices.slots_in_use();
+        let busy = self.busy_slots();
         let now = self.now();
         let (cmds, changed) = self.eng.patches.sync(
             self.doc.id,
@@ -228,12 +287,16 @@ impl DocCx<'_> {
             &busy,
             now,
         );
+        // An audition on a slot that is another's now, or no one's, is cut before that slot is
+        // routed: the slots are the show's to give, as without auditions.
+        let cut = self.cut_displaced_auditions(now);
         // One batch per device (split only past the queue's size), so a limit change moves
         // every patch on the same sample.
         self.eng.send_on(now, cmds);
         for (when, later) in self.eng.patches.take_later() {
             self.eng.send_on(when, later);
         }
+        self.sync_output_chains(now);
         // A mapping may name a device that is not open yet.
         self.eng.outputs_dirty = true;
         // After the routing: a voice whose cue now names another patch follows it (#293).
@@ -247,13 +310,14 @@ impl DocCx<'_> {
         if !moves.is_empty() {
             self.send_commands(moves);
         }
+        self.follow_audition_patches(now);
         self.doc.warnings_dirty = true;
         let patches = if all {
             self.eng.patches.resolutions(self.doc.id)
         } else {
             changed
         };
-        let mut inputs = Vec::new();
+        let mut inputs = cut;
         if !patches.is_empty() {
             inputs.push(Input::Availability {
                 media: Vec::new(),
@@ -289,7 +353,10 @@ mod tests {
     fn a_failed_rollback_is_treated_as_an_edit() {
         let mut s = memo_show();
         let cue = CueId(uuid_zero());
-        s.transport(openlab_core::protocol::TransportAction::Start { cue });
+        s.transport(openlab_core::protocol::TransportAction::Start {
+            cue,
+            audition: false,
+        });
         assert_eq!(s.control().engine().state(cue), CueState::PreWaiting);
         let revision = s.control().revision();
         s.take_outbound();
@@ -309,7 +376,7 @@ mod tests {
         let c = s.control_mut();
         assert_eq!(c.revision(), revision + 1);
         assert!(c.docs[0].revision != c.docs[0].saved_revision);
-        assert!(!c.docs[0].history.can_undo() && !c.docs[0].history.can_redo());
+        assert!(!c.docs[0].history.of(None).can_undo() && !c.docs[0].history.of(None).can_redo());
         assert_eq!(c.engine().unsignalled_model_changes(), 0);
         assert_ne!(c.engine().state(cue), CueState::PreWaiting);
         let (entries, ..) = c.eng.log_tail(None);
@@ -411,7 +478,7 @@ mod tests {
         let c = s.control_mut();
         assert_eq!(c.revision(), before + 1);
         assert!(c.docs[0].revision != c.docs[0].saved_revision);
-        assert!(!c.docs[0].history.can_undo() && !c.docs[0].history.can_redo());
+        assert!(!c.docs[0].history.of(None).can_undo() && !c.docs[0].history.of(None).can_redo());
         assert_eq!(c.engine().unsignalled_model_changes(), 0);
         let (entries, ..) = c.eng.log_tail(None);
         assert!(

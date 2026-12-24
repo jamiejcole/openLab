@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::guests::GUEST_TAPS;
 use crate::output::{DeviceMonitor, DeviceShared, HostError, no_alloc_in_debug};
 
 /// Live taps one input stream feeds at once (Mic cue voices, primed or playing).
@@ -176,6 +177,23 @@ fn anti_alias(ratio: f64) -> Vec<Biquad> {
         .collect()
 }
 
+/// One of the taps set aside for guests, given back when the tap is freed.
+struct GuestTap(Arc<AtomicUsize>);
+
+impl GuestTap {
+    fn take(taken: &Arc<AtomicUsize>) -> Option<Self> {
+        let more = |n: usize| (n < GUEST_TAPS).then_some(n + 1);
+        (taken.try_update(Ordering::AcqRel, Ordering::Acquire, more)).ok()?;
+        Some(Self(Arc::clone(taken)))
+    }
+}
+
+impl Drop for GuestTap {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// One voice's share of the input: device channels `first..first + channels` (0-based),
 /// resampled and interleaved into `producer`.
 pub struct Tap {
@@ -223,6 +241,8 @@ pub struct Tap {
     alias: Vec<Biquad>,
     alias_state: Vec<[f64; 2]>,
     filtered: Vec<f32>,
+    /// It is a guest's, in the host's slots for guests.
+    guest: Option<GuestTap>,
 }
 
 /// What a callback does with its frames in one tap. `counted`: drift the correction could not
@@ -669,6 +689,8 @@ pub struct InputTaps {
     channels: u16,
     device: Arc<DeviceShared>,
     counts: Arc<InputCounts>,
+    /// Guests' taps made and not freed yet.
+    guests: Arc<AtomicUsize>,
 }
 
 struct TapQueues {
@@ -695,16 +717,16 @@ impl InputHost {
     pub fn new(channels: u16) -> (InputHost, InputTaps) {
         let stride = channels.max(1);
         let channels = stride.min(MAX_INPUT_CHANNELS as u16);
-        let (adds_tx, adds_rx) = RingBuffer::new(MAX_TAPS);
+        let (adds_tx, adds_rx) = RingBuffer::new(MAX_TAPS + GUEST_TAPS);
         // Every tap the host can hold, plus every one waiting to be taken in.
-        let (back_tx, back_rx) = RingBuffer::new(2 * MAX_TAPS);
+        let (back_tx, back_rx) = RingBuffer::new(2 * (MAX_TAPS + GUEST_TAPS));
         let device = Arc::new(DeviceShared::new());
         let counts = Arc::new(InputCounts::default());
         let host = InputHost {
             channels: usize::from(stride),
             adds: adds_rx,
             back: back_tx,
-            taps: (0..MAX_TAPS).map(|_| None).collect(),
+            taps: (0..MAX_TAPS + GUEST_TAPS).map(|_| None).collect(),
             scratch: vec![0.0; INPUT_SCRATCH_FRAMES * usize::from(stride)],
             device: Arc::clone(&device),
             counts: Arc::clone(&counts),
@@ -719,6 +741,7 @@ impl InputHost {
             channels,
             device,
             counts,
+            guests: Arc::new(AtomicUsize::new(0)),
         };
         (host, taps)
     }
@@ -827,7 +850,12 @@ impl InputHost {
             }
         }
         while let Ok(tap) = self.adds.pop() {
-            match self.taps.iter_mut().find(|s| s.is_none()) {
+            let (first, count) = match tap.guest {
+                Some(_) => (MAX_TAPS, GUEST_TAPS),
+                None => (0, MAX_TAPS),
+            };
+            let mut part = self.taps.iter_mut().skip(first).take(count);
+            match part.find(|s| s.is_none()) {
                 Some(free) => *free = Some(tap),
                 None => {
                     self.counts.refused_taps.fetch_add(1, Ordering::Relaxed);
@@ -873,7 +901,20 @@ impl InputTaps {
     /// rate over the input's). Returns the ring the voice reads. Frees the taps that came back
     /// first.
     pub fn tap(&self, first: u16, channels: u16, ratio: f64) -> Result<Consumer<f32>, TapError> {
-        self.make_tap(first, channels, ratio, false)
+        self.make_tap(first, channels, ratio, false, None)
+    }
+
+    /// [`Self::tap`] for a guest: in the part set aside for them ([`GUEST_TAPS`]), refused
+    /// (`Full`) while they have all of it.
+    pub fn tap_guest(
+        &self,
+        first: u16,
+        channels: u16,
+        ratio: f64,
+    ) -> Result<Consumer<f32>, TapError> {
+        self.collect();
+        let guest = GuestTap::take(&self.guests).ok_or(TapError::Full)?;
+        self.make_tap(first, channels, ratio, false, Some(guest))
     }
 
     /// A plain tap of device channel `channel` (0-based), for a reader on the control thread
@@ -881,7 +922,7 @@ impl InputTaps {
     /// rate, with no cushion, resampling or steering. Frames that find the ring full are
     /// dropped and counted ([`InputMonitor::dropped_frames`]); the ring holds a few callbacks.
     pub fn tap_plain(&self, channel: u16) -> Result<Consumer<f32>, TapError> {
-        self.make_tap(channel, 1, 1.0, true)
+        self.make_tap(channel, 1, 1.0, true, None)
     }
 
     fn make_tap(
@@ -890,6 +931,7 @@ impl InputTaps {
         channels: u16,
         ratio: f64,
         plain: bool,
+        guest: Option<GuestTap>,
     ) -> Result<Consumer<f32>, TapError> {
         if channels == 0 || first >= self.channels {
             return Err(TapError::Channels);
@@ -930,6 +972,7 @@ impl InputTaps {
             } else {
                 Vec::new()
             },
+            guest,
         });
         let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         while q.back.pop().is_ok() {}
@@ -1479,6 +1522,19 @@ mod tests {
         let extra = taps.tap(0, 1, 1.0).unwrap();
         crate::no_alloc_for_tests(|| host.write(&[0.0f32; 4]));
         assert_eq!(taps.input_monitor().refused_taps(), 1);
+        // The guests' part is theirs alone, whichever comes first.
+        let guests: Vec<_> = (0..GUEST_TAPS)
+            .map(|_| taps.tap_guest(0, 1, 1.0).unwrap())
+            .collect();
+        assert_eq!(taps.tap_guest(0, 1, 1.0).err(), Some(TapError::Full));
+        rings.pop();
+        host.write(&[0.0f32; 4]);
+        rings.push(taps.tap(0, 1, 1.0).unwrap());
+        host.write(&[0.0f32; 4]);
+        assert_eq!(taps.input_monitor().refused_taps(), 1);
+        drop(guests);
+        host.write(&[0.0f32; 4]);
+        assert!(taps.tap_guest(0, 1, 1.0).is_ok());
         // The refused tap's producer went back: its ring reads as ended once collected.
         taps.collect();
         assert!(extra.is_abandoned());

@@ -315,7 +315,7 @@ final class TimeLoopsTests: XCTestCase {
         vc.setSelection([Self.intro])
         XCTAssertEqual(
             vc.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "timeLoops", "levels", "trim"])
+            ["basics", "triggers", "io", "timeLoops", "levels", "trim", "audioFx"])
         vc.setSelection([TestSnapshots.fade])
         XCTAssertFalse(vc.tabView.tabViewItems.contains { $0.identifier as? String == "timeLoops" })
     }
@@ -2644,7 +2644,7 @@ extension PlayheadFlowTests {
         let added = await store.send(command: .addCue(cue, list: lists.id, parent: nil, index: lists.cues.count))
         guard case .success = added else { return XCTFail("add the Load cue") }
         await assertEventually("the Load cue is in") { self.store.model?.cue(load) != nil }
-        await app.perform(.startSelected, on: wc, cues: [load])
+        await app.perform(.startSelected, on: wc, cues: [load]).value
         await assertEventually("the cue is loaded") { self.rowMark(id) == loc("cue.state.loaded") }
         await assertEventually("the position line is at the loaded time") {
             try? await self.play(0.01)

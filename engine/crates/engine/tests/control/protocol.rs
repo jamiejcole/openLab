@@ -5,12 +5,13 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, Request, RequestId, ResultData, RuntimeChange,
+    ClientMessage, ErrorCode, HotkeyPhase, Outcome, Request, RequestId, ResultData, RuntimeChange,
     ServerMessage, TransportAction,
 };
 use openlab_core::{Command, CueKind, CueProperty, Position};
 use openlab_engine::control::{
-    Control, Inbox, OUTBOUND_CAPACITY, REPORT_HZ, outbound_channel, reply_channel, runner,
+    Control, DocSource, Inbox, OUTBOUND_CAPACITY, REPORT_HZ, outbound_channel, reply_channel,
+    runner,
 };
 
 #[allow(clippy::panic)]
@@ -75,6 +76,53 @@ fn commands_undo_and_redo_signal_the_engine() {
     }
     // Every change was signalled before the engine's next call.
     assert_eq!(s.control().engine().unsignalled_model_changes(), 0);
+}
+
+/// NET-06: this engine does not share shows yet: every request about it is refused with a reason
+/// the app can act on, wherever it comes from, and changes nothing.
+#[test]
+fn collaboration_requests_are_refused_until_the_engine_can_share_a_show() {
+    let path = wav(&dc(4000, 0.5));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    s.take_outbound();
+    let machine = s.control().machine().clone();
+    let key = openlab_core::CollabKey::from_hash([1; 32]);
+    for request in [
+        Request::Collaboration,
+        Request::SetSharing { on: true },
+        Request::SetGuestRights {
+            key: key.clone(),
+            rights: openlab_core::CollabRights::ALL,
+        },
+        Request::ForgetGuest { key: key.clone() },
+        Request::JoinShow {
+            address: "192.0.2.10".into(),
+            code: None,
+            workspace: None,
+        },
+        Request::ListHosts,
+        Request::ForgetHost { key },
+    ] {
+        let id = s.request_id();
+        let replies = s.send(ClientMessage::Request {
+            id,
+            request: request.clone(),
+        });
+        assert_eq!(replies.len(), 1, "{request:?}");
+        let Outcome::Error(e) = result(&replies) else {
+            panic!("{request:?} was accepted");
+        };
+        assert_eq!(e.code, ErrorCode::Unsupported, "{request:?}");
+        assert!(e.message.contains("cannot share a show"), "{}", e.message);
+    }
+    assert_eq!(s.control().machine(), &machine);
+    assert!(!s.take_outbound().iter().any(|m| matches!(
+        m,
+        ServerMessage::Collaboration { .. }
+            | ServerMessage::RemoteShow { .. }
+            | ServerMessage::Document { .. }
+            | ServerMessage::ModelChanged { .. }
+    )));
 }
 
 #[test]
@@ -247,6 +295,66 @@ fn a_transport_answer_names_the_runtime_seq_of_every_change_it_made() {
     assert!(unknown >= moved);
 }
 
+/// The answers to a panic and a hotkey name the `seq` of every open doc, so a client knows which of a start
+/// and a panic the engine carried out later, whatever connections they came on.
+#[test]
+#[allow(clippy::panic)]
+fn a_panic_and_a_hotkey_name_their_place_in_every_docs_order_of_events() {
+    let path = wav(&dc(4800, 0.5));
+    let key = openlab_core::Hotkey {
+        key: "k".into(),
+        modifiers: Default::default(),
+    };
+    let mut keyed = audio(1, &path, 0);
+    keyed.triggers.hotkey = Some(key.clone());
+    keyed.triggers.hotkey_enabled = true;
+    let mut s = show(workspace(vec![keyed, audio(2, &path, 0)]));
+    let mut other = workspace(vec![audio(1, &path, 0)]);
+    other.id = openlab_core::WorkspaceId(uuid::Uuid::from_u128(77));
+    let one = s.control().doc_ids()[0];
+    let two = s.open_doc(DocSource::Workspace(Box::new(other))).unwrap();
+    s.settle_media();
+    let rid = RequestId;
+    let seqs = |replies: &[ServerMessage]| match result(replies) {
+        Outcome::Ok(ok) => match &ok.data {
+            Some(ResultData::Acted { docs }) => {
+                assert_eq!(docs.iter().map(|d| d.doc).collect::<Vec<_>>(), [one, two]);
+                [docs[0].seq, docs[1].seq]
+            }
+            Some(ResultData::Transport { seq }) => [*seq; 2],
+            other => panic!("no seq: {other:?}"),
+        },
+        Outcome::Error(e) => panic!("{e:?}"),
+    };
+    let panic = ClientMessage::Panic { id: rid(1) };
+    let hotkey = |phase| ClientMessage::Hotkey {
+        id: rid(2),
+        key: key.key.clone(),
+        modifiers: key.modifiers,
+        phase,
+    };
+    // Nothing plays: the panic changes nothing, and the start after it is the later one.
+    let idle = seqs(&s.send_app(panic.clone()));
+    let started = seqs(&s.send_app(hotkey(HotkeyPhase::Down)));
+    assert!(started[0] > idle[0] && started[1] == idle[1], "{started:?}");
+    let stopped = seqs(&s.send_doc(two, panic));
+    assert!(stopped[0] > started[0] && stopped[1] == started[1]);
+    let go = TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    };
+    let gone = seqs(&s.send_doc(
+        one,
+        ClientMessage::Transport {
+            id: rid(3),
+            action: go,
+        },
+    ));
+    assert!(gone[0] > stopped[0]);
+    let up = seqs(&s.send_app(hotkey(HotkeyPhase::Up)));
+    assert!(up[0] >= gone[0]);
+}
+
 /// The second colour shows after a cue's first start until Reset All: the engine tells every
 /// client which cues have played (`played` runtime changes, the snapshot's `played`).
 #[test]
@@ -400,6 +508,80 @@ fn progress_and_meters_stay_at_or_below_30_hz() {
     }
 }
 
+/// Every message is carried out in the order it came, however many there are, and every wake still
+/// ticks once it has handled messages for `MAX_WAIT`, so no doc's deadline waits for a flood to end.
+/// A panic stops what came before it and nothing that came after.
+#[test]
+fn a_flood_is_carried_out_in_order_and_never_holds_back_the_ticks() {
+    const STARTS: u64 = 200;
+    let cues = (1..=u128::from(STARTS) + 1)
+        .map(|n| cue(n, CueKind::Wait { duration: 60.0 }))
+        .collect();
+    let ws = workspace(cues);
+    let config = config(&ws);
+    let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+    let (inbox_tx, inbox) = crossbeam_channel::unbounded();
+    let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+    let offline = openlab_engine::control::Backend::Offline;
+    let control = Control::new(ws, ctl, offline, config, inbox_tx.clone(), out_tx).unwrap();
+    let doc = control.doc_ids()[0];
+    let (reply, mut replies) = reply_channel();
+    let start = |n: u64| TransportAction::Start {
+        cue: id(n.into()),
+        audition: false,
+    };
+    let list = list_id();
+    let to = Some(id(150));
+    let playhead = TransportAction::SetPlayhead { list, cue: to };
+    let mut all: Vec<_> = (1..=STARTS).map(start).collect();
+    all.extend([playhead, TransportAction::Panic, start(STARTS + 1)]);
+    let sent = all.len() as u64;
+    for (n, action) in (0..).zip(all) {
+        let message = ClientMessage::Transport {
+            id: RequestId(n),
+            action,
+        };
+        inbox_tx
+            .send(Inbox::Conn {
+                doc: Some(doc),
+                message,
+                reply: reply.clone(),
+            })
+            .unwrap();
+    }
+    // Each message takes a millisecond by the loop's clock, which is read once per message
+    // and once as a wake begins.
+    let mut ms = 0;
+    let clock = || {
+        ms += 1;
+        std::time::Duration::from_millis(ms)
+    };
+    // What had been answered at each tick.
+    let mut answered: Vec<u64> = Vec::new();
+    let mut per_tick: Vec<usize> = Vec::new();
+    runner::run_clocked(control, &inbox, clock, |c, _| {
+        let before = answered.len();
+        while let Ok(m) = replies.try_recv() {
+            if let ServerMessage::Result { id, .. } = m {
+                answered.push(id.0);
+            }
+        }
+        per_tick.push(answered.len() - before);
+        if answered.len() as u64 == sent || per_tick.len() > 1000 {
+            let playing: Vec<u64> = (1..=STARTS + 1)
+                .filter(|&n| c.engine().state(id(n.into())).is_active())
+                .collect();
+            assert_eq!(playing, [STARTS + 1]);
+            assert_eq!(c.engine().playhead(list), to);
+            inbox_tx.send(Inbox::Shutdown).unwrap();
+        }
+    });
+    let most = per_tick.iter().max().copied();
+    let limit = openlab_engine::control::MAX_WAIT.as_millis() as usize;
+    assert!(most <= Some(limit), "{most:?} messages before a tick");
+    assert_eq!(answered, (0..sent).collect::<Vec<_>>());
+}
+
 #[test]
 fn the_runner_answers_and_shuts_down() {
     // The device loop on a mixer nobody renders: the clock stands still, the loop still
@@ -424,7 +606,10 @@ fn the_runner_answers_and_shuts_down() {
         .send(Inbox::Client {
             message: ClientMessage::Transport {
                 id: RequestId(9),
-                action: TransportAction::Go { list: list_id() },
+                action: TransportAction::Go {
+                    list: list_id(),
+                    audition: false,
+                },
             },
             reply,
         })

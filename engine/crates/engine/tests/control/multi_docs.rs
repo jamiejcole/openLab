@@ -12,8 +12,8 @@ use std::time::Duration;
 use crate::show::device::{DeviceShow, listed};
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, Request, ServerMessage, TransportAction, WireProblem,
-    WireWarning,
+    ClientMessage, ErrorCode, Outcome, Request, RequestId, ServerMessage, TransportAction,
+    WireProblem, WireWarning,
 };
 use openlab_core::{
     Command, ContinueMode, CueProperty, CueState, Hotkey, MachineSettings, Modifiers, NetworkPatch,
@@ -21,7 +21,9 @@ use openlab_core::{
     WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocId, DocSource, MAX_DOCS, PROBE_WORKERS};
+use openlab_engine::control::{
+    ControlConfig, DocId, DocSource, Inbox, MAX_DOCS, PROBE_WORKERS, reply_channel,
+};
 use uuid::Uuid;
 
 /// The workspace of doc number `n` (n = 0 is the first doc): its own id, the usual patch.
@@ -76,7 +78,13 @@ fn docs_show_with(
 }
 
 fn start_in(s: &mut OfflineShow, doc: DocId, n: u128) {
-    s.transport_doc(doc, TransportAction::Start { cue: id(n) });
+    s.transport_doc(
+        doc,
+        TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        },
+    );
 }
 
 fn state(s: &OfflineShow, doc: DocId, n: u128) -> CueState {
@@ -778,6 +786,20 @@ fn the_network_output_override_applies_to_every_doc() {
     assert!(!s.control().network_output_disabled());
 }
 
+/// The timecode input override is the engine's: set with no workspace open.
+#[test]
+fn the_timecode_input_override_needs_no_open_doc() {
+    let (mut s, ids) = docs_show(workspace(vec![]), vec![]);
+    s.close_doc(ids[0], false).unwrap();
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::SetTimecodeInputOverride { disabled: true },
+    });
+    assert_eq!(result_error(&replies), None, "{replies:?}");
+    assert!(s.control().timecode_input_disabled());
+}
+
 /// Device loss stops every doc (one device for the engine; the policy is in
 /// `control_devices.rs`), and the device's return makes every doc playable again.
 #[test]
@@ -808,8 +830,20 @@ fn device_loss_stops_every_doc() {
     let mut s = DeviceShow::new(a_ws, vec![listed(DEV, DEV_NAME, 2)], c);
     let da = s.control().doc_ids()[0];
     let db = s.open_doc(b_ws);
-    s.transport_doc(da, TransportAction::Start { cue: id(1) });
-    s.transport_doc(db, TransportAction::Start { cue: id(1) });
+    s.transport_doc(
+        da,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
+    s.transport_doc(
+        db,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
     s.run(BLOCK * 4);
     assert_eq!(s.control_mut().mixer_voice_count(), 2);
     s.take_outbound();
@@ -965,7 +999,13 @@ fn a_random_operator_over_several_docs_leaves_nothing_behind() {
                 1 => s.transport_doc(doc, TransportAction::StopAll),
                 2 => s.transport_doc(doc, TransportAction::PauseAll),
                 3 => s.transport_doc(doc, TransportAction::ResumeAll),
-                4 => s.transport_doc(doc, TransportAction::Go { list: list_id() }),
+                4 => s.transport_doc(
+                    doc,
+                    TransportAction::Go {
+                        list: list_id(),
+                        audition: false,
+                    },
+                ),
                 5 if ids.len() < 3 => {
                     let ws = ws_n(10 + ids.len() as u128, cues());
                     ids.push(s.open_doc(DocSource::Workspace(Box::new(ws))).unwrap());
@@ -977,7 +1017,13 @@ fn a_random_operator_over_several_docs_leaves_nothing_behind() {
                     ids.retain(|d| *d != doc);
                     Vec::new()
                 }
-                _ => s.transport_doc(doc, TransportAction::Start { cue: id(n) }),
+                _ => s.transport_doc(
+                    doc,
+                    TransportAction::Start {
+                        cue: id(n),
+                        audition: false,
+                    },
+                ),
             };
             s.run(BLOCK * (1 + next(6)));
         }
@@ -1464,4 +1510,91 @@ fn a_copy_of_an_open_show_gets_a_fresh_id_signalled_to_its_engine() {
     assert_eq!(doc.engine().model_syncs(), 2);
     let first = s.control().doc(ids[0]).unwrap();
     assert_eq!(first.engine().unsignalled_model_changes(), 0);
+}
+
+/// Carts of all open shows share one limit of loaded cues, so starts keep their streams.
+#[test]
+fn carts_in_three_open_shows_share_one_limit_of_loaded_cues() {
+    let key = Hotkey {
+        key: "f5".into(),
+        modifiers: Modifiers::default(),
+    };
+    let full = |n| {
+        let tiles = (0..60u16).map(|t| {
+            let mut c = cue(
+                1000 + u128::from(t),
+                openlab_core::CueKind::Wait { duration: 60.0 },
+            );
+            c.cart_position = Some(openlab_core::CartPosition {
+                row: 1 + t / 15,
+                column: 1 + t % 15,
+            });
+            c
+        });
+        let mut ws = ws_n(n, vec![cue(1, openlab_core::CueKind::Memo)]);
+        let mut cart = ws.cue_lists[0].clone();
+        cart.id = openlab_core::CueListId(uuid::Uuid::from_u128(950));
+        cart.cues = tiles.collect();
+        cart.cart = Some(openlab_core::CartGrid {
+            rows: 15,
+            columns: 15,
+        });
+        cart.settings.triggers.hotkey = Some(key.clone());
+        cart.settings.triggers.hotkey_enabled = true;
+        ws.cue_lists.push(cart);
+        ws
+    };
+    let (mut s, ids) = docs_show(full(1), vec![full(2), full(3)]);
+    s.hotkey(&key);
+    let loaded = |s: &OfflineShow| -> usize {
+        let engines = ids.iter().map(|d| s.control().doc(*d).unwrap().engine());
+        engines.map(|e| e.loaded_count()).sum()
+    };
+    assert_eq!(loaded(&s), openlab_core::MAX_CART_LOADS);
+}
+
+/// Nobody refuses the app's own stop, but its show may be closed or the engine quit before its turn,
+/// and its connection be gone: what it silenced as it came does not play on unheard.
+#[test]
+fn a_stop_whose_show_goes_before_its_turn_leaves_nothing_playing_unheard() {
+    let sound = wav(&dc(8000, 0.25));
+    let sounds = |n| ws_n(n, vec![audio(1, &sound, 0)]);
+    for quits in [false, true] {
+        let (mut s, docs) = docs_show(sounds(0), vec![sounds(1)]);
+        for doc in &docs {
+            start_in(&mut s, *doc, 1);
+        }
+        s.run(4 * BLOCK);
+        assert_eq!(s.control_mut().mixer_voice_count(), 2);
+        // The replies go nowhere.
+        let sent = |doc, message| Inbox::Conn {
+            doc,
+            message,
+            reply: reply_channel().0,
+        };
+        let id = RequestId(0);
+        let goes = if quits {
+            Inbox::Shutdown
+        } else {
+            let (doc, discard_changes) = (Some(docs[0]), true);
+            sent(
+                None,
+                ClientMessage::Close {
+                    id,
+                    doc,
+                    discard_changes,
+                },
+            )
+        };
+        let action = TransportAction::StopAll;
+        let stop = sent(Some(docs[0]), ClientMessage::Transport { id, action });
+        s.arrive_together(vec![goes, stop]);
+        s.run(8 * BLOCK);
+        let left = usize::from(!quits);
+        assert_eq!(s.control_mut().mixer_voice_count(), left, "quits: {quits}");
+        if !quits {
+            assert_eq!(s.control().doc_ids(), docs[1..]);
+            assert_eq!(state(&s, docs[1], 1), CueState::Running);
+        }
+    }
 }

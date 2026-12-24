@@ -5,7 +5,7 @@ import Foundation
 /// The groups of workspace settings an import brings in, as the checklist offers them (QLab 5
 /// manual p. 99): one box each.
 enum SettingsGroup: String, CaseIterable, Hashable {
-    case general, keys, oscControls, templates, audio, network, video, osc
+    case general, keys, oscControls, templates, audio, network, video, osc, audition
 
     var titleKey: String { "settings.transfer.group.\(rawValue)" }
     /// The line under the group that says what machine-bound items it includes (nil: none).
@@ -32,6 +32,7 @@ enum SettingsGroup: String, CaseIterable, Hashable {
         case .audio: return ["output_max_db", "output_min_db"]
         case .network, .video: return []
         case .osc: return ["osc_enabled", "osc_port", "osc_text_port", "osc_access"]
+        case .audition: return ["audition"]
         }
     }
 }
@@ -121,6 +122,7 @@ struct SettingsFile: Equatable {
         // custom addresses and templates are written even when there are none, so an import replaces.
         file.settings["hotkeys"] = Self.wholeKeyMap(model.settings["hotkeys"])
         file.settings["osc_controls"] = model.settings["osc_controls"] ?? .object([:])
+        file.settings["audition"] = Self.auditionRows(AuditionOutputs(json: model.settings["audition"]))
         file.settings["cue_templates"] = model.settings["cue_templates"] ?? .object([:])
         file.patches = model.patches.map(\.raw)
         file.networkPatches = model.networkPatches.map(\.raw)
@@ -131,6 +133,13 @@ struct SettingsFile: Equatable {
         let routeIds = Set(model.routes.map(\.id.raw))
         file.routeDisplays = displays.filter { routeIds.contains($0.key) }
         return file
+    }
+
+    /// Every audition row, the defaults too, so an import replaces what is there.
+    static func auditionRows(_ outputs: AuditionOutputs) -> JSONValue {
+        var rows: [String: JSONValue] = [:]
+        for row in AuditionRow.allCases { rows[row.rawValue] = outputs[row].json }
+        return .object(rows)
     }
 
     /// A stage as a file holds it: its mask is a media file, which a settings file never carries.
@@ -158,19 +167,23 @@ struct SettingsFile: Equatable {
             "osc_access": .object([
                 "no_passcode": OscRights.none.json, "passcodes": .array([]),
             ]),
-            "hotkeys": wholeKeyMap(nil),
+            "hotkeys": wholeKeyMap(nil), "audition": auditionRows(AuditionOutputs(json: nil)),
         ]
         return file
     }
 
-    /// `hotkeys` with every key present: a key the map does not say has its default.
+    /// `hotkeys` with every key present: a key the map does not say has its default, or none where the map
+    /// gives that key to another action.
     static func wholeKeyMap(_ hotkeys: JSONValue?) -> JSONValue {
         var out: [String: JSONValue] = [:]
+        let taken = Set(
+            WorkspaceKey.allCases.compactMap { key in hotkeys?[key.rawValue].flatMap(KeyChord.init(hotkey:)) })
         for key in WorkspaceKey.allCases {
             if let value = hotkeys?[key.rawValue] {
                 out[key.rawValue] = value
             } else {
-                out[key.rawValue] = key.defaultChord?.hotkeyJSON ?? .null
+                let chord = key.defaultChord.flatMap { taken.contains($0) ? nil : $0 }
+                out[key.rawValue] = chord?.hotkeyJSON ?? .null
             }
         }
         return .object(out)
@@ -318,6 +331,7 @@ struct SettingsFile: Equatable {
                 }
             case "osc_controls": keepOscControls(value)
             case "cue_templates": keepTemplates(value)
+            case "audition": keepAudition(value)
             default: drop(key)
             }
         }
@@ -326,6 +340,20 @@ struct SettingsFile: Equatable {
             settings["osc_text_port"] = nil
             drop("osc_text_port")
         }
+    }
+
+    /// The audition rows openLab has, each with a value it can take.
+    private mutating func keepAudition(_ value: JSONValue) {
+        guard let object = value.objectValue else { return drop("audition") }
+        var kept: [String: JSONValue] = [:]
+        for (name, value) in object.sorted(by: { $0.key < $1.key }) {
+            if let row = AuditionRow(rawValue: name), let choice = AuditionValue(json: value), row.takes(choice) {
+                kept[name] = value
+            } else {
+                drop("audition.\(name)")
+            }
+        }
+        if !kept.isEmpty { settings["audition"] = .object(kept) }
     }
 
     /// The custom OSC addresses: an action openLab has, an address of the form the engine takes
@@ -388,17 +416,17 @@ struct SettingsFile: Equatable {
 
     private mutating func keepKeys(_ value: JSONValue) {
         guard let object = value.objectValue else { return drop("hotkeys") }
-        var whole = Self.wholeKeyMap(nil)
+        var said: [String: JSONValue] = [:]
         for key in WorkspaceKey.allCases {
             guard let entry = object[key.rawValue] else { continue }
             if entry == .null || KeyChord(hotkey: entry) != nil {
-                whole.set(key.rawValue, entry)
+                said[key.rawValue] = entry
             } else {
                 drop("hotkeys.\(key.rawValue)")
             }
         }
         for extra in object.keys where WorkspaceKey(rawValue: extra) == nil { drop("hotkeys.\(extra)") }
-        settings["hotkeys"] = whole
+        settings["hotkeys"] = Self.wholeKeyMap(.object(said))
     }
 
     private static func rights(_ value: JSONValue?) -> OscRights? {

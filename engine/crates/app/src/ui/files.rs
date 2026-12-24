@@ -3,7 +3,7 @@
 //! The system's file dialogs. They run beside the window, so it goes on drawing and the engine's
 //! messages go on coming in.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use crate::session::Waker;
@@ -101,7 +101,8 @@ fn ask(wanted: &Wanted) -> Option<PathBuf> {
                 &[super::settings::transfer::EXTENSION],
             )
             .set_file_name(name)
-            .save_file(),
+            .save_file()
+            .map(|path| ending_in(path, super::settings::transfer::EXTENSION)),
         Wanted::Settings { save: None } => dialog
             .add_filter(
                 strings::settings::FILES_SETTINGS,
@@ -128,14 +129,75 @@ fn ask(wanted: &Wanted) -> Option<PathBuf> {
 
 /// A name typed without the extension gets it, whatever dots it has.
 pub fn with_extension(path: PathBuf) -> PathBuf {
+    ending_in(path, EXTENSION)
+}
+
+fn ending_in(path: PathBuf, extension: &str) -> PathBuf {
     if path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
     {
         return path;
     }
     let mut name = path.into_os_string();
     name.push(".");
-    name.push(EXTENSION);
+    name.push(extension);
     name.into()
+}
+
+/// Has `write` write a file beside `path` and then puts it in its place, so one that fails leaves
+/// no half file, and what was there as it was.
+pub fn write_whole(
+    path: &Path,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".part");
+    let part = PathBuf::from(name);
+    let written = write(&part).and_then(|()| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
+}
+
+/// Whether two paths lead to one file: spelled alike but for case and Unicode form, or through a
+/// link, a mapped drive or another name of a folder. It looks at the disk.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let key = |path: &Path| openlab_core::template_key(&path.to_string_lossy());
+    key(a) == key(b) || one_file(a, b)
+}
+
+#[cfg(unix)]
+fn one_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let place = |path: &Path| path.metadata().ok().map(|m| (m.dev(), m.ino()));
+    place(a).is_some_and(|a| Some(a) == place(b))
+}
+
+#[cfg(not(unix))]
+fn one_file(a: &Path, b: &Path) -> bool {
+    let place = |path: &Path| path.canonicalize().ok();
+    place(a).is_some_and(|a| Some(a) == place(b))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A disk that fills up part way leaves what was there, and nothing beside it.
+    #[test]
+    fn a_full_disk_leaves_the_old_file_whole_and_no_half_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Copy.openlab");
+        std::fs::write(&file, "old").unwrap();
+        let full = write_whole(&file, |part| {
+            std::fs::write(part, "ha")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(full.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

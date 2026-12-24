@@ -17,7 +17,10 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | tokio, tokio-tungstenite | async networking, WebSocket | MIT |
 | socket2 | OSC UDP socket buffer sizes (macOS refuses a reply larger than its default send buffer); network output sockets bound to a chosen interface (feature `all`) | MIT/Apache-2.0 |
 | futures-util (`sink` only) | `StreamExt`/`SinkExt` on the WebSocket stream | MIT/Apache-2.0 |
-| getrandom | OS CSPRNG for the session token (std has none) | MIT/Apache-2.0 |
+| getrandom | OS CSPRNG for the session token and collaboration's join codes (std has none) | MIT/Apache-2.0 |
+| rustls (features `ring`, `std`) | TLS 1.3 with bare public keys for the collaboration link (`engine`, `net/collab/link.rs`); std has no TLS. rustls marks its ring provider deprecated (0.23.48: no post-quantum key exchange); allowed at its one use. Brings rustls-pki-types, rustls-webpki, subtle, untrusted, zeroize | Apache-2.0/ISC/MIT (rustls-pki-types, zeroize: MIT/Apache-2.0; rustls-webpki, untrusted: ISC; subtle: BSD-3-Clause) |
+| tokio-rustls (feature `ring`) | rustls over tokio's sockets, same place | MIT/Apache-2.0 |
+| ring | rustls's cryptography, and directly the collaboration key pair (Ed25519), the join code's PBKDF2 and its HMAC proofs (`net/collab/keys.rs`): one crypto library in the build. Brings getrandom 0.2 beside the 0.4 openLab uses. Its C and assembly are built by its own build script (a C compiler; no libclang) | Apache-2.0 AND ISC |
 | serde, serde_json | serialisation | MIT/Apache-2.0 |
 | uuid | cue/workspace ids | MIT/Apache-2.0 |
 | thiserror | error types | MIT/Apache-2.0 |
@@ -25,6 +28,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | unicode-normalization | NFC normalisation of media paths (core; pure) | MIT/Apache-2.0 |
 | tempfile (dev) | temp dirs in persistence tests | MIT/Apache-2.0 |
 | proptest (dev) | property tests | MIT/Apache-2.0 |
+| naga (dev; `openlab-video`) | validates the video effects' WGSL and makes its checked-in Metal and Direct3D texts (`crates/video` `effects`), so the two are written once; not in the stage host or the engine. Already in the tree through wgpu (the Windows app), so it adds no crate | MIT OR Apache-2.0 |
 | objc2, objc2-foundation, objc2-core-foundation, dispatch2 | Objective-C runtime, Foundation, CoreFoundation and the main queue for the stage host (`crates/video`, macOS only); already in the tree through cpal | MIT / Zlib OR Apache-2.0 OR MIT |
 | objc2-app-kit | stage host output windows, screens, accessory activation policy (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-graphics | display list, display UUIDs and pixel sizes, display reconfiguration callback (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
@@ -34,7 +38,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | objc2-av-foundation (in `openlab-audio` too) | the microphone access the system gives openLab (`AVCaptureDevice` authorization status), read before an audio input opens for a Mic cue (`crates/audio` feature `device`, macOS only); already in the tree for the stage host, with only the `AVCaptureDevice` and `AVMediaFormat` headers | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-video | pixel buffers of movie frames (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-image-io | still images: the probe, test-support test stills (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
-| windows | Win32 windows and displays, Direct3D 11, DXGI, DirectComposition, Media Foundation, the imaging component and DirectWrite for the stage host (`crates/video`, Windows only); already in the tree through cpal, only the features used are built | MIT OR Apache-2.0 |
+| windows | Win32 windows and displays, Direct3D 11, DXGI, DirectComposition, Media Foundation, the imaging component and DirectWrite for the stage host (`crates/video`), and the adapter list, the socket option that sends by one and the clock that stands in a sleep (`crates/adapters`); both Windows only; already in the tree through cpal, only the features used are built | MIT OR Apache-2.0 |
 | windows-core | the `windows` crate's core, named directly because its `implement` macro (a COM class of openLab's own: the stream a movie file is handed to Media Foundation as) refers to it by name (`crates/video`, Windows only); already in the tree through `windows` | MIT OR Apache-2.0 |
 | snap | Snappy unpacking of HAP movie frames (`crates/video` `hap.rs`, every platform: pure Rust, no dependencies of its own); the format packs frames with Snappy, so there is no std alternative | BSD-3-Clause |
 | eframe (with egui, egui-wgpu, winit and wgpu) | the Windows app's window, input and drawing (`crates/app`). Default features off: no bundled fonts (the system's are used), no OpenGL, no Linux window systems; accesskit, clipboard and wgpu on. wgpu and not OpenGL: DirectX 12 with its software adapter is on every Windows 10 machine, OpenGL drivers are not | MIT/Apache-2.0 (its clipboard-win and error-code: BSL-1.0) |

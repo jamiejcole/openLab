@@ -99,6 +99,63 @@ fn show_mode_damaged(text: &str) -> bool {
         .is_some_and(|raw| !matches!(raw.get(), "true" | "false"))
 }
 
+/// Whether a file's key map has each audition key at all (the model fills an absent one in).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AuditionKeysProbe {
+    #[serde(deserialize_with = "present")]
+    audition_go: bool,
+    #[serde(deserialize_with = "present")]
+    audition_preview: bool,
+}
+
+/// `true` for any value; an absent key keeps the default, `false`.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| true)
+}
+
+fn audition_keys_in(text: &str) -> AuditionKeysProbe {
+    #[derive(Deserialize)]
+    struct File {
+        workspace: Shell,
+    }
+    #[derive(Deserialize)]
+    struct Shell {
+        settings: Settings,
+    }
+    #[derive(Deserialize)]
+    struct Settings {
+        hotkeys: AuditionKeysProbe,
+    }
+    // A file not shaped like this fails the model parse, so a failure here does not matter.
+    serde_json::from_str::<File>(text)
+        .map(|file| file.workspace.settings.hotkeys)
+        .unwrap_or_default()
+}
+
+/// A show saved before the audition keys existed gets their defaults, but never at the cost of
+/// what it has: a default that is a cue's hotkey or another key of the map is left empty, or the
+/// cue would no longer start by its key.
+fn yield_audition_keys(workspace: &mut Workspace, in_file: &AuditionKeysProbe) {
+    let taken = |name: &str, key: &Option<Hotkey>| {
+        key.as_ref().is_some_and(|key| {
+            let slots = workspace.settings.hotkeys.slots();
+            let other = (slots.iter()).any(|(n, k)| *n != name && k.as_ref() == Some(key));
+            other || (workspace.cues()).any(|cue| cue.triggers.hotkey.as_ref() == Some(key))
+        })
+    };
+    let keys = &workspace.settings.hotkeys;
+    let go = !in_file.audition_go && taken("audition_go", &keys.audition_go);
+    let preview = !in_file.audition_preview && taken("audition_preview", &keys.audition_preview);
+    let keys = &mut workspace.settings.hotkeys;
+    if go {
+        keys.audition_go = None;
+    }
+    if preview {
+        keys.audition_preview = None;
+    }
+}
+
 #[derive(Deserialize)]
 struct ShowFileIn {
     workspace: Workspace,
@@ -153,10 +210,12 @@ fn read_show(text: &str) -> Result<LoadedShow, LoadError> {
     let mut had_output_delays = false;
     let mut had_global_master = false;
     let mut had_bad_show_mode = false;
+    let mut had_audition_keys = AuditionKeysProbe::default();
     let file: ShowFileIn = match u32::try_from(version) {
         // Parse straight from text so errors carry line and column.
         Ok(FORMAT_VERSION) => {
             had_bad_show_mode = show_mode_damaged(text);
+            had_audition_keys = audition_keys_in(text);
             serde_json::from_str(text).map_err(LoadError::Model)?
         }
         Ok(old) if old < FORMAT_VERSION => {
@@ -183,6 +242,9 @@ fn read_show(text: &str) -> Result<LoadedShow, LoadError> {
         }
     };
     let mut workspace = file.workspace;
+    if from == FORMAT_VERSION {
+        yield_audition_keys(&mut workspace, &had_audition_keys);
+    }
     let mut issues = repair(&mut workspace);
     if from < 3 {
         issues.extend(group_fades_now_relative(&workspace));
@@ -588,7 +650,7 @@ fn fade_curve_object(cue: &mut serde_json::Map<String, Value>) {
 /// it up, so no cue loses its hotkey to the new workspace key. A reader that predates them ignored unknown keys, so
 /// a hand-added value is replaced. A document without a key map is left for the model parse.
 fn add_v9_keys(document: &mut Value) -> Result<(), String> {
-    const ADDED_KEYS: [(&str, &str, bool); 12] = [
+    const ADDED_KEYS: [(&str, &str, bool); 14] = [
         ("preview_selected", "v", false),
         ("panic_selected", "s", false),
         ("edit_number", "n", false),
@@ -602,6 +664,9 @@ fn add_v9_keys(document: &mut Value) -> Result<(), String> {
         ("toggle_flag", "f", false),
         // Option-T.
         ("cycle_target_type", "t", true),
+        // The audition keys, Option-Space and Option-V.
+        ("audition_go", "space", true),
+        ("audition_preview", "v", true),
     ];
     let mut taken = document
         .get("workspace")

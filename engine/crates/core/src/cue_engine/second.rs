@@ -7,6 +7,7 @@ use crate::cue::{Cue, DevampMode, SecondTrigger};
 use crate::model::{CueId, Workspace};
 
 use super::control::DevampOrder;
+use super::operations::StopHow;
 use super::run::Slot;
 use super::time::SampleTime;
 use super::types::EngineWarning;
@@ -30,10 +31,12 @@ impl CueEngine {
                 cx.warn(EngineWarning::TriggerIgnored { cue, state });
             }
             SecondTrigger::Panic => self.as_of(at, cx, |e, cx| e.panic_tree(cue, cx)),
-            // The two differ in QLab only for audio effects (a hard stop cuts their tails);
-            // v0.0.1 has none.
-            SecondTrigger::Stop | SecondTrigger::HardStop => {
-                self.as_of(at, cx, |e, cx| e.stop_tree(cue, None, cx));
+            // The two differ only for effects: a hard stop leaves nothing of them ringing.
+            SecondTrigger::Stop => {
+                self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Ring, cx));
+            }
+            SecondTrigger::HardStop => {
+                self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
             }
             SecondTrigger::HardStopAndRestart => self.restart(cue, at, cx),
             SecondTrigger::Devamp => {
@@ -87,13 +90,13 @@ impl CueEngine {
                 limit: cx.limit,
             });
         }
-        self.as_of(at, cx, |e, cx| e.stop_tree(cue, None, cx));
+        self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         // The stop left the cue idle, so the start below is a fresh one and cannot come back
         // here. Should it not have (it cannot), nothing more is done rather than loop.
         if self.slots.contains_key(&cue) {
             return;
         }
-        self.start(cue, at, cx);
+        self.start(cue, at, self.route_of(cue), cx);
         self.keep_playlist_place(cue, seq, cx);
     }
 

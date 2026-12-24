@@ -1,11 +1,12 @@
 ---
 name: engine-ws-server
-description: "Load when changing or reviewing the engine's WebSocket server: engine/crates/engine/src/net/ (ws.rs, hub.rs, token.rs, refusals.rs), handshake, hub fan-out, slow clients, snapshot and ordering rules. OSC is skill osc; app relaunch is skill engine-lifecycle; schemas: docs/protocol.md."
+description: "Load when changing or reviewing the engine's WebSocket server: engine/crates/engine/src/net/ (ws.rs, hub.rs, token.rs, refusals.rs), handshake, fan-out, slow clients, snapshot order; or collaboration's link (net/collab/). OSC is skill osc; app relaunch is engine-lifecycle; schemas: docs/protocol.md."
 ---
 
 # Engine WebSocket server (`net/`)
 
-Serves the UI protocol (`docs/protocol.md`). Code: `ws.rs` (accept loop, connections), `hub.rs` (fan-out, tap), `token.rs`, `refusals.rs` (rate-limited refusal logging). The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `relaunch.rs`/`stopping.rs` (skill `engine-lifecycle`). Tunables are `ServerConfig::default()` in `ws.rs`; tests shorten them, so test timeouts are hang guards only.
+Serves the UI protocol (`docs/protocol.md`). Code: `ws.rs` (accept loop, connections), `hub.rs` (fan-out, tap), `order.rs` (what a client was sent already, held results; also for a guest's link), `token.rs`, `refusals.rs` (rate-limited refusal logging), `gated.rs` (the pre-auth byte cap).
+The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `relaunch.rs`/`stopping.rs` (skill `engine-lifecycle`). Tunables are `ServerConfig::default()` in `ws.rs`; tests shorten them, so test timeouts are hang guards only.
 
 ## Must not break
 - The control thread and audio thread are never blocked by the network: the control side only `send`s or `try_send`s on the reply and outbound channels, which wake net tasks directly.
@@ -56,7 +57,10 @@ Each client has a bounded queue (`CLIENT_QUEUE`, 1024). The fan-out task encodes
 - A test that must not depend on the machine's speed sends each ping itself (`ServerConfig::ping_on`, `test-support` builds only).
 
 ## Tap for OSC
-The fan-out task also offers every doc's `model_changed`, `runtime`, `document`, `snapshot` and `closed`, tagged by doc, plus the `workspaces` list, to the OSC task through a bounded **tap** (`hub::Tap`). A full tap marks the OSC task lagged; it then rebuilds every copy as a lagged client would. A bind failure for the OSC ports leaves OSC off and the WebSocket server starting normally.
+The fan-out task also offers every doc's `model_changed`, `runtime`, `document`, `video_outputs`, `snapshot` and `closed`, tagged by doc, plus the `workspaces` list, to the OSC task through a bounded **tap** (`hub::Tap`). A full tap marks the OSC task lagged; it then rebuilds every copy as a lagged client would. A bind failure for the OSC ports leaves OSC off and the WebSocket server starting normally.
 
 ## Client contract (lives in `docs/protocol.md`)
 The client-visible rules above (held `result`, `result.revision` ahead of the model means request a `snapshot`, never pipeline snapshot requests, results may reorder, gaps are forwarded, reserved id) are client obligations; if you change one, change `docs/protocol.md` and the Swift client (`EngineClient`) in the same commit.
+
+## Collaboration link
+`net/collab/` lets a second computer's engine join over the network, on a thread and listener of its own, and offers shows joined on other computers to the apps here as more docs (`Conn::remote`). Read `references/collab-link.md` before touching it.

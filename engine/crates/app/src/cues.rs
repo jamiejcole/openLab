@@ -12,7 +12,7 @@ use openlab_core::{
     CueList, CueListId, CueOutput, CueProperty, DevampMode, DuckOthers, FadeAndStopOthers,
     FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef, NetworkPatch,
     NetworkPatchId, NetworkProtocol, NumberAssignment, PatchId, PlayCount, Position, SecondTrigger,
-    StageId, TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
+    StageId, Target, TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -50,11 +50,14 @@ fn name_at<'s>(store: &'s Store, cue: &'s Cue, depth: u8) -> Cow<'s, str> {
     // A cue aimed at a patch is not named after the cue it keeps for when it is aimed at one again.
     let target = (cue.kind.cue_target())
         .filter(|_| depth < 8 && cue.kind.target_type().is_cue())
-        .and_then(|id| store.cue(id));
+        .and_then(|id| store.target(id));
     match target {
         Some(target) => {
-            let mut shown = name_at(store, target, depth + 1);
-            if shown.is_empty() {
+            let mut shown = match target {
+                Target::Cue(target) => name_at(store, target, depth + 1),
+                Target::List(list) => list.name.as_str().into(),
+            };
+            if let Some(target) = target.cue().filter(|_| shown.is_empty()) {
                 shown = strings::kind(target.kind.type_name()).into();
             }
             let stops = matches!(
@@ -88,20 +91,46 @@ pub fn title(store: &Store, cue: &Cue) -> String {
     }
 }
 
-pub fn by_number<'s>(workspace: &'s Workspace, number: &str) -> Option<&'s Cue> {
-    fn find<'c>(cues: &'c [Cue], number: &str) -> Option<&'c Cue> {
-        cues.iter().find_map(|c| {
-            if c.number.as_deref() == Some(number) {
-                Some(c)
-            } else {
-                find(c.children(), number)
-            }
-        })
+/// The name of a cue's target: a cue's [`label`], or a cue list's or cart's name.
+pub fn target_label<'s>(store: &'s Store, target: Target<'s>) -> Cow<'s, str> {
+    match target {
+        Target::Cue(cue) => label(store, cue),
+        Target::List(list) => list.name.as_str().into(),
     }
+}
+
+/// The number a cue's target is shown and typed by; none for a cue list or cart whose number a cue
+/// has too, since typed it means the cue (Q1900): the list is shown by its name.
+pub fn target_number<'s>(store: &'s Store, target: Target<'s>) -> Option<&'s str> {
+    let number = target.number().filter(|n| !n.is_empty())?;
+    let shared = || by_number(store.workspace(), number).is_some();
+    (target.cue().is_some() || !shared()).then_some(number)
+}
+
+/// The first of `cues` with this number, each group's cues after it.
+pub fn numbered<'c>(cues: &'c [Cue], number: &str) -> Option<&'c Cue> {
+    cues.iter().find_map(|c| {
+        if c.number.as_deref() == Some(number) {
+            Some(c)
+        } else {
+            numbered(c.children(), number)
+        }
+    })
+}
+
+pub fn by_number<'s>(workspace: &'s Workspace, number: &str) -> Option<&'s Cue> {
     workspace
         .cue_lists
         .iter()
-        .find_map(|l| find(&l.cues, number))
+        .find_map(|l| numbered(&l.cues, number))
+}
+
+/// What a typed target number names: the cue that has it, else the cue list or cart (Q1900).
+pub fn target_by_number<'s>(workspace: &'s Workspace, number: &str) -> Option<Target<'s>> {
+    let lists = &workspace.cue_lists;
+    let list = || lists.iter().find(|l| l.number.as_deref() == Some(number));
+    let cue = by_number(workspace, number).map(Target::Cue);
+    cue.or_else(|| list().map(Target::List))
 }
 
 // Durations
@@ -226,6 +255,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             preload: false,
             rate: 1.0,
             preserve_pitch: false,
+            effects: Default::default(),
         },
         // The first input and output patches, one input from the first, until stopped (QLab 5
         // manual pp. 186-187), its input to cue output 1; with either patch missing it shows
@@ -237,8 +267,10 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             patch: patch.map(|p| p.id),
             duration: 0.0,
             levels: Box::new(levels_from(outputs, 1)),
+            effects: Default::default(),
         },
         "video" => CueKind::Video {
+            picture: Default::default(),
             media: None,
             stage,
             duration: None,
@@ -249,9 +281,11 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
                 levels: levels(outputs),
                 audio_track: 0,
                 clock: Default::default(),
+                effects: Default::default(),
             }),
         },
         "text" => CueKind::Text {
+            picture: Default::default(),
             stage,
             geometry: Default::default(),
             style: Default::default(),
@@ -270,6 +304,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
         "memo" => CueKind::Memo,
         "wait" => CueKind::Wait { duration: 5.0 },
         "fade" => CueKind::Fade {
+            picture_effects: Default::default(),
             target,
             duration: 3.0,
             curve: Default::default(),
@@ -288,6 +323,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             target_patch: None,
             patch_levels: Default::default(),
             rate: Default::default(),
+            effects: Default::default(),
         },
         "start" => CueKind::Start { target },
         "stop" => CueKind::Stop { target },
@@ -417,23 +453,10 @@ fn mend(kind: &mut CueKind, workspace: &Workspace, network: Option<NetworkPatchI
         }
         _ => {}
     }
-    if kind.target().is_some_and(|t| by_id(workspace, t).is_none()) {
+    if (kind.target()).is_some_and(|t| workspace.target(t).is_none()) {
         kind.set_target(None);
     }
     Some(())
-}
-
-fn by_id(workspace: &Workspace, id: CueId) -> Option<&Cue> {
-    fn find(cues: &[Cue], id: CueId) -> Option<&Cue> {
-        cues.iter().find_map(|c| {
-            if c.id == id {
-                Some(c)
-            } else {
-                find(c.children(), id)
-            }
-        })
-    }
-    workspace.cue_lists.iter().find_map(|l| find(&l.cues, id))
 }
 
 /// The edit that adds a cue of type `kind`, and the new cue. `at`: where it was dropped; else it
@@ -473,7 +496,7 @@ pub fn add(
     cue.cart_position = if cart { tile } else { None };
     if let [only] = selected
         && let Some(target) = store.cue(*only)
-        && target_problem(&cue, target).is_none()
+        && target_problem(&cue, Target::Cue(target)).is_none()
     {
         cue.kind.set_target(Some(target.id));
     }
@@ -881,6 +904,9 @@ struct Clipboard {
     cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_dir: Option<String>,
+    /// Copied from this show on another computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_show: Option<openlab_core::WorkspaceId>,
 }
 
 /// The cues as clipboard text. Their relative media paths mean the folder of the show they are
@@ -896,7 +922,9 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         .as_deref()
         .and_then(|p| std::path::Path::new(p).parent())
         .and_then(|p| p.to_str())
-        .map(str::to_owned);
+        .map(str::to_owned)
+        // Another computer's folder is no folder here.
+        .filter(|_| store.host.is_none());
     if cues.is_empty() {
         return None;
     }
@@ -904,8 +932,31 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         openlab_cues: CLIPBOARD_VERSION,
         cues,
         source_dir,
+        remote_show: store.host.as_ref().map(|_| store.workspace().id),
     })
     .ok()
+}
+
+/// Whether clipboard text is cues with files copied from a show on another computer, for a
+/// `store` that is not that show: the same path may be another file here, or none.
+pub fn is_foreign_files(store: &Store, text: &str) -> bool {
+    if text.len() > MAX_CLIPBOARD {
+        return false;
+    }
+    let Ok(clipboard) = serde_json::from_str::<Clipboard>(text) else {
+        return false;
+    };
+    let foreign = clipboard
+        .remote_show
+        .is_some_and(|show| show != store.workspace().id);
+    let mut left: Vec<&Cue> = clipboard.cues.iter().collect();
+    while let Some(cue) = left.pop() {
+        if foreign && cue.kind.media().is_some_and(|m| !m.as_str().is_empty()) {
+            return true;
+        }
+        left.extend(cue.children());
+    }
+    false
 }
 
 /// The edit that pastes clipboard text, where a new cue would go; `None` when it is not cues.
@@ -996,26 +1047,22 @@ pub fn cycle_target_type(store: &Store, ids: &[CueId]) -> Option<Command> {
     all(edits.collect())
 }
 
-/// The cue an operator means by a number, or else the first whose name holds the text.
-pub fn find(store: &Store, text: &str) -> Option<CueId> {
-    if text.is_empty() {
-        return None;
-    }
-    if let Some(cue) = by_number(store.workspace(), text) {
-        return Some(cue.id);
-    }
-    let text = text.to_lowercase();
-    store
-        .workspace()
-        .cues()
-        .find(|cue| name(store, cue).to_lowercase().contains(&text))
-        .map(|cue| cue.id)
-}
-
 // Typed values
 
 /// Why `target` cannot be the target of `cue`.
-pub fn target_problem(cue: &Cue, target: &Cue) -> Option<&'static str> {
+pub fn target_problem(cue: &Cue, target: Target<'_>) -> Option<&'static str> {
+    let target = match target {
+        Target::Cue(target) => target,
+        Target::List(_) => {
+            let kind = &cue.kind;
+            let never = matches!(kind, CueKind::Devamp { .. } | CueKind::Target { .. });
+            return if !kind.has_target() {
+                Some(strings::NO_TARGET_KIND)
+            } else {
+                never.then_some(strings::WRONG_TARGET)
+            };
+        }
+    };
     let kind = &target.kind;
     let sound_or_picture = matches!(
         kind,
@@ -1060,9 +1107,10 @@ impl Field {
             Self::Target => cue
                 .kind
                 .cue_target()
-                .and_then(|id| store.cue(id))
-                .and_then(|t| t.number.clone())
-                .unwrap_or_default(),
+                .and_then(|id| store.target(id))
+                .and_then(|target| target_number(store, target))
+                .unwrap_or_default()
+                .to_owned(),
             Self::PreWait => times::precise(cue.pre_wait),
             Self::PostWait => times::precise(post_wait(store, cue)),
             Self::Duration => duration(cue, store.durations.get(&cue.id))
@@ -1128,12 +1176,12 @@ impl Field {
             Self::Target if trimmed.is_empty() => CueProperty::Target { value: None },
             Self::Target => {
                 let target =
-                    by_number(store.workspace(), trimmed).ok_or(strings::UNKNOWN_TARGET)?;
+                    target_by_number(store.workspace(), trimmed).ok_or(strings::UNKNOWN_TARGET)?;
                 if let Some(problem) = target_problem(cue, target) {
                     return Err(problem);
                 }
                 CueProperty::Target {
-                    value: Some(target.id),
+                    value: Some(target.id()),
                 }
             }
             Self::PreWait => CueProperty::PreWait { value: seconds()? },

@@ -1,0 +1,29 @@
+{
+  "type": "command",
+  "id": 3,
+  "command": {
+    "type": "set_cue_property",
+    "id": "00000000-0000-0000-0000-00000000000a",
+    "property": {
+      "type": "edit_effects",
+      "edit": {
+        "type": "add",
+        "index": 1,
+        "effect": {
+          "id": "00000000-0000-0000-0000-000000000003",
+          "on": true,
+          "kind": "reverb",
+          "params": {
+            "size": 50.0,
+            "decay": 2.0,
+            "pre_delay": 20.0,
+            "damping": 50.0,
+            "low_cut": 100.0,
+            "width": 100.0,
+            "mix": 20.0
+          }
+        }
+      }
+    }
+  }
+}

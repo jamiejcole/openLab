@@ -19,7 +19,7 @@ import AppKit
 /// undo can remove an active cue (#238).
 ///
 /// Part 2 (CueEditor+Clipboard.swift; QLab's pages are silent on drops): a Finder drop makes one audio
-/// cue per file in drop order (one undo step) and is refused whole if any item is a folder or not audio;
+/// cue per file in drop order (one undo step), leaves out and counts folders and files of other kinds;
 /// one file dropped on an idle audio cue replaces its file. A cue dropped on another's Target cell sets
 /// a target (`targetDrop`, QLab's p. 94); dropped anywhere else it only reorders. Copy, cut and paste carry cue subtrees as JSON on a private pasteboard
 /// type (versioned); paste goes where a new cue would, as core's `paste` with the cues prepared like `prepare_paste`. Cmd-D clears
@@ -30,6 +30,11 @@ final class CueEditor {
     weak var cueList: CueListViewController?
     var pasteboard: NSPasteboard = .general
     var isLocked: () -> Bool = { false }
+    /// Whether notes and flags are locked too: another computer's show leaves them open to a computer that
+    /// may only watch.
+    var isNotesLocked: () -> Bool = { false }
+    /// Asked before cues are deleted while another person can edit the show, when nothing brings them back.
+    var confirmFinalDelete: (Int) async -> Bool = { _ in true }
     var commitPending: () async -> Bool = { true }
     /// Tells the operator why an edit was refused (a sheet in the app; recorded by tests).
     var notify: (String) -> Void = { _ in NSSound.beep() }
@@ -43,7 +48,14 @@ final class CueEditor {
     /// is called when the engine has answered.
     var trackPending: (Command, ModelID) -> () -> Void = { _, _ in {} }
 
+    /// Finds the folders among dropped files, off the main thread.
+    let folderFinder = FileReachChecker()
+
     init(store: WorkspaceStore, cueList: CueListViewController) {
+        folderFinder.exists = {
+            var isFolder: ObjCBool = false
+            return FileManager.default.fileExists(atPath: $0.path, isDirectory: &isFolder) && isFolder.boolValue
+        }
         self.store = store
         self.cueList = cueList
         wireCart(cueList)
@@ -139,31 +151,39 @@ final class CueEditor {
 
     /// Cues are busy when running, fading, waiting, paused or stopping, or being previewed; replacing
     /// the file of one would change a sound the audience may be hearing.
-    func isBusy(_ node: CueNode) -> Bool {
-        if store.previewing.contains(node.id) { return true }
-        switch store.cueStates[node.id]?.state ?? .idle {
+    func isBusy(_ cue: Cue) -> Bool {
+        if store.previewing.contains(cue.id) { return true }
+        switch store.cueStates[cue.id]?.state ?? .idle {
         case .idle, .loaded, .broken: break
         default: return true
         }
-        return node.children.contains { isBusy($0) }
+        return cue.children.contains { isBusy($0) }
     }
 
     // MARK: Actions
 
-    func begin() async -> Bool {
-        guard !isLocked() else { return false }
+    /// Whether an edit may be made, once what is typed has been taken. `notes`: it changes only notes or a
+    /// flag. Another computer's show says why not; Show Mode here says nothing, as its window does.
+    func begin(notes: Bool = false) async -> Bool {
+        guard mayEdit(notes: notes) else { return false }
         guard await commitPending() else {
             NSSound.beep()
             return false
         }
-        return !isLocked()
+        return mayEdit(notes: notes)
+    }
+
+    private func mayEdit(notes: Bool) -> Bool {
+        guard notes ? isNotesLocked() : isLocked() else { return true }
+        _ = store.refuses(notes ? store.noteRefusal : store.editRefusal)
+        return false
     }
 
     /// `begin` for an edit of the list shown, whose places and selected cues are that list's: the list, or nil
     /// too when another one came up while what was typed was being saved (a Delete would take the cues
-    /// selected there).
-    func beginInList() async -> ModelID? {
-        let list = cueList?.listID
+    /// selected there). `asked`: the list shown when the edit was asked for, when that was before this call.
+    func beginInList(_ asked: ModelID? = nil) async -> ModelID? {
+        let list = asked ?? cueList?.listID
         guard await begin(), let list else { return nil }
         guard cueList?.listID == list else {
             NSSound.beep()
@@ -182,7 +202,9 @@ final class CueEditor {
         if !ids.isEmpty { cueList.selectAsUser(ids) }
     }
 
-    /// `cues` (nil: the selection) that are still in the list.
+    /// `cues` (nil: the selection) that are still in the list. An edit of the selection reads it before it
+    /// waits for anything (`beginInList`, a disk), and passes it here: the operator can choose another cue
+    /// meanwhile, and the edit is for what was selected when it was asked for.
     func selectedNodes(of cues: [ModelID]? = nil) -> [CueNode] {
         (cues ?? cueList?.selectedIDs() ?? []).compactMap { cueList?.node($0) }
     }
@@ -198,11 +220,13 @@ final class CueEditor {
     @discardableResult
     func add(
         _ kind: NewCueKind, after cues: [ModelID]? = nil, at place: (parent: ModelID?, index: Int)? = nil,
-        tile: CartPosition? = nil
+        tile: CartPosition? = nil, in asked: ModelID? = nil
     )
         async -> ModelID?
     {
-        guard let list = await beginInList() else { return nil }
+        let cues = cues ?? cueList?.selectedIDs()
+        let tile = tile ?? cueList?.cartGrid.chosenEmpty
+        guard let list = await beginInList(asked) else { return nil }
         // A cart holds no Group cue (QLab 5, manual p. 136); the engine refuses one too.
         let cart = cueList?.showsCart == true
         if cart, kind == .group {
@@ -238,7 +262,7 @@ final class CueEditor {
         let command: Command
         if cart {
             // On the tile asked for, else the empty tile chosen, else the engine's first free tile.
-            if let tile = tile ?? cueList?.cartGrid.chosenEmpty { cue.set("cart_position", tile.json) }
+            if let tile { cue.set("cart_position", tile.json) }
             command = Command.addCue(cue, list: list, parent: nil, index: roots.count)
         } else if let place {
             command = Command.addCue(cue, list: list, parent: place.parent, index: place.index)
@@ -257,11 +281,24 @@ final class CueEditor {
         return id
     }
 
+    /// The cue and all the cues in it.
+    private static func count(_ node: CueNode) -> Int { 1 + node.children.reduce(0) { $0 + count($1) } }
+
     /// Deletes `cues` (nil: the selection). The selection moves on only if it was on them.
     func deleteSelection(of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard let list = await beginInList() else { return }
-        let nodes = Self.topLevel(selectedNodes(of: cues))
+        var nodes = Self.topLevel(selectedNodes(of: cues))
         guard !nodes.isEmpty else { return }
+        if store.sharesEditing {
+            guard await confirmFinalDelete(nodes.reduce(0) { $0 + Self.count($1) }), mayEdit(notes: false) else {
+                return
+            }
+            // Another person may have edited, or the operator gone to another list, while it was asked.
+            guard cueList?.listID == list else { return }
+            nodes = nodes.compactMap { cueList?.node($0.id) }
+            guard !nodes.isEmpty else { return }
+        }
         // The cue that takes the selection: the one after the last deleted, else the one before the first.
         let gone = Set(nodes.map(\.id))
         let siblings = nodes[0].parent?.children ?? (cueList?.roots ?? [])
@@ -286,6 +323,7 @@ final class CueEditor {
     func renumberSelection(
         of cues: [ModelID]? = nil, start: Double, increment: Double, prefix: String = "", suffix: String = ""
     ) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let ids = selectedNodes(of: cues).map(\.id)
         guard !ids.isEmpty else { return }
@@ -301,6 +339,7 @@ final class CueEditor {
     /// Moves the selected cues one place up (`by` -1) or down (+1) among their siblings. A cue
     /// already at the end of its group stays; the others of the selection still move.
     func moveSelection(by step: Int, of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         var commands: [Command] = []
@@ -375,9 +414,10 @@ final class CueEditor {
     }
 
     /// A drop on a Target cell (already validated; checked again here, as the commit before it may have
-    /// changed the model): `cues` now target `target`, as one undo step. Cues already on it send nothing.
+    /// changed the model): `cues` now target `target` (a cue, cue list or cart), as one undo step. Cues already
+    /// on it send nothing.
     func setTarget(of cues: [ModelID], to target: ModelID) async {
-        guard await begin(), let model = store.model, let targetCue = model.cue(target) else { return }
+        guard await begin(), let model = store.model, let targetCue = model.targetCue(target) else { return }
         let commands = cues.compactMap { model.cue($0) }.filter { cue in
             InspectorEdit.targetRejection(of: cue, target: targetCue) == nil
                 && cue.raw["kind"]?["target"]?.stringValue != target.raw
@@ -447,7 +487,9 @@ final class CueEditor {
     /// One property set on every cue of `cues` still in the show, as one undo step (the row menu's
     /// Edit items: continue mode, flagged, armed, colour for the whole selection).
     func setProperty(_ property: CueProperty, of cues: [ModelID]) async {
-        guard await begin(), let model = store.model else { return }
+        var flag = false
+        if case .flagged = property { flag = true }
+        guard await begin(notes: flag), let model = store.model else { return }
         let commands = cues.filter { model.cue($0) != nil }.map { Command.setProperty($0, property) }
         guard let command = Command.transaction(commands) else { return }
         _ = report(await store.send(command: command))
@@ -469,8 +511,8 @@ final class CueEditor {
 
     @discardableResult
     func setNotes(of id: ModelID, text: String, runs: [JSONValue]? = nil) async -> NotesOutcome {
-        guard await begin() else {
-            if !isLocked() {
+        guard await begin(notes: true) else {
+            if !isNotesLocked() {
                 notesNotSaved(NotesNotice(message: loc("notes.notSaved.blocked"), text: text))
             }
             return .blocked
@@ -492,19 +534,26 @@ final class CueEditor {
 
     /// The notice for notes typed for `id` that `error` kept from being saved. Both notes fields use it.
     func reportNotesNotSaved(of id: ModelID, text: String, _ error: EngineError) {
+        if let list = store.model?.cueLists.first(where: { $0.id == id }) {
+            return notesNotSaved(
+                NotesNotice(
+                    message: Self.notSaved(String(format: loc("notes.listLabel"), list.name), error), text: text))
+        }
         guard let model = store.model, let cue = model.cue(id) else {
             return notesNotSaved(NotesNotice(message: loc("notes.notSaved.cueGone"), text: text))
         }
         let name = [cue.number, model.listName(cue)].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: " \u{00B7} ")
         let label = String(format: loc("notes.cueLabel"), name.isEmpty ? CueKindStyle.kindLabel(cue.kindType) : name)
-        let message: String
+        notesNotSaved(NotesNotice(message: Self.notSaved(label, error), text: text))
+    }
+
+    /// Why the notes of `label` (a cue or a list, named) were not saved.
+    private static func notSaved(_ label: String, _ error: EngineError) -> String {
         if case .engine = error {
-            message = String(format: loc("notes.notSaved.refused"), label, FailureText.editReason(error))
-        } else {
-            message = String(format: loc("notes.notSaved.notDelivered"), label)
+            return String(format: loc("notes.notSaved.refused"), label, FailureText.editReason(error))
         }
-        notesNotSaved(NotesNotice(message: message, text: text))
+        return String(format: loc("notes.notSaved.notDelivered"), label)
     }
 
     func undo() async {

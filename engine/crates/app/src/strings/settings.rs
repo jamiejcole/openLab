@@ -28,6 +28,8 @@ pub const PAGE_VIDEO_OUTPUTS: &str = "Output Routing";
 pub const PAGE_NETWORK: &str = "Network Outputs";
 pub const PAGE_OSC: &str = "OSC Access";
 pub const GROUP_MIDI: &str = "MIDI";
+pub const GROUP_AUDITION: &str = "Audition";
+pub const PAGE_AUDITION: &str = "Audition";
 pub const PAGE_MIDI_CONTROLS: &str = "MIDI";
 pub const PAGE_MIDI_OUTPUTS: &str = "MIDI Outputs";
 
@@ -98,6 +100,8 @@ pub fn transport_key(name: &str) -> &'static str {
         "cycle_continue" => "Continue mode",
         "toggle_flag" => "Flag or unflag",
         "cycle_target_type" => "Switch target type",
+        "audition_go" => "Audition GO",
+        "audition_preview" => "Audition Preview",
         _ => "",
     }
 }
@@ -109,13 +113,21 @@ pub fn key_of_action(name: &str) -> String {
 
 /// As [`key_of_action`], a cue has it as its hotkey: its title, cut so the sentence stays short.
 pub fn key_of_cue(title: &str) -> String {
+    key_of("cue", title)
+}
+
+pub fn key_of_list(name: &str, cart: bool) -> String {
+    key_of(if cart { "cart" } else { "list" }, name)
+}
+
+fn key_of(what: &str, title: &str) -> String {
     const MOST: usize = 24;
     let mut shown: String = title.chars().take(MOST).collect();
     if title.chars().count() > MOST {
         shown.pop();
         shown.push('\u{2026}');
     }
-    format!("Already the hotkey of cue \u{201c}{shown}\u{201d}.")
+    format!("Already the hotkey of {what} \u{201c}{shown}\u{201d}.")
 }
 
 pub fn capture_for(name: &str) -> String {
@@ -236,6 +248,11 @@ pub const COL_PROTOCOL: &str = "Network";
 pub const COL_INTERFACE: &str = "Interface";
 /// An empty interface: the system chooses the connection.
 pub const INTERFACE_AUTOMATIC: &str = "Automatic";
+
+/// One of this computer's interfaces in the pop-up: its name and address.
+pub fn interface_item(name: &str, address: std::net::Ipv4Addr) -> String {
+    format!("{name} ({address})")
+}
 
 /// An interface a destination names that this machine does not have.
 pub fn interface_missing(name: &str) -> String {
@@ -828,7 +845,16 @@ pub fn delete_stage_text(cues: &[String]) -> String {
 // Import and export
 pub const EXPORT: &str = "Export\u{2026}";
 pub const IMPORT: &str = "Import\u{2026}";
-pub const EXPORTED: &str = "The settings were written to the file.";
+pub const IMPORT_TIP: &str =
+    "Bring settings in from a settings file, another open workspace or the app\u{2019}s defaults.";
+pub const EXPORT_TIP: &str =
+    "Save this workspace\u{2019}s settings (not its cues or media) as a settings file.";
+pub const FROM_FILE: &str = "From a Settings File\u{2026}";
+pub const FROM_DEFAULTS: &str = "From the App\u{2019}s Defaults";
+pub const FROM_NONE: &str = "No Other Workspace Is Open";
+pub const DEFAULTS_NAME: &str = "the app\u{2019}s defaults";
+pub const IMPORT_SHOW_MODE: &str =
+    "Settings cannot be changed while the workspace is in Show Mode.";
 pub const IMPORT_GO: &str = "Import";
 pub const LEFT_OUT: &str = "Left out of the file:";
 pub const FILE_UNREADABLE: &str = "The file could not be read.";
@@ -842,7 +868,52 @@ pub fn not_written(why: &str) -> String {
 }
 
 pub fn left_out(what: &str) -> String {
-    format!("{what}: not usable, left out.")
+    format!("{what} was not taken.")
+}
+
+pub fn mapping_left_out(patch: &str) -> String {
+    format!("Where patch {patch} plays was not taken.")
+}
+
+pub fn display_left_out(route: &str) -> String {
+    format!("The display of output route {route} was not taken.")
+}
+
+pub fn quoted(name: &str) -> String {
+    format!("\u{201c}{name}\u{201d}")
+}
+
+pub fn from_workspace(name: &str) -> String {
+    format!("From \u{201c}{name}\u{201d}")
+}
+
+/// The name an exported file starts with.
+pub fn export_name(workspace: &str) -> String {
+    format!("{workspace} Settings")
+}
+
+pub fn kept_patches(count: usize) -> String {
+    format!("Patches a cue plays through were kept ({count}).")
+}
+
+pub fn kept_destinations(count: usize) -> String {
+    format!("Destinations a cue sends to were kept ({count}).")
+}
+
+pub fn kept_stages(count: usize) -> String {
+    format!("Stages a cue plays on were kept ({count}).")
+}
+
+pub fn displays_away(count: usize) -> String {
+    format!(
+        "Output routes shown on a display this computer does not have are unavailable until one is chosen ({count})."
+    )
+}
+
+pub fn devices_away(count: usize) -> String {
+    format!(
+        "Patches that play on a device this computer does not have are unavailable until one is chosen ({count})."
+    )
 }
 
 pub fn group(group: Group) -> &'static str {
@@ -855,6 +926,7 @@ pub fn group(group: Group) -> &'static str {
         Group::Network => "Network destinations",
         Group::Video => "Video outputs",
         Group::Osc => "OSC access",
+        Group::Audition => "Audition",
     }
 }
 
@@ -976,6 +1048,7 @@ pub fn relinked(done: usize, left: usize) -> String {
 pub const OVERRIDES_TITLE: &str = "Output Overrides";
 pub const OVERRIDE_NETWORK: &str = "Network cues send nothing";
 pub const OVERRIDE_TIMECODE: &str = "Timecode cues send nothing";
+pub const OVERRIDE_TIMECODE_INPUT: &str = "Incoming timecode starts nothing";
 pub const OVERRIDES_NOTE: &str =
     "For every open workspace, until switched back or openLab starts again. Cues still run.";
 
@@ -1097,6 +1170,7 @@ pub fn input_device(name: &str, inputs: u16) -> String {
 }
 
 pub fn input_patch_in_use(patch: &str, cue: &str) -> String {
+    let (patch, cue) = (short(patch), short(cue));
     format!(
         "{patch} cannot be removed: Mic cue {cue} reads it. Put that cue on another input patch first."
     )
@@ -1105,6 +1179,7 @@ pub fn input_patch_in_use(patch: &str, cue: &str) -> String {
 // MIDI Outputs and the MIDI controls
 pub const MIDI_NOTE: &str =
     "Each patch is a name MIDI cues send to, and the output device it reaches on this computer.";
+pub const MIDI_GRIP: &str = "Drag to move; hold Alt as you let go to make a copy there";
 /// A row grip's name, and its tooltip.
 pub const GRIP: &str = "Drag to move";
 pub const MIDI_PATCH_NAME: &str = "MIDI Patch";
@@ -1112,7 +1187,6 @@ pub const MIDI_UNTITLED: &str = "Untitled patch";
 pub const NEW_MIDI_PATCH: &str = "Add Patch";
 pub const COL_OUTPUT_DEVICE: &str = "Output device";
 pub const MIDI_NO_DEVICE: &str = "No device";
-pub const MIDI_NO_OUTPUTS: &str = "No MIDI output devices are connected.";
 pub const MIDI_BROKEN: &str = "Device not connected";
 pub const MIDI_CHANNEL: &str = "Listen on";
 pub const MIDI_ANY_CHANNEL: &str = "Any channel";
@@ -1147,7 +1221,25 @@ pub fn midi_channel(n: u8) -> String {
     format!("Channel {n}")
 }
 
+pub fn midi_copy(patch: &str) -> String {
+    format!("{patch} copy")
+}
+
+/// A name in a sentence, cut in its middle at 32 characters, so that the sentence's end is seen.
+fn short(name: &str) -> String {
+    const MOST: usize = 32;
+    let count = name.chars().count();
+    if count <= MOST {
+        return name.to_owned();
+    }
+    let head = (MOST - 1) / 2;
+    let start: String = name.chars().take(head).collect();
+    let end: String = name.chars().skip(count - (MOST - 1 - head)).collect();
+    format!("{start}\u{2026}{end}")
+}
+
 pub fn midi_patch_in_use(patch: &str, cue: &str) -> String {
+    let (patch, cue) = (short(patch), short(cue));
     format!(
         "{patch} cannot be removed: MIDI cue {cue} sends through it. Put that cue on another patch first."
     )
@@ -1191,7 +1283,7 @@ pub const IMPORT_KEYS: &str = "Up and Down move, Space ticks, A ticks all, N tic
 /// What the Import sheet asks, naming where the settings come from.
 pub fn import_prompt(source: &str) -> String {
     format!(
-        "Choose the settings to bring in from {source}. They replace this workspace's current values."
+        "Choose the settings to bring in from {source}. They replace this workspace\u{2019}s current values."
     )
 }
 
@@ -1201,11 +1293,11 @@ pub fn includes(group: Group) -> Option<&'static str> {
         Group::Audio => {
             Some("Includes the output patches and the devices they play on this computer.")
         }
-        Group::Network => {
-            Some("Includes each destination's address and the network interface it sends from.")
-        }
+        Group::Network => Some(
+            "Includes each destination\u{2019}s address and the network interface it sends from.",
+        ),
         Group::Osc => Some(
-            "Includes the OSC and plain-text ports, the passcode table and each passcode's rights.",
+            "Includes the OSC and plain-text ports, the passcode table and each passcode\u{2019}s rights.",
         ),
         Group::Video => Some(
             "Includes the stages, the output routes and the display each route is shown on this computer.",
@@ -1285,3 +1377,57 @@ pub const CART_TILE_SIZE: &str = "Cart tile size";
 pub const NEWEST_ON_TOP: &str = "Show the newest active cue at the top of Active Cues";
 pub const WAITING: &str = "Waiting\u{2026}";
 pub const ESC: &str = "Esc";
+
+// Audition
+pub const AUDITION_INTRO: &str =
+    "Where cues play when you audition them, so that they can be tried beside a running show.";
+pub const AUDITION_NOTE: &str = "A chosen output that is missing or disconnected is never replaced by the show\u{2019}s: its cues are skipped, and Warnings says so.";
+pub const AUDITION_AUDIO: &str = "Audio:";
+pub const AUDITION_VIDEO: &str = "Video:";
+pub const AUDITION_MIDI: &str = "MIDI:";
+pub const AUDITION_TIMECODE: &str = "Timecode:";
+pub const AUDITION_NETWORK: &str = "Network:";
+pub const AUDITION_PATCH_CUES: &str = "Cues that target a patch:";
+pub const AUDITION_EDIT: &str = "Edit\u{2026}";
+pub const AUDITION_OWN_PATCH: &str = "Each cue\u{2019}s own patch";
+pub const AUDITION_OWN_STAGE: &str = "Each cue\u{2019}s own stage";
+pub const AUDITION_OWN_DESTINATION: &str = "Each cue\u{2019}s own destination";
+pub const AUDITION_NONE: &str = "No output";
+pub const AUDITION_WINDOW: &str = "A window for each stage";
+pub const AUDITION_WINDOWS: &str = "Show Audition Windows";
+pub const AUDITION_WINDOWS_TIP: &str = "Open the window of each stage auditioned since the workspace was opened, or of every stage if none was. A video cue auditioned in a window opens its stage\u{2019}s by itself.";
+pub const AUDITION_PATCHES: &str = "Audio Patches";
+pub const AUDITION_STAGES: &str = "Stages";
+pub const AUDITION_MIDI_PATCHES: &str = "MIDI Patches";
+pub const AUDITION_DESTINATIONS: &str = "Network Destinations";
+pub const AUDITION_PATCH_NOTHING: &str = "Change nothing";
+pub const AUDITION_PATCH_ACT: &str = "Change the patch, in the show too";
+
+/// The Edit button of a row of the Audition page, as it is read out.
+pub fn audition_edit(row: &str) -> String {
+    format!("{AUDITION_EDIT} {row}")
+}
+
+/// What Edit opens, or why it is off.
+pub fn audition_edit_tip(stage: bool, on: bool) -> &'static str {
+    match (stage, on) {
+        (true, true) => "Edit the chosen stage",
+        (true, false) => "Choose a stage first",
+        (false, true) => "Edit the chosen patch",
+        (false, false) => "Choose a patch first",
+    }
+}
+
+/// Said after audition outputs came in that name a patch or stage the workspace does not have.
+pub fn auditions_silenced(count: usize) -> String {
+    format!(
+        "Audition outputs whose patch or stage is not in this workspace were set to no output ({count})."
+    )
+}
+
+/// Said after a key map came in that left actions without a key.
+pub fn keys_left(count: usize) -> String {
+    format!(
+        "Actions whose usual key is a cue\u{2019}s hotkey here were left without a key ({count})."
+    )
+}

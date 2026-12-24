@@ -68,7 +68,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(now) = curve_of(chosen.first()).cloned() else {
         return;
     };
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let height = ui.available_height();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -110,7 +110,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         for (rising, rect) in [(true, rising_rect), (false, falling_rect)] {
             let shape = if rising { &now.rising } else { &now.falling };
             let graph = Graph {
-                id: egui::Id::unique(("curve", rising)),
+                // A drag stays with the Fade it began on.
+                id: egui::Id::unique(("curve", chosen.key, rising)),
                 shape,
                 rising,
                 duration,
@@ -121,6 +122,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     strings::CURVE_FALLING
                 },
                 dark: view.look.dark,
+                readout: None,
             };
             view.win.inspector.take_keys(graph.id);
             if let Some((points, phase)) = graph.show(ui, rect) {

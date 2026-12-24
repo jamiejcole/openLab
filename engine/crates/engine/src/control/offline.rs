@@ -185,6 +185,21 @@ impl OfflineShow {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
 
+    /// Test support: `messages` arrive together, as at the device loop ([`super::runner`]).
+    #[cfg(feature = "test-support")]
+    pub fn arrive_together(&mut self, messages: Vec<Inbox>) {
+        self.pump_inbox();
+        let line = messages
+            .into_iter()
+            .map(|msg| (self.control.hush(&msg), msg));
+        for (hushed, msg) in line.collect::<Vec<_>>() {
+            if self.control.handle_hushed(msg, hushed) == super::Flow::Shutdown {
+                self.control.shutdown();
+                return;
+            }
+        }
+    }
+
     /// Sends a client message, then waits until `done` holds (answers from other threads
     /// handled, as [`Self::wait_for`]) and returns every reply to it, those sent meanwhile
     /// included.
@@ -498,6 +513,7 @@ impl OfflineShow {
     #[track_caller]
     fn step_settling(&mut self, prepared: bool) -> Duration {
         self.pump_inbox();
+        self.settle_chains();
         self.settle_streams(prepared);
         self.settle_pictures();
         let t = std::time::Instant::now();
@@ -621,6 +637,26 @@ impl OfflineShow {
         if self.wait_pictures && self.control.pictures_waiting() > 0 {
             self.wait_for(|c| c.pictures_waiting() == 0);
         }
+    }
+
+    /// Waits (bounded, counted in [`Self::stalls`]) until every effect chain asked for is built
+    /// and handled, so a voice has its effects from its first sample, whatever the machine.
+    #[track_caller]
+    fn settle_chains(&mut self) {
+        let began = std::time::Instant::now();
+        while self.control.chains_pending() > 0 {
+            let left = self.settle_timeout.saturating_sub(began.elapsed());
+            match self.inbox.recv_timeout(left) {
+                Ok(msg) => {
+                    let _ = self.control.handle(msg);
+                }
+                Err(_) => {
+                    self.stalls += 1;
+                    break;
+                }
+            }
+        }
+        self.note_slow("the effects", began);
     }
 
     #[track_caller]
@@ -767,6 +803,16 @@ impl OfflineShow {
 
     pub fn control_mut(&mut self) -> &mut Control {
         &mut self.control
+    }
+
+    /// Test support: gives the first doc's cue engine `input` past what refuses it, and carries
+    /// out what it says.
+    #[cfg(feature = "test-support")]
+    pub fn feed_cue_engine(&mut self, input: &openlab_core::Input) {
+        self.control.each_doc(|cx| {
+            let now = cx.now();
+            cx.feed(input.clone(), now);
+        });
     }
 
     pub fn renderer_mut(&mut self) -> &mut OfflineRenderer {

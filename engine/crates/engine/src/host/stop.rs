@@ -29,6 +29,7 @@ use openlab_core::protocol::LogLevel;
 use super::{LOG_FLUSH_WAIT, engine_file};
 use crate::control::{Inbox, SHUTDOWN_WAIT};
 use crate::net::Stopping;
+use crate::net::collab::STOP_WAIT;
 use crate::persist::DROP_WAIT;
 use crate::platform::signals::Signal;
 
@@ -41,6 +42,10 @@ pub const EXIT_DEADLINE: Duration = SHUTDOWN_WAIT
     .saturating_add(DROP_WAIT)
     .saturating_add(LOG_FLUSH_WAIT)
     .saturating_add(Duration::from_secs(1));
+
+// Other computers' links end while the recovery files are written (`Control::shutdown`), so they
+// take no time of their own here; adding it would pass the app's 25 s.
+const _: () = assert!(STOP_WAIT.as_millis() < SHUTDOWN_WAIT.as_millis());
 
 /// Exit status of a forced exit (a signal while starting is a clean, early end: 0).
 const FORCED: i32 = 1;

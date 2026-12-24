@@ -19,6 +19,11 @@ mod common;
 #[path = "twins/controls.rs"]
 mod controls;
 
+#[path = "twins/remote.rs"]
+mod remote;
+#[path = "twins/templates.rs"]
+mod templates;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +34,34 @@ use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
 use openlab_app::ui::window::{MENU_BAR, MIN_SIZE};
 use serde_json::Value;
+
+/// The cue list's rows are list items too: an effect's is named by its kind, or as the test
+/// shows name the one openLab lacks.
+fn is_effect_row(label: &str) -> bool {
+    label.starts_with("A plug-in")
+        || openlab_core::EffectKind::ALL
+            .into_iter()
+            .any(|k| label == openlab_app::strings::effects::kind(k))
+}
+
+/// Whether `label` names the setting `key` of any effect.
+fn is_effect_param(label: &str, key: &str) -> bool {
+    openlab_core::EffectKind::ALL
+        .into_iter()
+        .any(|k| k.params().iter().any(|p| p.key == key) && label == fx_param(k, key))
+}
+
+fn fx_param(kind: openlab_core::EffectKind, key: &str) -> String {
+    openlab_app::strings::effects::param(kind, key)
+}
+
+/// The Mac's identifiers of the effects tabs and windows.
+fn is_effect_id(id: &str) -> bool {
+    id == "fade-effects-take"
+        || ["effect-", "video-fx-", "video-effect-", "fade-video-fx-"]
+            .iter()
+            .any(|start| id.starts_with(start))
+}
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -59,6 +92,8 @@ struct Run<'a> {
     log: String,
     /// What the steps act on: the workspace window, or the settings window over it.
     focus: String,
+    /// The effect windows already given their sizes.
+    sized: std::collections::HashSet<openlab_app::ui::tool_window::Which>,
     /// The window's size, appearance and scale, for an app started again.
     look: ([f32; 2], Theme, f32),
 }
@@ -80,7 +115,13 @@ impl<'a> Run<'a> {
             scale,
         };
         let dir = tempfile::tempdir().unwrap();
-        let mut launch = common::launch(dir.path());
+        let steps = plan["steps"].as_array();
+        let collaborates = steps.is_some_and(|s| s.iter().any(|s| s.get("receive").is_some()));
+        let mut launch = if collaborates {
+            common::launch_as("Booth", dir.path())
+        } else {
+            common::launch(dir.path())
+        };
         if let Some(displays) = plan["displays"].as_str() {
             launch
                 .arguments
@@ -115,6 +156,7 @@ impl<'a> Run<'a> {
             shots: 0,
             log,
             focus: "workspace".into(),
+            sized: Default::default(),
             look: (size, theme, scale),
         }
     }
@@ -165,13 +207,14 @@ impl<'a> Run<'a> {
                 "tile_menu",
                 "set_media",
                 "remove_stage",
+                "receive",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
         }) else {
             return self.skip(step, "no step this runner knows");
         };
-        if self.tool_step(&action, &value) {
+        if self.remote_step(step, &action, &value) || self.tool_step(&action, &value) {
             return;
         }
         match action.as_str() {
@@ -215,6 +258,9 @@ impl<'a> Run<'a> {
             {
                 self.timecode_trigger(step, &action, value.as_str().unwrap_or(""));
             }
+            "confirm" if matches!(value.as_str(), Some("delete_template" | "replace_template")) => {
+                self.confirm_template(step, value == "replace_template");
+            }
             "tab" => self.tab(step, value.as_str().unwrap_or("")),
             "key" => self.key(step, value.as_str().unwrap_or("")),
             "click" if self.status_step("click", value.as_str().unwrap_or("")) => {}
@@ -222,6 +268,7 @@ impl<'a> Run<'a> {
             "focus" => self.focus(step, value.as_str().unwrap_or("")),
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
             "tool" if value == "find" => self.act(Action::Find),
+            "tool" if value == "always_audition" => self.act(Action::AlwaysAudition),
             "type" if value == "find-field" => {
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
                 self.s.settle();
@@ -312,6 +359,11 @@ impl<'a> Run<'a> {
             {
                 self.choose_mic(step, value.as_str().unwrap_or(""));
             }
+            "type" | "drag" | "open_menu" | "choose" | "scroll"
+                if value.as_str().is_some_and(is_effect_id) =>
+            {
+                self.effect_step(step, &action, value.as_str().unwrap_or(""));
+            }
             "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
                 if value.as_str().is_some_and(|v| {
                     v.starts_with("time-loops-") || v == "inspector-midi-patch"
@@ -326,6 +378,13 @@ impl<'a> Run<'a> {
                 match at {
                     Some((_, at, _)) => self.wheel(step, at + vec2(0.0, 30.0)),
                     None => self.skip(step, "the routing is not shown"),
+                }
+            }
+            "scroll" if value == "patch-editor-cue-outputs" => {
+                let editor = tool_shots::which(&self.s, "patch-editor");
+                match editor.and_then(|which| tool_shots::frame(&self.s, which)) {
+                    Some(frame) => self.wheel(step, frame.center()),
+                    None => self.skip(step, "the patch editor is not open"),
                 }
             }
             "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
@@ -840,8 +899,8 @@ impl<'a> Run<'a> {
         self.s.frame();
         self.shots += 1;
         let path = self.out.join(format!("{:02}-{name}.png", self.shots));
-        // The Mac's runner shoots the cue prompt's sheet alone.
-        if self.focus == "cue-prompt" {
+        // The Mac's runner shoots the cue prompt's sheet alone, and the save sheet.
+        if self.focus == "cue-prompt" || self.focus == "template-save" {
             let sheet = self
                 .s
                 .h
@@ -884,6 +943,9 @@ impl<'a> Run<'a> {
                     }
                     Action::FindMissing => (strings::menu::TOOLS, strings::menu::FIND_MISSING),
                     Action::Overrides => (strings::menu::WINDOW, strings::menu::OVERRIDES),
+                    Action::AlwaysAudition => {
+                        (strings::menu::TOOLS, strings::menu::ALWAYS_AUDITION)
+                    }
                     _ => (strings::menu::VIEW, strings::action(action)),
                 };
                 self.menu(menu, item);
@@ -1106,6 +1168,8 @@ impl<'a> Run<'a> {
                 "videoRouting" => words::PAGE_VIDEO_OUTPUTS,
                 "network" => words::PAGE_NETWORK,
                 "osc" => words::PAGE_OSC,
+                "collaboration" => strings::collab::PAGE,
+                "audition" => words::PAGE_AUDITION,
                 "routing" => words::TAB_ROUTING,
                 "cueOutputs" => words::TAB_CUE_OUTPUTS,
                 "deviceOutputs" => words::TAB_DEVICE_OUTPUTS,
@@ -1120,14 +1184,14 @@ impl<'a> Run<'a> {
                 "levels" | "fadeLevels" => "Levels",
                 "trim" => "Trim",
                 "curve" => "Curve",
-                "fadeAudioFx" => "Audio FX",
+                "audioFx" | "fadeAudioFx" => "Audio FX",
                 "mode" => "Mode",
                 "loadTime" => "Load Time",
                 "newTarget" => "New Target",
                 "geometry" | "fadeGeometry" => strings::GEOMETRY,
                 "text" => strings::TEXT_TAB,
                 "devamp" => "Devamp",
-                "videoFx" => "Video FX",
+                "videoFx" | "fadeVideoFx" => "Video FX",
                 "network" | "timecode" | "midi" => "Settings",
                 _ => return self.skip(step, "no such inspector tab here"),
             }
@@ -1157,6 +1221,11 @@ impl<'a> Run<'a> {
     }
 
     fn key(&mut self, step: &Value, key: &str) {
+        // The Mac's runner shuts the menu an earlier step left open before it sends a key.
+        if key != "escape" && eframe::egui::Popup::is_any_open(&self.s.h.ctx) {
+            eframe::egui::Popup::close_all(&self.s.h.ctx);
+            self.s.frame();
+        }
         let typed: Vec<char> = key.chars().collect();
         let key = match key {
             "space" | " " => Key::Space,
@@ -1200,8 +1269,251 @@ impl<'a> Run<'a> {
         self.note(format!("key {key:?}"));
     }
 
+    /// A control of the effects tab or an effect window, by the Mac's identifier.
+    fn effect_control(&mut self, step: &Value, id: &str) {
+        use openlab_app::strings::effects as fx;
+        if id.starts_with("effect-row") {
+            self.close_effect_windows();
+        }
+        let at = if id == "effect-reset" {
+            self.named_at(
+                egui::Role::Button,
+                |n| {
+                    openlab_core::EffectKind::ALL
+                        .into_iter()
+                        .any(|k| n == fx::reset(fx::kind(k)))
+                },
+                0,
+            )
+        } else if let Some(key) = id.strip_prefix("effect-fades-") {
+            self.named_at(
+                egui::Role::CheckBox,
+                |l| {
+                    l.strip_prefix("Fade ")
+                        .is_some_and(|l| is_effect_param(l, key))
+                },
+                0,
+            )
+        } else if matches!(id, "fade-effects-take" | "fade-video-fx-take") {
+            self.named_at(egui::Role::Button, |n| n == fx::TAKE, 0)
+        } else if id == "effect-on" {
+            self.named_at(
+                egui::Role::CheckBox,
+                |n| n == fx::WINDOW_ON || n == fx::WINDOW_FADES,
+                0,
+            )
+        } else if let Some(key) = id.strip_prefix("effect-param-") {
+            let name = fx::param(openlab_core::EffectKind::Eq, key);
+            self.named_at(
+                egui::Role::CheckBox,
+                |l| {
+                    l == openlab_app::strings::effects::filter(key.split('.').next().unwrap_or(""))
+                        .0
+                        || l == name
+                },
+                0,
+            )
+        } else if matches!(id, "effect-add" | "video-effect-add") {
+            self.named_at(egui::Role::ComboBox, |n| n == fx::ADD, 0)
+        } else if let Some((stem, n)) = id
+            .rsplit_once('-')
+            .and_then(|(stem, n)| Some((stem, n.parse::<usize>().ok()?.checked_sub(1)?)))
+        {
+            match stem {
+                "effect-row-edit" => {
+                    self.named_at(egui::Role::Button, |l| l.starts_with("Open "), n)
+                }
+                "effect-row-on" => self.named_at(egui::Role::CheckBox, |l| l.ends_with(" on"), n),
+                "effect-row-remove" => self.named_at(
+                    egui::Role::Button,
+                    |l| l.starts_with("Take ") && l.ends_with(" off"),
+                    n,
+                ),
+                "effect-row" => self.named_at(egui::Role::ListItem, is_effect_row, n),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match at {
+            Some(at) => {
+                self.s.click_at(at.center(), Modifiers::NONE);
+                self.s.settle();
+                self.note(format!("click {id}"));
+            }
+            None => self.skip(step, "no such effect control here"),
+        }
+    }
+
+    /// Adds, drags, types and scrolls in the effects tab and an effect window.
+    fn effect_step(&mut self, step: &Value, action: &str, id: &str) {
+        use openlab_app::strings::effects as fx;
+        let fraction = |v: &Value, rect: egui::Rect| {
+            let x = v[0].as_f64().unwrap_or(0.5) as f32;
+            let y = v[1].as_f64().unwrap_or(0.5) as f32;
+            rect.min + rect.size() * vec2(x, y)
+        };
+        // A menu left open for a shot is put away, as the Mac's runner does.
+        if openlab_app::ui::controls::menu_open(&self.s.h.ctx) {
+            self.s.key(Modifiers::NONE, egui::Key::Escape);
+        }
+        let done = match (action, id) {
+            ("open_menu" | "choose", "effect-add" | "video-effect-add") => {
+                self.effect_control(step, id);
+                if action == "choose" {
+                    self.s.click(step["item"].as_str().unwrap_or(""));
+                    self.s.settle();
+                }
+                true
+            }
+            ("open_menu" | "choose", _) => {
+                let key = id.strip_prefix("effect-param-").unwrap_or(id);
+                let popup = self.named_at(
+                    egui::Role::ComboBox,
+                    |l| match id {
+                        "video-fx-blend" => l == fx::BLEND,
+                        _ => is_effect_param(l, key),
+                    },
+                    0,
+                );
+                popup
+                    .map(|at| {
+                        self.s.click_at(at.center(), Modifiers::NONE);
+                        self.s.settle();
+                        if action == "choose" {
+                            let item = step["item"].as_str().unwrap_or("");
+                            let item = self.named_at(egui::Role::Button, |l| l == item, 0);
+                            if let Some(item) = item {
+                                self.s.click_at(item.center(), Modifiers::NONE);
+                                self.s.settle();
+                            }
+                        }
+                    })
+                    .is_some()
+            }
+            ("scroll", "effect-controls-scroll") => {
+                // One in view: those scrolled past the tab's edges are still named.
+                let tab = self.s.at("Video FX").bottom() + 20.0;
+                let foot = self.s.h.ctx.content_rect().height() - 80.0;
+                let seen = (0..40)
+                    .map_while(|n| {
+                        self.named_at(egui::Role::Slider, |l| l.ends_with(", slider"), n)
+                    })
+                    .find(|r| r.top() > tab && r.bottom() < foot);
+                match seen {
+                    Some(row) => self.wheel(step, row.center()),
+                    None => return self.skip(step, "no controls"),
+                }
+                true
+            }
+            ("scroll", "effect-list" | "video-effect-list") => {
+                match self.named_at(egui::Role::ListItem, is_effect_row, 0) {
+                    Some(row) => self.wheel(step, row.center()),
+                    None => return self.skip(step, "no rows"),
+                }
+                true
+            }
+            ("drag", "effect-graph") => {
+                let graph = self.named_at(
+                    egui::Role::Image,
+                    |n| n == fx::graph(openlab_core::EffectKind::Eq),
+                    0,
+                );
+                graph
+                    .map(|g| {
+                        self.s
+                            .drag(fraction(&step["from"], g), fraction(&step["to"], g));
+                        self.s.settle();
+                    })
+                    .is_some()
+            }
+            ("drag", _) if id.ends_with("-slider") => {
+                let key = id.strip_prefix("effect-param-").unwrap_or(id);
+                let key = key.strip_suffix("-slider").unwrap_or(key);
+                let slider = self.named_at(
+                    egui::Role::Slider,
+                    |l| {
+                        l.strip_suffix(", slider")
+                            .is_some_and(|l| is_effect_param(l, key))
+                    },
+                    0,
+                );
+                slider
+                    .map(|r| {
+                        self.s
+                            .drag(fraction(&step["from"], r), fraction(&step["to"], r));
+                        self.s.settle();
+                    })
+                    .is_some()
+            }
+            ("drag", _) => {
+                self.close_effect_windows();
+                let n = id.rsplit('-').next().and_then(|n| n.parse::<usize>().ok());
+                let row = n.and_then(|n| {
+                    self.named_at(egui::Role::ListItem, is_effect_row, n.saturating_sub(1))
+                });
+                row.map(|r| {
+                    self.s
+                        .drag(fraction(&step["from"], r), fraction(&step["to"], r));
+                    self.s.settle();
+                })
+                .is_some()
+            }
+            ("type", _) => {
+                let key = id.strip_prefix("effect-param-").unwrap_or(id);
+                match self.named_at(egui::Role::TextInput, |l| is_effect_param(l, key), 0) {
+                    Some(at) => {
+                        self.s.click_at(at.center(), Modifiers::NONE);
+                        self.s.type_text(step["text"].as_str().unwrap_or(""));
+                        self.s.key(Modifiers::NONE, Key::Enter);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        if done {
+            self.note(format!("{action} {id}"));
+        } else {
+            self.skip(step, "no such effect control here");
+        }
+    }
+
+    /// The Mac's effect windows stand beside the workspace's; here they lie over its rows.
+    fn close_effect_windows(&mut self) {
+        for which in self.s.window().effect_windows.windows() {
+            tool_shots::close(&mut self.s, which);
+        }
+        self.focus = "workspace".into();
+    }
+
+    /// The `n`th control of `role`, from the top, whose name `wanted` takes.
+    fn named_at(
+        &self,
+        role: egui::Role,
+        wanted: impl Fn(&str) -> bool,
+        n: usize,
+    ) -> Option<egui::Rect> {
+        let mut found: Vec<egui::Rect> = self
+            .s
+            .h
+            .query_all_by_role(role)
+            .filter(|node| node.accesskit_node().label().is_some_and(|l| wanted(&l)))
+            .map(|node| node.rect())
+            .collect();
+        found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        found.get(n).copied()
+    }
+
     fn click(&mut self, step: &Value, id: &str) {
         let x = step["at"][0].as_f64().unwrap_or(0.5);
+        if is_effect_id(id) {
+            return self.effect_control(step, id);
+        }
+        if id.starts_with("template-") || id == "settings-manage-templates" {
+            return self.template_control(step, id);
+        }
         match id {
             "toggle-sidebar" => self.act(Action::ToggleSidebar),
             "toggle-inspector" => self.act(Action::ToggleInspector),
@@ -1484,6 +1796,13 @@ impl<'a> Run<'a> {
                 self.act(Action::Preferences);
                 self.focus = "preferences".into();
             }
+            "effect-window" => {
+                if self.s.window().effect_windows.windows().is_empty() {
+                    return self.skip(step, "no effect window is open");
+                }
+                self.focus = "effect-window".into();
+                self.note("focus effect-window".into());
+            }
             "timecode-status" => {
                 if !self.s.h.state().timecode_status.open {
                     self.act(Action::TimecodeStatus);
@@ -1505,17 +1824,18 @@ impl<'a> Run<'a> {
                     })
                     .collect();
                 let dir = tempfile::tempdir().unwrap();
-                std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+                templates::write(dir.path(), step);
                 let stored = serde_json::json!({ "recent": recent });
                 std::fs::write(
                     dir.path().join("openLab/windows-app.json"),
                     stored.to_string(),
                 )
                 .unwrap();
-                // At the Mac launcher's own size, to set beside its pictures.
+                // At the Mac launcher's own size, or the step's, to set beside its pictures.
                 let (_, theme, scale) = self.look;
+                let side = |at: usize, own| step["size"][at].as_f64().unwrap_or(own) as f32;
                 let look = Look {
-                    size: [640.0, 400.0],
+                    size: [side(0, 640.0), side(1, 400.0)],
                     theme,
                     pictures: true,
                     scale,
@@ -1547,6 +1867,9 @@ impl<'a> Run<'a> {
                     self.s.open_recent(&name);
                     self.s.settle();
                 }
+                if step["list_tab"] == "templates" {
+                    templates::show_tab(&mut self.s);
+                }
                 self.focus = "launcher".into();
                 self.note("focus launcher (the app started again)".into());
             }
@@ -1573,6 +1896,9 @@ impl<'a> Run<'a> {
                 self.focus = "inspector-window".into();
                 let wide = self.s.h.ctx.content_rect().width();
                 self.note(format!("focus inspector-window (workspace {wide} wide)"));
+            }
+            "template-new" | "template-manage" | "template-save" | "template-rename" => {
+                self.focus_templates(step, what);
             }
             "patch-editor" => {
                 self.note("focus patch-editor (drawn over the settings)".into());
@@ -1907,7 +2233,17 @@ mod tool_shots {
                     let want = SIZES.with(|m| m.borrow().get(&which).copied());
                     // The inspector's window opens at a size made from the workspace window's,
                     // as the Mac's does: that size, not the room the workspace window leaves it.
-                    if want.is_none() && which.tool.spec().resizable {
+                    // An effect's window has its kind's own size, given once as it first is shot.
+                    let effect = which.tool == Tool::Effect;
+                    if want.is_none()
+                        && effect
+                        && self.sized.insert(which)
+                        && let Some(size) = self.s.window().effect_windows.size_of(which)
+                    {
+                        let got = resize(&mut self.s, which, size);
+                        self.note(format!("resize {which:?} as it opens: {got:?}"));
+                    }
+                    if want.is_none() && which.tool.spec().resizable && !effect {
                         let size = if which.tool == Tool::Inspector {
                             self.s.window().inspector.popped_size()
                         } else {
@@ -1968,6 +2304,7 @@ mod tool_shots {
                 "oscControls" => Page::OscControls,
                 "midiControls" => Page::MidiControls,
                 "cueTemplates" => Page::Templates,
+                "workspaceTemplates" => Page::SavedTemplates,
                 "audio" => Page::Audio,
                 "midi" => Page::MidiOutputs,
                 "video" => Page::Video,
@@ -1976,6 +2313,7 @@ mod tool_shots {
                 "videoDevices" => Page::VideoDevices,
                 "network" => Page::Network,
                 "osc" => Page::Osc,
+                "audition" => Page::Audition,
                 _ => return false,
             };
             let category = page.category();
@@ -2004,6 +2342,18 @@ mod tool_shots {
         window.settings.open_stages().last().map(|s| s.0.as_u128())
     }
 
+    /// The app starts again: its windows have no sizes yet.
+    pub fn forget() {
+        SIZES.with(|m| m.borrow_mut().clear());
+        ROOM.with(|r| r.set(None));
+    }
+
+    /// Gives a window the size a scenario names, kept for its shots.
+    pub fn size(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
+        SIZES.with(|m| m.borrow_mut().insert(which, inside));
+        resize(s, which, inside)
+    }
+
     /// The tool window a focus name stands for, if it is one.
     pub fn which(s: &Screen, focus: &str) -> Option<Which> {
         let window = s.h.state().windows().first().map(|_| s.window())?;
@@ -2015,11 +2365,15 @@ mod tool_shots {
             "missing" => Which::of(Tool::MissingFiles),
             "about" => Which::of(Tool::About),
             "inspector-window" => Which::of(Tool::Inspector),
+            "effect-window" => *window.effect_windows.windows().last()?,
             "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
             "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
             "stage-editor" => Which::part(Tool::StageEditor, stage(window)?),
             "resize-stage" => Which::part(Tool::ResizeStage, stage(window)?),
             "route-editor" => Which::of(Tool::RouteEditor),
+            "template-new" => Which::of(Tool::TemplateChooser),
+            "template-manage" => Which::of(Tool::TemplateManager),
+            "template-rename" => Which::of(Tool::TemplateRename),
             _ => return None,
         })
     }
@@ -2043,6 +2397,9 @@ mod tool_shots {
         match tool {
             Tool::Preferences => u64::MAX,
             Tool::TimecodeStatus | Tool::TimecodeMonitor => openlab_app::ui::timecode_status::OWNER,
+            Tool::TemplateChooser | Tool::TemplateManager | Tool::TemplateRename => {
+                openlab_app::ui::templates::OWNER
+            }
             _ => s.window().key.0,
         }
     }
@@ -2061,7 +2418,11 @@ mod tool_shots {
     /// tool window's corner until its inside is that size.
     pub fn resize(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
         // The system stops a window at its least size.
-        let inside = inside.max(which.tool.spec().least);
+        let inside = if which.tool == Tool::Effect {
+            inside
+        } else {
+            inside.max(which.tool.spec().least)
+        };
         let room = egui::vec2((inside.x + 400.0).max(1200.0), inside.y + 600.0 + MENU_BAR);
         if ROOM.with(std::cell::Cell::get).is_none() {
             let was = s.h.ctx.content_rect().size();
@@ -2120,7 +2481,8 @@ mod tool_shots {
             Tool::MissingFiles,
         ]
         .map(Which::of);
-        for which in tools.into_iter().chain(lists) {
+        let effects = s.window().effect_windows.windows();
+        for which in tools.into_iter().chain(lists).chain(effects) {
             let tool = which.tool;
             if !shown(s, which) {
                 continue;

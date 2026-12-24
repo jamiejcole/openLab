@@ -5,8 +5,12 @@ Constants live in code (`osc/codec.rs`, `osc/dispatch.rs`, `osc/session.rs`, `os
 ## Task design
 - Both sockets run on the network runtime (no extra threads). Sockets pass bytes to the one OSC task through bounded queues, so a slow or hostile peer never delays another.
 - The task serves **UDP datagrams first** (at most 32 in a row, then the queues at random), so a TCP flood cannot starve a console's datagrams.
+- **Heavy queries wait behind all input** (`is_heavy_query`: `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, and reading a property by pattern or of `/cue/active`). Building such an answer takes milliseconds in a big show, so a console asking without end would otherwise make another's GO age out or miss the queue.
+  - The task puts them in a line (`HeavyQueries::Waiting`, `Osc::answer_query`) and builds one answer at a time, only when neither queue holds input. So replies to one peer may come in another order than it asked, and the answer is the show as it is then.
+  - A TCP peer that ends its side with queries waiting is closed once it has their answers; one whose connection fails or is closed by the engine gets none.
+  - The peer's rights are judged when it asks and again when it is answered. One past the room for its host or for all, or not reached in 2 s, gets an `error` (`queries_refused`, in the 10 s problems warning). A plain-text one is not built at all.
 - The UDP socket asks for 1 MiB buffers (macOS refuses a datagram larger than its send buffer, 9216 by default, so large replies would be lost; a sender needs a raised `net.inet.udp.maxdgram` too). The kernel buffer in front of the socket is finite: a burst of a few hundred datagrams faster than it is read overflows it silently and uncounted.
-- Requests to the engine use ids from 2^63 (never `u64::MAX`, the WebSocket server's own). At most `max_inflight` (2048, above the 1024 inputs one datagram can make) may be unanswered; beyond that inputs are dropped (`inputs_dropped`). An engine `error` for a request is counted (`control_refused`); the OSC peer gets no reply.
+- Requests to the engine use ids from 2^63 (never `u64::MAX`, the WebSocket server's own). At most `max_inflight` (2048, above the 1024 inputs one datagram can make) may be unanswered; beyond that inputs are dropped (`inputs_dropped`), but stops, pauses, releases and resets only past twice as many, so no flood of starts takes their place. An engine `error` for a request is counted (`control_refused`); the OSC peer gets no reply.
 - Show-log batches of received messages (`Inbox::OscReceived`) go to the control inbox only while a doc logs OSC input, one per read with at most 64 lines (`MAX_RECEIVED_LISTED_PER_CALL`), and at most 32 wait there at once (`MAX_OSC_LOG_BATCHES_WAITING`, counted by the `OscLogTicket` each holds until the control thread is done with it). Past that the messages are counted (`received_not_logged`) and not sent, so a flood cannot queue control-thread work beyond about 2000 short records.
 - Replies: UDP to IP:53001 (or `/udpReplyPort`); TCP SLIP-framed on the same connection, one queue entry per read. Sending never waits; a full buffer or queue loses the message (`send_failed`). A TCP peer whose write makes no progress for 10 s is disconnected. Queued unwritten replies: 4 MiB per connection, 64 MiB total.
 
@@ -21,6 +25,7 @@ Constants live in code (`osc/codec.rs`, `osc/dispatch.rs`, `osc/session.rs`, `os
 | Replies per read, all docs | 1024 | rest dropped, `replies_dropped` |
 | Reply bytes per read, all docs | 2 MiB | rest dropped, `replies_dropped` |
 | Inputs per read, all docs | 1024 | rest not produced, `inputs_capped` |
+| Heavy queries waiting | 32 of one host, 256 in all, 2 s | answered `error`, `queries_refused` |
 | Cues one pattern or `/cue/active` acts on, per doc | 1024 | rest unused, `matches_capped` |
 | Pattern alternatives | 64 | `error` reply |
 | Matching work per read, all messages and docs | 1,000,000 steps (about 5-10 ms) | rest of the read's pattern messages get `error`, `matches_capped` |

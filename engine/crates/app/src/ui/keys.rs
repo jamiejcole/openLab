@@ -9,11 +9,15 @@ use eframe::egui::{self, Event, Key, Modifiers};
 use openlab_core::{Hotkey, Modifiers as HotkeyModifiers};
 
 use super::actions::{self, Action};
+use super::controls;
 use crate::client::Doc;
 use crate::cues::Field;
 
-/// Cue hotkeys held down, over the whole app: a hotkey plays every workspace's cues, and its
-/// key-up is taken in whichever workspace window has the keys then.
+/// Keys held down and what each started, over the whole app: a hotkey plays every workspace's
+/// cues, and its key-up is taken in whichever workspace window has the keys then.
+///
+/// A key is known by its place on the keyboard where the system tells it: with other modifiers
+/// held as it comes up, the same key can have another name (`:` pressed, `;` let go).
 ///
 /// So a key held while the keys move from one workspace window to another is let go when it
 /// comes up, not at the move; it is let go at once only in a frame where no workspace window has
@@ -21,27 +25,40 @@ use crate::cues::Field;
 /// is in front), since its key-up could then be lost.
 #[derive(Debug, Default)]
 pub struct Held {
-    keys: Vec<Hotkey>,
+    hotkeys: Vec<(Key, Hotkey)>,
+    /// The keys that pressed GO or Audition GO.
+    go: Vec<Key>,
     focused: bool,
 }
 
 impl Held {
-    pub fn down(&mut self, hotkey: Hotkey) {
-        self.keys.push(hotkey);
+    pub fn down(&mut self, key: Key, hotkey: Hotkey) {
+        self.hotkeys.push((key, hotkey));
     }
 
-    /// The held keys this key-up lets go of: those with its key, whatever the modifiers now.
-    pub fn up(&mut self, hotkey: &Hotkey) -> Vec<Hotkey> {
-        let (up, held) = std::mem::take(&mut self.keys)
-            .into_iter()
-            .partition(|h| h.key == hotkey.key);
-        self.keys = held;
+    /// GO or Audition GO by this key; false when the key pressed one already and has not come up.
+    pub fn go(&mut self, key: Key) -> bool {
+        let up = !self.go.contains(&key);
+        if up {
+            self.go.push(key);
+        }
         up
     }
 
-    /// Forgets the held keys without letting go of them: the engine they went to is gone.
+    /// The key came up: everything it started is let go of, whatever the modifiers now. Gives
+    /// the hotkeys among it, as they were pressed.
+    pub fn up(&mut self, key: Key) -> Vec<Hotkey> {
+        self.go.retain(|k| *k != key);
+        let (up, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.hotkeys)
+            .into_iter()
+            .partition(|(k, _)| *k == key);
+        self.hotkeys = held;
+        up.into_iter().map(|(_, hotkey)| hotkey).collect()
+    }
+
+    /// Forgets the held hotkeys without letting go of them: the engine they went to is gone.
     pub fn clear(&mut self) {
-        self.keys.clear();
+        self.hotkeys.clear();
     }
 
     pub fn begin_frame(&mut self) {
@@ -54,10 +71,15 @@ impl Held {
         self.focused |= focused;
     }
 
-    /// The keys to let go of now: all of them when no workspace window had the keys this frame,
-    /// `None` when one had.
-    pub fn end_frame(&mut self) -> Option<Vec<Hotkey>> {
-        (!self.focused).then(|| std::mem::take(&mut self.keys))
+    /// Lets go of every held key when no workspace window had the keys this frame, and gives the
+    /// hotkeys among them.
+    pub fn end_frame(&mut self) -> Vec<Hotkey> {
+        if self.focused {
+            return Vec::new();
+        }
+        self.go.clear();
+        let held = std::mem::take(&mut self.hotkeys);
+        held.into_iter().map(|(_, hotkey)| hotkey).collect()
     }
 }
 
@@ -66,10 +88,12 @@ impl Held {
 pub enum Press {
     Act(Action),
     /// GO, by its key: held back until the key was let go, where the workspace asks for that.
-    GoKey,
-    GoKeyUp,
-    HotkeyDown(Hotkey),
-    HotkeyUp(Hotkey),
+    GoKey(Key),
+    /// Audition GO, by its key: held back as GO's.
+    AuditionGoKey(Key),
+    HotkeyDown(Key, Hotkey),
+    /// A key came up, whatever it started and whatever modifiers are held now.
+    KeyUp(Key),
     /// An arrow in the list; `extend` with Shift.
     Arrow {
         down: bool,
@@ -136,6 +160,9 @@ pub struct Place {
     pub typing: bool,
     /// The window shows the cue list, so the list's own keys work.
     pub list: bool,
+    /// Cut, Copy and Paste are the cues': also while a graph or board of the inspector has the
+    /// list's other keys, as the Mac's Edit menu is.
+    pub clipboard: bool,
     /// A question waits for an answer: only GO, panic and the key map work under it.
     pub question: bool,
     /// The question is a sheet that takes the keys itself (the paste sheet's Space, arrows and
@@ -151,6 +178,14 @@ pub struct Place {
 /// Takes the key events that are the app's out of the input, and says what they ask for.
 pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> {
     let mut out = Vec::new();
+    // An open menu has the keys: no press is the app's, only what is let go. Under any other
+    // pop-up the list has none.
+    let menu = controls::menu_open(ctx);
+    let place = Place {
+        list: place.list && !egui::Popup::is_any_open(ctx),
+        clipboard: place.clipboard && !egui::Popup::is_any_open(ctx),
+        ..place
+    };
     ctx.input_mut(|input| {
         let events = std::mem::take(&mut input.events);
         // The text a taken key would type goes with it.
@@ -165,10 +200,12 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
                     repeat,
                     modifiers,
                 } => {
-                    let found = if *pressed {
+                    let found = if *pressed && menu {
+                        None
+                    } else if *pressed {
                         press(doc, place, *key, *physical_key, *modifiers, *repeat)
                     } else {
-                        release(doc, *key, *modifiers)
+                        Some(vec![Press::KeyUp(held_as(*key, *physical_key))])
                     };
                     if *pressed {
                         drop_text = found.is_some();
@@ -183,15 +220,15 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
                     }
                 }
                 Event::Text(_) => !drop_text,
-                Event::Copy if !place.typing && place.list => {
+                Event::Copy if !place.typing && place.clipboard => {
                     out.push(Press::Act(Action::Copy));
                     false
                 }
-                Event::Cut if !place.typing && place.list => {
+                Event::Cut if !place.typing && place.clipboard => {
                     out.push(Press::Act(Action::Cut));
                     false
                 }
-                Event::Paste(text) if !place.typing && place.list => {
+                Event::Paste(text) if !place.typing && place.clipboard => {
                     out.push(if shift {
                         Press::PasteProperties(text.clone())
                     } else {
@@ -207,6 +244,11 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
         }
     });
     out
+}
+
+/// The key as [`Held`] knows it.
+fn held_as(key: Key, physical: Option<Key>) -> Key {
+    physical.unwrap_or(key)
 }
 
 /// What a press is; `None` leaves it to the widgets. A taken repeat asks for nothing.
@@ -240,7 +282,8 @@ fn press(
         let pressed = hotkey(key, modifiers);
         let action = pressed.as_ref().and_then(|h| hotkeys.action_of(h));
         match action {
-            Some("go") => return once(Press::GoKey),
+            Some("go") => return once(Press::GoKey(held_as(key, physical))),
+            Some("audition_go") => return once(Press::AuditionGoKey(held_as(key, physical))),
             Some(name) => {
                 if let Some(action) = transport(name) {
                     return once(Press::Act(action));
@@ -290,7 +333,10 @@ fn press(
                     | Action::PlayheadNext
                     | Action::PlayheadPrevious
             );
-            return if place.typing && is_text_command(key, modifiers) {
+            // Greyed on the Mac while text is typed (AppDelegate.swift:480, 511): the cues are not
+            // what the caret is in.
+            let not_typing = matches!(action, Action::DeleteNumbers | Action::JumpToTargets);
+            return if place.typing && (not_typing || is_text_command(key, modifiers)) {
                 None
             } else if steps {
                 Some(vec![Press::Act(action)])
@@ -299,9 +345,10 @@ fn press(
             };
         }
         if let Some(hotkey) = pressed
-            && !doc.store.workspace().cues_with_hotkey(&hotkey).is_empty()
+            && (!doc.store.workspace().cues_with_hotkey(&hotkey).is_empty()
+                || !doc.store.workspace().lists_with_hotkey(&hotkey).is_empty())
         {
-            return once(Press::HotkeyDown(hotkey));
+            return once(Press::HotkeyDown(held_as(key, physical), hotkey));
         }
         if place.list && types {
             let asked = match key {
@@ -345,16 +392,6 @@ fn menu_key(doc: &Doc, key: Key, physical: Option<Key>, modifiers: Modifiers) ->
     actions::of_key(modifiers, key, physical, &toolbox)
 }
 
-fn release(doc: Option<&Doc>, key: Key, modifiers: Modifiers) -> Option<Vec<Press>> {
-    let released = hotkey(key, modifiers)?;
-    let go = doc.and_then(|d| d.store.workspace().settings.hotkeys.go.as_ref());
-    // Let go with other modifiers than it was pressed with, it is the same key.
-    if go.is_some_and(|go| go.key == released.key) {
-        return Some(vec![Press::GoKeyUp]);
-    }
-    Some(vec![Press::HotkeyUp(released)])
-}
-
 fn transport(name: &str) -> Option<Action> {
     Some(match name {
         "pause_all" => Action::PauseAll,
@@ -362,6 +399,7 @@ fn transport(name: &str) -> Option<Action> {
         "load_selected" => Action::LoadSelected,
         "pause_resume_selected" => Action::PauseResumeSelected,
         "preview_selected" => Action::PreviewSelected,
+        "audition_preview" => Action::AuditionPreview,
         "panic_selected" => Action::PanicSelected,
         _ => return None,
     })
@@ -395,26 +433,26 @@ mod tests {
         // Window A has the keys and B, behind it, does not: the key stays down.
         held.begin_frame();
         held.window(true);
-        held.down(f5.clone());
+        held.down(Key::F5, f5.clone());
         held.window(false);
-        assert_eq!(held.end_frame(), None);
+        assert!(held.end_frame().is_empty());
         // The keys move to B while the key is down: still down, for B hears its key-up.
         held.begin_frame();
         held.window(false);
         held.window(true);
-        assert_eq!(held.end_frame(), None);
-        // Up with Shift now held is the same key.
-        let shifted = hotkey(Key::F5, Modifiers::SHIFT).unwrap();
-        assert_eq!(held.up(&shifted), vec![f5.clone()]);
-        assert!(held.up(&f5).is_empty());
+        assert!(held.end_frame().is_empty());
+        assert_eq!(held.up(Key::F5), vec![f5.clone()]);
+        assert!(held.up(Key::F5).is_empty());
         // Down again, then neither window has the keys: let go of at once, and only once.
-        held.down(f5.clone());
+        held.down(Key::F5, f5.clone());
+        assert!(held.go(Key::Space));
         held.begin_frame();
         held.window(false);
         held.window(false);
-        assert_eq!(held.end_frame(), Some(vec![f5]));
+        assert_eq!(held.end_frame(), vec![f5]);
+        assert!(held.go(Key::Space), "GO's key too");
         held.begin_frame();
-        assert_eq!(held.end_frame(), Some(vec![]));
+        assert!(held.end_frame().is_empty());
     }
 
     /// The workspace window behind its list window (or its inspector's) is told first that it
@@ -425,10 +463,35 @@ mod tests {
         let mut held = Held::default();
         held.begin_frame();
         held.window(false);
-        held.down(f5.clone());
+        held.down(Key::F5, f5.clone());
         held.window(true);
-        assert_eq!(held.end_frame(), None);
-        assert_eq!(held.up(&f5), vec![f5]);
+        assert!(held.end_frame().is_empty());
+        assert_eq!(held.up(Key::F5), vec![f5]);
+    }
+
+    /// Shift let go before the key: the system then calls the key by another name (`:` pressed,
+    /// `;` let go), and what comes up is still the key that went down.
+    #[test]
+    fn a_key_let_go_after_its_shift_is_the_key_that_went_down() {
+        let ctx = egui::Context::default();
+        let up = Event::Key {
+            key: Key::Semicolon,
+            physical_key: Some(Key::Semicolon),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            events: vec![up],
+            ..egui::RawInput::default()
+        };
+        let mut got = Vec::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            got.extend(take(ui.ctx(), None, Place::default()));
+        });
+        out.textures_delta.clear();
+        let down = held_as(Key::Colon, Some(Key::Semicolon));
+        assert_eq!(got, vec![Press::KeyUp(down)]);
     }
 
     #[test]
@@ -465,6 +528,7 @@ mod tests {
         let place = |typing| Place {
             typing,
             list: true,
+            clipboard: true,
             question: false,
             sheet: false,
             recording: false,

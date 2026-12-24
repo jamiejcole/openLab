@@ -10,7 +10,7 @@ use crate::tree;
 use super::run::{self, Exit, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, BrokenReason, CueState, EngineWarning, RunId};
-use super::{Ctx, CueEngine, group, level, starts_next_on_devamp};
+use super::{Ctx, CueEngine, level, starts_next_on_devamp};
 
 impl CueEngine {
     // ----- timers -----
@@ -21,7 +21,10 @@ impl CueEngine {
         // budget), a run's own progress (pre-wait, action end, post-wait) and devamp answers (at
         // most one per run), so this ends; the guard is a second line of defence against a bug
         // turning into a hung show.
+        // Those fading out first: a timed one that ends after them is then over, not fading.
+        self.end_panicked_previews(false, cx);
         self.end_timed_previews(cx);
+        self.end_tails(cx);
         let mut steps = 0usize;
         while let Some((cue, at)) = self.earliest_due(cx.horizon) {
             // A Network cue's next message starts nothing and moves its run on by one message,
@@ -47,20 +50,28 @@ impl CueEngine {
             self.step(cue, at, cx);
             self.drain(cx);
         }
+        // A cue reached by a continue can have been panicked, its tail with a fade that ends
+        // within the horizon.
+        self.end_tails(cx);
     }
 
-    fn earliest_due(&self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
-        self.slots
+    fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
+        if self.slots.quiet_until.is_some_and(|until| until > horizon) {
+            return None;
+        }
+        let next = self
+            .slots
             .iter()
             .filter_map(|(id, slot)| match slot {
-                Slot::Active(run) => run
-                    .next_deadline()
-                    .filter(|d| *d <= horizon)
-                    .map(|d| (d, run.seq, *id)),
+                Slot::Active(run) => run.next_deadline().map(|d| (d, run.seq, *id)),
                 Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
             })
-            .min()
-            .map(|(d, _, id)| (id, d))
+            .min();
+        let due = next.filter(|(d, ..)| *d <= horizon);
+        if due.is_none() {
+            self.slots.quiet_until = Some(next.map_or(SampleTime::MAX, |(d, ..)| d));
+        }
+        due.map(|(d, _, id)| (id, d))
     }
 
     /// Whether the deadline of `cue` on `at` is a Network cue's next message (before its action
@@ -110,8 +121,14 @@ impl CueEngine {
             if run.group.is_some() {
                 return self.resolve_group(cue, Exit::Completed, at, cx);
             }
+            let rings = run.may_ring().then_some((run.run, run.committed));
             run.phase = Phase::Done;
             run.net = None;
+            // The voice leaves its loop here at the latest, whether the devamp sent to it has
+            // been answered yet or not.
+            let devamp = run.devamp.take();
+            let rate = run.rate(at);
+            let played = run.voice != Voice::None;
             // An audio action ended on its known length: its voice is done with, and the
             // mixer's report that follows is stale.
             run.voice = Voice::None;
@@ -121,7 +138,12 @@ impl CueEngine {
             let started_in = run.started_in;
             // A playlist child that broke while paused: its playlist hears of it now.
             let halt = run.broke_paused.take().and_then(|b| b.halt);
-            if run.fade.is_some() {
+            let fades = run.fade.is_some();
+            // Its file's end, whatever its effects still sound.
+            if let Some((ended, committed)) = rings {
+                self.leave_tail(cue, ended, at, committed);
+            }
+            if fades {
                 self.fade_finish(cue, at, cx);
                 // Stopping its target stopped the Fade cue too (it is inside the group); that
                 // stop reported it.
@@ -131,8 +153,23 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
+            if played && devamp.is_none() && at > cx.now {
+                self.ended_ahead.insert(cue, (at, rate));
+            }
             if follow {
                 self.continue_after(cue, at, cx);
+            }
+            if let Some(d) = devamp {
+                // Not answered: by the slice under way when it was sent.
+                let left = match d.at {
+                    Some(left) => Some(left.min(at)),
+                    None => self.loop_left(cx.ws, cue, (d.sent, at), rate),
+                };
+                match left {
+                    Some(left) if d.start_next => self.continue_after(d.by, left, cx),
+                    Some(_) => {}
+                    None => cx.warn(EngineWarning::DevampIgnored { cue }),
+                }
             }
             if let Some(rest) = halt {
                 self.halt_playlist(cue, seq, started_in, rest.map(|r| at.saturating_add(r)), cx);
@@ -145,7 +182,7 @@ impl CueEngine {
     fn begin_action(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
         let before = self.state(cue);
         let ws = cx.ws;
-        let Some(model) = ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(ws, cue) else {
             // Cannot happen (missing cues are dropped at the start of each call), but a run left
             // due would never let the deadline loop move on.
             self.remove_slot(cue, at, Exit::Stopped, cx);
@@ -154,7 +191,15 @@ impl CueEngine {
         let post_wait = cx.secs(model.effective_post_wait(), &self.config);
         // A run that broke during its pre-wait, or a cue that has static problems now, skips its
         // action but keeps its timing.
-        let problems = self.refuses(cue, cx);
+        let route = self.route_of(cue);
+        let problems = self.refuses(cue, route, cx);
+        // An audition whose output has gone since it started says so once, here.
+        if problems
+            && self.side.is_some()
+            && matches!(self.slots.get(&cue), Some(Slot::Active(r)) if !r.is_broken())
+        {
+            self.warn_refused(cue, route, cx);
+        }
         // Broke at run time (feedback during its pre-wait): it never auto-follows (rule 2),
         // unless it failed before playing anything (skipped, as for static problems).
         let failed = matches!(self.slots.get(&cue),
@@ -201,7 +246,7 @@ impl CueEngine {
         let continue_mode = if starts_next_on_devamp(model, self.is_armed(model) && !broken) {
             ContinueMode::DoNotContinue
         } else {
-            group::effective_continue(ws, model)
+            self.effective_continue(ws, model)
         };
         let now = cx.now;
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
@@ -243,12 +288,14 @@ impl CueEngine {
                     from: offset,
                     first: voice_at,
                 };
-                // The binary starts the voice with the model's levels as they are now.
+                // The binary starts the voice with the model's effects and levels as they are now.
+                run.effects = super::effects::RunEffects::of(&model.kind);
                 if let Some(levels) = model.kind.levels() {
                     run.given = Some(run::Given {
                         model: levels.clone(),
                         played: level::played(levels),
                         rate: model.kind.playback_rate().map(|r| r as f32),
+                        may_ring: (model.kind.effects()).is_some_and(|e| super::effects::any_on(e)),
                     });
                 }
             }
@@ -261,13 +308,13 @@ impl CueEngine {
                 } = &model.kind
                 {
                     let (address, args) = send.single_message(address, args);
-                    cx.out.push(Action::SendOsc {
+                    cx.out.extend(route.send(Action::SendOsc {
                         cue,
                         at,
                         destination: *destination,
                         address,
                         args,
-                    });
+                    }));
                 }
                 // A cue with a message that cannot be sent has a problem and does not get here.
                 if let CueKind::Midi {
@@ -276,12 +323,12 @@ impl CueEngine {
                 } = &model.kind
                     && let Ok(bytes) = message.single_message()
                 {
-                    cx.out.push(Action::SendMidi {
+                    cx.out.extend(route.send(Action::SendMidi {
                         cue,
                         at,
                         patch: *patch,
                         bytes,
-                    });
+                    }));
                 }
                 if run.voice == Voice::Loaded {
                     cx.out.push(Action::UnloadVoice { cue, run: run.run });
@@ -306,11 +353,13 @@ impl CueEngine {
         }
         // A Fade following a looping path goes round until it is stopped: no end. Only a path it
         // can follow on a Video target loops; any other Fade ends after its duration.
-        let loops = super::fade::loops_forever(cx.ws, &model.kind);
+        // A Network cue's 2D fade round a looping path is endless too (QLab 5 manual p. 369).
+        let loops = super::fade::loops_forever(cx.ws, &model.kind)
+            || run.net.as_ref().is_some_and(|n| n.is_looped());
         run.phase = Phase::Action {
             start: at,
             end: match act {
-                Act::Fade(_) if loops => None,
+                Act::Fade(_) | Act::Resend(_) if loops => None,
                 Act::Silent(d) | Act::Fade(d) | Act::Resend(d) => {
                     Some(at.saturating_add(d.saturating_sub(offset)))
                 }
@@ -357,7 +406,7 @@ impl CueEngine {
     /// Triggers the cue after `cue` in its list or group, on sample `at`. Inside timeline,
     /// playlist and random groups the group runs its children, so nothing is triggered.
     pub(super) fn continue_after(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        if !group::chains_siblings(cx.ws, cue) {
+        if !self.chains_siblings(cx.ws, cue) {
             return;
         }
         if cx
@@ -368,7 +417,7 @@ impl CueEngine {
             self.continued.insert(cue);
         }
         if let Some(next) = self.next_sibling(cx.ws, cue) {
-            self.start(next, at, cx);
+            self.start(next, at, self.route_of(cue), cx);
         }
     }
 

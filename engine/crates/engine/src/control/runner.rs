@@ -7,13 +7,42 @@
 //! every open doc ([`Control::tick`]) and the next wait is the shortest any doc asks for
 //! ([`Control::wait_hint`]), so a doc with a deadline near is never held up by an idle one.
 //!
+//! Every message is carried out in the order it came, whoever sent it; none goes ahead of another
+//! and none is left out for one that came after it. What has arrived is handled before the tick, so
+//! a burst costs one tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back
+//! the deadlines of any doc. The rest waits for the next wake, which comes at once.
+//!
+//! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
+//! sounding: what sounds and shows then is hushed ([`Control::hush`]), once for each show however many
+//! stops wait, which changes nothing of what the messages before it find. Only one from the app on this
+//! computer is, as nobody can refuse it.
+//!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
-use super::{Control, Flow, Inbox};
+use super::hush::Hushed;
+use super::{Control, Flow, Inbox, MAX_WAIT};
+
+impl Control {
+    fn reads_the_inbox(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.eng.config.virtual_device.is_some();
+        #[cfg(not(feature = "test-support"))]
+        false
+    }
+
+    /// Whether a stop of the whole show is heard before its turn.
+    fn hushes(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.eng.config.hushes && !self.reads_the_inbox();
+        #[cfg(not(feature = "test-support"))]
+        true
+    }
+}
 
 /// One wake of the loop, as [`run_observed`] reports it.
 #[derive(Clone, Copy, Debug)]
@@ -37,34 +66,42 @@ pub fn run(control: Control, inbox: &Receiver<Inbox>) {
 /// the real-time soak test (wake jitter, counters sampled on the control thread); it runs on the
 /// control thread, so it must be quick.
 pub fn run_observed(
+    control: Control,
+    inbox: &Receiver<Inbox>,
+    observe: impl FnMut(&mut Control, Wake),
+) {
+    let start = Instant::now();
+    run_clocked(control, inbox, || start.elapsed(), observe);
+}
+
+/// As [`run_observed`], how long a wake has handled messages read off `clock` (any monotonic
+/// one; a test moves its own by hand).
+pub fn run_clocked(
     mut control: Control,
     inbox: &Receiver<Inbox>,
+    mut clock: impl FnMut() -> Duration,
     mut observe: impl FnMut(&mut Control, Wake),
 ) {
+    let mut line = Line::new();
     loop {
-        let wanted = control.wait_hint();
-        let began = Instant::now();
-        let timed_out = match inbox.recv_timeout(wanted) {
-            Ok(msg) => {
-                if control.handle(msg) == Flow::Shutdown {
-                    break;
-                }
-                // Take what else has arrived before ticking, so a burst costs one tick.
-                let mut stop = false;
-                while let Ok(msg) = inbox.try_recv() {
-                    if control.handle(msg) == Flow::Shutdown {
-                        stop = true;
-                        break;
-                    }
-                }
-                if stop {
-                    break;
-                }
-                false
-            }
-            Err(RecvTimeoutError::Timeout) => true,
-            Err(RecvTimeoutError::Disconnected) => break,
+        // Not at all if messages are left from the last wake.
+        let wanted = if line.is_empty() {
+            control.wait_hint()
+        } else {
+            Duration::ZERO
         };
+        let began = Instant::now();
+        if line.is_empty() {
+            match inbox.recv_timeout(wanted) {
+                Ok(msg) => queue(&mut line, &mut control, msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let timed_out = line.is_empty();
+        if handle_arrived(&mut line, &mut control, inbox, &mut clock) == Flow::Shutdown {
+            break;
+        }
         let wake = Wake {
             wanted,
             waited: began.elapsed(),
@@ -74,4 +111,53 @@ pub fn run_observed(
         observe(&mut control, wake);
     }
     control.shutdown();
+}
+
+/// The messages that have arrived, each with its stops that were hushed as it did.
+type Line = VecDeque<(Inbox, Hushed)>;
+
+/// Handles what is in line and what arrives meanwhile, in order, until nothing is left or
+/// [`MAX_WAIT`] has gone by.
+fn handle_arrived(
+    line: &mut Line,
+    control: &mut Control,
+    inbox: &Receiver<Inbox>,
+    clock: &mut impl FnMut() -> Duration,
+) -> Flow {
+    let began = clock();
+    take_in(line, control, inbox);
+    while let Some((msg, hushed)) = line.pop_front() {
+        if control.handle_hushed(msg, hushed) == Flow::Shutdown {
+            return Flow::Shutdown;
+        }
+        take_in(line, control, inbox);
+        if clock().saturating_sub(began) >= MAX_WAIT {
+            break;
+        }
+    }
+    Flow::Continue
+}
+
+/// Puts what is in the inbox now in line, and hushes at once what the stops of the whole show in it
+/// will stop.
+fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
+    // A stepped virtual device reads the inbox itself while it waits for a worker's answer: what
+    // it finds there must not have older messages in line behind it.
+    let most = if control.reads_the_inbox() {
+        usize::from(line.is_empty())
+    } else {
+        inbox.len()
+    };
+    for msg in inbox.try_iter().take(most) {
+        queue(line, control, msg);
+    }
+}
+
+fn queue(line: &mut Line, control: &mut Control, msg: Inbox) {
+    let hushed = if control.hushes() {
+        control.hush(&msg)
+    } else {
+        Hushed::new()
+    };
+    line.push_back((msg, hushed));
 }

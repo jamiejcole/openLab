@@ -21,7 +21,7 @@
 //! own with a slot of its own (one walk at a time), so a walk that takes its whole time budget
 //! never holds up an `open` or a `scan_recovery`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,14 +34,14 @@ use crossbeam_channel::Sender;
 use openlab_audio::{CommandKind, Fade};
 use openlab_core::protocol::{
     AmbiguousMatch, ErrorBody, ErrorCode, LogKind, LogLevel, MAX_FOLDER_BYTES,
-    MAX_RELINK_LIST_BYTES, OkBody, Outcome, RecoveryChoice, RecoveryEntryInfo, RelinkMatch,
-    RelinkReport, Request, RequestId, ResultData, ServerMessage, WireWarning,
+    MAX_RELINK_LIST_BYTES, OkBody, Outcome, PlayheadEntry, RecoveryChoice, RecoveryEntryInfo,
+    RelinkMatch, RelinkReport, Request, RequestId, ResultData, ServerMessage, Standby, WireWarning,
 };
 use openlab_core::{
-    Action, CueEngine, CueListId, EngineConfig, History, Input, LoadError, LoadedShow,
-    MAX_SHOW_FILE_BYTES, MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace,
-    WorkspaceId, autosave_due, decide_recovery, is_absolute, load_show, media_of_cues,
-    portable_ref, recovery_show_path, relink_command,
+    Action, CueEngine, CueListId, EngineConfig, Input, LoadError, LoadedShow, MAX_SHOW_FILE_BYTES,
+    MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace, WorkspaceId, autosave_due,
+    decide_recovery, is_absolute, load_show, media_of_cues, portable_ref, recovery_show_path,
+    relink_command,
 };
 use openlab_core::{
     AmbiguousRelink, Command, CommandError, CueId, MediaPaths, RelinkPlan, ValidationIssue,
@@ -53,14 +53,16 @@ use super::media::{Indexed, MediaCatalog, index_workspace};
 use super::model::DocModel;
 use super::observe::cue_label_of;
 use super::qlab::{self, ImportedDevices, QlabChoices};
+use super::templates;
 use super::{
     Control, ControlConfig, ControlError, Doc, DocCx, DocId, Engine, Inbox, MAX_DOCS, ReplyTx,
     Scope, fail, notice, ok,
 };
 use crate::persist::{
-    AppDirs, Autosaved, BeforeWrite, JobKind, MAX_RECOVERY_ENTRIES, PersistError, RecoveryCheck,
-    RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery, file_key, find_in_folder,
-    lexical_key, media_path, modified_ms, path_key, read_text, scan_recovery,
+    AppDirs, Autosaved, BeforeWrite, DocRevision, Holder, Holdings, JobKind, Key,
+    MAX_RECOVERY_ENTRIES, PersistError, RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter,
+    ScanLimits, check_recovery, file_key, find_in_folder, lexical_key, media_path, modified_ms,
+    path_key, read_text, scan_recovery,
 };
 
 /// Most `load_repair` notices sent for one opened show; the rest are summed in one more.
@@ -68,7 +70,7 @@ const MAX_LOAD_NOTICES: usize = openlab_core::MAX_NOTICES_OF_A_KIND;
 /// Document workers abandoned while stuck in a read, at most; beyond this, requests that need
 /// to read a file are refused until one of them comes back (each stuck thread is a leaked
 /// thread, like a stuck probe worker).
-const MAX_STUCK_WORKERS: usize = 4;
+pub(super) const MAX_STUCK_WORKERS: usize = 4;
 
 /// Where "now" in wall-clock milliseconds since the Unix epoch comes from: names backups and
 /// dates what is written. The loop's own time is sample time, which stands still while a
@@ -165,6 +167,11 @@ pub struct Loaded {
     restored_from: Option<PathBuf>,
     /// A workspace converted from a QLab file: the operator's device choices.
     devices: Option<ImportedDevices>,
+    /// Copied from a template: what this machine keeps for the template's id is the new
+    /// workspace's too.
+    template: Option<WorkspaceId>,
+    /// Why the default template is not what opened, for the log.
+    template_failed: Option<String>,
 }
 
 impl Loaded {
@@ -183,6 +190,36 @@ impl Loaded {
             repairs,
             restored_from: None,
             devices: Some(devices),
+            template: None,
+            template_failed: None,
+        }
+    }
+
+    /// A new workspace: untitled and saved nowhere.
+    fn untitled(workspace: Workspace) -> Self {
+        Self {
+            workspace,
+            path: None,
+            dirty: false,
+            notices: Vec::new(),
+            repairs: Vec::new(),
+            restored_from: None,
+            devices: None,
+            template: None,
+            template_failed: None,
+        }
+    }
+
+    /// The blank workspace `New` opens when the default template cannot be read. The message has
+    /// what happened before the name (a footer cuts its end) and calls the blank one as the apps do.
+    fn blank_instead(workspace: Workspace, name: &str, why: &str) -> Self {
+        let message = format!(
+            "Empty Workspace opened: default template \"{name}\" could not be used ({why})"
+        );
+        Self {
+            notices: vec![notice("template_unavailable", message.clone(), None)],
+            template_failed: Some(message),
+            ..Self::untitled(workspace)
         }
     }
 }
@@ -196,12 +233,16 @@ pub struct DocParts {
     weight: openlab_core::Weight,
     /// The show file it came from or is bound to; `None` for an autosave restored as untitled.
     path: Option<PathBuf>,
+    /// [`file_key`] of `path`.
+    show_key: Option<String>,
     /// Has changes the show file lacks (restored from an autosave).
     dirty: bool,
     notices: Vec<WireWarning>,
     repairs: Vec<ValidationIssue>,
     /// ... and what it said doing so, carried out when the doc is installed.
     actions: Vec<Action>,
+    /// The list GO was on in an engine that is gone.
+    active_list: Option<CueListId>,
     /// The media catalog's reading of the workspace.
     indexed: Indexed,
     /// The slice-plan checks, every audio cue walked once (no file is probed yet).
@@ -210,6 +251,8 @@ pub struct DocParts {
     show_mode: bool,
     restored_from: Option<PathBuf>,
     devices: Option<ImportedDevices>,
+    template: Option<WorkspaceId>,
+    template_failed: Option<String>,
 }
 
 impl fmt::Debug for DocParts {
@@ -222,7 +265,7 @@ impl fmt::Debug for DocParts {
 }
 
 /// Builds a doc's parts from a workspace read (on the document worker).
-fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
+fn build_parts(loaded: Loaded, config: EngineConfig, standby: Option<Standby>) -> DocParts {
     let Loaded {
         mut workspace,
         path,
@@ -231,13 +274,17 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         repairs,
         restored_from,
         devices,
+        template,
+        template_failed,
     } = loaded;
     // The live mode is the doc's; the model's workspace never carries it (`Workspace::show_mode`).
     let show_mode = std::mem::take(&mut workspace.show_mode);
     let mut model = DocModel::new(workspace, CueEngine::new(config));
     // Sample 0: nothing runs yet, so what this decides (problems, playheads) does not depend
     // on the time; the control thread hands the engine the real time from its next call on.
-    let actions = model.handle(Input::Tick, 0);
+    let mut actions = model.handle(Input::Tick, 0);
+    let standby = standby.unwrap_or_default();
+    actions.extend(stand_by(&mut model, &standby.playheads));
     let show_dir = path.as_deref().and_then(folder_of);
     let mut indexed = index_workspace(model.ws(), show_dir.as_deref());
     indexed.prepare();
@@ -246,28 +293,56 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
     DocParts {
         weight: openlab_core::Weight::of(model.ws()),
         model,
+        show_key: path.as_deref().map(file_key),
         path,
         dirty,
         notices,
         repairs,
         actions,
+        active_list: standby.active_list,
         indexed,
         checks,
         show_mode,
         restored_from,
         devices,
+        template,
+        template_failed,
     }
+}
+
+/// Puts the lists on the cues they stood by on in an engine that is gone. A list or a cue the workspace
+/// has no more is passed over, and the list stands as in any show just opened.
+fn stand_by(model: &mut DocModel, heads: &[PlayheadEntry]) -> Vec<Action> {
+    if heads.is_empty() {
+        return Vec::new();
+    }
+    let index = openlab_core::CueIndex::build(model.ws());
+    // Each list once, whatever the request named how often.
+    let heads: BTreeMap<CueListId, Option<CueId>> = heads.iter().map(|h| (h.list, h.cue)).collect();
+    let mut actions = Vec::new();
+    for (list, cue) in heads {
+        let there = cue.is_none_or(|cue| index.list_of(cue) == Some(list));
+        if there && model.ws().has_playhead(list) {
+            actions.extend(model.handle(Input::SetPlayhead { list, cue }, 0));
+        }
+    }
+    // Nobody moved them now: the last of them does not take GO to its list.
+    actions.extend(model.handle(Input::Tick, 0));
+    actions
 }
 
 /// What a doc opened with [`Control::open_doc`] starts from.
 #[derive(Debug)]
 pub enum DocSource {
-    /// A new, empty workspace (as `new`).
+    /// As `new`: a copy of the default template, or a blank workspace.
     New,
+    /// A copy of a template, by its checked name (`None`: blank), as `new_from_template`.
+    Template(Option<String>),
     /// A show file (as `open`, recovery offer and choice included).
     Open {
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
+        standby: Option<Standby>,
     },
     /// An autosave listed by `scan_recovery`, opened dirty (as `open_recovery`): bound to its show
     /// file when that is still there, else untitled.
@@ -275,8 +350,9 @@ pub enum DocSource {
         workspace_id: WorkspaceId,
         path_hash: Option<String>,
         modified_ms: Option<i64>,
+        standby: Option<Standby>,
     },
-    /// A workspace in memory, never saved (tests; a template later).
+    /// A workspace in memory, never saved (tests).
     Workspace(Box<Workspace>),
     /// A QLab workspace file, converted (as `import_qlab`): untitled and unsaved.
     Qlab {
@@ -363,10 +439,22 @@ enum DocJob {
         ticket: u64,
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
+        standby: Option<Standby>,
         config: EngineConfig,
-        /// The show files open (or being saved) in other docs: `already_open` if `path` is one
-        /// of them under another spelling (a symlink, `/var` for `/private/var`).
-        others: Vec<PathBuf>,
+        /// Filled with `path`'s key before anything is read.
+        resolved: Key,
+        /// The held files: `already_open` if `path` is one of them under another spelling (a
+        /// symlink, `/var` for `/private/var`).
+        others: Holdings,
+    },
+    /// A doc to add, copied from template `name`. `blank`: what opens instead if it cannot be
+    /// read (the default template); without it the request fails.
+    Template {
+        ticket: u64,
+        name: String,
+        id: WorkspaceId,
+        blank: Option<Box<Workspace>>,
+        config: EngineConfig,
     },
     /// A doc to add from a workspace already in hand.
     Build {
@@ -378,12 +466,15 @@ enum DocJob {
     Discard(Box<dyn Send>),
     OpenRecovery {
         ticket: u64,
+        /// Filled with the key of the show file the autosave names, before it is bound.
+        resolved: Key,
         workspace: WorkspaceId,
         path_hash: Option<String>,
         modified_ms: Option<i64>,
+        standby: Option<Standby>,
         config: EngineConfig,
-        /// The show files open (or being saved) in other docs: never bound to one of them.
-        others: Vec<PathBuf>,
+        /// The held files: never bound to one of them.
+        others: Holdings,
     },
     Scan {
         ticket: u64,
@@ -492,15 +583,22 @@ struct PendingDoc {
     reply: ReplyTx,
     /// The show file an `open` reads: claimed while it is read, so a save-as cannot take it.
     path: Option<PathBuf>,
+    /// The worker's key of it.
+    key: Key,
     /// When the request was handed to the worker ([`ControlConfig::stall_clock`]: a wall-clock
     /// step must neither fail a read early nor hold off its timeout).
     started: Instant,
     /// Time allowed on top of the engine's read timeout: a folder walk has its own time limit,
     /// which the stall check must outwait.
     extra_ms: i64,
+    /// The template being read: its name, and for the default one what opens if the read
+    /// stalls.
+    template: Option<(String, Option<Box<Workspace>>)>,
 }
 
 struct PendingSave {
+    /// The writer's key of the file.
+    key: Key,
     rx: Receiver<Result<SaveReport, PersistError>>,
     revision: u64,
     path: PathBuf,
@@ -545,6 +643,8 @@ struct WorkerFlags {
     /// The worker is inside a job (set before the read, cleared once its answer is in the
     /// inbox): a timeout while it is not means the answer is on its way, not that it is stuck.
     busy: AtomicBool,
+    /// The read is a template's.
+    template: AtomicBool,
 }
 
 type ClearRx = Receiver<Result<(), PersistError>>;
@@ -562,6 +662,8 @@ pub(super) struct Docs {
     answered: Arc<AtomicU64>,
     /// Abandoned workers still stuck in their read.
     stuck: Arc<AtomicUsize>,
+    /// Of those, the ones reading a template: `new` does not wait on another.
+    stuck_templates: Arc<AtomicUsize>,
     dirs: Option<AppDirs>,
     inbox: Sender<Inbox>,
     hook: Option<DocHook>,
@@ -581,6 +683,9 @@ pub(super) struct Docs {
 
 /// One workspace's file state: its saves and autosave in flight, autosave pacing, load notices.
 pub(super) struct DocFile {
+    /// The show file itself ([`file_key`]), resolved off the control thread at open and at
+    /// each save: what the templates thread compares with.
+    show_key: Option<String>,
     saves: Vec<PendingSave>,
     autosave: Option<AutosaveRx>,
     /// The show path the autosave in flight writes the recovery file of.
@@ -596,6 +701,9 @@ pub(super) struct DocFile {
     autosaved_at: Vec<PathBuf>,
     /// This doc wrote the recovery file of an untitled workspace in this run.
     autosaved_untitled: bool,
+    /// Copied from a template: until it is saved, its cues are in no file but its recovery file
+    /// ([`Doc::is_only_copy`]).
+    from_template: bool,
     /// Of those, the ones whose recovery file may go now ([`Control::clear_left_autosaves`]
     /// removes them unless another workspace claims the path).
     left_ready: Vec<(WorkspaceId, PathBuf)>,
@@ -630,6 +738,7 @@ impl DocFile {
     pub(super) fn new() -> Self {
         Self {
             moves_taken_up: 0,
+            show_key: None,
             saves: Vec::new(),
             autosave: None,
             autosave_path: None,
@@ -637,6 +746,7 @@ impl DocFile {
             left_paths: Vec::new(),
             autosaved_at: Vec::new(),
             autosaved_untitled: false,
+            from_template: false,
             left_ready: Vec::new(),
             restored_from: None,
             restored_done: None,
@@ -711,6 +821,7 @@ impl Docs {
             worker: Arc::new(WorkerFlags::default()),
             answered: Arc::new(AtomicU64::new(0)),
             stuck: Arc::new(AtomicUsize::new(0)),
+            stuck_templates: Arc::new(AtomicUsize::new(0)),
             dirs: config.app_dirs.clone(),
             inbox,
             hook: config.doc_hook.clone(),
@@ -741,6 +852,7 @@ impl Docs {
             Arc::clone(&self.stuck),
         );
         let answered = Arc::clone(&self.answered);
+        let stuck_templates = Arc::clone(&self.stuck_templates);
         thread::Builder::new()
             .name("openlab-docs".into())
             .spawn(move || {
@@ -750,7 +862,7 @@ impl Docs {
                     &inbox,
                     hook.as_ref(),
                     &flags,
-                    &stuck,
+                    (&stuck, &stuck_templates),
                     &answered,
                 )
             })
@@ -822,7 +934,7 @@ fn work(
     inbox: &Sender<Inbox>,
     hook: Option<&DocHook>,
     flags: &WorkerFlags,
-    stuck: &AtomicUsize,
+    stuck: (&AtomicUsize, &AtomicUsize),
     answered: &AtomicU64,
 ) {
     while let Ok(job) = jobs.recv() {
@@ -831,13 +943,21 @@ fn work(
             continue;
         }
         flags.busy.store(true, Ordering::SeqCst);
+        flags
+            .template
+            .store(matches!(job, DocJob::Template { .. }), Ordering::SeqCst);
+        // Said before the read: a template change waits for it.
+        if let DocJob::Open { path, resolved, .. } = &job {
+            let _ = resolved.set(file_key(path));
+        }
         if let Some(hook) = hook {
             (hook.0)();
         }
-        let built = |answer: DocAnswer, config: EngineConfig| match answer {
+        let built = |answer: DocAnswer, config: EngineConfig, standby: Option<Standby>| match answer
+        {
             DocAnswer::Loaded { ticket, loaded } => DocAnswer::Built {
                 ticket,
-                parts: Box::new(build_parts(*loaded, config)),
+                parts: Box::new(build_parts(*loaded, config, standby)),
             },
             answer => answer,
         };
@@ -846,27 +966,40 @@ fn work(
                 ticket,
                 path,
                 recovery,
+                standby,
                 config,
                 others,
+                resolved,
             } => {
-                let key = file_key(&path);
-                if others.iter().any(|o| file_key(o) == key) {
+                let key = resolved.get_or_init(|| file_key(&path));
+                if let Some(by) = others.holder(&path, key) {
                     failed(
                         ticket,
                         ErrorCode::AlreadyOpen,
-                        format!("{} is open already", path.display()),
+                        format!("{} {}", path.display(), by.why()),
                     )
                 } else {
-                    built(open(ticket, &path, recovery, dirs), config)
+                    built(open(ticket, &path, recovery, dirs), config, standby)
                 }
             }
+            DocJob::Template {
+                ticket,
+                name,
+                id,
+                blank,
+                config,
+            } => built(
+                new_from_template(ticket, &name, id, blank, dirs),
+                config,
+                None,
+            ),
             DocJob::Build {
                 ticket,
                 loaded,
                 config,
             } => DocAnswer::Built {
                 ticket,
-                parts: Box::new(build_parts(*loaded, config)),
+                parts: Box::new(build_parts(*loaded, config, None)),
             },
             DocJob::Discard(_) => continue,
             DocJob::OpenRecovery {
@@ -874,18 +1007,21 @@ fn work(
                 workspace,
                 path_hash,
                 modified_ms,
+                standby,
                 config,
                 others,
+                resolved,
             } => built(
                 open_recovery(
                     ticket,
                     workspace,
                     path_hash.as_deref(),
                     modified_ms,
-                    &others,
+                    (&others, &resolved),
                     dirs,
                 ),
                 config,
+                standby,
             ),
             DocJob::Scan { ticket } => scan(ticket, dirs),
             DocJob::InspectQlab { ticket, path } => qlab::inspect(ticket, &path),
@@ -894,7 +1030,7 @@ fn work(
                 path,
                 choices,
                 config,
-            } => built(qlab::import(ticket, &path, &choices), config),
+            } => built(qlab::import(ticket, &path, &choices), config, None),
             DocJob::DiscardRecovery {
                 ticket,
                 workspace,
@@ -923,13 +1059,16 @@ fn post(
     answer: DocAnswer,
     inbox: &Sender<Inbox>,
     flags: &WorkerFlags,
-    stuck: &AtomicUsize,
+    (stuck, stuck_templates): (&AtomicUsize, &AtomicUsize),
     answered: &AtomicU64,
 ) -> bool {
     let gone = flags.abandoned.load(Ordering::SeqCst);
     let sent = deliver(answer, inbox, flags, answered);
     if gone {
         // After the send: a count of zero means the stale answer is already in the inbox.
+        if flags.template.load(Ordering::SeqCst) {
+            stuck_templates.fetch_sub(1, Ordering::SeqCst);
+        }
         stuck.fetch_sub(1, Ordering::SeqCst);
     }
     sent && !gone
@@ -960,7 +1099,7 @@ pub(super) fn failed(ticket: u64, code: ErrorCode, message: String) -> DocAnswer
 }
 
 /// Reads a show file; the error carries the protocol code.
-fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
+pub(super) fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
     read_text(path, MAX_SHOW_FILE_BYTES).map_err(|e| {
         let code = match &e {
             PersistError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
@@ -973,7 +1112,7 @@ fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
     })
 }
 
-fn load_show_text(path: &Path, text: &str) -> Result<LoadedShow, (ErrorCode, String)> {
+pub(super) fn load_show_text(path: &Path, text: &str) -> Result<LoadedShow, (ErrorCode, String)> {
     load_show(text).map_err(|e| {
         // A file from a newer openLab is not damaged: the app tells the operator to update.
         let code = match e {
@@ -1016,6 +1155,52 @@ pub(super) fn load_notices(shown: &LoadedShow) -> Vec<WireWarning> {
         ));
     }
     notices
+}
+
+/// A new workspace copied from template `name`, with the id `id`.
+fn new_from_template(
+    ticket: u64,
+    name: &str,
+    id: WorkspaceId,
+    blank: Option<Box<Workspace>>,
+    dirs: Option<&AppDirs>,
+) -> DocAnswer {
+    let read = match dirs {
+        Some(dirs) => templates::existing(&dirs.templates_dir(), name)
+            .and_then(|t| templates::load_template(&t.path)),
+        None => Err((
+            ErrorCode::NotFound,
+            "there is no application folder".to_owned(),
+        )),
+    };
+    let loaded = match (read, blank) {
+        (Ok(shown), _) => {
+            let notices = load_notices(&shown);
+            let mut workspace = shown.workspace;
+            let template = workspace.id;
+            workspace.id = id;
+            workspace.name = Workspace::UNTITLED.to_owned();
+            workspace.show_mode = false;
+            Loaded {
+                notices,
+                repairs: shown.warnings,
+                template: Some(template),
+                ..Loaded::untitled(workspace)
+            }
+        }
+        // Its own words for a missing one name the template again.
+        (Err((ErrorCode::NotFound, _)), Some(blank)) => {
+            Loaded::blank_instead(*blank, name, "its file is gone")
+        }
+        (Err((_, why)), Some(blank)) => Loaded::blank_instead(*blank, name, &why),
+        (Err((code, why)), None) => {
+            return failed(ticket, code, format!("template \"{name}\": {why}"));
+        }
+    };
+    DocAnswer::Loaded {
+        ticket,
+        loaded: Box::new(loaded),
+    }
 }
 
 fn open(
@@ -1078,6 +1263,8 @@ fn open(
             repairs,
             restored_from: None,
             devices: None,
+            template: None,
+            template_failed: None,
         }),
     }
 }
@@ -1087,7 +1274,7 @@ fn open_recovery(
     workspace: WorkspaceId,
     path_hash: Option<&str>,
     modified_ms: Option<i64>,
-    others: &[PathBuf],
+    (others, resolved): (&Holdings, &Key),
     dirs: Option<&AppDirs>,
 ) -> DocAnswer {
     let Some(dirs) = dirs else {
@@ -1126,8 +1313,10 @@ fn open_recovery(
         Err((code, message)) => return failed(ticket, code, message),
     };
     let mut notices = load_notices(&shown);
-    let path =
-        named_show_path(&text, entry).filter(|path| match why_not_bound(path, entry, others) {
+    let path = named_show_path(&text, entry).filter(|path| {
+        // Said before it is bound: a template change waits for it.
+        let _ = resolved.set(file_key(path));
+        match why_not_bound(path, entry, others) {
             None => true,
             Some(why) => {
                 notices.push(notice(
@@ -1137,7 +1326,8 @@ fn open_recovery(
                 ));
                 false
             }
-        });
+        }
+    });
     DocAnswer::Loaded {
         ticket,
         loaded: Box::new(Loaded {
@@ -1148,6 +1338,8 @@ fn open_recovery(
             dirty: true,
             restored_from: entry.stale.then(|| entry.path.clone()),
             devices: None,
+            template: None,
+            template_failed: None,
         }),
     }
 }
@@ -1165,11 +1357,10 @@ fn named_show_path(text: &str, entry: &RecoveryEntry) -> Option<PathBuf> {
 /// be bound, on what `open` with `restore` asks: the current autosave, newer than the file. A
 /// save of a bound doc writes that file, so it must be this workspace's and no other doc's; and
 /// its autosaves replace the current one, which a set-aside autosave must not cost.
-fn why_not_bound(path: &Path, entry: &RecoveryEntry, others: &[PathBuf]) -> Option<String> {
+fn why_not_bound(path: &Path, entry: &RecoveryEntry, others: &Holdings) -> Option<String> {
     let shown = path.display();
-    let key = file_key(path);
-    if others.iter().any(|o| file_key(o) == key) {
-        return Some(format!("{shown} is open in another workspace"));
+    if let Some(by) = others.holder(path, &file_key(path)) {
+        return Some(format!("{shown} {}", by.why()));
     }
     if entry.stale {
         return Some("this autosave was set aside from its file".to_owned());
@@ -1486,21 +1677,21 @@ fn same_path(a: &Path, b: &Path) -> bool {
     lexical_key(a) == lexical_key(b)
 }
 
-fn folder_of(path: &Path) -> Option<PathBuf> {
+pub(super) fn folder_of(path: &Path) -> Option<PathBuf> {
     path.parent().map(Path::to_path_buf)
 }
 
 impl DocCx<'_> {
     /// A save of this doc (`save`, `save_as`); the other document requests are app-scope
     /// ([`Control::app_scope`]).
-    /// `others`: the show files of the other docs and their saves and the open in flight,
+    /// `others`: what is held besides this doc's own ([`Control::holdings`]),
     /// which this save must not write ([`Control::save`]).
     pub(super) fn doc_request(
         &mut self,
         id: RequestId,
         request: Request,
         to: &ReplyTx,
-        others: Vec<PathBuf>,
+        others: Holdings,
     ) {
         match request {
             Request::Save => match self.doc.show_path.clone() {
@@ -1561,11 +1752,10 @@ impl DocCx<'_> {
         let now = self.now();
         let command = Command::Transaction { commands };
         let footprint = command.footprint();
+        let by = self.edit_by(None, &command);
         let mut edit = self.doc.model.edit();
-        let result =
-            self.doc
-                .history
-                .execute_within(&mut edit, command, None, &mut self.doc.weight);
+        let weight = &mut self.doc.weight;
+        let result = (self.doc.history).execute_within(by, &mut edit, command, None, weight);
         edit.ended(&footprint, &result);
         match result {
             Ok(true) => {
@@ -1636,11 +1826,10 @@ impl DocCx<'_> {
                 }));
             }
             let footprint = command.footprint();
+            let by = self.edit_by(None, &command);
             let mut edit = self.doc.model.edit();
-            let result =
-                self.doc
-                    .history
-                    .execute_within(&mut edit, command, None, &mut self.doc.weight);
+            let weight = &mut self.doc.weight;
+            let result = (self.doc.history).execute_within(by, &mut edit, command, None, weight);
             edit.ended(&footprint, &result);
             match result {
                 Ok(true) => {
@@ -1731,7 +1920,11 @@ impl DocCx<'_> {
             })
             .collect();
         self.send_commands(stops);
+        self.drop_auditions(self.doc.auditions.ids(), now);
+        self.eng.sweep(self.doc.id, now);
+        self.eng.auditions.remove(&self.doc.id);
         self.doc.voices.forget_all();
+        self.doc.auditions.forget_all();
         self.doc.deferred.clear();
         self.doc.pending_media.clear();
         self.doc.ready_media.clear();
@@ -1799,7 +1992,7 @@ impl DocCx<'_> {
 
     // ---- Saving -----------------------------------------------------------------------------
 
-    fn start_save(&mut self, id: RequestId, to: &ReplyTx, path: PathBuf, others: Vec<PathBuf>) {
+    fn start_save(&mut self, id: RequestId, to: &ReplyTx, path: PathBuf, others: Holdings) {
         let Some(writer) = &self.eng.docs.writer else {
             fail(
                 to,
@@ -1832,15 +2025,18 @@ impl DocCx<'_> {
             }
             None => (None, None),
         };
+        let key = Key::default();
         let rx = writer.save_unless(
             copy,
             path.clone(),
             self.config_clock_ms(),
-            self.doc.revision,
+            self.doc.doc_revision(),
             others,
+            Key::clone(&key),
             before,
         );
         self.doc.file.saves.push(PendingSave {
+            key,
             rx,
             revision: self.doc.revision,
             path,
@@ -1876,7 +2072,7 @@ impl DocCx<'_> {
                 for warning in report.warnings {
                     self.log(LogLevel::Warn, warning);
                 }
-                self.saved(&save, report.prepared);
+                self.saved(&save, report.key, report.prepared);
                 for (id, to) in &save.waiters {
                     reply(to, ok(*id, None));
                 }
@@ -1896,7 +2092,12 @@ impl DocCx<'_> {
 
     /// A save of this workspace is on disk; `prepared` is what the writer thread made of a Save
     /// As into another folder ([`prepare_move`]).
-    fn saved(&mut self, save: &PendingSave, prepared: Option<Box<dyn std::any::Any + Send>>) {
+    fn saved(
+        &mut self,
+        save: &PendingSave,
+        key: Option<String>,
+        prepared: Option<Box<dyn std::any::Any + Send>>,
+    ) {
         // A copy that answered while this save was written still has parts waiting: they go in
         // before the move re-spells the cues, which their check of each cue's file relies on.
         if self.doc.show_path.as_deref() != Some(save.path.as_path()) {
@@ -1932,6 +2133,8 @@ impl DocCx<'_> {
             // Back at a path it left: that recovery file is the current one again.
             file.left_paths.retain(|(_, p)| !same_path(p, &save.path));
             self.doc.show_path = Some(save.path.clone());
+            // A shared show stays shared where it goes, and at no other file.
+            self.eng.sharing_at(self.doc, self.doc.sharing);
             // It has a file now: the notice that it had none no longer holds.
             self.doc.file.notices.retain(
                 |n| !matches!(n, WireWarning::Notice { code, .. } if code == "recovery_untitled"),
@@ -1946,6 +2149,7 @@ impl DocCx<'_> {
         if let Some(unused) = moved {
             self.eng.docs.discard(unused);
         }
+        self.doc.file.show_key = key;
         // The save removed the recovery file of its path (and wrote none).
         self.doc
             .file
@@ -2085,7 +2289,7 @@ impl DocCx<'_> {
             // folder, so history goes on any move from a known folder. Only the first save of an
             // untitled show keeps it: its references were all absolute and still name their files.
             if clear_history {
-                let old = std::mem::replace(&mut self.doc.history, History::new());
+                let old = std::mem::take(&mut self.doc.history);
                 self.eng.docs.discard(Box::new(old));
             }
             self.doc.revision += 1;
@@ -2128,6 +2332,10 @@ impl DocCx<'_> {
                     None => self.doc.file.backup_failed = false,
                 }
                 let written = autosaved.map(|a| a.path);
+                // Given up unwritten (too many waiting): the only copy is asked for again.
+                if written.is_none() && self.doc.is_only_copy() {
+                    self.doc.file.autosaved_revision = None;
+                }
                 // Written at the current path, after every path left behind was left: it holds
                 // every edit their recovery files do (#383).
                 if written.is_some() && path.is_none() {
@@ -2171,11 +2379,14 @@ impl DocCx<'_> {
     }
 
     fn autosave_if_due(&mut self) {
+        let now = self.eng.config.autosave_clock.now();
+        if self.only_copy_due(now) {
+            return self.start_autosave(now);
+        }
         if !self.doc.is_dirty() {
             self.doc.file.dirty_since = None;
             return;
         }
-        let now = self.eng.config.autosave_clock.now();
         let dirty_since = *self.doc.file.dirty_since.get_or_insert(now);
         if self.doc.file.edit_seen != Some(self.doc.revision) {
             self.doc.file.edit_seen = Some(self.doc.revision);
@@ -2201,13 +2412,38 @@ impl DocCx<'_> {
         ) {
             return;
         }
+        self.start_autosave(now);
+    }
+
+    /// Whether the recovery file of a workspace copied from a template and saved nowhere is to be
+    /// written now, edited or not and whatever its autosave box says: at once when it opens, and
+    /// after a failed write every autosave interval. Without it an engine crash would lose cues
+    /// that the template, changed or deleted since, may no longer hold.
+    fn only_copy_due(&self, now: Instant) -> bool {
+        let file = &self.doc.file;
+        if !self.doc.is_only_copy() || file.autosave.is_some() {
+            return false;
+        }
+        match file.last_autosave {
+            None => true,
+            // Its edits, once it has some, are the autosave's.
+            Some(last) => {
+                !self.doc.is_dirty()
+                    && file.autosaved_revision != Some(self.doc.revision)
+                    && now.saturating_duration_since(last).as_secs()
+                        >= u64::from(self.eng.config.machine.autosave_interval)
+            }
+        }
+    }
+
+    fn start_autosave(&mut self, now: Instant) {
         let Some(writer) = &self.eng.docs.writer else {
             return;
         };
         let rx = writer.autosave(
             self.doc.saved_workspace(),
             self.doc.show_path.clone(),
-            self.doc.revision,
+            self.doc.doc_revision(),
             self.config_clock_ms(),
         );
         self.doc.file.autosave = Some(rx);
@@ -2217,12 +2453,31 @@ impl DocCx<'_> {
     }
 }
 
+impl Control {
+    /// A read past its timeout answers `io` and its worker is replaced; a stalled read of the
+    /// default template opens the blank workspace instead.
+    pub(super) fn check_stalled_read(&mut self) {
+        let Some((id, to, name, blank)) = self.eng.check_stalled_read() else {
+            return;
+        };
+        let config = match self.eng.engine_config(DocId(self.eng.next_doc)) {
+            Ok(config) => config,
+            Err(e) => return fail(&to, id, ErrorCode::Internal, e.to_string()),
+        };
+        // Here, not on the worker: a blank workspace is nothing to build.
+        let why = "it did not answer in time";
+        let parts = build_parts(Loaded::blank_instead(*blank, &name, why), config, None);
+        self.install_new(parts, id, &to);
+    }
+}
+
 impl Engine {
     /// A read that has not answered within the timeout (a volume that stopped answering): the
     /// request fails with `io`, the worker is abandoned (it ends when its read returns; if it
     /// never does, it is one leaked thread, bounded by [`MAX_STUCK_WORKERS`]) and a fresh one
     /// takes over the shared queue.
-    pub(super) fn check_stalled_read(&mut self) {
+    /// The answer: the request of a stalled default template read, for [`Control`] to carry out.
+    fn check_stalled_read(&mut self) -> Option<(RequestId, ReplyTx, String, Box<Workspace>)> {
         self.check_stalled_walk();
         let stalled = self
             .docs
@@ -2230,20 +2485,28 @@ impl Engine {
             .as_ref()
             .is_some_and(|p| self.stalled(p, &self.docs.worker));
         if !stalled {
-            return;
+            return None;
         }
-        let Some(pending) = self.docs.pending.take() else {
-            return;
-        };
-        fail(
-            &pending.reply,
-            pending.id,
-            ErrorCode::Io,
-            format!(
-                "reading the file did not finish within {} s; its volume may have stopped answering",
-                self.docs.timeout_ms / 1000
-            ),
-        );
+        let pending = self.docs.pending.take()?;
+        if !matches!(&pending.template, Some((_, Some(_)))) {
+            let what = match &pending.template {
+                Some((name, _)) => format!("template \"{name}\""),
+                None => "the file".to_owned(),
+            };
+            fail(
+                &pending.reply,
+                pending.id,
+                ErrorCode::Io,
+                format!(
+                    "reading {what} did not finish within {} s; its volume may have stopped \
+                     answering",
+                    self.docs.timeout_ms / 1000
+                ),
+            );
+        }
+        if self.docs.worker.template.load(Ordering::SeqCst) {
+            self.docs.stuck_templates.fetch_add(1, Ordering::SeqCst);
+        }
         self.docs.worker.abandoned.store(true, Ordering::SeqCst);
         self.docs.stuck.fetch_add(1, Ordering::SeqCst);
         if let Err(e) = self.docs.spawn_worker() {
@@ -2256,6 +2519,8 @@ impl Engine {
             LogLevel::Error,
             "a document read stalled; its worker was abandoned".to_owned(),
         );
+        let (name, blank) = pending.template?;
+        Some((pending.id, pending.reply, name, blank?))
     }
 
     /// Whether `pending`, worked on by the thread with `flags`, has outlived the timeout (plus
@@ -2409,8 +2674,10 @@ impl Engine {
             id,
             reply: to.clone(),
             path: None,
+            key: Key::default(),
             started: self.config.stall_clock.now(),
             extra_ms: 0,
+            template: None,
         }
     }
 
@@ -2465,7 +2732,7 @@ impl Engine {
     }
 }
 
-fn reply_data(to: &ReplyTx, id: RequestId, data: ResultData) {
+pub(super) fn reply_data(to: &ReplyTx, id: RequestId, data: ResultData) {
     reply(
         to,
         ServerMessage::Result {
@@ -2488,7 +2755,10 @@ impl Control {
     pub fn open_doc(&mut self, source: DocSource, id: RequestId, to: &ReplyTx) {
         let reads = matches!(
             source,
-            DocSource::Open { .. } | DocSource::Recovery { .. } | DocSource::Qlab { .. }
+            DocSource::Open { .. }
+                | DocSource::Recovery { .. }
+                | DocSource::Qlab { .. }
+                | DocSource::Template(Some(_))
         );
         if !self.eng.read_gate(id, to, reads) {
             return;
@@ -2502,18 +2772,18 @@ impl Control {
             );
             return;
         }
+        let others = self.holdings(None);
         if let DocSource::Open { path, .. } = &source
-            && self.claimed(path, None)
+            && let Some(by) = others.holder(path, &lexical_key(path))
         {
             fail(
                 to,
                 id,
                 ErrorCode::AlreadyOpen,
-                format!("{} is open already", path.display()),
+                format!("{} {}", path.display(), by.why()),
             );
             return;
         }
-        let others = self.claimed_paths(None);
         let config = match self.eng.engine_config(DocId(self.eng.next_doc)) {
             Ok(config) => config,
             Err(e) => {
@@ -2522,54 +2792,70 @@ impl Control {
             }
         };
         let job = match source {
-            DocSource::Open { path, recovery } => {
+            DocSource::Open {
+                path,
+                recovery,
+                standby,
+            } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
                 if let Some(pending) = &mut self.eng.docs.pending {
                     pending.path = Some(path.clone());
                 }
+                let resolved = self
+                    .eng
+                    .docs
+                    .pending
+                    .as_ref()
+                    .map(|p| Key::clone(&p.key))
+                    .unwrap_or_default();
                 DocJob::Open {
                     ticket,
                     path,
                     recovery,
+                    standby,
                     config,
                     others,
+                    resolved,
                 }
             }
             DocSource::Recovery {
                 workspace_id,
                 path_hash,
                 modified_ms,
+                standby,
             } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
+                // It may bind to any show file, known only once the autosave is read: held with
+                // no path, and a template change waits for its key.
+                let mut resolved = Key::default();
+                if let Some(pending) = &mut self.eng.docs.pending {
+                    pending.path = Some(PathBuf::new());
+                    resolved = Key::clone(&pending.key);
+                }
                 DocJob::OpenRecovery {
+                    resolved,
                     ticket,
                     workspace: workspace_id,
                     path_hash,
                     modified_ms,
+                    standby,
                     config,
                     others,
                 }
             }
-            DocSource::New | DocSource::Workspace(_) => {
-                let workspace = match source {
-                    DocSource::Workspace(ws) => *ws,
-                    _ => self.eng.fresh_workspace(),
-                };
-                let ticket = self.eng.next_ticket(Target::New, id, to);
-                DocJob::Build {
-                    ticket,
-                    loaded: Box::new(Loaded {
-                        workspace,
-                        path: None,
-                        dirty: false,
-                        notices: Vec::new(),
-                        repairs: Vec::new(),
-                        restored_from: None,
-                        devices: None,
-                    }),
-                    config,
+            DocSource::New => match self.eng.config.machine.default_template.clone() {
+                Some(name) => self.default_template_job(name, config, id, to),
+                None => {
+                    let blank = self.eng.fresh_workspace();
+                    self.build_job(Loaded::untitled(blank), config, id, to)
                 }
+            },
+            DocSource::Template(Some(name)) => self.template_job(name, None, config, id, to),
+            DocSource::Template(None) => {
+                let blank = self.eng.fresh_workspace();
+                self.build_job(Loaded::untitled(blank), config, id, to)
             }
+            DocSource::Workspace(ws) => self.build_job(Loaded::untitled(*ws), config, id, to),
             DocSource::Qlab { path, choices } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
                 DocJob::ImportQlab {
@@ -2583,31 +2869,90 @@ impl Control {
         self.eng.send_job(job, id, to);
     }
 
-    /// The show files docs other than `except` hold or are writing (saves in flight), and the
-    /// one an `open` in flight reads: no other doc may open or save over them.
-    fn claimed_paths(&self, except: Option<DocId>) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = self
-            .docs
-            .iter()
-            .filter(|d| Some(d.id) != except)
-            .flat_map(|d| {
-                d.show_path
-                    .iter()
-                    .chain(d.file.saves.iter().map(|s| &s.path))
-                    .cloned()
-            })
-            .collect();
-        paths.extend(self.eng.docs.pending.as_ref().and_then(|p| p.path.clone()));
-        paths.extend(self.eng.docs.orphans.iter().map(|s| s.path.clone()));
-        paths
+    fn build_job(
+        &mut self,
+        loaded: Loaded,
+        config: EngineConfig,
+        id: RequestId,
+        to: &ReplyTx,
+    ) -> DocJob {
+        DocJob::Build {
+            ticket: self.eng.next_ticket(Target::New, id, to),
+            loaded: Box::new(loaded),
+            config,
+        }
     }
 
-    /// Whether `path` is claimed ([`Self::claimed_paths`]) as spelled (compared as media paths
-    /// are; another spelling of the same file is caught off this thread, by `file_key`).
-    fn claimed(&self, path: &Path, except: Option<DocId>) -> bool {
-        self.claimed_paths(except)
-            .iter()
-            .any(|p| same_path(p, path))
+    /// `new` with a default template: read it, unless a template read is stuck already or
+    /// no more reads may start, when the blank workspace opens at once.
+    fn default_template_job(
+        &mut self,
+        name: String,
+        config: EngineConfig,
+        id: RequestId,
+        to: &ReplyTx,
+    ) -> DocJob {
+        let blank = Box::new(self.eng.fresh_workspace());
+        if self.eng.docs.stuck_templates.load(Ordering::SeqCst) > 0
+            || self.eng.docs.stuck.load(Ordering::SeqCst) >= MAX_STUCK_WORKERS
+        {
+            let why = "an earlier read is still waiting for its volume";
+            return self.build_job(Loaded::blank_instead(*blank, &name, why), config, id, to);
+        }
+        self.template_job(name, Some(blank), config, id, to)
+    }
+
+    fn template_job(
+        &mut self,
+        name: String,
+        blank: Option<Box<Workspace>>,
+        config: EngineConfig,
+        id: RequestId,
+        to: &ReplyTx,
+    ) -> DocJob {
+        let ticket = self.eng.next_ticket(Target::New, id, to);
+        if let Some(pending) = &mut self.eng.docs.pending {
+            pending.template = Some((name.clone(), blank.clone()));
+        }
+        DocJob::Template {
+            ticket,
+            name,
+            id: WorkspaceId(random_id()),
+            blank,
+            config,
+        }
+    }
+
+    /// Every show file that is held, and by whom, less what doc `except` holds itself: the one
+    /// answer every request that opens, saves, renames or deletes such a file asks.
+    pub(super) fn holdings(&self, except: Option<DocId>) -> Holdings {
+        let mut held = Holdings::default();
+        for doc in self.docs.iter().filter(|d| Some(d.id) != except) {
+            if let Some(path) = &doc.show_path {
+                let key = doc.file.show_key.clone();
+                let key = key.map_or_else(Key::default, |k| Key::new(k.into()));
+                held.add(Holder::Open, path.clone(), key);
+            }
+            for save in &doc.file.saves {
+                held.add(Holder::Saving, save.path.clone(), Key::clone(&save.key));
+            }
+        }
+        for save in &self.eng.docs.orphans {
+            held.add(
+                Holder::ClosedSaving,
+                save.path.clone(),
+                Key::clone(&save.key),
+            );
+        }
+        if let Some(pending) = &self.eng.docs.pending
+            && let Some(path) = &pending.path
+        {
+            held.add(Holder::Opening, path.clone(), Key::clone(&pending.key));
+        }
+        for (path, key) in self.templates_changing() {
+            held.add(Holder::TemplateChange, path, key);
+        }
+        held
     }
 
     /// Removes the current autosave of the show paths docs were saved away from, once their edits
@@ -2638,11 +2983,17 @@ impl Control {
             let mut kept = Vec::new();
             for (workspace, path) in ready {
                 match &self.eng.docs.writer {
-                    Some(writer) if !self.claimed(&path, None) => self
-                        .eng
-                        .docs
-                        .clears
-                        .push(writer.discard_recovery(workspace, Some(path))),
+                    Some(writer)
+                        if self
+                            .holdings(None)
+                            .holder(&path, &lexical_key(&path))
+                            .is_none() =>
+                    {
+                        self.eng
+                            .docs
+                            .clears
+                            .push(writer.discard_recovery(workspace, Some(path)))
+                    }
                     // Tried again after the next save or autosave.
                     Some(_) => kept.push((workspace, path)),
                     None => {}
@@ -2658,9 +3009,9 @@ impl Control {
         }
     }
 
-    /// `save` and `save_as` of doc `doc`: refused with `already_open` when the target is a show
-    /// file another doc holds or is writing, or one an `open` is reading; the writer checks again
-    /// by the file's identity before it writes (a symlink or other spelling of the same file).
+    /// `save` and `save_as` of doc `doc`: refused with `already_open` when the target is held
+    /// ([`Self::holdings`]); the writer asks again by the file's identity before it writes (a
+    /// symlink or other spelling of the same file).
     pub(super) fn save(
         &mut self,
         doc: DocId,
@@ -2668,18 +3019,23 @@ impl Control {
         request: Request,
         to: &ReplyTx,
     ) -> super::Flow {
-        if let Request::SaveAs { path } = &request
-            && self.claimed(Path::new(path), Some(doc))
-        {
-            fail(
-                to,
-                id,
-                ErrorCode::AlreadyOpen,
-                format!("{path} is open in another workspace"),
-            );
-            return super::Flow::Continue;
+        let mut others = self.holdings(Some(doc));
+        match &request {
+            Request::SaveAs { path } => {
+                let path = Path::new(path);
+                if let Some(by) = others.holder(path, &lexical_key(path)) {
+                    fail(
+                        to,
+                        id,
+                        ErrorCode::AlreadyOpen,
+                        format!("{} {}", path.display(), by.why()),
+                    );
+                    return super::Flow::Continue;
+                }
+            }
+            // A change to the template this doc has open is refused, for the doc holds it.
+            _ => others = others.without(Holder::TemplateChange),
         }
-        let others = self.claimed_paths(Some(doc));
         match self.cx_of(doc) {
             Some(mut cx) => cx.doc_request(id, request, to, others),
             None => fail(to, id, ErrorCode::NoWorkspace, "no workspace is open"),
@@ -2880,14 +3236,17 @@ impl Control {
             return;
         }
         // Another doc may have been saved to this path while it was read.
+        // Not against a template change: one that could cross this open waited for its key, or
+        // will find the doc, and is refused itself.
+        let held = self.holdings(None).without(Holder::TemplateChange);
         if let Some(path) = &parts.path
-            && self.claimed(path, None)
+            && let Some(by) = held.holder(path, &lexical_key(path))
         {
             fail(
                 to,
                 id,
                 ErrorCode::AlreadyOpen,
-                format!("{} is open already", path.display()),
+                format!("{} {}", path.display(), by.why()),
             );
             self.eng.docs.discard(Box::new(parts));
             return;
@@ -2906,15 +3265,19 @@ impl Control {
             mut model,
             weight,
             path,
+            show_key,
             mut dirty,
             notices,
             repairs,
             actions,
+            active_list,
             indexed,
             checks,
             show_mode,
             restored_from,
             devices,
+            template,
+            template_failed,
         } = parts;
         // A copy of an open show (a Finder duplicate) has its workspace id: QLab 5 gives the
         // copy a fresh one and marks it unsaved. Ids must be unique: autosaves, OSC
@@ -2948,11 +3311,32 @@ impl Control {
         let mut doc = Doc::new(&self.eng, doc_id, model, weight, path, media);
         doc.checks = checks;
         doc.show_mode = show_mode;
+        // Passed over if it is gone or a cart, as whenever it is read.
+        doc.active_list = active_list.or(doc.active_list);
+        doc.file.show_key = show_key;
         doc.file.notices = notices;
         doc.file.restored_from = restored_from;
+        doc.file.from_template = template.is_some();
         doc.revision = 1;
         doc.saved_revision = if dirty { 0 } else { 1 };
         self.docs.push(doc);
+        // Before the doc's patches first resolve, so it plays on the template's devices.
+        let workspace = self
+            .docs
+            .iter()
+            .find(|d| d.id == doc_id)
+            .map(|d| d.model.ws().id);
+        if let (Some(template), Some(workspace)) = (template, workspace)
+            && self
+                .eng
+                .config
+                .machine
+                .workspaces
+                .contains_key(&template.to_string())
+            && self.eng.config.machine.copy_workspace(template, workspace)
+        {
+            self.eng.save_machine();
+        }
         // Before the doc's patches first resolve, so the default mapping leaves them alone.
         if let Some(devices) = devices {
             self.apply_imported_devices(doc_id, devices);
@@ -3002,6 +3386,9 @@ impl Control {
                 issue.cue_id,
                 None,
             );
+        }
+        if let Some(message) = template_failed {
+            cx.record(LogKind::Document, LogLevel::Warn, message, None, None);
         }
         if duplicate {
             cx.log(
@@ -3072,7 +3459,7 @@ impl Control {
                     "the workspace has unsaved changes; save them or discard them",
                 ));
             }
-            if cx.doc.is_dirty() {
+            if cx.doc.is_dirty() || cx.doc.is_only_copy() {
                 cx.discard_own_autosave();
             }
             cx.stop_everything();
@@ -3088,11 +3475,13 @@ impl Control {
         self.eng.copies.stop_doc(doc);
         let mut closed = self.docs.remove(index);
         self.eng.drop_doc_pictures(doc);
+        self.eng.drop_audition_pictures(doc);
         self.eng.forget_unplaced(closed.model.ws().id);
         self.docs_changed();
         // Dated after the stops the panic sent (at `now` too): the slots go silent as the
         // voices on them end.
         let now = self.eng.now();
+        self.eng.drop_output_chains(doc, now);
         let commands = self.eng.patches.release_doc(doc, now);
         self.eng.send_on(now, commands);
         for (when, later) in self.eng.patches.take_later() {
@@ -3129,6 +3518,7 @@ impl Control {
         // first priming pass (`balance_primes` makes the others follow, only if they must).
         let open: Vec<DocId> = self.docs.iter().map(|d| d.id).collect();
         self.eng.primes.retain(|d, _| open.contains(d));
+        self.eng.loaded.retain(|d, _| open.contains(d));
         self.eng.primes_changed = true;
     }
 
@@ -3209,6 +3599,20 @@ impl Doc {
     pub(super) fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
     }
+
+    /// A workspace copied from a template and never saved: closing it untouched asks nothing, but
+    /// its cues are in no file except its recovery file.
+    pub(super) fn is_only_copy(&self) -> bool {
+        self.file.from_template && self.show_path.is_none()
+    }
+
+    /// Its revision as the save writer compares it: the doc's own.
+    fn doc_revision(&self) -> DocRevision {
+        DocRevision {
+            doc: self.id,
+            revision: self.revision,
+        }
+    }
 }
 
 /// What the final recovery writes at shutdown came to ([`Control::shutdown`]), counted in docs
@@ -3232,17 +3636,30 @@ impl Control {
     /// tried once more while the wait lasts, since the previous autosave lacks the last edits.
     /// Each failure is logged; a doc whose file was not written in time is logged too, so the
     /// next start's recovery offer is not a surprise.
+    ///
+    /// An untouched copy of a template counts as unsaved when a signal ends the engine, since the
+    /// app is still there and will ask for its windows again. After a quit (`quitting`) nobody
+    /// will: its recovery file goes, which the writer does before it ends.
     pub(super) fn final_recovery_writes(&mut self, wait: Duration) -> FinalWrites {
+        let quitting = self.eng.quitting;
+        if quitting {
+            self.each_doc(|cx| {
+                if cx.doc.is_only_copy() && !cx.doc.is_dirty() {
+                    cx.discard_own_autosave();
+                }
+            });
+        }
         let mut counts = FinalWrites::default();
         // Doc index, name, the write's answer, whether it is the second try.
         let mut waiting: VecDeque<(usize, String, AutosaveRx, bool)> = VecDeque::new();
         let mut logs_early: Vec<String> = Vec::new();
         for (index, doc) in self.docs.iter_mut().enumerate() {
-            if !doc.is_dirty() {
+            if !doc.is_dirty() && (quitting || !doc.is_only_copy()) {
                 continue;
             }
             let name = doc.model.ws().name.clone();
             let copy = doc.saved_workspace();
+            let revision = doc.doc_revision();
             let file = &mut doc.file;
             let current = file.autosaved_revision == Some(doc.revision);
             match (file.autosave.take(), current) {
@@ -3253,7 +3670,7 @@ impl Control {
                         let rx = writer.autosave(
                             copy,
                             doc.show_path.clone(),
-                            doc.revision,
+                            revision,
                             self.eng.config.clock.now_ms(),
                         );
                         file.autosaved_revision = Some(doc.revision);
@@ -3302,7 +3719,7 @@ impl Control {
                     let rx = writer.autosave(
                         doc.saved_workspace(),
                         doc.show_path.clone(),
-                        doc.revision,
+                        doc.doc_revision(),
                         self.eng.config.clock.now_ms(),
                     );
                     waiting.push_back((index, name, rx, true));
@@ -3358,6 +3775,21 @@ impl Control {
         self.eng.docs.answered.load(Ordering::SeqCst)
     }
 
+    /// Templates threads abandoned on a stalled volume that have not ended yet.
+    pub fn stuck_templates(&self) -> usize {
+        self.eng.templates.stuck_threads()
+    }
+
+    /// A template change knows its files and waits for a save or an open to know theirs.
+    pub fn template_awaits_holders(&self) -> bool {
+        self.eng.templates.awaits_holders()
+    }
+
+    /// Template requests waiting or under way.
+    pub fn docs_busy_templates(&self) -> usize {
+        self.eng.templates.busy()
+    }
+
     /// Document workers abandoned in a stalled read that have not returned yet.
     pub fn stuck_doc_workers(&self) -> usize {
         self.eng.docs.stuck.load(Ordering::SeqCst)
@@ -3375,7 +3807,9 @@ impl Control {
 
     /// Requests, saves and autosaves still being worked on, the engine's and every doc's.
     pub fn docs_busy(&self) -> usize {
-        self.eng.docs.busy() + self.docs.iter().map(|d| d.file.busy()).sum::<usize>()
+        self.eng.docs.busy()
+            + self.eng.templates.busy()
+            + self.docs.iter().map(|d| d.file.busy()).sum::<usize>()
     }
 
     /// The show file the first doc's workspace is saved to, if it has one.
@@ -3505,6 +3939,7 @@ mod tests {
                 let (tx, rx) = std::sync::mpsc::channel();
                 tx.send(result).unwrap();
                 PendingSave {
+                    key: Key::default(),
                     rx,
                     revision,
                     path: PathBuf::from("/s.openlab"),

@@ -7,7 +7,7 @@
 | Meter | Point | Read with |
 |---|---|---|
 | Device output `d` | `out[d]`: after the patch matrices (level, mute, polarity) and master | `read_output_meters_into(&mut [f32])`, `output_meters()` |
-| Patch `P` cue output `o` | `bus_P[o]`: every voice's contribution summed; before the patch matrix (its levels, crosspoints, device outputs). Tracked over the rows mixed each segment; a patch keeps the most rows it ever flushed, so reads stop there | `read_patch_meters_into(patch, &mut [f32])` |
+| Patch `P` cue output `o` | `bus_P[o]`: every voice's contribution summed; after the effects on that output, before the patch matrix (its levels, crosspoints, device outputs). Tracked over the rows mixed each segment; a patch keeps the most rows it ever flushed, so reads stop there | `read_patch_meters_into(patch, &mut [f32])` |
 | Voice cue output `o` | the voice's own contribution to `bus_P[o]`: after crosspoints, cue-output level, voice master, stop fade, integrated fades and pause declick; before the patch matrix | `read_voice_meters_into(&mut [VoiceId], &mut [f32])`, `voice_meters()` |
 
 **Mechanism**
@@ -21,7 +21,7 @@
 - The reader remembers each slot's id and epoch from its last read. A voice it never saw (started and ended between reads) is not reported; when a slot changes hands twice between reads the earlier voice's last peaks are dropped. At 30 Hz that is a voice shorter than about 33 ms.
 - A slot's `(id, epoch, active)` is published with a sequence lock: the audio thread writes without waiting; the reader retries 64 times, then leaves the slot for its next read.
 - The reader reads identity before and after taking the peak words. If it changed in between, the words go back into the retired word (where the next epoch's first peak cannot overwrite them) and the slot waits for the next read. So a voice that ends or is re-keyed during a read still gets its last peaks once, under its own id.
-- Every active voice has an entry on every read: a paused voice is present with 0.0 once its declick tail has played; a resumed voice reports under its new id from the resume on.
+- Every active voice has an entry on every read (one whose effects only ring is active until its tail ends): a paused voice is present with 0.0 once its declick tail has played; a resumed voice reports under its new id from the resume on.
 - `voice_meter_capacity()` (two entries per slot) sizes buffers for a complete read. Slots that do not fit are left for the next read, which starts at the first of them, so a short buffer serves every slot in turn. The `_into` reads allocate nothing.
 - An epoch is a per-slot `u32`; after 2^32 reuses of one slot it wraps and that slot can drop one read's peaks.
 
@@ -42,6 +42,10 @@
 - **Run it alone:** the single test function times its cases in sequence, and other load changes the figures.
 - **Throughput gate:** block 512, best of three runs, passes as soon as one reaches 10x. It runs first so report-only cases cannot pre-empt it. Blocks of 256 and 64 and the resampled variant are reported only. Block 64 is near 10x and deliberately not gated.
 - **Dense-matrix gate:** three voices of 64 channels with every crosspoint on 64 outputs at block 512, then a `RampSet` per voice moving every gain (a short linear edit, a half-second S-curve Fade, nine S-curve Fades at once of different lengths). Gated on the worst block, best of three, against the block's own 10.67 ms: one overrun is a dropout on every output. A machine too slow for this fails here, not in a show.
+- **Effects gate:** voices whose chains fill `EFFECTS_BUDGET`, every value moving, for each kind, a channel strip and 24 channels; then all of them ring while as many new ones start. Best of three, against the block's time.
+  - At block 512: the worst block, and for the strips the middle one of blocks that commands cut into parts of two frames. The others are reported only: 48 reverbs cut up so take about the whole block, waiting for memory.
+  - At blocks 64, 32 and 16: the middle block and the one every new voice starts in, best of five, since one preemption is longer than such a block.
+- **Output effects gate** (`gate_output_chains`): 8 pairs of outputs, cue and device outputs in turn, each through all four effects with every value moving, then ringing alone; the worst block, best of five, at 64 and 32 frames. Measured: 46 % and 70 % of the block on a shared 4-core VM, the middle block 21 % and 29 %.
 - The workload (voice lifetimes, fade lengths, curve rotation, patches) lives in the test file; change it there. Only `OfflineRenderer::render_into` is timed; ring top-ups, commands, meter reads, event polls, decode and resampling are not.
 - The assertions also require no underrun, no early end of a current voice, no fault and a non-silent finite mix, so a starved voice cannot flatter the ratio.
 - The resampled variant runs the disk workers during the timing. On a machine with fewer free cores than busy threads it reads low because preemption counts as render time; that overstates worker load and never understates render cost. Do not "fix" it by loosening the gate.

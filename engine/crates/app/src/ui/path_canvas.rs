@@ -6,8 +6,8 @@
 //! the view and the chosen points; each edit it makes is given back as the whole list of points.
 
 use eframe::egui::{
-    self, Align2, Color32, Event, EventFilter, FontId, Key, Modifiers, Painter, PointerButton,
-    Pos2, Rect, Response, Role, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, Event, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect,
+    Response, Role, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use openlab_core::{FadePath, MAX_PATH_POINTS, Pair};
 
@@ -36,6 +36,9 @@ const STRIP_H: f32 = 24.0;
 const ZOOM: std::ops::RangeInclusive<f64> = 0.25..=16.0;
 /// The most direction marks drawn, however long the path is on the screen.
 const MOST_MARKS: usize = 400;
+/// The chosen points' boxes.
+pub const FIELD_W: f32 = 64.0;
+pub const FIELD_H: f32 = 22.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -98,6 +101,10 @@ pub struct Canvas {
     drawn: bool,
     /// Every point is to be chosen when it is next drawn.
     choose_all: bool,
+    /// The next showing opens with the whole path in view.
+    fit: bool,
+    /// A menu was open when the canvas was last drawn.
+    menu: bool,
 }
 
 impl Default for Canvas {
@@ -106,6 +113,8 @@ impl Default for Canvas {
             tool: Tool::Select,
             zoom: 1.0,
             pan: [0.0; 2],
+            fit: true,
+            menu: false,
             chosen: Vec::new(),
             drag: None,
             pressed: None,
@@ -164,6 +173,46 @@ impl View {
     }
 }
 
+/// The zoom and place a path opens at: the box fitted; where the path runs outside what that
+/// shows, far enough out and across to hold the box and the whole path, past the least zoom too.
+fn whole(rect: Rect, path: &FadePath) -> (f64, [f64; 2]) {
+    let view = View::of(rect, path, 1.0, [0.0; 2]);
+    let room = room(rect);
+    let track = rules::track(&path.points, path.smooth);
+    let line = track.points().iter().map(|p| Pair { x: p[0], y: p[1] });
+    // Kept in from the edges by a mark's size.
+    let near = room.shrink(6.0);
+    if (line.clone()).all(|p| near.contains(point(view.at(p)))) {
+        return (1.0, [0.0; 2]);
+    }
+    let (c, w, h) = (view.centre, path.width / 2.0, path.height / 2.0);
+    let corners = [(-w, -h), (w, h)].map(|(x, y)| Pair {
+        x: c.x + x,
+        y: c.y + y,
+    });
+    let Some((least, most)) = bounds(line.chain(corners)) else {
+        return (1.0, [0.0; 2]);
+    };
+    let fits = |side: f32, share: f64, long: f64| {
+        f64::from(side.max(1.0)) * share / long.max(1.0) / view.scale
+    };
+    let zoom = fits(room.width(), 0.8, most.x - least.x)
+        .min(fits(room.height(), 0.89, most.y - least.y))
+        .min(1.0);
+    let scale = View::of(rect, path, zoom, [0.0; 2]).scale;
+    let pan = [
+        (c.x - (least.x + most.x) / 2.0) * scale,
+        ((least.y + most.y) / 2.0 - c.y) * scale,
+    ];
+    (zoom, pan)
+}
+
+/// Where the chosen points' X and Y boxes stand on the canvas.
+pub fn fields_room(rect: Rect) -> Rect {
+    let size = vec2(2.0 * FIELD_W + 8.0, FIELD_H);
+    Rect::from_min_size(rect.right_bottom() - vec2(8.0, 8.0) - size, size)
+}
+
 fn point(p: [f64; 2]) -> Pos2 {
     #[allow(clippy::cast_possible_truncation)]
     pos2(p[0] as f32, p[1] as f32)
@@ -197,6 +246,7 @@ impl Canvas {
     pub fn forget(&mut self) {
         self.drag = None;
         self.chosen.clear();
+        self.fit = true;
     }
 
     pub fn use_tool(&mut self, tool: Tool) {
@@ -207,8 +257,10 @@ impl Canvas {
         }
     }
 
+    /// A path opened further out than the least zoom steps back in from where it is.
     pub fn zoom_by(&mut self, factor: f64) {
-        self.zoom = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
+        let least = ZOOM.start().min(self.zoom);
+        self.zoom = (self.zoom * factor).clamp(least, *ZOOM.end());
     }
 
     /// The chosen points of a path of `count`.
@@ -256,10 +308,19 @@ impl Canvas {
         if locked {
             self.drag = None;
         }
+        if std::mem::take(&mut self.fit) {
+            (self.zoom, self.pan) = whole(rect, path);
+        }
+        if !self.chosen.is_empty() && !super::curve::keeps_keys(ui, response.id) {
+            self.chosen.clear();
+        }
         self.scroll(ui, response);
         let mut made = Vec::new();
         self.pointer(ui, response, path, &mut points, locked, &mut made);
         self.keys(ui, response, &mut points, locked, &mut made);
+        self.chosen.retain(|i| *i < points.len());
+        super::curve::holds_keys(ui, response.id, !self.chosen.is_empty(), true);
+        self.menu = eframe::egui::Popup::is_any_open(ui.ctx());
         let shown = FadePath {
             points,
             ..path.clone()
@@ -273,16 +334,19 @@ impl Canvas {
         made
     }
 
-    /// A scroll moves the view; with Alt it zooms.
+    /// A scroll moves the view; with Alt it zooms, as a pinch and Ctrl with the wheel do.
     fn scroll(&mut self, ui: &Ui, response: &Response) {
         if !response.contains_pointer() {
             return;
         }
-        let (by, alt, turned) = ui.input(|i| {
+        let (by, zoom, alt, turned) = ui.input(|i| {
             let turned: f32 = i.events.iter().map(wheel_steps).sum();
-            (i.smooth_scroll_delta, i.modifiers.alt, turned)
+            let by = i.smooth_scroll_delta;
+            (by, i.zoom_delta(), i.modifiers.alt, turned)
         });
-        if alt {
+        if zoom != 1.0 {
+            self.zoom_by(f64::from(zoom));
+        } else if alt {
             if turned != 0.0 {
                 self.zoom_by((f64::from(turned) * 0.02).clamp(-3.0, 3.0).exp());
             }
@@ -546,17 +610,10 @@ impl Canvas {
     ) {
         let front = ui.input(|i| i.viewport().focused).unwrap_or(true);
         self.keys = response.has_focus() && front && !locked;
-        if !self.keys {
+        if !self.keys || super::controls::keys_elsewhere(ui.ctx()) {
             self.choose_all = false;
             return;
         }
-        let filter = EventFilter {
-            tab: false,
-            horizontal_arrows: true,
-            vertical_arrows: true,
-            escape: true,
-        };
-        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
         if std::mem::take(&mut self.choose_all) {
             self.chosen = (0..points.len()).collect();
         }
@@ -586,7 +643,8 @@ impl Canvas {
                         drag: false,
                     });
                 }
-                Key::Escape => self.chosen.clear(),
+                // Not the Escape that closed a menu.
+                Key::Escape if !self.menu => self.chosen.clear(),
                 Key::ArrowLeft if modifiers.alt => self.nudge(points, (-step, 0.0), made),
                 Key::ArrowRight if modifiers.alt => self.nudge(points, (step, 0.0), made),
                 Key::ArrowLeft | Key::ArrowRight => {
@@ -720,6 +778,7 @@ impl Canvas {
         alt: bool,
     ) {
         let points = &path.points;
+        let boxes = (!self.chosen.is_empty()).then(|| fields_room(rect));
         let mut chosen = self.chosen.iter().filter_map(|i| points.get(*i).copied());
         let mut alone = None;
         if self.chosen.len() > 1 {
@@ -741,7 +800,7 @@ impl Canvas {
             }
         } else if let Some(p) = chosen.next() {
             let at = point(view.at(p));
-            readout(painter, rect, p, at, vec2(12.0, -6.0));
+            readout(painter, rect, boxes, p, at, vec2(12.0, -6.0));
             alone = Some(at);
         }
         // A lone chosen point under the pointer says the same.
@@ -757,7 +816,7 @@ impl Canvas {
             painter.line_segment([at - vec2(6.0, 0.0), at + vec2(6.0, 0.0)], stroke);
             painter.line_segment([at - vec2(0.0, 6.0), at + vec2(0.0, 6.0)], stroke);
         }
-        readout(painter, rect, view.value(at), at, vec2(14.0, -18.0));
+        readout(painter, rect, boxes, view.value(at), at, vec2(14.0, -18.0));
     }
 }
 
@@ -822,9 +881,13 @@ fn paint_point(painter: &Painter, at: Pos2, (first, last): (bool, bool), chosen:
 }
 
 /// A place's values beside it, `by` away.
-fn readout(painter: &Painter, rect: Rect, p: Pair, at: Pos2, by: egui::Vec2) {
+fn readout(painter: &Painter, rect: Rect, boxes: Option<Rect>, p: Pair, at: Pos2, by: egui::Vec2) {
     let galley = painter.layout_no_wrap(coordinates(p), theme::semibold(10.0), LINE);
-    let at = label_at(at, galley.size(), rect, by);
+    let mut at = label_at(at, galley.size(), rect, by);
+    // Above the boxes where it would cross them.
+    if let Some(boxes) = boxes.filter(|b| b.intersects(Rect::from_min_size(at, galley.size()))) {
+        at.y = boxes.top() - galley.size().y - 2.0;
+    }
     painter.galley(at, galley, LINE);
 }
 
@@ -1012,6 +1075,33 @@ mod tests {
         );
         // Too short a piece has none.
         assert!(marks(&[[0.0, 9.0], [15.0, 9.0]], false, RECT).is_empty());
+    }
+
+    /// A path that runs far past the box opens with the box and all of it in view, however far out
+    /// that is, and the zoom buttons step in and out from there (Mac: `openIfReady`, `zoomBy`).
+    #[test]
+    fn a_path_opens_whole_and_zooms_from_there() {
+        let mut path = FadePath::default();
+        assert_eq!(whole(RECT, &path), (1.0, [0.0; 2]));
+        path.points = vec![Pair { x: 0.0, y: 0.0 }, Pair { x: 9e4, y: 2e4 }];
+        let (zoom, pan) = whole(RECT, &path);
+        assert!(zoom < *ZOOM.start());
+        let view = View::of(RECT, &path, zoom, pan);
+        let corner = Pair {
+            x: -960.0,
+            y: -540.0,
+        };
+        for p in path.points.iter().copied().chain([corner]) {
+            assert!(room(RECT).contains(point(view.at(p))), "{p:?}");
+        }
+        let mut canvas = Canvas {
+            zoom,
+            ..Canvas::default()
+        };
+        canvas.zoom_by(0.8);
+        assert_eq!(canvas.zoom, zoom);
+        canvas.zoom_by(1.25);
+        assert!((canvas.zoom / zoom - 1.25).abs() < 1e-9);
     }
 
     /// The parts of one line that meet inside the canvas are drawn joined.

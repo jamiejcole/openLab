@@ -11,7 +11,8 @@
 //! sequences against a simulated mixer, checked against the cue engine's rules.
 //!
 //! **Generator.** Lists with nested groups of every mode, control and Fade cues with random
-//! targets (so Start/GoTo cycles, self-targets and missing targets), duplicate ids (more
+//! targets (so Start/GoTo cycles, self-targets and missing targets, and the list itself; several
+//! lists aimed at each other have a property of their own), duplicate ids (more
 //! cycles), and random input sequences: every operation, model edits (deletes, moves out of
 //! groups, reorders, mode and timing changes), Arm/Disarm changes applied to the model as the
 //! binary does, Panic, Stop All, a cue's own panic (alone and as a batch's later item), Reset
@@ -29,6 +30,8 @@
 //! stops (with or without a fade) end the voice and are reported, paused voices stay put; a
 //! picture held at its end has no end (nor length) until a devamp with stop gives it one, and a
 //! movie whose end time is edited while it plays is told its new length. It
+//! A voice with effects sounds on after its end (or a stop that lets it) and says when that begins
+//! and is over; for some voices those reports are lost, and some never fall silent by themselves. It
 //! also checks the actions against what a mixer needs: commands name voices it knows, pause and
 //! resume carry the position the voice has really reached, a voice is started once.
 //!
@@ -60,6 +63,9 @@
 //! - A cue's own panic leaves the cue and everything in it stopping or stopped, starts no voice
 //!   of theirs unless one is started again, and once its fade is over none of them is active
 //!   (Stop All and a cue's own panic).
+//! - Whatever effects still sound after a voice's end is known to the engine until it is over,
+//!   heard of or not; Panic, Hard Stop All and Reset leave none, and the cues shown as tailing are
+//!   those the reports name (Tails).
 //! - A picture held at its end keeps its cue active, with that run, until it is stopped.
 //! - A second trigger on an active cue does what its option says (Second trigger): `nothing`
 //!   never restarts it (rule 1 / GO and double-GO), stop leaves it inactive, panic fades it out,
@@ -79,6 +85,8 @@
 //! - Previews are invisible to the show: the same run without them gives the same show actions
 //!   (Preview), and a preview and its mixer voice exist together.
 //! - Determinism: the same case twice gives identical actions (Shape).
+//! - Auditions are invisible to the show's voices and playheads, and no voice of one is ever
+//!   the show's (`auditions_never_change_what_the_show_plays`, in lockstep without the mixer).
 //!
 //! `random_groups_play_round_robin` checks random groups against a reference round-robin (Groups,
 //! "Random"): within a cycle no child repeats, and a cycle never opens with the last pick.
@@ -297,9 +305,13 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
             // The cue just before: [sound, Devamp / Fade / Stop] with a continue between.
             _ => (i > 0).then_some(i as u128),
         };
-        let target = Some(cue_id(
-            picked.unwrap_or(u128::from(s.target) % (specs.len() as u128 + 2) + 1),
-        ));
+        let named = picked.unwrap_or(u128::from(s.target) % (specs.len() as u128 + 2) + 1);
+        // One past the end is missing, the next is the list itself.
+        let target = Some(if named == specs.len() as u128 + 2 {
+            list_id(1).as_target()
+        } else {
+            cue_id(named)
+        });
         let kind = match s.kind {
             0 => CueKind::Memo,
             1 => CueKind::Wait {
@@ -357,6 +369,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 new_target: Some(cue_id(u128::from(s.second) % (specs.len() as u128 + 2) + 1)),
             },
             13 | 25 | 26 => CueKind::Fade {
+                picture_effects: Default::default(),
                 target,
                 duration: f64::from(s.post) * 0.6,
                 curve: FadeCueCurve::like(FadeCurve::SCurve),
@@ -388,6 +401,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
             _ => CueKind::Group {
                 mode: group_mode(s.group_mode),
@@ -408,6 +422,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     devamp_mode: DevampMode::CurrentSlice,
                 },
                 28 | 39 => CueKind::Fade {
+                    picture_effects: Default::default(),
                     target: Some(cue_id(sound)),
                     duration: f64::from(s.post) * 0.3,
                     curve: FadeCueCurve::like(FadeCurve::EqualPower),
@@ -426,6 +441,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     rate: Default::default(),
                     target_patch: None,
                     target_type: Default::default(),
+                    effects: Default::default(),
                 },
                 29 | 40 => CueKind::Stop {
                     target: Some(cue_id(sound)),
@@ -499,7 +515,65 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
     while let Some(g) = open.pop() {
         attach(&mut open, &mut top, g);
     }
+    give_effects(&mut top);
     top
+}
+
+/// Half the sounds and movies go through a delay, those movies' pictures through a colour effect
+/// under the same id, and a Fade of one of those moves both. By their ids, so the cases already
+/// found keep their shape.
+fn give_effects(cues: &mut [Cue]) {
+    let has = |id: CueId| (id.0.as_u128() / 3).is_multiple_of(2);
+    let mut holds = BTreeSet::new();
+    each(cues, &mut |c| {
+        if has(c.id) && matches!(c.kind, CueKind::Audio { .. } | CueKind::Video { .. }) {
+            holds.insert(c.id);
+        }
+    });
+    for id in cues.iter().map(|c| c.id).collect::<Vec<_>>() {
+        fn give(c: &mut Cue, holds: &BTreeSet<CueId>) {
+            let own = holds.contains(&c.id);
+            match &mut c.kind {
+                CueKind::Fade {
+                    target: Some(target),
+                    effects,
+                    picture_effects,
+                    ..
+                } if holds.contains(target) => {
+                    **effects = delays(&[(1, 900.0)]);
+                    // (Passed over where the target turns out to be a sound.)
+                    **picture_effects = colours(&[(1, 1.0)], &["brightness"]);
+                }
+                CueKind::Group { children, .. } => {
+                    children.iter_mut().for_each(|c| give(c, holds));
+                }
+                kind @ (CueKind::Audio { .. } | CueKind::Video { .. }) if own => {
+                    set_effects(kind, delays(&[(1, 200.0)]));
+                    if matches!(kind, CueKind::Video { .. }) {
+                        set_picture_effects(kind, colours(&[(1, -0.5)], &[]));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(c) = cues.iter_mut().find(|c| c.id == id) {
+            give(c, &holds);
+        }
+    }
+}
+
+/// Delays with these ids and times.
+fn delays(list: &[(u128, f64)]) -> Effects {
+    effects(list.iter().map(|(n, time)| delay(*n, *time)).collect())
+}
+
+/// Colour effects with these ids and brightnesses, in a Fade cue moving the numbers `ticks`.
+fn colours(list: &[(u128, f64)], ticks: &[&str]) -> Effects {
+    let colour = |(n, brightness): &(u128, f64)| {
+        let params = serde_json::json!({ "brightness": brightness });
+        picture_effect(*n, "colour", params, ticks)
+    };
+    effects(list.iter().map(colour).collect())
 }
 
 /// The timing a generated Video cue has besides holding at its end.
@@ -627,6 +701,10 @@ fn media_status(n: u8) -> MediaStatus {
         2 => MediaStatus::Unsupported {
             reason: "codec".into(),
         },
+        3 => MediaStatus::ByKind {
+            audio: Box::new(media_status(n / 8 % 3)),
+            video: Box::new(media_status(n / 24 % 3)),
+        },
         _ => MediaStatus::Available,
     }
 }
@@ -671,8 +749,10 @@ enum Cmd {
     Start {
         offset: u64,
     },
+    /// `ring`: its effects sound on.
     Stop {
         frames: u64,
+        ring: bool,
     },
     Pause {
         offset: u64,
@@ -724,6 +804,37 @@ struct Voice {
     /// A Video cue held on its last frame: it has no end of its own (nor a length to tell)
     /// until a devamp with stop gives it one.
     hold: bool,
+    /// Its sound goes through effects that can sound on after it.
+    fx: bool,
+    /// Once it has ended with its effects still sounding: from when, and until when a fade-out
+    /// under way lets them.
+    rang: Option<(SampleTime, Option<SampleTime>)>,
+}
+
+/// How long effects sound on after their voice's end, in the simulation.
+const RING: u64 = 700;
+
+/// A voice that has played all its own sound and whose effects still sound.
+#[derive(Clone, Copy, Debug)]
+struct Ring {
+    cue: CueId,
+    preview: bool,
+    /// Silent from here on (`None`: never by itself, as one the mixer has lost track of).
+    ends: Option<SampleTime>,
+    /// A stop sent for it: it is silent then.
+    stopped: Option<SampleTime>,
+}
+
+impl Ring {
+    fn over(&self) -> Option<SampleTime> {
+        [self.ends, self.stopped].into_iter().flatten().min()
+    }
+}
+
+/// Which reports of a tail get lost, by the voice: its beginning, its end, both or none.
+fn reports(run: RunId) -> (bool, bool) {
+    let n = run.0 % 7;
+    (n != 1 && n != 3, n != 2 && n != 3)
 }
 
 /// What the binary plays a Video cue's picture as, from its model at the start.
@@ -760,6 +871,16 @@ impl Voice {
             dead: false,
             told: false,
             hold: picture.is_some_and(|p| p.hold),
+            fx: false,
+            rang: None,
+        }
+    }
+
+    /// Its own sound is over on `at`; a fade-out under way goes on over its effects.
+    fn end(&mut self, at: SampleTime) {
+        self.dead = true;
+        if self.fx && self.stop_end.is_none_or(|s| at < s) {
+            self.rang = Some((at, self.stop_end));
         }
     }
 
@@ -885,7 +1006,7 @@ impl Voice {
                             at: n,
                         },
                     ));
-                    self.dead = true;
+                    self.end(n);
                 }
                 Some((n, Nat::Fail)) if n <= t => {
                     // The disk stream failed; the voice itself plays on (a failed stream still
@@ -985,7 +1106,7 @@ impl Voice {
                     self.run = run;
                 }
             }
-            Cmd::Stop { frames } => {
+            Cmd::Stop { frames, ring } => {
                 if frames == 0 || !self.playing {
                     // A paused voice is silent already: any stop ends it at once.
                     events.push((
@@ -996,7 +1117,8 @@ impl Voice {
                             at,
                         },
                     ));
-                    self.dead = true;
+                    self.fx &= ring;
+                    self.end(at);
                 } else {
                     self.stop_end = Some(at + frames);
                 }
@@ -1114,7 +1236,7 @@ impl Voice {
                         at,
                     },
                 ));
-                self.dead = true;
+                self.end(at);
             }
             Cmd::ForceFail(reason) if !self.started => {
                 // It fails before it played anything (its stream could not open, the mixer
@@ -1155,6 +1277,26 @@ enum Nat {
     Fail,
 }
 
+/// An effect value under way in a voice.
+#[derive(Clone, Debug)]
+struct Glide {
+    from: f32,
+    to: f32,
+    at: SampleTime,
+    frames: SampleTime,
+    curve: RampCurve,
+}
+
+impl Glide {
+    fn value(&self, at: SampleTime) -> f32 {
+        let pos = at.saturating_sub(self.at);
+        if pos >= self.frames {
+            return self.to;
+        }
+        self.curve.gain(self.from, self.to, pos, self.frames)
+    }
+}
+
 /// The mixer as the engine binary sees it.
 #[derive(Default)]
 struct Sim {
@@ -1178,9 +1320,26 @@ struct Sim {
     /// workspace stands now), with how their pictures play: a seek's position is a point in
     /// their action, not of their file.
     videos: BTreeMap<CueId, Picture>,
+    /// The cues with effects, as the workspace stands now.
+    effects: BTreeSet<CueId>,
+    /// By the id the engine addresses, as `voices`.
+    rings: BTreeMap<RunId, Ring>,
+    /// The effect values a voice or its picture was sent, as they move there from the ramps alone.
+    values: BTreeMap<(RunId, LevelParam), Glide>,
 }
 
 impl Sim {
+    /// What comes next for the voice of `from` is addressed to `run`.
+    fn rekey_ring(&mut self, from: RunId, run: RunId) {
+        if let Some(ring) = self.rings.remove(&from) {
+            self.rings.insert(run, ring);
+        }
+        for ((of, param), glide) in std::mem::take(&mut self.values) {
+            let of = if of == from { run } else { of };
+            self.values.insert((of, param), glide);
+        }
+    }
+
     fn queue(&mut self, run: RunId, at: SampleTime, cmd: Cmd) {
         self.seq += 1;
         let seq = self.seq;
@@ -1218,6 +1377,7 @@ impl Sim {
                 Action::RelocateVoice { run, from, at, .. } => {
                     self.known.insert(*run);
                     self.queue(*from, *at, Cmd::Relocate { run: *run });
+                    self.rekey_ring(*from, *run);
                     if let Some(v) = self.voices.remove(from) {
                         self.voices.insert(*run, v);
                     } else if let Some(v) = self.dead.remove(from) {
@@ -1248,6 +1408,7 @@ impl Sim {
                     self.known.insert(*run);
                     let into = self.videos.contains_key(cue).then_some(*position);
                     self.queue(*from, *at, Cmd::Seek { run: *run, into });
+                    self.rekey_ring(*from, *run);
                     // What comes next for the fresh id goes to the same voice (as a resume).
                     if let Some(v) = self.voices.remove(from) {
                         self.voices.insert(*run, v);
@@ -1287,7 +1448,15 @@ impl Sim {
                 Action::StopVoice { run, at, fade, .. }
                 | Action::PreviewStop { run, at, fade, .. } => {
                     let frames = fade.map_or(0, |f| f.frames);
-                    self.queue(*run, *at, Cmd::Stop { frames });
+                    let ring = matches!(action, Action::StopVoice { ring: true, .. });
+                    if ring && fade.is_some() {
+                        self.errors.push(format!("{run:?} rings after a fade"));
+                    }
+                    if let Some(r) = self.rings.get_mut(run) {
+                        let end = *at + frames;
+                        r.stopped = Some(r.stopped.map_or(end, |s| s.min(end)));
+                    }
+                    self.queue(*run, *at, Cmd::Stop { frames, ring });
                 }
                 Action::PauseVoice {
                     run, at, offset, ..
@@ -1308,6 +1477,7 @@ impl Sim {
                             offset: *offset,
                         },
                     );
+                    self.rekey_ring(*paused, *run);
                     // Route what comes next for the fresh id to the same voice.
                     if let Some(v) = self.voices.remove(paused) {
                         self.voices.insert(*run, v);
@@ -1328,6 +1498,50 @@ impl Sim {
                 Action::DevampVoice { run, at, stop, .. } => {
                     self.queue(*run, *at, Cmd::Devamp { stop: *stop });
                 }
+                Action::Ramp {
+                    run,
+                    at,
+                    param:
+                        param @ LevelParam::Effect {
+                            kind, param: name, ..
+                        },
+                    gain,
+                    frames,
+                    curve,
+                    ..
+                } => {
+                    let spec = kind.params().iter().find(|s| s.key == *name);
+                    let sent = ParamValue::Number(f64::from(*gain));
+                    if spec.is_none_or(|s| s.nearest(sent) != sent) {
+                        (self.errors).push(format!("{param:?} of {run:?} sent to {gain}"));
+                    }
+                    let key = (*run, *param);
+                    // (The first starts where the cue has it, which the simulation is not told.)
+                    let from = self.values.get(&key).map_or(f32::NAN, |g| g.value(*at));
+                    let glide = Glide {
+                        from,
+                        to: *gain,
+                        at: *at,
+                        frames: *frames,
+                        curve: curve.clone(),
+                    };
+                    self.values.insert(key, glide);
+                }
+                Action::SetEffects {
+                    run, list, effects, ..
+                } => {
+                    // The list has every value; what a Fade has hold of is sent after it.
+                    self.values.retain(|(of, param), _| {
+                        of != run
+                            || !matches!(param, LevelParam::Effect { kind, .. }
+                                if kind.medium() == *list)
+                    });
+                    if let Some(v) = self.voices.get_mut(run)
+                        && *list == Medium::Sound
+                    {
+                        v.fx = !effects.is_empty();
+                    }
+                }
                 _ => {}
             }
         }
@@ -1340,8 +1554,9 @@ impl Sim {
         }
         self.known.insert(run);
         let picture = self.videos.get(&cue).copied();
-        self.voices
-            .insert(run, Voice::new(cue, run, preview, picture));
+        let mut voice = Voice::new(cue, run, preview, picture);
+        voice.fx = self.effects.contains(&cue);
+        self.voices.insert(run, voice);
         self.queue(run, at, Cmd::Start { offset });
     }
 
@@ -1359,7 +1574,40 @@ impl Sim {
             .collect();
         for key in died {
             if let Some(v) = self.voices.remove(&key) {
+                if let Some((from, fade)) = v.rang {
+                    // A stop on its way as it ended is carried out on what still sounds.
+                    let stopped = (v.cmds.iter()).find_map(|(at, _, c)| match c {
+                        Cmd::Stop {
+                            frames,
+                            ring: false,
+                        } => Some(*at + frames),
+                        _ => None,
+                    });
+                    self.rings.insert(
+                        key,
+                        Ring {
+                            cue: v.cue,
+                            preview: v.preview,
+                            ends: (v.run.0 % 11 != 5).then_some(from + RING),
+                            stopped: [stopped, fade].into_iter().flatten().min(),
+                        },
+                    );
+                    if reports(v.run).0 {
+                        let (cue, run) = (v.cue, v.run);
+                        events.push((from, Input::TailBegan { cue, run, at: from }));
+                    }
+                }
                 self.dead.insert(key, v);
+            }
+        }
+        let quiet: Vec<(RunId, SampleTime)> = (self.rings.iter())
+            .filter_map(|(run, r)| Some((*run, r.over().filter(|e| *e <= t)?)))
+            .collect();
+        for (run, at) in quiet {
+            if let Some(Ring { cue, .. }) = self.rings.remove(&run)
+                && reports(run).1
+            {
+                events.push((at, Input::TailEnded { cue, run, at }));
             }
         }
         for v in self.dead.values_mut() {
@@ -1405,6 +1653,11 @@ impl Sim {
             .filter_map(Voice::next_time)
             .chain(late.map(|(at, _)| *at))
             .chain(owed)
+            .chain(
+                (self.rings.values())
+                    .filter(|r| !r.preview)
+                    .filter_map(Ring::over),
+            )
             .min()
     }
 }
@@ -1467,6 +1720,12 @@ struct Run {
     raw: Vec<Action>,
     shown: Vec<Action>,
     lost: Vec<&'static str>,
+    /// The cues whose effects sound on after them, as the reports tell it.
+    tailing: BTreeSet<CueId>,
+    /// Cues shown as previewing, as the engine told.
+    previewing: BTreeSet<CueId>,
+    /// Those told to be fading out in a panic.
+    fading: BTreeSet<CueId>,
     /// The last `GroupWarningChanged` of each group (absent: none reported, so no warning).
     group_warnings: BTreeMap<CueId, bool>,
     /// The playhead of `list` as the reports tell it.
@@ -1510,7 +1769,8 @@ fn preview_action(a: &Action) -> bool {
     match a {
         Action::PreviewStart { .. }
         | Action::PreviewStop { .. }
-        | Action::PreviewChanged { .. } => true,
+        | Action::PreviewChanged { .. }
+        | Action::PreviewFading { .. } => true,
         // Pause All / Resume All pause and resume previews too (QLab check V4).
         // A seek moves a preview with the show cue.
         Action::PauseVoice { run, .. }
@@ -1552,6 +1812,9 @@ impl Run {
             raw: Vec::new(),
             shown: Vec::new(),
             lost: Vec::new(),
+            tailing: BTreeSet::new(),
+            previewing: BTreeSet::new(),
+            fading: BTreeSet::new(),
             group_warnings: BTreeMap::new(),
             ph: None,
             since_entry: BTreeSet::new(),
@@ -1591,6 +1854,32 @@ impl Run {
         self.now + self.lookahead.saturating_sub(1)
     }
 
+    /// Whether a voice that has ended is let ring, of the show (`false`) or a preview.
+    fn lets_ring(&self, preview: bool) -> bool {
+        (self.sim.known.iter())
+            .any(|r| (r.0 >= PREVIEW_RUN_BASE) == preview && self.engine.lets_ring(*r))
+    }
+
+    /// The next deadline that is not of what a preview still sounds: that one must not move the
+    /// clock (as [`Sim::next_event_time`]).
+    fn show_deadline(&self) -> Option<SampleTime> {
+        if !self.lets_ring(true) {
+            return self.engine.next_deadline();
+        }
+        let mut engine = self.engine.clone();
+        for (run, ring) in self.sim.rings.iter().filter(|(_, r)| r.preview) {
+            let (cue, run, at) = (ring.cue, *run, self.now);
+            engine.handle(&self.ws, Input::TailEnded { cue, run, at }, at);
+        }
+        for (run, cue) in &self.sim.ended {
+            if run.0 >= PREVIEW_RUN_BASE && engine.lets_ring(*run) {
+                let (cue, run, at) = (*cue, *run, self.now);
+                engine.handle(&self.ws, Input::TailEnded { cue, run, at }, at);
+            }
+        }
+        engine.next_deadline()
+    }
+
     /// Whether some cue has this second-trigger option.
     fn any_option(&self, option: SecondTrigger) -> bool {
         let mut found = false;
@@ -1619,7 +1908,8 @@ impl Run {
         let now = self.now;
         let is_panic = input == Input::Panic;
         let is_reset_all = input == Input::ResetAll;
-        let is_stop_all = input == Input::StopAll;
+        let is_hard_stop_all = input == Input::HardStopAll;
+        let is_stop_all = input == Input::StopAll || is_hard_stop_all;
         let cue_panic = match input {
             Input::PanicCue { cue } | Input::PanicCueInBatch { cue } => Some(cue),
             _ => None,
@@ -1656,7 +1946,7 @@ impl Run {
         );
 
         let mut starts = 0usize;
-        let mut arm = Vec::new();
+        let (mut arm, mut list_arm) = (Vec::new(), Vec::new());
         let ph_before = self.ph;
         let mut moves = 0usize;
         // Groups reported active in this call.
@@ -1682,6 +1972,28 @@ impl Run {
                     let from = self.ph;
                     self.enter(new, from, &active_now);
                     self.ph = *cue;
+                }
+                Action::PreviewFading { cue, .. } => {
+                    prop_assert!(self.previewing.contains(cue));
+                    self.fading.insert(*cue);
+                }
+                Action::PreviewChanged { cue, active, .. } => {
+                    self.fading.remove(cue);
+                    if *active {
+                        self.previewing.insert(*cue);
+                    } else {
+                        self.previewing.remove(cue);
+                    }
+                }
+                Action::TailChanged { cue, tailing, at } => {
+                    prop_assert!(*at <= horizon);
+                    let changed = if *tailing {
+                        self.reached.insert("tail heard");
+                        self.tailing.insert(*cue)
+                    } else {
+                        self.tailing.remove(cue)
+                    };
+                    prop_assert!(changed, "repeated report of the tail of {}", cue);
                 }
                 Action::GroupWarningChanged { group, warning } => {
                     let previous = self.group_warnings.insert(*group, *warning);
@@ -1763,6 +2075,7 @@ impl Run {
                     );
                 }
                 Action::SetArmed { cue, armed } => arm.push((*cue, *armed)),
+                Action::SetListArmed { armed, .. } => list_arm.push(*armed),
                 _ => {}
             }
             // Commands for one voice never go backwards in time (committed ones cannot be
@@ -1889,11 +2202,18 @@ impl Run {
                 prop_assert!(run.0 < PREVIEW_RUN_BASE);
             }
         }
-        if actions
-            .iter()
-            .any(|a| matches!(a, Action::SeekVoice { .. } | Action::StartVoice { .. }))
-        {
+        if actions.iter().any(|a| {
+            matches!(
+                a,
+                Action::SeekVoice { .. } | Action::StartVoice { .. } | Action::PreviewStart { .. }
+            )
+        }) {
             let ws = &self.ws;
+            self.sim.effects = (ws.cues())
+                .filter_map(|c| ws.find_cue(c.id))
+                .filter(|c| c.kind.effects().is_some_and(|e| !e.is_empty()))
+                .map(|c| c.id)
+                .collect();
             self.sim.videos = (ws.cues())
                 .filter_map(|c| match ws.find_cue(c.id).map(|f| &f.kind) {
                     Some(CueKind::Video { timing, .. }) => Some((
@@ -1962,8 +2282,22 @@ impl Run {
         // voice of the show has its stop on its way (Stop All).
         if is_stop_all {
             self.reached.insert("Stop All");
+            // (All that may go on is what effects still sound, and that only after Stop All.)
+            // (Fading out already or not; a stopped preview has its 50 ms.)
+            let soon = horizon.max(now + 50);
+            for (run, r) in &self.sim.rings {
+                prop_assert!(
+                    r.stopped.is_none_or(|s| s <= soon)
+                        && (r.stopped.is_some() || !is_hard_stop_all),
+                    "{run:?} {r:?} after Stop All"
+                );
+            }
+            if is_hard_stop_all {
+                self.reached.insert("Hard Stop All");
+                prop_assert!(!self.lets_ring(false) && !self.lets_ring(true));
+            }
             prop_assert!(
-                self.engine.next_deadline().is_none(),
+                self.engine.next_deadline().is_none() || self.lets_ring(false),
                 "a deadline survived Stop All"
             );
             prop_assert!(self.engine.panic_end().is_none());
@@ -2013,6 +2347,9 @@ impl Run {
                 c.armed = armed;
             }
         }
+        for armed in list_arm {
+            self.ws.cue_lists[0].settings.armed = armed;
+        }
 
         // A cue that broke at run time never auto-follows (rule 2): in a list where only a cue's
         // own continue can start the cue after it (no auto-continue, no controls), a start that
@@ -2058,7 +2395,12 @@ impl Run {
         let trigger = matches!(kind, Kind::Operator { trigger: true });
         if kind == Kind::PanicEnd {
             if let Some((_, true)) = self.watch.take() {
-                prop_assert!(self.engine.next_deadline().is_none());
+                // (A preview played during the fade may ring on: it was not there to panic.)
+                prop_assert!(self.engine.next_deadline().is_none() || self.lets_ring(true));
+                prop_assert!(!self.lets_ring(false), "a tail survived a panic");
+                for r in self.sim.rings.values().filter(|r| !r.preview) {
+                    prop_assert!(r.stopped.is_some(), "{r:?} survived a panic");
+                }
                 prop_assert!(self.engine.panic_end().is_none());
                 for (id, state) in self.engine.cue_states() {
                     prop_assert!(!state.is_active(), "cue {} {:?} after a panic", id, state);
@@ -2111,8 +2453,11 @@ impl Run {
         }
         if is_panic {
             self.panic_horizon = horizon;
-            // Previews go with a panic (Preview).
-            prop_assert!(self.engine.previewing().next().is_none());
+            // Previews go with a panic (Preview), marked until they are silent.
+            let fades = self.engine.panic_end().is_some();
+            for cue in self.engine.previewing() {
+                prop_assert!(fades && !self.engine.is_previewing(cue));
+            }
             match self.engine.panic_end() {
                 Some(end) => {
                     prop_assert!(end > now);
@@ -2120,6 +2465,13 @@ impl Run {
                 }
                 None => {
                     // An immediate panic (or a second press): nothing left at once.
+                    let soon = horizon.max(now + 50);
+                    for (run, r) in &self.sim.rings {
+                        prop_assert!(
+                            r.stopped.is_some_and(|s| s <= soon),
+                            "{run:?} {r:?} after a second panic"
+                        );
+                    }
                     self.watch = None;
                     prop_assert!(self.engine.next_deadline().is_none());
                     for (id, state) in self.engine.cue_states() {
@@ -2317,6 +2669,8 @@ impl Run {
                 let preview = match &event {
                     Input::ActionEnded { run, .. }
                     | Input::ActionFailed { run, .. }
+                    | Input::TailBegan { run, .. }
+                    | Input::TailEnded { run, .. }
                     | Input::StartFailed { run, .. } => run.0 >= PREVIEW_RUN_BASE,
                     _ => false,
                 };
@@ -2486,7 +2840,8 @@ impl Run {
                 prop_assert_eq!(self.group_warnings.get(group), Some(&true));
             }
         }
-        // A pending deadline belongs to a cue that reports it (not idle, loaded or paused).
+        // A pending deadline belongs to a cue that reports it (not idle, loaded or paused), or to a
+        // preview a panic is fading out.
         if self.engine.next_deadline().is_some() {
             let owner = self.engine.cue_states().any(|(_, s)| {
                 matches!(
@@ -2499,10 +2854,65 @@ impl Run {
                         | CueState::Broken
                 )
             });
-            prop_assert!(owner, "a deadline with no cue to own it");
+            let mut previewed = self.engine.previewing();
+            let fading = previewed.any(|cue| !self.engine.is_previewing(cue));
+            prop_assert!(
+                owner || fading || self.lets_ring(false) || self.lets_ring(true),
+                "a deadline with no cue to own it"
+            );
         }
+        // An effect value is where the ramps sent have put it: nothing jumps when one is held.
+        for ((run, param), glide) in &self.sim.values {
+            let Some(voice) = self.sim.voices.get(run) else {
+                continue;
+            };
+            let at = glide.at.max(horizon);
+            if self.engine.run_of(voice.cue) == Some(*run)
+                && let Some(engine) = self.engine.fade_level(voice.cue, *param, at)
+                && !glide.value(at).is_nan()
+            {
+                self.reached.insert(match param {
+                    LevelParam::Effect { kind, .. } if kind.medium() == Medium::Picture => {
+                        "picture effect value followed"
+                    }
+                    _ => "effect value followed",
+                });
+                prop_assert!(
+                    (engine - glide.value(at)).abs() < 0.01,
+                    "{param:?} of {run:?} at {at}: {engine}, and the voice at {glide:?}"
+                );
+            }
+        }
+        // Whatever sounds on after its voice's end is known to the engine, heard of or not, so a
+        // panic reaches it; and it was let ring, not left behind by a hard stop.
+        for (run, ring) in self.sim.rings.iter().filter(|(_, r)| r.stopped.is_none()) {
+            let owned = [
+                self.engine.run_of(ring.cue),
+                self.engine.preview_run(ring.cue),
+            ];
+            prop_assert!(
+                self.engine.lets_ring(*run) || owned.contains(&Some(*run)),
+                "{:?} of {:?} rings and the engine forgot it ({:?})",
+                run,
+                ring,
+                self.input
+            );
+        }
+        prop_assert!(self.engine.tailing().eq(self.tailing.iter().copied()));
         // Previews and their voices exist together (Preview).
+        prop_assert!((self.engine.previewing()).eq(self.previewing.iter().copied()));
+        prop_assert!((self.engine.previews_fading()).eq(self.fading.iter().copied()));
         for cue in self.engine.previewing() {
+            // One that a panic is fading out shows its mark until it is silent, no longer.
+            if !self.engine.is_previewing(cue) {
+                let end = self.engine.panic_end();
+                prop_assert!(
+                    end.is_some_and(|end| end > horizon),
+                    "{cue} is marked past the panic's end {end:?}"
+                );
+                self.reached.insert("preview fading in a panic");
+                continue;
+            }
             // A group's preview is its audio cues' (QLab check V1).
             if let Some(Cue {
                 kind: CueKind::Group { .. },
@@ -2777,12 +3187,21 @@ impl Run {
             0 => Input::Tick,
             1 => {
                 kind = Kind::Operator { trigger: true };
-                Input::Go { list }
+                // The list started by its own trigger is a GO on it.
+                if s.b % 4 == 3 {
+                    Input::StartList {
+                        list,
+                        room: MAX_CART_LOADS,
+                    }
+                } else {
+                    Input::Go { list }
+                }
             }
             2 => {
                 kind = Kind::Operator { trigger: true };
                 Input::Start { cue: target }
             }
+            3 if s.b % 4 == 2 => Input::HardStop { cue: target },
             3 => Input::Stop {
                 cue: target,
                 fade_out: (s.b % 2 == 1).then_some(FadeSpec {
@@ -3048,6 +3467,7 @@ impl Run {
                     run: RunId(u64::from(s.b)),
                 },
             },
+            34 if s.b % 2 == 1 => Input::HardStopAll,
             34 => Input::StopAll,
             // A cue's own panic (OSC), alone or in a batch with a cue inside or around it, which
             // the binary sends as the batch's later item.
@@ -3147,6 +3567,30 @@ impl Run {
                 if let Some(c) = find_mut(&mut self.ws.cue_lists[0].cues, target) {
                     c.post_wait = f64::from(s.b % 4) * 0.25;
                     c.continue_mode = mode(s.b);
+                    // And its effects.
+                    if s.b >= 128 {
+                        let new: &[(u128, f64)] = match s.b % 5 {
+                            0 => &[],
+                            1 => &[(1, 200.0)],
+                            2 => &[(1, 200.0), (2, 90.0)],
+                            3 => &[(2, 90.0), (1, 400.0)],
+                            _ => &[(1, 50.0)],
+                        };
+                        if matches!(c.kind, CueKind::Audio { .. } | CueKind::Video { .. }) {
+                            set_effects(&mut c.kind, delays(new));
+                        }
+                        // And its picture's, not always with them.
+                        let new: &[(u128, f64)] = match s.b % 7 {
+                            0 => &[],
+                            1 => &[(1, -0.5)],
+                            2 => &[(1, -0.5), (2, 0.5)],
+                            3 => &[(2, 0.5), (1, 0.25)],
+                            _ => &[(1, 0.75)],
+                        };
+                        if matches!(c.kind, CueKind::Video { .. }) {
+                            set_picture_effects(&mut c.kind, colours(new, &[]));
+                        }
+                    }
                 }
                 Input::Tick
             }
@@ -3451,7 +3895,7 @@ impl Run {
         let end = self.now + 120_000;
         let mut quiet = false;
         for _ in 0..200_000 {
-            let deadline = self.engine.next_deadline();
+            let deadline = self.show_deadline();
             let event = self.sim.next_event_time();
             let panic_end = self.watch.map(|(e, _)| e);
             let Some(t) = [deadline, event, panic_end].into_iter().flatten().min() else {
@@ -3544,7 +3988,9 @@ impl Run {
         self.settle()?;
         if strict {
             prop_assert!(
-                self.engine.next_deadline().is_none(),
+                self.engine.next_deadline().is_none()
+                    || self.lets_ring(false)
+                    || self.lets_ring(true),
                 "a deadline survived Stop on every cue"
             );
             for (id, state) in self.engine.cue_states() {
@@ -3569,6 +4015,7 @@ impl Run {
             .map(|(c, _)| c)
             .collect();
         if strict {
+            prop_assert!(!self.lets_ring(false), "a tail survived Reset on every cue");
             for (id, state) in self.engine.cue_states() {
                 prop_assert!(
                     state == CueState::Broken
@@ -3597,6 +4044,11 @@ impl Run {
                 self.sim.voices.is_empty(),
                 "voices left: {:?}",
                 self.sim.voices.keys().collect::<Vec<_>>()
+            );
+            prop_assert!(
+                self.sim.rings.is_empty(),
+                "rings left: {:?}",
+                self.sim.rings
             );
             prop_assert!(
                 self.sim.loaded.is_empty(),
@@ -3739,6 +4191,7 @@ proptest! {
                 target: Some(cue_id(2)), target_patch: None, target_type: Default::default(),
             },
             _ => CueKind::Fade {
+picture_effects: Default::default(),
                 target: Some(cue_id(2)),
                 duration: action,
                 curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -3754,6 +4207,7 @@ proptest! {
                 mode: Default::default(),
                 geometry: Default::default(),
                 path: Default::default(), patch_levels: Default::default(), rate: Default::default(), target_patch: None, target_type: Default::default(),
+effects: Default::default(),
             },
         };
         let timed = matches!(kind, CueKind::Wait { .. } | CueKind::Fade { .. });
@@ -3829,9 +4283,547 @@ proptest! {
     }
 
     #[test]
+    fn auditions_never_change_what_the_show_plays(case in case()) {
+        auditions_beside_the_show(&case)?;
+    }
+
+    #[test]
+    fn lists_aimed_at_each_other_are_bounded_and_stop(
+        cues in prop::collection::vec((any::<u8>(), 0u8..12, 0u8..6, any::<u8>(), prop::bool::weighted(0.2)), 4..40),
+        inputs in prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>()), 1..20),
+    ) {
+        lists_aimed_at_each_other(&cues, &inputs)?;
+    }
+
+    #[test]
     fn engine_invariants(case in case()) {
         invariants(&case)?;
     }
+}
+
+/// A cue of a show whose lists are aimed at each other: its kind, what it is aimed at, its pre-wait
+/// and continue, and whether it sits in a Group.
+type Aimed = (u8, u8, u8, u8, bool);
+
+/// Three cue lists and a cart of cues of every kind that takes a target, aimed at the lists, the cart
+/// and one another.
+fn aimed_lists(cues: &[Aimed]) -> Workspace {
+    let mut ws = workspace(vec![]);
+    for n in 2..=4 {
+        let mut list = ws.cue_lists[0].clone();
+        list.id = list_id(n);
+        ws.cue_lists.push(list);
+    }
+    ws.cue_lists[3].cart = Some(CartGrid::default());
+    ws.settings.panic_duration = 0.1;
+    let count = cues.len() as u128;
+    for (i, &(kind, at, pre, mode_of, grouped)) in cues.iter().enumerate() {
+        let n = i as u128 + 1;
+        // Mostly a list.
+        let target = Some(match u128::from(at) {
+            at @ 0..=7 => list_id(at % 4 + 1).as_target(),
+            at => cue_id(at % count + 1),
+        });
+        let faded = |stop| match fade(1) {
+            CueKind::Fade {
+                curve,
+                levels,
+                mode,
+                geometry,
+                path,
+                patch_levels,
+                rate,
+                effects,
+                picture_effects,
+                ..
+            } => CueKind::Fade {
+                target,
+                stop_target_when_done: stop,
+                duration: f64::from(pre) * 0.02,
+                target_patch: None,
+                target_type: Default::default(),
+                curve,
+                levels,
+                mode,
+                geometry,
+                path,
+                patch_levels,
+                rate,
+                effects,
+                picture_effects,
+            },
+            other => other,
+        };
+        let kind = match kind % 14 {
+            0..=3 => CueKind::Start { target },
+            4 => CueKind::Stop { target },
+            5 => CueKind::Pause { target },
+            6 => CueKind::Load {
+                target,
+                load_to_time: f64::from(at) * 0.01,
+            },
+            7 => CueKind::Reset {
+                target,
+                target_patch: None,
+                target_type: Default::default(),
+            },
+            8 | 9 => CueKind::GoTo { target },
+            10 if at % 2 == 0 => CueKind::Arm { target },
+            10 => CueKind::Disarm { target },
+            11 => faded(at % 2 == 0),
+            12 => CueKind::Wait { duration: 0.05 },
+            _ => audio(),
+        };
+        let mut c = cue(n, kind);
+        c.pre_wait = f64::from(pre % 3) * 0.01;
+        c.continue_mode = mode(mode_of);
+        let in_list = usize::from(mode_of / 3 % 4);
+        let list = &mut ws.cue_lists[in_list].cues;
+        if in_list == 3 {
+            c.continue_mode = ContinueMode::DoNotContinue;
+            let tile = list.len() as u16;
+            c.cart_position = Some(CartPosition {
+                row: tile / 4 + 1,
+                column: tile % 4 + 1,
+            });
+            if list.len() < 16 {
+                list.push(c);
+            }
+        } else if grouped {
+            let around = CueKind::Group {
+                mode: group_mode(at),
+                children: vec![c],
+            };
+            list.push(cue(1000 + n, around));
+        } else {
+            list.push(c);
+        }
+    }
+    let options = [
+        SecondTrigger::Nothing,
+        SecondTrigger::Stop,
+        SecondTrigger::HardStopAndRestart,
+        SecondTrigger::Panic,
+    ];
+    for (list, &(kind, at, ..)) in ws.cue_lists.iter_mut().zip(cues) {
+        let s = &mut list.settings;
+        s.second_trigger = options[usize::from(kind) % 4];
+        s.fade_and_stop_others.enabled = at % 3 == 0;
+        s.duck_others.enabled = at % 4 == 0;
+    }
+    ws
+}
+
+/// Lists aimed at each other every way: no sample starts more lists, or cues, than it may; a panic
+/// and the like leave nothing that starts by itself, in the show or auditioned; a cart keeps its
+/// room; an audition plays nothing in the show; and the same inputs give the same actions.
+fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
+    const ROOM: usize = 5;
+    let first = aimed_lists(cues);
+    let run = |engine: &mut CueEngine, ws: &mut Workspace| -> Result<Vec<Action>, TestCaseError> {
+        let mut all = Vec::new();
+        let mut now = 0;
+        for &(what, which, dt) in inputs {
+            now += SampleTime::from(dt % 30);
+            let list = list_id(u128::from(which % 3) + 1);
+            let cue = pick(ws, which);
+            let cue = ws.cue_lists[usize::from(which % 4)]
+                .cues
+                .first()
+                .map_or(cue, |c| c.id);
+            let input = match what % 12 {
+                0..=2 => Input::Go { list },
+                3 => Input::AuditionGo { list },
+                4 => Input::Start { cue },
+                5 => Input::AuditionStart { cue },
+                6 => Input::Panic,
+                7 => Input::StopAll,
+                8 => Input::ResetAll,
+                9 => Input::PauseAll,
+                10 => Input::ResumeAll,
+                _ => Input::Tick,
+            };
+            let stops = match input {
+                Input::StopAll | Input::ResetAll => Some(now),
+                Input::Panic => Some(now + 200),
+                _ => None,
+            };
+            let auditions = matches!(
+                input,
+                Input::AuditionGo { .. } | Input::AuditionStart { .. }
+            );
+            if auditions {
+                // What is due in the show is not the audition's doing.
+                engine.set_cart_room(ROOM, ROOM);
+                all.extend(engine.handle(ws, Input::Tick, now));
+                follow_arms(engine, ws, &all);
+            }
+            engine.set_cart_room(ROOM, ROOM);
+            let loaded = engine.loaded_count();
+            let out = engine.handle(ws, input.clone(), now);
+            let limit = CueEngine::chain_limit(ws);
+            prop_assert!(engine.list_acts().len() <= 2 * (ws.cue_lists.len() + CHAIN_MARGIN));
+            let started = out.iter().filter(|a| {
+                matches!(
+                    a,
+                    Action::StateChanged {
+                        state: CueState::PreWaiting,
+                        ..
+                    }
+                )
+            });
+            prop_assert!(started.count() <= limit, "{input:?}");
+            prop_assert!(out.len() < 5000, "{} actions", out.len());
+            prop_assert_eq!(engine.unsignalled_model_changes(), 0);
+            let carts = engine
+                .list_acts()
+                .iter()
+                .any(|a| matches!(a.came, ListActCame::CartLoaded { .. }));
+            let by_load_cue = ws.cues().any(|c| matches!(c.kind, CueKind::Load { .. }));
+            if carts && !by_load_cue {
+                prop_assert!(engine.loaded_count() <= loaded + ROOM);
+            }
+            if auditions {
+                let show = out
+                    .iter()
+                    .find(|a| matches!(a, Action::StartVoice { .. } | Action::StateChanged { .. }));
+                prop_assert!(show.is_none(), "{input:?} did {show:?}");
+            }
+            follow_arms(engine, ws, &out);
+            all.extend(out);
+            if let Some(over) = stops {
+                now = over;
+                let after = engine.handle(ws, Input::Tick, now);
+                let begun = after.iter().find(|a| {
+                    matches!(
+                        a,
+                        Action::StartVoice { .. }
+                            | Action::StateChanged {
+                                state: CueState::PreWaiting,
+                                ..
+                            }
+                            | Action::AuditionStateChanged {
+                                state: CueState::PreWaiting,
+                                ..
+                            }
+                    )
+                });
+                prop_assert!(begun.is_none(), "{begun:?} after {input:?}");
+                prop_assert!(!engine.has_active_cues(), "after {input:?}");
+                prop_assert_eq!(engine.next_deadline(), None);
+            }
+        }
+        Ok(all)
+    };
+    let config = EngineConfig::new(1000, 8, 7).unwrap();
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        both.push(run(&mut CueEngine::new(config), &mut first.clone())?);
+    }
+    prop_assert!(both[0] == both[1], "two runs of the same case differ");
+    Ok(())
+}
+
+/// Applies what Arm and Disarm cues did to the model, as the binary does.
+fn follow_arms(engine: &mut CueEngine, ws: &mut Workspace, actions: &[Action]) {
+    for action in actions {
+        match action {
+            Action::SetArmed { cue, armed } => {
+                if let Some(c) = ws.find_cue_mut(*cue) {
+                    c.armed = *armed;
+                }
+            }
+            Action::SetListArmed { list, armed } => {
+                if let Some(l) = ws.cue_lists.iter_mut().find(|l| l.id == *list) {
+                    l.settings.armed = *armed;
+                }
+            }
+            _ => continue,
+        }
+        engine.model_changed();
+    }
+}
+
+/// Arm, Disarm, GoTo and Target cues act on the show when auditioned too, and a Start aimed at a
+/// list moves its playhead: Memos instead.
+fn quieten(cues: &mut [Cue]) {
+    for c in cues {
+        match &mut c.kind {
+            CueKind::Arm { .. }
+            | CueKind::Disarm { .. }
+            | CueKind::GoTo { .. }
+            | CueKind::Target { .. } => c.kind = CueKind::Memo,
+            CueKind::Start { target } if *target == Some(list_id(1).as_target()) => {
+                c.kind = CueKind::Memo;
+            }
+            CueKind::Group { children, .. } => quieten(children),
+            _ => {}
+        }
+    }
+}
+
+/// What a binary does for the show of `actions`: its voices, messages, states and playheads. A
+/// preview and a tail are told of a cue whichever side has them, so they are left out, as is what
+/// only an audition says.
+fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
+    (actions.into_iter())
+        .filter(|a| {
+            !matches!(
+                a,
+                Action::Audition { .. }
+                    | Action::AuditionChanged { .. }
+                    | Action::AuditionStateChanged { .. }
+                    | Action::TailChanged { .. }
+                    | Action::PreviewChanged { .. }
+                    | Action::PreviewFading { .. }
+                    | Action::Warning(_)
+            )
+        })
+        .collect()
+}
+
+/// Two engines given the same show; beside one of them (`beside`) cues are auditioned.
+struct Lockstep {
+    ws: Workspace,
+    alone: CueEngine,
+    beside: CueEngine,
+    now: SampleTime,
+    /// The show's voices, by the last start or resume.
+    playing: Vec<(CueId, RunId)>,
+    /// What a client of `beside` draws: the state and the audition mark of each cue.
+    drawn: BTreeMap<CueId, protocol::WireCueState>,
+    marked: BTreeSet<CueId>,
+    /// The cues whose action ran last as an audition.
+    tried_last: BTreeSet<CueId>,
+}
+
+impl Lockstep {
+    /// One call of `beside`: what it tells makes a client draw what the engine shows.
+    fn beside(&mut self, input: Input) -> Result<Vec<Action>, TestCaseError> {
+        let actions = self.beside.handle(&self.ws, input, self.now);
+        for a in &actions {
+            match a {
+                Action::StateChanged {
+                    cue,
+                    state: CueState::Running,
+                    ..
+                } => {
+                    self.tried_last.remove(cue);
+                }
+                Action::AuditionStateChanged {
+                    cue,
+                    state: CueState::Running,
+                    ..
+                } => {
+                    self.tried_last.insert(*cue);
+                }
+                Action::Audition { action, .. } => {
+                    if let Action::StartVoice { run, .. } | Action::StopVoice { run, .. } = **action
+                    {
+                        prop_assert!(is_audition_run(run));
+                    }
+                }
+                Action::StartVoice { run, .. } | Action::StopVoice { run, .. } => {
+                    prop_assert!(!is_audition_run(*run));
+                }
+                _ => {}
+            }
+            match protocol::RuntimeChange::from_action(a, &self.beside) {
+                Some(protocol::RuntimeChange::CueState { cue, state, .. }) => {
+                    self.drawn.insert(cue, state);
+                }
+                Some(protocol::RuntimeChange::Auditioning { cue, active }) => {
+                    let changed = if active {
+                        self.marked.insert(cue)
+                    } else {
+                        self.marked.remove(&cue)
+                    };
+                    prop_assert!(changed, "marked twice: {}", cue);
+                }
+                _ => {}
+            }
+        }
+        for cue in all_ids(&self.ws) {
+            let shown = self.beside.shown_state(cue).into();
+            let drawn = (self.drawn.get(&cue).copied()).unwrap_or(CueState::Idle.into());
+            prop_assert_eq!(drawn, shown, "drawn of {}", cue);
+        }
+        let auditioning: BTreeSet<CueId> = self.beside.auditioning().collect();
+        prop_assert_eq!(&auditioning, &self.marked);
+        Ok(actions)
+    }
+
+    /// One input of the show, given to both.
+    fn both(&mut self, input: Input) -> Check {
+        self.each(input.clone(), input)
+    }
+
+    fn each(&mut self, alone: Input, beside: Input) -> Check {
+        let expected = self.alone.handle(&self.ws, alone, self.now);
+        for a in &expected {
+            if let Action::StartVoice { cue, run, .. } | Action::ResumeVoice { cue, run, .. } = a {
+                self.playing.push((*cue, *run));
+            }
+        }
+        let got = self.beside(beside.clone())?;
+        let (got, expected) = (done_for_the_show(got), done_for_the_show(expected));
+        prop_assert_eq!(got, expected, "{:?} at {}", beside, self.now);
+        for cue in all_ids(&self.ws) {
+            prop_assert_eq!(self.beside.state(cue), self.alone.state(cue));
+        }
+        Ok(())
+    }
+
+    fn edit(&mut self, f: impl FnOnce(&mut Workspace)) -> Check {
+        f(&mut self.ws);
+        self.alone.model_changed();
+        self.beside.model_changed();
+        self.both(Input::Tick)
+    }
+}
+
+/// Two engines are given the same show; beside one of them cues are auditioned, sent nowhere but
+/// to a patch of their own. Both do the same for the show, call by call.
+fn auditions_beside_the_show(case: &Case) -> Check {
+    let mut run = Run::new(case, false);
+    quieten(&mut run.ws.cue_lists[0].cues);
+    run.ws.settings.min_go_interval = 0.0;
+    run.ws.patches.push(patch(2, 2));
+    let silent = AuditionOutputs {
+        audio: AuditionOutput::None,
+        video: AuditionVideo::Window,
+        midi: AuditionOutput::None,
+        timecode: AuditionOutput::None,
+        network: AuditionOutput::None,
+        patch_cues: AuditionPatchCues::None,
+    };
+    let phones = AuditionOutput::Patch(patch_id(2));
+    run.ws.settings.audition = AuditionOutputs {
+        audio: phones,
+        ..silent
+    };
+    let config = EngineConfig::new(1000, case.lookahead, 7).unwrap();
+    let list = run.list;
+    let mut l = Lockstep {
+        ws: run.ws,
+        alone: CueEngine::new(config),
+        beside: CueEngine::new(config),
+        now: 0,
+        playing: Vec::new(),
+        drawn: BTreeMap::new(),
+        marked: BTreeSet::new(),
+        tried_last: BTreeSet::new(),
+    };
+    for s in &case.steps {
+        l.now += s.dt;
+        let now = l.now;
+        let cue = pick(&l.ws, s.a / 2);
+        // What is due is carried out in both before anything is asked.
+        l.both(Input::Tick)?;
+        let runs: Vec<_> = l.beside.audition_runs().collect();
+        let tried = match s.b % 6 {
+            0 => Some(Input::AuditionStart { cue }),
+            1 => Some(Input::AuditionPreview { cue }),
+            2 => (runs.first()).map(|&(cue, run, _)| Input::ActionEnded { cue, run, at: now }),
+            3 => (runs.last()).map(|&(cue, run, _)| Input::StartFailed {
+                cue,
+                run,
+                reason: BrokenReason::StreamFailed,
+            }),
+            4 => {
+                // It moves the playhead and nothing else of the show: by hand in the other.
+                let did = l.beside(Input::AuditionGo { list })?;
+                let did: Vec<Action> = (done_for_the_show(did).into_iter())
+                    .filter(|a| {
+                        !matches!(a, Action::PlayheadChanged { .. } | Action::GoIgnored { .. })
+                    })
+                    .collect();
+                prop_assert!(did.is_empty(), "GO did {:?} for the show", did);
+                let cue = l.beside.playhead(list);
+                (l.alone).handle(&l.ws, Input::SetPlayhead { list, cue }, now);
+                None
+            }
+            _ => None,
+        };
+        if let Some(input) = tried {
+            let did = done_for_the_show(l.beside(input.clone())?);
+            prop_assert!(did.is_empty(), "{:?} did {:?} for the show", input, did);
+        }
+        let input = match s.op {
+            0..=2 => Input::Go { list },
+            3 => Input::Stop {
+                cue,
+                fade_out: None,
+            },
+            4 => Input::Pause { cue },
+            5 => Input::Resume { cue },
+            6 => Input::Load { cue, time: 0.0 },
+            7 => Input::Reset { cue },
+            8 => Input::PanicCue { cue },
+            9 => Input::Panic,
+            10 => Input::StopAll,
+            11 => Input::PauseAll,
+            12 => Input::ResumeAll,
+            13 => Input::HardStop { cue },
+            14..=20 => (l.playing.pop()).map_or(Input::Tick, |(cue, run)| Input::ActionEnded {
+                cue,
+                run,
+                at: now,
+            }),
+            21..=24 => {
+                let position = f64::from(s.b) / 100.0;
+                let seek = Input::Seek { cue, position };
+                // A cue that only auditions is moved there, and not loaded for the show.
+                let only_tried =
+                    l.beside.audition_state(cue).is_active() && !l.beside.state(cue).is_active();
+                l.each(
+                    if only_tried {
+                        Input::Tick
+                    } else {
+                        seek.clone()
+                    },
+                    seek,
+                )?;
+                Input::Tick
+            }
+            // A Fade tried since it ran in the show is undone where it was tried.
+            25..=28 if !l.tried_last.contains(&cue) => Input::RevertFade { cue },
+            29 | 30 => {
+                l.edit(|ws| {
+                    take(&mut ws.cue_lists[0].cues, cue);
+                })?;
+                Input::Tick
+            }
+            31 | 32 => {
+                l.edit(|ws| {
+                    if let Some(c) = find_mut(&mut ws.cue_lists[0].cues, cue)
+                        && let CueKind::Audio { levels, .. } = &mut c.kind
+                    {
+                        levels.master_db = -f64::from(s.b % 20);
+                    }
+                })?;
+                Input::Tick
+            }
+            33 => {
+                l.edit(|ws| {
+                    ws.settings.audition.audio = if s.a % 2 == 0 {
+                        phones
+                    } else {
+                        AuditionOutput::None
+                    };
+                })?;
+                Input::Tick
+            }
+            _ => Input::Start { cue },
+        };
+        l.both(input)?;
+        prop_assert!(!l.beside.is_due(now), "due after a call at {}", now);
+    }
+    l.both(Input::StopAll)?;
+    l.both(Input::HardStopAll)?;
+    prop_assert_eq!(l.beside.auditioning().count(), 0);
+    prop_assert_eq!(l.beside.audition_runs().count(), 0);
+    Ok(())
 }
 
 /// The `engine_invariants` property for one case.
@@ -4621,9 +5613,14 @@ fn the_generator_reaches_what_the_rules_are_about() {
     // frame, devamped, faded and with their end time edited while they play: each in some cases.
     for what in [
         "Stop All",
+        "Hard Stop All",
+        "tail heard",
+        "effect value followed",
+        "picture effect value followed",
         "own panic",
         "own panic in a batch",
         "own panic faded out",
+        "preview fading in a panic",
         "held picture checked",
         "held picture stopped",
         "devamp of a picture",
@@ -4645,6 +5642,7 @@ fn the_generator_reaches_what_the_rules_are_about() {
         "DevampVoice",
         "Ramp",
         "SetArmed",
+        "SetEffects",
         "PreviewStart",
         "PreviewStop",
         "ProblemsChanged",

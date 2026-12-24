@@ -1,0 +1,8 @@
+{
+  "type": "result",
+  "id": 3,
+  "error": {
+    "code": "outcome_unknown",
+    "message": "the link to the show computer dropped before it answered"
+  }
+}

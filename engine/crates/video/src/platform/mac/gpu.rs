@@ -10,25 +10,33 @@ use std::ptr::NonNull;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
-use objc2_metal::{
-    MTLBlendFactor, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect,
-    MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
-};
 #[cfg(feature = "test-support")]
-use objc2_metal::{MTLBlitCommandEncoder, MTLBuffer};
+use objc2_metal::MTLBuffer;
+use objc2_metal::{
+    MTLBlendFactor, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
+    MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDevice,
+    MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStorageMode,
+    MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+};
 
-use crate::host::{Guide, Layer};
+use openlab_core::video_probe::MAX_VIDEO_PIXELS;
+
+use crate::effects::{self, AreaBytes, ChainBytes};
+use crate::host::{EffectsEvent, Guide, Layer};
+#[cfg(feature = "test-support")]
+use crate::load::target_key;
+use crate::platform::building::Building;
 use crate::platform::paint::{
-    self, BlendBytes, Clip, Graphics, Item, MeshBytes, Painter, QuadBytes, TextureFormat,
+    self, BlendBytes, Clip, CoveredQuad, Graphics, Item, MeshBytes, OnShow, Painter, QuadBytes,
+    TextureFormat,
 };
 
 /// A texture the stage drawing samples.
 pub type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 /// Where a cue's picture comes from when a stage is drawn.
-pub type Pictures<'a> = paint::Pictures<'a, Texture>;
+pub type Pictures<'a> = dyn paint::Pictures<Texture> + 'a;
 
 /// The Metal device, as the drawing and the pictures make textures on it.
 #[derive(Clone)]
@@ -40,6 +48,12 @@ impl Device {
         Ok(Self(
             MTLCreateSystemDefaultDevice().ok_or("this computer has no Metal device")?,
         ))
+    }
+
+    /// How many bytes this process may keep on the device before it slows down, as Metal
+    /// recommends.
+    pub fn memory(&self) -> Option<u64> {
+        Some(self.0.recommendedMaxWorkingSetSize()).filter(|bytes| *bytes > 0)
     }
 
     /// Writes the whole of `texture` (`width` x `height`) from `bytes`, rows of `stride` bytes.
@@ -75,8 +89,12 @@ impl Device {
         usage: MTLTextureUsage,
         storage: Option<MTLStorageMode>,
     ) -> Result<Texture, String> {
-        // SAFETY: a plain 2D descriptor; every caller's size was checked against the picture,
-        // mask, warp or probe limits, all within Metal's.
+        let widest = self.widest() as usize;
+        if width == 0 || height == 0 || width > widest || height > widest {
+            // Metal ends the process over one.
+            return Err(format!("no texture can be {width} x {height} pixels"));
+        }
+        // SAFETY: a plain 2D descriptor of a size this device takes (checked above).
         let desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 format, width, height, false,
@@ -116,6 +134,10 @@ impl Graphics for Device {
             fence.status(),
             MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
         )
+    }
+
+    fn times(fence: &Self::Fence) -> Option<(f64, f64)> {
+        Some((fence.GPUStartTime(), fence.GPUEndTime()))
     }
 
     fn empty(&self, width: usize, height: usize, format: TextureFormat) -> Result<Texture, String> {
@@ -189,6 +211,11 @@ impl Graphics for Device {
             MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
             Some(MTLStorageMode::Private),
         )
+    }
+
+    fn widest(&self) -> u32 {
+        // By Metal's table of feature sets, for every family a Mac has: the largest picture too.
+        MAX_VIDEO_PIXELS
     }
 
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String> {
@@ -324,6 +351,72 @@ fn scissor(clip: &Clip) -> MTLScissorRect {
     }
 }
 
+type Pipeline = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
+
+/// The pipeline drawing `source`'s functions `vertex` and `fragment` on a BGRA target,
+/// premultiplied "over": the shader has scaled the whole colour by the opacity.
+fn pipeline(
+    device: &Device,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    vertex: &str,
+    fragment: &str,
+) -> Result<Pipeline, String> {
+    let function = |name: &str| {
+        library
+            .newFunctionWithName(&NSString::from_str(name))
+            .ok_or_else(|| format!("stage shader has no {name}"))
+    };
+    let desc = MTLRenderPipelineDescriptor::new();
+    let vertex = function(vertex)?;
+    let fragment = function(fragment)?;
+    desc.setVertexFunction(Some(&vertex));
+    desc.setFragmentFunction(Some(&fragment));
+    // SAFETY: colour attachment 0 always exists on a pipeline descriptor.
+    let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+    attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+    attachment.setBlendingEnabled(true);
+    attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
+    attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+    attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    device
+        .newRenderPipelineStateWithDescriptor_error(&desc)
+        .map_err(|e| format!("could not build the stage pipeline: {e}"))
+}
+
+/// What draws pictures with effects and blend modes.
+struct LookPipelines {
+    /// A picture with the effects of its single pixels and its blend mode.
+    look: Pipeline,
+    /// A pass of an effect that reads a pixel's surroundings.
+    area: Pipeline,
+}
+
+impl LookPipelines {
+    /// From the Metal texts of the two shaders.
+    fn build(device: &Device, look: &str, area: &str) -> Result<Self, String> {
+        Ok(Self {
+            look: effects_pipeline(device, look, ["effects_vertex", "effects_fragment"])?,
+            area: effects_pipeline(device, area, ["area_vertex", "area_fragment"])?,
+        })
+    }
+}
+
+fn effects_pipeline(
+    device: &Device,
+    source: &str,
+    [vertex, fragment]: [&str; 2],
+) -> Result<Pipeline, String> {
+    let options = MTLCompileOptions::new();
+    // As written: the checks for division by nothing and the like must stay.
+    #[allow(deprecated)]
+    options.setFastMathEnabled(false);
+    let library = device
+        .newLibraryWithSource_options_error(&NSString::from_str(source), Some(&options))
+        .map_err(|e| format!("could not build the effects shader: {e}"))?;
+    pipeline(device, &library, vertex, fragment)
+}
+
 pub struct Gpu {
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -331,6 +424,8 @@ pub struct Gpu {
     mesh_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     /// Draws a blended or masked region's triangles (`effect_fragment`).
     effect_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Draws pictures with effects or a blend mode; `None`: not asked for.
+    look_pipelines: Option<Building<LookPipelines>>,
     pub painter: Painter<Device>,
 }
 
@@ -344,30 +439,7 @@ impl Gpu {
         let library = device
             .newLibraryWithSource_options_error(&NSString::from_str(SHADER), None)
             .map_err(|e| format!("could not build the stage shader: {e}"))?;
-        let function = |name: &str| {
-            library
-                .newFunctionWithName(&NSString::from_str(name))
-                .ok_or_else(|| format!("stage shader has no {name}"))
-        };
-        let pipeline = |vertex: &str, fragment: &str| {
-            let desc = MTLRenderPipelineDescriptor::new();
-            let vertex = function(vertex)?;
-            let fragment = function(fragment)?;
-            desc.setVertexFunction(Some(&vertex));
-            desc.setFragmentFunction(Some(&fragment));
-            // SAFETY: colour attachment 0 always exists on a pipeline descriptor.
-            let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
-            attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-            // Premultiplied "over": the shader has scaled the whole colour by the opacity.
-            attachment.setBlendingEnabled(true);
-            attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
-            attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-            attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-            attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-            device
-                .newRenderPipelineStateWithDescriptor_error(&desc)
-                .map_err(|e| format!("could not build the stage pipeline: {e}"))
-        };
+        let pipeline = |vertex, fragment| pipeline(&device, &library, vertex, fragment);
         let quads = pipeline("quad_vertex", "quad_fragment")?;
         let mesh_pipeline = pipeline("mesh_vertex", "mesh_fragment")?;
         let effect_pipeline = pipeline("mesh_vertex", "effect_fragment")?;
@@ -376,12 +448,37 @@ impl Gpu {
             pipeline: quads,
             mesh_pipeline,
             effect_pipeline,
+            look_pipelines: None,
             painter: Painter::new(device)?,
         })
     }
 
     pub fn device(&self) -> &Device {
         self.painter.device()
+    }
+
+    /// Starts building what draws effects and blend modes, off this thread: cues are drawn
+    /// plain until it is there.
+    pub fn build_effects(&mut self) {
+        self.build_effects_from(effects::METAL);
+    }
+
+    pub fn build_effects_from(&mut self, source: &'static str) {
+        let device = self.device().clone();
+        self.look_pipelines = Some(Building::start(move || {
+            LookPipelines::build(&device, source, effects::AREA_METAL)
+        }));
+    }
+
+    pub fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+        self.painter.effects_events(self.look_pipelines.as_mut())
+    }
+
+    /// Waits for what draws effects.
+    #[cfg(all(test, feature = "test-support"))]
+    pub fn wait_for_effects(&self) -> Result<(), String> {
+        let building = self.look_pipelines.as_ref().ok_or("not being built")?;
+        building.wait().map(|_| ())
     }
 
     /// Encodes a clear to black and then what `layers` and `guides` show (`Painter::plan`) into
@@ -399,7 +496,8 @@ impl Gpu {
             u32::try_from(target.width()).unwrap_or(u32::MAX),
             u32::try_from(target.height()).unwrap_or(u32::MAX),
         );
-        let plan = self.painter.plan(size, layers, guides, pictures)?;
+        let effects = self.effects_built();
+        let plan = (self.painter).plan(size, layers, guides, effects, pictures)?;
         let cb = self
             .queue
             .commandBuffer()
@@ -411,6 +509,30 @@ impl Gpu {
         Ok(cb)
     }
 
+    /// A render pass into `target` that first does `load` with what it holds: with a clear, to
+    /// black (transparent with `clear`).
+    fn begin(
+        cb: &ProtocolObject<dyn MTLCommandBuffer>,
+        target: &ProtocolObject<dyn MTLTexture>,
+        load: MTLLoadAction,
+        clear: bool,
+    ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>, String> {
+        let pass = MTLRenderPassDescriptor::new();
+        // SAFETY: colour attachment 0 always exists on a render pass descriptor.
+        let a = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        a.setTexture(Some(target));
+        a.setLoadAction(load);
+        a.setClearColor(MTLClearColor {
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: if clear { 0.0 } else { 1.0 },
+        });
+        a.setStoreAction(MTLStoreAction::Store);
+        cb.renderCommandEncoderWithDescriptor(&pass)
+            .ok_or_else(|| "could not create a Metal render encoder".into())
+    }
+
     /// Encodes a pass into `target`: a clear to black (transparent when `clear`), then `items`.
     fn encode(
         &self,
@@ -419,22 +541,9 @@ impl Gpu {
         clear: bool,
         items: &[Item<Texture>],
     ) -> Result<(), String> {
-        let pass = MTLRenderPassDescriptor::new();
-        // SAFETY: colour attachment 0 always exists on a render pass descriptor.
-        let a = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        a.setTexture(Some(target));
-        a.setLoadAction(MTLLoadAction::Clear);
-        a.setClearColor(MTLClearColor {
-            red: 0.0,
-            green: 0.0,
-            blue: 0.0,
-            alpha: if clear { 0.0 } else { 1.0 },
-        });
-        a.setStoreAction(MTLStoreAction::Store);
-        let enc = cb
-            .renderCommandEncoderWithDescriptor(&pass)
-            .ok_or("could not create a Metal render encoder")?;
-        // Which pipeline is set: 0 quads, 1 meshes, 2 meshes with an effect.
+        let mut enc = Self::begin(cb, target, MTLLoadAction::Clear, clear)?;
+        // Which pipeline is set: 0 quads, 1 meshes, 2 meshes with an effect, 3 looks, 4 passes
+        // of an effect.
         let mut set = 0;
         enc.setRenderPipelineState(&self.pipeline);
         for item in items {
@@ -458,6 +567,108 @@ impl Gpu {
                         enc.setVertexBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
                         enc.setFragmentBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
                         enc.setFragmentTexture_atIndex(Some(texture), 0);
+                        enc.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::TriangleStrip,
+                            0,
+                            4,
+                        );
+                    }
+                }
+                Item::Copy { from, to } => {
+                    if from.is_empty() {
+                        continue;
+                    }
+                    // A pass cannot read what it draws into: it ends, and goes on after the copy.
+                    enc.endEncoding();
+                    let blit = cb
+                        .blitCommandEncoder()
+                        .ok_or("could not create a Metal blit encoder")?;
+                    // SAFETY: `from` lies within `target` (`Painter::plan` cuts it to the pass's
+                    // texture), and `to` has that texture's size and format.
+                    unsafe {
+                        blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                            target,
+                            0,
+                            0,
+                            MTLOrigin { x: from.x, y: from.y, z: 0 },
+                            MTLSize { width: from.width, height: from.height, depth: 1 },
+                            to,
+                            0,
+                            0,
+                            MTLOrigin { x: 0, y: 0, z: 0 },
+                        );
+                    }
+                    blit.endEncoding();
+                    enc = Self::begin(cb, target, MTLLoadAction::Load, clear)?;
+                    enc.setRenderPipelineState(&self.pipeline);
+                    set = 0;
+                }
+                Item::Look {
+                    quad,
+                    texture,
+                    clip,
+                    chain,
+                    below,
+                } => {
+                    let built = self.look_pipelines.as_ref().and_then(Building::built);
+                    let (false, Some(built)) = (clip.is_empty(), built) else {
+                        continue;
+                    };
+                    if set != 3 {
+                        enc.setRenderPipelineState(&built.look);
+                        set = 3;
+                    }
+                    // A Metal texture is the picture's own size, block-compressed ones too.
+                    let quad = CoveredQuad {
+                        quad: *quad,
+                        covers: [1.0; 2],
+                        edge: [1.0; 2],
+                    };
+                    let bytes = NonNull::from(&quad).cast::<c_void>();
+                    let ops = NonNull::from(&**chain).cast::<c_void>();
+                    // SAFETY: as a plain quad's; `CoveredQuad` is the effects shader's `Quad`
+                    // (128 bytes) at buffer 0 and `ChainBytes` its `Effects` (544 bytes) at
+                    // buffer 1, both plain `repr(C)` floats alive for the calls, which copy
+                    // them (each under Metal's 4 KB for inline bytes); textures 0 and 1 are its
+                    // `picture` and `below`.
+                    unsafe {
+                        enc.setScissorRect(scissor(clip));
+                        enc.setVertexBytes_length_atIndex(bytes, size_of::<CoveredQuad>(), 0);
+                        enc.setFragmentBytes_length_atIndex(bytes, size_of::<CoveredQuad>(), 0);
+                        enc.setFragmentBytes_length_atIndex(ops, size_of::<ChainBytes>(), 1);
+                        enc.setFragmentTexture_atIndex(Some(texture), 0);
+                        enc.setFragmentTexture_atIndex(Some(below), 1);
+                        enc.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::TriangleStrip,
+                            0,
+                            4,
+                        );
+                    }
+                }
+                Item::Area {
+                    bytes,
+                    textures: [source, own],
+                    clip,
+                } => {
+                    let built = self.look_pipelines.as_ref().and_then(Building::built);
+                    let (false, Some(built)) = (clip.is_empty(), built) else {
+                        continue;
+                    };
+                    if set != 4 {
+                        enc.setRenderPipelineState(&built.area);
+                        set = 4;
+                    }
+                    let bytes = NonNull::from(bytes).cast::<c_void>();
+                    // SAFETY: `AreaBytes` is the passes' shader's `Area` (48 bytes) at buffer 0,
+                    // plain `repr(C)` floats alive for the call, which copies them; textures 0
+                    // and 1 are its `source` and `own`, neither the target (`Work::new`); its
+                    // vertex shader makes a strip of 4 vertices and reads no buffer; the scissor
+                    // rect lies within the target (`Work::new` cuts it to the texture's size).
+                    unsafe {
+                        enc.setScissorRect(scissor(clip));
+                        enc.setFragmentBytes_length_atIndex(bytes, size_of::<AreaBytes>(), 0);
+                        enc.setFragmentTexture_atIndex(Some(source), 0);
+                        enc.setFragmentTexture_atIndex(Some(own), 1);
                         enc.drawPrimitives_vertexStart_vertexCount(
                             MTLPrimitiveType::TriangleStrip,
                             0,
@@ -543,6 +754,16 @@ impl Gpu {
         self.probe_clear(size, layers, guides, false, points, pictures)
     }
 
+    fn effects_built(&self) -> bool {
+        (self.look_pipelines.as_ref()).is_some_and(|b| b.built().is_some())
+    }
+
+    /// [`Painter::prepare`], for the draws that follow.
+    pub fn prepare(&mut self, on: &[OnShow<'_>], pictures: &mut Pictures<'_>) {
+        let effects = self.effects_built();
+        self.painter.prepare(on, effects, pictures);
+    }
+
     /// [`Gpu::probe`] with the clear transparent when `see_through` (as a window of guides only
     /// is drawn).
     #[cfg(feature = "test-support")]
@@ -567,6 +788,9 @@ impl Gpu {
             .device()
             .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
             .ok_or("could not create the probe buffer")?;
+        self.painter.draw_on("probe");
+        let shown = (target_key("probe"), (w as u32, h as u32), layers);
+        self.prepare(&[shown], pictures);
         let cb = self.draw(&target, layers, guides, see_through, pictures)?;
         let blit = cb
             .blitCommandEncoder()
@@ -587,6 +811,7 @@ impl Gpu {
             );
         }
         blit.endEncoding();
+        self.painter.sent(cb.clone());
         cb.commit();
         cb.waitUntilCompleted();
         if let Some(e) = cb.error() {

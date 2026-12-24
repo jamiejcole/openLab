@@ -17,6 +17,7 @@ fn master_fade(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -35,6 +36,7 @@ fn master_fade(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -66,6 +68,7 @@ impl Rig {
                 cues,
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             })
             .collect();
         Self::on(ws, EngineConfig::new(RATE, lookahead, 1).unwrap())
@@ -1275,6 +1278,12 @@ fn a_clock_restart_ends_the_panic_window() {
     let panic = rig.panic(60);
     assert_eq!(voice_stops(&panic), vec![(id(1), 60, panic_fade(1000))]);
     assert_eq!(rig.engine.panic_end(), Some(1060));
+    // A tail too is over a limit from now, not on the old clock's.
+    let mut rig = Rig::new(vec![echoing(1)]);
+    rig.ringing(500_000, 1);
+    rig.tick(50);
+    let limit = 50 + (TAIL_LIMIT_SECONDS * 1000.0) as SampleTime;
+    assert_eq!(rig.engine.next_deadline(), Some(limit));
 }
 
 // ----- Stop All and a cue's own panic (OSC `/stop`, `/hardStop`, `/cue/{n}/panic`) -----
@@ -2074,5 +2083,461 @@ fn a_preview_ending_on_the_pause_sample_ends_and_one_after_it_is_the_pause() {
             assert!(!rig.engine.is_previewing(id(1)), "{case}");
             assert!(resumed.is_empty(), "{case}; {resumed:?}");
         }
+    }
+}
+
+// ---- Tails: what effects still sound after their cue (AUD-16) ----
+
+/// Flow 4: Stop lets the effects ring and the cue is over; a start plays it afresh beside them.
+#[test]
+fn stop_lets_the_effects_ring_and_a_start_plays_the_cue_afresh_beside_them() {
+    let mut rig = Rig::new(vec![echoing(1), sound(2)]);
+    rig.start(0, 1);
+    let old = rig.run(1);
+    let a = rig.stop(1000, 1);
+    assert_eq!(rings(&a), vec![(old, 1000, None, true)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert_eq!(rig.engine.timers(1100).count(), 0);
+    assert_eq!(
+        tail_changes(&rig.tail_began(1001, 1, old)),
+        vec![(id(1), true, 1001)]
+    );
+    assert!(!rig.engine.has_active_cues());
+    // Another stop leaves it be.
+    assert!(rig.stop(1100, 1).is_empty());
+    let a = rig.start(1200, 1);
+    assert_eq!(voice_starts(&a), vec![(id(1), 1200)]);
+    assert!(rings(&a).is_empty() && warnings(&a).is_empty());
+    assert_ne!(rig.run(1), old);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(rig.engine.is_tailing(id(1)));
+    assert_eq!(
+        tail_changes(&rig.tail_ended(1500, 1, old)),
+        vec![(id(1), false, 1500)]
+    );
+    assert_eq!(rig.state(1), CueState::Running);
+    // Without effects nothing rings.
+    rig.start(2000, 2);
+    let run = rig.run(2);
+    assert_eq!(rings(&rig.stop(2100, 2)), vec![(run, 2100, None, false)]);
+    assert!(rig.tail_began(2100, 2, run).is_empty());
+}
+
+/// Flow 6: a hard stop leaves nothing, of the cue as it plays and of its earlier runs.
+#[test]
+fn a_hard_stop_silences_the_cue_and_what_it_still_sounds() {
+    let mut rig = Rig::new(vec![grp(10, GroupMode::Timeline, vec![echoing(1)])]);
+    let old = rig.ringing(0, 1);
+    rig.start(200, 1);
+    let run = rig.run(1);
+    let a = rig.hard_stop(300, 10);
+    assert_eq!(
+        rings(&a),
+        vec![(run, 300, None, false), (old, 300, None, false)]
+    );
+    assert_eq!(tail_changes(&a), vec![(id(1), false, 300)]);
+    // What the mixer still says of them is stale.
+    assert!(rig.tail_began(301, 1, run).is_empty());
+    assert!(rig.tail_ended(301, 1, old).is_empty());
+    assert_eq!(rig.engine.next_deadline(), None);
+}
+
+/// Flow 6: a panic fades out what rings with what plays, and nothing rings after it, whatever the
+/// mixer has said by then; a second press cuts it.
+#[test]
+fn a_panic_leaves_no_tail_and_fades_out_those_there_are() {
+    let mut rig = Rig::panicking(vec![echoing(1), echoing(2), echoing(3)]);
+    let old = rig.ringing(0, 1);
+    // Stopped a moment ago, not heard of yet.
+    rig.start(200, 2);
+    let quiet = rig.run(2);
+    rig.stop(300, 2);
+    rig.start(300, 3);
+    let playing = rig.run(3);
+    let a = rig.at(400, Input::Panic);
+    let fade = Some(1000);
+    assert_eq!(
+        rings(&a),
+        vec![
+            (old, 400, fade, false),
+            (quiet, 400, fade, false),
+            (playing, 400, fade, false),
+        ]
+    );
+    // Its file ends during the fade: what its effects sound fades on with it.
+    rig.ended(700, 3, 700);
+    rig.tail_began(700, 3, playing);
+    assert!(rig.engine.tailing().eq([id(1), id(3)]));
+    let a = rig.tick(1400);
+    assert_eq!(
+        tail_changes(&a),
+        vec![(id(1), false, 1400), (id(3), false, 1400)]
+    );
+    assert!(rings(&a).is_empty());
+    assert_eq!(rig.engine.next_deadline(), None);
+
+    // Only a tail left; and the second press.
+    let old = rig.ringing(2000, 1);
+    assert_eq!(
+        rings(&rig.at(2200, Input::Panic)),
+        vec![(old, 2200, fade, false)]
+    );
+    let a = rig.at(2300, Input::Panic);
+    assert_eq!(rings(&a), vec![(old, 2300, None, false)]);
+    assert!(!rig.engine.is_tailing(id(1)));
+
+    // Stop All cuts what the panic was fading out, though it lets the rest ring.
+    let old = rig.ringing(3000, 1);
+    rig.at(3200, Input::Panic);
+    let a = rig.at(3300, Input::StopAll);
+    assert_eq!(rings(&a), vec![(old, 3300, None, false)]);
+
+    // A start of a cue the panic fades out leaves nothing of it either.
+    let old = rig.ringing(4000, 1);
+    rig.start(4200, 1);
+    let run = rig.run(1);
+    rig.at(4300, Input::Panic);
+    let a = rig.start(4400, 1);
+    assert_eq!(
+        rings(&a),
+        vec![(run, 4400, None, false), (old, 4400, None, false)]
+    );
+}
+
+#[test]
+fn a_cues_own_panic_reaches_what_it_still_sounds() {
+    let mut rig = Rig::panicking(vec![
+        grp(10, GroupMode::Timeline, vec![echoing(1)]),
+        echoing(2),
+    ]);
+    let old = rig.ringing(0, 1);
+    let other = rig.ringing(0, 2);
+    // One press of the group and of its child.
+    let a = rig.at(200, Input::PanicCue { cue: id(10) });
+    assert_eq!(rings(&a), vec![(old, 200, Some(1000), false)]);
+    assert!(rings(&rig.at(200, Input::PanicCueInBatch { cue: id(1) })).is_empty());
+    let a = rig.at(300, Input::PanicCue { cue: id(10) });
+    assert_eq!(rings(&a), vec![(old, 300, None, false)]);
+    assert!(rig.engine.tailing().eq([id(2)]) && rig.engine.lets_ring(other));
+}
+
+/// Stop All lets ring; Hard Stop All, Reset All, a Reset, a lost device and deleting the cue do not.
+#[test]
+fn what_silences_a_tail_beside_a_hard_stop_and_a_panic() {
+    let mut rig = Rig::new(vec![echoing(1), echoing(2)]);
+    let old = rig.ringing(0, 1);
+    rig.start(200, 2);
+    let run = rig.run(2);
+    assert_eq!(
+        rings(&rig.at(300, Input::StopAll)),
+        vec![(run, 300, None, true)]
+    );
+    assert!(rig.engine.is_tailing(id(1)));
+    let a = rig.at(400, Input::HardStopAll);
+    assert_eq!(
+        rings(&a),
+        vec![(old, 400, None, false), (run, 400, None, false)]
+    );
+    let mut now = 1000;
+    for input in [
+        Input::ResetAll,
+        Input::Reset { cue: id(1) },
+        Input::DeviceLost,
+        Input::ActionFailed {
+            cue: id(1),
+            run: RunId(0),
+            reason: BrokenReason::DeviceLost,
+        },
+    ] {
+        let run = rig.ringing(now, 1);
+        let input = match input {
+            Input::ActionFailed { cue, reason, .. } => Input::ActionFailed { cue, run, reason },
+            input => input,
+        };
+        let a = rig.at(now + 200, input);
+        assert_eq!(rings(&a), vec![(run, now + 200, None, false)]);
+        assert_eq!(tail_changes(&a), vec![(id(1), false, now + 200)]);
+        assert_eq!(rig.state(1), CueState::Idle);
+        now += 1000;
+    }
+    let run = rig.ringing(now, 1);
+    rig.cues_mut().remove(0);
+    let a = rig.tick(now + 200);
+    assert_eq!(rings(&a), vec![(run, now + 200, None, false)]);
+    assert!(!rig.engine.is_tailing(id(1)));
+}
+
+/// A continue reaches a cue whose second trigger panics it while its effects still sound: with the
+/// panic's fade over within the call's window, that call ends the tail and leaves nothing due.
+#[test]
+fn a_tail_a_continue_fades_out_within_the_window_is_over_in_that_call() {
+    let first = timed(memo(1), 0.0, 0.0, ContinueMode::AutoContinue);
+    let mut echo = timed(echoing(2), 0.0, 5.0, ContinueMode::AutoContinue);
+    echo.second_trigger = SecondTrigger::Panic;
+    let mut ws = workspace(vec![first, echo, memo(3)]);
+    ws.settings.panic_duration = 0.01;
+    let mut rig = Rig::on(ws, EngineConfig::new(1000, 11, 1).unwrap());
+    rig.start(0, 2);
+    let run = rig.run(2);
+    rig.tail_began(100, 2, run);
+    assert_eq!(rig.state(2), CueState::PostWaiting);
+    let a = rig.start(200, 1);
+    assert_eq!(rings(&a), vec![(run, 200, Some(10), false)]);
+    assert_eq!(tail_changes(&a), vec![(id(2), false, 210)]);
+    assert!(!rig.engine.is_due(200));
+}
+
+/// Flow 7: a paused cue is paused and nothing else; it plays on from the same place. A stop of it
+/// lets what its effects still sound die away.
+#[test]
+fn a_paused_cue_is_not_ringing_and_plays_on_from_where_it_was() {
+    let mut rig = Rig::new(vec![echoing(1)]);
+    rig.start(0, 1);
+    rig.pause(500, 1);
+    assert_eq!(rig.state(1), CueState::Paused);
+    assert_eq!(rig.engine.next_deadline(), None);
+    let a = rig.resume(3000, 1);
+    assert!(a.iter().any(|a| matches!(
+        a,
+        Action::ResumeVoice {
+            at: 3000,
+            offset: 500,
+            ..
+        }
+    )));
+    // Its end was on its way as it was paused, and is held for the next cue: it rings.
+    let mut held = echoing(1);
+    held.continue_mode = ContinueMode::AutoFollow;
+    let mut other = Rig::new(vec![held, sound(2)]);
+    other.start(0, 1);
+    other.pause(500, 1);
+    let run = other.run(1);
+    other.ended(501, 1, 499);
+    assert_eq!(other.state(1), CueState::Paused);
+    let a = other.tail_began(501, 1, run);
+    assert_eq!(tail_changes(&a), vec![(id(1), true, 501)]);
+
+    rig.pause(3500, 1);
+    let run = rig.run(1);
+    assert_eq!(rings(&rig.stop(4000, 1)), vec![(run, 4000, None, true)]);
+}
+
+/// A Stop cue and a Fade that stops its target stop as Stop does; one that has faded it to silence
+/// leaves nothing to hear, so nothing rings, and a stop that fades ends in silence.
+#[test]
+fn stop_cues_and_fades_that_stop_let_ring_what_can_be_heard() {
+    let fade = |n, db| {
+        let mut c = master_fade(n, 1, 0.1, db);
+        if let CueKind::Fade {
+            stop_target_when_done,
+            ..
+        } = &mut c.kind
+        {
+            *stop_target_when_done = true;
+        }
+        c
+    };
+    let mut rig = Rig::new(vec![
+        echoing(1),
+        cue(
+            2,
+            CueKind::Stop {
+                target: Some(id(1)),
+            },
+        ),
+        fade(3, -10.0),
+        fade(4, SILENCE_DB),
+    ]);
+    for (n, ring) in [(2, true), (3, true), (4, false)] {
+        let t = SampleTime::try_from(n).unwrap() * 1000;
+        rig.start(t, 1);
+        let run = rig.run(1);
+        let mut a = rig.start(t + 100, n);
+        a.extend(rig.tick(t + 200));
+        let at = if n == 2 { t + 100 } else { t + 200 };
+        assert_eq!(rings(&a), vec![(run, at, None, ring)], "cue {n}");
+        rig.at(t + 300, Input::HardStopAll);
+    }
+    rig.start(9000, 1);
+    let run = rig.run(1);
+    let stop = |fade: f64| Input::Stop {
+        cue: id(1),
+        fade_out: Some(FadeSpec {
+            duration: fade,
+            curve: FadeCurve::Linear,
+        }),
+    };
+    assert_eq!(
+        rings(&rig.at(9100, stop(0.5))),
+        vec![(run, 9100, Some(500), false)]
+    );
+    // Stopped again on its way to silence: cut. So is a paused one, which has nothing to fade.
+    assert_eq!(rings(&rig.stop(9200, 1)), vec![(run, 9200, None, false)]);
+    rig.start(9300, 1);
+    let run = rig.run(1);
+    rig.pause(9400, 1);
+    assert_eq!(
+        rings(&rig.at(9500, stop(0.5))),
+        vec![(run, 9500, None, false)]
+    );
+    assert!(!rig.engine.lets_ring(run));
+}
+
+/// A preview's tail is the operator's own: the cue does not show it, and a panic silences it.
+#[test]
+fn a_previews_tail_is_not_shown_and_a_panic_silences_it() {
+    let mut rig = Rig::panicking(vec![echoing(1)]);
+    rig.preview(0, 1);
+    let run = rig.engine.preview_run(id(1)).unwrap();
+    let a = rig.tail_began(500, 1, run);
+    assert!(tail_changes(&a).is_empty());
+    assert!(!rig.engine.is_previewing(id(1)) && !rig.engine.is_tailing(id(1)));
+    let a = rig.at(600, Input::Panic);
+    assert_eq!(
+        a,
+        vec![Action::PreviewStop {
+            cue: id(1),
+            run,
+            at: 600,
+            fade: panic_fade(1000),
+        }]
+    );
+    rig.tick(1600);
+    assert_eq!(rig.engine.next_deadline(), None);
+}
+
+/// The file of a preview ends while a panic fades it out: its echoes fade on, and a second press,
+/// as anything that cuts the previews, cuts them.
+#[test]
+fn a_second_panic_cuts_the_echoes_of_a_preview_that_ended_in_the_fade() {
+    let mut rig = Rig::panicking(vec![echoing(1)]);
+    rig.preview(0, 1);
+    let run = rig.engine.preview_run(id(1)).unwrap();
+    rig.at(100, Input::Panic);
+    let (cue, at) = (id(1), 200);
+    rig.at(200, Input::ActionEnded { cue, run, at });
+    let a = rig.at(300, Input::Panic);
+    let cut = Action::PreviewStop {
+        cue,
+        run,
+        at: 300,
+        fade: None,
+    };
+    assert_eq!(a, vec![cut]);
+    assert_eq!(rig.engine.next_deadline(), None);
+}
+
+/// Stopping a preview silences what it still sounds after its end; a group's, that of each cue it
+/// played, the last of which may have ended.
+#[test]
+fn stopping_a_preview_silences_what_it_still_sounds() {
+    let mut rig = Rig::new(vec![grp(
+        10,
+        GroupMode::Timeline,
+        vec![echoing(1), sound(2)],
+    )]);
+    let end = |rig: &mut Rig, now, n| {
+        let (cue, run) = (id(n), rig.engine.preview_run(id(n)).unwrap());
+        rig.at(now, Input::ActionEnded { cue, run, at: now });
+        run
+    };
+    for (now, stopped, last) in [(0, 1, false), (1000, 10, false), (2000, 10, true)] {
+        rig.preview(now, 10);
+        let run = end(&mut rig, now + 100, 1);
+        if last {
+            end(&mut rig, now + 100, 2);
+        }
+        let a = rig.stop_preview(now + 200, stopped);
+        let fades = |a: &Action| {
+            matches!(a, Action::PreviewStop { run: r, at, fade: Some(f), .. }
+                if (*r, *at, f.frames) == (run, now + 200, 50))
+        };
+        assert!(a.iter().any(fades), "{stopped} {last}: {a:?}");
+        rig.tick(now + 250);
+        assert!(!rig.engine.lets_ring(run));
+        rig.at(now + 300, Input::StopPreview { cue: None });
+    }
+}
+
+/// Stop Selected: several stops in one input do what the same stops do one after another, whatever
+/// is stopped: a group and what is in it, a playlist's child, cues that follow each other, one
+/// that fades and one that is idle.
+#[test]
+fn stops_given_together_do_what_they_do_one_by_one() {
+    let wait = |n, seconds| cue(n, CueKind::Wait { duration: seconds });
+    let follows = |n| Cue {
+        continue_mode: ContinueMode::AutoFollow,
+        ..wait(n, 3.0)
+    };
+    let playlist = GroupMode::Playlist {
+        loop_: true,
+        shuffle: false,
+    };
+    let cues = vec![
+        grp(10, GroupMode::Timeline, vec![wait(11, 5.0), wait(12, 0.5)]),
+        grp(20, playlist, vec![wait(21, 2.0), wait(22, 2.0)]),
+        follows(30),
+        Cue {
+            continue_mode: AC,
+            post_wait: 0.0,
+            ..wait(31, 4.0)
+        },
+        wait(32, 4.0),
+        cue(40, audio()),
+        wait(50, 1.0),
+    ];
+    let ws = workspace(cues);
+    let all = [10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 50];
+    let fade = |on: bool| {
+        on.then_some(FadeSpec {
+            duration: 1.0,
+            curve: FadeCurve::Linear,
+        })
+    };
+    for round in 0..40usize {
+        // Another selection, order and mix of fades each time.
+        let stops: Vec<Input> = (0..all.len())
+            .map(|i| (i * 3 + round) % all.len())
+            .filter(|i| (round >> (i % 5)) & 1 == 0 || i % 3 == round % 3)
+            .map(|i| {
+                let cue = id(all[i]);
+                match (i + round) % 6 {
+                    0 => Input::Pause { cue },
+                    1 => Input::PanicCue { cue },
+                    2 => Input::PanicCueInBatch { cue },
+                    n => Input::Stop {
+                        cue,
+                        fade_out: fade(n == 3),
+                    },
+                }
+            })
+            .collect();
+        let mut runs = [false, true].map(|together| {
+            let mut engine = CueEngine::new(EngineConfig::new(1000, 10, 7).unwrap());
+            for n in [10, 20, 30, 31, 40] {
+                engine.handle(&ws, Input::Start { cue: id(n) }, 100);
+            }
+            let mut out = Vec::new();
+            if together {
+                let inputs = stops.clone();
+                out.extend(engine.handle(&ws, Input::Each { inputs }, 600));
+            } else {
+                for stop in &stops {
+                    out.extend(engine.handle(&ws, stop.clone(), 600));
+                }
+            }
+            for now in (700..9000).step_by(100) {
+                out.extend(engine.handle(&ws, Input::Tick, now));
+            }
+            // Which cue is told first within the call may differ; what is told may not.
+            let mut out: Vec<String> = out.iter().map(|a| format!("{a:?}")).collect();
+            out.sort();
+            (out, engine.cue_states().collect::<Vec<_>>())
+        });
+        let (together, one_by_one) = {
+            let [one, both] = &mut runs;
+            (std::mem::take(both), std::mem::take(one))
+        };
+        assert_eq!(together, one_by_one, "round {round}: {stops:?}");
     }
 }

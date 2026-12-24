@@ -22,8 +22,16 @@ Picture and sound always come from one and the same file, and a ready cue stays 
   - So the old picture may be up, silent, for as long as that disk stalls; it is never up with the new sound. What a Fade cue or a devamp did to the run in that time is not done again to the new one.
   - A file parted more than `MIXED_TRIES` times in `MIXED_WINDOW_S` (a volume that numbers one file differently at each open) plays as it is, with one `warn` line.
   - Windows tells files apart by their times and length, so one written to between the two opens is opened again too.
+    - A copy of the very same movie put over it, its times and length kept, counts there as the same file. So a test that puts another movie in one's place makes it of other frames, never a copy of the first.
 - Limits:
   - With no action asked, the sound already streaming reads the new bytes by the old tables until one is: it can be noise, or break the cue (`movie_lost`).
   - The run keeps the length and times it started with: a shorter movie breaks it (`movie_lost`) where its sound runs out.
   - The picture is opened by its path again after its reader fails (`pictures::reopen`; also what a movie written over under it leads to) and by a stage host started again: it then shows what is there, or breaks the cue if nothing is.
+- **Reader stuck**: a read that does not return (seen once on a Mac: 30 s in a movie just opened again, in a loaded test run; cause not found). At half the frame limit (2.5 s) with no frame read, a second decode thread opens the movie beside the first (`Picture::unstick`), the last frame staying up.
+  - It takes the first's place once it has a frame, only if it opened the same file (`FileId`, size) and the first still stands still; then it reads on to the clock, with one `warn` line ("stood still"). A first that answers meanwhile keeps its place.
+  - A seek, a loop's jump or more than `SKIP_AHEAD` played since the second was started: the frame it read is dropped and it reads at the new position (`Mail::afresh`).
+  - The two share the disk, so with a second at work the first has half the frame limit more (`Mail::frame_limit`): a slow read of up to 5 s alone still comes through. A second that fails, or finds another file there, leaves the first its plain 5 s.
+  - A replacement has the plain limit and is itself replaced only after `REOPEN_SETTLE` of frames.
+  - Every limit counts from the last frame read, so a reader that goes on giving a frame within it is never given up. With no frame from the first, both hanging, the cue breaks after at most 12.5 s (7.5 and the second's 5); each late frame the first still gives adds at most 7.5 s (one: 20 s).
+  - Tests: `pictures.rs` `a_second_decoders_frame_*`, `a_slow_read_made_slower_*`, `a_second_decoder_with_nothing_*`; `video_cues` `a_decoder_standing_still_*`, `a_picture_whose_decode_hangs_fails_alone`.
 - Tests (`video_cues`): `go_on_a_ready_cue_whose_file_is_being_read_again_*`, `go_on_a_cue_not_ready_*`, `one_go_of_two_cues_*`, `a_touched_movie_*`, `a_seek_of_a_playing_movie_*`, `a_seek_on_a_slow_volume_*`, `a_movie_exported_again_*`, `a_movie_written_over_*`, `a_slice_edit_of_a_*`, `a_device_move_of_a_*movie_*`, `metadata_written_into_a_movie_*`, `a_cue_whose_movie_went_*`, `a_cue_paused_or_stopped_before_*`; catalog `only_a_touched_movie_*`; audio `kept_file.rs`.

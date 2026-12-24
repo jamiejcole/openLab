@@ -117,7 +117,9 @@ final class TimecodeTriggerRow: NSObject, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else { return false }
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else {
+            return control.endTyping(by: selector)
+        }
         field.stringValue = spec.display(format)
         control.window?.makeFirstResponder(nil)
         return true
@@ -158,9 +160,14 @@ extension TimecodeTriggerSpec {
 }
 
 extension InspectorViewController {
+    /// The list whose code triggers `cue`: the one it is in, or itself for a list's own trigger.
+    private func timecodeList(of cue: Cue) -> CueList? {
+        store.model.flatMap { m in m.cueLists.first { $0.id == cue.id } ?? m.list(holding: cue.id) }
+    }
+
     /// The format of the list `cue` is in (a new list's when it is not found).
     func timecodeFormat(of cue: Cue) -> TimecodeSyncSettings.Format {
-        store.model?.list(holding: cue.id)?.timecodeSettings.format ?? .fps30nd
+        timecodeList(of: cue)?.timecodeSettings.format ?? .fps30nd
     }
 
     func renderTimecodeTrigger(_ cue: Cue) {
@@ -192,11 +199,11 @@ extension InspectorViewController {
     /// Capture: each cue shown takes the code its list reads now, rounded to a frame; the box is ticked.
     /// With no code arriving for a cue's list nothing changes and the message line says why.
     func captureTimecode() {
-        guard !isLocked, let model = store.model, !editCues.isEmpty else { return }
+        guard !isLocked, store.model != nil, !editCues.isEmpty else { return }
         view.window?.makeFirstResponder(nil)
         var commands: [Command] = []
         for cue in editCues {
-            guard let list = model.list(holding: cue.id) else { continue }
+            guard let list = timecodeList(of: cue) else { continue }
             let settings = list.timecodeSettings
             let status = store.timecodeInputs[list.id]
             guard settings.follows, status?.state == .running || status?.state == .freewheel,

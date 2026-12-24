@@ -168,8 +168,20 @@ fn an_unprefixed_go_fires_every_doc() {
     assert_eq!(
         routed,
         vec![
-            (A, OscInput::Transport(TransportAction::Go { list: a.list })),
-            (B, OscInput::Transport(TransportAction::Go { list: b.list })),
+            (
+                A,
+                OscInput::Transport(TransportAction::Go {
+                    list: a.list,
+                    audition: false
+                })
+            ),
+            (
+                B,
+                OscInput::Transport(TransportAction::Go {
+                    list: b.list,
+                    audition: false
+                })
+            ),
         ]
     );
 }

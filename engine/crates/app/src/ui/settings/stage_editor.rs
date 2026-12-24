@@ -79,7 +79,7 @@ pub struct Editor {
     /// The canvas is to be scrolled to its middle.
     pub(super) centre: bool,
     /// What is being typed in one of its fields.
-    pub(super) draft: Option<(Id, String)>,
+    pub(super) draft: super::Drafts,
     /// The edits sent and not answered yet, oldest first.
     sent: Vec<(u64, Command)>,
     tickets: u64,
@@ -120,7 +120,7 @@ impl Editor {
             locked: false,
             scale: None,
             centre: false,
-            draft: None,
+            draft: super::Drafts::default(),
             sent: Vec::new(),
             tickets: 0,
             dragging: None,
@@ -444,7 +444,6 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
                 ui.ctx().memory_mut(|m| m.surrender_focus(field));
             }
         }
-        end_typing(ui);
         let stage = editor.projected(model).into_owned();
         editor.keep_chosen(&stage);
         // A stage with no region opens ready to draw one.
@@ -468,7 +467,7 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
     if !open {
         // What is being typed is kept as the window goes: its field ends the typing when it is
         // drawn once more.
-        if editor.draft.is_some() && !editor.closing {
+        if !editor.draft.is_empty() && !editor.closing {
             editor.closing = true;
             return true;
         }
@@ -477,27 +476,6 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
     }
     resize_stage::window(ctx, view, editor, model);
     true
-}
-
-/// A press outside the field being typed in ends the typing there and then, so what was typed is
-/// sent before what the press does.
-fn end_typing(ui: &Ui) {
-    let Some(at) = ui.input(|i| {
-        let pressed = i.pointer.any_pressed();
-        pressed.then(|| i.pointer.interact_pos()).flatten()
-    }) else {
-        return;
-    };
-    let ctx = ui.ctx();
-    if ctx.layer_id_at(at) != Some(ui.layer_id()) {
-        return;
-    }
-    if let Some(id) = ctx.memory(|m| m.focused())
-        && let Some(field) = ctx.read_response(id)
-        && !field.rect.contains(at)
-    {
-        ctx.memory_mut(|m| m.surrender_focus(id));
-    }
 }
 
 fn draw(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, stage: &Stage, whole: Rect) {
@@ -862,9 +840,8 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
     let w = button.fitting(ui).x;
     let mut cell = part(ui, Rect::from_min_size(row.min, vec2(w, row.height())), row);
     let response = button.show(&mut cell);
-    egui::Popup::from_toggle_button_response(&response)
+    controls::popover(&response)
         .align(egui::RectAlign::TOP_START)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| grid_settings(ui, view, editor, scene));
 
     let mut x = row.left() + w + 12.0;
@@ -1109,18 +1086,11 @@ fn save_grid(view: &mut View<'_>, editor: &Editor, scene: &Scene<'_>) {
     ));
 }
 
-/// Writes the grid beside its place and then into it, so a write that fails leaves no half file.
 fn write_grid(path: &Path, width: u32, height: u32, light: bool) -> Result<(), String> {
     let bytes = stage_tools::grid_png(width, height, light)
         .ok_or_else(|| words::GRID_TOO_BIG.to_owned())?;
-    let mut name = path.as_os_str().to_owned();
-    name.push(".part");
-    let part = PathBuf::from(name);
-    let written = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
-    written.map_err(|why| {
-        let _ = std::fs::remove_file(&part);
-        words::grid_not_saved(&why.to_string())
-    })
+    crate::ui::files::write_whole(path, |part| std::fs::write(part, bytes))
+        .map_err(|why| words::grid_not_saved(&why.to_string()))
 }
 
 /// What became of a grid image being written.

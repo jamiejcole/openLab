@@ -9,6 +9,8 @@ enum InspectorField: Hashable, CaseIterable {
     case fadeOthersTime, duckDb, duckTime, wallClock
     /// A Network cue's duration on its Settings tab, beside the fade and rate it governs.
     case networkDuration
+    /// Where a Network cue's 1D fade starts and ends.
+    case networkFrom, networkTo
 
     /// The fields that hold a time, shown as stored (`90` becomes `01:30.00`) once committed.
     static let times: Set<InspectorField> = [
@@ -46,6 +48,8 @@ enum InspectorEdit {
         case newTargetIsTarget
         /// Not a time of day: hours, minutes and seconds (0 to 23, or 1 to 12 with AM or PM).
         case invalidWallClock
+        /// Not a number a 1D fade can run from or to.
+        case invalidFadeValue
 
         /// The `Localizable.strings` key of the message shown for it.
         var messageKey: String {
@@ -66,6 +70,7 @@ enum InspectorEdit {
             case .noNewTarget: return "inspector.invalid.noNewTarget"
             case .newTargetIsTarget: return "inspector.invalid.newTargetIsTarget"
             case .invalidWallClock: return "inspector.invalid.wallClock"
+            case .invalidFadeValue: return "inspector.invalid.fadeValue"
             }
         }
     }
@@ -151,6 +156,9 @@ enum InspectorEdit {
         case .networkDuration:
             guard cue.kindType == "network" else { return "" }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
+        case .networkFrom, .networkTo:
+            guard cue.kindType == "network" else { return "" }
+            return NetworkFadeValue.text(NetworkFadeValue.stored(field, in: cue))
         case .loadTime:
             guard cue.kindType == "load" else { return "" }
             let time = cue.raw["kind"]?["load_to_time"]?.doubleValue ?? 0
@@ -164,14 +172,13 @@ enum InspectorEdit {
         case .target:
             guard let id = cue.raw["kind"]?["target"]?.stringValue else { return "" }
             // A target that is gone shows an empty field; the note beside it says why.
-            guard let target = model.cue(ModelID(id)) else { return "" }
             // The number only; the name shows beside the field (QLab 5, manual p. 127).
-            return target.number ?? ""
+            return model.targetCue(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
         case .newTarget:
             // Set by its number (QLab 5, manual p. 686); one that is gone or lost its number shows
             // empty, and the cue's problem says why.
             guard cue.kindType == "target", let id = cue.raw["kind"]?["new_target"]?.stringValue else { return "" }
-            return model.cue(ModelID(id))?.number ?? ""
+            return model.targetCue(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
         case .fadeOthersTime: return shown(fadeOthers(cue).duration)
         case .duckDb: return OthersLevel.format(duckOthers(cue).db)
         case .duckTime: return shown(duckOthers(cue).duration)
@@ -227,6 +234,7 @@ enum InspectorEdit {
         case .networkDuration:
             guard cue.kindType == "network" else { return .failure(.noEditableDuration) }
             return durationCommand(text: text, cue: cue, media: media)
+        case .networkFrom, .networkTo: return NetworkFadeValue.command(field, text: text, cue: cue)
         case .loadTime:
             guard cue.kindType == "load" else { return .failure(.noLoadTime) }
             // A leading minus counts back from the target's end (QLab 5, manual pp. 680-681).
@@ -248,7 +256,7 @@ enum InspectorEdit {
             guard targetKinds.contains(cue.kindType) else { return .failure(.notApplicable) }
             let n = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if n.isEmpty { return .success(.setProperty(cue.id, .target(nil))) }
-            guard let target = model.cue(number: n) else { return .failure(.unknownTarget) }
+            guard let target = model.targetCue(number: n) else { return .failure(.unknownTarget) }
             if let rejection = targetRejection(of: cue, target: target) { return .failure(rejection) }
             return .success(.setProperty(cue.id, .target(target.id)))
         }
@@ -259,12 +267,13 @@ extension InspectorEdit {
     /// Whether `cue` names a target that is no longer in the show.
     static func hasMissingTarget(_ cue: Cue, model: WorkspaceModel) -> Bool {
         guard let id = cue.raw["kind"]?["target"]?.stringValue else { return false }
-        return model.cue(ModelID(id)) == nil
+        return model.targetCue(ModelID(id)) == nil
     }
 
     /// Why `cue` cannot act on `target`, nil when it can: the one check for every way of setting a
     /// cue target by hand (the inspector's field, the Target column, a drag). The kinds are core's
-    /// `can_target`: Fade takes Audio, Video and Group, Devamp takes Audio, Video and a playlist Group.
+    /// `can_target`: Fade takes Audio, Video, Group and a cue list or cart (`target` its stand-in), Devamp
+    /// takes Audio, Video and a playlist Group.
     static func targetRejection(of cue: Cue, target: Cue) -> Rejection? {
         if target.id == cue.id { return .selfTarget }
         return targetRejection(ofKind: cue.kindType, target: target)
@@ -278,7 +287,8 @@ extension InspectorEdit {
         case "target":
             return targetKinds.contains(target.kindType) && target.kindType != "fade" ? nil : .wrongTargetKind
         case "fade":
-            return ["audio", "mic", "video", "text", "group"].contains(target.kindType) ? nil : .wrongTargetKind
+            return ["audio", "mic", "video", "text", "group"].contains(target.kindType) || ListAsCue.isList(target)
+                ? nil : .wrongTargetKind
         case "devamp":
             let playlist = target.kindType == "group" && target.raw["kind"]?["mode"]?["type"]?.stringValue == "playlist"
             return ["audio", "video"].contains(target.kindType) || playlist ? nil : .wrongTargetKind
@@ -287,7 +297,7 @@ extension InspectorEdit {
     }
 
     /// A Target cue's new target from a typed cue number (QLab 5, manual p. 686), or why not: a number
-    /// no cue has, the cue it retargets, or a cue that cue cannot act on (core's `retarget_problem`).
+    /// nothing has, the cue it retargets, or a cue or cue list that cue cannot act on (core's `retarget_problem`).
     /// Empty clears it. Judged against its target only while that is set and is a cue it can retarget.
     static func newTargetCommand(text: String, cue: Cue, model: WorkspaceModel) -> Result<Command?, Rejection> {
         guard cue.kindType == "target" else { return .failure(.noNewTarget) }
@@ -296,7 +306,7 @@ extension InspectorEdit {
         if n.isEmpty {
             return .success(had == nil ? nil : .setProperty(cue.id, .kindFields(["new_target": .null])))
         }
-        guard let new = model.cue(number: n) else { return .failure(.unknownTarget) }
+        guard let new = model.targetCue(number: n) else { return .failure(.unknownTarget) }
         if let id = cue.raw["kind"]?["target"]?.stringValue, let target = model.cue(ModelID(id)),
             targetRejection(of: cue, target: target) == nil
         {
@@ -444,5 +454,36 @@ extension WorkspaceModel {
         }
         for l in cueLists { if let hit = find(l.cues) { return hit } }
         return nil
+    }
+}
+
+/// Where a Network cue's 1D fade starts (`networkFrom`) and ends (`networkTo`), as typed and shown.
+enum NetworkFadeValue {
+    /// The largest value either way (core `MAX_FADE_VALUE`).
+    static let largest = 1.0e9
+
+    static func key(_ field: InspectorField) -> String { field == .networkFrom ? "fade_from" : "fade_to" }
+
+    static func stored(_ field: InspectorField, in cue: Cue) -> Double {
+        cue.raw["kind"]?[key(field)]?.doubleValue ?? (field == .networkFrom ? 0 : 1)
+    }
+
+    /// As few digits as read back as the same number.
+    static func text(_ v: Double) -> String {
+        guard v.isFinite else { return "" }
+        return v == v.rounded() && abs(v) < 1e15 ? String(Int64(v)) : "\(v)"
+    }
+
+    static func command(
+        _ field: InspectorField, text: String, cue: Cue
+    ) -> Result<Command?, InspectorEdit.Rejection> {
+        guard cue.kindType == "network" else { return .failure(.notApplicable) }
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard let v = Double(t), v.isFinite, abs(v) <= largest else {
+            let comma = t.contains(",") && Double(t.replacingOccurrences(of: ",", with: ".")) != nil
+            return .failure(comma ? .decimalComma : .invalidFadeValue)
+        }
+        if v == stored(field, in: cue) { return .success(nil) }
+        return .success(.setProperty(cue.id, .kindFields([key(field): .double(v)])))
     }
 }

@@ -262,7 +262,10 @@ fn a_go_on_a_broken_cue_is_logged_as_a_sentence_naming_the_cue() {
     go(&mut s);
     s.run(1500);
     // Starting it again: a broken cue is not started, and the engine warns.
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let log = events(&mut s);
     let warn = log
         .iter()
@@ -282,7 +285,10 @@ fn engine_warnings_and_errors_are_logged_and_still_broadcast() {
     let mut s = show_with(ws, c);
     s.take_outbound();
     // A start for a cue that does not exist: the engine warns.
-    s.transport(TransportAction::Start { cue: id(99) });
+    s.transport(TransportAction::Start {
+        cue: id(99),
+        audition: false,
+    });
     // An error from another thread (the network layer).
     s.deliver(Inbox::Log {
         level: LogLevel::Error,
@@ -334,6 +340,7 @@ fn saving_and_opening_are_logged_as_document_events() {
     let open = Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     };
     let id = s.request_id();
     s.send(ClientMessage::Request { id, request: open });

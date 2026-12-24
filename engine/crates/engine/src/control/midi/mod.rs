@@ -22,13 +22,14 @@ use openlab_core::{
     MidiPatchId, MscCommand, MscMessage, OscControlAction, SampleTime, VoiceMessage, parse_midi,
 };
 
+use super::fire::Fired;
 use super::inbox::Inbox;
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
 pub use io::{
-    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_WAITING, MAX_SENDS_WAITING,
-    MIDI_EVENTS_PER_TURN, MidiIo, MidiNews, Packet,
+    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_WAITING, MAX_SENDS_WAITING, MidiIo, MidiNews,
+    Packet,
 };
 #[cfg(feature = "test-support")]
 pub use virtual_midi::VirtualMidi;
@@ -147,7 +148,7 @@ impl Engine {
                 .collect();
             format!("MIDI {} disabled", off.join(", "))
         };
-        self.log(LogLevel::Warn, text);
+        self.log_override(text);
     }
 }
 
@@ -156,7 +157,7 @@ impl Control {
     pub(super) fn midi_news(&mut self, news: MidiNews) {
         match news {
             MidiNews::Devices { inputs, outputs } => self.midi_devices(inputs, outputs),
-            MidiNews::Input => self.midi_input(),
+            MidiNews::Input(packet) => self.midi_packet(&packet),
             MidiNews::SendFailed {
                 doc,
                 cue,
@@ -214,17 +215,25 @@ impl Control {
                 },
                 now,
             );
+            // An audition's MIDI patch may be on one that came or went.
+            cx.doc.warnings_dirty = true;
         });
         self.eng.outputs.pump();
     }
 
-    /// One turn's received messages, for every open workspace (a wake, and each tick while
-    /// some wait), and the count of those dropped.
-    pub(super) fn midi_input(&mut self) {
-        let packets = self.eng.midi.io.take_input();
-        let skipped: u64 = packets.iter().map(|p| p.skipped as u64).sum();
+    /// Received messages, for every open workspace.
+    fn midi_packet(&mut self, packet: &Packet) {
+        self.eng.midi.io.taken(packet.events.len());
+        for event in &packet.events {
+            self.each_doc(|cx| cx.midi_event(&packet.device, event));
+        }
+        self.eng.outputs.pump();
+    }
+
+    /// Logs how many received messages were dropped, each tick.
+    pub(super) fn report_lost_midi(&mut self) {
         let dropped = self.eng.midi.io.dropped();
-        let lost = dropped.saturating_sub(self.eng.midi.dropped_seen) + skipped;
+        let lost = dropped.saturating_sub(self.eng.midi.dropped_seen);
         self.eng.midi.dropped_seen = dropped;
         let now_ms = self.eng.config.clock.now_ms();
         if let Some(n) = self.eng.midi.drops.hit(now_ms, lost) {
@@ -233,19 +242,11 @@ impl Control {
                 format!("{n} MIDI message(s) dropped: input arrives faster than the show takes it"),
             );
         }
-        for packet in &packets {
-            for event in &packet.events {
-                self.each_doc(|cx| cx.midi_event(&packet.device, event));
-            }
-        }
-        if !packets.is_empty() {
-            self.eng.outputs.pump();
-        }
     }
 
-    /// Whether received MIDI waits for a turn.
+    /// Whether received MIDI is still in the inbox.
     pub(super) fn midi_waiting(&self) -> bool {
-        self.eng.midi.io.input_waiting()
+        self.eng.midi.io.waiting() > 0
     }
 }
 
@@ -280,7 +281,7 @@ fn hex(bytes: &[u8]) -> String {
 impl DocCx<'_> {
     /// The list GO and the playhead controls act on: the one whose playhead moved last, else
     /// the main list (the first that is not a cart; a cart has no playhead).
-    fn active_list(&self) -> Option<CueListId> {
+    pub(super) fn active_list(&self) -> Option<CueListId> {
         let ws = self.doc.model.ws();
         self.doc
             .active_list
@@ -345,7 +346,7 @@ impl DocCx<'_> {
     }
 
     /// A voice message: a capture wait takes it; otherwise the workspace's MIDI controls and
-    /// every cue whose MIDI trigger it matches act on it.
+    /// every cue and list whose MIDI trigger it matches act on it.
     fn midi_voice(
         &mut self,
         message: &VoiceMessage,
@@ -367,7 +368,15 @@ impl DocCx<'_> {
         let actions = controls.actions_for(message);
         let mut starts = Vec::new();
         let mut releases = Vec::new();
+        let mut list_starts = Vec::new();
+        let mut list_releases = Vec::new();
         for list in &self.doc.model.ws().cue_lists {
+            let trigger = &list.settings.triggers.midi;
+            if trigger.fires(message, channel) {
+                list_starts.push(list.id);
+            } else if trigger.released_by(message, channel) && !controls.takes_key_of(message) {
+                list_releases.push(list.id);
+            }
             each_cue(&list.cues, &mut |cue| {
                 let trigger = &cue.triggers.midi;
                 if trigger.fires(message, channel) {
@@ -377,33 +386,41 @@ impl DocCx<'_> {
                 }
             });
         }
-        if actions.is_empty() && starts.is_empty() && releases.is_empty() {
+        if actions.is_empty()
+            && starts.is_empty()
+            && releases.is_empty()
+            && list_starts.is_empty()
+            && list_releases.is_empty()
+        {
             return;
         }
         self.eng.observe_trigger(source, message.to_string());
         let now = self.now();
-        for action in actions {
-            self.midi_control(action, now);
-        }
-        for cue in starts {
-            self.transport(TransportAction::Start { cue }, now);
-        }
-        for cue in releases {
-            self.transport(TransportAction::TriggerReleased { cue }, now);
-        }
+        let event = Fired {
+            controls: actions,
+            lists: list_starts,
+            cues: starts,
+            released_lists: list_releases,
+            released: releases,
+        };
+        self.fire(event, now);
     }
 
     /// A workspace control action, as its OSC message or key does it: "selected" is the active
     /// list's playhead cue.
-    fn midi_control(&mut self, action: OscControlAction, now: SampleTime) {
+    pub(super) fn midi_control(&mut self, action: OscControlAction, now: SampleTime) {
         let list = self.active_list();
         let engine = self.doc.model.engine();
         let playhead = list.and_then(|l| engine.playhead(l));
         let transport = match action {
-            OscControlAction::Go => list.map(|list| TransportAction::Go { list }),
-            OscControlAction::PreviewSelected => {
-                playhead.map(|cue| TransportAction::Preview { cue })
-            }
+            OscControlAction::Go => list.map(|list| TransportAction::Go {
+                list,
+                audition: false,
+            }),
+            OscControlAction::PreviewSelected => playhead.map(|cue| TransportAction::Preview {
+                cue,
+                audition: false,
+            }),
             OscControlAction::LoadSelected => {
                 playhead.map(|cue| TransportAction::Load { cue, at: 0.0 })
             }
@@ -411,7 +428,7 @@ impl DocCx<'_> {
                 playhead.map(|cue| TransportAction::PanicCue { cue })
             }
             OscControlAction::PauseResumeSelected => {
-                playhead.and_then(|cue| match engine.state(cue) {
+                playhead.and_then(|cue| match engine.shown_state(cue) {
                     CueState::Paused | CueState::Broken => Some(TransportAction::Resume { cue }),
                     s if s.is_active() => Some(TransportAction::Pause { cue }),
                     _ => None,
@@ -433,6 +450,14 @@ impl DocCx<'_> {
             OscControlAction::PauseAll => Some(TransportAction::PauseAll),
             OscControlAction::ResumeAll => Some(TransportAction::ResumeAll),
             OscControlAction::ResetAll => Some(TransportAction::ResetAll),
+            OscControlAction::AuditionGo => list.map(|list| TransportAction::Go {
+                list,
+                audition: true,
+            }),
+            OscControlAction::AuditionPreview => playhead.map(|cue| TransportAction::Preview {
+                cue,
+                audition: true,
+            }),
         };
         if let Some(transport) = transport {
             self.transport(transport, now);
@@ -486,8 +511,14 @@ impl DocCx<'_> {
         };
         let playhead = list.and_then(|l| self.doc.model.engine().playhead(l));
         let transport = match (message.command, cue) {
-            (MscCommand::Go, None) => list.map(|list| TransportAction::Go { list }),
-            (MscCommand::Go, Some(cue)) => Some(TransportAction::Start { cue }),
+            (MscCommand::Go, None) => list.map(|list| TransportAction::Go {
+                list,
+                audition: false,
+            }),
+            (MscCommand::Go, Some(cue)) => Some(TransportAction::Start {
+                cue,
+                audition: false,
+            }),
             (MscCommand::Stop, None) => Some(TransportAction::PauseAll),
             (MscCommand::Stop, Some(cue)) => Some(TransportAction::Pause { cue }),
             (MscCommand::Resume, None) => Some(TransportAction::ResumeAll),

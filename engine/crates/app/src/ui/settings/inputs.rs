@@ -79,6 +79,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .add_enabled_ui(free, |ui| add_button.show(ui))
         .inner
         .clicked()
+        || free && super::new_pressed(ui)
     {
         add(view, &patches);
     }
@@ -138,6 +139,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             y += header + ROW_GAP;
             let row_h = Size::Regular.field_height();
             for (at, patch) in patches.iter().enumerate() {
+                let ui = &mut controls::keyed(ui, patch.id.0);
                 let top = y + at as f32 * (row_h + ROW_GAP);
                 let mut cell = super::part(
                     ui,

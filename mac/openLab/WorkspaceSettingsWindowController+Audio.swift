@@ -306,7 +306,10 @@ extension WorkspaceSettingsWindowController {
     /// Opens the patch editor of `patch` (one window per patch; a second Edit brings it forward).
     @discardableResult
     func openPatchEditor(_ patch: ModelID) -> PatchEditorWindowController {
-        let editor = patchEditors[patch] ?? commitsAsItGoes(PatchEditorWindowController(model: model, patch: patch))
+        let editor =
+            patchEditors[patch]
+            ?? commitsAsItGoes(
+                PatchEditorWindowController(model: model, patch: patch, effectWindows: effectWindows))
         patchEditors[patch] = editor
         patchEditor = editor
         if presentsEditors { editor.present() } else { editor.reread() }

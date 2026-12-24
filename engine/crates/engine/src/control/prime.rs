@@ -93,6 +93,23 @@ impl Engine {
 }
 
 impl DocCx<'_> {
+    /// The cues with a picture that an audition GO reaches next, the nearest first.
+    pub(super) fn next_pictures(&self) -> Vec<CueId> {
+        let (ws, engine) = (self.doc.model.ws(), self.doc.model.engine());
+        let index = self.doc.media.index();
+        let mut wanted = Wanted::new(pictures);
+        let list = self.doc.active_list.or_else(|| ws.main_list());
+        let near = list.map(|l| near_playhead(l, engine, index, self.eng.config.prime_cues));
+        for cue in near
+            .into_iter()
+            .flatten()
+            .filter_map(|id| index.locate(ws, id))
+        {
+            wanted.add(cue, engine);
+        }
+        wanted.list
+    }
+
     /// Keeps the cues near each playhead primed.
     pub(super) fn prime(&mut self, now: SampleTime) {
         let pictured = prime_set(
@@ -108,8 +125,14 @@ impl DocCx<'_> {
             self.doc.model.engine(),
             self.doc.media.index(),
             self.eng.config.prime_cues,
-            sounds,
+            |kind| sounds(kind) || has_effects(kind),
         );
+        let ws = self.doc.model.ws();
+        let kind = |c: &CueId| self.doc.media.index().locate(ws, *c).map(|c| &c.kind);
+        let with_effects: Vec<CueId> = (wanted.iter().copied())
+            .filter(|c| kind(c).is_some_and(has_effects))
+            .collect();
+        wanted.retain(|c| kind(c).is_some_and(sounds));
         // A Video cue whose file is known to have no sound (a still, a silent movie) has
         // nothing to prime: it takes no share of the pool from the cues that do.
         wanted.retain(|c| !self.known_silent(*c));
@@ -122,6 +145,7 @@ impl DocCx<'_> {
             .copied();
         let keys: Vec<String> = (self.held_picture_cues().into_iter())
             .chain(near)
+            .chain(self.held_audition_cues())
             .filter_map(
                 |c| match &self.doc.media.index().locate(self.doc.model.ws(), c)?.kind {
                     CueKind::Audio { media: Some(m), .. }
@@ -160,6 +184,8 @@ impl DocCx<'_> {
             floor,
         };
         let cut = self.doc.voices.prime(&wanted, cap, burst, &mut env);
+        let most = self.eng.config.max_primes;
+        (self.doc.voices).chains_ahead(&with_effects, most, &env);
         let held = self.doc.voices.primed().count();
         let entry = self.eng.primes.entry(id).or_default();
         entry.held = held;
@@ -195,17 +221,7 @@ fn prime_set(
     let mut wanted = Wanted::new(keep);
     let mut targets = Vec::new();
     for list in &ws.cue_lists {
-        let Some(head) = engine.playhead(list.id) else {
-            continue;
-        };
-        let in_list = index.contains(head) && index.list_of(head) == Some(list.id);
-        let mut at = if in_list {
-            Some(head)
-        } else {
-            index.kids(CueContainer::List(list.id)).first().copied()
-        };
-        for _ in 0..per_list {
-            let Some(id) = at else { break };
+        for id in near_playhead(list.id, engine, index, per_list) {
             if let Some(cue) = index.locate(ws, id) {
                 wanted.add(cue, engine);
                 // What it acts on now: a Target cue may have given it a temporary target.
@@ -213,7 +229,6 @@ fn prime_set(
                     targets.push(t);
                 }
             }
-            at = index.next_in_list(id);
         }
     }
     for t in targets {
@@ -262,6 +277,24 @@ fn prime_set_walk(ws: &Workspace, engine: &CueEngine, per_list: usize) -> Vec<Cu
     wanted.list
 }
 
+/// The next `most` cues of `list` from its playhead, in its order, those in groups too.
+fn near_playhead(
+    list: openlab_core::CueListId,
+    engine: &CueEngine,
+    index: &CueIndex,
+    most: usize,
+) -> impl Iterator<Item = CueId> {
+    let head = engine.playhead(list).and_then(|head| {
+        let in_list = index.contains(head) && index.list_of(head) == Some(list);
+        if in_list {
+            Some(head)
+        } else {
+            index.kids(CueContainer::List(list)).first().copied()
+        }
+    });
+    std::iter::successors(head, |id| index.next_in_list(*id)).take(most)
+}
+
 /// Which kinds of cue a prime set takes.
 type Keep = fn(&CueKind) -> bool;
 
@@ -273,6 +306,15 @@ fn sounds(kind: &CueKind) -> bool {
         CueKind::Video { media, sound, .. } => media.is_some() && sound.patch.is_some(),
         _ => false,
     }
+}
+
+/// Cues whose sound goes through effects, for which a chain is built ahead.
+fn has_effects(kind: &CueKind) -> bool {
+    let sounds = matches!(
+        kind,
+        CueKind::Audio { .. } | CueKind::Mic { .. } | CueKind::Video { .. }
+    );
+    sounds && kind.effects().is_some_and(|l| !l.is_empty())
 }
 
 /// Cues whose picture is opened ahead: Video cues with a file and a stage, and Text cues with

@@ -15,7 +15,17 @@
       "name": "Untitled",
       "path": null,
       "dirty": false,
-      "path_hash": null
+      "path_hash": null,
+      "from_template": true
+    },
+    {
+      "doc": 5,
+      "workspace_id": "00000000-0000-0000-0000-000000000009",
+      "name": "Lear",
+      "path": null,
+      "dirty": false,
+      "path_hash": null,
+      "host": "Booth"
     }
   ]
 }

@@ -5,6 +5,7 @@
 
 use crate::ui::theme::semibold;
 use eframe::egui::{Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
+use openlab_adapters::Adapter;
 use openlab_core::{Command, NetworkPatch, NetworkPatchId, NetworkPatchProperty, NetworkProtocol};
 
 use super::{Form, set};
@@ -46,6 +47,7 @@ fn columns(inner: f32, protocol: f32) -> (f32, f32, f32) {
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
+    super::take_adapters(ui, &mut view.win.settings);
     let look = view.look;
     let patches = view.doc.store.workspace().network_patches.clone();
     let page = ui.max_rect();
@@ -136,10 +138,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 })
                 .collect();
             for (at, (patch, rect)) in patches.iter().zip(&rows).enumerate() {
+                let ui = &mut controls::keyed(ui, patch.id.0);
                 let grip_rect = Rect::from_min_size(rect.min, vec2(GRIP, row_h));
                 let id = ui.make_persistent_id(("network grip", patch.id.0));
                 let grip = super::grip(ui, grip_rect, id, words::GRIP);
-                if let Some(to) = super::dropped_at(ui, &grip, &rows, at) {
+                if let Some(to) = super::dropped_at(ui, &grip, &rows, at, super::Along::Down) {
                     moved = Some((patch.id, to));
                 }
                 let cells: Vec<Rect> = xs
@@ -228,10 +231,12 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     }
 
     // The interface is a pop-up, as the Mac's (WorkspaceSettingsWindowController+Network.swift
-    // and NetworkInterfaces.swift:48): the system's choice, then the one stored if this machine
-    // lacks it. Windows sends only by the system's choice, so it lists none of its own.
+    // and NetworkInterfaces.swift:48).
     let mut cell = super::part(ui, *interface_at, clip);
-    let choices = interface_choices(patch.interface.as_deref());
+    let choices = interface_choices(
+        patch.interface.as_deref(),
+        view.win.settings.adapters.as_deref(),
+    );
     let shown = choices
         .iter()
         .find(|(_, value)| *value == patch.interface)
@@ -254,6 +259,10 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
             }
         },
     );
+    // Opening it reads the adapters again: one may have come or gone.
+    if response.clicked() {
+        super::read_adapters(&mut view.win.settings);
+    }
     let said = words::row_field(words::COL_INTERFACE, at);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
@@ -292,18 +301,38 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     }
 }
 
-/// The interface pop-up's entries, each with what it stores: the system's choice, then the
-/// stored interface, said to be missing, as this machine lists none of its own.
-fn interface_choices(stored: Option<&str>) -> Vec<(String, Option<String>)> {
+/// The interface pop-up's entries, each with what it stores: the system's choice, then this
+/// computer's adapters, then the stored one if it is not among them (a show moved from another
+/// computer keeps its choice, marked, until it is changed). Before the adapters are read
+/// nothing is called missing.
+fn interface_choices(
+    stored: Option<&str>,
+    adapters: Option<&[Adapter]>,
+) -> Vec<(String, Option<String>)> {
     let mut out = vec![(words::INTERFACE_AUTOMATIC.to_owned(), None)];
-    if let Some(name) = stored {
-        out.push((words::interface_missing(name), Some(name.to_owned())));
+    let listed = adapters.map(openlab_adapters::listed).unwrap_or_default();
+    for (name, address) in &listed {
+        out.push((
+            words::interface_item(name, *address),
+            Some((*name).to_owned()),
+        ));
+    }
+    if let Some(stored) = stored
+        && !listed.iter().any(|(name, _)| *name == stored)
+    {
+        let title = match adapters {
+            Some(_) => words::interface_missing(stored),
+            None => stored.to_owned(),
+        };
+        out.push((title, Some(stored.to_owned())));
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
+    use openlab_adapters::Ipv4;
+
     use super::*;
 
     #[test]
@@ -322,17 +351,38 @@ mod tests {
     }
 
     #[test]
-    fn the_interface_pop_up_offers_the_systems_choice_and_a_stored_one_as_missing() {
-        assert_eq!(
-            interface_choices(None),
-            vec![(words::INTERFACE_AUTOMATIC.to_owned(), None)]
+    fn the_interface_pop_up_lists_the_adapters_and_marks_a_stored_one_they_lack() {
+        let automatic = (words::INTERFACE_AUTOMATIC.to_owned(), None);
+        let adapters = [Adapter {
+            name: "Ethernet 2".to_owned(),
+            up: true,
+            index: 4,
+            index_v6: 0,
+            ipv4: vec![Ipv4 {
+                address: [10, 0, 0, 5].into(),
+                prefix: 24,
+            }],
+        }];
+        let ethernet = (
+            "Ethernet 2 (10.0.0.5)".to_owned(),
+            Some("Ethernet 2".to_owned()),
         );
         assert_eq!(
-            interface_choices(Some("en7")),
+            interface_choices(Some("Ethernet 2"), Some(&adapters)),
+            vec![automatic.clone(), ethernet.clone()]
+        );
+        assert_eq!(
+            interface_choices(Some("en7"), Some(&adapters)),
             vec![
-                (words::INTERFACE_AUTOMATIC.to_owned(), None),
+                automatic.clone(),
+                ethernet,
                 (words::interface_missing("en7"), Some("en7".to_owned())),
             ]
+        );
+        // Not read yet: the stored name alone, not called missing.
+        assert_eq!(
+            interface_choices(Some("en7"), None),
+            vec![automatic, ("en7".to_owned(), Some("en7".to_owned()))]
         );
     }
 }

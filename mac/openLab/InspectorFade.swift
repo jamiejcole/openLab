@@ -28,7 +28,14 @@ final class FadeCurveView: NSView {
             needsDisplay = true
         }
     }
-    var duration = 0.0 { didSet { if duration != oldValue { needsDisplay = true } } }
+    private static let columns = 10
+    /// Seconds along the top; nil where the curve has no one length, and then no times are shown.
+    var duration: Double? = 0 { didSet { if duration != oldValue { needsDisplay = true } } }
+    /// Words for the curve's own height `v` at `t`. Set, they stand at the graph's foot while a point
+    /// is chosen, with a dot on the curve above the point's time, in place of a drag's own readout.
+    var readout: ((_ t: Double, _ v: Double) -> String)? { didSet { needsDisplay = true } }
+    /// What a screen reader calls the graph, nil for a Fade cue's.
+    var label: String?
     /// Points can be added, moved and removed (a custom or straight-line shape, not locked).
     var isEditable = false {
         didSet {
@@ -146,7 +153,7 @@ final class FadeCurveView: NSView {
         NSBezierPath.clip(bounds)
         NSColor(white: 0.12, alpha: 1).setFill()
         bounds.fill()
-        let columns = 10
+        let columns = Self.columns
         let rows = 4
         NSColor(white: 0, alpha: 1).setStroke()
         let grid = NSBezierPath()
@@ -166,9 +173,8 @@ final class FadeCurveView: NSView {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular),
             .foregroundColor: NSColor(white: 0.85, alpha: 1),
         ]
-        for c in 0..<columns where bounds.width / CGFloat(columns) >= 28 {
-            let seconds = duration * Double(c) / Double(columns)
-            String(format: "%.1f", seconds).draw(
+        for (c, text) in timeLabels.enumerated() where bounds.width / CGFloat(columns) >= 28 {
+            text.draw(
                 at: NSPoint(x: bounds.width * CGFloat(c) / CGFloat(columns) + 3, y: bounds.height - 14),
                 withAttributes: attrs)
         }
@@ -185,11 +191,15 @@ final class FadeCurveView: NSView {
         line.stroke()
         guard shape.kind.hasPoints else { return }
         Self.drawPoints(shape.points.map(location), chosen: chosen)
-        // While a point is dragged: where it is, as a share of the change and a time into the fade.
-        if let i = dragging, shape.points.indices.contains(i) {
+        if readout != nil {
+            drawReadout()
+        } else if let i = dragging, shape.points.indices.contains(i) {
+            // While a point is dragged: where it is, as a share of the change and a time into the fade.
             let p = shape.points[i]
-            let text = String(
-                format: loc("fade.curve.readout"), String(format: "%.1f", p.v * 100), CueTime.running(p.t * duration))
+            let share = String(format: "%.1f", p.v * 100)
+            let text =
+                duration.map { String(format: loc("fade.curve.readout"), share, CueTime.running(p.t * $0)) }
+                ?? "\(share)%"
             let label: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
                 .foregroundColor: NSColor.systemYellow,
@@ -202,9 +212,42 @@ final class FadeCurveView: NSView {
         }
     }
 
+    /// The times drawn along the top, one a column.
+    var timeLabels: [String] {
+        guard let duration else { return [] }
+        return (0..<Self.columns).map { String(format: "%.1f", duration * Double($0) / Double(Self.columns)) }
+    }
+
+    /// The words the graph's foot shows, nil with no point chosen.
+    var readoutText: String? {
+        guard let readout, let i = chosen, shape.points.indices.contains(i) else { return nil }
+        let t = shape.points[i].t
+        return readout(t, value(at: t))
+    }
+
+    private func drawReadout() {
+        guard let text = readoutText, let i = chosen else { return }
+        let t = shape.points[i].t
+        let on = location(FadeCurveSpec.Point(t: t, v: value(at: t)))
+        NSColor.systemYellow.setFill()
+        NSBezierPath(ovalIn: NSRect(x: on.x - 3.5, y: on.y - 3.5, width: 7, height: 7)).fill()
+        let words: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor.systemYellow,
+        ]
+        let size = text.size(withAttributes: words)
+        let at = NSPoint(x: max(bounds.midX - size.width / 2, 2), y: 2)
+        NSColor(white: 0, alpha: 0.75).setFill()
+        NSRect(x: at.x - 2, y: at.y, width: size.width + 4, height: size.height).fill()
+        text.draw(at: at, withAttributes: words)
+    }
+
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .image }
-    override func accessibilityLabel() -> String? { loc(rising ? "fade.curve.rising" : "fade.curve.falling") }
+    override func accessibilityLabel() -> String? {
+        label ?? loc(rising ? "fade.curve.rising" : "fade.curve.falling")
+    }
+    override func accessibilityValue() -> Any? { readoutText }
 
     /// A custom curve passes near its points, not through them: a dashed line joins the fixed ends
     /// and the points in order (each placed by `at`), so each point's pull on the curve shows. Also
@@ -275,8 +318,9 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     /// The same setting on the Levels tab, above the mode pop-up, as QLab shows it on every tab of
     /// a Fade but Basics and Triggers (manual p. 199). The inspector places it.
     let levelsStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
-    /// And on the Audio FX tab, at the foot of its column.
+    /// And on the Audio FX and Video FX tabs, at the foot of their columns.
     let fxStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
+    let videoFxStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
     let risingView = FadeCurveView(rising: true)
     let fallingView = FadeCurveView(rising: false)
     /// On: an edit of either graph's points is made to the other too, mirrored.
@@ -286,6 +330,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     var onInvalid: ((String) -> Void)?
     /// A drag of a point ended: the model may be shown again.
     var onGestureEnd: (() -> Void)?
+    /// A drag of a point begins or ends: its edits are the cue's it began on, whatever is selected meanwhile.
+    var onHold: ((Bool) -> Void)?
     private var kind: JSONValue = .null
     /// The curve shown: the model's, or the one a drag in progress has made.
     private(set) var curve = FadeCurveSpec()
@@ -309,6 +355,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         stopCheck.setAX("fade-stop-target")
         levelsStopCheck.setAX("fade-levels-stop-target")
         fxStopCheck.setAX("fade-fx-stop-target")
+        videoFxStopCheck.setAX("fade-video-fx-stop-target")
         durationField.delegate = self
         intensityField.delegate = self
         durationField.widthAnchor.constraint(equalToConstant: 90).isActive = true
@@ -325,13 +372,14 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         for key in Self.modes {
             modePopup.menu?.addItem(NSMenuItem(title: loc("fade.mode.\(key)"), action: nil, keyEquivalent: ""))
         }
+        modePopup.action = #selector(modeChanged)
         for p in [modePopup, curvePopup, domainPopup] {
             p.controlSize = .small
             p.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        modePopup.action = #selector(modeChanged)
         for c in [
-            curvePopup as NSControl, domainPopup, stopCheck, levelsStopCheck, fxStopCheck, modePopup, resetButton,
+            curvePopup as NSControl, domainPopup, stopCheck, levelsStopCheck, fxStopCheck, videoFxStopCheck, modePopup,
+            resetButton,
         ] {
             c.target = self
         }
@@ -341,6 +389,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         stopCheck.action = #selector(stopChanged)
         levelsStopCheck.action = #selector(stopChanged)
         fxStopCheck.action = #selector(stopChanged)
+        videoFxStopCheck.action = #selector(stopChanged)
         risingView.setAccessibilityIdentifier("fade-curve-rising")
         fallingView.setAccessibilityIdentifier("fade-curve-falling")
         for v in [risingView, fallingView] {
@@ -374,7 +423,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         domainRow.spacing = 6
         let durationRow = NSStackView(views: [label("fade.duration"), durationField])
         durationRow.spacing = 6
-        for c in [stopCheck, levelsStopCheck, fxStopCheck] {
+        for c in [stopCheck, levelsStopCheck, fxStopCheck, videoFxStopCheck] {
             c.controlSize = .small
             c.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
@@ -429,7 +478,9 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         stopCheck.state = stops
         levelsStopCheck.state = stops
         fxStopCheck.state = stops
-        modePopup.selectItem(at: Self.modes.firstIndex(of: kind["mode"]?.stringValue ?? "") ?? 0)
+        videoFxStopCheck.state = stops
+        let mode = Self.modes.firstIndex(of: kind["mode"]?.stringValue ?? "") ?? 0
+        modePopup.selectItem(at: mode)
         showCurve()
     }
 
@@ -455,7 +506,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     private func applyLock() {
         for c in [
             durationField, curvePopup, domainPopup, intensityField, resetButton, stopCheck, levelsStopCheck,
-            fxStopCheck, modePopup, lockButton,
+            fxStopCheck, videoFxStopCheck, modePopup, lockButton,
         ]
             as [NSControl]
         {
@@ -480,6 +531,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         if phase == .began {
             Self.gestureSeq += 1
             gesture = Self.gestureSeq
+            onHold?(true)
         }
         let step = phase == .once ? nil : gesture
         edit(gesture: step) { c in
@@ -494,8 +546,16 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         }
         if phase == .ended {
             gesture = nil
+            // Before the end is told, which draws: the tab then shows the cue chosen now.
+            onHold?(false)
             onGestureEnd?()
         }
+    }
+
+    /// Ends a drag whose release will not come here (another tab, Show Mode, the window closing).
+    func endDrag() {
+        risingView.release()
+        fallingView.release()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -562,8 +622,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
-    @objc private func modeChanged() {
-        let i = modePopup.indexOfSelectedItem
+    @objc private func modeChanged(_ sender: NSPopUpButton) {
+        let i = sender.indexOfSelectedItem
         guard !isLocked, Self.modes.indices.contains(i) else { return }
         onChange?(.mode(Self.modes[i]))
     }

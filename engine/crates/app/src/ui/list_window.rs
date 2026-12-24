@@ -6,9 +6,10 @@
 //! closes with its workspace window.
 
 use eframe::egui::{self, Context, FontId, Panel, Rect, Ui, UiBuilder, vec2};
-use openlab_core::{ContinueMode, CueId, CueListId, CueProperty};
+use openlab_core::{CueId, CueListId};
 
 use super::awaited::Awaited;
+use super::carry;
 use super::controls::{self, Size};
 use super::cue_list;
 use super::keys;
@@ -16,7 +17,7 @@ use super::tool_window::{self, Tool, Which};
 use super::window::{CellEdit, Do, View, Window};
 use crate::rows::{Rows, Selection};
 use crate::store::Store;
-use crate::{cues, strings};
+use crate::strings;
 
 /// The footer's height.
 pub const FOOTER: f32 = 28.0;
@@ -31,6 +32,7 @@ pub struct ListWindow {
     selection: Selection,
     editing: Option<CellEdit>,
     drag: Option<Vec<CueId>>,
+    new_drag: Option<carry::Cargo>,
     scroll_to: Option<CueId>,
     scrolled: f32,
     list_room: Option<f32>,
@@ -41,9 +43,13 @@ pub struct ListWindow {
     tile_held: Option<CueId>,
     /// Cues asked for in this window: they are selected here once they are made.
     awaited: Awaited,
-    /// The list's playhead was looked at: the selection follows only a change of it, so the
-    /// window opens on the selection it starts with.
+    /// The list's playhead was looked at: the window opens, and shows another list, on its cue,
+    /// and from then the selection follows only a change of it.
     placed: bool,
+    /// Files dropped on the window so far, as [`Window`]'s.
+    dropped: Vec<std::path::PathBuf>,
+    /// It is asked for again: it comes to the front when next drawn.
+    pub(super) front: bool,
     /// The list's playhead as last seen here.
     followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected, as [`Window`]'s.
@@ -59,6 +65,7 @@ impl ListWindow {
             selection: Selection::default(),
             editing: None,
             drag: None,
+            new_drag: None,
             scroll_to: None,
             scrolled: 0.0,
             list_room: None,
@@ -70,6 +77,8 @@ impl ListWindow {
             tile_held: None,
             awaited: Awaited::default(),
             placed: false,
+            dropped: Vec::new(),
+            front: false,
             followed: None,
             head_removed: false,
         }
@@ -88,6 +97,7 @@ impl ListWindow {
         std::mem::swap(&mut self.selection, &mut win.selection);
         std::mem::swap(&mut self.editing, &mut win.editing);
         std::mem::swap(&mut self.drag, &mut win.drag);
+        std::mem::swap(&mut self.new_drag, &mut win.new_drag);
         std::mem::swap(&mut self.scroll_to, &mut win.scroll_to);
         std::mem::swap(&mut self.scrolled, &mut win.scrolled);
         std::mem::swap(&mut self.list_room, &mut win.list_room);
@@ -124,7 +134,7 @@ impl ListWindow {
 
     /// Forgets chosen cues that are gone, and notes when the playhead's was among them.
     fn keep_existing(&mut self, store: &Store, asked: Option<CueId>) {
-        let heads = [asked, self.followed];
+        let heads = [store.playhead(self.list), self.followed, asked];
         if let Some(head) = super::window::removed_head(store, &self.selection, heads) {
             self.head_removed = true;
             self.followed = Some(head);
@@ -141,23 +151,33 @@ impl ListWindow {
             self.placed = true;
             self.head_removed = false;
             self.followed = head;
+            if let Some(cue) = head.filter(|_| self.selection.is_empty()) {
+                self.select_head(store, cue);
+            }
             return;
         }
         if head == self.followed || !self.head_removed && (asked || self.editing.is_some()) {
             return;
         }
         self.followed = head;
-        if std::mem::take(&mut self.head_removed) || !store.workspace().settings.lock_playhead {
+        if std::mem::take(&mut self.head_removed)
+            || !store.workspace().settings.lock_playhead
+            || store.host.is_some()
+        {
             return;
         }
         if let Some(cue) = head {
-            if !self.selection.contains(cue) {
-                self.selection.set(cue);
-            }
-            self.rows.reveal(store, cue);
-            self.rows.update(store, self.list);
-            self.scroll_to = Some(cue);
+            self.select_head(store, cue);
         }
+    }
+
+    fn select_head(&mut self, store: &Store, cue: CueId) {
+        if !self.selection.contains(cue) {
+            self.selection.set(cue);
+        }
+        self.rows.reveal(store, cue);
+        self.rows.update(store, self.list);
+        self.scroll_to = Some(cue);
     }
 }
 
@@ -171,11 +191,13 @@ pub(super) fn viewport(key: crate::client::DocKey, id: u64) -> egui::ViewportId 
 pub fn windows(ctx: &Context, view: &mut View<'_>) {
     let mut all = std::mem::take(&mut view.win.list_windows);
     let mut pressed_in = false;
+    view.win.list_rects.clear();
+    view.win.files_over = None;
     all.retain(|w| view.doc.store.list(w.list).is_some());
     for lw in &mut all {
         let mut open = true;
         let list = view.doc.store.list(lw.list).map_or("", |l| l.name.as_str());
-        let title = strings::list_window_title(view.doc.name(), list, view.doc.show_mode());
+        let title = strings::list_window_title(&view.doc.titled(), list, view.doc.show_mode());
         let which = Which::part(Tool::List, u128::from(lw.id));
         lw.rows.update(&view.doc.store, lw.list);
         lw.keep_existing(&view.doc.store, view.win.head_asked.get(&lw.list).copied());
@@ -187,13 +209,18 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         if lw
             .editing
             .as_ref()
-            .is_some_and(|e| view.doc.store.cue(e.cue).is_none() || view.doc.show_mode())
+            .is_some_and(|e| view.doc.store.cue(e.cue).is_none() || view.doc.edit_locked())
         {
             lw.editing = None;
         }
         tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
             pressed_in |= contents(ui, view, lw);
         });
+        if std::mem::take(&mut lw.front) {
+            super::settings::to_front(ctx, view.win.key.0, which);
+            view.win.keys_in = ctx.embed_viewports().then_some(lw.id);
+            pressed_in = true;
+        }
         if !open {
             lw.id = 0;
         }
@@ -219,6 +246,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
 /// Draws one list window. Whether a press went into it.
 fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
     let look = view.look;
+    view.win.list_rects.extend(carry::screen_rect(ui.ctx()));
     let pressed = ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect());
     // A window of its own has its own input and takes its keys. Windows drawn inside the
     // workspace window share its input: the one last clicked has the keys.
@@ -226,6 +254,13 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
         view.win.keys_in = Some(lw.id);
     }
     let own = !ui.ctx().embed_viewports();
+    if own {
+        if let Some(files) = super::take_dropped(ui.ctx(), &mut lw.dropped, look) {
+            view.out.push(Do::FilesIn(lw.id, files));
+        }
+    } else if ui.rect_contains_pointer(ui.max_rect()) {
+        view.win.files_over = Some(lw.id);
+    }
     if own || view.win.keys_in == Some(lw.id) {
         if own {
             view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
@@ -266,9 +301,22 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
             .max_rect(rect),
         |ui| {
             let before = view.out.len();
+            // A type or a list carried here from the workspace window.
+            let handed = carry::handed(ui, view.win);
+            // Let go over list windows that lie on each other, one takes it: one cue is made.
+            if handed.is_some_and(|(_, foreign)| foreign.released) {
+                view.win.carried = None;
+            }
             lw.trade(view.win);
             view.win.in_list_window = true;
-            cue_list::show(ui, view);
+            if let Some((what, foreign)) = handed {
+                view.win.new_drag = Some(what);
+                view.win.foreign = Some(foreign);
+            }
+            super::remote_strip::as_last_seen(ui, view, cue_list::show);
+            if view.win.foreign.take().is_some() {
+                view.win.new_drag = None;
+            }
             view.win.in_list_window = false;
             lw.trade(view.win);
             settle(view, lw, before);
@@ -283,6 +331,7 @@ fn settle(view: &mut View<'_>, lw: &mut ListWindow, before: usize) {
     let asked: Vec<Do> = view.out.drain(before..).collect();
     for done in asked {
         match done {
+            Do::AddAt { kind, at, tile } => view.out.push(Do::AddAtIn(lw.id, kind, at, tile)),
             Do::Choose => view.out.push(Do::ChooseIn(lw.id)),
             // A command from the list's menu or keys is about this window's selection.
             Do::Act(action) => view.out.push(Do::ActIn(lw.id, action)),
@@ -308,10 +357,11 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
         .find(|(id, _)| *id == lw.list)
         .map_or("", |(_, name)| name.as_str());
     let inner = rect.shrink2(vec2(8.0, 0.0));
+    let mut free = inner;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         ui.horizontal_centered(|ui| {
             let mut chosen = None;
-            controls::popup(ui, shown, None, Size::Small, false, |ui| {
+            let picker = controls::popup(ui, shown, None, Size::Small, false, |ui| {
                 for (id, name) in &lists {
                     if controls::menu_choice(ui, *id == lw.list, name).clicked() {
                         chosen = Some(*id);
@@ -320,12 +370,38 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             })
             .0
             .on_hover_text(strings::LIST_WINDOW_PICKER);
+            free.min.x = picker.rect.right() + 12.0;
             if let Some(id) = chosen.filter(|id| *id != lw.list) {
                 lw.list = id;
                 lw.selection.clear();
                 lw.editing = None;
                 lw.scroll_to = None;
                 lw.head_removed = false;
+                lw.placed = false;
+                view.win.go_to = Some(id);
+            }
+            if let Some(list) = view.doc.store.go_elsewhere(lw.list) {
+                ui.add_space(8.0);
+                let words = strings::go_elsewhere(list);
+                let show_mode = if view.doc.show_mode() { 90.0 } else { 0.0 };
+                let mut room = (ui.available_width() - show_mode).max(0.0);
+                // What else the footer says has its share.
+                let others = [
+                    super::remote_strip::refusal(view).is_some(),
+                    view.doc.store.always_audition(),
+                ];
+                for _ in others.into_iter().filter(|on| *on) {
+                    room /= 2.0;
+                }
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    words.clone(),
+                    super::theme::semibold(11.0),
+                    look.caution,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                let said = ui.add(egui::Label::new(job).selectable(false));
+                free.min.x = said.rect.right() + 12.0;
+                said.on_hover_text(list);
             }
         });
     });
@@ -342,25 +418,30 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             (inner.right() - galley.size().x)..=inner.right(),
             rect.y_range(),
         );
+        free.max.x = cell.left() - 12.0;
         ui.put(cell, egui::Label::new(words).selectable(false));
     }
-}
-
-/// The next continue mode a click on a cue's continue cell gives, in the order the Mac cycles.
-pub fn next_continue(mode: ContinueMode) -> ContinueMode {
-    match mode {
-        ContinueMode::DoNotContinue => ContinueMode::AutoContinue,
-        ContinueMode::AutoContinue => ContinueMode::AutoFollow,
-        ContinueMode::AutoFollow => ContinueMode::DoNotContinue,
+    // This window's GO key auditions too while always audition is on.
+    if let Some(text) = super::footer::audition_text(&view.doc.store) {
+        let font = super::theme::semibold(11.0);
+        let width = (ui.painter())
+            .layout_no_wrap(text.clone(), font.clone(), look.blue)
+            .size()
+            .x;
+        // A refusal beside it keeps half the room.
+        let room = if super::remote_strip::refusal(view).is_some() {
+            free.width() / 2.0
+        } else {
+            free.width()
+        };
+        let left = free.right() - width.ceil().min(room.max(0.0));
+        let cell = Rect::from_x_y_ranges(left..=free.right(), rect.y_range());
+        free.max.x = (left - 12.0).max(free.left());
+        let response = ui.allocate_rect(cell, egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        super::cue_list::clipped(ui.painter(), cell, 0.0, &text, &font, look.blue);
     }
-}
-
-/// A click on a cue's continue cell in a list window: that cue's mode moves on.
-pub fn cycle_continue(view: &mut View<'_>, cue: CueId) {
-    if let Some(c) = view.doc.store.cue(cue) {
-        let value = next_continue(c.continue_mode);
-        view.edit(cues::set(cue, CueProperty::ContinueMode { value }));
-    }
+    super::remote_strip::foot(ui, view, free);
 }
 
 #[cfg(test)]

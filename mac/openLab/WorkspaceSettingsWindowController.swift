@@ -14,6 +14,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let model: WorkspaceSettingsModel
     /// Sized before its tabs are added: a zero-sized tab view lays its tab strip out at a negative width.
     let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+    /// The pages that send their own edits, in the order of the pages.
+    private(set) var panes: [any SettingsPane] = []
     /// The field editor of every text field in the window.
     let plainEditor = PlainFieldEditor.make()
     /// The categories on the left and the bar of the shown category's pages above them (`+Pages`).
@@ -93,6 +95,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// The patch editor last opened; each patch's editor lives as long as this window does.
     var patchEditor: PatchEditorWindowController?
     var patchEditors: [ModelID: PatchEditorWindowController] = [:]
+    /// The effect windows of the workspace, which its patch editors open theirs with.
+    var effectWindows: EffectWindows?
     /// Whether an opened patch editor is put on screen (a scenario run draws it off screen).
     var presentsEditors = true
     /// Whether the video settings' modal dialogs (the route editor, a stage's resize dialog) are
@@ -169,6 +173,10 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let midiControlsPane: MidiSettingsPane
     /// The Audio Inputs page.
     let inputsPane: AudioInputsPane
+    /// The Collaboration page: who may join this show from another computer.
+    let collaborationPane: CollaborationPane
+    /// The Audition page: where auditioned cues play (PB-09).
+    let auditionPane: AuditionPane
     /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
     let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
@@ -187,6 +195,14 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// Carries a refusal's reason to the workspace's footer and show log while a show runs, when this
     /// window must not come in front of it.
     var onQuietRefusal: (String) -> Void = { _ in }
+    /// The workspace templates page's button: opens the window that manages them.
+    var onManageTemplates: (() -> Void)?
+    /// That page, which names the default template, is shown: the app gives it the listing.
+    var onShowTemplates: (() -> Void)?
+    /// Which template a new workspace copies; hidden until the engine has said.
+    let defaultTemplateLabel = NSTextField(labelWithString: "")
+    /// That page is on show in an open window.
+    var showsTemplates: Bool { window?.isVisible == true && shownPage == .workspaceTemplates }
 
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     /// The footer's Import and Export buttons, and what they use (`+Transfer`).
@@ -225,6 +241,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         midiPane = MidiSettingsPane(store: store, section: .outputs)
         midiControlsPane = MidiSettingsPane(store: store, section: .controls)
         inputsPane = AudioInputsPane(store: store)
+        collaborationPane = CollaborationPane(store: store)
+        auditionPane = AuditionPane(store: store)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
@@ -240,6 +258,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         window.center()
         edits.onAnswer = { [weak self] refused in self?.answered(refused: refused) }
         videoPane.onEditStage = { [weak self] stage in self?.openStageEditor(stage) }
+        auditionPane.onEdit = { [weak self] row, value in self?.editAuditionOutput(row, value) }
         templatesPane.inspector.onEditPatch = { [weak self] id in self?.openPatchEditor(id) }
         templatesPane.inspector.onEditStage = { [weak self] id in self?.openStageEditor(id) }
         templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
@@ -334,11 +353,10 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         syncCategories()
         // A refusal that came while the window was closed is read at its next opening, on any page.
         if !returnsOnRefusal { edits.forgetRefusals() }
-        for pane in [videoPane, videoRoutingPane] { pane.messageLabel.stringValue = "" }
-        for pane in [midiPane, midiControlsPane] { pane.messageLabel.stringValue = "" }
-        inputsPane.messageLabel.stringValue = ""
+        for pane in panes { pane.messageLabel.stringValue = "" }
         model.keyRefusal = nil
         render()
+        if shownPage == .workspaceTemplates { onShowTemplates?() }
     }
 
     func windowDidResignKey(_ notification: Notification) { endKeyCapture() }
@@ -377,6 +395,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// committed now, never by the next opening. A refusal brings the window back (`answered`).
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
+        templatesPane.inspector.effectWindows.closeAll()
         endRouteEditor()
         endOscCapture()
         midiControlsPane.endCapture()
@@ -398,11 +417,13 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // No caret in a field: the next Space (GO, in an operator's hands) would replace its text. One
         // typed in already keeps it: opening the window again is not leaving the field.
         if !fieldWithCaretIsTyped { window?.makeFirstResponder(nil) }
+        if showsTemplates { onShowTemplates?() }
         return Task {
             await model.refresh()
             await videoPane.refresh()
             await midiPane.refresh()
             await inputsPane.refresh()
+            await collaborationPane.refresh()
             midiControlsPane.render()
             render()
         }
@@ -421,24 +442,58 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
 
     // MARK: Building
 
+    private func buildWorkspaceTemplatesTab() -> NSView {
+        let note = NSTextField(wrappingLabelWithString: loc("settings.workspaceTemplates.note"))
+        let manage = NSButton(
+            title: loc("settings.workspaceTemplates.manage"), target: self, action: #selector(manageTemplatesClicked))
+        manage.setAX(AX.settingsManageTemplates)
+        // A long name is cut in its middle, whole in the tooltip, and never widens the window.
+        defaultTemplateLabel.lineBreakMode = .byTruncatingMiddle
+        defaultTemplateLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        defaultTemplateLabel.setAX(AX.settingsDefaultTemplate)
+        defaultTemplateLabel.isHidden = true
+        let column = NSStackView(views: [note, defaultTemplateLabel, manage])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 12
+        return column
+    }
+
+    /// Names the default template on the Saved Templates page.
+    func show(templates listing: TemplateListing) {
+        let text = listing.defaultShown.map { String(format: loc("settings.workspaceTemplates.default"), $0) }
+        defaultTemplateLabel.stringValue = text ?? ""
+        defaultTemplateLabel.toolTip = text
+        defaultTemplateLabel.isHidden = text == nil
+    }
+
+    @objc private func manageTemplatesClicked() { onManageTemplates?() }
+
     private func buildContent() -> NSView {
         let general = buildGeneralTab()
 
-        for (label, view, id) in [
-            (loc(SettingsPage.general.titleKey), general, "general"),
-            (loc(SettingsPage.keys.titleKey), buildKeysTab(), "keys"),
-            (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, "midiControls"),
-            (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), "oscControls"),
-            (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, "cueTemplates"),
-            (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
-            (loc(SettingsPage.audioInputs.titleKey), inputsPane.view, "audioInputs"),
-            (loc(SettingsPage.osc.titleKey), buildOscTab(), "osc"),
-            (loc(SettingsPage.network.titleKey), buildNetworkTab(), "network"),
-            (loc(SettingsPage.video.titleKey), videoPane.view, "video"),
-            (loc(SettingsPage.videoRouting.titleKey), videoRoutingPane.view, "videoRouting"),
-            (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, "videoDevices"),
-            (loc(SettingsPage.midi.titleKey), midiPane.view, "midi"),
-        ] {
+        let contents: [(label: String, view: NSView, pane: (any SettingsPane)?, id: String)] = [
+            (loc(SettingsPage.general.titleKey), general, nil, "general"),
+            (loc(SettingsPage.keys.titleKey), buildKeysTab(), nil, "keys"),
+            (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, midiControlsPane, "midiControls"),
+            (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), nil, "oscControls"),
+            (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, templatesPane, "cueTemplates"),
+            (
+                loc(SettingsPage.workspaceTemplates.titleKey), buildWorkspaceTemplatesTab(), nil, "workspaceTemplates"
+            ),
+            (loc(SettingsPage.audio.titleKey), buildAudioTab(), nil, "audio"),
+            (loc(SettingsPage.audioInputs.titleKey), inputsPane.view, inputsPane, "audioInputs"),
+            (loc(SettingsPage.osc.titleKey), buildOscTab(), nil, "osc"),
+            (loc(SettingsPage.network.titleKey), buildNetworkTab(), nil, "network"),
+            (loc(SettingsPage.video.titleKey), videoPane.view, videoPane, "video"),
+            (loc(SettingsPage.videoRouting.titleKey), videoRoutingPane.view, videoRoutingPane, "videoRouting"),
+            (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, videoDevicesPane, "videoDevices"),
+            (loc(SettingsPage.midi.titleKey), midiPane.view, midiPane, "midi"),
+            (loc(SettingsPage.collaboration.titleKey), collaborationPane.view, collaborationPane, "collaboration"),
+            (loc(SettingsPage.audition.titleKey), auditionPane.view, auditionPane, "audition"),
+        ]
+        for (label, view, pane, id) in contents {
+            if let pane { panes.append(pane) }
             let item = NSTabViewItem(identifier: id)
             item.label = label
             let holder: NSView
@@ -454,13 +509,13 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             holder.addSubview(view)
             // The tables take the pane's height.
             if id == "osc" || id == "network" || id.hasPrefix("audio") || id == "cueTemplates" || id.hasPrefix("video")
-                || id == "midi"
+                || id == "midi" || id == "collaboration"
             {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
             if id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network" || id == "cueTemplates"
-                || id.hasPrefix("video") || id.hasPrefix("midi")
+                || id.hasPrefix("video") || id.hasPrefix("midi") || id == "collaboration" || id == "audition"
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }
@@ -626,22 +681,23 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             return true
         }
         let mark = edits.mark
-        let panes = [videoPane, videoRoutingPane]
-        let pane = panes.first { pane in pane.nameFields.contains { $0 === fieldWithCaret } }
-        pane?.messageLabel.stringValue = ""
+        let before = panes.map(\.refusals)
         // The OSC port is the machine's: another workspace's show may be run over it.
         if oscPortField.isHeld, showElsewhere() { oscPortField.dropTyped() }
         if oscTextPortField.isHeld, showElsewhere() { oscTextPortField.dropTyped() }
         endTyping()
+        templatesPane.inspector.effectWindows.commitTyping()
         await edits.answered()
-        for pane in panes { await pane.pending?.value }
+        for pane in panes { await pane.answered() }
         // The patch editors share the message: theirs does not take the place of this window's own.
         let ownRefusal = edits.refusedSince(mark) ? model.message : nil
         let editorsTaken = await commitEditors()
         if let ownRefusal { model.message = ownRefusal }
-        let paneRefusal = pane?.messageLabel.stringValue ?? ""
-        guard edits.refusedSince(mark) || !paneRefusal.isEmpty else { return editorsTaken }
-        if window?.isVisible == true || returnsOnRefusal { bringBack(model.message ?? paneRefusal) }
+        let refusing = zip(panes, before).first { $0.refusals != $1 }?.0
+        guard edits.refusedSince(mark) || refusing != nil else { return editorsTaken }
+        if window?.isVisible == true || returnsOnRefusal {
+            bringBack(model.message ?? refusing?.messageLabel.stringValue ?? "")
+        }
         return false
     }
 

@@ -31,6 +31,10 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
     "reset",
     "liveFadePreview",
     "toggleLiveFadePreview",
+    "auditionGo",
+    "alwaysAudition",
+    "auditionMonitors",
+    "toggleAuditionMonitors",
     "runningCues",
     "runningOrPausedCues",
     "selectedCues",
@@ -40,17 +44,34 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 ];
 
 /// The dictionary's addresses of more than one part, by first part and part count
-/// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`).
-pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] =
-    &[("playhead", 2), ("select", 2), ("cue", 3), ("cue_id", 3)];
+/// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`,
+/// `/overrides/{name}`, `/auditionGo/{number}`, the `/toggle` of a switch, and `/listen/...` and
+/// `/ignore/...`, refused).
+pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
+    ("playhead", 2),
+    ("select", 2),
+    ("cue", 3),
+    ("cue_id", 3),
+    ("overrides", 2),
+    ("auditionGo", 2),
+    ("alwaysAudition", 2),
+    ("auditionMonitors", 2),
+    ("listen", 2),
+    ("listen", 3),
+    ("ignore", 2),
+    ("ignore", 3),
+];
 
-/// A workspace action a custom OSC address or a workspace MIDI control can run. Those openLab
-/// has of QLab's list; the Audition rows are not built.
+/// A workspace action a custom OSC address or a workspace MIDI control can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OscControlAction {
     Go,
+    /// GO with the cues sent to the audition outputs (PB-09).
+    AuditionGo,
     PreviewSelected,
+    /// Preview Selected on the audition outputs.
+    AuditionPreview,
     /// Load the selected cue (the playhead's: OSC has no other selection).
     LoadSelected,
     PanicSelected,
@@ -69,9 +90,11 @@ pub enum OscControlAction {
 
 impl OscControlAction {
     /// Every action, in the order the settings page lists them.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Go,
+        Self::AuditionGo,
         Self::PreviewSelected,
+        Self::AuditionPreview,
         Self::LoadSelected,
         Self::PanicSelected,
         Self::PauseResumeSelected,
@@ -90,6 +113,8 @@ impl OscControlAction {
         match self {
             Self::Go => "settings.osc_controls.go",
             Self::PreviewSelected => "settings.osc_controls.preview_selected",
+            Self::AuditionGo => "settings.osc_controls.audition_go",
+            Self::AuditionPreview => "settings.osc_controls.audition_preview",
             Self::LoadSelected => "settings.osc_controls.load_selected",
             Self::PanicSelected => "settings.osc_controls.panic_selected",
             Self::PauseResumeSelected => "settings.osc_controls.pause_resume_selected",
@@ -109,6 +134,8 @@ impl OscControlAction {
         match self {
             Self::Go => "GO",
             Self::PreviewSelected => "Preview Selected",
+            Self::AuditionGo => "Audition GO",
+            Self::AuditionPreview => "Audition Preview",
             Self::LoadSelected => "Load",
             Self::PanicSelected => "Panic Selected",
             Self::PauseResumeSelected => "Pause or Resume Selected",
@@ -154,6 +181,10 @@ pub struct OscControls {
     pub resume_all: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reset_all: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audition_go: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audition_preview: Option<String>,
 }
 
 impl OscControls {
@@ -177,6 +208,8 @@ impl OscControls {
             OscControlAction::PauseAll => &self.pause_all,
             OscControlAction::ResumeAll => &self.resume_all,
             OscControlAction::ResetAll => &self.reset_all,
+            OscControlAction::AuditionGo => &self.audition_go,
+            OscControlAction::AuditionPreview => &self.audition_preview,
         }
     }
 
@@ -196,6 +229,8 @@ impl OscControls {
             OscControlAction::PauseAll => &mut self.pause_all,
             OscControlAction::ResumeAll => &mut self.resume_all,
             OscControlAction::ResetAll => &mut self.reset_all,
+            OscControlAction::AuditionGo => &mut self.audition_go,
+            OscControlAction::AuditionPreview => &mut self.audition_preview,
         }
     }
 

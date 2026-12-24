@@ -10,6 +10,7 @@ use eframe::egui::{
 use openlab_core::{Command, WorkspaceSetting};
 
 use super::actions::{self, Action};
+use super::carry::Cargo;
 use super::icons::{self, Icon};
 use super::window::{Do, View};
 use crate::strings;
@@ -114,11 +115,15 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
         if response.clicked() || response.drag_started() {
             state.picked = Some(row);
         }
-        if response.double_clicked() && !view.doc.show_mode() {
+        if response.double_clicked() && !view.doc.edit_locked() {
             view.act(Action::Add(kind));
         }
         if response.drag_started() {
             state.dragging = Some(row);
+            // Carried out of the Toolbox it makes a cue where it is let go.
+            if !view.doc.edit_locked() {
+                view.win.new_drag = Some(Cargo::Kind(kind));
+            }
         }
         if response.drag_stopped() {
             released = state.dragging.take();
@@ -132,8 +137,12 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
     }
     ui.add_space(PAD);
     // While a row is dragged, a line shows where it goes; on release it moves there.
+    // Only over the Toolbox: let go elsewhere, its order stays.
     let pointer = ui.ctx().pointer_interact_pos();
-    let target = pointer.map(|p| drop_row(p.y - top, kinds.len()));
+    let column = ui.clip_rect();
+    let target = pointer
+        .filter(|p| column.x_range().contains(p.x) && column.y_range().contains(p.y))
+        .map(|p| drop_row(p.y - top, kinds.len()));
     if let (Some(_), Some(target)) = (state.dragging, target) {
         let y = top + target as f32 * (ROW + BETWEEN);
         ui.painter()

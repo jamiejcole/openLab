@@ -28,6 +28,18 @@ enum OthersLevel {
 }
 
 extension InspectorEdit {
+    /// Whether the engine can hear a trigger of the cue, or of the list or cart it stands in for, let go of:
+    /// its hotkey or the note of a note-on trigger, each while it is switched on, or the start button of its
+    /// tile in a cart.
+    static func releases(_ cue: Cue) -> Bool {
+        let triggers = cue.raw["triggers"]
+        if let hotkey = triggers?["hotkey"], hotkey != .null, triggers?["hotkey_enabled"] != .bool(false) {
+            return true
+        }
+        let midi = MidiTriggerSpec(json: triggers?["midi"])
+        return (midi.enabled && midi.command == .noteOn) || cue.cartPosition != nil
+    }
+
     /// The cue's "fade and stop others", with the defaults of a show that does not have it.
     static func fadeOthers(_ cue: Cue) -> (enabled: Bool, scope: String, duration: Double) {
         let v = cue.raw["fade_and_stop_others"]
@@ -112,7 +124,9 @@ extension InspectorViewController {
             s.alignment = .firstBaseline
             return s
         }
-        let heading = small(loc("inspector.others.heading"))
+        othersHeading.stringValue = loc("inspector.others.heading")
+        othersHeading.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        othersHeading.textColor = .secondaryLabelColor
         // Fade, scope, "over" and the time on one line where the tab is wide, else the time under.
         let fadeRow = WrappingRow(
             head: [fadeOthersCheck, fadeOthersScopePopup],
@@ -129,7 +143,7 @@ extension InspectorViewController {
         secondTriggerQuestion.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         secondTriggerQuestion.textColor = .secondaryLabelColor
         let second = WrappingRow(head: [secondTriggerQuestion], tail: [secondTriggerPopup], indent: 0)
-        let column = NSStackView(views: [heading, fadeRow.view, duckCheck, duckBy, second.view, onReleaseCheck])
+        let column = NSStackView(views: [othersHeading, fadeRow.view, duckCheck, duckBy, second.view, onReleaseCheck])
         column.setCustomSpacing(12, after: duckBy)
         column.orientation = .vertical
         column.distribution = .fill
@@ -138,10 +152,30 @@ extension InspectorViewController {
         return (column, [fadeRow, second])
     }
 
+    /// A cart's own triggers are shown, whose words are not a cue's.
+    private var showsCartTriggers: Bool {
+        shownCueList.flatMap { id in store.model?.cueLists.first { $0.id == id } }?.isCart == true
+    }
+
+    /// The words of the right side: a cue's, or a cart's own, whose tooltips say that it has no others to act on
+    /// (starting a cart only loads its cues).
+    private func nameOthers() {
+        let cart = showsCartTriggers
+        let own = cart ? ".cart" : ""
+        othersHeading.stringValue = loc("inspector.others.heading\(own)")
+        for (i, key) in Self.fadeOthersScopes.enumerated() {
+            fadeOthersScopePopup.item(at: i)?.title = loc("inspector.fadeOthers.\(key)\(own)")
+        }
+        for check in [fadeOthersCheck, duckCheck] {
+            check.toolTip = cart ? loc("inspector.others.cartOnlyLoads") : nil
+        }
+    }
+
     /// The right side from one cue: the boxes, the choice, the values (kept while off and drawn off).
     func renderOthers(_ cue: Cue) {
         let fade = InspectorEdit.fadeOthers(cue)
         let duck = InspectorEdit.duckOthers(cue)
+        nameOthers()
         fadeOthersCheck.state = fade.enabled ? .on : .off
         fadeOthersScopePopup.selectItem(at: Self.fadeOthersScopes.firstIndex(of: fade.scope) ?? 0)
         duckCheck.state = duck.enabled ? .on : .off
@@ -153,6 +187,7 @@ extension InspectorViewController {
     func renderBatchOthers(_ cues: [Cue]) {
         let fades = cues.map(InspectorEdit.fadeOthers)
         let ducks = cues.map(InspectorEdit.duckOthers)
+        nameOthers()
         showTicks(fadeOthersCheck, fades.map(\.enabled))
         showChoice(fadeOthersScopePopup, Self.fadeOthersScopes, fades.map(\.scope))
         showTicks(duckCheck, ducks.map(\.enabled))
@@ -169,7 +204,8 @@ extension InspectorViewController {
 
     /// The box says duck at or below 0 dB and boost above, from the text in the field (typed or not).
     func relabelDuck(_ text: String) {
-        let title = loc(OthersLevel.isBoost(text) ? "inspector.boostOthers" : "inspector.duckOthers")
+        let key = OthersLevel.isBoost(text) ? "inspector.boostOthers" : "inspector.duckOthers"
+        let title = loc(showsCartTriggers ? "\(key).cart" : key)
         if duckCheck.title != title { duckCheck.title = title }
     }
 

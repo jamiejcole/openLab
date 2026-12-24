@@ -115,9 +115,9 @@ extension CueListViewController: NSMenuDelegate {
             clickedIsPlayhead: isPlayheadRow(node.id),
             clickedHasMedia: revealURL(node) != nil,
             clickedMediaMissing: (store.problems[node.id] ?? []).contains { $0.type == "media_missing" },
-            anyActive: store.cueStates.values.contains { $0.state.isActive } || !store.previewing.isEmpty,
+            anyActive: store.anyActive(),
             canPaste: pasteboard.data(forType: CueEditor.pasteType) != nil,
-            canPasteProperties: editor?.clipboardCue != nil, showMode: store.showMode)
+            canPasteProperties: editor?.clipboardCue != nil, showMode: isEditLocked)
         func entry(_ item: CueRowMenu.Item, _ action: Selector, command: String? = nil) -> NSMenuItem {
             let e = NSMenuItem(title: loc(item.titleKey), action: action, keyEquivalent: "")
             e.target = self
@@ -127,14 +127,14 @@ extension CueListViewController: NSMenuDelegate {
         }
         let transport = #selector(rowCommand(_:))
         // QLab's order: the cue's own title (greyed), then Edit, then the commands.
-        let shown = node.cue.shownName(lookup: { [store] in store.model?.cue($0) })
+        let shown = node.cue.shownName(lookup: { [store] in store.model?.targetCue($0) })
         let title = menu.addItem(
             withTitle: [node.cue.number ?? "", shown].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "),
             action: nil,
             keyEquivalent: "")
         title.isEnabled = false
         title.tag = -1
-        let edit = editSubmenu(for: selected, locked: store.showMode)
+        let edit = editSubmenu(for: selected, locked: isEditLocked, flagLocked: areNotesLocked)
         // Not one of the rule-driven items: tag 0 would be Preview's and take its enabled state.
         edit.tag = -1
         menu.addItem(edit)
@@ -170,7 +170,9 @@ extension CueListViewController: NSMenuDelegate {
     /// The row menu's Edit submenu (QLab 5's has the same four): continue mode, flagged, armed and
     /// colour, set on every selected cue in one undo step. A mark shows what the whole selection
     /// has; a dash where the cues differ. Greyed in Show Mode.
-    func editSubmenu(for selected: [CueNode], locked: Bool) -> NSMenuItem {
+    /// `flagLocked`: the flag is, which another computer's show leaves open to one that only watches (nil: as
+    /// `locked`).
+    func editSubmenu(for selected: [CueNode], locked: Bool, flagLocked: Bool? = nil) -> NSMenuItem {
         let parent = NSMenuItem(title: loc("cuelist.menu.edit"), action: nil, keyEquivalent: "")
         let sub = NSMenu()
         sub.autoenablesItems = false
@@ -196,6 +198,7 @@ extension CueListViewController: NSMenuDelegate {
         }
         let flagged = state { $0.raw["flagged"] == .bool(true) }
         add(loc("inspector.flagged"), .flagged(flagged != .on), flagged, to: sub)
+        sub.items.last?.isEnabled = !(flagLocked ?? locked)
         let armed = state { $0.raw["armed"] != .bool(false) }
         add(loc("inspector.armed"), .armed(armed != .on), armed, to: sub)
         sub.addItem(.separator())
@@ -274,7 +277,9 @@ extension CueListViewController: NSMenuDelegate {
     // The editor's own methods, as the Edit menu calls them, but never the text field in focus.
     @objc func rowCut(_ sender: Any?) { Task { [rowMenuCues] in await editor?.cutSelection(of: rowMenuCues) } }
     @objc func rowCopy(_ sender: Any?) { Task { [rowMenuCues] in await editor?.copySelection(of: rowMenuCues) } }
-    @objc func rowPaste(_ sender: Any?) { Task { [rowMenuCues] in await editor?.paste(after: rowMenuCues) } }
+    @objc func rowPaste(_ sender: Any?) {
+        Task { [rowMenuCues, listID] in await editor?.paste(after: rowMenuCues, in: listID) }
+    }
     @objc func rowPasteProperties(_ sender: Any?) { onPasteProperties?(rowMenuCues ?? selectedIDs()) }
     @objc func rowDelete(_ sender: Any?) { Task { [rowMenuCues] in await editor?.deleteSelection(of: rowMenuCues) } }
 
@@ -330,11 +335,19 @@ extension CueListViewController: NSMenuDelegate {
         return find(roots)
     }
 
+    /// The cue the playhead of the list shown stands by on.
+    var playheadCue: ModelID? { listID.flatMap { store.playheads[$0] } }
+
     /// The engine's `set_playhead` for the current list: the one place the menus, the row menu and
     /// the cue-number dialog send it from.
     func setPlayhead(_ id: ModelID) {
-        guard let list = listID else { return }
-        Task { await store.transport(.setPlayhead(list: list, cue: id)) }
+        guard let list = listID, !store.refuses(store.controlRefusal) else { return }
+        store.goTo(list: list)
+        let answer = store.press(.setPlayhead(list: list, cue: id))
+        guard store.isRemote else { return }
+        Task { [store] in
+            if case .failure(let e)? = await answer.value { store.tellRefusal(e) }
+        }
     }
 
     /// Move Playhead to Next / Previous Cue: the visible row `delta` from the playhead's. A
