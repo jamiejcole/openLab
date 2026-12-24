@@ -4784,3 +4784,70 @@ fn a_route_name_keeps_its_room_at_the_least_window() {
     // "Screen left" and the like: the words' box inside a field of the column less the icon's 20.
     assert!(field.width() >= 52.0, "{field:?}");
 }
+
+/// Two things asked at once, a dialog over the settings window and a question over the workspace:
+/// the stages cover again only once both are answered. Runs with the stage host where it is built
+/// (the video job), which says in the show log what its window does.
+#[test]
+fn the_stages_stand_back_until_the_last_of_two_questions_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    let host = common::stage_host().is_some();
+    if host {
+        // The star: V1 is the main display.
+        let displays = ["--virtual-displays", "V1:1920x1080*"];
+        launch.arguments.extend(displays.map(String::from));
+    }
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    let said = |s: &mut Screen, text: &str| {
+        !host || {
+            let body = s.request(Request::LogTail { max: Some(100) }).unwrap();
+            matches!(body.data, Some(ResultData::LogTail { entries, .. })
+                if entries.iter().any(|e| e.message.contains(text)))
+        }
+    };
+    if host {
+        s.until("the stage host lists V1", |s| {
+            let body = s.request(Request::ListDisplays).unwrap();
+            matches!(body.data, Some(ResultData::Displays { displays, .. })
+                if displays.iter().any(|d| d.id == "V1"))
+        });
+    }
+    s.click(strings::LAUNCH_NEW);
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.until_stages(false);
+    s.key(CTRL, Key::Comma);
+    go_to(&mut s, words::PAGE_VIDEO_OUTPUTS);
+    s.click(words::NEW_ROUTE);
+    s.settle();
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| !s.store().workspace().routes.is_empty());
+    let route = s.store().workspace().routes.last().unwrap().name.clone();
+    s.click(&words::edit_named(&route));
+    s.until_stages(true);
+    s.until("the stage's window goes under", |s| {
+        said(s, "stands back for the app's question")
+    });
+    let dialogs = common::all_at(&s, words::CANCEL);
+    s.key(CTRL, Key::Q);
+    s.until("the question", |s| s.shows(strings::QUIT_PLAYING));
+    let own = common::all_at(&s, strings::CANCEL);
+    let own = own.iter().find(|at| !dialogs.contains(at)).unwrap();
+    s.click_at(own.center(), NONE);
+    s.until("one is answered", |s| !s.shows(strings::QUIT_PLAYING));
+    assert!(s.shows(words::ROUTE_TITLE));
+    s.settle();
+    assert_eq!(
+        s.h.state().stages_stand_back(),
+        Some(true),
+        "one is still up"
+    );
+    assert!(!host || !said(&mut s, "covers its display again"));
+    s.click(strings::CANCEL);
+    s.until_stages(false);
+    s.until("the stage's window covers", |s| {
+        said(s, "covers its display again")
+    });
+}

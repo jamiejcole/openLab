@@ -29,6 +29,7 @@ use crate::client::{Doc, DocKey};
 use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Button};
 use crate::ui::files::{self, Wanted};
+use crate::ui::stand_back::Asks;
 use crate::ui::window::{Do, View};
 use crate::ui::{App, Purpose};
 
@@ -496,7 +497,7 @@ fn said(ui: &Ui, rect: Rect, text: &str) {
 /// ticked at first. While it is up the window behind it takes no clicks.
 pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     // Under the sheet: a click anywhere else in the window does nothing.
-    crate::ui::spoken::blocker(ui, "import sheet blocker", whole);
+    crate::ui::spoken::blocker(ui, Asks::Import, whole);
     let look = view.look;
     let Some(mut import) = view.win.settings.import.take() else {
         return;

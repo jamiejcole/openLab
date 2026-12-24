@@ -13337,3 +13337,47 @@ fn whatever_can_be_pressed_has_a_name() {
         .collect();
     assert_eq!(nameless, [""; 0]);
 }
+
+/// A stage covers its whole display over the app's windows: while a question is up the stages stand
+/// back so that it can be seen, and cover again once it is answered.
+#[test]
+fn the_stages_stand_back_while_a_question_is_up_and_cover_again_once_it_is_answered() {
+    let mut s = Screen::workspace();
+    s.until_stages(false);
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.key(CTRL, Key::Q);
+    assert!(s.shows(strings::QUIT_PLAYING));
+    s.until_stages(true);
+    s.click(strings::CANCEL);
+    s.until_stages(false);
+    assert!(s.store().is_playing(), "no cue is stopped for it");
+}
+
+/// A workspace that closes with its question up takes the question with it, and the stages cover.
+#[test]
+fn the_stages_cover_again_when_a_workspace_closes_with_its_question_up() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.until_stages(true);
+    let key = s.window().key;
+    let _closed = s.h.state_mut().client.close(key, true);
+    s.until("it is closed", |s| s.h.state().windows().is_empty());
+    s.until_stages(false);
+}
+
+/// The system's file dialog is a window of its own, which a stage covers too. One left open while
+/// the engine is started anew: the new engine, which knows of no question, is told of it.
+#[test]
+fn a_new_engine_is_told_of_the_file_dialog_that_is_up() {
+    let mut s = Screen::workspace();
+    s.picks.borrow_mut().push_back(std::path::PathBuf::new());
+    s.key(CTRL, Key::O);
+    s.until_stages(true);
+    let old = s.engine_pid();
+    kill_engine(&mut s);
+    s.until("a new engine", |s| s.has_engine_after(old));
+    s.until_stages(true);
+}

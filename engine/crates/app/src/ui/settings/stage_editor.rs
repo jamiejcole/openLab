@@ -31,6 +31,7 @@ use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Button, Segment, Size};
 use crate::ui::files::Wanted;
 use crate::ui::icons;
+use crate::ui::stand_back::Asks;
 use crate::ui::theme::semibold;
 use crate::ui::tool_window::{self, Tool, Which};
 use crate::ui::window::{Do, View};
@@ -450,7 +451,7 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
         editor.drawing.get_or_insert(stage.regions.is_empty());
         draw(ui, view, editor, &stage, whole);
         if editor.resize.is_some() {
-            let behind = crate::ui::spoken::blocker(ui, "resize blocker", whole);
+            let behind = crate::ui::spoken::blocker(ui, Asks::ResizeStage, whole);
             if behind.is_pointer_button_down_on() {
                 resize_stage::to_front(ui.ctx(), view, editor.stage);
             }

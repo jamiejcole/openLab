@@ -441,6 +441,16 @@ impl Screen {
         }
     }
 
+    /// Until the engine has answered that the stages stand back (`back`), or that they cover again.
+    pub fn until_stages(&mut self, back: bool) {
+        let what = if back {
+            "they stand back"
+        } else {
+            "they cover"
+        };
+        self.until(what, |s| s.h.state().stages_stand_back() == Some(back));
+    }
+
     /// Waits a moment for a message; false when none came.
     pub fn wait(&mut self) -> bool {
         if self.woken.recv_timeout(WAIT).is_ok() {
