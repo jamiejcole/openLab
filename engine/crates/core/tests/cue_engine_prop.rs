@@ -4334,9 +4334,11 @@ fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
     for (step, (edit, a, b)) in case.steps.iter().zip(edits) {
         now += step.dt;
         let all = all_ids(&ws);
-        let Some(cue) = all.get(usize::from(*a) % all.len().max(1)).copied() else {
-            history.undo(&mut ws).unwrap();
-            continue;
+        // With every cue deleted the step is an undo, told to the engine as any other, and its
+        // input names a cue that may not be there.
+        let (cue, edit) = match all.get(usize::from(*a) % all.len().max(1)) {
+            Some(cue) => (*cue, *edit),
+            None => (cue_id(1), 8),
         };
         let seconds = f64::from(*b % 40) * 0.05;
         let set = |property| Some(Command::SetCueProperty { id: cue, property });
