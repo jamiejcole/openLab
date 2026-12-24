@@ -12,6 +12,7 @@ use crate::model::{CueId, Workspace};
 use super::list_target::Ask;
 use super::operations::StopHow;
 use super::run::{Phase, Run, Slot, Voice};
+use super::tails::Tail;
 use super::time::{SampleTime, seconds_to_samples};
 use super::types::{Action, StopFade};
 use super::{Ctx, CueEngine};
@@ -273,14 +274,14 @@ impl CueEngine {
         let calm: Vec<CueId> = (tree.into_iter())
             .filter(|id| match self.slots.get(id) {
                 Some(Slot::Active(r)) => !r.panicked,
-                _ => self.tails.values().any(|t| t.cue == *id && !t.fading),
+                _ => (self.panic_tails(|cue| cue == *id).iter()).any(|t| !t.fading),
             })
             .collect();
         self.panic_tree(cue, cx);
         for id in calm {
             let fades = match self.slots.get(&id) {
                 Some(Slot::Active(r)) => r.panicked,
-                _ => self.tails.values().any(|t| t.cue == id && t.fading),
+                _ => (self.panic_tails(|cue| cue == id).iter()).any(|t| t.fading),
             };
             if fades {
                 self.batch_panicked.insert(id);
@@ -306,11 +307,19 @@ impl CueEngine {
             return !below.is_empty() && below.iter().all(|p| *p);
         }
         // Nothing of it runs: what it still sounds of ended runs, all fading out.
-        let mut tails = (self.tails.values())
-            .filter(|t| t.cue == cue || inside.contains(&t.cue))
-            .map(|t| t.fading && !self.batch_panicked.contains(&t.cue))
-            .peekable();
-        tails.peek().is_some() && tails.all(|fades| fades)
+        let tails = self.panic_tails(|c| c == cue || inside.contains(&c));
+        let fades = |t: &&Tail| t.fading && !self.batch_panicked.contains(&t.cue);
+        !tails.is_empty() && tails.iter().all(fades)
+    }
+
+    /// What the cues `of` still sound of runs that have ended, as a press of a cue's panic is judged
+    /// by it: the show's, and only with none of it a preview's, which must not change what the press
+    /// does to the show.
+    fn panic_tails(&self, of: impl Fn(CueId) -> bool) -> Vec<&Tail> {
+        let (previews, show): (Vec<_>, Vec<_>) = (self.tails.values())
+            .filter(|t| of(t.cue))
+            .partition(|t| t.preview);
+        if show.is_empty() { previews } else { show }
     }
 
     /// One cue's own panic (its second-trigger option): the cue and everything in it as in a

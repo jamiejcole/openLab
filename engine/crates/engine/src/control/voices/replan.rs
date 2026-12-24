@@ -363,7 +363,7 @@ fn loaded_at_old_speed(r: &VoiceRec, env: &Env<'_>) -> bool {
     let now = cue_of(env, r.cue).and_then(|c| plan_spec(&c.kind));
     r.speed.is_none()
         && now.is_some_and(|s| s.speed != p.speed)
-        && cue_media(env.ws, r.cue).as_deref() == r.media.as_deref()
+        && cue_media(env, r.cue).as_deref() == r.media.as_deref()
 }
 
 /// The sample a move of playing voice `o` following its cue's edited plan swaps on, planned for

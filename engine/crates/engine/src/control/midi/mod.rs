@@ -24,7 +24,7 @@ use openlab_core::{
 
 use super::fire::Fired;
 use super::inbox::Inbox;
-use super::{Control, DocCx, Engine, notice};
+use super::{Control, Doc, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
 pub use io::{
@@ -278,6 +278,82 @@ fn hex(bytes: &[u8]) -> String {
     format!("{}{more}", shown.join(" "))
 }
 
+impl Doc {
+    /// What a voice message fires in this workspace.
+    fn fired_by(&self, message: &VoiceMessage, controls: &openlab_core::MidiControls) -> Fired {
+        let channel = controls.channel;
+        let mut fired = Fired {
+            controls: controls.actions_for(message),
+            ..Fired::default()
+        };
+        for list in &self.model.ws().cue_lists {
+            let trigger = &list.settings.triggers.midi;
+            if trigger.fires(message, channel) {
+                fired.lists.push(list.id);
+            } else if trigger.released_by(message, channel) && !controls.takes_key_of(message) {
+                fired.released_lists.push(list.id);
+            }
+            each_cue(&list.cues, &mut |cue| {
+                let trigger = &cue.triggers.midi;
+                if trigger.fires(message, channel) {
+                    fired.cues.push(cue.id);
+                } else if trigger.released_by(message, channel) {
+                    fired.released.push(cue.id);
+                }
+            });
+        }
+        fired
+    }
+
+    /// Whether `event` does nothing in this workspace but stop or pause all of it; `None`: nothing
+    /// at all.
+    fn only_stops_by(&self, event: &MidiEvent, overrides: MidiOverrides) -> Option<bool> {
+        let controls = &self.model.ws().settings.midi_controls;
+        match event {
+            MidiEvent::Voice(_) if overrides.voice_input_disabled => None,
+            // A capture takes it.
+            MidiEvent::Voice(_) if self.midi_capture.is_some() => Some(false),
+            MidiEvent::Voice(message) => {
+                let fired = self.fired_by(message, controls);
+                (!fired.is_nothing()).then(|| {
+                    let others = [fired.lists.len(), fired.released_lists.len()];
+                    let cues = [fired.cues.len(), fired.released.len()];
+                    others == [0, 0]
+                        && cues == [0, 0]
+                        && fired.controls.iter().all(super::ahead::control_stops)
+                })
+            }
+            MidiEvent::Msc(_) if overrides.msc_input_disabled => None,
+            // A STOP of a numbered cue keeps its place: an edit can give the number to another.
+            MidiEvent::Msc(message) => controls.hears_msc(message).then(|| {
+                let whole = message.number.is_none() && message.list.is_none();
+                message.command == MscCommand::AllOff
+                    || (whole && message.command == MscCommand::Stop)
+            }),
+            // Timecode, or for the log.
+            MidiEvent::Quarter(_) | MidiEvent::SysEx { .. } => Some(false),
+        }
+    }
+}
+
+impl Control {
+    /// Whether all that `packet` does in any open workspace is to stop or pause it.
+    pub(super) fn midi_only_stops(&self, packet: &Packet) -> bool {
+        let overrides = self.eng.midi.overrides;
+        let mut stops = false;
+        for event in &packet.events {
+            for doc in self.open_docs() {
+                match doc.only_stops_by(event, overrides) {
+                    Some(true) => stops = true,
+                    Some(false) => return false,
+                    None => {}
+                }
+            }
+        }
+        stops
+    }
+}
+
 impl DocCx<'_> {
     /// The list GO and the playhead controls act on: the one whose playhead moved last, else
     /// the main list (the first that is not a cart; a cart has no playhead).
@@ -353,7 +429,6 @@ impl DocCx<'_> {
         controls: &openlab_core::MidiControls,
         source: String,
     ) {
-        let channel = controls.channel;
         // Any channel: a cue's trigger keeps the channel captured, and the controls page says
         // when the message is not on the channel the workspace listens on.
         if self.doc.midi_capture.is_some() {
@@ -365,44 +440,12 @@ impl DocCx<'_> {
             );
             return;
         }
-        let actions = controls.actions_for(message);
-        let mut starts = Vec::new();
-        let mut releases = Vec::new();
-        let mut list_starts = Vec::new();
-        let mut list_releases = Vec::new();
-        for list in &self.doc.model.ws().cue_lists {
-            let trigger = &list.settings.triggers.midi;
-            if trigger.fires(message, channel) {
-                list_starts.push(list.id);
-            } else if trigger.released_by(message, channel) && !controls.takes_key_of(message) {
-                list_releases.push(list.id);
-            }
-            each_cue(&list.cues, &mut |cue| {
-                let trigger = &cue.triggers.midi;
-                if trigger.fires(message, channel) {
-                    starts.push(cue.id);
-                } else if trigger.released_by(message, channel) {
-                    releases.push(cue.id);
-                }
-            });
-        }
-        if actions.is_empty()
-            && starts.is_empty()
-            && releases.is_empty()
-            && list_starts.is_empty()
-            && list_releases.is_empty()
-        {
+        let event = self.doc.fired_by(message, controls);
+        if event.is_nothing() {
             return;
         }
         self.eng.observe_trigger(source, message.to_string());
         let now = self.now();
-        let event = Fired {
-            controls: actions,
-            lists: list_starts,
-            cues: starts,
-            released_lists: list_releases,
-            released: releases,
-        };
         self.fire(event, now);
     }
 
@@ -557,7 +600,7 @@ impl DocCx<'_> {
     /// completes regardless (as a Network cue does).
     pub(super) fn send_midi(&mut self, cue: CueId, patch: MidiPatchId, bytes: Vec<u8>) {
         let ws = self.doc.model.ws();
-        let kind = match ws.find_cue(cue).map(|c| &c.kind) {
+        let kind = match self.doc.cue(cue).map(|c| &c.kind) {
             Some(CueKind::Midi { message, .. }) => message.message_type,
             _ => MidiMessageType::Voice,
         };

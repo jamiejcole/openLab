@@ -154,10 +154,11 @@ impl CueEngine {
         let Some(new) = new else {
             return cx.warn(EngineWarning::NoTarget { cue: by });
         };
-        let (Some(by_model), Some(target_model)) = (ws.find_cue(by), ws.find_cue(target)) else {
+        let (Some(by_model), Some(target_model)) = (self.cue_in(ws, by), self.cue_in(ws, target))
+        else {
             return;
         };
-        let Some(new_model) = ws.target(new) else {
+        let Some(new_model) = self.target_in(ws, new) else {
             return cx.warn(EngineWarning::TargetMissing {
                 cue: by,
                 target: new,
@@ -218,7 +219,7 @@ impl CueEngine {
     }
 
     fn set_armed(&mut self, target: CueId, armed: bool, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(target) else {
+        let Some(model) = self.cue_in(cx.ws, target) else {
             return;
         };
         if self.is_armed(model) == armed {
@@ -241,7 +242,7 @@ impl CueEngine {
 
     /// GoTo cue `by`, in the show or auditioned, moves `list`'s playhead.
     pub(super) fn note_go_to(&mut self, by: CueId, list: CueListId, ws: &Workspace) {
-        let from = self.place_of(ws, by).and_then(|p| ws.cue_lists.get(p.0));
+        let from = self.list_at(ws, by).and_then(|at| ws.cue_lists.get(at));
         self.moved_by
             .entry(list)
             .or_insert(PlayheadMove::GoTo(from.map(|l| l.id)));
@@ -250,8 +251,11 @@ impl CueEngine {
     /// GoTo: the playhead of the target's list moves to the target; nothing starts.
     fn go_to(&mut self, by: CueId, target: CueId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let list = (self.place_of(ws, target)).and_then(|p| ws.cue_lists.get(p.0));
-        let Some(list) = list.map(|l| l.id) else {
+        let Some(list) = self
+            .list_at(ws, target)
+            .and_then(|at| ws.cue_lists.get(at))
+            .map(|l| l.id)
+        else {
             return;
         };
         if let Some(side) = &mut self.side {
@@ -395,7 +399,7 @@ impl CueEngine {
         (go, end): (SampleTime, SampleTime),
         rate: Option<f64>,
     ) -> Option<SampleTime> {
-        let kind = &ws.find_cue(cue)?.kind;
+        let kind = &self.cue_in(ws, cue)?.kind;
         let (from, to, slices, last) = match kind {
             CueKind::Audio {
                 start_time,
@@ -475,7 +479,7 @@ impl CueEngine {
             stop,
             mode,
         } = order;
-        let Some(model) = cx.ws.find_cue(target) else {
+        let Some(model) = self.cue_in(cx.ws, target) else {
             return;
         };
         let ignored = EngineWarning::DevampIgnored { cue: target };

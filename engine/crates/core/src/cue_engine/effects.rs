@@ -145,22 +145,23 @@ impl CueEngine {
         let edit = level::edit_frames(self.config.sample_rate().get());
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in self.slots.iter_mut() {
+        let mut walk = self.slots.walk(|_, run| run.has_voice());
+        while let Some((id, slot)) = walk.next() {
             let Slot::Active(run) = slot else { continue };
             if !matches!(run.voice, Voice::Started { .. }) || run.is_broken() {
                 continue;
             }
             let cue = if duplicates {
-                ws.find_cue(*id)
+                ws.find_cue(id)
             } else {
-                tree.locate(ws, *id)
+                tree.locate(ws, id)
             };
             for list in Medium::ALL {
                 // A cue that holds none has no list to follow (its kind was changed).
                 if let Some(now) = cue.and_then(|c| c.kind.own_effects(list))
                     && run.effects.list(list) != now
                 {
-                    follow_list(*id, run, (list, now), edit, ended, cx);
+                    follow_list(id, run, (list, now), edit, ended, cx);
                 }
             }
         }

@@ -140,7 +140,7 @@ impl CueEngine {
         new.pre_wait_total = pre_wait_total;
         new.voice = voice;
         new.started = at;
-        new.started_in = self.groups_of(cx.ws, cue).first().copied();
+        new.started_in = self.parent_of(cx.ws, cue);
         // A statically broken cue does not start, but keeps its timing as a disarmed cue does,
         // so its auto-continue fires on schedule (user decision).
         let route = self.take_route(cue, voice, route);
@@ -199,7 +199,7 @@ impl CueEngine {
     /// A list set to auto-load does so for whichever cue it is.
     pub(super) fn auto_load_at_playhead(&mut self, list: CueListId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(next) = self.playhead(list).and_then(|id| ws.find_cue(id)) else {
+        let Some(next) = self.playhead(list).and_then(|id| self.cue_in(ws, id)) else {
             return;
         };
         let whole_list = (ws.cue_lists.iter()).any(|l| l.id == list && l.settings.auto_load);

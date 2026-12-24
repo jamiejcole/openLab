@@ -21,6 +21,16 @@ pub(super) struct Fired {
     pub released: Vec<CueId>,
 }
 
+impl Fired {
+    pub fn is_nothing(&self) -> bool {
+        self.controls.is_empty()
+            && self.lists.is_empty()
+            && self.cues.is_empty()
+            && self.released_lists.is_empty()
+            && self.released.is_empty()
+    }
+}
+
 impl DocCx<'_> {
     /// Carries out one event.
     pub(super) fn fire(&mut self, event: Fired, now: SampleTime) {

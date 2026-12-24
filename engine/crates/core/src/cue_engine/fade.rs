@@ -44,7 +44,7 @@ impl CueEngine {
             effects,
             picture_effects,
             ..
-        }) = ws.find_cue(cue).map(|c| &c.kind)
+        }) = self.cue_in(ws, cue).map(|c| &c.kind)
         else {
             return;
         };
@@ -87,8 +87,8 @@ impl CueEngine {
             };
         }
         // Aimed at an output patch: its levels move, no cue's.
-        if ws
-            .find_cue(cue)
+        if self
+            .cue_in(ws, cue)
             .is_some_and(|c| c.kind.target_type() == TargetType::Patch)
         {
             // Told to leave the patches alone, an audition runs out its time and moves none.

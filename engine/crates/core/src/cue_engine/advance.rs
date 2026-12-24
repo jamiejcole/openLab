@@ -5,7 +5,6 @@
 
 use crate::cue::{ContinueMode, CueKind};
 use crate::model::{CueId, Workspace};
-use crate::tree;
 
 use super::run::{self, Exit, Phase, Slot, Voice};
 use super::time::SampleTime;
@@ -56,22 +55,9 @@ impl CueEngine {
     }
 
     fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
-        if self.slots.quiet_until.is_some_and(|until| until > horizon) {
-            return None;
-        }
-        let next = self
-            .slots
-            .iter()
-            .filter_map(|(id, slot)| match slot {
-                Slot::Active(run) => run.next_deadline().map(|d| (d, run.seq, *id)),
-                Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
-            })
-            .min();
-        let due = next.filter(|(d, ..)| *d <= horizon);
-        if due.is_none() {
-            self.slots.quiet_until = Some(next.map_or(SampleTime::MAX, |(d, ..)| d));
-        }
-        due.map(|(d, _, id)| (id, d))
+        let next = self.slots.due();
+        next.filter(|(at, _)| *at <= horizon)
+            .map(|(at, id)| (id, at))
     }
 
     /// Whether the deadline of `cue` on `at` is a Network cue's next message (before its action
@@ -409,9 +395,8 @@ impl CueEngine {
         if !self.chains_siblings(cx.ws, cue) {
             return;
         }
-        if cx
-            .ws
-            .find_cue(cue)
+        if self
+            .cue_in(cx.ws, cue)
             .is_some_and(|c| matches!(c.kind, CueKind::Group { .. }))
         {
             self.continued.insert(cue);
@@ -424,11 +409,8 @@ impl CueEngine {
     /// The cue after `cue` among its siblings, passing over skipped ones (disarmed with "skip
     /// if disarmed": as if they were not there).
     pub(super) fn next_sibling(&self, ws: &Workspace, cue: CueId) -> Option<CueId> {
-        let path = tree::find_path(ws, cue)?;
-        let (parents, index) = path.split()?;
-        tree::container(ws, path.list, parents)?
+        self.after(ws, cue)?
             .iter()
-            .skip(index.checked_add(1)?)
             .find(|c| !self.is_skipped(c))
             .map(|c| c.id)
     }

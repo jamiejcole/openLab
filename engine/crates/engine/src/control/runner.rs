@@ -7,10 +7,11 @@
 //! every open doc ([`Control::tick`]) and the next wait is the shortest any doc asks for
 //! ([`Control::wait_hint`]), so a doc with a deadline near is never held up by an idle one.
 //!
-//! Every message is carried out in the order it came, whoever sent it; none goes ahead of another
-//! and none is left out for one that came after it. What has arrived is handled before the tick, so
-//! a burst costs one tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back
-//! the deadlines of any doc. The rest waits for the next wake, which comes at once.
+//! Messages are carried out in the order they came, whoever sent them, and none is left out for one
+//! that came after it; only a stop goes ahead of others' edits of cues right before it that cannot
+//! change what it stops (`ahead`). What has arrived is handled before the tick, so a burst costs one
+//! tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of
+//! any doc. The rest waits for the next wake, which comes at once.
 //!
 //! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
 //! sounding: what sounds and shows then is hushed ([`Control::hush`]), once for each show however many
@@ -19,11 +20,11 @@
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
+use super::ahead::Line;
 use super::hush::Hushed;
 use super::{Control, Flow, Inbox, MAX_WAIT};
 
@@ -113,9 +114,6 @@ pub fn run_clocked(
     control.shutdown();
 }
 
-/// The messages that have arrived, each with its stops that were hushed as it did.
-type Line = VecDeque<(Inbox, Hushed)>;
-
 /// Handles what is in line and what arrives meanwhile, in order, until nothing is left or
 /// [`MAX_WAIT`] has gone by.
 fn handle_arrived(
@@ -126,7 +124,7 @@ fn handle_arrived(
 ) -> Flow {
     let began = clock();
     take_in(line, control, inbox);
-    while let Some((msg, hushed)) = line.pop_front() {
+    while let Some((msg, hushed)) = control.take_next(line) {
         if control.handle_hushed(msg, hushed) == Flow::Shutdown {
             return Flow::Shutdown;
         }
