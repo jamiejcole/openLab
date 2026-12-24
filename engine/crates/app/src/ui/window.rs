@@ -482,6 +482,8 @@ impl Window {
             self.followed = playhead;
         } else if !self.playhead_asked.contains_key(&self.list)
             && !held
+            // The playhead goes where the choice just made does, whatever it was asked before.
+            && !chose
             && playhead != self.followed
         {
             if locked {

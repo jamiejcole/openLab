@@ -5846,6 +5846,90 @@ fn cut_and_delete_take_the_cue_clicked_last_while_the_playheads_news_is_late() {
     }
 }
 
+/// GO, then a click on the cue it fired before the playhead's move is heard of: the cue still shows
+/// standing by, and it is what stands by in the end.
+#[test]
+fn a_click_on_the_cue_just_fired_has_it_stand_by_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0, 30.0]);
+    let list = s.window().list;
+    let first = s.row("1 \u{b7} cue 1").center();
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().playhead(list), Some(cue_id(1)), "not heard yet");
+    s.click_at(first, NONE);
+    s.settle();
+    std::fs::remove_file(&news).unwrap();
+    s.until("it plays", |s| playing(s, cue_id(1)));
+    while s.wait() {
+        s.frame();
+    }
+    assert_eq!(s.store().playhead(list), Some(cue_id(1)));
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"]);
+}
+
+/// A cue is clicked, and a cue added, a paste and a group made at once, before the news of the
+/// click: what is made is chosen and stays so as all of it comes, and Delete takes that and not the
+/// cue clicked.
+#[test]
+fn a_cue_made_right_after_a_click_stays_chosen_as_the_clicks_news_comes() {
+    for made_by in ["add", "paste", "group"] {
+        let dir = tempfile::tempdir().unwrap();
+        let news = dir.path().join("news");
+        let mut launch = common::launch(dir.path());
+        launch.arguments.push("--virtual-news".into());
+        launch.arguments.push(news.to_str().unwrap().into());
+        let mut s = Screen::starting(launch, Look::default(), dir);
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        s.add_waits(&[1.0, 2.0, 3.0]);
+        s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+        s.settle();
+        s.copy();
+        let list = s.window().list;
+        s.until("it stands by", |s| {
+            s.store().playhead(list) == Some(cue_id(2))
+        });
+
+        std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+        s.click_at(s.row("3 \u{b7} cue 3").center(), NONE);
+        s.settle();
+        match made_by {
+            "add" => s.key_unanswered(CTRL, Key::Num2),
+            "paste" => s.h.event(egui::Event::Paste(s.clipboard.clone())),
+            _ => s.key_unanswered(CTRL, Key::Num0),
+        }
+        s.frame();
+        assert_eq!(s.store().playhead(list), Some(cue_id(2)), "not heard yet");
+        std::fs::remove_file(&news).unwrap();
+        // No frame between: the click's news and what was made are taken in as one.
+        while s.wait() {}
+        let old = [1, 2, 3].map(cue_id);
+        let ids = |s: &Screen| -> Vec<_> { s.store().workspace().cues().map(|c| c.id).collect() };
+        s.until("it is made", |s| ids(s).len() == 4);
+        s.settle();
+        let made = ids(&s).into_iter().find(|id| !old.contains(id)).unwrap();
+        assert_eq!(
+            s.window().selection.in_order(s.store()),
+            [made],
+            "{made_by}"
+        );
+        s.until("it stands by", |s| s.store().playhead(list) == Some(made));
+        assert_eq!(s.window().selection.in_order(s.store()), [made]);
+        s.key(NONE, Key::Delete);
+        s.until("it is gone", |s| !ids(s).contains(&made));
+        // A group's cues stay when it goes.
+        assert_eq!(ids(&s), old, "{made_by}");
+    }
+}
+
 /// Cut, Paste moves a cue and it keeps its timecode trigger; a second Paste, a Copy's Paste, and
 /// a Paste after the Cut was Undone are copies whose trigger is off, so no frame has two cues.
 #[test]
