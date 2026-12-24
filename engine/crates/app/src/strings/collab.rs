@@ -83,6 +83,13 @@ pub fn strip(host: &str, state: Option<&RemoteShowState>) -> String {
     }
 }
 
+/// The strip's tooltip: what it says whole, the address, and what Esc does here.
+pub fn strip_tip(state: &str, address: &str) -> String {
+    format!(
+        "{state}\n{address}\nEsc in this window stops this show, if this computer has Control, and every show open on this computer."
+    )
+}
+
 /// The rights in force, for the footer.
 pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str {
     let Some(state) = state.filter(|s| s.link == RemoteLink::Connected) else {

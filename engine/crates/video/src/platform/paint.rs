@@ -139,11 +139,21 @@ pub fn hap_texture(variant: Variant) -> (TextureFormat, Colour) {
     }
 }
 
-/// Where a cue's picture comes from when a stage is drawn: its texture, pixel size and how the
-/// texture holds its colour at the picture's position, or `None` (not drawn; the source has
-/// noted why). An error: there is no room for its texture now, and it is asked again once there
-/// may be. Asked with `true`, there will be none: the picture is over, which the source notes.
-pub type Pictures<'a, T> = dyn FnMut(&CuePicture, bool) -> Asked<T> + 'a;
+/// Where cues' pictures come from as stages are drawn. It knows every one there is, on whatever
+/// display or none, and whose each is.
+pub trait Pictures<T> {
+    /// `cue`'s texture, pixel size and how the texture holds its colour at the picture's
+    /// position, or `None` (not drawn; the source has noted why). An error: there is no room for
+    /// its texture now, and it is asked again once there may be. Asked for the `last` time,
+    /// there will be none: the picture is over, which the source notes.
+    fn drawn(&mut self, cue: &CuePicture, last: bool) -> Asked<T>;
+    /// Whether the picture is not over.
+    fn is_up(&self, picture: u64) -> bool;
+    /// The auditions' pictures that hold graphics memory, those drawn nowhere too.
+    fn guests_holding(&mut self) -> Vec<u64>;
+    /// Ends a picture that is up, for want of graphics memory.
+    fn end(&mut self, picture: u64, why: &str);
+}
 
 /// The bytes of the shader's `Quad`.
 #[repr(C)]
@@ -431,6 +441,12 @@ const MAX_WARP_DRAW_PIXELS: u64 = 1 << 25;
 /// it the oldest not used by the draw going on are dropped.
 const MAX_WARP_KEPT_PIXELS: u64 = 1 << 26;
 
+/// Why a cue is blended as Normal past those bounds.
+const TOO_MUCH_BLENDED: &str = "the blended pictures need too much graphics memory";
+
+/// Why an audition is over for the show.
+const TAKEN_BACK: &str = "the show's pictures need the graphics memory it holds";
+
 /// How one layer is drawn on a target.
 struct Room {
     /// Where its region lands.
@@ -442,6 +458,8 @@ struct Room {
     extra: bool,
     /// A cue on it blends with what is below: it needs a second texture of that size.
     blends: bool,
+    /// The show would not need the first of them without its auditions, or the second.
+    guests: [bool; 2],
 }
 
 /// A layer whose own texture is drawn through triangles: warped, edge blended or masked.
@@ -460,15 +478,18 @@ pub enum Looks {
     Unblended,
     /// All but the blend modes of auditions: there is no room for those.
     ShowsBlended,
+    /// All but those of auditions on the show's stages: they would take from its pictures' size.
+    Uncrowded,
     All,
 }
 
 impl Looks {
-    /// Whether `cue` is blended with what is below it.
-    fn blend(self, cue: &CuePicture) -> bool {
+    /// Whether `cue` is blended with what is below it on `layer`.
+    fn blend(self, layer: &Layer, cue: &CuePicture) -> bool {
         let may = match self {
             Self::Plain | Self::Unblended => false,
             Self::ShowsBlended => !cue.guest,
+            Self::Uncrowded => !cue.guest || layer.guest,
             Self::All => true,
         };
         may && cue.look.blends()
@@ -476,11 +497,11 @@ impl Looks {
 }
 
 /// How each of `layers` is drawn on a target of `size`, with the cues that `looks` blends.
-fn rooms(layers: &[Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
+fn rooms(layers: &[&Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
     let mut rooms: Vec<Room> = (layers.iter())
         .map(|layer| {
             let clip = scissor(lands_ndc(&layer.place, size), size);
-            let blends = !clip.is_empty() && layer.cues.iter().any(|c| looks.blend(c));
+            let blends = !clip.is_empty() && layer.cues.iter().any(|c| looks.blend(layer, c));
             let own = if is_meshed(layer) {
                 Some(warp_target_size(&layer.place, size))
             } else if blends {
@@ -495,19 +516,27 @@ fn rooms(layers: &[Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
                 own,
                 extra: false,
                 blends,
+                guests: [layer.guest; 2],
             }
         })
         .collect();
-    let of = |r: &Room| [r.own, r.own.filter(|_| r.blends)];
-    let mut sizes: Vec<(u32, u32)> = rooms.iter().flat_map(of).flatten().collect();
-    fit_warp_targets(&mut sizes);
-    let mut fitted = sizes.into_iter();
-    for room in &mut rooms {
-        let [own, below] = of(room);
-        room.own = own.and_then(|_| fitted.next());
-        // The second of a pair is the first's size.
-        if below.is_some() {
-            fitted.next();
+    // The auditions' stages last, in what those of the show leave of the bound.
+    let mut left = MAX_WARP_DRAW_PIXELS;
+    for auditions in [false, true] {
+        let fitted = || (layers.iter()).map(move |l| l.guest == auditions);
+        let of = |r: &Room| [r.own, r.own.filter(|_| r.blends)];
+        let theirs = rooms.iter().zip(fitted()).filter(|(_, fits)| *fits);
+        let mut sizes: Vec<(u32, u32)> = theirs.flat_map(|(r, _)| of(r)).flatten().collect();
+        fit_warp_targets(&mut sizes, left);
+        left = left.saturating_sub(sizes.iter().map(|&(w, h)| pixels(w, h)).sum());
+        let mut sizes = sizes.into_iter();
+        for (room, _) in (rooms.iter_mut().zip(fitted())).filter(|(_, fits)| *fits) {
+            let [own, below] = of(room);
+            room.own = own.and_then(|_| sizes.next());
+            // The second of a pair is the first's size.
+            if below.is_some() {
+                sizes.next();
+            }
         }
     }
     if rooms.iter().any(|r| r.blends) {
@@ -516,7 +545,29 @@ fn rooms(layers: &[Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
             room.extra = room.own != without.own;
         }
     }
+    if matches!(looks, Looks::All | Looks::Uncrowded) && rooms.iter().any(|r| r.blends) {
+        let shows = self::rooms(layers, size, Looks::ShowsBlended);
+        for ((room, shows), layer) in rooms.iter_mut().zip(shows).zip(layers) {
+            let guests = [room.own != shows.own, !shows.blends];
+            room.guests = guests.map(|theirs| layer.guest || theirs);
+        }
+    }
     rooms
+}
+
+/// Whether the blend modes of auditions on the show's own stages would have a picture of the show
+/// drawn smaller on a target of `size` than it is without them.
+fn guests_crowd(layers: &[&Layer], size: (u32, u32)) -> bool {
+    let blending = |l: &Layer| l.cues.iter().any(|c| c.guest && Looks::All.blend(l, c));
+    if !layers.iter().any(|l| !l.guest && blending(l)) {
+        return false;
+    }
+    let drawn = |looks| {
+        let rooms = rooms(layers, size, looks).into_iter();
+        rooms.map(|r| (r.own).unwrap_or((r.clip.width as u32, r.clip.height as u32)))
+    };
+    let sizes = drawn(Looks::All).zip(drawn(Looks::ShowsBlended));
+    (layers.iter().zip(sizes)).any(|(l, (with, without))| !l.guest && with != without)
 }
 
 /// Where a layer's quads go: placed by `place` on a target of `size`, of which only the part
@@ -580,13 +631,13 @@ fn warp_target_size(place: &Placement, (w, h): (u32, u32)) -> (u32, u32) {
 }
 
 /// `sizes` (one draw's warp textures) each made smaller in the same proportion when together
-/// they hold more than [`MAX_WARP_DRAW_PIXELS`].
-fn fit_warp_targets(sizes: &mut [(u32, u32)]) {
+/// they hold more than `most` pixels.
+fn fit_warp_targets(sizes: &mut [(u32, u32)], most: u64) {
     let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
-    if total <= MAX_WARP_DRAW_PIXELS {
+    if total <= most {
         return;
     }
-    let scale = (MAX_WARP_DRAW_PIXELS as f64 / total as f64).sqrt();
+    let scale = (most as f64 / total as f64).sqrt();
     for (w, h) in sizes.iter_mut() {
         *w = ((f64::from(*w) * scale).floor() as u32).max(1);
         *h = ((f64::from(*h) * scale).floor() as u32).max(1);
@@ -598,14 +649,16 @@ fn pixels(w: u32, h: u32) -> u64 {
 }
 
 /// Which of the `kept` textures to drop (the oldest not used by the draw going on) while those
-/// kept for more than blending hold more than [`MAX_WARP_KEPT_PIXELS`]; `None` when they fit.
+/// kept for more than blending hold more than [`MAX_WARP_KEPT_PIXELS`], one of an audition's
+/// before any of the show's; `None` when they fit.
 fn spare_warp_target<T>(kept: &[Kept<T>]) -> Option<usize> {
-    let lasting = kept.iter().filter(|k| k.extra.is_none());
+    let lasting = kept.iter().filter(|k| !k.extra);
     let total: u64 = lasting.map(|k| pixels(k.size.0, k.size.1)).sum();
     if total <= MAX_WARP_KEPT_PIXELS {
         return None;
     }
-    (kept.iter()).position(|k| k.extra.is_none() && !k.used)
+    let spare = |k: &Kept<T>| !k.extra && !k.used;
+    (kept.iter().position(|k| k.guest && spare(k))).or_else(|| kept.iter().position(spare))
 }
 
 /// A warped region's triangles placed on a target of `size` by `place`, in normalised device
@@ -683,10 +736,24 @@ pub struct Kept<T> {
     texture: T,
     /// The plan being made draws with it.
     used: bool,
-    /// Kept only for blending: the target that last blended with it. `None`: the same layers
-    /// need it whatever their cues' modes. Neither kind is ever taken for the other, so what a
-    /// show without blend modes keeps is there whether its cues blend or not.
-    extra: Option<u64>,
+    /// The target that last drew with it.
+    user: u64,
+    /// Kept only for blending; if not, the same layers need it whatever their cues' modes.
+    /// Neither kind is ever taken for the other, so what a show without blend modes keeps is
+    /// there whether its cues blend or not.
+    pub extra: bool,
+    /// The show would not need it without its auditions. The show takes one of theirs where it
+    /// can; none of the show's is ever taken for them.
+    pub guest: bool,
+}
+
+/// A stage's mask as a texture.
+struct KeptMask<T> {
+    stage: StageId,
+    generation: u64,
+    texture: T,
+    /// Only layers there for auditions were drawn with it.
+    guest: bool,
 }
 
 /// The texture of its own a layer is drawn into, its size, and the one for the copies of what is
@@ -709,10 +776,14 @@ enum Fits {
 /// What is known of a target drawn on.
 #[derive(Default)]
 struct Target {
-    /// The pictures it blends, or would, and whether some are the show's and some auditions'.
+    /// The pictures it blends, or would, and whether some are auditions'.
     blends: Vec<u64>,
-    shows: bool,
     guests: bool,
+    /// The auditions on layers there for them alone.
+    tried: Vec<u64>,
+    /// Some were let go for the show since its last plan that was made: draws under way may hold
+    /// their textures.
+    freed: bool,
     fits: Fits,
 }
 
@@ -729,36 +800,35 @@ fn target_key(target: impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// Which pictures with no room for their own texture are over.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Over {
-    None,
-    /// Auditioned ones.
-    Guests,
-    All,
-}
-
-impl Over {
-    fn takes(self, cue: &CuePicture) -> bool {
-        self == Self::All || (self == Self::Guests && cue.guest)
-    }
-}
-
-/// What a plan could not be made for want of.
+/// What a plan could not be made for want of. No conversion makes one of a graphics device's
+/// error, so whatever makes a texture has to say whose it is.
 struct Missing {
     /// It is a cue's picture's own texture.
     picture: bool,
-    /// That cue is auditioned.
-    guest: bool,
+    /// The auditions that alone need it; none: the show does.
+    guests: Vec<u64>,
+    /// Blending would go past its own bound: other memory let go makes no room.
+    bound: bool,
     why: String,
 }
 
-impl From<String> for Missing {
-    fn from(why: String) -> Self {
+impl Missing {
+    /// A texture the show needs, whatever is auditioned beside it.
+    fn of_show(why: String) -> Self {
         Self {
             picture: false,
-            guest: false,
+            guests: Vec::new(),
+            bound: false,
             why,
+        }
+    }
+
+    /// One drawn with for `layer`: its auditions' alone if `guest`.
+    fn of_layer(layer: &Layer, guest: bool, why: String) -> Self {
+        let guests = layer.cues.iter().filter(|c| guest && c.guest);
+        Self {
+            guests: guests.map(|c| c.picture).collect(),
+            ..Self::of_show(why)
         }
     }
 }
@@ -774,7 +844,7 @@ pub struct Painter<G: Graphics> {
     /// One white grey pixel: the mask of a stage without one.
     unmasked: G::Texture,
     /// Each stage's mask drawn lately, by its generation, oldest first.
-    masks: Vec<(StageId, u64, G::Texture)>,
+    masks: Vec<KeptMask<G::Texture>>,
     /// Textures layers were drawn into lately, oldest first (at most [`MAX_WARP_KEPT_PIXELS`]
     /// together, past those one draw uses, and as much again of those only blending needs).
     pub warp_targets: Vec<Kept<G::Texture>>,
@@ -877,7 +947,7 @@ impl<G: Graphics> Painter<G> {
             }
             None => {}
         }
-        self.drop_extra(|user, _| user == key);
+        self.drop_kept(|k| k.user == key && (k.extra || k.guest));
     }
 
     pub fn device(&self) -> &G {
@@ -901,9 +971,9 @@ impl<G: Graphics> Painter<G> {
 
     /// Notes that the cues of `layers` with a blend mode that `looks` leaves out are drawn without
     /// it.
-    fn note_unblended(&mut self, layers: &[Layer], looks: Looks, why: &str) {
-        let cues = layers.iter().flat_map(|l| &l.cues);
-        for cue in cues.filter(|c| c.look.blends() && !looks.blend(c)) {
+    fn note_unblended(&mut self, layers: &[&Layer], looks: Looks, why: &str) {
+        let cues = (layers.iter()).flat_map(|l| l.cues.iter().map(move |c| (l, c)));
+        for (_, cue) in cues.filter(|(l, c)| c.look.blends() && !looks.blend(l, c)) {
             if self.unblended.iter().any(|(id, _)| *id == cue.picture) {
                 continue;
             }
@@ -930,25 +1000,30 @@ impl<G: Graphics> Painter<G> {
     /// for the draws that may hold what was let go ([`Painter::may_fit_next`]); one with none to
     /// wait for fails as it would had no cue a blend mode.
     ///
-    /// Before any of that, auditions give way: the first texture there is no room for turns off
-    /// their blending alone, on every target, tried again when the show's is; and one of an
-    /// auditioned picture's own is over without a blend of the show's given up for it. Draws that
-    /// may hold what they let go are waited for first.
+    /// Before any of that, auditions give way. The first texture there is no room for turns off
+    /// their blending alone, on every target, tried again when the show's is. Then one that only
+    /// auditions need ([`Missing::guests`]) ends those, and one the show needs ends every audition
+    /// that holds any, wherever it is. Draws that may hold what they let go are waited for first.
+    /// Nor do they make a picture of the show smaller: their own layers are fitted into what the
+    /// show's leave of the draw's bound, and on a layer of the show's they are blended as Normal
+    /// where their blending would.
     pub fn plan(
         &mut self,
         size: (u32, u32),
         layers: &[Layer],
         guides: &[Guide],
         effects: bool,
-        pictures: &mut Pictures<'_, G::Texture>,
+        pictures: &mut dyn Pictures<G::Texture>,
     ) -> Result<Plan<G::Texture>, String> {
         let all = if effects { Looks::All } else { Looks::Plain };
-        let cues = layers.iter().flat_map(|l| &l.cues);
-        let blending: Vec<&CuePicture> = cues.filter(|c| all.blend(c)).collect();
+        let cues = (layers.iter()).flat_map(|l| l.cues.iter().map(move |c| (l, c)));
+        let blending: Vec<&CuePicture> =
+            (cues.filter(|(l, c)| all.blend(l, c)).map(|(_, c)| c)).collect();
         let blends: Vec<u64> = blending.iter().map(|c| c.picture).collect();
         let target = self.targets.entry(self.target).or_default();
         target.guests = blending.iter().any(|c| c.guest);
-        target.shows = blending.iter().any(|c| !c.guest);
+        let theirs = layers.iter().filter(|l| l.guest).flat_map(|l| &l.cues);
+        target.tried = theirs.map(|c| c.picture).collect();
         if target.blends != blends {
             target.blends = blends;
             self.again = true;
@@ -961,59 +1036,102 @@ impl<G: Graphics> Painter<G> {
             (self.off, self.guests_off) = (None, None);
             self.again = false;
         }
-        let mut over = Over::None;
+        let (mut last, mut ended) = (false, false);
         loop {
+            // One there for auditions that are over goes with them.
+            let there = |l: &&Layer| !l.guest || l.cues.iter().any(|c| pictures.is_up(c.picture));
+            let layers: Vec<&Layer> = layers.iter().filter(there).collect();
+            let crowded = effects && guests_crowd(&layers, size);
             let looks = match (all, &self.off, &self.guests_off) {
                 (Looks::Plain, ..) => all,
                 (_, Some(_), _) => Looks::Unblended,
                 (_, None, Some(_)) => Looks::ShowsBlended,
+                (_, None, None) if crowded => Looks::Uncrowded,
                 (_, None, None) => Looks::All,
             };
-            if let Some(why) =
-                (self.off.clone().or_else(|| self.guests_off.clone())).filter(|_| effects)
-            {
-                self.note_unblended(layers, looks, &why);
+            let why = self.off.as_ref().or(self.guests_off.as_ref()).cloned();
+            let why = why.or_else(|| crowded.then(|| TOO_MUCH_BLENDED.to_owned()));
+            if let Some(why) = why.filter(|_| effects) {
+                self.note_unblended(&layers, looks, &why);
             }
-            let missing = match self.try_plan(size, layers, guides, looks, over, pictures) {
+            let missing = match self.try_plan(size, &layers, guides, looks, last, pictures) {
                 Ok(plan) => {
                     self.set_fits(Fits::Yes);
-                    // What it blended with before and no longer does.
+                    self.targets.entry(self.target).or_default().freed = false;
+                    // What it blended or auditioned with before and no longer does.
                     let target = self.target;
-                    self.drop_extra(|user, used| user == target && !used);
+                    let off = self.guests_off.is_some();
+                    self.drop_kept(|k| {
+                        let unused = k.user == target && !k.used && (k.extra || k.guest);
+                        unused || off && k.extra && k.guest
+                    });
                     return Ok(plan);
                 }
                 Err(missing) => missing,
             };
             let blended = self.targets.values().any(|t| !t.blends.is_empty())
-                || self.warp_targets.iter().any(|k| k.extra.is_some());
+                || self.warp_targets.iter().any(|k| k.extra);
             let kept = self.off.is_none();
+            let freed = self.targets.get(&self.target).is_some_and(|t| t.freed);
+            let theirs = !missing.guests.is_empty();
+            let held = !theirs && !missing.bound && !ended && self.guests_hold(pictures);
             if kept && self.guests_off.is_none() && self.targets.values().any(|t| t.guests) {
+                // What they blended with is the show's to take first.
                 self.guests_off = Some(missing.why);
-                // Theirs alone go: what the show blends with is kept.
-                let shows: Vec<u64> = (self.targets.iter())
-                    .filter(|(_, t)| t.shows)
-                    .map(|(user, _)| *user)
-                    .collect();
-                self.drop_extra(|user, _| !shows.contains(&user));
+            } else if self.guests_off.is_some()
+                && self.warp_targets.iter().any(|k| k.extra && k.guest)
+            {
+                self.drop_kept(|k| k.extra && k.guest);
                 self.device.free();
-            } else if (kept && self.guests_off.is_some() || missing.guest && over == Over::None)
-                && self.waits()
+            } else if (kept && self.guests_off.is_some() || theirs || held || freed) && self.waits()
             {
                 return Err(missing.why);
-            } else if missing.guest && over == Over::None {
-                over = Over::Guests;
+            } else if theirs {
+                if !missing.guests.iter().any(|p| pictures.is_up(*p)) {
+                    return Err(missing.why);
+                }
+                for picture in missing.guests {
+                    pictures.end(picture, &missing.why);
+                }
+                let target = self.target;
+                self.drop_kept(|k| k.guest && k.user == target);
+                self.device.free();
+            } else if held {
+                self.end_guests(pictures);
+                self.device.free();
+                ended = true;
             } else if kept && blended {
                 self.off = Some(missing.why);
-                self.drop_extra(|_, _| true);
+                self.drop_kept(|k| k.extra);
                 self.device.free();
             } else if self.waits() {
                 return Err(missing.why);
-            } else if missing.picture && over != Over::All {
-                over = Over::All;
+            } else if missing.picture && !last {
+                last = true;
             } else {
                 return Err(missing.why);
             }
         }
+    }
+
+    /// Whether auditions hold graphics memory: pictures of theirs, or textures made for them.
+    fn guests_hold(&self, pictures: &mut dyn Pictures<G::Texture>) -> bool {
+        !pictures.guests_holding().is_empty()
+            || self.warp_targets.iter().any(|k| k.guest)
+            || self.masks.iter().any(|m| m.guest)
+    }
+
+    /// Ends every audition that holds graphics memory, on whatever target or none, and those that
+    /// would have a texture made again for their stage: the show needs it.
+    fn end_guests(&mut self, pictures: &mut dyn Pictures<G::Texture>) {
+        let on_own = (self.targets.values_mut()).flat_map(|t| std::mem::take(&mut t.tried));
+        for picture in on_own.chain(pictures.guests_holding()) {
+            pictures.end(picture, TAKEN_BACK);
+        }
+        self.masks.retain(|m| !m.guest);
+        self.drop_kept(|k| k.guest);
+        self.wait_afresh();
+        self.targets.values_mut().for_each(|t| t.freed = true);
     }
 
     /// After a plan failed: whether draws are still under way that were when it first did.
@@ -1034,20 +1152,23 @@ impl<G: Graphics> Painter<G> {
         self.targets.entry(self.target).or_default().fits = fits;
     }
 
-    /// Lets go the textures kept only for blending that `goes` picks by the target that last
-    /// blended with each and whether the plan being made does. Draws under way may hold them, so
-    /// a target that waits does so for those of now, and one that failed waits again.
-    fn drop_extra(&mut self, goes: impl Fn(u64, bool) -> bool) {
+    /// Lets go the kept textures that `goes` picks. Draws under way may hold them, so a target
+    /// that waits does so for those of now, and one that failed waits again.
+    fn drop_kept(&mut self, goes: impl Fn(&Kept<G::Texture>) -> bool) {
         let before = self.warp_targets.len();
-        self.warp_targets
-            .retain(|k| !k.extra.is_some_and(|user| goes(user, k.used)));
+        self.warp_targets.retain(|k| !goes(k));
         if self.warp_targets.len() < before {
-            for t in self.targets.values_mut() {
-                t.fits = match t.fits {
-                    Fits::After(_) => Fits::After(self.draws),
-                    Fits::Yes | Fits::No => Fits::Yes,
-                };
-            }
+            self.wait_afresh();
+        }
+    }
+
+    /// Textures were let go that draws under way may hold.
+    fn wait_afresh(&mut self) {
+        for t in self.targets.values_mut() {
+            t.fits = match t.fits {
+                Fits::After(_) => Fits::After(self.draws),
+                Fits::Yes | Fits::No => Fits::Yes,
+            };
         }
     }
 
@@ -1055,11 +1176,11 @@ impl<G: Graphics> Painter<G> {
     fn try_plan(
         &mut self,
         size: (u32, u32),
-        layers: &[Layer],
+        layers: &[&Layer],
         guides: &[Guide],
         looks: Looks,
-        over: Over,
-        pictures: &mut Pictures<'_, G::Texture>,
+        last: bool,
+        pictures: &mut dyn Pictures<G::Texture>,
     ) -> Result<Plan<G::Texture>, Missing> {
         let mut items = Vec::with_capacity(layers.len());
         // Warped, blended or masked regions, and those with a cue that blends: each drawn into
@@ -1068,7 +1189,7 @@ impl<G: Graphics> Painter<G> {
         let mut passes: Vec<Pass<G::Texture>> = Vec::new();
         let textures = self.layer_textures(layers, size, looks)?;
         for (layer, (clip, own, mask)) in layers.iter().zip(textures) {
-            let pictures = &mut |c: &CuePicture| pictures(c, over.takes(c));
+            let pictures = &mut |c: &CuePicture| pictures.drawn(c, last);
             let place = &layer.place;
             let Some((texture, inner_size, below)) = own else {
                 let canvas = Canvas::whole(place, size, clip);
@@ -1112,7 +1233,8 @@ impl<G: Graphics> Painter<G> {
             let canvas = Canvas::whole(&inner, inner_size, whole);
             self.layer_items(layer, &canvas, looks, below.as_ref(), pictures, &mut inside)?;
             if let Some(shade) = layer.grid {
-                self.grid_items(layer, shade, &inner, inner_size, whole, &mut inside)?;
+                (self.grid_items(layer, shade, &inner, inner_size, whole, &mut inside))
+                    .map_err(Missing::of_show)?;
             }
             let corners = mesh_bytes(mesh, place, size);
             let effect = (layer.blend.is_some() || layer.mask.is_some())
@@ -1133,31 +1255,39 @@ impl<G: Graphics> Painter<G> {
             }
             let place = &layer.place;
             let clip = scissor(lands_ndc(place, size), size);
-            self.grid_items(layer, shade, place, size, clip, &mut items)?;
+            (self.grid_items(layer, shade, place, size, clip, &mut items))
+                .map_err(Missing::of_show)?;
         }
         for guide in guides {
-            self.guide_quads(guide, size, &mut items)?;
+            (self.guide_quads(guide, size, &mut items)).map_err(Missing::of_show)?;
         }
         Ok(Plan { passes, items })
     }
 
-    /// `mask` as a texture, made once per generation.
+    /// `stage`'s `mask` as a texture, made once per generation; `guest`: for a layer there for
+    /// auditions alone.
     fn mask_texture(
         &mut self,
-        stage: StageId,
+        (stage, guest): (StageId, bool),
         mask: &crate::mask::Mask,
     ) -> Result<G::Texture, String> {
-        let is = |(s, g, _): &&(StageId, u64, _)| *s == stage && *g == mask.generation;
-        if let Some((.., t)) = self.masks.iter().find(is) {
-            return Ok(t.clone());
+        let is = |m: &&mut KeptMask<_>| m.stage == stage && m.generation == mask.generation;
+        if let Some(m) = self.masks.iter_mut().find(is) {
+            m.guest &= guest;
+            return Ok(m.texture.clone());
         }
         // A stage's older mask is used no more.
-        self.masks.retain(|(s, ..)| *s != stage);
+        self.masks.retain(|m| m.stage != stage);
         let t = (self.device).grey(mask.width as usize, mask.height as usize, &mask.pixels)?;
         if self.masks.len() >= MAX_MASK_TEXTURES {
             self.masks.remove(0);
         }
-        self.masks.push((stage, mask.generation, t.clone()));
+        self.masks.push(KeptMask {
+            stage,
+            generation: mask.generation,
+            texture: t.clone(),
+            guest,
+        });
         Ok(t)
     }
 
@@ -1166,23 +1296,26 @@ impl<G: Graphics> Painter<G> {
     #[allow(clippy::type_complexity)]
     fn layer_textures(
         &mut self,
-        layers: &[Layer],
+        layers: &[&Layer],
         size: (u32, u32),
         looks: Looks,
-    ) -> Result<Vec<(Clip, Option<Own<G::Texture>>, G::Texture)>, String> {
+    ) -> Result<Vec<(Clip, Option<Own<G::Texture>>, G::Texture)>, Missing> {
         self.warp_targets.iter_mut().for_each(|k| k.used = false);
         let mut textures = Vec::with_capacity(layers.len());
         for (layer, room) in layers.iter().zip(rooms(layers, size, looks)) {
             let own = match room.own {
                 Some(size) => {
-                    let own = self.warp_target(size, room.extra)?;
-                    let below = (room.blends.then(|| self.warp_target(size, true))).transpose()?;
+                    let [first, second] = room.guests;
+                    let own = self.warp_target(layer, size, room.extra, first)?;
+                    let below = (room.blends).then(|| self.warp_target(layer, size, true, second));
+                    let below = below.transpose()?;
                     Some((own, size, below))
                 }
                 None => None,
             };
             let mask = match &layer.mask {
-                Some(m) => self.mask_texture(layer.stage, m)?,
+                Some(m) => (self.mask_texture((layer.stage, layer.guest), m))
+                    .map_err(|why| Missing::of_layer(layer, layer.guest, why))?,
                 None => self.unmasked.clone(),
             };
             textures.push((room.clip, own, mask));
@@ -1190,30 +1323,47 @@ impl<G: Graphics> Painter<G> {
         Ok(textures)
     }
 
-    /// A texture of `size` to draw a layer into, one not yet used by this plan: kept from an
+    /// A texture of `size` to draw `layer` into, one not yet used by this plan: kept from an
     /// earlier frame if one of that size is, else made (the oldest not used dropped while those
     /// kept hold more than [`MAX_WARP_KEPT_PIXELS`]). `extra`: needed only for blending. Those
     /// have the same bound for themselves, and past it no room: every one is in use by some
-    /// target, so one dropped would be made again at the next frame.
-    fn warp_target(&mut self, size: (u32, u32), extra: bool) -> Result<G::Texture, String> {
-        let user = extra.then_some(self.target);
-        let kept = |k: &&mut Kept<_>| k.size == size && !k.used && k.extra.is_some() == extra;
-        if let Some(k) = self.warp_targets.iter_mut().find(kept) {
-            (k.used, k.extra) = (true, user);
+    /// target, so one dropped would be made again at the next frame. `guest`: needed only for
+    /// the layer's auditions.
+    fn warp_target(
+        &mut self,
+        layer: &Layer,
+        size: (u32, u32),
+        extra: bool,
+        guest: bool,
+    ) -> Result<G::Texture, Missing> {
+        let user = self.target;
+        let find = |of_guest: bool| {
+            (self.warp_targets.iter())
+                .position(|k| k.size == size && !k.used && (k.extra, k.guest) == (extra, of_guest))
+        };
+        let at = find(guest).or_else(|| if guest { None } else { find(true) });
+        if let Some(k) = at.and_then(|at| self.warp_targets.get_mut(at)) {
+            (k.used, k.user, k.guest) = (true, user, guest);
             return Ok(k.texture.clone());
         }
-        let held: u64 = (self.warp_targets.iter().filter(|k| k.extra.is_some()))
+        let held: u64 = (self.warp_targets.iter().filter(|k| k.extra))
             .map(|k| pixels(k.size.0, k.size.1))
             .sum();
         if extra && held + pixels(size.0, size.1) > MAX_WARP_KEPT_PIXELS {
-            return Err("the blended pictures need too much graphics memory".into());
+            return Err(Missing {
+                bound: true,
+                ..Missing::of_layer(layer, guest, TOO_MUCH_BLENDED.to_owned())
+            });
         }
-        let texture = self.device.target(size)?;
+        let texture =
+            (self.device.target(size)).map_err(|why| Missing::of_layer(layer, guest, why))?;
         self.warp_targets.push(Kept {
             size,
             texture: texture.clone(),
             used: true,
-            extra: user,
+            user,
+            extra,
+            guest,
         });
         while let Some(at) = spare_warp_target(&self.warp_targets) {
             self.warp_targets.remove(at);
@@ -1242,14 +1392,14 @@ impl<G: Graphics> Painter<G> {
         // Opaque under every cue, so a blend mode always has a colour to blend with.
         items.push(Item::Quad(
             canvas.quad(&whole, 1.0, false, Colour::Premultiplied),
-            self.texture_for(layer.picture)?,
+            self.texture_for(layer.picture).map_err(Missing::of_show)?,
             clip,
         ));
         for cue in &layer.cues {
             let drawn = pictures(cue).map_err(|why| Missing {
                 picture: true,
-                guest: cue.guest,
-                why,
+                guests: cue.guest.then_some(cue.picture).into_iter().collect(),
+                ..Missing::of_show(why)
             })?;
             let Some((texture, picture, colour)) = drawn else {
                 continue;
@@ -1262,7 +1412,7 @@ impl<G: Graphics> Painter<G> {
             let quad = canvas.quad(&quad, opacity, g.smooth, colour);
             let look = match (looks, below) {
                 (Looks::Plain, _) => Chain::default(),
-                (_, Some(_)) if looks.blend(cue) => cue.look,
+                (_, Some(_)) if looks.blend(layer, cue) => cue.look,
                 _ => cue.look.unblended(),
             };
             if look.is_plain() {
@@ -1452,6 +1602,8 @@ mod tests {
     use super::*;
     #[cfg(feature = "test-support")]
     use crate::platform::native::{Gpu, Texture};
+    #[cfg(feature = "test-support")]
+    use crate::platform::pictures::given;
 
     #[test]
     fn a_whole_stage_fits_its_target_keeping_its_shape() {
@@ -1473,6 +1625,7 @@ mod tests {
         use crate::card;
         let mut gpu = Gpu::new().unwrap();
         let layer = |n: u128, picture| Layer {
+            guest: false,
             blend: Default::default(),
             mask: None,
             stage: openlab_core::StageId(uuid::Uuid::from_u128(n)),
@@ -1487,8 +1640,14 @@ mod tests {
         let points = card::barcode_points();
         let read = |gpu: &mut Gpu, layers: &[Layer]| {
             card::read_frame(
-                &gpu.probe((1920, 1080), layers, &[], &points, &mut |_, _| Ok(None))
-                    .unwrap(),
+                &gpu.probe(
+                    (1920, 1080),
+                    layers,
+                    &[],
+                    &points,
+                    &mut given(|_, _| Ok(None)),
+                )
+                .unwrap(),
             )
         };
         let a = layer(1, Picture::TestCard(1));
@@ -1542,12 +1701,12 @@ mod tests {
     fn warp_textures_are_bounded_per_draw_and_kept() {
         let most = openlab_core::stage_link::MAX_LINK_WARPED_REGIONS;
         let mut sizes = vec![(MAX_WARP_TARGET_SIDE, MAX_WARP_TARGET_SIDE); most];
-        fit_warp_targets(&mut sizes);
+        fit_warp_targets(&mut sizes, MAX_WARP_DRAW_PIXELS);
         let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
         assert!(total <= MAX_WARP_DRAW_PIXELS, "{total} pixels");
         assert!(sizes.iter().all(|&(w, h)| w >= 1 && h >= 1 && w == h));
         let mut few = vec![(1920, 1080), (100, 50)];
-        fit_warp_targets(&mut few);
+        fit_warp_targets(&mut few, MAX_WARP_DRAW_PIXELS);
         assert_eq!(
             few,
             [(1920, 1080), (100, 50)],
@@ -1559,7 +1718,7 @@ mod tests {
             let mut sizes: Vec<(u32, u32)> = (0..1 + draw % 40)
                 .map(|i| (4000 + draw * 7 + i, 2000 + i))
                 .collect();
-            fit_warp_targets(&mut sizes);
+            fit_warp_targets(&mut sizes, MAX_WARP_DRAW_PIXELS);
             kept.iter_mut().for_each(|k| k.used = false);
             let drawn = sizes.len();
             for size in sizes {
@@ -1571,7 +1730,9 @@ mod tests {
                     size,
                     texture: (),
                     used: true,
-                    extra: None,
+                    user: 0,
+                    extra: false,
+                    guest: false,
                 });
                 while let Some(at) = spare_warp_target(&kept) {
                     kept.remove(at);
@@ -1598,6 +1759,7 @@ mod tests {
             .triangles(openlab_core::WarpKind::Linear)
             .into();
         let layer = |warp: Option<std::sync::Arc<[WarpVertex]>>| Layer {
+            guest: false,
             blend: None,
             mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -1612,11 +1774,17 @@ mod tests {
         let points = card::barcode_points();
         let target = (960, 540);
         let plain = gpu
-            .probe(target, &[layer(None)], &[], &points, &mut |_, _| Ok(None))
+            .probe(
+                target,
+                &[layer(None)],
+                &[],
+                &points,
+                &mut given(|_, _| Ok(None)),
+            )
             .unwrap();
         let layers = vec![layer(Some(mesh)); 40];
         let warped = gpu
-            .probe(target, &layers, &[], &points, &mut |_, _| Ok(None))
+            .probe(target, &layers, &[], &points, &mut given(|_, _| Ok(None)))
             .unwrap();
         assert_eq!(card::read_frame(&plain), Some(5));
         assert_eq!(card::read_frame(&warped), Some(5));
@@ -1643,6 +1811,7 @@ mod tests {
         let corners = [[0.1, 0.4], [0.9, 0.4], [0.1, 0.9], [0.9, 0.9]];
         let draw = |gpu: &mut Gpu, place: Placement, target: (u32, u32)| {
             let layer = Layer {
+                guest: false,
                 blend: Default::default(),
                 mask: None,
                 stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -1654,7 +1823,7 @@ mod tests {
                 grid: None,
                 warp: None,
             };
-            gpu.probe(target, &[layer], &[], &corners, &mut |_, _| Ok(None))
+            gpu.probe(target, &[layer], &[], &corners, &mut given(|_, _| Ok(None)))
                 .unwrap()
         };
         let place = |region, route, rotation, scaling| Placement {
@@ -1691,6 +1860,7 @@ mod tests {
         );
         let probe = |gpu: &mut Gpu, points: &[[f32; 2]]| {
             let layer = Layer {
+                guest: false,
                 blend: Default::default(),
                 mask: None,
                 stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -1707,8 +1877,14 @@ mod tests {
                 grid: None,
                 warp: None,
             };
-            gpu.probe((1080, 1920), &[layer], &[], points, &mut |_, _| Ok(None))
-                .unwrap()
+            gpu.probe(
+                (1080, 1920),
+                &[layer],
+                &[],
+                points,
+                &mut given(|_, _| Ok(None)),
+            )
+            .unwrap()
         };
         assert_eq!(turned.len(), 4);
         // Below the barcode band (now down the right edge): top left blue, top right red,
@@ -1734,6 +1910,7 @@ mod tests {
         assert_eq!(fit[0], RED);
         let edges = {
             let layer = Layer {
+                guest: false,
                 blend: Default::default(),
                 mask: None,
                 stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -1755,7 +1932,7 @@ mod tests {
                 &[layer],
                 &[],
                 &[[0.5, 0.05], [0.5, 0.95]],
-                &mut |_, _| Ok(None),
+                &mut given(|_, _| Ok(None)),
             )
             .unwrap()
         };
@@ -1771,6 +1948,7 @@ mod tests {
         let mut gpu = Gpu::new().unwrap();
         let quads = card::quadrant_points();
         let layer = |picture| Layer {
+            guest: false,
             blend: Default::default(),
             mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -1788,7 +1966,7 @@ mod tests {
                 &[layer(Picture::Black)],
                 &[],
                 &quads,
-                &mut |_, _| Ok(None),
+                &mut given(|_, _| Ok(None)),
             )
             .unwrap();
         assert_eq!(black, vec![[0, 0, 0, 255]; 4]);
@@ -1800,7 +1978,7 @@ mod tests {
                 &[layer(Picture::TestCard(4242))],
                 &[],
                 &points,
-                &mut |_, _| Ok(None),
+                &mut given(|_, _| Ok(None)),
             )
             .unwrap();
         assert_eq!(card::read_frame(&read[..card::CELLS]), Some(4242));
@@ -1833,6 +2011,7 @@ mod tests {
             part: WHOLE_DISPLAY,
         };
         let layer = |rotation, scaling| Layer {
+            guest: false,
             blend: Default::default(),
             mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -1861,7 +2040,7 @@ mod tests {
                 &[layer(rotation, scaling)],
                 &guides,
                 points,
-                &mut |_, _| Ok(None),
+                &mut given(|_, _| Ok(None)),
             )
             .unwrap()
         };
@@ -1938,7 +2117,7 @@ mod tests {
                 &[guide(0, fill)],
                 true,
                 points,
-                &mut |_, _| Ok(None),
+                &mut given(|_, _| Ok(None)),
             )
             .unwrap()
         };
@@ -1970,6 +2149,7 @@ mod tests {
             })
             .collect();
         let layer = Layer {
+            guest: false,
             blend: Default::default(),
             mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -1999,14 +2179,20 @@ mod tests {
             grid: None,
             warp: None,
         };
-        gpu.probe(target, &[layer], &[], points, &mut |c, _| {
-            let i = c.picture as usize;
-            Ok(Some((
-                textures[i].clone(),
-                cues[i].1,
-                Colour::Premultiplied,
-            )))
-        })
+        gpu.probe(
+            target,
+            &[layer],
+            &[],
+            points,
+            &mut given(|c, _| {
+                let i = c.picture as usize;
+                Ok(Some((
+                    textures[i].clone(),
+                    cues[i].1,
+                    Colour::Premultiplied,
+                )))
+            }),
+        )
         .unwrap()
     }
 
@@ -2158,6 +2344,7 @@ mod tests {
         points: &[[f32; 2]],
     ) -> Vec<[u8; 4]> {
         let layer = Layer {
+            guest: false,
             blend: Default::default(),
             mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -2187,9 +2374,13 @@ mod tests {
             grid: None,
             warp: None,
         };
-        gpu.probe((64, 64), &[layer], &[], points, &mut |_, _| {
-            Ok(Some((texture.clone(), size, colour)))
-        })
+        gpu.probe(
+            (64, 64),
+            &[layer],
+            &[],
+            points,
+            &mut given(|_, _| Ok(Some((texture.clone(), size, colour)))),
+        )
         .unwrap()
     }
 
@@ -2305,6 +2496,7 @@ mod tests {
             guest: false,
         };
         let layer = Layer {
+            guest: false,
             blend: Default::default(),
             mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
@@ -2317,13 +2509,19 @@ mod tests {
             warp: None,
         };
         let read = gpu
-            .probe((64, 64), &[layer], &[], &[[0.5, 0.5]], &mut |c, _| {
-                Ok(Some(if c.picture == 0 {
-                    (red.clone(), (1, 1), Colour::Premultiplied)
-                } else {
-                    (hap.clone(), (4, 4), colour)
-                }))
-            })
+            .probe(
+                (64, 64),
+                &[layer],
+                &[],
+                &[[0.5, 0.5]],
+                &mut given(|c, _| {
+                    Ok(Some(if c.picture == 0 {
+                        (red.clone(), (1, 1), Colour::Premultiplied)
+                    } else {
+                        (hap.clone(), (4, 4), colour)
+                    }))
+                }),
+            )
             .unwrap();
         assert_eq!(read, vec![[0, 0, 0, 255]]);
     }
@@ -2350,6 +2548,7 @@ mod tests {
             ..VideoGeometry::default()
         };
         let layer = |picture: u64, blend, mask| Layer {
+            guest: false,
             blend,
             mask,
             stage: openlab_core::StageId(uuid::Uuid::from_u128(u128::from(picture))),
@@ -2380,10 +2579,16 @@ mod tests {
             layers.push(layer(1, None, None));
         }
         layers.push(layer(0, blend, mask));
-        gpu.probe(target, &layers, &[], points, &mut |c, _| {
-            let t = if c.picture == 0 { &white } else { &green };
-            Ok(Some((t.clone(), (1, 1), Colour::Premultiplied)))
-        })
+        gpu.probe(
+            target,
+            &layers,
+            &[],
+            points,
+            &mut given(|c, _| {
+                let t = if c.picture == 0 { &white } else { &green };
+                Ok(Some((t.clone(), (1, 1), Colour::Premultiplied)))
+            }),
+        )
         .unwrap()
     }
 
@@ -2515,14 +2720,20 @@ mod tests {
             StageId(uuid::Uuid::from_u128(2)),
         );
         for generation in 1..40 {
-            gpu.painter.mask_texture(a, &mask(generation)).unwrap();
+            gpu.painter
+                .mask_texture((a, false), &mask(generation))
+                .unwrap();
         }
-        gpu.painter.mask_texture(b, &mask(40)).unwrap();
-        let kept: Vec<(StageId, u64)> =
-            gpu.painter.masks.iter().map(|(s, g, _)| (*s, *g)).collect();
+        gpu.painter.mask_texture((b, false), &mask(40)).unwrap();
+        let kept: Vec<(StageId, u64)> = gpu
+            .painter
+            .masks
+            .iter()
+            .map(|m| (m.stage, m.generation))
+            .collect();
         assert_eq!(kept, [(a, 39), (b, 40)]);
         // The same generation again is the texture already made.
-        gpu.painter.mask_texture(a, &mask(39)).unwrap();
+        gpu.painter.mask_texture((a, false), &mask(39)).unwrap();
         assert_eq!(gpu.painter.masks.len(), 2);
     }
 

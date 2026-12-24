@@ -33,6 +33,7 @@ pub mod message;
 pub mod notes_keeper;
 pub mod paste;
 pub mod prefs;
+mod press;
 pub mod processes;
 mod reattach;
 pub mod recent_check;

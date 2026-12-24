@@ -44,7 +44,7 @@ pub fn show(ui: &mut Ui, view: &View<'_>) {
     ui.painter().rect_filled(whole, 0, face);
     let row = whole.shrink2(vec2(SIDE, 0.0));
     let state = words::strip(host, remote);
-    let tip = remote.map_or_else(|| state.clone(), |r| format!("{state}\n{}", r.address));
+    let tip = remote.map_or_else(|| state.clone(), |r| words::strip_tip(&state, &r.address));
     let wide = |text: &str, font: FontId| {
         let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
         galley.size().x.ceil()

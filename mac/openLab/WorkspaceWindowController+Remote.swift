@@ -45,9 +45,9 @@ extension WorkspaceWindowController {
     private func sayRefused(_ refusal: RemoteRefusal) {
         _ = store.receive(.log(.warn, refusal.text))
         remoteStrip.showRefusal(refusal.text, code: refusal.code)
-        let key = keyWindow()
+        let keys = keyWindow()?.withHosts() ?? []
         for open in listWindows {
-            open.showRefusal(open.window === key ? refusal.text : "", code: refusal.code)
+            open.showRefusal(keys.contains { $0 === open.window } ? refusal.text : "", code: refusal.code)
         }
     }
 

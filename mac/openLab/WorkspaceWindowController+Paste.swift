@@ -100,6 +100,7 @@ extension WorkspaceWindowController {
             for case .failure(let e) in await answers.value ?? [] {
                 // Refused or undelivered: a beep and a show-log line, as for any transport action.
                 NSSound.beep()
+                if store.isRemote { return store.tellRefusal(e) }
                 _ = store.receive(
                     .log(.error, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
             }

@@ -271,6 +271,9 @@ pub struct VoiceRec {
     /// A move to another device given up (its stream was not ready in time) is tried again
     /// from this sample on (`Voices::take_due_moves`).
     retry_at: Option<SampleTime>,
+    /// Paused before a move to its cue's edited slices swapped in: tried again from the resume
+    /// (`Voices::keep_for_resume`).
+    edit_waits: bool,
     /// Moves of its run given up so far: each retry waits twice as long as the one before.
     gave_up: u32,
     /// Made by a move to another device: the voice it moves from (kept when a pause lets that
@@ -1356,6 +1359,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         frozen: None,
         swap_limit: 0,
         retry_at: None,
+        edit_waits: false,
         gave_up: 0,
         moved_from: None,
         devamps_out: 0,

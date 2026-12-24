@@ -660,6 +660,24 @@ fn with_control_space_starts_the_cue_on_the_host_and_esc_stops_it() {
     assert_eq!(pair.laptop.doc().refused, None);
 }
 
+/// The GO pressed right after Esc in a remote window goes at once: this computer's own engine, too busy to
+/// answer its panic, holds up nothing on another.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn go_right_after_esc_in_a_remote_window_waits_for_no_answer_of_ones_own_engine() {
+    let mut pair = Pair::joined(false, true);
+    let paused = pair.laptop.pause_engine();
+    let before = pair.laptop.h.state().client.waiting();
+    pair.laptop.key_unanswered(NONE, Key::Escape);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    let sent = pair.laptop.h.state().client.waiting() - before;
+    assert_eq!(sent, 3, "a panic for each computer, and the GO");
+    drop(paused);
+    pair.until("GO on the host", |b, _| {
+        b.state_of(1) == WireCueState::Running
+    });
+}
+
 #[test]
 fn esc_in_a_window_of_ones_own_stops_no_other_computer() {
     let mut pair = Pair::joined(false, true);
