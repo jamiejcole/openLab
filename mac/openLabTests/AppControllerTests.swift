@@ -2243,17 +2243,17 @@ final class AppControllerTests: XCTestCase {
         let wc = try XCTUnwrap(app.windows["1"])
         let outline = wc.cueList.outlineView
         let list: ModelID = "00000000-0000-0000-0000-000000000001"
-        XCTAssertGreaterThanOrEqual(outline.numberOfRows, 2)
         let current = wc.store.playheads[list].flatMap { wc.cueList.node($0) }.map { outline.row(forItem: $0) } ?? -1
-        var moved = 0
-        for (delta, row) in [(1, current + 1), (-1, current < 0 ? outline.numberOfRows - 1 : current - 1)]
-        where outline.numberOfRows > row && row >= 0 && row != current {
+        XCTAssertGreaterThan(outline.numberOfRows, current + 2)
+        // Each step goes from the cue the one before it asked for, answered or not.
+        var asked: [ModelID: Int] = [:]
+        for (delta, row) in [(1, current + 1), (1, current + 2), (-1, current + 1)] {
             let target = try XCTUnwrap(outline.item(atRow: row) as? CueNode)
+            asked[target.id, default: 0] += 1
+            let times = asked[target.id]
             app.movePlayheadAdjacent(by: delta)
-            await assertEventually { !transports(.setPlayhead(list: list, cue: target.id)).isEmpty }
-            moved += 1
+            await assertEventually { transports(.setPlayhead(list: list, cue: target.id)).count == times }
         }
-        XCTAssertGreaterThan(moved, 0)
     }
 
     func testRevealTargetFileNeedsAnAudioCueWithAFile() throws {
