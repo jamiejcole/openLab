@@ -725,6 +725,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<u32>,
     },
+    /// The media files in the show's folder and its subfolders that a cue of `kind` plays, for a
+    /// guest (NET-06) to choose one from: answers `show_files`. Its own app is refused
+    /// (`unsupported`): it opens the system's file dialog. Workspace-bound.
+    ListShowFiles {
+        kind: crate::ShowFileKind,
+    },
     /// Send the full state again (after a `revision` or `seq` gap).
     Snapshot,
     /// The waveform of an Audio cue's file (AUD-14): min/max peaks of each file channel over file

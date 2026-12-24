@@ -1,0 +1,14 @@
+{
+  "type": "result",
+  "id": 3,
+  "ok": {
+    "data": {
+      "type": "show_files",
+      "files": [
+        "rain.wav",
+        "act 2/thunder.aif"
+      ],
+      "cut": true
+    }
+  }
+}

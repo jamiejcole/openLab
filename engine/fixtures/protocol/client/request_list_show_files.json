@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 110,
+  "request": {
+    "type": "list_show_files",
+    "kind": "audio"
+  }
+}

@@ -1112,6 +1112,11 @@ impl DocCx<'_> {
                     end,
                     buckets,
                 } => self.waveform(id, cue, (start, end, buckets), to),
+                // For guests, whose requests `Control::do_read` carries out.
+                Request::ListShowFiles { .. } => {
+                    let why = "files are chosen on this computer with its own dialog";
+                    fail(to, id, ErrorCode::Unsupported, why);
+                }
                 // Saves come through [`Control::save`], which knows the other docs.
                 request => self.doc_request(id, request, to, Default::default()),
             },

@@ -342,7 +342,8 @@ fn request_class(request: &Request) -> GuestClass {
         Request::Snapshot | Request::SequenceSpan { .. } | Request::Waveform { .. } => {
             GuestClass::Watch
         }
-        Request::Save => GuestClass::Edit,
+        // A list to choose a cue's file from.
+        Request::Save | Request::ListShowFiles { .. } => GuestClass::Edit,
         // Other shows and files of this computer.
         Request::New {}
         | Request::Open { .. }

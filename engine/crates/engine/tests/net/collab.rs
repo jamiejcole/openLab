@@ -7,18 +7,20 @@
 
 use futures_util::StreamExt as _;
 use openlab_core::protocol::{
-    ClientMessage, DocId, ErrorCode, GuestEntry, LogLevel, Outcome, RemoteLink, RemoteShowState,
-    Request, RequestId, ResultData, ServerMessage, Snapshot, TransportAction, WireCueState,
-    WorkspaceInfo,
+    ClientMessage, DocId, ErrorCode, GuestEntry, LogLevel, OkBody, Outcome, RemoteLink,
+    RemoteShowState, Request, RequestId, ResultData, ServerMessage, Snapshot, TransportAction,
+    WireCueState, WorkspaceInfo,
 };
-use openlab_core::{CollabCode, CollabRights, Command, CueProperty, guest_message};
+use openlab_core::{
+    CollabCode, CollabRights, Command, CueProperty, MediaRef, ShowFileKind, guest_message,
+};
 
 use crate::common::{Cable, Engine, cable};
 use crate::session::{
     App, VRATE, Ws, advance_by, elapsed, end, go, ok_call, open_show, rename, request,
     spawn_virtual_with, three_cue_show,
 };
-use crate::show::id;
+use crate::show::{dc, id, wav};
 
 /// An engine with a show open, an app connection and a window onto the show.
 struct Computer {
@@ -565,6 +567,68 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
         (laptop.window).wait("its own cue", |c| playing(c, 1)).await;
         quiet(laptop);
     }
+}
+
+/// The files in the show folder are told to the other computer by name, one of them becomes a
+/// cue's there and here with its waveform, and its undo takes it back. One gone since is refused.
+#[tokio::test]
+async fn a_file_of_the_show_folder_is_chosen_from_the_other_computer() {
+    let (mut booth, _laptop, mut remote, _) = two().await;
+    let folder = booth._dirs[1].path().join("act 2");
+    std::fs::create_dir(&folder).unwrap();
+    let tone = wav(&dc(16_000, 0.25));
+    for name in ["rain.wav", "gone.wav"] {
+        std::fs::copy(&tone, folder.join(name)).unwrap();
+    }
+    let listed = |id| {
+        let kind = ShowFileKind::Audio;
+        request(id, Request::ListShowFiles { kind })
+    };
+    let Outcome::Ok(OkBody {
+        data: Some(ResultData::ShowFiles(list)),
+        ..
+    }) = remote.call(listed).await
+    else {
+        panic!("no list")
+    };
+    assert_eq!(list.files, ["act 2/gone.wav", "act 2/rain.wav"]);
+    let media = |s: &Snapshot| {
+        let cue = &s.workspace.cue_lists.first().unwrap().cues[0];
+        cue.kind.media().unwrap().as_str().to_owned()
+    };
+    let before = media(&whole(&mut booth.window).await);
+    let choose = |file: &str| Command::SetCueProperty {
+        id: id(1),
+        property: CueProperty::Media {
+            value: Some(MediaRef::new(file)),
+        },
+    };
+    let chosen = remote.command(choose("act 2/rain.wav")).await;
+    assert!(matches!(chosen, Outcome::Ok(_)), "{chosen:?}");
+    booth.advance(0).await;
+    for ws in [&mut booth.window, &mut remote] {
+        assert_eq!(media(&whole(ws).await), "act 2/rain.wav");
+        let waves = |id| {
+            let (cue, start, end, buckets) = (crate::show::id(1), 0.0, 1.0, 8);
+            let asked = Request::Waveform {
+                cue,
+                start,
+                end,
+                buckets,
+            };
+            request(id, asked)
+        };
+        match ws.call(waves).await {
+            Outcome::Ok(ok) => assert!(matches!(ok.data, Some(ResultData::Waveform(_)))),
+            Outcome::Error(e) => panic!("{e:?}"),
+        }
+    }
+    std::fs::remove_file(folder.join("gone.wav")).unwrap();
+    let gone = remote.command(choose("act 2/gone.wav")).await;
+    assert_eq!(refused(gone), ErrorCode::FileOutsideShow);
+    ok_call(&mut remote, |id| ClientMessage::Undo { id }).await;
+    booth.advance(0).await;
+    assert_eq!(media(&whole(&mut booth.window).await), before);
 }
 
 /// Nothing is open or answered unless the engine is started for it.

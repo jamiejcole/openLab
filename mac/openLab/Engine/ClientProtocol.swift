@@ -376,6 +376,9 @@ enum Request: Hashable, Sendable, Codable {
     /// How long the sequence that starts at `cue` lasts (its auto-continue and auto-follow chain),
     /// for the Load to Time slider.
     case sequenceSpan(cue: ModelID)
+    /// NET-06: the media files in a remote show's folder that a cue of `kind` ("audio" or "video") plays
+    /// (`ResultData.showFiles`). Refused for a show of this computer.
+    case listShowFiles(kind: String)
     /// NET-06: who may join the workspace from another computer (`ResultData.collaboration`).
     case collaboration
     /// Shares the workspace with other computers, or stops; kept on this machine, not in the show file.
@@ -543,6 +546,7 @@ enum Request: Hashable, Sendable, Codable {
         case .setGridBlends(let stage, let blends):
             return ("set_grid_blends", [("stage", stage), ("blends", blends)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
+        case .listShowFiles(let kind): return ("list_show_files", [("kind", kind)])
         case .collaboration: return ("collaboration", [])
         case .setSharing(let on): return ("set_sharing", [("on", on)])
         case .setGuestRights(let key, let rights): return ("set_guest_rights", [("key", key), ("rights", rights)])
@@ -717,6 +721,7 @@ enum Request: Hashable, Sendable, Codable {
             self = .setGridBlends(
                 stage: try c.decode(ModelID.self, forKey: "stage"), blends: try c.decode(Bool.self, forKey: "blends"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
+        case "list_show_files": self = .listShowFiles(kind: try c.decode(String.self, forKey: "kind"))
         case "collaboration": self = .collaboration
         case "set_sharing": self = .setSharing(on: try c.decode(Bool.self, forKey: "on"))
         case "set_guest_rights":

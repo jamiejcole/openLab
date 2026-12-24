@@ -703,6 +703,12 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_audition_windows",
             Request::SetAuditionWindows { open: true },
         ),
+        (
+            "list_show_files",
+            Request::ListShowFiles {
+                kind: ShowFileKind::Audio,
+            },
+        ),
     ]
 }
 
@@ -2009,6 +2015,19 @@ fn fixtures() -> Vec<(String, Sample)> {
                         name: "Hamlet".into(),
                     }],
                 }),
+            }),
+        }),
+    );
+    add(
+        "result_show_files",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::ShowFiles(Box::new(ShowFiles {
+                    files: vec!["rain.wav".into(), "act 2/thunder.aif".into()],
+                    cut: true,
+                }))),
             }),
         }),
     );
@@ -3599,7 +3618,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 70);
+    assert_eq!(all_requests().len(), 71);
 }
 
 #[test]
@@ -7142,6 +7161,8 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::Collaboration),
         Just(Request::ListHosts),
+        prop_oneof![Just(ShowFileKind::Audio), Just(ShowFileKind::Video)]
+            .prop_map(|kind| Request::ListShowFiles { kind }),
         any::<bool>().prop_map(|on| Request::SetSharing { on }),
         (any::<u8>(), any::<bool>(), any::<bool>()).prop_map(|(k, edit, control)| {
             Request::SetGuestRights {
@@ -8031,6 +8052,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("request sequence_span", Watch),
         ("request waveform", Watch),
         ("request save", Edit),
+        ("request list_show_files", Edit),
         ("transport go", Run),
         ("transport go_from", Run),
         ("transport resume_all", Run),
