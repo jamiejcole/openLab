@@ -160,7 +160,7 @@ impl DocCx<'_> {
     /// reported at most once a second; a cue that sends once has every one reported.
     fn reportable(&mut self, cue: CueId) -> Option<u32> {
         let repeats =
-            self.doc.model.ws().find_cue(cue).is_some_and(
+            self.doc.cue(cue).is_some_and(
                 |c| matches!(&c.kind, CueKind::Network { send, .. } if send.is_timed() || send.fade_type == NetworkFadeType::Fade2d),
             );
         if !repeats {

@@ -12,7 +12,7 @@ impl Voices {
             .iter()
             .filter(|(_, r)| {
                 matches!(r.phase, Phase::Waiting { prepared: None, .. })
-                    && cue_media(env.ws, r.cue).as_deref() == Some(key)
+                    && cue_media(env, r.cue).as_deref() == Some(key)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -43,7 +43,7 @@ impl Voices {
                         r.shown = made.shown;
                         // The file read now, which a relink since the record was made may
                         // have changed: a failure probes this one.
-                        r.media = cue_media(env.ws, cue);
+                        r.media = cue_media(env, cue);
                     }
                 }
                 Err(PrepError::Pending | PrepError::Empty) => {}
@@ -236,7 +236,7 @@ impl Voices {
                 },
                 offset: 0,
                 shown: 0,
-                media: cue_media(env.ws, cue),
+                media: cue_media(env, cue),
                 rack,
                 ..rec(cue, run, false)
             },

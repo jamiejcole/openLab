@@ -469,6 +469,11 @@ impl Run {
         self.group.as_ref().is_some_and(|g| g.stopping)
     }
 
+    /// Its voice was started and has not ended.
+    pub fn has_voice(&self) -> bool {
+        matches!(self.voice, Voice::Started { .. })
+    }
+
     /// The next sample something happens on by itself; `None` while paused or waiting on
     /// feedback only.
     pub fn next_deadline(&self) -> Option<SampleTime> {

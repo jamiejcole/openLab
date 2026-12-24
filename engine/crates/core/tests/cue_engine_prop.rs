@@ -81,6 +81,9 @@
 //!   loops until stopped, or a group around one — never stuck pre-waiting, post-waiting,
 //!   stopping or running on nothing (Timing and continue modes; Devamp). And stopping every cue
 //!   ends everything, resetting every cue clears everything but static problems.
+//! - What the engine keeps of its runs together (their deadlines in order, the runs of each group)
+//!   is what a look at each of them gives, after every call; `the_deadlines_kept_in_order_are_those_of_a_plain_look`
+//!   holds it on shows edited, undone and redone while they run.
 //! - Previews are invisible to the show: the same run without them gives the same show actions
 //!   (Preview), and a preview and its mixer voice exist together.
 //! - Determinism: the same case twice gives identical actions (Shape).
@@ -1910,6 +1913,10 @@ impl Run {
             _ => None,
         };
         let actions = handle_as_binary(&mut self.engine, &self.ws, &mut self.last, input, now);
+        prop_assert!(
+            self.engine.runs_match(),
+            "what is kept of the runs is stale"
+        );
         // Reset All: the workspace as just opened (only static problems remain).
         if is_reset_all {
             prop_assert!(self.engine.next_deadline().is_none());
@@ -4279,8 +4286,105 @@ effects: Default::default(),
     }
 
     #[test]
+    fn the_deadlines_kept_in_order_are_those_of_a_plain_look(
+        case in case(),
+        edits in prop::collection::vec((0u8..14, any::<u8>(), any::<u8>()), 40),
+    ) {
+        deadlines_in_order(&case, &edits)?;
+    }
+
+    #[test]
     fn engine_invariants(case in case()) {
         invariants(&case)?;
+    }
+}
+
+/// Between the starts, stops and pauses of `case`: waits changed, cues deleted, moved and put in
+/// groups, with undo and redo, through the commands an operator's edits are.
+fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
+    // No duplicate ids, which commands refuse.
+    let mut specs = case.specs.clone();
+    specs.iter_mut().for_each(|s| s.dup = false);
+    let mut ws = workspace(build(&specs));
+    ws.settings.panic_duration = f64::from(case.panic) * 0.3;
+    let config = EngineConfig::new(1000, case.lookahead, 1).unwrap();
+    let (mut engine, mut last) = (CueEngine::new(config), None);
+    let mut history = History::new();
+    let mut now = 0;
+    for (step, (edit, a, b)) in case.steps.iter().zip(edits) {
+        now += step.dt;
+        let all = all_ids(&ws);
+        let Some(cue) = all.get(usize::from(*a) % all.len().max(1)).copied() else {
+            history.undo(&mut ws).unwrap();
+            continue;
+        };
+        let seconds = f64::from(*b % 40) * 0.05;
+        let set = |property| Some(Command::SetCueProperty { id: cue, property });
+        let command = match edit {
+            0 | 1 => set(CueProperty::PreWait { value: seconds }),
+            // A Wait cue's duration.
+            2..=4 => set(CueProperty::PostWait { value: seconds }),
+            5 => Some(Command::RemoveCue { id: cue }),
+            6 => Some(Command::MoveCue { id: cue, index: 0 }),
+            7 => Some(Command::ReparentCue {
+                id: cue,
+                to: Position {
+                    list: list_id(1),
+                    parent: all.get(usize::from(*b) % all.len()).copied(),
+                    index: 0,
+                },
+            }),
+            _ => None,
+        };
+        let touched = match (command, edit) {
+            (Some(command), _) => {
+                let before = command.footprint();
+                let done = history.execute(&mut ws, command) == Ok(true);
+                done.then_some(before)
+            }
+            (None, 8 | 9) => {
+                let undone = history.peek_undo().map(|c| c.footprint());
+                history.undo(&mut ws).unwrap();
+                undone
+            }
+            (None, 10) => {
+                let redone = history.peek_redo().map(|c| c.footprint());
+                history.redo(&mut ws).unwrap();
+                redone
+            }
+            (None, _) => None,
+        };
+        if let Some(touched) = touched {
+            engine.model_changed_cues(&touched);
+            last = Some(ws.clone());
+        }
+        let input = match step.op % 12 {
+            0..=3 => Input::Start { cue },
+            4 => Input::Go { list: list_id(1) },
+            5 | 6 => Input::Pause { cue },
+            7 => Input::Resume { cue },
+            8 => Input::Stop {
+                cue,
+                fade_out: (step.a % 2 == 0).then(|| fade_of(seconds)),
+            },
+            9 => Input::PauseAll,
+            10 => Input::ResumeAll,
+            _ if step.a < 40 => Input::Panic,
+            _ => Input::Tick,
+        };
+        for input in [Input::Tick, input] {
+            let actions = handle_as_binary(&mut engine, &ws, &mut last, input.clone(), now);
+            prop_assert!(engine.runs_match(), "after {:?}: {:?}", input, actions);
+            prop_assert!(!engine.is_due(now), "left due after {:?}", input);
+        }
+    }
+    Ok(())
+}
+
+fn fade_of(duration: f64) -> FadeSpec {
+    FadeSpec {
+        duration,
+        curve: FadeCurve::Linear,
     }
 }
 

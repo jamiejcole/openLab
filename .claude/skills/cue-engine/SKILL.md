@@ -27,7 +27,9 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Whole-workspace work (stop deleted cues, move playheads, recount chain limit, rebuild problems) happens only on the first call after `model_changed()` (see `references/broken-and-edits.md`).
 - One engine per open workspace. A new engine needs one `handle(ws, Tick, now)` so the playheads are reported.
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
-- `Slots` (`slots.rs`) remembers when the next timer is due and that no group is stranded until a runtime is borrowed mutably or the workspace changes. Read through `&self.slots` where nothing changes: a needless `get_mut` costs the next call a look at every running cue.
+- `Slots` (`slots.rs`) holds the runtimes with an index of them (`slot_index.rs`): deadlines in order, the runs of each group, groups with a run, how many are loaded. No call looks at every running cue for these.
+  - A runtime is changed only through `Slots`' methods, which note the one touched; `CueEngine::runs_match` compares the index with a look at every run, and the property tests ask it after every call. A new fact of a run that each call needs goes into `SlotFacts`, not into a scan.
+  - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the call while no duck, limit or place has.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger
@@ -54,7 +56,8 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Matching rules and the end-vs-pause tie: `references/timing.md` "Feedback".
 
 ## Chain bound (single home)
-- Every `handle` call looks at each cue that runs, so many triggers at one moment that need no call of their own go in one input (`Input::Each`). A cue is found with `cue_in` (the index), not `ws.find_cue`, on any path taken once per cue.
+- A start, an end and a report cost what they touch, not the number of cues that run or are in the show: a GO on thousands of cues is one call, and each of its Audio cues is answered in a call of its own (`start_budget` in `tests/perf.rs`).
+  - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`. Triggers at one moment that need no call of their own go in one input (`Input::Each`).
 - Zero-wait chains run inside one call (an auto-continue chain of zero waits starts every cue on one sample). Trigger cycles are possible (edits create them; commands do not check references).
 - The calls at one `now` start at most `chain_limit(ws)` = cue count in the workspace (all depths) + 64 cues between them. A call at another `now` has the whole limit.
 - Every start that creates or resumes a runtime counts: children started by their group, Start cues, Devamp's start-next-cue, second-trigger restarts and playlist next/previous, follow-through children.
