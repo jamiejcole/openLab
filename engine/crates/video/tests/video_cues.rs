@@ -6834,83 +6834,95 @@ fn a_cue_whose_movie_went_or_is_half_exported_goes_on_in_the_file_it_holds() {
 
 /// Flow: a Video cue plays or is paused → its movie is exported again into the same file, with
 /// the same kind of sound → it is sought, its slices are edited or a Fade changes its rate: it
-/// goes on in what the file holds now, picture and sound in step. So it does in the whole export
-/// that takes the place of one cut short there.
+/// goes on in what the file holds now, picture and sound in step.
 #[test]
 fn a_movie_exported_again_in_its_place_is_in_step_after_a_seek_a_slice_edit_or_a_rate_fade() {
+    for size in [(200, 25), (250, 50)] {
+        goes_on_in_the_new_export("pcm:2:48000", size, false);
+    }
+}
+
+/// So it does with AAC sound. Windows makes no AAC test track: skipped there.
+#[test]
+fn a_movie_with_aac_sound_exported_again_in_its_place_is_in_step_after_any_edit_of_it() {
+    if cfg!(windows)
+        && let Some(codec) = play_codec()
+        && let Err(why) = try_fixture(&format!("{codec}+aac:2:48000"), Some((125, 25)))
+    {
+        return skipped(&format!("{codec}+aac:2:48000: {why}"));
+    }
+    goes_on_in_the_new_export("aac:2:48000", (200, 25), false);
+}
+
+/// Flow: a Video cue plays or is paused → its movie is half written over in its place, then the
+/// whole export is renamed there → it is sought, its slices are edited or a Fade changes its rate:
+/// it goes on in the whole export, picture and sound in step.
+#[test]
+fn a_whole_export_renamed_over_a_half_written_movie_is_in_step_after_any_edit_of_it() {
+    goes_on_in_the_new_export("pcm:2:48000", (200, 25), true);
+}
+
+/// A movie with sound `sound` played, or paused, as another of `size` (frames, a second) takes its
+/// place in the same file, or renamed over it once the file is `cut` short: after a seek, a slice
+/// edit and a rate fade, the change noticed or not yet, picture and sound go on in step.
+fn goes_on_in_the_new_export(sound: &str, size: (u16, u16), cut: bool) {
     use openlab_core::PlayCount;
     let dir = tempfile::tempdir().unwrap();
     let mut noticed = false;
-    for (was, size, sound, cut) in [
-        ("pcm:2:48000", (200, 25), "pcm:2:48000", false),
-        ("pcm:2:48000", (250, 50), "pcm:2:48000", false),
-        ("aac:2:48000", (200, 25), "aac:2:48000", false),
-        ("pcm:2:48000", (200, 25), "pcm:2:48000", true),
-    ] {
-        // Windows makes no AAC test track: that case is left out there, the others still run.
-        if cfg!(windows)
-            && let Some(codec) = play_codec()
-            && let Err(why) = try_fixture(&format!("{codec}+{was}"), Some((125, 25)))
-        {
-            skipped(&format!("{codec}+{was}: {why}"));
-            continue;
-        }
-        for paused in [true, false] {
-            for act in ["seek", "slices", "rate"] {
-                noticed = !noticed;
-                let what = format!(
-                    "{size:?} {sound}, cut {cut}, paused {paused}, {act}, noticed {noticed}"
-                );
-                let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), was);
-                let new = sound_movie!(dir.path(), "new.mov", size, sound);
-                let fade = rate_fade(2, 1, 0.5, 2.0, false);
-                let mut s = video_show(vec![sounding_cue(1, &movie), fade]);
-                stands_by(&mut s);
-                assert!(!s.watch_pass(), "nothing has changed yet");
-                let at = go(&mut s);
-                run_to(&mut s, at + samples(0.6));
-                if paused {
-                    s.transport(TransportAction::Pause { cue: id(1) });
-                    s.run(samples(0.2));
-                }
-                if cut {
-                    let bytes = std::fs::read(&new).unwrap();
-                    std::fs::write(&movie, &bytes[..bytes.len() / 2]).unwrap();
-                }
-                export_over(&new, &movie, !cut);
-                if noticed {
-                    watch_sees_the_change(&mut s);
-                    s.settle_media();
-                }
-                s.take_outbound();
-                match act {
-                    "seek" => seek(&mut s, 1, 1.0),
-                    "slices" => {
-                        let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
-                        set_slices(&mut s, 1, &[(1.9, PlayCount::ONCE)], twice);
-                    }
-                    _ => {
-                        start(&mut s, 2);
-                    }
-                }
+    for paused in [true, false] {
+        for act in ["seek", "slices", "rate"] {
+            noticed = !noticed;
+            let what =
+                format!("{size:?} {sound}, cut {cut}, paused {paused}, {act}, noticed {noticed}");
+            let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), sound);
+            let new = sound_movie!(dir.path(), "new.mov", size, sound);
+            let fade = rate_fade(2, 1, 0.5, 2.0, false);
+            let mut s = video_show(vec![sounding_cue(1, &movie), fade]);
+            stands_by(&mut s);
+            assert!(!s.watch_pass(), "nothing has changed yet");
+            let at = go(&mut s);
+            run_to(&mut s, at + samples(0.6));
+            if paused {
+                s.transport(TransportAction::Pause { cue: id(1) });
                 s.run(samples(0.2));
-                if paused {
-                    s.transport(TransportAction::Resume { cue: id(1) });
-                }
-                for _ in 0..3 {
-                    s.run(samples(0.4));
-                    expect_state(&s, 1, CueState::Running, &what);
-                    let sound = sound_now(&s, RATE).unwrap_or(f64::NAN);
-                    let frame = f64::from(on_stage(&mut s, &what)) / f64::from(size.1);
-                    // An AAC ramp is not read to the millisecond.
-                    let apart = sound - frame;
-                    assert!(
-                        (-0.02..0.06).contains(&apart),
-                        "{what}: picture at {frame} s, sound at {sound} s"
-                    );
-                }
-                assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
             }
+            if cut {
+                let bytes = std::fs::read(&new).unwrap();
+                std::fs::write(&movie, bytes.get(..bytes.len() / 2).unwrap()).unwrap();
+            }
+            export_over(&new, &movie, !cut);
+            if noticed {
+                watch_sees_the_change(&mut s);
+                s.settle_media();
+            }
+            s.take_outbound();
+            match act {
+                "seek" => seek(&mut s, 1, 1.0),
+                "slices" => {
+                    let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
+                    set_slices(&mut s, 1, &[(1.9, PlayCount::ONCE)], twice);
+                }
+                _ => {
+                    start(&mut s, 2);
+                }
+            }
+            s.run(samples(0.2));
+            if paused {
+                s.transport(TransportAction::Resume { cue: id(1) });
+            }
+            for _ in 0..3 {
+                s.run(samples(0.4));
+                expect_state(&s, 1, CueState::Running, &what);
+                let sound = sound_now(&s, RATE).unwrap_or(f64::NAN);
+                let frame = f64::from(on_stage(&mut s, &what)) / f64::from(size.1);
+                // An AAC ramp is not read to the millisecond.
+                let apart = sound - frame;
+                assert!(
+                    (-0.02..0.06).contains(&apart),
+                    "{what}: picture at {frame} s, sound at {sound} s"
+                );
+            }
+            assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
         }
     }
 }

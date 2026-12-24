@@ -54,8 +54,8 @@ while IFS= read -r line; do
 done
 "#;
 
-struct Rig {
-    s: OfflineShow,
+pub(crate) struct Rig {
+    pub(crate) s: OfflineShow,
     gate: WriterGate,
     clock: HandClock,
     dir: tempfile::TempDir,
@@ -233,7 +233,7 @@ fn since_hello(gate: &WriterGate) -> Vec<ToStage> {
 impl Rig {
     /// A show of `cues` with a stage host whose `hello` says whether it draws effects, and that
     /// (if it does) it has built them.
-    fn new(cues: Vec<Cue>, draws: bool) -> Self {
+    pub(crate) fn new(cues: Vec<Cue>, draws: bool) -> Self {
         let built = status(None, EffectsState::Drawn, None);
         Self::saying(cues, draws, if draws { &built } else { "" })
     }
@@ -342,14 +342,40 @@ impl Rig {
         Picture::last_played(&self.sent())
     }
 
-    fn edit(&mut self, n: u128, property: CueProperty) {
+    /// Per picture, in the order they were loaded: each play and pause, as its sample and the
+    /// frames into the action then.
+    pub(crate) fn plays_and_pauses(&mut self) -> Vec<Vec<(u64, u64)>> {
+        let mut told: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
+        for m in self.sent() {
+            let (ToStage::Play {
+                picture,
+                at,
+                action,
+                ..
+            }
+            | ToStage::Pause {
+                picture,
+                at,
+                action,
+                ..
+            }) = m
+            else {
+                continue;
+            };
+            let into = (action * f64::from(RATE)).round() as u64;
+            told.entry(picture).or_default().push((at, into));
+        }
+        told.into_values().collect()
+    }
+
+    pub(crate) fn edit(&mut self, n: u128, property: CueProperty) {
         self.command(Command::SetCueProperty {
             id: id(n),
             property,
         });
     }
 
-    fn command(&mut self, command: Command) {
+    pub(crate) fn command(&mut self, command: Command) {
         let rid = self.s.request_id();
         let replies = self.s.send(ClientMessage::Command {
             id: rid,
@@ -390,7 +416,7 @@ impl Rig {
             .collect()
     }
 
-    fn state(&self, n: u128) -> CueState {
+    pub(crate) fn state(&self, n: u128) -> CueState {
         self.s.control().engine().state(id(n))
     }
 }
@@ -1437,30 +1463,7 @@ fn a_pause_in_a_movies_first_block_holds_picture_and_sound_on_one_sample() {
         rig.s.run(blocks * BLOCK);
         rig.s.transport(TransportAction::ResumeAll);
         rig.s.run(20 * BLOCK);
-        // Per picture: its first play, its pause and its play on, each a sample and the frames
-        // into its action then.
-        let mut told: BTreeMap<u64, Vec<(u64, u64)>> = BTreeMap::new();
-        for m in rig.sent() {
-            let (ToStage::Play {
-                picture,
-                at,
-                action,
-                ..
-            }
-            | ToStage::Pause {
-                picture,
-                at,
-                action,
-                ..
-            }) = m
-            else {
-                continue;
-            };
-            let into = (action * f64::from(RATE)).round() as u64;
-            told.entry(picture).or_default().push((at, into));
-        }
-        let mut told: Vec<_> = told.into_values().collect();
-        told.sort();
+        let told = rig.plays_and_pauses();
         let held = began + ahead;
         let on = held.max(began + blocks * BLOCK);
         let first = vec![(began, 0), (held, ahead), (on, ahead)];

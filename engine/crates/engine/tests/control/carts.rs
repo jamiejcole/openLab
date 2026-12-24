@@ -12,6 +12,7 @@
 //! engine does in it; what the apps draw is theirs.
 
 use crate::show::*;
+use crate::video_effects::{Rig, movie, video_cue};
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, RuntimeChange, ServerMessage, TransportAction, Upsert,
     WireWarning,
@@ -22,6 +23,7 @@ use openlab_core::{
     WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
+use serde_json::json;
 use uuid::Uuid;
 
 fn cart() -> CueListId {
@@ -670,6 +672,81 @@ fn playing_and_looping_cues_in_a_cart() {
     assert_eq!(s.control().live_voices(), 0);
     // Reset All leaves the cart without a playhead.
     assert_eq!(s.control().engine().playhead(cart()), None);
+}
+
+/// Flow "Playing and looping cues in a cart", with a movie on the tile: its picture and its sound
+/// play, hold and go on together, it ends with its movie, and set to loop it plays on past its
+/// length until it is stopped.
+#[test]
+fn a_movie_on_a_tile_plays_pauses_and_loops() {
+    let mut rig = Rig::new(vec![], true);
+    rig.command(Command::AddCart {
+        index: 1,
+        id: cart(),
+        name: "Cue Cart".into(),
+        grid: CartGrid::default(),
+    });
+    // One second of movie, sounding for its first half.
+    rig.command(Command::AddCue {
+        at: Position {
+            list: cart(),
+            parent: None,
+            index: 0,
+        },
+        cue: on(video_cue(1, &movie(), json!([])), 2, 3),
+        auto_number: false,
+    });
+    rig.s.settle_media();
+    let second = u64::from(RATE);
+    let sounds = |rig: &Rig| {
+        let heard = rig.s.channel(0);
+        first_nonzero(&heard[heard.len() - 400..]).is_some()
+    };
+    let one = id(1);
+
+    let at = start(&mut rig.s, 1);
+    rig.s.run(1600);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(sounds(&rig));
+    rig.s.transport(TransportAction::Pause { cue: one });
+    let paused = rig.s.now();
+    rig.s.run(second * 2);
+    assert_eq!(rig.state(1), CueState::Paused);
+    assert!(!sounds(&rig));
+    rig.s.transport(TransportAction::Resume { cue: one });
+    let resumed = rig.s.now();
+    rig.s.run(1600);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(sounds(&rig));
+    let into = paused - at;
+    let told = rig.plays_and_pauses();
+    assert_eq!(told, [[(at, 0), (paused, into), (resumed, into)]]);
+    let ended = run_until_idle(&mut rig.s, one, second);
+    assert!(
+        ended.abs_diff(resumed + second - into) <= 2 * BLOCK,
+        "{ended}"
+    );
+
+    let forever = json!({ "last_slice_play_count": 0 });
+    let value = forever.as_object().cloned().unwrap();
+    rig.edit(1, CueProperty::KindFields { value });
+    start(&mut rig.s, 1);
+    // A quarter into its third pass, which sounds as the first did.
+    rig.s.run(second * 9 / 4);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(sounds(&rig));
+    rig.s.transport(TransportAction::Pause { cue: one });
+    rig.s.run(second);
+    assert!(!sounds(&rig));
+    rig.s.transport(TransportAction::Resume { cue: one });
+    rig.s.run(1600);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(sounds(&rig), "on in the pass it was paused in");
+    rig.s.transport(TransportAction::HardStop { cue: one });
+    rig.s.run(second);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert!(!sounds(&rig));
+    assert_eq!(rig.s.control().pictures_live(), 0);
 }
 
 /// A cart's cues have no playhead to be primed near, so they are kept primed for themselves (as
