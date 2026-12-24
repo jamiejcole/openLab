@@ -16,6 +16,7 @@ use super::window::{Do, SidebarTab, View};
 use super::{AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
+use crate::store::Leaves;
 use crate::{cues, paste, strings};
 
 /// What the window commands of the Window and View menus do to the system's window.
@@ -343,13 +344,12 @@ impl App {
                     self.client.hotkey(&hotkey, HotkeyPhase::Up, Some(key));
                 }
             }
-            Press::Arrow { down, extend } => self.arrow(key, down, extend),
-            Press::Fold { open, inside } => self.fold(key, open, inside),
+            Press::Arrow { down, extend } => self.arrow(ctx, key, down, extend),
+            Press::Fold { open, inside } => self.fold(ctx, key, open, inside),
             Press::Sequence { next } => {
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_sequence(&doc.store, window.list, next)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_sequence(store, window.list, from, next)
                 });
-                self.playhead(key, to);
             }
             Press::Paste(text) => {
                 // An empty clipboard sends no text: what was asked of it is not of the next paste.
@@ -438,11 +438,12 @@ impl App {
             let lead = window.selection.lead()?;
             // With one move on its way, the next is compared with it and not with where the
             // playhead still shows: a choice, another and the first again must end on the first.
-            let now = match window.playhead_asked.get(&window.list) {
-                Some((asked, _)) => Some(*asked),
-                None => doc.store.playhead(window.list),
+            // Where a GO on its way leads is not known here.
+            let there = match doc.store.head_on_its_way(window.list) {
+                Some(leaves) => leaves == Leaves::Known(Some(lead)),
+                None => doc.store.playhead(window.list) == Some(lead),
             };
-            locked.then_some((window.list, (now != Some(lead)).then_some(lead)))
+            locked.then_some((window.list, (!there).then_some(lead)))
         });
         self.leave_list(key);
         // The operator is on the list they choose in, the cue standing by already or not.
@@ -486,12 +487,68 @@ impl App {
         }
     }
 
-    fn arrow(&mut self, key: DocKey, down: bool, extend: bool) {
+    /// The cue the playhead of the list shown stands on for the operator: where they put it last,
+    /// or saw it. `None`: something they pressed is on its way and beside other people nobody
+    /// knows, which is said; a step from there is not done, nor a GO after it.
+    fn known_head(&mut self, ctx: &eframe::egui::Context, key: DocKey) -> Option<Leaves> {
+        let now = ctx.input(|i| i.time);
+        let list = self.windows.iter().find(|w| w.key == key)?.list;
+        let doc = self.client.doc_mut(key)?;
+        let head = doc.store.step_from(list, now);
+        if head == Leaves::Unknown && doc.others_here() {
+            doc.store.lose_head(list);
+            doc.not_known();
+            return None;
+        }
+        Some(head)
+    }
+
+    /// Moves the playhead of the list shown a step.
+    fn step(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        key: DocKey,
+        to: impl FnOnce(&crate::store::Store, &super::Window, Option<CueId>) -> Option<CueId>,
+    ) {
+        let Some(head) = self.known_head(ctx, key) else {
+            return;
+        };
+        let to = self.with(key, |doc, window| {
+            let from = match head {
+                Leaves::Known(from) => from,
+                Leaves::Unknown => doc.store.playhead(window.list),
+            };
+            to(&doc.store, window, from)
+        });
+        self.playhead(key, to);
+    }
+
+    /// The cue a step of the selection goes from: the one chosen last or, where the selection and
+    /// the playhead go together, the playhead's, which the selection may not have followed yet.
+    /// `None`: as of [`Self::known_head`].
+    fn lead(&mut self, ctx: &eframe::egui::Context, key: DocKey) -> Option<Option<CueId>> {
+        let (lead, together) = self.with(key, |doc, window| {
+            let lead = window.selection.lead();
+            let on_its_way = doc.store.head_on_its_way(window.list).is_some();
+            let same = on_its_way || lead == doc.store.playhead(window.list);
+            Some((lead, doc.locks_playhead() && same))
+        })?;
+        if !together {
+            return Some(lead);
+        }
+        match self.known_head(ctx, key)? {
+            Leaves::Known(head) => Some(head),
+            Leaves::Unknown => Some(lead),
+        }
+    }
+
+    fn arrow(&mut self, ctx: &eframe::egui::Context, key: DocKey, down: bool, extend: bool) {
+        let Some(lead) = self.lead(ctx, key) else {
+            return;
+        };
         self.with(key, |doc, window| {
             let count = window.rows.all().len();
-            let now = window
-                .selection
-                .lead()
+            let now = lead
                 .and_then(|cue| window.rows.shown(&doc.store, cue))
                 .and_then(|cue| window.rows.index(cue));
             let to = match now {
@@ -514,7 +571,23 @@ impl App {
 
     /// Left and Right on the selected rows, as AppKit's outline takes them: they close or open the
     /// groups among them, and Left on one row that is no open group goes to the group around it.
-    fn fold(&mut self, key: DocKey, open: bool, inside: bool) {
+    fn fold(&mut self, ctx: &eframe::egui::Context, key: DocKey, open: bool, inside: bool) {
+        // Out of a group is a step, too.
+        let out = self.with(key, |_, window| {
+            let mut rows = window.rows.all().iter();
+            let open_group = rows.any(|r| r.is_group && r.open && window.selection.contains(r.cue));
+            (!open && !open_group).then_some(())
+        });
+        if out.is_some() {
+            let Some(lead) = self.lead(ctx, key) else {
+                return;
+            };
+            if let (Some(lead), Some(window)) = (lead, self.window_mut(key))
+                && window.selection.lead() != Some(lead)
+            {
+                window.selection.set(lead);
+            }
+        }
         let moved = self.with(key, |doc, window| {
             let store = &doc.store;
             // A cart draws no rows to open.
@@ -1297,13 +1370,12 @@ impl App {
             }
             Action::PlayheadNext | Action::PlayheadPrevious => {
                 let down = action == Action::PlayheadNext;
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_row(&doc.store, window.list, &window.rows, down)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_row(store, from, &window.rows, down)
                 });
-                self.playhead(key, to);
             }
-            Action::SelectNext => self.arrow(key, true, false),
-            Action::SelectPrevious => self.arrow(key, false, false),
+            Action::SelectNext => self.arrow(ctx, key, true, false),
+            Action::SelectPrevious => self.arrow(ctx, key, false, false),
             Action::ToggleInspector => self.layout(key, |l| l.inspector = !l.inspector),
             Action::ToggleToolbar => self.layout(key, |l| l.toolbar = !l.toolbar),
             // The GO area takes the cue toolbar with it; the toolbar keeps its own toggle.
@@ -1363,29 +1435,32 @@ impl App {
         }
     }
 
-    /// A GO starts the cue the operator saw standing by, also when another computer moved the
-    /// playhead as they pressed it.
+    /// Beside other people a GO says what its operator saw standing by, as somebody else may have
+    /// moved the playhead, or pressed GO, as they did. One for a cue nobody knows is not sent.
     fn as_seen(
-        &self,
+        &mut self,
         key: DocKey,
         messages: Vec<TransportAction>,
         now: f64,
     ) -> Vec<TransportAction> {
-        let Some(doc) = self.client.doc(key) else {
+        let Some(doc) = self.client.doc_mut(key) else {
             return messages;
         };
-        let seen = |message| match message {
-            TransportAction::Go { list, audition } => match doc.store.seen_head(list, now) {
-                Some(cue) => cue.map(|cue| TransportAction::GoFrom {
-                    list,
-                    cue,
-                    audition,
-                }),
-                None => Some(TransportAction::Go { list, audition }),
-            },
+        // With nobody else about there is nothing to mistake.
+        if !doc.others_here() {
+            return messages;
+        }
+        let names = |message| match message {
+            TransportAction::Go { list, audition } => {
+                let go = doc.store.go_seen(list, audition, now);
+                if go.is_none() {
+                    doc.not_known();
+                }
+                go
+            }
             message => Some(message),
         };
-        messages.into_iter().filter_map(seen).collect()
+        messages.into_iter().filter_map(names).collect()
     }
 
     /// The commands that change only what the window shows.

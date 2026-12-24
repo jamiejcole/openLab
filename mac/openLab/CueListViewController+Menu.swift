@@ -356,8 +356,9 @@ extension CueListViewController: NSMenuDelegate {
     /// end nothing changes.
     func movePlayhead(by delta: Int) {
         guard let list = listID, outlineView.numberOfRows > 0 else { return }
+        guard case .known(let head) = stepStart(list) else { return }
         let count = outlineView.numberOfRows
-        var anchor = store.playheads[list].flatMap { node($0) }
+        var anchor = head.flatMap { node($0) }
         while let a = anchor, outlineView.row(forItem: a) < 0 { anchor = a.parent }
         let current = anchor.map { outlineView.row(forItem: $0) } ?? -1
         let from = current >= 0 ? current : (delta > 0 ? -1 : count)
@@ -370,7 +371,8 @@ extension CueListViewController: NSMenuDelegate {
     /// run of top-level cues joined by auto-continue or auto-follow (QLab 5, manual p. 70: `=` and `-`).
     func movePlayheadBySequence(_ delta: Int) {
         guard let list = listID, !roots.isEmpty else { return }
-        var anchor = store.playheads[list].flatMap { node($0) }
+        guard case .known(let head) = stepStart(list) else { return }
+        var anchor = head.flatMap { node($0) }
         while let a = anchor?.parent { anchor = a }
         let at = anchor.flatMap { top in roots.firstIndex { $0 === top } } ?? (delta > 0 ? -1 : roots.count)
         let tops = roots.indices.filter { $0 == 0 || !Self.continues(roots[$0 - 1].cue) }
@@ -381,8 +383,23 @@ extension CueListViewController: NSMenuDelegate {
             let own = tops.last { $0 <= at } ?? roots.count
             target = tops.last { $0 < own }
         }
-        guard let target else { return NSSound.beep() }
+        guard let target else {
+            NSSound.beep()
+            return
+        }
         setPlayhead(roots[target].id)
+    }
+
+    /// The cue a step of the playhead goes from; unknown: beside other people nobody knows it, which is said,
+    /// and what the operator presses next for it is not done either.
+    func stepStart(_ list: ModelID) -> HeadLeaves {
+        let from = store.stepFrom(list)
+        guard from == .unknown else { return from }
+        // Alone, where it shows; what others do since would be missed.
+        guard store.othersHere else { return .known(store.playheads[list]) }
+        store.loseHead(list)
+        onNotKnown?()
+        return .unknown
     }
 
     /// The next cue starts with this one (it auto-continues or auto-follows).

@@ -488,13 +488,35 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         key: String, modifiers: HotkeyModifiers, up: Bool, now: Bool = false,
         answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void
     ) {
+        hotkeysPressed += 1
+        let nr = hotkeysPressed
+        // Counted from the press: a GO pressed after it is for what it leaves standing by.
+        for (_, store) in orderedStores where !store.isRemote { store.hotkeyAsked(nr) }
         line.add(in: nil) { [weak self] goes in
-            guard goes else { return }
-            self?.pressClient.sendNow(
-                { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) }, completion: answered)
+            guard let self else { return }
+            guard goes else { return hotkeyAnswered(nr, []) }
+            let client = pressClient
+            client.sendNow(
+                { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) },
+                completion: { [weak self] result in
+                    var docs: [DocSeq] = []
+                    if case .success(let ok) = result, case .acted(let acted)? = ok.data { docs = acted }
+                    self?.hotkeyAnswered(nr, docs)
+                    answered(result)
+                })
         }
         if now { line.sendWaiting() }
     }
+
+    /// What a cue hotkey did in each workspace here is in that one's runtime message of the number told.
+    private func hotkeyAnswered(_ nr: Int, _ docs: [DocSeq]) {
+        for (doc, store) in orderedStores {
+            store.headAnswered(.hotkey(nr), seq: docs.first { $0.doc == doc }?.seq)
+        }
+    }
+
+    /// The cue hotkeys pressed so far.
+    private var hotkeysPressed = 0
 
     /// Set once `shutdown` began: the engine's end that follows is not a crash.
     private(set) var isShuttingDown = false

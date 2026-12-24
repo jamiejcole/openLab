@@ -66,6 +66,11 @@ extension AppController {
         frontController?.keyList.movePlayhead(by: delta)
     }
 
+    /// View > Move Playhead to Next / Previous Sequence, of the front list.
+    func movePlayheadBySequence(_ delta: Int) {
+        frontController?.keyList.movePlayheadBySequence(delta)
+    }
+
     /// View > Select Next / Previous Inspector Tab (the inspector must be showing).
     func selectAdjacentInspectorTab(by delta: Int) {
         guard let front = frontController, front.isVisible(.inspector) else { return }
@@ -226,11 +231,28 @@ extension AppController {
             let failures = (await answers.value ?? []).compactMap { r -> EngineError? in
                 if case .failure(let e) = r { return e } else { return nil }
             }
-            guard !failures.isEmpty else { return }
-            beep()
-            if store.isRemote, let first = failures.first { return store.tellRefusal(first) }
+            guard let first = failures.first else { return }
+            // A second press for one cue is no fault, and nobody in the house needs to hear of it.
+            var isSecond = false
+            if case .engine(.alreadyStarted, _) = first { isSecond = true }
+            if !isSecond { beep() }
+            if store.isRemote { return store.tellRefusal(first) }
+            if case .engine(let code, _) = first, code == .alreadyStarted || code == .goOutdated {
+                let text = RemoteText.reason(first) ?? first.detailText
+                controllers[ObjectIdentifier(store)]?.quietNotice(text, error: !isSecond)
+                return
+            }
             for e in failures { log(e, on: store) }
         }
+    }
+
+    /// Says that something was not done, as nobody knew what it was for: a press of the operator's own before it
+    /// is on its way.
+    func tellNotKnown(_ store: WorkspaceStore) {
+        beep()
+        let text = loc("collab.notKnown")
+        if store.isRemote { return store.refused.send(RemoteRefusal(text: text)) }
+        controllers[ObjectIdentifier(store)]?.quietNotice(text, error: true)
     }
 
     /// Takes the guides off every route of `store` that shows them, and the test grids off every
@@ -352,10 +374,10 @@ extension AppController {
             return runAll(cueList.selectedIDs().map { .start(cue: $0, audition: audition) }, on: store)
         }
         guard let list = target ?? wc.goTarget(from: cueList) else { return Task {} }
-        // Another computer moved the playhead as this was pressed: the cue the operator saw standing by starts.
-        if let seen = store.seenHead(list) {
-            return runAll(seen.from.map { [.goFrom(list: list, cue: $0, audition: audition)] } ?? [], on: store)
+        guard let action = store.go(on: list, audition: audition) else {
+            tellNotKnown(store)
+            return Task {}
         }
-        return runAll([.go(list: list, audition: audition)], on: store)
+        return runAll([action], on: store)
     }
 }

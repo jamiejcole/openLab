@@ -53,7 +53,8 @@ pub(super) struct Copy {
     states: BTreeMap<CueId, CueStateEntry>,
     problems: BTreeMap<CueId, Vec<WireProblem>>,
     group_warnings: BTreeSet<CueId>,
-    playheads: BTreeMap<CueListId, Option<CueId>>,
+    /// With the number of the change that put each there.
+    playheads: BTreeMap<CueListId, (Option<CueId>, u64)>,
     active_list: Option<CueListId>,
     previewing: BTreeSet<CueId>,
     previews_fading: BTreeSet<CueId>,
@@ -110,7 +111,9 @@ impl Copy {
                 .map(|p| (p.cue, p.problems))
                 .collect(),
             group_warnings: group_warnings.into_iter().collect(),
-            playheads: playheads.into_iter().map(|p| (p.list, p.cue)).collect(),
+            playheads: (playheads.into_iter())
+                .map(|p| (p.list, (p.cue, p.rev)))
+                .collect(),
             active_list,
             previewing: previewing.into_iter().collect(),
             previews_fading: previews_fading.into_iter().collect(),
@@ -155,9 +158,10 @@ impl Copy {
                 .collect(),
             group_warnings: self.group_warnings.iter().copied().collect(),
             playheads: (self.playheads.iter())
-                .map(|(list, cue)| PlayheadEntry {
+                .map(|(list, (cue, rev))| PlayheadEntry {
                     list: *list,
                     cue: *cue,
+                    rev: *rev,
                 })
                 .collect(),
             // One that is gone: GO is on the first there is, as the absence says.
@@ -322,9 +326,13 @@ impl Copy {
                 set(&mut self.group_warnings, *group, *warning);
             }
             RuntimeChange::Playhead {
-                list, cue, active, ..
+                list,
+                cue,
+                rev,
+                active,
+                ..
             } => {
-                self.playheads.insert(*list, *cue);
+                self.playheads.insert(*list, (*cue, *rev));
                 if *active {
                     self.active_list = Some(*list);
                 }

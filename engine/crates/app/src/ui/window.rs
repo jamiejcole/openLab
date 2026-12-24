@@ -1044,15 +1044,17 @@ mod fit_tests {
 }
 
 #[cfg(test)]
-pub(super) mod head_tests {
+pub(crate) mod head_tests {
     use openlab_core::protocol::{
-        Delete, DocumentState, RuntimeChange, ServerMessage, Snapshot, Upsert,
+        Delete, DocumentState, Mover, RuntimeChange, ServerMessage, Snapshot, TransportAction,
+        Upsert,
     };
     use openlab_core::{Command, NetworkPatchId, PatchId, Workspace, WorkspaceId};
 
     use super::*;
+    use crate::store::Leaves;
 
-    pub(in crate::ui) fn workspace(list: CueListId) -> Workspace {
+    pub(crate) fn workspace(list: CueListId) -> Workspace {
         let id = uuid::Uuid::from_u128;
         Workspace::new_empty(
             WorkspaceId(id(1)),
@@ -1062,7 +1064,7 @@ pub(super) mod head_tests {
         )
     }
 
-    pub(in crate::ui) fn store(workspace: Workspace) -> Store {
+    pub(crate) fn store(workspace: Workspace) -> Store {
         Store::new(Snapshot {
             revision: 1,
             runtime_seq: 0,
@@ -1081,6 +1083,162 @@ pub(super) mod head_tests {
             media_durations: Vec::new(),
             auditioning: Vec::new(),
         })
+    }
+
+    /// A list whose playhead stands on cue 1, as this app's store has it, other people about; what comes from the
+    /// engine and what is sent there, in the order the test says.
+    struct Heads {
+        store: Store,
+        seq: u64,
+    }
+
+    impl Heads {
+        const LIST: CueListId = CueListId(uuid::Uuid::from_u128(2));
+
+        fn cue(n: u128) -> CueId {
+            CueId(uuid::Uuid::from_u128(n))
+        }
+
+        fn new() -> Self {
+            let store = store(workspace(Self::LIST));
+            let mut heads = Self { store, seq: 0 };
+            heads.told(1, None);
+            heads
+        }
+
+        /// The playhead goes to `cue`; the change has the message's number.
+        fn told(&mut self, cue: u128, by: Option<Mover>) {
+            self.seq += 1;
+            let seq = self.seq;
+            let changes = vec![RuntimeChange::Playhead {
+                list: Self::LIST,
+                cue: Some(Self::cue(cue)),
+                rev: seq,
+                active: false,
+                by,
+            }];
+            self.store.apply(ServerMessage::Runtime { seq, changes });
+        }
+
+        fn asks(&mut self, cue: u128) -> u64 {
+            self.store.transport_sent(&TransportAction::SetPlayhead {
+                list: Self::LIST,
+                cue: Some(Self::cue(cue)),
+            })
+        }
+
+        /// The cue seen as GO is pressed at `now`, since which change, and how much
+        /// pressed before is on its way; `None`: nobody can say.
+        fn goes(&self, now: f64) -> Option<(u128, u64, u32)> {
+            match self.store.go_seen(Self::LIST, false, now)? {
+                TransportAction::GoSeen {
+                    cue, rev, pending, ..
+                } => Some((cue?.0.as_u128(), rev, pending)),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// As [`Self::goes`], with nothing on its way.
+        fn seen(&self, now: f64) -> Option<(u128, u64)> {
+            let (cue, rev, pending) = self.goes(now)?;
+            (pending == 0).then_some((cue, rev))
+        }
+    }
+
+    /// Another person's move, by itself or by a GO, is not known here until it was drawn a
+    /// moment; one made here, or by nobody, surprises no one.
+    #[test]
+    fn a_go_says_what_was_drawn_as_standing_by_and_since_when() {
+        let mut heads = Heads::new();
+        for by in [None, Some(Mover::You)] {
+            heads.told(2, by);
+            assert_eq!(heads.seen(0.0), Some((2, heads.seq)));
+        }
+        heads.told(3, Some(Mover::Person(0)));
+        assert_eq!(heads.seen(0.0), Some((2, 3)));
+        heads.store.heads_drawn(1.0);
+        assert_eq!(heads.seen(1.2), Some((2, 3)));
+        assert_eq!(heads.seen(1.4), Some((3, 4)), "seen by now");
+        heads.told(4, Some(Mover::Person(0)));
+        heads.store.head_chosen(Heads::LIST);
+        assert_eq!(heads.seen(1.4), Some((4, 5)), "clicked");
+    }
+
+    /// Whatever comes while a request of one's own is on its way that may move the playhead, a GO
+    /// is for what stands by after it; its answer can overtake the change it made.
+    #[test]
+    fn a_go_after_a_request_of_ones_own_says_so_until_that_is_known_here() {
+        let mut heads = Heads::new();
+        heads.asks(3);
+        let sent = heads.asks(4);
+        heads.told(3, Some(Mover::Person(7)));
+        assert_eq!(heads.goes(0.0), Some((1, 1, 2)));
+        heads.store.transport_answered(sent - 1, Some(heads.seq));
+        heads.store.transport_answered(sent, Some(heads.seq + 1));
+        assert_eq!(heads.seen(0.0), None, "answered, and not applied");
+        heads.told(4, Some(Mover::You));
+        assert_eq!(heads.seen(0.0), Some((4, 3)));
+        // Another's after it is news again.
+        heads.told(2, Some(Mover::Person(7)));
+        assert_eq!(heads.seen(0.0), Some((4, 3)));
+        // Put where it stands already: that is said too, and it is what the operator wants.
+        let sent = heads.asks(2);
+        heads.told(2, Some(Mover::You));
+        heads.store.transport_answered(sent, Some(heads.seq));
+        assert_eq!(heads.seen(0.0), Some((2, 5)));
+        let sent = heads.store.transport_sent(&TransportAction::ResetAll);
+        assert_eq!(heads.seen(0.0), None);
+        // One refused after it counts for as long: the engine counts back from the GO.
+        let refused = heads.asks(1);
+        heads.store.transport_answered(refused, None);
+        assert_eq!(heads.goes(0.0), Some((2, 5, 2)));
+        heads.store.transport_answered(sent, Some(heads.seq));
+        for other in [TransportAction::StopAll, TransportAction::PauseAll] {
+            let sent = heads.store.transport_sent(&other);
+            assert_eq!(heads.goes(0.0), Some((2, 5, 1)), "{other:?}");
+            heads.store.transport_answered(sent, Some(heads.seq));
+            assert_eq!(heads.seen(0.0), Some((2, 5)), "{other:?}");
+        }
+    }
+
+    /// A step goes from the cue put there last, or seen; from where a GO on its way leads nobody
+    /// knows, and once that was asked for a GO is for no cue anybody knows, until all is told.
+    #[test]
+    fn a_step_goes_from_a_cue_the_operator_knows() {
+        let mut heads = Heads::new();
+        let list = Heads::LIST;
+        let known = |n| Leaves::Known(Some(Heads::cue(n)));
+        heads.told(5, Some(Mover::Person(7)));
+        assert_eq!(heads.store.step_from(list, 0.0), known(1));
+        let moved = heads.asks(2);
+        assert_eq!(heads.store.step_from(list, 0.0), known(2));
+        let go = heads.store.go_seen(list, false, 0.0).unwrap();
+        let sent = heads.store.transport_sent(&go);
+        assert_eq!(heads.store.step_from(list, 0.0), Leaves::Unknown);
+        heads.store.lose_head(list);
+        assert_eq!(heads.goes(0.0), None);
+        heads.store.transport_answered(moved, Some(heads.seq));
+        heads.told(3, Some(Mover::You));
+        assert_eq!(heads.goes(0.0), None);
+        heads.store.transport_answered(sent, Some(heads.seq));
+        assert_eq!(heads.seen(0.0), Some((3, heads.seq)));
+        // A click says where it is to be, whatever was before.
+        heads.store.hotkey_sent(1);
+        heads.store.lose_head(list);
+        heads.asks(4);
+        assert_eq!(heads.store.step_from(list, 0.0), known(4));
+        assert_eq!(heads.goes(0.0).map(|(.., pending)| pending), Some(2));
+    }
+
+    /// Refused, or lost with the link, it changed nothing: what is not known here still is not.
+    #[test]
+    fn a_refused_move_of_ones_own_counts_no_more() {
+        let mut heads = Heads::new();
+        heads.told(3, Some(Mover::Person(7)));
+        let sent = heads.asks(4);
+        assert_eq!(heads.seen(0.0), None);
+        heads.store.transport_answered(sent, None);
+        assert_eq!(heads.seen(0.0), Some((1, 1)));
     }
 
     /// A cue asked for long ago, which GO has passed since, goes with the playhead's: the
@@ -1125,8 +1283,9 @@ pub(super) mod head_tests {
             let changes = vec![RuntimeChange::Playhead {
                 list,
                 cue,
+                rev: seq,
                 active: true,
-                guest: false,
+                by: None,
             }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };
@@ -1189,8 +1348,9 @@ pub(super) mod head_tests {
                 let changes = vec![RuntimeChange::Playhead {
                     list,
                     cue,
+                    rev: seq,
                     active: true,
-                    guest: false,
+                    by: None,
                 }];
                 doc.store.apply(ServerMessage::Runtime { seq, changes });
             };

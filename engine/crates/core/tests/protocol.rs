@@ -119,6 +119,7 @@ fn snapshot() -> Snapshot {
         playheads: vec![PlayheadEntry {
             list: list(),
             cue: Some(cue_id(11)),
+            rev: 7,
         }],
         active_list: Some(list()),
         previewing: vec![cue_id(10)],
@@ -301,6 +302,16 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "list_trigger_released",
             TransportAction::ListTriggerReleased { list: list() },
         ),
+        (
+            "go_seen",
+            TransportAction::GoSeen {
+                list: list(),
+                cue: Some(c),
+                rev: 7,
+                pending: 0,
+                audition: false,
+            },
+        ),
     ]
 }
 
@@ -314,6 +325,16 @@ fn audition_actions() -> Vec<(&'static str, TransportAction)> {
             TransportAction::GoFrom {
                 list,
                 cue,
+                audition,
+            },
+        ),
+        (
+            "go_seen",
+            TransportAction::GoSeen {
+                list,
+                cue: None,
+                rev: 7,
+                pending: 2,
                 audition,
             },
         ),
@@ -2281,14 +2302,16 @@ fn fixtures() -> Vec<(String, Sample)> {
                 RuntimeChange::Playhead {
                     list: list(),
                     cue: None,
+                    rev: 9,
                     active: true,
-                    guest: false,
+                    by: Some(Mover::You),
                 },
                 RuntimeChange::Playhead {
                     list: list_id(2),
                     cue: Some(cue_id(10)),
+                    rev: 9,
                     active: false,
-                    guest: false,
+                    by: Some(Mover::Person(3)),
                 },
                 RuntimeChange::Preview {
                     cue: cue_id(10),
@@ -3677,6 +3700,7 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::HardStopAll
             | TransportAction::PanicCue { .. }
             | TransportAction::GoFrom { .. }
+            | TransportAction::GoSeen { .. }
             | TransportAction::PauseAll
             | TransportAction::ResumeAll
             | TransportAction::ResetAll
@@ -3703,7 +3727,7 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 30);
+    assert_eq!(all_actions().len(), 31);
     assert_eq!(all_requests().len(), 76);
 }
 
@@ -4597,13 +4621,15 @@ fn engine_actions_map_to_runtime_changes() {
     assert_eq!(
         map(Action::PlayheadChanged {
             list: list(),
-            cue: None
+            cue: None,
+            rev: 9,
         }),
         Some(RuntimeChange::Playhead {
             list: list(),
             cue: None,
+            rev: 9,
             active: false,
-            guest: false,
+            by: None,
         })
     );
     assert_eq!(
@@ -4983,7 +5009,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 35;
+const ERROR_CODE_COUNT: usize = 37;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -5021,6 +5047,8 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::NotLetIn => 32,
         ErrorCode::NobodyAnswered => 33,
         ErrorCode::Cancelled => 34,
+        ErrorCode::AlreadyStarted => 35,
+        ErrorCode::GoOutdated => 36,
     }
 }
 
@@ -5564,6 +5592,8 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::NotLetIn,
         ErrorCode::NobodyAnswered,
         ErrorCode::Cancelled,
+        ErrorCode::AlreadyStarted,
+        ErrorCode::GoOutdated,
     ]
 }
 
@@ -7141,6 +7171,15 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
                 audition,
             }
         }),
+        (arb_list(), arb_cue(), any::<u64>(), any::<bool>()).prop_map(|(list, cue, rev, on)| {
+            TransportAction::GoSeen {
+                list,
+                cue: on.then_some(cue),
+                rev,
+                pending: u32::from(on),
+                audition: !on,
+            }
+        }),
         Just(TransportAction::StopAll),
         Just(TransportAction::HardStopAll),
         arb_cue().prop_map(|cue| TransportAction::Pause { cue }),
@@ -7906,6 +7945,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
             .map(|l| PlayheadEntry {
                 list: l.id,
                 cue: Some(cue_id(u128::MAX)),
+                rev: 7,
             })
             .collect(),
         active_list: Some(list()),
@@ -8178,6 +8218,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("request list_show_files", Edit),
         ("transport go", Run),
         ("transport go_from", Run),
+        ("transport go_seen", Run),
         ("transport resume_all", Run),
         ("transport reset_all", Run),
         ("transport set_playhead", Run),

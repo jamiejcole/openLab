@@ -58,6 +58,7 @@ mod prime;
 mod qlab;
 mod reports;
 pub mod runner;
+mod seen;
 mod stages;
 mod templates;
 mod tick;
@@ -635,6 +636,8 @@ struct Engine {
     /// A client asked the engine to shut down (the app quits); not set when a signal does.
     quitting: bool,
     /// The people at other computers, joined to the shows shared here.
+    /// What is being carried out came by OSC.
+    by_console: bool,
     guests: guests::Guests,
 }
 
@@ -798,8 +801,10 @@ struct Doc {
     active_list: Option<openlab_core::CueListId>,
     /// The guest that sent what is being carried out.
     guest_acts: Option<openlab_core::GuestId>,
-    /// What is being carried out is a guest's move of a playhead: the apps are told so.
-    guest_moves: bool,
+    /// Whose action is being carried out, for the playheads it moves.
+    mover: Option<openlab_core::protocol::Mover>,
+    /// What everybody's own last requests did to the playheads.
+    own_moves: seen::OwnMoves,
     /// What the show computer's window has selected, and what the others were told (NET-06).
     selections: guests::selections::Selections,
     /// Lists whose trigger was told to clash with a workspace control, once each.
@@ -1058,6 +1063,7 @@ impl Control {
             closed_unsent: Vec::new(),
             awake: false,
             quitting: false,
+            by_console: false,
             guests,
         };
         if let Some(e) = writer_error {
@@ -1598,7 +1604,8 @@ impl Doc {
             midi_capture_serial: 0,
             active_list: main_list,
             guest_acts: None,
-            guest_moves: false,
+            mover: None,
+            own_moves: seen::OwnMoves::default(),
             selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
@@ -1692,6 +1699,7 @@ impl Doc {
                 .map(|l| PlayheadEntry {
                     list: l.id,
                     cue: self.model.engine().playhead(l.id),
+                    rev: self.model.engine().head(l.id).map_or(0, |(_, rev)| rev),
                 })
                 .collect(),
             active_list: self.active_list,

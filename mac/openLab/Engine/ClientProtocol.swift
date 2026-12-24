@@ -58,6 +58,12 @@ enum TransportAction: Hashable, Sendable, Codable {
     case preview(cue: ModelID, audition: Bool = false)
     case stopPreview(cue: ModelID?)
     case goFrom(list: ModelID, cue: ModelID, audition: Bool = false)
+    /// GO on the cue the operator saw standing by (nil: none) since the playhead change `rev`, which other
+    /// people may have changed since: that cue starts, or nothing does if a GO was for it since
+    /// (`already_started`) or that cannot be told (`go_outdated`). `pending`: how many of the transport actions
+    /// and cue hotkeys sent this workspace just before are not answered yet, or not shown: the GO is for what
+    /// those left standing by.
+    case goSeen(list: ModelID, cue: ModelID?, rev: UInt64, pending: UInt32 = 0, audition: Bool = false)
     case stopAll
     case hardStopAll
     case panicCue(cue: ModelID)
@@ -90,7 +96,7 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// would play on. (A resume, a seek or a key let go finds nothing left to act on.)
     var starts: Bool {
         switch self {
-        case .go, .goFrom, .start, .startList, .preview: return true
+        case .go, .goFrom, .goSeen, .start, .startList, .preview: return true
         case .batch(let actions): return actions.contains(where: \.starts)
         case .panic, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber, .playheadNext,
             .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop, .pause, .resume,
@@ -134,6 +140,10 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
         case .goFrom(let l, let c, let a): return ("go_from", auditioned([("list", l), ("cue", c)], a))
+        case .goSeen(let l, let c, let r, let p, let a):
+            var f: Fields = [("list", l), ("cue", c), ("rev", r)]
+            if p > 0 { f.append(("pending", p)) }
+            return ("go_seen", auditioned(f, a))
         case .stopAll: return ("stop_all", [])
         case .hardStopAll: return ("hard_stop_all", [])
         case .panicCue(let c): return ("panic_cue", [("cue", c)])
@@ -177,6 +187,11 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "preview": self = .preview(cue: try cue(), audition: try audition())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
         case "go_from": self = .goFrom(list: try list(), cue: try cue(), audition: try audition())
+        case "go_seen":
+            self = .goSeen(
+                list: try list(), cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
+                rev: try c.decode(UInt64.self, forKey: "rev"),
+                pending: try c.decodeIfPresent(UInt32.self, forKey: "pending") ?? 0, audition: try audition())
         case "stop_all": self = .stopAll
         case "hard_stop_all": self = .hardStopAll
         case "panic_cue": self = .panicCue(cue: try cue())
@@ -913,6 +928,16 @@ struct HotkeyModifiers: Hashable, Sendable, Codable {
     /// Option.
     var alt = false
     var command = false
+}
+
+extension HotkeyModifiers {
+    /// Those of a show-file hotkey.
+    init(of hotkey: JSONValue) {
+        let m = hotkey["modifiers"]
+        self.init(
+            shift: m?["shift"] == .bool(true), control: m?["control"] == .bool(true),
+            alt: m?["alt"] == .bool(true), command: m?["command"] == .bool(true))
+    }
 }
 
 enum ClientMessage: Hashable, Sendable, Codable {

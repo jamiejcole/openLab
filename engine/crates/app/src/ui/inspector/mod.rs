@@ -1848,8 +1848,9 @@ mod window_tests {
             let changes = vec![RuntimeChange::Playhead {
                 list,
                 cue: Some(cue),
+                rev: seq,
                 active: true,
-                guest: false,
+                by: None,
             }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };

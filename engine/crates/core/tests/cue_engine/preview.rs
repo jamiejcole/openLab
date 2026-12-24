@@ -1303,9 +1303,8 @@ fn an_auditioned_disarm_and_goto_act_as_usual() {
         armed: false
     }));
     let goto = rig.audition(10, 2);
-    assert!(goto.contains(&Action::PlayheadChanged {
-        list: list(),
-        cue: target
+    assert!(goto.iter().any(|a| {
+        matches!(a, Action::PlayheadChanged { list: of, cue, .. } if (*of, *cue) == (list(), target))
     }));
     assert_eq!(rig.playhead(), target);
 }

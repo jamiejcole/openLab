@@ -564,6 +564,7 @@ impl Control {
         if let Some(mut cx) = self.cx_of(seat.doc) {
             cx.doc.selections.changed = true;
             cx.doc.history.leave(guest);
+            cx.doc.own_moves.leave(Some(guest));
             cx.doc.waveforms.let_go(&seat.to);
             cx.log(
                 openlab_core::protocol::LogLevel::Info,

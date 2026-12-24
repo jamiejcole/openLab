@@ -105,6 +105,8 @@ pub const CLEAR_OUTSIDE: &str =
     "This file is outside the show\u{2019}s folder, so it could not be chosen again from here.";
 pub const FILE_MISSING: &str = "Missing on the show computer.";
 pub const FILE_UNSUPPORTED: &str = "Unplayable on the show computer.";
+pub const NOT_KNOWN: &str =
+    "Not done: what you pressed before was still on its way. See what stands by and press again.";
 pub const HOTKEY: &str = "Cue hotkeys of this show work on the show computer only.";
 pub const NEVER_SAVED: &str =
     "Not saved: this show has no file yet. Save it on the show computer first.";
@@ -207,6 +209,12 @@ pub fn refused(body: &ErrorBody) -> Option<String> {
         }
         ErrorCode::ShowModeViewOnly => {
             "Not done: the show computer is in Show Mode, and other computers only watch."
+        }
+        ErrorCode::AlreadyStarted => {
+            "Not started again: somebody else had just pressed GO for that cue."
+        }
+        ErrorCode::GoOutdated => {
+            "Not started: the list changed as you pressed GO. See what stands by and press it again."
         }
         ErrorCode::TooLate => "Not started: it reached the show computer too late.",
         ErrorCode::FileOutsideShow => {

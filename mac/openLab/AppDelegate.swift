@@ -291,10 +291,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func movePlayheadNext(_ sender: Any?) { appController.movePlayheadAdjacent(by: 1) }
     @MainActor @objc func movePlayheadPrevious(_ sender: Any?) { appController.movePlayheadAdjacent(by: -1) }
     @MainActor @objc func movePlayheadNextSequence(_ sender: Any?) {
-        appController.frontController?.keyList.movePlayheadBySequence(1)
+        appController.movePlayheadBySequence(1)
     }
     @MainActor @objc func movePlayheadPreviousSequence(_ sender: Any?) {
-        appController.frontController?.keyList.movePlayheadBySequence(-1)
+        appController.movePlayheadBySequence(-1)
     }
     @MainActor @objc func toggleSidebarTab(_ sender: Any?) { appController.frontController?.toggleSidebarTab() }
     @MainActor @objc func toggleWorkspaceFullScreen(_ sender: Any?) {

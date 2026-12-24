@@ -373,7 +373,8 @@ fn go_starts_the_playhead_cue_and_skips_its_continue_chain() {
     let go = rig.go(0);
     assert!(go.contains(&Action::PlayheadChanged {
         list: list(),
-        cue: Some(id(4))
+        cue: Some(id(4)),
+        rev: 2,
     }));
     assert_eq!(rig.state(1), CueState::PreWaiting);
     assert_eq!(rig.state(4), CueState::Idle);
@@ -616,7 +617,8 @@ fn first_handle_reports_the_initial_playhead() {
         actions,
         vec![Action::PlayheadChanged {
             list: list(),
-            cue: Some(id(1))
+            cue: Some(id(1)),
+            rev: 1,
         }]
     );
     assert_eq!(engine.standing_by(&ws, list()).map(|c| c.id), Some(id(1)));
@@ -664,7 +666,8 @@ fn jump_by_id_and_number() {
         ),
         vec![Action::PlayheadChanged {
             list: list(),
-            cue: None
+            cue: None,
+            rev: 4,
         }]
     );
     assert!(rig.engine.cue_states().next().is_none());
@@ -752,7 +755,8 @@ fn new_and_removed_lists_get_and_lose_playheads() {
         rig.tick(1),
         vec![Action::PlayheadChanged {
             list: list_id(2),
-            cue: Some(id(7))
+            cue: Some(id(7)),
+            rev: 2,
         }]
     );
     rig.ws.cue_lists.remove(1);
@@ -2270,4 +2274,117 @@ fn a_clock_that_went_back_leaves_no_floor_behind() {
         _ => None,
     });
     assert_eq!(at, Some(100), "{stop:?}");
+}
+
+/// What a GO comes to by somebody who saw a cue stand by, when others may have been faster.
+#[test]
+fn a_go_on_what_was_seen_knows_the_gos_since() {
+    let list = list();
+    let mut rig = Rig::new((1..=4).map(memo).collect());
+    let head = |rig: &Rig| rig.engine.head(list).unwrap();
+    let judged = |rig: &Rig, (cue, rev)| rig.engine.head_seen(&rig.ws, list, cue, rev, false);
+    rig.tick(0);
+    let first = head(&rig);
+    assert_eq!(judged(&rig, first), HeadSeen::StandsBy);
+    rig.at(0, Input::PlayheadNext { list });
+    assert_eq!(judged(&rig, first), HeadSeen::Elsewhere(id(1)));
+    rig.at(0, Input::GoFrom { list, cue: id(1) });
+    assert_eq!(judged(&rig, first), HeadSeen::Started);
+    // Put back on purpose, it is news to who saw that alone.
+    let cue = Some(id(1));
+    rig.at(0, Input::SetPlayhead { list, cue });
+    assert_eq!(judged(&rig, first), HeadSeen::Started);
+    assert_eq!(judged(&rig, head(&rig)), HeadSeen::StandsBy);
+    // One that is gone, a change that never was, and nothing standing by.
+    let (_, rev) = head(&rig);
+    assert_eq!(judged(&rig, (Some(id(9)), rev)), HeadSeen::Outdated);
+    assert_eq!(judged(&rig, (cue, rev + 1)), HeadSeen::Outdated);
+    assert_eq!(judged(&rig, (None, rev)), HeadSeen::Outdated);
+    // However many moves come after, but not GOs: past the last 256 nobody can say.
+    let two = (Some(id(2)), rev);
+    for _ in 0..600 {
+        rig.at(0, Input::SetPlayhead { list, cue: None });
+        rig.at(0, Input::SetPlayhead { list, cue });
+    }
+    assert_eq!(judged(&rig, two), HeadSeen::Elsewhere(id(2)));
+    for n in 1..=257 {
+        assert_eq!(judged(&rig, two), HeadSeen::Elsewhere(id(2)), "{n}");
+        rig.at(n * 10_000, Input::GoFrom { list, cue: id(3) });
+    }
+    assert_eq!(judged(&rig, two), HeadSeen::Outdated);
+    // A list brought back has forgotten.
+    let seen = head(&rig);
+    let lists = std::mem::take(&mut rig.ws.cue_lists);
+    rig.tick(3_000_000);
+    rig.ws.cue_lists = lists;
+    rig.tick(3_000_001);
+    assert_eq!(judged(&rig, seen), HeadSeen::Outdated);
+}
+
+/// An engine made later numbers from where no earlier one came to: what was seen of that one, a cue
+/// that was there and was not started since, says nothing to it.
+#[test]
+fn what_was_seen_of_an_earlier_engine_is_outdated() {
+    let ws = workspace(vec![memo(1), memo(2)]);
+    let list = list();
+    let run = |from| {
+        let mut engine = CueEngine::new(config(0).with_heads_from(from));
+        engine.handle(&ws, Input::Tick, 0);
+        engine
+    };
+    let (earlier, later) = (run(1_000), run(2_000));
+    let (cue, rev) = earlier.head(list).unwrap();
+    let judged = |engine: &CueEngine| engine.head_seen(&ws, list, cue, rev, false);
+    assert_eq!(judged(&earlier), HeadSeen::StandsBy);
+    assert_eq!(judged(&later), HeadSeen::Outdated);
+    assert_eq!(later.head(list), Some((cue, 2_001)));
+}
+
+/// What a call did to the playheads is told by list: put elsewhere or where it stood, by a GO or not,
+/// whatever cues it went through; nothing of a list that was let be.
+#[test]
+fn what_a_call_did_to_each_playhead_is_known() {
+    let (here, there) = (list(), list_id(2));
+    let to = |n| CueKind::GoTo {
+        target: Some(id(n)),
+    };
+    let mut leads = memo(1);
+    leads.continue_mode = ContinueMode::AutoContinue;
+    let mut rig = Rig::new(vec![leads, cue(2, to(8)), memo(3), cue(4, to(3))]);
+    let mut second = rig.ws.cue_lists[0].clone();
+    second.id = there;
+    second.cues = vec![memo(7), memo(8)];
+    rig.ws.cue_lists.push(second);
+    rig.tick(0);
+    let did = |rig: &mut Rig, input| {
+        let mark = rig.engine.head_rev();
+        rig.at(0, input);
+        let told = |h: HeadPut| (h.list, h.cue, h.went);
+        rig.engine
+            .heads_put_since(mark)
+            .map(told)
+            .collect::<Vec<_>>()
+    };
+    let go = Input::Go { list: here };
+    assert_eq!(
+        did(&mut rig, go),
+        [(here, Some(id(3)), true), (there, Some(id(8)), false)]
+    );
+    let stands = Some(id(3));
+    let start = Input::Start { cue: id(4) };
+    assert_eq!(did(&mut rig, start), [(here, stands, false)]);
+    let (list, cue) = (here, stands);
+    let put = Input::SetPlayhead { list, cue };
+    assert_eq!(did(&mut rig, put), [(here, stands, false)]);
+    let gone = Input::SetPlayhead {
+        list,
+        cue: Some(id(99)),
+    };
+    assert_eq!(did(&mut rig, gone), []);
+    assert_eq!(did(&mut rig, Input::Panic), []);
+    let all = did(&mut rig, Input::ResetAll);
+    assert_eq!(
+        all,
+        [(here, Some(id(1)), false), (there, Some(id(7)), false)]
+    );
 }

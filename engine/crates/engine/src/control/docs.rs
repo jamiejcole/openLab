@@ -2656,7 +2656,8 @@ impl Engine {
     }
 
     /// The cue engine settings for doc `doc`: the loop's rate and block, and a seed of its own
-    /// (the first doc's is the configured seed, so a one-doc run is as before).
+    /// (the first doc's is the configured seed, so a one-doc run is as before). Its playhead
+    /// changes are numbered from the time now in milliseconds, which no engine before it reached.
     pub(super) fn engine_config(
         &self,
         doc: DocId,
@@ -2666,6 +2667,7 @@ impl Engine {
             self.block,
             self.config.seed.wrapping_add(doc.0),
         )
+        .map(|c| c.with_heads_from(u64::try_from(self.config.clock.now_ms()).unwrap_or(0)))
     }
 
     /// A new workspace (WS-02) with fresh ids and a passcode from the OS (from the clock, with a

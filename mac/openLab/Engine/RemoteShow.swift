@@ -154,9 +154,34 @@ struct Other: Equatable {
 struct UnseenHead: Equatable {
     /// How long a move counts as not seen: a hand on its way down to GO still comes down.
     static let seenAfter: TimeInterval = 0.3
-    /// The cue that stood by before; nil: none did.
+    /// The cue that stood by before (nil: none did), and the number of the change that put it there.
     let from: ModelID?
-    let until: TimeInterval
+    let since: UInt64
+    var until: TimeInterval
+}
+
+/// Something the operator fired, by its number as it was pressed.
+enum HeadPress: Hashable {
+    case transport(Int)
+    case hotkey(Int)
+}
+
+/// Where a request of this app's leaves the playhead of a list, as far as is known here.
+enum HeadLeaves: Equatable {
+    case known(ModelID?)
+    case unknown
+}
+
+/// A request of this app's that may move the playhead of `list` and is not known to be carried out.
+struct HeadAsked {
+    let press: HeadPress
+    let list: ModelID
+    let leaves: HeadLeaves
+    /// The runtime message that holds what it did.
+    var answered: UInt64?
+    /// The operator asked for a step from there, and nobody could say to where: what they press now is for a
+    /// cue nobody knows.
+    var lost = false
 }
 
 /// The words of collaboration.
