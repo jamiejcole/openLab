@@ -65,6 +65,52 @@ fn key(n: u8) -> CollabKey {
     CollabKey::from_hash([n; 32])
 }
 
+fn remember(s: &mut OfflineShow, door: &GuestDoor, n: u8) -> Result<(), String> {
+    let door = door.clone();
+    let asks = std::thread::spawn(move || door.remember(&key(n), &format!("Desk {n}")));
+    while !asks.is_finished() {
+        s.wait_step();
+        s.tick();
+    }
+    asks.join().unwrap()
+}
+
+/// In a show with other things to test, whose config has `guests`: a guest with Control joins and
+/// moves the playhead to cue `n`.
+pub(crate) fn a_guest_moves_the_playhead(s: &mut OfflineShow, guests: &GuestConfig, n: u128) {
+    let door = GuestDoor::new(guests, s.inbox());
+    let ask = |s: &mut OfflineShow, request| {
+        let id = s.request_id();
+        let replies = s.send(ClientMessage::Request { id, request });
+        assert_eq!(code(outcome(replies.last())), Ok(()));
+    };
+    ask(s, Request::SetSharing { on: true });
+    ask(s, Request::SetAskFirst { on: false });
+    remember(s, &door, 1).unwrap();
+    let mut joining = door.join(JoinRequest {
+        key: key(1),
+        name: "Desk 1".into(),
+        address: "192.0.2.1".into(),
+        workspace: None,
+    });
+    s.tick();
+    let Ok(JoinAnswer::Joined(line, feed)) = joining.answer.try_recv() else {
+        panic!("did not join");
+    };
+    let (key, rights) = (key(1), CONTROL);
+    ask(s, Request::SetGuestRights { key, rights });
+    let mut guest = Guest {
+        line,
+        feed,
+        next: 0,
+    };
+    let action = head_to(n);
+    let now = Some(door.clock().now_ms());
+    assert!(guest.send(|id| ClientMessage::Transport { id, action }, now));
+    s.tick();
+    assert_eq!(s.control().engine().playhead(list_id()), Some(id(n)));
+}
+
 fn rig(cues: Vec<Cue>) -> Rig {
     rig_with(cues, |c| c, |_| {})
 }
@@ -147,13 +193,7 @@ impl Rig {
 
     /// A computer gave the right code: the link asks from its own thread, and waits.
     fn remember(&mut self, n: u8) -> Result<(), String> {
-        let door = self.door.clone();
-        let asks = std::thread::spawn(move || door.remember(&key(n), &format!("Desk {n}")));
-        while !asks.is_finished() {
-            self.s.wait_step();
-            self.s.tick();
-        }
-        asks.join().unwrap()
+        remember(&mut self.s, &self.door, n)
     }
 
     fn join(&mut self, n: u8, rights: CollabRights) -> Guest {
@@ -3205,155 +3245,72 @@ impl Rig {
     }
 }
 
-/// A GO that cannot know yet that another computer moved the playhead (OSC, MIDI, an app the
-/// news is on its way to) starts the cue that stood by before; once the news is there, and by
-/// whoever moved it, it starts the one the playhead is on.
+/// A GO that names its cue, as an app sends one when another computer has just moved the
+/// playhead, starts that cue, and the one after it starts the next.
 #[test]
-fn a_go_starts_the_cue_seen_standing_by_when_another_computer_just_moved_the_playhead() {
-    let mut r = rig((1..=8).map(long).collect());
+fn a_go_starts_the_cue_it_names_wherever_a_guest_put_the_playhead() {
+    let mut r = rig((1..=5).map(long).collect());
     let mut a = r.join(1, CONTROL);
-    r.late(&mut a, head_to(5), 0);
-    r.s.transport(go_on_list());
-    assert_eq!(r.plays(1..=8), [1]);
-    assert_eq!(r.head(), Some(id(2)));
-    // The next GO at once is the next cue's.
-    r.s.transport(go_on_list());
-    assert_eq!(r.plays(1..=8), [1, 2]);
-    // The start of the list, as by its hotkey, is a GO too.
-    r.late(&mut a, head_to(7), 0);
-    r.s.transport(TransportAction::StartList { list: list_id() });
-    assert_eq!(r.plays(1..=8), [1, 2, 3]);
-    // Their own GO is meant for where they put it.
-    r.late(&mut a, head_to(8), 0);
-    r.late(&mut a, go_on_list(), 0);
-    assert_eq!(r.plays(1..=8), [1, 2, 3, 8]);
-    // The cue that stood by is gone: nobody can mean it.
-    r.s.transport(head_to(4));
-    r.late(&mut a, head_to(6), 0);
-    r.host_edit(Command::RemoveCue { id: id(4) });
-    r.s.transport(go_on_list());
-    assert_eq!(r.plays(5..=8), [6, 8]);
-}
-
-/// Ten seconds after the move with no sound device, so that the show's own time stands still.
-#[test]
-fn how_long_a_move_is_news_is_counted_with_no_output_device() {
-    let mut r = rig((1..=4).map(long).collect());
-    let mut a = r.join(1, CONTROL);
-    let before = r.s.now();
-    r.late(&mut a, head_to(3), 0);
-    r.wait(10_000);
-    r.s.transport(go_on_list());
-    assert_eq!(r.s.now(), before, "the show's time stood still");
-    assert_eq!(r.plays(1..=4), [3]);
-}
-
-/// An app that knows of the move says which cue its operator saw: that alone counts, and the GO
-/// after it is the next cue's.
-#[test]
-fn a_go_that_names_its_cue_ends_the_memory_of_the_move() {
-    let mut r = rig((1..=4).map(long).collect());
-    let mut a = r.join(1, CONTROL);
+    let mut b = r.join(2, CONTROL);
     r.late(&mut a, head_to(2), 0);
     r.s.transport(go_seen(1));
     r.s.transport(go_on_list());
-    assert_eq!(r.plays(1..=4), [1, 2]);
-    // One that saw the move names where the playhead is.
-    r.late(&mut a, head_to(4), 0);
-    r.s.transport(go_seen(4));
-    assert_eq!(r.plays(1..=4), [1, 2, 4]);
-}
-
-/// The operator puts the playhead where the guest did, or elsewhere: GO is for that.
-#[test]
-fn a_playhead_put_anywhere_from_here_is_what_go_starts() {
-    let mut r = rig((1..=8).map(long).collect());
-    let mut a = r.join(1, CONTROL);
+    assert_eq!(r.plays(1..=5), [1, 2]);
+    // Another guest's app says it too.
     r.late(&mut a, head_to(5), 0);
-    r.s.transport(head_to(5));
-    r.s.transport(go_on_list());
-    assert_eq!(r.plays(1..=8), [5]);
-    r.late(&mut a, head_to(8), 0);
-    r.s.transport(head_to(3));
-    r.s.transport(go_on_list());
-    assert_eq!(r.plays(1..=8), [3, 5]);
-    // The show's own: everything reset, the playhead at the top.
-    r.late(&mut a, head_to(7), 0);
-    r.s.transport(TransportAction::ResetAll);
-    r.s.transport(go_on_list());
-    assert!(r.active(1) && !r.active(4) && !r.active(7));
+    r.late(&mut b, go_seen(3), 0);
+    assert_eq!(r.plays(1..=5), [1, 2, 3]);
+    assert_eq!(r.head(), Some(id(4)));
 }
 
-/// Two guests move it in turn: each knows their own move and not the other's after it, and the
-/// operator neither.
+/// One that names none starts what stands by as it comes, whoever put the playhead there and
+/// however short ago: from a console, a guest, a list's own trigger or its timecode.
 #[test]
-fn of_two_who_move_in_turn_each_starts_what_they_saw() {
-    for (who, starts) in [(None, 1), (Some(0), 5), (Some(1), 6)] {
-        let mut r = rig((1..=8).map(long).collect());
-        let mut guests = [r.join(1, CONTROL), r.join(2, CONTROL)];
-        r.late(&mut guests[0], head_to(5), 0);
-        r.late(&mut guests[1], head_to(6), 0);
-        match who {
-            None => drop(r.s.transport(go_on_list())),
-            Some(who) => r.late(&mut guests[who], go_on_list(), 0),
+fn a_go_that_names_no_cue_starts_what_stands_by() {
+    let list = || TransportAction::StartList { list: list_id() };
+    for (from, second_guest) in [(0, false), (0, true), (1, false), (2, false)] {
+        let mut r = rig((1..=6).map(long).collect());
+        let mut a = r.join(1, CONTROL);
+        let mut b = r.join(2, CONTROL);
+        r.late(&mut a, head_to(5), 0);
+        match from {
+            0 if second_guest => r.late(&mut b, go_on_list(), 0),
+            0 => drop(r.s.transport(go_on_list())),
+            1 => drop(r.s.transport(list())),
+            // Put there once more from here.
+            _ => {
+                r.s.transport(head_to(5));
+                r.s.transport(go_on_list());
+            }
         }
-        assert_eq!(r.plays(1..=8), [starts], "{who:?}");
+        assert_eq!(r.plays(1..=6), [5], "{from} {second_guest}");
+        assert_eq!(r.head(), Some(id(6)));
     }
-    // The second put it where it was: they mean that cue. Their GO was long on its way.
-    let mut r = rig((1..=8).map(long).collect());
-    let mut guests = [r.join(1, CONTROL), r.join(2, CONTROL)];
-    r.late(&mut guests[0], head_to(5), 0);
-    r.late(&mut guests[1], head_to(5), 0);
-    r.late(&mut guests[1], go_on_list(), 0);
-    assert_eq!(r.plays(1..=8), [5]);
-    r.wait(1000);
-    r.late(&mut guests[0], head_to(8), 0);
-    r.wait(400);
-    r.late(&mut guests[1], go_on_list(), 350);
-    assert_eq!(r.plays(1..=8), [5, 6], "sent 50 ms after the move");
 }
 
-/// A GO that double-GO protection holds off moves nothing, whoever moved the playhead; two GOs
-/// at once with no guest about are two cues.
+/// The cue that stood by before a guest's move goes to another list, and the list is started by
+/// its own trigger at once: the playhead is not taken to a cue that is not there.
 #[test]
-fn a_go_held_off_leaves_the_playhead_and_two_without_a_guest_are_two() {
-    let mut r = rig((1..=8).map(long).collect());
-    r.s.transport(go_on_list());
-    r.s.transport(go_on_list());
-    assert_eq!(r.plays(1..=8), [1, 2]);
-    r.host_edit(Command::SetWorkspaceSetting {
-        setting: WorkspaceSetting::MinGoInterval { value: 0.5 },
+fn a_cue_moved_to_another_list_does_not_take_the_playhead_along() {
+    let mut r = rig((1..=5).map(long).collect());
+    let other = CueListId(uuid::Uuid::from_u128(77));
+    r.host_edit(Command::AddCueList {
+        index: 1,
+        id: other,
+        name: "Other".into(),
     });
     let mut a = r.join(1, CONTROL);
-    r.s.run(48_000);
-    r.s.transport(go_on_list());
-    r.late(&mut a, head_to(6), 0);
-    r.s.transport(go_on_list());
-    assert_eq!(r.plays(1..=8), [1, 2, 3]);
-    assert_eq!(r.head(), Some(id(6)), "held off, it moved nothing");
-    r.late(&mut a, head_to(7), 0);
+    r.late(&mut a, head_to(4), 0);
+    r.host_edit(Command::ReparentCue {
+        id: id(1),
+        to: Position {
+            list: other,
+            parent: None,
+            index: 0,
+        },
+    });
     r.s.transport(TransportAction::StartList { list: list_id() });
-    assert_eq!(r.plays(1..=8), [1, 2, 3]);
-    assert_eq!(r.head(), Some(id(7)), "nor does the list's own trigger");
-}
-
-/// Show Mode comes on, or the guest leaves, right after the move: the news is on its way all the
-/// same.
-#[test]
-fn a_move_stays_news_as_show_mode_comes_on_or_whoever_made_it_leaves() {
-    for leaves in [false, true] {
-        let mut r = rig((1..=4).map(long).collect());
-        let mut a = r.join(1, CONTROL);
-        r.late(&mut a, head_to(3), 0);
-        if leaves {
-            drop(a);
-            r.s.tick();
-        } else {
-            r.host(Request::SetShowMode { on: true });
-        }
-        r.s.transport(go_on_list());
-        assert_eq!(r.plays(1..=4), [1], "{leaves}");
-        r.s.transport(go_on_list());
-        assert_eq!(r.plays(1..=4), [1, 2]);
-    }
+    assert_eq!(r.plays(1..=5), [4]);
+    r.s.transport(go_on_list());
+    assert_eq!(r.plays(1..=5), [4, 5]);
 }

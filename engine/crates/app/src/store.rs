@@ -74,6 +74,8 @@ pub struct Copying {
 /// How long after it was drawn a moved playhead counts as not seen, seconds: a hand on its way
 /// down to GO still comes down.
 const HEAD_SEEN_AFTER: f64 = 0.3;
+/// Moves of our own of one list remembered until they come back.
+const MOST_OWN_MOVES: usize = 32;
 
 /// Somebody else on the show who has a cue selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +191,9 @@ pub struct Store {
     pub others_at: HashMap<CueId, Vec<Other>>,
     /// Playheads another computer moved and the operator may not have seen move.
     unseen_heads: HashMap<CueListId, Vec<UnseenHead>>,
+    /// In another computer's show, where this one's own moves on their way there put a playhead
+    /// (`None`: a step, wherever that is): they come back as another computer's.
+    own_moves: HashMap<CueListId, Vec<Option<CueId>>>,
     /// Counts what the engine said of that: a join code's time counts from the saying.
     pub collaboration_said: u64,
 }
@@ -283,6 +288,7 @@ impl Store {
             collaboration: None,
             others_at: HashMap::new(),
             unseen_heads: HashMap::new(),
+            own_moves: HashMap::new(),
             collaboration_said: 0,
         };
         store.tailing = snapshot
@@ -665,6 +671,7 @@ impl Store {
     pub fn clear_runtime(&mut self) {
         self.others_at.clear();
         self.unseen_heads.clear();
+        self.own_moves.clear();
         self.tailing.clear();
         self.tail_stands.clear();
         self.states.retain(|_, run| !is_active(run.state));
@@ -707,11 +714,15 @@ impl Store {
         }
     }
 
-    /// The playhead of `list` is about to go elsewhere; `guest`: another computer moved it.
-    fn head_moves(&mut self, list: CueListId, guest: bool) {
-        // Only the show computer's operator is looked after here: it is their GO that the show
-        // follows, and one from elsewhere the engine judges.
-        if !guest || self.host.is_some() {
+    /// The playhead of `list` is about to go to `to`; `guest`: another computer moved it, which
+    /// in another computer's show may be this one.
+    fn head_moves(&mut self, list: CueListId, to: Option<CueId>, guest: bool) {
+        let own = self.own_moves.get_mut(&list).filter(|_| guest);
+        let own = own.is_some_and(|own| {
+            let at = own.iter().position(|cue| cue.is_none() || *cue == to);
+            at.map(|at| own.drain(..=at)).is_some()
+        });
+        if !guest || own {
             self.unseen_heads.remove(&list);
             return;
         }
@@ -737,6 +748,22 @@ impl Store {
         | TransportAction::PlayheadPreviousSequence { list } = action
         {
             self.unseen_heads.remove(list);
+            let target = match action {
+                TransportAction::Go { .. }
+                | TransportAction::GoFrom { .. }
+                | TransportAction::StartList { .. } => return,
+                TransportAction::SetPlayhead { cue, .. } => *cue,
+                _ => None,
+            };
+            // One to where it stands already does not come back.
+            let stays = target.is_some() && target == self.playheads.get(list).copied();
+            if self.host.is_some() && !stays {
+                let own = self.own_moves.entry(*list).or_default();
+                if own.len() >= MOST_OWN_MOVES {
+                    own.remove(0);
+                }
+                own.push(target);
+            }
         }
     }
 
@@ -761,7 +788,7 @@ impl Store {
     }
 
     /// The cue the operator last saw standing by in `list`, when another computer moved the
-    /// playhead last: a GO names it, so that the engine need not guess. `Some(None)`: none stood by.
+    /// playhead last: a GO names it, which alone decides. `Some(None)`: none stood by.
     pub fn seen_head(&self, list: CueListId, now: f64) -> Option<Option<CueId>> {
         let mut moves = self.unseen_heads.get(&list)?.iter();
         let unseen = moves.find(|head| head.until.is_none_or(|until| now < until));
@@ -899,7 +926,7 @@ impl Store {
                 active,
                 guest,
             } => {
-                self.head_moves(list, guest);
+                self.head_moves(list, cue, guest);
                 match cue {
                     Some(cue) => {
                         self.playheads.insert(list, cue);

@@ -13,7 +13,6 @@
 
 mod asking;
 mod files;
-pub(super) mod heads;
 mod link;
 mod seat;
 pub(super) mod selections;

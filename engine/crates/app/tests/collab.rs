@@ -2822,3 +2822,32 @@ fn lock_5_go_starts_the_cue_the_operator_clicked_or_has_seen() {
     pair.booth.key(NONE, Key::Space);
     pair.until_plays(&[3, 5]);
 }
+
+/// In a remote window: its own operator's moves are known to them, GO starts the cue they chose
+/// at once; one the show computer's guest beside it made is not until it was seen.
+#[test]
+fn lock_6_go_in_a_remote_window_starts_the_cue_seen_there() {
+    let mut pair = Pair::following();
+    // A cue chosen here and GO at once, the move coming back only after.
+    pair.head_from_laptop(3);
+    pair.until("it came back", |_, l| head(l) == Some(cue_id(3)));
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[3]);
+    pair.until("the playhead went on", |_, l| head(l) == Some(cue_id(4)));
+    // Another computer's, as the show computer tells it.
+    let key = pair.laptop.window().key;
+    let list = pair.laptop.window().list;
+    let doc = pair.laptop.h.state_mut().client.doc_mut(key).unwrap();
+    let seq = doc.store.runtime_seq() + 1;
+    doc.receive(ServerMessage::Runtime {
+        seq,
+        changes: vec![openlab_core::protocol::RuntimeChange::Playhead {
+            list,
+            cue: Some(cue_id(1)),
+            active: false,
+            guest: true,
+        }],
+    });
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[3, 4]);
+}

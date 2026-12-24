@@ -17,7 +17,7 @@ use super::operations::{StartPath, StopHow};
 use super::others::Duck;
 use super::run::Slot;
 use super::types::{Action, EngineWarning, GoIgnoredReason};
-use super::{Ctx, CueEngine, PlayheadMove};
+use super::{Ctx, CueEngine};
 use crate::cue::DevampMode;
 
 /// Most cues that stand loaded, in all open shows together, after a start of a cart. A loaded cue holds an
@@ -26,13 +26,7 @@ use crate::cue::DevampMode;
 pub const MAX_CART_LOADS: usize = 64;
 
 impl CueEngine {
-    pub(super) fn start_list(
-        &mut self,
-        list: CueListId,
-        room: usize,
-        stood_by: Option<Option<CueId>>,
-        cx: &mut Ctx,
-    ) {
+    pub(super) fn start_list(&mut self, list: CueListId, room: usize, cx: &mut Ctx) {
         self.cart_left = 0;
         let ws = cx.ws;
         let Some(model) = ws.cue_lists.iter().find(|l| l.id == list) else {
@@ -61,11 +55,6 @@ impl CueEngine {
         }
         if self.list_double_go(list, cx) {
             return ignored(GoIgnoredReason::DoubleGo, cx);
-        }
-        // As a GO from that cue: a start that is refused has left the playhead where it was.
-        if let Some(cue) = stood_by {
-            self.moved_by.insert(list, PlayheadMove::Operator);
-            self.move_playhead(list, cue, cx);
         }
         // Nothing else is touched for a start that starts nothing.
         let plays = self

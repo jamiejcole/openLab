@@ -1126,6 +1126,23 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(booth.transports, [.goFrom(list: list, cue: intro), .go(list: list)])
     }
 
+    func testLock4GoInARemoteWindowStartsTheCueChosenThere() async throws {
+        let (host, remote) = try await joined(control: true)
+        _ = try chooseFollow(laptop)
+        remote.cueList.selectAsUser([act])
+        await assertEventually("its own move is back") { remote.store.engineHeads[self.list] == self.act }
+        XCTAssertNil(remote.store.seenHead(list), "known to whoever made it")
+        try receive(
+            remote.store,
+            #"{"type": "runtime", "seq": \#(remote.store.runtimeSeq + 1), "changes": [{"type": "playhead", "#
+                + #""list": "\#(list.raw)", "cue": "\#(intro.raw)", "guest": true}]}"#)
+        XCTAssertEqual(remote.store.seenHead(list)?.from, act, "somebody else's is not, until it was seen")
+        laptop.wire.forgetSent()
+        try laptop.pressSpace()
+        await assertEventually { self.laptop.transports == [.goFrom(list: self.list, cue: self.act)] }
+        XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
+    }
+
     // MARK: Losing and ending
 
     func testALostConnectionGreysTheRemoteWindowSaysSoAndSendsNothingPressedMeanwhile() async throws {

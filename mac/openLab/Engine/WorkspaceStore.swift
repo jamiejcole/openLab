@@ -598,6 +598,11 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     private(set) var followsHere = false
     /// Playheads another computer moved and the operator may not have seen move, the first first.
     private var unseenHeads: [ModelID: [UnseenHead]] = [:]
+    /// In another computer's show, where this one's own moves on their way there put a playhead (nil: a step,
+    /// wherever that is): they come back as another computer's.
+    private var ownMoves: [ModelID: [ModelID?]] = [:]
+    /// Moves of our own of one list remembered until they come back.
+    private static let mostOwnMoves = 32
     /// Seconds since the Mac started (tests: the clock they move).
     var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
@@ -627,10 +632,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         followsHere = false
     }
 
-    /// The playhead of `list` is about to go elsewhere. Only the show computer's operator is looked after
-    /// here: a GO from elsewhere the engine judges.
-    private func headMoves(_ list: ModelID, byGuest: Bool) {
-        guard byGuest, !isRemote else {
+    /// The playhead of `list` is about to go to `cue`. `byGuest`: another computer moved it, which in another
+    /// computer's show may be this one.
+    private func headMoves(_ list: ModelID, to cue: ModelID?, byGuest: Bool) {
+        var own = false
+        if byGuest, let at = ownMoves[list]?.firstIndex(where: { $0 == nil || $0 == cue }) {
+            ownMoves[list]?.removeSubrange(...at)
+            own = true
+        }
+        guard byGuest, !own else {
             unseenHeads[list] = nil
             return
         }
@@ -641,7 +651,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     }
 
     /// The cue the operator last saw standing by in `list`, when another computer moved the playhead last: a
-    /// GO names it, so that the engine need not guess.
+    /// GO names it, which alone decides.
     func seenHead(_ list: ModelID) -> UnseenHead? {
         let now = uptime()
         guard let moves = unseenHeads[list] else { return nil }
@@ -655,8 +665,21 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             .setPlayheadByNumber(let list, _), .playheadNext(let list), .playheadPrevious(let list),
             .playheadNextSequence(let list), .playheadPreviousSequence(let list):
             unseenHeads[list] = nil
+            rememberOwnMove(action, on: list)
         default: break
         }
+    }
+
+    private func rememberOwnMove(_ action: TransportAction, on list: ModelID) {
+        var target: ModelID?
+        switch action {
+        case .go, .goFrom, .startList: return
+        case .setPlayhead(_, let cue): target = cue
+        default: break
+        }
+        // One to where the engine has it already does not come back.
+        guard isRemote, target == nil || target != engineHeads[list] else { return }
+        ownMoves[list] = Array((ownMoves[list] ?? []).suffix(Self.mostOwnMoves - 1)) + [target]
     }
 
     /// Tells the others on the show what is selected here.
@@ -1073,6 +1096,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         playheads = Dictionary(s.playheads.compactMap { e in e.cue.map { (e.list, $0) } }, uniquingKeysWith: { $1 })
         engineHeads = playheads
         unseenHeads = [:]
+        ownMoves = [:]
         movesInFlight = [:]
         answeredSeq = [:]
         settleAt = [:]
@@ -1284,7 +1308,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
             case .playhead(let list, let cue, let active, let guest):
-                headMoves(list, byGuest: guest)
+                headMoves(list, to: cue, byGuest: guest)
                 engineHeads[list] = cue
                 if active, takeActive(list, seq: seq) { goMoved = true }
                 // While a move is unanswered, or answered with its echo still to come, the head shown
