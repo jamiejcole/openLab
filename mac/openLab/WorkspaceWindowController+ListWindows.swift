@@ -119,6 +119,7 @@ extension WorkspaceWindowController {
             self?.onListWindowCommand?(command, cues, list)
         }
         list.onFindMissingFiles = { [weak self] in self?.onRelink?() }
+        list.onNotKnown = { [weak self] in self?.onNotKnown?() }
         list.onPasteProperties = { [weak self, weak list] cues in
             self?.promptPasteProperties(onto: cues, in: list?.view.window)
         }

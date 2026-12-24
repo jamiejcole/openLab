@@ -354,29 +354,24 @@ extension CueListViewController: NSMenuDelegate {
     /// playhead inside a collapsed group steps from the group's row (it has none of its own), so
     /// it never jumps to an end of the list. With no playhead it starts from the edge. At either
     /// end nothing changes.
-    /// False: nobody knows from where, and nothing is done.
-    @discardableResult
-    func movePlayhead(by delta: Int) -> Bool {
-        guard let list = listID, outlineView.numberOfRows > 0 else { return true }
-        guard case .known(let head) = stepStart(list) else { return false }
+    func movePlayhead(by delta: Int) {
+        guard let list = listID, outlineView.numberOfRows > 0 else { return }
+        guard case .known(let head) = stepStart(list) else { return }
         let count = outlineView.numberOfRows
         var anchor = head.flatMap { node($0) }
         while let a = anchor, outlineView.row(forItem: a) < 0 { anchor = a.parent }
         let current = anchor.map { outlineView.row(forItem: $0) } ?? -1
         let from = current >= 0 ? current : (delta > 0 ? -1 : count)
         let row = min(max(from + delta, 0), count - 1)
-        guard row != from, let target = outlineView.item(atRow: row) as? CueNode else { return true }
+        guard row != from, let target = outlineView.item(atRow: row) as? CueNode else { return }
         setPlayhead(target.id)
-        return true
     }
 
     /// View > Move Playhead to Next / Previous Sequence: the playhead goes to the top of the next (previous)
     /// run of top-level cues joined by auto-continue or auto-follow (QLab 5, manual p. 70: `=` and `-`).
-    /// False as `movePlayhead(by:)`.
-    @discardableResult
-    func movePlayheadBySequence(_ delta: Int) -> Bool {
-        guard let list = listID, !roots.isEmpty else { return true }
-        guard case .known(let head) = stepStart(list) else { return false }
+    func movePlayheadBySequence(_ delta: Int) {
+        guard let list = listID, !roots.isEmpty else { return }
+        guard case .known(let head) = stepStart(list) else { return }
         var anchor = head.flatMap { node($0) }
         while let a = anchor?.parent { anchor = a }
         let at = anchor.flatMap { top in roots.firstIndex { $0 === top } } ?? (delta > 0 ? -1 : roots.count)
@@ -390,20 +385,20 @@ extension CueListViewController: NSMenuDelegate {
         }
         guard let target else {
             NSSound.beep()
-            return true
+            return
         }
         setPlayhead(roots[target].id)
-        return true
     }
 
-    /// The cue a step of the playhead goes from; unknown: beside other people nobody knows it, and what the
-    /// operator presses next for it is not done either.
-    private func stepStart(_ list: ModelID) -> HeadLeaves {
+    /// The cue a step of the playhead goes from; unknown: beside other people nobody knows it, which is said,
+    /// and what the operator presses next for it is not done either.
+    func stepStart(_ list: ModelID) -> HeadLeaves {
         let from = store.stepFrom(list)
         guard from == .unknown else { return from }
         // Alone, where it shows; what others do since would be missed.
         guard store.othersHere else { return .known(store.playheads[list]) }
         store.loseHead(list)
+        onNotKnown?()
         return .unknown
     }
 

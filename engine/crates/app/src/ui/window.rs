@@ -1058,13 +1058,13 @@ mod fit_tests {
 #[cfg(test)]
 pub(crate) mod head_tests {
     use openlab_core::protocol::{
-        Delete, DocumentState, Mover, RequestId, RuntimeChange, Seen, ServerMessage, Snapshot,
-        TransportAction, Upsert,
+        Delete, DocumentState, Mover, RuntimeChange, ServerMessage, Snapshot, TransportAction,
+        Upsert,
     };
-    use openlab_core::{Command, Leaves, NetworkPatchId, PatchId, Workspace, WorkspaceId};
+    use openlab_core::{Command, NetworkPatchId, PatchId, Workspace, WorkspaceId};
 
     use super::*;
-    use crate::store::Press;
+    use crate::store::Leaves;
 
     pub(crate) fn workspace(list: CueListId) -> Workspace {
         let id = uuid::Uuid::from_u128;
@@ -1139,13 +1139,21 @@ pub(crate) mod head_tests {
             })
         }
 
-        /// The cue seen as GO is pressed at `now`, and since which change; `None`: what stands by
-        /// after this app's last request.
-        fn seen(&self, now: f64) -> Option<(u128, u64)> {
-            match self.store.seen(Self::LIST, now)? {
-                Seen::At { cue, rev } => Some((cue?.0.as_u128(), rev)),
-                Seen::After(_) => None,
+        /// The cue seen as GO is pressed at `now`, since which change, and how much
+        /// pressed before is on its way; `None`: nobody can say.
+        fn goes(&self, now: f64) -> Option<(u128, u64, u32)> {
+            match self.store.go_seen(Self::LIST, false, now)? {
+                TransportAction::GoSeen {
+                    cue, rev, pending, ..
+                } => Some((cue?.0.as_u128(), rev, pending)),
+                other => panic!("{other:?}"),
             }
+        }
+
+        /// As [`Self::goes`], with nothing on its way.
+        fn seen(&self, now: f64) -> Option<(u128, u64)> {
+            let (cue, rev, pending) = self.goes(now)?;
+            (pending == 0).then_some((cue, rev))
         }
     }
 
@@ -1176,7 +1184,7 @@ pub(crate) mod head_tests {
         heads.asks(3);
         let sent = heads.asks(4);
         heads.told(3, Some(Mover::Person(7)));
-        assert_eq!(heads.seen(0.0), None);
+        assert_eq!(heads.goes(0.0), Some((1, 1, 2)));
         heads.store.transport_answered(sent - 1, Some(heads.seq));
         heads.store.transport_answered(sent, Some(heads.seq + 1));
         assert_eq!(heads.seen(0.0), None, "answered, and not applied");
@@ -1185,58 +1193,24 @@ pub(crate) mod head_tests {
         // Another's after it is news again.
         heads.told(2, Some(Mover::Person(7)));
         assert_eq!(heads.seen(0.0), Some((4, 3)));
-        // Put where it stands already: no change comes, and it is what the operator wants.
+        // Put where it stands already: that is said too, and it is what the operator wants.
         let sent = heads.asks(2);
+        heads.told(2, Some(Mover::You));
         heads.store.transport_answered(sent, Some(heads.seq));
-        assert_eq!(heads.seen(0.0), Some((2, 4)));
+        assert_eq!(heads.seen(0.0), Some((2, 5)));
         let sent = heads.store.transport_sent(&TransportAction::ResetAll);
         assert_eq!(heads.seen(0.0), None);
+        // One refused after it counts for as long: the engine counts back from the GO.
+        let refused = heads.asks(1);
+        heads.store.transport_answered(refused, None);
+        assert_eq!(heads.goes(0.0), Some((2, 5, 2)));
         heads.store.transport_answered(sent, Some(heads.seq));
         for other in [TransportAction::StopAll, TransportAction::PauseAll] {
-            heads.store.transport_sent(&other);
-            assert_eq!(heads.seen(0.0), Some((2, 4)), "{other:?}");
+            let sent = heads.store.transport_sent(&other);
+            assert_eq!(heads.goes(0.0), Some((2, 5, 1)), "{other:?}");
+            heads.store.transport_answered(sent, Some(heads.seq));
+            assert_eq!(heads.seen(0.0), Some((2, 5)), "{other:?}");
         }
-    }
-
-    /// As it is sent a GO gets the number of the request before it that may have moved this
-    /// playhead; one called off, or a hotkey sent on another connection, has none.
-    #[test]
-    fn a_go_sent_after_a_request_names_it() {
-        let mut heads = Heads::new();
-        let list = Heads::LIST;
-        let go = |heads: &Heads| TransportAction::GoSeen {
-            list,
-            seen: heads.store.seen(list, 0.0).unwrap(),
-            audition: false,
-        };
-        let named = |heads: &Heads, mut go: TransportAction| {
-            heads.store.number_seen(&mut go);
-            match go {
-                TransportAction::GoSeen {
-                    seen: Seen::After(after),
-                    ..
-                } => after.0,
-                other => panic!("{other:?}"),
-            }
-        };
-        let moved = heads.asks(3);
-        heads
-            .store
-            .head_request(Press::Transport(moved), RequestId(50));
-        let stop = heads.store.transport_sent(&TransportAction::StopAll);
-        heads
-            .store
-            .head_request(Press::Transport(stop), RequestId(51));
-        let first = go(&heads);
-        let sent = heads.store.transport_sent(&first);
-        let second = go(&heads);
-        assert_eq!(named(&heads, first), 50);
-        assert_eq!(named(&heads, second.clone()), 0, "the first was not sent");
-        heads
-            .store
-            .head_request(Press::Transport(sent), RequestId(52));
-        assert_eq!(named(&heads, second), 52);
-        assert_eq!(named(&heads, go(&heads)), 52);
     }
 
     /// A step goes from the cue put there last, or seen; from where a GO on its way leads nobody
@@ -1250,28 +1224,22 @@ pub(crate) mod head_tests {
         assert_eq!(heads.store.step_from(list, 0.0), known(1));
         let moved = heads.asks(2);
         assert_eq!(heads.store.step_from(list, 0.0), known(2));
-        let seen = heads.store.seen(list, 0.0).unwrap();
-        let sent = heads.store.transport_sent(&TransportAction::GoSeen {
-            list,
-            seen,
-            audition: false,
-        });
+        let go = heads.store.go_seen(list, false, 0.0).unwrap();
+        let sent = heads.store.transport_sent(&go);
         assert_eq!(heads.store.step_from(list, 0.0), Leaves::Unknown);
         heads.store.lose_head(list);
-        assert_eq!(heads.store.seen(list, 0.0), None);
+        assert_eq!(heads.goes(0.0), None);
         heads.store.transport_answered(moved, Some(heads.seq));
         heads.told(3, Some(Mover::You));
-        assert_eq!(heads.store.seen(list, 0.0), None);
+        assert_eq!(heads.goes(0.0), None);
         heads.store.transport_answered(sent, Some(heads.seq));
         assert_eq!(heads.seen(0.0), Some((3, heads.seq)));
         // A click says where it is to be, whatever was before.
-        heads
-            .store
-            .transport_sent(&TransportAction::PlayheadNext { list });
+        heads.store.hotkey_sent(1);
         heads.store.lose_head(list);
         heads.asks(4);
         assert_eq!(heads.store.step_from(list, 0.0), known(4));
-        assert!(heads.store.seen(list, 0.0).is_some());
+        assert_eq!(heads.goes(0.0).map(|(.., pending)| pending), Some(2));
     }
 
     /// Refused, or lost with the link, it changed nothing: what is not known here still is not.

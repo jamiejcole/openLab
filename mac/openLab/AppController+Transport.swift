@@ -63,14 +63,12 @@ extension AppController {
 
     /// View > Playhead Next / Previous: the front list's playhead moves by `delta` rows.
     func movePlayheadAdjacent(by delta: Int) {
-        guard let front = frontController, !front.keyList.movePlayhead(by: delta) else { return }
-        tellNotKnown(front.store)
+        frontController?.keyList.movePlayhead(by: delta)
     }
 
     /// View > Move Playhead to Next / Previous Sequence, of the front list.
     func movePlayheadBySequence(_ delta: Int) {
-        guard let front = frontController, !front.keyList.movePlayheadBySequence(delta) else { return }
-        tellNotKnown(front.store)
+        frontController?.keyList.movePlayheadBySequence(delta)
     }
 
     /// View > Select Next / Previous Inspector Tab (the inspector must be showing).

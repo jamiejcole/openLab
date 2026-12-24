@@ -147,10 +147,18 @@ pub enum TransportAction {
     },
     /// An operator's GO on what they saw standing by, which other people may have changed since:
     /// that cue starts wherever the playhead is by now, and nothing does if a GO was for it since
-    /// (`already_started`) or it cannot be told any more (`go_outdated`).
+    /// (`already_started`) or nobody can say what was meant (`go_outdated`).
     GoSeen {
         list: CueListId,
-        seen: Seen,
+        /// The cue their screen showed; `null`: none.
+        cue: Option<CueId>,
+        /// The number of the playhead change that put it there.
+        rev: u64,
+        /// How many of the transport actions and cue hotkeys they sent this workspace just before
+        /// are not answered yet, or not on their screen: the GO is for what those left standing
+        /// by. Absent: 0.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        pending: u32,
         /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
         #[serde(default, skip_serializing_if = "is_false")]
         audition: bool,
@@ -272,18 +280,6 @@ pub enum TransportAction {
     Batch {
         actions: Vec<TransportAction>,
     },
-}
-
-/// What the operator who pressed GO saw standing by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Seen {
-    /// This cue (`null`: none), put there by the playhead change of this number.
-    At { cue: Option<CueId>, rev: u64 },
-    /// What this request of the same connection left standing by, as the engine carried it out: its
-    /// answer has not come yet. Nothing starts if it was refused, or is none whose result is
-    /// certain (`HeadUse`).
-    After(RequestId),
 }
 
 /// Most actions one `batch` carries: far above any real selection, and every item fits well
@@ -1006,6 +1002,10 @@ pub const MAX_DROP_OUTS: u32 = 10_000;
 
 /// Most buckets one `waveform` request may ask for: more than any screen is wide.
 pub const MAX_WAVEFORM_BUCKETS: u32 = 8192;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 
 fn is_false(value: &bool) -> bool {
     !*value

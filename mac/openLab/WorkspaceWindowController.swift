@@ -89,6 +89,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// Find Missing Files was asked for from a Warnings row.
     var onRelink: (() -> Void)?
+    /// A step in one of its lists was not done, as nobody knew from where.
+    var onNotKnown: (() -> Void)?
     /// A list's Timecode tab asked for the Timecode Status window.
     var onShowTimecodeStatus: (() -> Void)?
     /// A transport command from the cue row menu of a list window, with that window's list.
@@ -483,6 +485,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sidebar.onOpenInWindow = { [weak self] in self?.openListWindow($0) }
         sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
         cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
+        cueList.onNotKnown = { [weak self] in self?.onNotKnown?() }
         sidebar.onChooseList = { [weak self] id in
             // Also a click on the row of the list already shown: GO comes back to it.
             self?.store.goTo(list: id)

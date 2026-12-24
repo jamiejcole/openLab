@@ -351,9 +351,17 @@ impl Control {
             return;
         };
         let to = to.unwrap_or(&theirs);
+        let asked = message.clone();
         let message = match self.admit_guest_message(guest, message, age_ms) {
             Ok((message, _)) => message,
-            Err(refusal) => return reply(to, failed(id, refusal.into())),
+            Err(refusal) => {
+                if let ClientMessage::Transport { action, .. } = &asked
+                    && let Some(mut cx) = self.cx_of(doc)
+                {
+                    cx.press_lost(Some(guest), action);
+                }
+                return reply(to, failed(id, refusal.into()));
+            }
         };
         let ClientMessage::Transport { action, .. } = &message else {
             return;

@@ -3063,24 +3063,37 @@ fn lock_13_a_step_in_a_remote_window_goes_from_the_cue_seen_there() {
     }
 }
 
-/// GO, a step down and GO in a remote window before the first is answered → the first plays, the
-/// step and what follows it are not done, and the window says so.
+/// GO, a step down and GO in a remote window before the first is answered, by the playhead's keys
+/// or with the selection it follows → the first plays, the step and what follows it are not done,
+/// and the window says so. Never 2, which was stepped over.
 #[test]
 fn lock_14_a_step_right_after_a_go_there_is_told_and_starts_nothing() {
-    let mut pair = Pair::following();
-    let held = pair.laptop.pause_engine();
-    pair.laptop.key_unanswered(NONE, Key::Space);
-    pair.laptop.key_unanswered(CTRL_SHIFT, Key::ArrowDown);
-    assert_eq!(pair.laptop.strip(), words::NOT_KNOWN);
-    pair.laptop.key_unanswered(NONE, Key::Space);
-    drop(held);
-    pair.until_plays(&[1]);
-    pair.until("the next stands by", |b, l| {
-        head(b) == Some(cue_id(2)) && head(l) == Some(cue_id(2))
-    });
-    pair.laptop.settle();
-    pair.laptop.key_unanswered(NONE, Key::Space);
-    pair.until_plays(&[1, 2]);
+    for (modifiers, key) in [
+        (CTRL_SHIFT, Key::ArrowDown),
+        (NONE, Key::ArrowDown),
+        (NONE, Key::ArrowLeft),
+    ] {
+        let mut pair = Pair::following();
+        let row = pair.laptop.row(ONE).center();
+        pair.laptop.click_at(row, NONE);
+        pair.laptop.settle();
+        let held = pair.laptop.pause_engine();
+        pair.laptop.key_unanswered(NONE, Key::Space);
+        pair.laptop.key_unanswered(modifiers, key);
+        assert_eq!(pair.laptop.strip(), words::NOT_KNOWN);
+        assert_eq!(pair.laptop.selected(), [ONE]);
+        pair.laptop.key_unanswered(NONE, Key::Space);
+        drop(held);
+        pair.until_plays(&[1]);
+        pair.until("the next stands by", |b, l| {
+            head(b) == Some(cue_id(2)) && head(l) == Some(cue_id(2))
+        });
+        pair.laptop.settle();
+        // Now that it is seen it is done.
+        pair.laptop.key_unanswered(CTRL_SHIFT, Key::ArrowDown);
+        pair.laptop.key_unanswered(NONE, Key::Space);
+        pair.until_plays(&[1, 3]);
+    }
 }
 
 /// A remote window at 4: Reset All and GO at once there → 1 plays, not 4.
@@ -3152,7 +3165,7 @@ fn lock_17_go_after_the_show_computers_engine_was_started_again() {
     pair.head_from_laptop(4);
     pair.until("it stands by there", |_, l| head(l) == Some(cue_id(4)));
     let list = pair.laptop.window().list;
-    let before = pair.laptop.store().seen(list, f64::MAX);
+    let before = pair.laptop.store().go_seen(list, false, f64::MAX);
     kill(&pair.booth);
     pair.laptop
         .until("the link is down", |l| l.doc().link_down());
@@ -3168,7 +3181,7 @@ fn lock_17_go_after_the_show_computers_engine_was_started_again() {
         [0u128; 0],
         "nothing pressed meanwhile came late"
     );
-    assert_ne!(pair.laptop.store().seen(list, f64::MAX), before);
+    assert_ne!(pair.laptop.store().go_seen(list, false, f64::MAX), before);
     let shown = head(&pair.laptop).expect("one stands by");
     assert_eq!(head(&pair.booth), Some(shown));
     pair.laptop.key_unanswered(NONE, Key::Space);

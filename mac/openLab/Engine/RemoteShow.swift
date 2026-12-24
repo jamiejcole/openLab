@@ -117,8 +117,6 @@ struct UnseenHead: Equatable {
     /// The cue that stood by before (nil: none did), and the number of the change that put it there.
     let from: ModelID?
     let since: UInt64
-    /// The number of the move.
-    let rev: UInt64
     var until: TimeInterval
 }
 
@@ -128,15 +126,17 @@ enum HeadPress: Hashable {
     case hotkey(Int)
 }
 
+/// Where a request of this app's leaves the playhead of a list, as far as is known here.
+enum HeadLeaves: Equatable {
+    case known(ModelID?)
+    case unknown
+}
+
 /// A request of this app's that may move the playhead of `list` and is not known to be carried out.
 struct HeadAsked {
-    /// Its number among these.
-    let nr: UInt64
     let press: HeadPress
     let list: ModelID
     let leaves: HeadLeaves
-    /// The operator put the playhead there: they need to be told of no change up to this.
-    let knows: UInt64?
     /// The runtime message that holds what it did.
     var answered: UInt64?
     /// The operator asked for a step from there, and nobody could say to where: what they press now is for a

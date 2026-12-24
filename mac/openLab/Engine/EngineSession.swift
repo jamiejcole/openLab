@@ -491,18 +491,13 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         hotkeysPressed += 1
         let nr = hotkeysPressed
         // Counted from the press: a GO pressed after it is for what it leaves standing by.
-        for (_, store) in orderedStores where !store.isRemote { store.hotkeyAsked(nr, key, modifiers, up: up) }
+        for (_, store) in orderedStores where !store.isRemote { store.hotkeyAsked(nr) }
         line.add(in: nil) { [weak self] goes in
             guard let self else { return }
             guard goes else { return hotkeyAnswered(nr, []) }
             let client = pressClient
             client.sendNow(
-                { id in
-                    for (_, store) in self.orderedStores where store.client === client {
-                        store.headSent(.hotkey(nr), as: id)
-                    }
-                    return .hotkey(id: id, key: key, modifiers: modifiers, up: up)
-                },
+                { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) },
                 completion: { [weak self] result in
                     var docs: [DocSeq] = []
                     if case .success(let ok) = result, case .acted(let acted)? = ok.data { docs = acted }

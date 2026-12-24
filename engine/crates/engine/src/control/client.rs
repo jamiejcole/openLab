@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     PatchMappingEntry, Request, RequestId, ResultData, ServerMessage, TransportAction,
     WireResolution,
 };
-use openlab_core::{Editor, Footprint, HeadUse};
+use openlab_core::{Editor, Footprint};
 
 use super::docs::DocSource;
 use crate::osc::OverrideSwitch;
@@ -166,7 +166,12 @@ impl Control {
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
             }
-            Inbox::Osc(msg) => return self.handle(*msg),
+            Inbox::Osc(msg) => {
+                self.eng.by_console = true;
+                let flow = self.handle(*msg);
+                self.eng.by_console = false;
+                return flow;
+            }
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue
@@ -740,15 +745,15 @@ impl Control {
                 phase,
             } => {
                 let hotkey = openlab_core::Hotkey { key, modifiers };
-                let heads = |d: &super::Doc| d.model.engine().head_rev();
-                let before: Vec<_> = self.docs.iter().map(|d| (d.id, heads(d))).collect();
+                let mark = |d: &super::Doc| (d.id, d.model.engine().head_rev());
+                let marks: Vec<_> = self.docs.iter().map(mark).collect();
                 match phase {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
                     HotkeyPhase::Up => self.hotkey_released(&hotkey),
                 }
-                for (doc, before) in before {
+                for (doc, mark) in marks {
                     if let Some(mut cx) = self.cx_of(doc) {
-                        cx.note_heads(&HeadUse::Starts(Vec::new()), before, id, to);
+                        cx.hotkey_pressed(mark);
                     }
                 }
                 reply(to, self.acted(id));
@@ -870,7 +875,7 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
-                let outcome = match self.press(action, id, to, now) {
+                let outcome = match self.press(who, action, now) {
                     Ok(()) => Outcome::Ok(OkBody {
                         revision: None,
                         data: Some(ResultData::Transport {

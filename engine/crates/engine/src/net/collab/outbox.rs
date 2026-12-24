@@ -11,11 +11,10 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use openlab_core::protocol::{
-    ClientMessage, ErrorBody, ErrorCode, Outcome, Request, RequestId, Seen, ServerMessage,
+    ClientMessage, ErrorBody, ErrorCode, Outcome, Request, RequestId, ServerMessage,
     TransportAction, encode_client,
 };
-use openlab_core::{CueIndex, GuestClass, GuestRefusal, HeadUse, Workspace, message_class};
-use tokio::sync::mpsc::WeakUnboundedSender;
+use openlab_core::{CueIndex, GuestClass, GuestRefusal, Workspace, message_class};
 use tokio::time::Instant;
 
 use super::wire::{Cut, End, FromGuest, Stream};
@@ -36,9 +35,6 @@ const MAX_PARTIAL: usize = 4 * 1024 * 1024;
 const MAX_WAVEFORM: usize = 16 * 1024 * 1024;
 const MAX_LIST: usize = 4 * 1024 * 1024;
 const MAX_ANSWER: usize = 64 * 1024;
-
-/// GOs, steps and moves a GO may come after: more than are on their way at once.
-const MAX_HEADS: usize = 256;
 
 /// Who asked, and under which id.
 pub(super) struct Asked {
@@ -118,8 +114,6 @@ pub(super) struct Outbox {
     /// The show computer has parts of a message that was called off.
     take_back: bool,
     sent: BTreeMap<u64, Sent>,
-    /// The latest actions that may move a playhead: whose, under which id, and the ticket.
-    heads: VecDeque<(WeakUnboundedSender<ServerMessage>, RequestId, u64)>,
 }
 
 /// A message sent whole and not answered.
@@ -219,33 +213,6 @@ impl Outbox {
         self.count_bytes();
     }
 
-    /// A GO that comes after another request of its window's names that as the link knows it.
-    fn number_seen(&mut self, message: &mut ClientMessage, asked: &[Asked], ticket: u64) {
-        let ClientMessage::Transport { action, .. } = message else {
-            return;
-        };
-        let Some(asked) = (asked.first()).filter(|_| action.head_use() != HeadUse::Nothing) else {
-            return;
-        };
-        if let TransportAction::GoSeen {
-            seen: Seen::After(id),
-            ..
-        } = action
-        {
-            let own = |from: &WeakUnboundedSender<ServerMessage>| {
-                (from.upgrade()).is_some_and(|from| from.same_channel(&asked.to))
-            };
-            let mut heads = self.heads.iter().rev();
-            let after = heads.find(|(from, of, _)| of == id && own(from));
-            // No ticket is 0, so the show computer knows of none and starts nothing.
-            *id = RequestId(after.map_or(0, |(.., ticket)| *ticket));
-        }
-        if self.heads.len() >= MAX_HEADS {
-            self.heads.pop_front();
-        }
-        (self.heads).push_back((asked.to.downgrade(), asked.id, ticket));
-    }
-
     fn count_bytes(&mut self) {
         let queues = (self.stops.iter()).chain(&self.ordered).chain(&self.reads);
         self.bytes = queues.map(|w| w.length).sum();
@@ -253,13 +220,12 @@ impl Outbox {
 
     fn waiting(
         &mut self,
-        mut message: ClientMessage,
+        message: ClientMessage,
         asked: Vec<Asked>,
         at: Instant,
     ) -> Result<Waiting, (Vec<Asked>, ErrorBody)> {
         self.last_ticket += 1;
         let ticket = self.last_ticket;
-        self.number_seen(&mut message, &asked, ticket);
         let lane = Lane::of(&message);
         let action = match &message {
             ClientMessage::Transport { action, .. } => Some(action.clone()),

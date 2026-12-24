@@ -306,10 +306,9 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "go_seen",
             TransportAction::GoSeen {
                 list: list(),
-                seen: Seen::At {
-                    cue: Some(c),
-                    rev: 7,
-                },
+                cue: Some(c),
+                rev: 7,
+                pending: 0,
                 audition: false,
             },
         ),
@@ -333,7 +332,9 @@ fn audition_actions() -> Vec<(&'static str, TransportAction)> {
             "go_seen",
             TransportAction::GoSeen {
                 list,
-                seen: Seen::After(RequestId(30)),
+                cue: None,
+                rev: 7,
+                pending: 2,
                 audition,
             },
         ),
@@ -7170,19 +7171,13 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
                 audition,
             }
         }),
-        (arb_list(), arb_cue(), any::<u64>(), any::<bool>()).prop_map(|(list, cue, rev, at)| {
-            let seen = if at {
-                Seen::At {
-                    cue: Some(cue),
-                    rev,
-                }
-            } else {
-                Seen::After(RequestId(rev))
-            };
+        (arb_list(), arb_cue(), any::<u64>(), any::<bool>()).prop_map(|(list, cue, rev, on)| {
             TransportAction::GoSeen {
                 list,
-                seen,
-                audition: at,
+                cue: on.then_some(cue),
+                rev,
+                pending: u32::from(on),
+                audition: !on,
             }
         }),
         Just(TransportAction::StopAll),

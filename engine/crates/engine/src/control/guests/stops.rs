@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use openlab_core::protocol::{Seen, TransportAction};
+use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueIndex, CueListId};
 
 /// The cues a stop names.
@@ -79,7 +79,8 @@ pub(crate) fn before_stop(action: &TransportAction, stopped: &Stopped<'_>) -> Be
         }
         TransportAction::GoFrom { cue, .. }
         | TransportAction::GoSeen {
-            seen: Seen::At { cue: Some(cue), .. },
+            cue: Some(cue),
+            pending: 0,
             ..
         } if !stopped.release && stopped.touches(*cue) => {
             Before::Meant

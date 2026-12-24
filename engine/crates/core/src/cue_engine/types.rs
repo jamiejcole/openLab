@@ -1162,6 +1162,17 @@ pub enum Action {
     Warning(EngineWarning),
 }
 
+/// A playhead that was put somewhere (`CueEngine::heads_put_since`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadPut {
+    pub list: CueListId,
+    pub cue: Option<CueId>,
+    /// The number of its last change.
+    pub rev: u64,
+    /// A GO was made on it.
+    pub went: bool,
+}
+
 /// What becomes of a GO by somebody who says what they saw stand by (`CueEngine::head_seen`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeadSeen {

@@ -1097,18 +1097,17 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(remote.store.locksPlayhead)
     }
 
-    /// What `store`'s operator saw stand by, by the cue; nil: what stands by after their last request.
+    /// What `store`'s operator sees stand by; nil too while something they pressed is on its way.
     private func sees(_ store: WorkspaceStore) -> ModelID? {
-        if case .at(let cue, _) = store.seen(list) { return cue }
+        if case .goSeen(_, let cue, _, 0, _) = store.go(on: list, audition: false) { return cue }
         return nil
     }
 
-    /// The cues the GOs `actor`'s app sent were for; nil: what stood by after its request before.
+    /// The cues the GOs `actor`'s app sent named; nil: with something pressed before on its way.
     private func goes(_ actor: Computer) -> [ModelID?] {
         actor.transports.compactMap { action -> ModelID?? in
-            guard case .goSeen(_, let seen, _) = action else { return nil }
-            if case .at(let cue, _) = seen { return .some(cue) }
-            return .some(nil)
+            guard case .goSeen(_, let cue, _, let pending, _) = action else { return nil }
+            return .some(pending == 0 ? cue : nil)
         }
     }
 
@@ -1140,16 +1139,16 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNotEqual(sees(host.store), intro)
         clock += 0.4
         XCTAssertEqual(sees(host.store), intro)
-        // Two GOs at once: the second is for what stands by after the first, by the number that went with.
+        // Two GOs at once: the second is for what stands by after the first, and says one is on its way.
         booth.wire.forgetSent()
         try booth.pressSpace()
         try booth.pressSpace()
         await assertEventually("both sent") { self.booth.transports.count == 2 }
         XCTAssertEqual(goes(booth), [intro, nil])
-        let sent = booth.wire.sent.compactMap { message -> (UInt64, TransportAction)? in
-            if case .transport(let id, let action) = message { return (id, action) } else { return nil }
+        guard case .goSeen(_, let named, _, 1, false)? = booth.transports.last else {
+            return XCTFail("\(booth.transports)")
         }
-        XCTAssertEqual(sent.last?.1, .goSeen(list: list, seen: .after(try XCTUnwrap(sent.first?.0))))
+        XCTAssertEqual(named, intro)
         await assertEventually("the one after it went too") {
             host.store.engineHeads[self.list] != self.act && host.store.engineHeads[self.list] != self.intro
         }
@@ -1245,14 +1244,30 @@ final class RemoteShowTests: XCTestCase {
 
     func testLock10AStepRightAfterAGoIsToldAndStartsNothing() async throws {
         let (host, remote) = try await joined(control: true)
-        try laptop.pressSpace()
-        laptop.app.movePlayheadAdjacent(by: 1)
-        XCTAssertEqual(refusal(remote), loc("collab.notKnown"))
-        try laptop.pressSpace()
+        _ = try chooseFollow(laptop)
+        let down = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+                windowNumber: 0, context: nil, characters: "\u{F701}", charactersIgnoringModifiers: "\u{F701}",
+                isARepeat: false, keyCode: 125))
+        let steps = [
+            { self.laptop.app.movePlayheadAdjacent(by: 1) }, { remote.cueList.selectAdjacent(by: 1) },
+            { remote.cueList.outlineView.keyDown(with: down) },
+        ]
+        for (step, cue) in zip(steps, [intro, act, intro]) {
+            remote.cueList.selectAsUser([cue])
+            await assertEventually { self.sees(remote.store) == cue }
+            laptop.wire.forgetSent()
+            try laptop.pressSpace()
+            step()
+            XCTAssertEqual(refusal(remote), loc("collab.notKnown"))
+            XCTAssertEqual(remote.cueList.selectedIDs(), [cue], "nothing moves")
+            try laptop.pressSpace()
+            await remote.store.client.sendAndWait()
+            XCTAssertEqual(goes(laptop), [cue], "the first alone was sent")
+            XCTAssertEqual(laptop.transports.count, 1)
+        }
         await assertEventually { host.store.cueStates[self.intro]?.state == .running }
-        await remote.store.client.sendAndWait()
-        XCTAssertEqual(goes(laptop), [intro], "the first alone was sent")
-        XCTAssertEqual(laptop.transports.count, 1)
     }
 
     func testLock11GoRightAfterResetAllStartsTheFirstCue() async throws {

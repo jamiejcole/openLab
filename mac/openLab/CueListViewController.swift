@@ -219,11 +219,13 @@ final class CueOutlineView: NSOutlineView {
     /// A plain press in the first (playhead) column on a row: the row's index. The press then goes on
     /// as a click on the row; the list uses this to move the playhead when it is not locked to the selection.
     var onStatusPress: ((Int) -> Void)?
-    /// Up or Down was pressed, before the selection moves by it.
-    var onArrow: (() -> Void)?
+    /// Up, Down or Left was pressed, before the selection moves by it. False: it is not to move.
+    var onArrow: ((NSEvent.SpecialKey) -> Bool)?
 
     override func keyDown(with event: NSEvent) {
-        if event.specialKey == .upArrow || event.specialKey == .downArrow { onArrow?() }
+        if let key = event.specialKey, [.upArrow, .downArrow, .leftArrow].contains(key), onArrow?(key) == false {
+            return
+        }
         super.keyDown(with: event)
     }
 
@@ -682,6 +684,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     var onCommand: ((TransportCommand, [ModelID]) -> Void)?
     /// The row menu's file search for a missing file: the window's Find Missing Files.
     var onFindMissingFiles: (() -> Void)?
+    /// A step was not done, as nobody knew from where.
+    var onNotKnown: (() -> Void)?
     /// Opens a file in the app macOS has for it (the row menu's external editor); tests record it.
     var opener: (URL) -> Void = { url in
         NSWorkspace.shared.open(
@@ -705,7 +709,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             MainActor.assumeIsolated { self?.handle(change) }
         }
         (outlineView as? CueOutlineView)?.onStatusPress = { [weak self] row in self?.statusPressed(row) }
-        (outlineView as? CueOutlineView)?.onArrow = { [weak self] in self?.selectSeenHead() }
+        (outlineView as? CueOutlineView)?.onArrow = { [weak self] in self?.stepsByKey($0) ?? true }
         // Published before it changes: use the delivered value.
         overrideSub = store.$status
             .map { OverrideState(status: $0) }
@@ -1190,7 +1194,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// before the first row, or after the last, when nothing is selected), as a click would: the
     /// inspector follows and the playhead moves. At either end nothing changes.
     func selectAdjacent(by delta: Int) {
-        selectSeenHead()
+        guard selectSeenHead() else { return }
         let count = outlineView.numberOfRows
         guard count > 0 else { return }
         let from = outlineView.selectedRow >= 0 ? outlineView.selectedRow : (delta > 0 ? -1 : count)
@@ -1526,18 +1530,36 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    /// The selection went along with a playhead another person moved, and the operator has not seen that yet: a
-    /// step goes from the cue they saw.
-    private func selectSeenHead() {
-        guard locksPlayhead, let list = listID, let head = store.playheads[list], selectedIDs() == [head],
-            store.headOnItsWay(list) == nil, case .known(let seen?) = store.stepFrom(list), seen != head,
-            let node = nodes[seen]
-        else { return }
-        let row = outlineView.row(forItem: node)
-        guard row >= 0 else { return }
+    /// An arrow key is about to move the selection. False: nobody knows from where, and it does nothing.
+    private func stepsByKey(_ key: NSEvent.SpecialKey) -> Bool {
+        // Left closes the open groups selected, or else goes out of a group, which is a step too.
+        let closes = outlineView.selectedRowIndexes.contains { row in
+            outlineView.item(atRow: row).map { outlineView.isItemExpanded($0) } ?? false
+        }
+        return key == .leftArrow && closes || selectSeenHead()
+    }
+
+    /// Where the selection and the playhead go together, a step goes from the cue the operator put the playhead
+    /// on last, or saw it on, which the selection may not have followed yet or gone past with another person's
+    /// move. False: something they pressed is on its way and nobody knows.
+    private func selectSeenHead() -> Bool {
+        guard locksPlayhead, let list = listID, !showsCart,
+            store.headOnItsWay(list) != nil || selectedIDs() == [store.playheads[list]].compactMap({ $0 })
+        else { return true }
+        // Alone on the show it goes from the row selected.
+        if store.stepFrom(list) == .unknown, !store.othersHere { return true }
+        guard case .known(let seen) = stepStart(list) else { return false }
+        var rows = IndexSet()
+        if let seen {
+            // Gone, or in a group that is closed: from the selection.
+            let row = nodes[seen].map { outlineView.row(forItem: $0) } ?? -1
+            guard row >= 0, !selectedIDs().contains(seen) else { return true }
+            rows.insert(row)
+        }
         followingPlayhead = true
         defer { followingPlayhead = false }
-        outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        outlineView.selectRowIndexes(rows, byExtendingSelection: false)
+        return true
     }
 
     func isPlayheadRow(_ id: ModelID) -> Bool { listID.flatMap { store.playheads[$0] } == id }

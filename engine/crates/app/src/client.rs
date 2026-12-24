@@ -767,7 +767,7 @@ impl Client {
     ) -> bool {
         self.next_id += 1;
         let id = RequestId(self.next_id);
-        let mut message = message(id);
+        let message = message(id);
         let doc = self.docs.iter().find(|d| d.conn == conn);
         let remote = doc.is_some_and(Doc::is_remote);
         if !may(doc, &message) {
@@ -803,15 +803,6 @@ impl Client {
         } else {
             None
         };
-        if let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) {
-            if let ClientMessage::Transport { action, .. } = &mut message {
-                doc.store.number_seen(action);
-            }
-            let press = transport.map(Press::Transport);
-            if let Some(press) = press.or(given.hotkey.map(Press::Hotkey)) {
-                doc.store.head_request(press, id);
-            }
-        }
         given.call.0.borrow_mut().id = Some(id);
         self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(

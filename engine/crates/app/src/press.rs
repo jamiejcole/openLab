@@ -221,7 +221,7 @@ impl Client {
         self.presses.hotkeys += 1;
         let nr = self.presses.hotkeys;
         for doc in self.own_docs_mut() {
-            doc.store.hotkey_sent(nr, hotkey, phase);
+            doc.store.hotkey_sent(nr);
         }
         let fired = Fired::Hotkey {
             hotkey: hotkey.clone(),
@@ -457,7 +457,7 @@ fn moves_playhead(action: &TransportAction) -> bool {
 
 /// Can set a cue going that nothing had going before: read by the engine after a stop of everything,
 /// it would play on.
-fn starts(action: &TransportAction) -> bool {
+pub(crate) fn starts(action: &TransportAction) -> bool {
     match action {
         TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }

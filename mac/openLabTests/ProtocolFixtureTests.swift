@@ -807,14 +807,14 @@ final class ProtocolFixtureTests: XCTestCase {
         }
         XCTAssertEqual(movers, [.you, .person(3)])
         guard
-            case .transport(_, .goSeen(_, .at(let cue?, let rev), false)) = try JSONDecoder().decode(
+            case .transport(_, .goSeen(_, let cue?, let rev, 0, false)) = try JSONDecoder().decode(
                 ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen").utf8)),
-            case .transport(_, .goSeen(_, .after(let request), true)) = try JSONDecoder().decode(
+            case .transport(_, .goSeen(_, nil, 7, let pending, true)) = try JSONDecoder().decode(
                 ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen_audition").utf8))
         else { return XCTFail("go_seen") }
         XCTAssertEqual(cue, ModelID("00000000-0000-0000-0000-00000000000a"))
         XCTAssertEqual(rev, 7)
-        XCTAssertEqual(request, 30)
+        XCTAssertEqual(pending, 2)
         guard case .remoteShow(let shown) = try ServerMessage.decode(try Fixtures.text("server", "remote_show"))
         else { return XCTFail("remote_show") }
         XCTAssertEqual(shown.given, CollabRights(view: true, edit: true, control: true))

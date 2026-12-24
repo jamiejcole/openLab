@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use openlab_core::protocol::{
     ClientMessage, DocumentState, ErrorCode, OkBody, Outcome, RemoteEnd, Request, RequestId,
-    ResultData, Seen, ServerMessage, SharedShow, TransportAction,
+    ResultData, ServerMessage, SharedShow, TransportAction,
 };
 use openlab_core::{
     CollabKey, CollabRight, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState,
@@ -3219,10 +3219,20 @@ fn go_on_list() -> TransportAction {
     }
 }
 
-fn go_seen(seen: Seen) -> TransportAction {
+/// What a screen shows standing by, and the change that put it there.
+type Sight = (Option<openlab_core::CueId>, u64);
+
+/// A GO by somebody whose screen shows all they did before.
+fn go_seen(sight: Sight) -> TransportAction {
+    go_there(list_id(), sight, 0)
+}
+
+fn go_there(list: CueListId, (cue, rev): Sight, pending: u32) -> TransportAction {
     TransportAction::GoSeen {
-        list: list_id(),
-        seen,
+        list,
+        cue,
+        rev,
+        pending,
         audition: false,
     }
 }
@@ -3238,32 +3248,32 @@ impl Rig {
     }
 
     /// What everybody sees stand by who has heard all.
-    fn sees(&self) -> Seen {
-        let (cue, rev) = self.s.control().engine().head(list_id()).unwrap();
-        Seen::At { cue, rev }
+    fn sees(&self) -> Sight {
+        self.s.control().engine().head(list_id()).unwrap()
     }
 
-    /// A guest's requests, one right after the other, then `goes` GOs, each after the request
-    /// before it; how each was answered.
+    /// A guest's request, then `goes` GOs before its screen shows anything new; how each was
+    /// answered.
     fn then_goes(
         &mut self,
         guest: &mut Guest,
         first: TransportAction,
         goes: usize,
     ) -> Vec<Result<(), ErrorCode>> {
-        let mut answers = Vec::new();
-        let mut before = RequestId(0);
-        for nr in 0..=goes {
-            let action = if nr == 0 {
-                first.clone()
-            } else {
-                go_seen(Seen::After(before))
-            };
-            let id = guest.id();
-            before = id;
-            answers.push(self.answer(guest, ClientMessage::Transport { id, action }));
-        }
-        answers
+        let seen = self.sees();
+        let goes = (1..).take(goes).map(|nr| go_there(list_id(), seen, nr));
+        self.then_all(guest, std::iter::once(first).chain(goes))
+    }
+
+    fn then_all(
+        &mut self,
+        guest: &mut Guest,
+        actions: impl IntoIterator<Item = TransportAction>,
+    ) -> Vec<Result<(), ErrorCode>> {
+        let actions = actions.into_iter();
+        actions
+            .map(|action| self.transport(guest, action))
+            .collect()
     }
 
     /// What a guest sent `ago` milliseconds back is carried out now.
@@ -3450,50 +3460,63 @@ fn the_second_of_two_gos_is_for_what_stood_by_after_the_first() {
     let mut b = r.join(1, CONTROL);
     let mut c = r.join(2, CONTROL);
     let seen = r.sees();
-    let now = r.door.clock().now_ms();
-    let mut first = RequestId(0);
-    let sent = |id| {
-        first = id;
-        let action = go_seen(seen);
-        ClientMessage::Transport { id, action }
-    };
-    assert!(b.send(sent, Some(now)));
-    r.s.tick();
-    // Another's request of the same number is not that one.
-    assert_eq!(
-        r.transport(&mut c, go_seen(Seen::After(first))),
-        Err(ErrorCode::GoOutdated)
-    );
+    assert_eq!(r.transport(&mut b, go_seen(seen)), Ok(()));
     r.late(&mut c, head_to(5), 0);
-    r.late(&mut b, go_seen(Seen::After(first)), 0);
-    assert_eq!((r.plays(1..=6), r.head()), (vec![1, 2], Some(id(3))));
+    let again = go_there(list_id(), seen, 1);
+    // Another's two are for what that one did.
+    assert_eq!(
+        r.transport(&mut c, go_there(list_id(), r.sees(), 1)),
+        Ok(())
+    );
+    assert_eq!(r.transport(&mut b, again), Ok(()));
+    assert_eq!((r.plays(1..=6), r.head()), (vec![1, 2, 5], Some(id(3))));
+    // Who does not say that something of theirs is on its way cannot know of it.
+    assert_eq!(r.transport(&mut b, go_seen(seen)), OUTDATED);
 }
 
 const OUTDATED: Result<(), ErrorCode> = Err(ErrorCode::GoOutdated);
 
-/// A GO right after another that is refused, for somebody pressed GO for that cue first, is refused
-/// too, and so is the one after: nobody there has seen what stands by by then.
+/// A GO right after another that is refused, for somebody pressed GO for that cue first or it came
+/// too late, is refused too, and so is the one after: nobody there has seen what stands by by
+/// then. Once that was told a GO is for what is seen again.
 #[test]
 fn gos_after_a_refused_one_start_nothing() {
     let mut r = rig((1..=6).map(long).collect());
     let mut b = r.join(1, CONTROL);
-    let seen = r.sees();
+    let (seen, on) = (r.sees(), list_id());
     r.s.transport(go_seen(seen));
     r.s.transport(head_to(5));
     let started = Err(ErrorCode::AlreadyStarted);
-    let answers = r.then_goes(&mut b, go_seen(seen), 2);
-    assert_eq!(answers, [started, OUTDATED, OUTDATED]);
+    let goes = [0, 1, 2].map(|pending| go_there(on, seen, pending));
+    assert_eq!(r.then_all(&mut b, goes), [started, OUTDATED, OUTDATED]);
     assert_eq!((r.plays(1..=6), r.head()), (vec![1], Some(id(5))));
+    assert_eq!(r.transport(&mut b, go_seen(r.sees())), Ok(()));
+    assert_eq!(r.plays(1..=6), [1, 5]);
+    // One refused that was heard of says nothing of what was pressed after it.
+    r.s.transport(head_to(4));
+    let (sight, stop) = (r.sees(), TransportAction::StopPreview { cue: None });
+    r.s.transport(go_seen(sight));
+    r.s.transport(head_to(4));
+    assert_eq!(r.transport(&mut b, go_seen(sight)), started);
+    assert_eq!(r.then_goes(&mut b, stop, 1), [Ok(()); 2]);
+
+    r.s.transport(head_to(2));
+    let seen = r.sees();
+    r.wait(2_000);
+    r.late(&mut b, go_seen(seen), 1_500);
+    assert_eq!(r.transport(&mut b, go_there(on, seen, 1)), OUTDATED);
+    // A click names its cue, whatever was before.
+    assert_eq!(r.then_goes(&mut b, head_to(3), 1), [Ok(()); 2]);
+    assert_eq!(r.plays(1..=6), [1, 3, 4, 5]);
 }
 
 /// A GO right after a move to a cue or a reset is for that cue, wherever the playhead was; right
-/// after a step from wherever it was, a GO that says nothing, or one held off it starts nothing.
+/// after a step from wherever it was or a GO that says nothing it starts nothing.
 #[test]
-fn a_go_is_for_what_the_request_before_it_left_only_if_that_was_certain() {
+fn a_go_is_for_what_the_request_before_it_left_if_that_was_certain() {
     let list = list_id();
     let mut r = rig((1..=6).map(long).collect());
     let mut b = r.join(1, CONTROL);
-    r.s.transport(head_to(5));
     for blind in [
         TransportAction::PlayheadNext { list },
         TransportAction::PlayheadPreviousSequence { list },
@@ -3507,44 +3530,120 @@ fn a_go_is_for_what_the_request_before_it_left_only_if_that_was_certain() {
         assert!(!r.active(3), "{blind:?}");
     }
     r.s.transport(TransportAction::StopAll);
-    let answers = r.then_goes(&mut b, head_to(3), 2);
+    // It stands there already, by somebody's hand the guest has not seen.
+    let seen = r.sees();
+    r.s.transport(head_to(3));
+    let goes = [go_there(list, seen, 1), go_there(list, seen, 2)];
+    let answers = r.then_all(&mut b, std::iter::once(head_to(3)).chain(goes));
     assert_eq!(answers, [Ok(()); 3]);
     assert_eq!((r.plays(1..=6), r.head()), (vec![3, 4], Some(id(5))));
     let answers = r.then_goes(&mut b, TransportAction::ResetAll, 1);
     assert_eq!(answers, [Ok(()); 2]);
     assert_eq!((r.plays(1..=6), r.head()), (vec![1], Some(id(2))));
-    // It stands on the first already.
-    r.s.transport(head_to(1));
-    r.then_goes(&mut b, TransportAction::ResetAll, 1);
+    // The cue clicked is gone.
+    let answers = r.then_goes(&mut b, head_to(99), 1);
+    assert_eq!(answers, [Ok(()), OUTDATED]);
     assert_eq!(r.plays(1..=6), [1]);
+}
 
+/// Requests that did nothing to the playhead change nothing: a GO after one held off, once that is
+/// over, after a stop, after a cue that plays, is for the cue seen, or left by a GO before.
+#[test]
+fn a_go_after_requests_that_moved_nothing_is_for_the_cue_seen() {
+    let mut r = rig((1..=6).map(long).collect());
+    let mut b = r.join(1, CONTROL);
+    let (seen, on) = (r.sees(), list_id());
+    let again = |pending| go_there(on, seen, pending);
+    let start = TransportAction::Start {
+        cue: id(6),
+        audition: false,
+    };
+    let keys = [start, again(1), TransportAction::Panic, again(3)];
+    assert_eq!(r.then_all(&mut b, keys), [Ok(()); 4]);
+    assert_eq!(r.head(), Some(id(3)));
+    assert!(r.active(2));
+
+    r.s.transport(TransportAction::HardStopAll);
     let setting = WorkspaceSetting::MinGoInterval { value: 0.5 };
     r.host_edit(Command::SetWorkspaceSetting { setting });
     r.s.run(48_000);
     r.s.transport(go_seen(r.sees()));
-    let seen = r.sees();
-    let answers = r.then_goes(&mut b, go_seen(seen), 1);
-    assert_eq!(answers, [Ok(()), OUTDATED], "held off");
-    assert_eq!(r.plays(1..=6), [1, 2]);
+    let on_four = go_there(on, r.sees(), 1);
+    assert_eq!(r.transport(&mut b, on_four.clone()), Ok(()));
+    assert!(!r.active(4), "held off");
+    r.s.run(48_000);
+    assert_eq!(r.transport(&mut b, on_four), Ok(()));
+    assert_eq!(r.plays(1..=6), [3, 4]);
 }
 
-/// A GO right after a start that runs a GoTo cue is for the cue it goes to; right after one that
-/// moved no playhead it starts nothing.
+/// A GoTo cue moves the playhead for who started it, whatever way that went: by its own start, by
+/// a Start cue a Target cue aimed at it, by a GO in another list. A GO right after is for the cue
+/// it went to. One that waits first has moved nothing yet.
 #[test]
-fn a_go_after_a_goto_cue_is_for_its_target() {
-    let target = Some(id(4));
-    let mut cues: Vec<Cue> = (1..=5).map(long).collect();
-    cues.push(cue(6, CueKind::GoTo { target }));
-    let mut r = rig(cues);
-    let mut b = r.join(1, CONTROL);
-    let start = |n| TransportAction::Start {
-        cue: id(n),
-        audition: false,
+fn a_go_after_a_goto_cue_is_for_its_target_however_that_was_started() {
+    let other = CueListId(uuid::Uuid::from_u128(77));
+    let to = |n| CueKind::GoTo {
+        target: Some(id(n)),
     };
-    r.s.transport(head_to(2));
-    assert_eq!(r.then_goes(&mut b, start(5), 1), [Ok(()), OUTDATED]);
-    assert_eq!(r.then_goes(&mut b, start(6), 1), [Ok(()); 2]);
-    assert_eq!((r.plays(1..=5), r.head()), (vec![4, 5], Some(id(5))));
+    let mut waits = cue(24, to(5));
+    waits.pre_wait = 1.0;
+    let mut cues: Vec<Cue> = (1..=5).map(long).collect();
+    cues.extend([
+        cue(6, to(4)),
+        cue(
+            7,
+            CueKind::Start {
+                target: Some(id(5)),
+            },
+        ),
+        cue(
+            8,
+            CueKind::Target {
+                target: Some(id(7)),
+                new_target: Some(id(6)),
+            },
+        ),
+    ]);
+    let there: Vec<Cue> = vec![cue(21, to(3)), long(22), long(23), waits];
+    for (start, expected) in [(6, 4), (7, 4), (24, 1)] {
+        let mut r = rig(cues.clone());
+        r.host_edit(Command::AddCueList {
+            index: 1,
+            id: other,
+            name: "Other".into(),
+        });
+        for (index, cue) in there.clone().into_iter().enumerate() {
+            let at = Position {
+                list: other,
+                parent: None,
+                index,
+            };
+            r.host_edit(Command::AddCue {
+                at,
+                cue,
+                auto_number: true,
+            });
+        }
+        let one = |n| TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        };
+        r.s.transport(one(8));
+        r.s.transport(head_to(1));
+        let mut b = r.join(1, CONTROL);
+        assert_eq!(r.then_goes(&mut b, one(start), 1), [Ok(()); 2], "{start}");
+        assert_eq!(r.plays(1..=5), [expected], "{start}");
+        if start != 24 {
+            continue;
+        }
+        // The other list's GO moves this one's playhead.
+        r.s.transport(TransportAction::HardStopAll);
+        let here = r.sees();
+        let sight = r.s.control().engine().head(other).unwrap();
+        let goes = [go_there(other, sight, 0), go_there(list_id(), here, 1)];
+        assert_eq!(r.then_all(&mut b, goes), [Ok(()); 2]);
+        assert_eq!(r.plays(1..=5), [3]);
+    }
 }
 
 /// A group that is entered: a second GO for it is one for the group, not for the cue inside the
@@ -3598,9 +3697,12 @@ fn an_auditions_go_and_the_shows_are_counted_apart() {
     let mut r = rig((1..=4).map(long).collect());
     let mut a = r.join(1, CONTROL);
     let seen = r.sees();
+    let (cue, rev) = seen;
     let tries = TransportAction::GoSeen {
         list: list_id(),
-        seen,
+        cue,
+        rev,
+        pending: 0,
         audition: true,
     };
     r.s.transport(tries.clone());
