@@ -794,6 +794,11 @@ pub struct Device {
     /// The open stream, or the last one while it is down.
     info: StreamInfo,
     outage: Option<Outage>,
+    /// The last word of the device, in an outage, was that it is not there: a list without it, or
+    /// an open that did not find it.
+    missing: bool,
+    /// A list read named the device since the open under way was asked for.
+    listed_while_opening: bool,
     /// Opens since the stream last stayed up [`STABLE_UP`]: the backoff step.
     attempts: u32,
     up_since: Instant,
@@ -841,6 +846,8 @@ impl Device {
             stream,
             info,
             outage: Some(Outage { next_try: now }),
+            missing: false,
+            listed_while_opening: false,
             attempts: 0,
             up_since: now,
             stuck: None,
@@ -1179,7 +1186,15 @@ impl Device {
                         // It did not come back at the new size: an outage like a loss.
                         self.fail_reconfigure(now, failure.error.to_string(), &mut events);
                         if let Some(o) = &mut self.outage {
-                            let retry_in = backoff(self.attempts);
+                            let not_found = failure.error.kind == OpenErrorKind::NotFound;
+                            // Listed since that open looked for it: it has come, so now.
+                            let came = not_found && self.listed_while_opening;
+                            self.missing = not_found && !came;
+                            let retry_in = if came {
+                                Duration::ZERO
+                            } else {
+                                backoff(self.attempts)
+                            };
                             o.next_try = now + retry_in;
                             events.push(DeviceEvent::OpenFailed {
                                 attempt: self.attempts,
@@ -1204,11 +1219,13 @@ impl Device {
 
     fn listed_now(&mut self, list: Vec<ListedDevice>, now: Instant, events: &mut Vec<DeviceEvent>) {
         let was_present = self.listed.iter().any(|d| d.id == self.info.device_id);
+        let was_missing = std::mem::take(&mut self.missing) || !was_present;
         if list != self.listed {
             self.listed = list;
             events.push(DeviceEvent::ListChanged);
         }
         let present = self.listed.iter().any(|d| d.id == self.info.device_id);
+        self.listed_while_opening |= present;
         match &mut self.outage {
             None if matches!(self.stream, Stream::Up) => {
                 let callbacks = self.info.monitor.callbacks();
@@ -1227,8 +1244,9 @@ impl Device {
                     self.lose(now, why, events);
                 }
             }
-            // Plugged back in: try now rather than at the end of the backoff.
-            Some(o) if present && !was_present => o.next_try = o.next_try.min(now),
+            // Plugged back in: try now rather than at the end of the backoff. It can have been away
+            // between two reads, noticed by an open alone.
+            Some(o) if present && was_missing => o.next_try = o.next_try.min(now),
             _ => {}
         }
     }
@@ -1387,6 +1405,7 @@ impl Device {
             return;
         };
         self.attempts = self.attempts.saturating_add(1);
+        self.listed_while_opening = false;
         let job = Job::Open {
             mixer,
             request: self.request.clone(),
