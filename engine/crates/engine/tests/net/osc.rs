@@ -4548,13 +4548,20 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
     f.control
         .wait_for("the resync request", |c| c.snapshot_requests() == 2)
         .await;
-    let full = |s: &OscListenerStats| s.held_inputs == MAX_HELD_INPUTS && s.udp_dropped > 0;
-    guard("the queue to overflow", async {
-        while !full(&f.stats()) {
+    // In steps the listener keeps up with: a burst could overflow the system's buffer, which may lose a stop.
+    let step = 64;
+    for held in (step..=MAX_HELD_INPUTS).step_by(step) {
+        for _ in 0..step {
             f.udp_send(&msg("/cue/1/start", vec![])).await;
         }
-    })
-    .await;
+        f.wait_stats("the flood held", |s| s.held_inputs == held)
+            .await;
+    }
+    for _ in 0..300 {
+        f.udp_send(&msg("/cue/1/start", vec![])).await;
+    }
+    f.wait_stats("the queue to overflow", |s| s.udp_dropped > 0)
+        .await;
     f.udp_send(&msg("/desk/panic", vec![])).await;
     f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
     f.control.release();
