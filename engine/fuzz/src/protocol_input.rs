@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use openlab_audio::{MediaError, MixerConfig, Probed};
 use openlab_core::Workspace;
 use openlab_core::protocol::{
-    ClientMessage, DocId, Request, ServerMessage, decode_client, decode_server, encode_client,
-    encode_server,
+    ClientMessage, DocId, Request, ServerMessage, decode_client, decode_server,
+    decode_server_known, encode_client, encode_server,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -176,7 +176,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
     for record in data.split(|&b| b == SEPARATOR).take(MAX_RECORDS) {
         let text = String::from_utf8_lossy(record);
         // Servers' messages are decoded by clients (and by tests): never a panic.
-        if let Ok(m) = decode_server(&text) {
+        if let Ok((m, _)) = decode_server_known(&text) {
             let _ = encode_server(&m);
         }
         let Ok(message) = decode_client(&text) else {

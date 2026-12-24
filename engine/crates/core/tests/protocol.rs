@@ -3648,6 +3648,86 @@ fn unknown_fields_are_ignored_and_unknown_types_refused() {
     ));
 }
 
+/// An app reads every message as it is; one with a value from another version is read without that value
+/// alone, which is told; one that is no message, or whose lost part would leave the show wrong, is not.
+#[test]
+fn an_app_leaves_out_only_what_it_does_not_know() {
+    // Each golden message with something unknown beside it is the golden message, taken apart and all.
+    for (name, sample) in fixtures() {
+        let Sample::Server(expected) = sample else {
+            continue;
+        };
+        let text = encode_server(&expected).unwrap();
+        assert_eq!(
+            decode_server_known(&text).unwrap(),
+            (*expected.clone(), Vec::new()),
+            "{name}"
+        );
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for list in ["changes", "warnings", "waits", "items", "displays"] {
+            if let Some(all) = value.get_mut(list).and_then(|l| l.as_array_mut()) {
+                all.insert(
+                    0,
+                    serde_json::json!({ "type": "beam", "state": "hovering" }),
+                );
+                let (read, left) = decode_server_known(&value.to_string()).unwrap();
+                assert_eq!(read, *expected, "{name}");
+                assert_eq!(left, [r#"type "beam", state "hovering""#], "{name}");
+                break;
+            }
+        }
+    }
+    let id = "00000000-0000-0000-0000-00000000000a";
+    let read = |text: &str| decode_server_known(text).map(|(message, left)| (message, left.len()));
+    // A step this version has no name for costs its name; a setting, that setting.
+    let document = r#"{"type":"document","document":{"path":null,"dirty":true,"can_undo":true,
+        "can_redo":false,"undo_name":"bend_beam"}}"#;
+    let Ok((ServerMessage::Document { document }, 1)) = read(document) else {
+        panic!("{document}");
+    };
+    assert!(document.can_undo && document.undo_name.is_none());
+    // A cue of an unknown kind and colour in a group of an unknown mode keeps its place, name and wait.
+    let made = |n: u128, kind: serde_json::Value| {
+        let mut made = serde_json::to_value(cue(n, CueKind::Memo)).unwrap();
+        made["kind"] = kind;
+        made
+    };
+    let mut odd = made(11, serde_json::json!({ "type": "hologram" }));
+    odd["name"] = "Beam".into();
+    odd["pre_wait"] = 2.0.into();
+    odd["color"] = "octarine".into();
+    let group = made(
+        10,
+        serde_json::json!({ "type": "group", "mode": { "type": "orbit" }, "children": [odd] }),
+    );
+    let text = serde_json::json!({ "type": "model_changed", "revision": 2, "deletes": [], "upserts": [
+        { "type": "cue", "list": id, "parent": null, "index": 0, "cue": group }
+    ]});
+    let Ok((ServerMessage::ModelChanged { upserts, .. }, 3)) = read(&text.to_string()) else {
+        panic!("{:?}", read(&text.to_string()));
+    };
+    let Upsert::Cue { cue, .. } = &upserts[0] else {
+        panic!("{upserts:?}");
+    };
+    let CueKind::Group { children, .. } = &cue.kind else {
+        panic!("{cue:?}");
+    };
+    let child = &children[0];
+    assert_eq!(
+        (child.name.as_str(), child.pre_wait, &child.kind),
+        ("Beam", 2.0, &CueKind::Memo)
+    );
+    for refused in [
+        r#"{"type":"model_changed","revision":2,"upserts":[{"type":"beam"}],"deletes":[]}"#,
+        r#"{"type":"runtime","seq":"one","changes":[]}"#,
+        r#"{"type":"beam"}"#,
+        r#"{"type":"runtime""#,
+        "[]",
+    ] {
+        assert!(read(refused).is_err(), "{refused}");
+    }
+}
+
 /// Protocol 4 has no output delay (QLab 5 has none): the old patch property is refused, and a
 /// patch output that still carries `delay_ms` reads as one without it.
 #[test]
@@ -3809,7 +3889,7 @@ fn malformed_input_is_an_error_never_a_panic() {
             &text[..text.len().min(120)]
         );
         // A client frame is never a valid server frame either way round, and must not panic.
-        let _ = decode_server(text);
+        let _ = decode_server_known(text);
     }
     // A load time may be negative (back from the end) but never not-a-number or infinite.
     assert!(
