@@ -10,7 +10,8 @@
 //!
 //! A picture is kept by the catalog's record of its file, so a file replaced under its name,
 //! which gets a new record, gets a new picture. That a file gives none is kept too, for a while:
-//! a disk that failed for a moment looks the same from here.
+//! a disk that failed for a moment looks the same from here. So is that reading it did not end in
+//! its time, or each request would cost all of that time again.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -35,24 +36,33 @@ use super::{GuestMail, HostClock};
 const PIECE_EVERY: Duration = Duration::from_millis(20);
 /// Between two starts of the process.
 const START_EVERY: Duration = Duration::from_secs(1);
-/// Stills kept, and files known to give none.
+/// Stills kept, and files known to have none.
 const MAX_KEPT: usize = 32;
 /// How long after the process should have been killed its thread is given up.
 const GRACE: Duration = Duration::from_secs(2);
 /// Threads given up before no more are started.
 const MAX_ABANDONED: usize = 4;
 
-/// How long a file that gave no picture is left alone: twice as long each time, to the most.
+/// How long a file that gave no picture, or not in time, is left alone: twice as long each time, to the most.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
 const TRY_AGAIN_MOST: Duration = Duration::from_secs(600);
 
 /// What was made of a file; `None`: it gives no picture.
-type Known = Option<Arc<Still>>;
+type Made = Option<Arc<Still>>;
+
+/// What is known of a file.
+#[derive(Clone)]
+enum Known {
+    Picture(Arc<Still>),
+    GivesNone,
+    /// Reading it did not end in its time.
+    Hangs,
+}
 
 struct Kept {
     file: Weak<PictureReady>,
     known: Known,
-    /// Of a file that gave none: when it may be tried again, and how long it was left alone.
+    /// Of a file without a picture: when it may be tried again, and how long it was left alone.
     again: Option<(Instant, Duration)>,
 }
 
@@ -88,7 +98,7 @@ pub(super) struct Stills {
     kept: Vec<Kept>,
     running: Option<Running>,
     /// What the thread said, until the next tick.
-    said: Vec<(u64, Result<Known, String>)>,
+    said: Vec<(u64, Result<Made, String>)>,
     next_ticket: u64,
     start_at: Option<Instant>,
     piece_at: Option<Instant>,
@@ -113,11 +123,11 @@ impl Stills {
         }
     }
 
-    pub(super) fn said(&mut self, ticket: u64, made: Result<Known, String>) {
+    pub(super) fn said(&mut self, ticket: u64, made: Result<Made, String>) {
         self.said.push((ticket, made));
     }
 
-    /// What is known of `file`'s picture. `None`: nothing yet, or it gave none and is to be tried
+    /// What is known of `file`'s picture. `None`: nothing yet, or it has none and is to be tried
     /// again.
     fn known(&mut self, file: &Arc<PictureReady>, now: Instant) -> Option<Known> {
         let i = (self.kept.iter()).position(|k| k.file.as_ptr() == Arc::as_ptr(file))?;
@@ -133,7 +143,8 @@ impl Stills {
         let left = before.and_then(|k| k.again).map_or(TRY_AGAIN, |(_, left)| {
             left.saturating_mul(2).min(TRY_AGAIN_MOST)
         });
-        let again = (known.is_none()).then(|| (now.checked_add(left).unwrap_or(now), left));
+        let again = (!matches!(known, Known::Picture(_)))
+            .then(|| (now.checked_add(left).unwrap_or(now), left));
         self.kept
             .retain(|k| k.file.strong_count() > 0 && !k.file.ptr_eq(&file));
         self.kept.push(Kept { file, known, again });
@@ -242,12 +253,18 @@ impl Control {
                 continue;
             };
             let why = match made {
-                Ok(known) => {
-                    let gives_none = known.is_none();
-                    stills.keep(running.file, known, now);
-                    gives_none.then(|| "it cannot be drawn".to_owned())
+                Ok(Some(still)) => {
+                    stills.keep(running.file, Known::Picture(still), now);
+                    None
+                }
+                Ok(None) => {
+                    stills.keep(running.file, Known::GivesNone, now);
+                    Some("it cannot be drawn".to_owned())
                 }
                 Err(why) => {
+                    if now.saturating_duration_since(running.since) >= LIMIT {
+                        stills.keep(running.file, Known::Hangs, now);
+                    }
                     self.still_failed(ticket);
                     running.wanted.is_some().then_some(why)
                 }
@@ -356,7 +373,7 @@ impl Control {
         };
         if let Some(known) = self.eng.guests.stills.known(&file, now) {
             return answer(match known {
-                Some(still) => ServerMessage::Result {
+                Known::Picture(still) => ServerMessage::Result {
                     id,
                     outcome: Outcome::Ok(OkBody {
                         revision: None,
@@ -365,7 +382,10 @@ impl Control {
                         ))),
                     }),
                 },
-                None => refused(id, ErrorCode::Unsupported, "the file gives no picture"),
+                Known::GivesNone => {
+                    refused(id, ErrorCode::Unsupported, "the file gives no picture")
+                }
+                Known::Hangs => refused(id, ErrorCode::Io, "the file could not be read in time"),
             });
         }
         let show = self.docs.iter().find(|d| d.id == doc);

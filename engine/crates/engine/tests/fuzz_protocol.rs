@@ -87,7 +87,9 @@ fn the_collaboration_body_joins_and_restarts_pictures() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/collab-seeds/picture-steps.bin"),
     );
     let done = collab_input::fetched(&bytes.unwrap()).unwrap();
-    assert_eq!((done.joined, done.begun_again), (3, 1), "{done:?}");
+    // One made in one go, and two begun again as the other took its place, each way round; the
+    // third is begun again after a piece with a false height.
+    assert_eq!((done.joined, done.begun_again), (3, 3), "{done:?}");
 }
 
 #[test]

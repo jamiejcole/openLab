@@ -98,14 +98,14 @@ pub struct Fetched {
 /// moved or damaged. A whole picture is one of the two, unless a byte of it was changed on the way.
 pub fn fetched(data: &[u8]) -> Result<Fetched, String> {
     let at = |i: usize| data.get(i).copied().unwrap_or(0);
-    // From one piece to five.
-    let picture = |digit: &str, height: u8| {
+    // From one piece to six, and no byte of one is that of the other in its place.
+    let picture = |digit: &str, mask: u8, height: u8| {
         let height = u32::from(height % 48) + 1;
-        let pixels = (0..MAX_STILL_SIDE * height * 4).map(|i| (i % 251) as u8 ^ at(0));
+        let pixels = (0..MAX_STILL_SIDE * height * 4).map(|i| (i % 251) as u8 ^ at(0) ^ mask);
         let frame = FirstFrame::new(MAX_STILL_SIDE, height, pixels.collect())?;
         Some((Still::new(digit.repeat(32), &frame)?, frame))
     };
-    let (Some(first), Some(second)) = (picture("a", at(1)), picture("b", at(2))) else {
+    let (Some(first), Some(second)) = (picture("a", 0, at(1)), picture("b", 0xFF, at(2))) else {
         return Err("the pictures could not be made".into());
     };
     let mut parts = StillParts::default();

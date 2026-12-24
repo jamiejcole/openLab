@@ -677,6 +677,55 @@ fn a_file_that_gave_no_picture_is_tried_again_later() {
     assert_eq!(p.whole(&mut g, 1, None).unwrap().unwrap().1, b'a');
 }
 
+/// A decoder that never ends costs its 20 s once, and then again less and less often: asked in
+/// between, no process starts.
+#[test]
+fn a_file_whose_reading_hangs_is_left_alone_for_a_while() {
+    let mut p = pictures(&["a.png"]);
+    let started = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&started);
+    // As the stage host's runner does: it ends once the 20 s are over, here when it is told.
+    let (time_is_up, hangs) = crossbeam_channel::bounded::<()>(1);
+    let maker = StillMaker::new(move |_, _, _| {
+        if count.fetch_add(1, Ordering::AcqRel) < 3 {
+            let _ = hangs.recv();
+            return Err("it could not be read in time".into());
+        }
+        Ok(FirstFrame::new(320, 180, vec![7; 320 * 180 * 4]))
+    });
+    let path = p.files.path().join("a.png");
+    p.r = rig_with(
+        vec![video(1, Some(&path))],
+        |c| c,
+        |c| {
+            c.still = Some(maker);
+            c.picture_probe = Some(probe);
+        },
+    );
+    p.r.s.settle_media();
+    let mut g = p.view(1);
+    for (tried, pause) in [(1, 30_000), (2, 60_000), (3, 120_000)] {
+        let asked = g.id();
+        g.line.send(piece(1, None, 0)(asked), None).unwrap();
+        p.until("it is being read", |_| {
+            started.load(Ordering::Acquire) == tried
+        });
+        p.r.wait(20_000);
+        time_is_up.send(()).unwrap();
+        let mut answer = None;
+        p.until("it is given up", |_| {
+            answer = answer.take().or_else(|| g.answer_to(asked));
+            answer.is_some()
+        });
+        assert_eq!(code(answer.unwrap()), Err(ErrorCode::Io));
+        p.r.wait(pause - 1000);
+        assert_eq!(p.whole(&mut g, 1, None), Err(ErrorCode::Io), "at once");
+        assert_eq!(started.load(Ordering::Acquire), tried, "no process");
+        p.r.wait(1000);
+    }
+    assert_eq!(p.whole(&mut g, 1, None).unwrap().unwrap().1, 7);
+}
+
 /// A disk that never answers: the wait ends, nothing else waits for it, and after a few such
 /// files no more are tried.
 #[test]
