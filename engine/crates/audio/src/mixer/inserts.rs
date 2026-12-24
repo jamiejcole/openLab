@@ -359,11 +359,6 @@ impl EffectLoad {
         }
     }
 
-    /// What effects may cost at the stream's present block size, whoever else has some.
-    pub(super) fn whole(&self) -> u64 {
-        budget(false, self.block())
-    }
-
     /// What the guests' effects, or the others', may cost at the stream's present block size: the
     /// guests' no more than the others leave free.
     pub(crate) fn budget(&self, guest: bool) -> u64 {

@@ -1053,6 +1053,84 @@ fn auditions_lose_their_effects_before_the_show_as_blocks_get_shorter() {
     assert_eq!(engine.auditioning().count(), 4);
 }
 
+/// A cue through `count` reverbs that ring for seconds.
+fn hall(n: u128, count: u128) -> openlab_core::Cue {
+    let reverbs: Vec<Value> = (1..=count)
+        .map(|k| effect(k, "reverb", json!({ "mix": 100.0, "decay": 8.0 })))
+        .collect();
+    with_effects(audio(n, &wav(&dc(120_000, 0.02)), 0), &reverbs)
+}
+
+fn play(s: &mut DeviceShow, cues: impl IntoIterator<Item = u128>) {
+    for n in cues {
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
+    }
+    s.run(2000);
+}
+
+/// Stops them; their effects ring on.
+fn let_ring(s: &mut DeviceShow, cues: std::ops::RangeInclusive<u128>) {
+    for n in cues.clone() {
+        s.transport(TransportAction::Stop {
+            cue: id(n),
+            fade_out: None,
+        });
+    }
+    s.run(2000);
+    assert_eq!(tailing(s, cues.clone()), cues.count());
+}
+
+fn tailing(s: &DeviceShow, mut cues: std::ops::RangeInclusive<u128>) -> usize {
+    let engine = s.control().engine();
+    cues.by_ref().filter(|&n| engine.is_tailing(id(n))).count()
+}
+
+/// Echoes that fit beside the cues which keep their effects in shorter blocks ring on: they are
+/// weighed once the effects of the others are out, not before.
+#[test]
+fn a_tail_that_fits_once_a_cue_has_given_its_effects_up_rings_on() {
+    // At 8 kHz a reverb costs 1,040 of the 100,000 blocks of 16 have: 14 cues of seven are too
+    // many, 13 and the two that ring are 96,720.
+    let mut s = device_show(workspace(
+        (1..=14).map(|n| hall(n, 7)).chain([hall(15, 2)]).collect(),
+    ));
+    play(&mut s, 1..=15);
+    let_ring(&mut s, 15..=15);
+    s.take_outbound();
+    s.fake.set_block(16);
+    assert_eq!(set_buffer(&mut s, DEV_NAME, 16), Ok(()));
+    s.settle_devices();
+    s.run(800);
+    let msgs = s.take_outbound();
+    let dry = (1..=14).filter(|&n| notices(&msgs, id(n)) == ["effects_over_budget"]);
+    assert_eq!(dry.count(), 1);
+    assert_eq!(tailing(&s, 15..=15), 1, "its echoes were cut");
+    assert_eq!(s.control().mixer().effects_cost(), 96_720);
+}
+
+/// Two short callbacks of a device with long blocks end no echoes; when they stay short, the
+/// oldest go until the rest fit.
+#[test]
+fn a_few_short_callbacks_leave_what_rings_alone() {
+    let mut s = device_show(workspace((1..=14).map(|n| hall(n, 8)).collect()));
+    play(&mut s, 1..=14);
+    let_ring(&mut s, 1..=14);
+    let long = s.fake.block();
+    s.fake.set_block(16);
+    s.step();
+    s.step();
+    s.fake.set_block(long);
+    s.run(800);
+    assert_eq!(tailing(&s, 1..=14), 14);
+    s.fake.set_block(16);
+    s.run(800);
+    // Eight reverbs cost 8,320 of 100,000.
+    assert_eq!(tailing(&s, 1..=14), 12);
+}
+
 /// A Fade cue of 800 frames to `levels` of the patch.
 fn patch_fade(levels: Value) -> openlab_core::CueKind {
     let curve = openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear);

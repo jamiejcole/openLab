@@ -27,7 +27,7 @@ How the control loop plays cues through their effects (AUD-16). Sources: `contro
 - **A device with shorter blocks than before**: one rule for the chains of cues and of outputs (`fit_effects_on`). Over `effects_budget`, the voices started last go dry until the rest fit, then the outputs, the last put in first, with `effects_over_budget`.
   - At once as a device opens or reopens (`refit`, on `Opened`, `Restored` and `Reconfigured`): the mixer is told the stream's block (`expect_blocks`), so what was admitted at 512 frames is judged at 16 before the control loop's next wake.
   - The auditions' are weighed after the show's, against what those leave free: they lose theirs first, and never cost the show any. They play on dry as cues do.
-  - What only rings is not counted here: the mixer fades the oldest tails itself (skill `audio-mixer`, cost gate).
+  - What only rings goes after them, where it does not fit beside what is left: `fit_tails`, sent last (skill `audio-mixer`, cost gate). When only tails are past the budget they are given the same `LOOKS`, counted apart. Those of auditions go so as a device opens alone: at other times they give way to auditions only.
   - Each wake too (`fit_effects`), for a device whose callbacks are shorter than it said: after `LOOKS` looks in a row, the device playing on, as a host may ask for one short callback.
 - **A fault** (`EffectEvent::Faulted`): `effect_fault`, the cue plays on dry, its next start tries again. `health` logs the mixer's count, also when the event was lost.
 

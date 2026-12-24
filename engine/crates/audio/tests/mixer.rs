@@ -2549,10 +2549,10 @@ fn effects_past_the_budget_are_refused_and_tails_make_way() {
 }
 
 /// A device opened again with shorter blocks: the effects that only ring are held to what those
-/// blocks have room for from the first one on, the oldest fading out over the de-zipper, and do not
-/// wait for the next start, which would have to make do with a block too full for it.
+/// blocks have room for when the control thread asks, the oldest fading out over the de-zipper, and
+/// do not wait for the next start, which would have to make do with a block too full for it.
 #[test]
-fn tails_past_the_budget_of_shorter_blocks_fade_out_as_they_begin() {
+fn tails_past_the_budget_of_shorter_blocks_fade_out() {
     let (mut ctl, mut r) = setup(config(1));
     let hall = [EffectSpec::new(EffectKind::Reverb); 8];
     let cost = admit(&mut ctl, 1, &hall).unwrap().cost();
@@ -2564,7 +2564,9 @@ fn tails_past_the_budget_of_shorter_blocks_fade_out_as_they_begin() {
     r.render(2048, &[512]);
     assert_eq!(ctl.ringing_voices().count() as u64, fit);
     ctl.expect_blocks(16);
-    r.render(D as usize + 16, &[16]);
+    ctl.fit_tails(false);
+    let mut out = vec![0.0; D as usize + 16];
+    no_alloc(|| r.render_into(&mut out, &[16]));
     let gone = effect_events(&mut ctl);
     ctl.collect_returns();
     assert!(ctl.effects_cost() <= ctl.effects_budget());
