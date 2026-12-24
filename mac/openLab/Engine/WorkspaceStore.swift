@@ -417,8 +417,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The engine run is gone. Another computer's playheads are that computer's.
     func keepStandby() {
         guard standbyBefore == nil, !isRemote, let model else { return }
+        // A list with no cues has not run past its last: it is left out, or it would stand by on nothing if
+        // the show opens with cues in it again (their removal was lost).
+        let lists = model.cueLists.filter { !$0.isCart && !$0.cues.isEmpty }.map(\.id)
         // The active one first, so that a show with more lists than can be named keeps it.
-        let lists = model.cueLists.filter { !$0.isCart }.map(\.id)
         let sorted = lists.filter { $0 == activeList } + lists.filter { $0 != activeList }
         standbyBefore = Standby(
             playheads: sorted.prefix(Standby.maxLists).map { PlayheadEntry(list: $0, cue: playheads[$0]) },

@@ -1121,6 +1121,27 @@ fn a_consoles_go_stays_on_its_list_when_the_cue_it_stood_on_was_lost_with_the_en
     assert!(!playing(&s, cue_id(2)));
 }
 
+/// A list's cues were deleted since the last save, so nothing stood by in it, and the crash takes that edit
+/// with it: the list has its cues again and stands at the first, and GO fires it.
+#[test]
+fn a_list_emptied_since_the_save_stands_at_its_first_cue_in_the_next_engine() {
+    let (mut s, other, _) = saved_lists_and_a_console();
+    let commands = [101, 102].map(|n| Command::RemoveCue { id: cue_id(n) });
+    s.edit(Command::Transaction {
+        commands: commands.to_vec(),
+    });
+    assert_eq!(s.store().playhead(other), None);
+    let key = s.window().key;
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert!(s.store().cue(cue_id(101)).is_some(), "the edit was lost");
+    assert_eq!(s.store().playhead(other), Some(cue_id(101)));
+    assert_eq!(s.store().go_list.active(), Some(other));
+    s.key(NONE, Key::Space);
+    assert!(playing(&s, cue_id(101)));
+}
+
 /// A console on this computer's network sends GO the moment the new engine listens, before the app has a
 /// word with it about the show: the cue that stood by fires.
 #[test]

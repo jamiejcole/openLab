@@ -416,11 +416,13 @@ impl Store {
     }
 
     /// Where the lists stand by now, for a new engine to open the workspace with. The active one first,
-    /// so that a show with more lists than can be named keeps it.
+    /// so that a show with more lists than can be named keeps it. A list with no cues has not run past its
+    /// last: it is left out, or it would stand by on nothing if the show opens with cues in it again (their
+    /// removal was lost).
     pub fn standby(&self) -> Standby {
         let active = self.go_list.active();
         let mut lists: Vec<CueListId> = (self.workspace.cue_lists.iter())
-            .filter(|l| !l.is_cart())
+            .filter(|l| !l.is_cart() && !l.cues.is_empty())
             .map(|l| l.id)
             .collect();
         lists.sort_by_key(|l| Some(*l) != active);
