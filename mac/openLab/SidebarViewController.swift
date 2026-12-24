@@ -1040,24 +1040,20 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         // This may run before the sidebar's own store subscription has: draw from the store's lists.
         // Only ids and names are compared: a cue edit must not deep-compare every cue tree.
         let current = store.model?.cueLists ?? []
-        let reordered = isReordered(current)
         if lists.map(\.id) != current.map(\.id) || lists.map(\.name) != current.map(\.name) {
             lists = current
             rebuildListRows()
             listTable.reloadData()
         }
-        drawSelection(scrolling: scrolling && !reordered)
+        drawSelection(scrolling: scrolling)
     }
 
-    /// Whether `current` is the lists drawn, put in another order: the tab then stays scrolled where it is,
-    /// at the list just dropped, and does not go to the one shown.
-    private func isReordered(_ current: [CueList]) -> Bool {
-        let (old, new) = (lists.map(\.id), current.map(\.id))
-        return old != new && old.count == new.count && Set(old) == Set(new)
-    }
+    /// The list or cue highlighted last.
+    private var highlighted: ModelID?
 
-    /// Highlights the row of what the window shows, and with `scrolling` brings it into view where the
-    /// highlight moved to it.
+    /// Highlights the row of what the window shows, and with `scrolling` brings it into view when it is
+    /// another list or cue than before. Its row number says nothing of that: lists put in another order move
+    /// it, and the tab then stays scrolled where it is, at the list just dropped.
     private func drawSelection(scrolling: Bool) {
         settingSelection = true
         defer { settingSelection = false }
@@ -1074,33 +1070,35 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 return false
             })
         {
-            if listTable.selectedRow != row {
-                listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                if scrolling { listTable.scrollRowToVisible(row) }
-            }
+            highlight(row, chosen[0], scrolling: scrolling)
             return
         }
-        if let row = shown.flatMap({ listRows.firstIndex(of: .list($0)) }) {
-            if listTable.selectedRow != row {
-                listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                // A list just made (New List) may be below the rows in view.
-                if scrolling { listTable.scrollRowToVisible(row) }
-            }
+        if let shown, let row = listRows.firstIndex(of: .list(shown)) {
+            // A list just made (New List) may be below the rows in view.
+            highlight(row, lists[shown].id, scrolling: scrolling)
         } else {
+            highlighted = nil
             listTable.deselectAll(nil)
         }
     }
 
+    private func highlight(_ row: Int, _ id: ModelID, scrolling: Bool) {
+        if listTable.selectedRow != row {
+            listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        if scrolling, id != highlighted { listTable.scrollRowToVisible(row) }
+        highlighted = id
+    }
+
     private func reloadLists() {
         let current = store.model?.cueLists ?? []
-        let reordered = isReordered(current)
         lists = current
         openLists.formIntersection(lists.map(\.id))
         rebuildListRows()
         if isViewLoaded {
             listTable.reloadData()
             markLists()
-            drawSelection(scrolling: !reordered)
+            drawSelection(scrolling: true)
         }
     }
 
