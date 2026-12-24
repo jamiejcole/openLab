@@ -247,6 +247,29 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(listNames(copy).last, "Added")
     }
 
+    /// The workspace's window closes with the question whether to replace a template up over the sheet
+    /// on it: both go, nothing is replaced, and the stage no longer stands back.
+    func testAWindowClosedUnderAReplaceQuestionTakesItAlong() async throws {
+        let app = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        let saved = try Data(contentsOf: file("House"))
+        templates.showSaveAs(for: wc)
+        let saver = try XCTUnwrap(templates.saver)
+        type("House", in: saver)
+        saver.acceptButton?.performClick(nil)
+        await assertEventually("a replace question") { saver.window?.attachedSheet != nil }
+        let question = try XCTUnwrap(saver.window?.attachedSheet)
+        XCTAssertEqual(StandBack.shared.questions, 2)
+
+        app.closeAllWindows()
+        XCTAssertNil(templates.saver)
+        await assertEventually("no question left") { !StandBack.shared.isAsking }
+        XCTAssertFalse(question.isVisible)
+        XCTAssertEqual(saver.window?.isVisible, false)
+        XCTAssertEqual(try Data(contentsOf: file("House")), saved)
+    }
+
     private func buttons(in view: NSView?) -> [NSButton] {
         guard let view else { return [] }
         return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { buttons(in: $0) }
