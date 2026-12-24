@@ -48,7 +48,7 @@ description: "Load when changing or reviewing the engine control thread, engine/
 | control `openlab-control` | `Control` | crossbeam inbox in; bounded tokio outbound channel out; SPSC to the audio thread |
 | probe workers (2, all docs share) | `probe`, `preload_within` | two job queues, high priority first; answers via `Inbox::Probe(doc, _)` |
 | waveform reader | `build_waveform` | one read at a time, bounded queue. **Never a probe worker**: a GO waits on probes. A read past its timeout is abandoned and fails `io` (not counted as a stuck probe worker); after `MAX_ABANDONED_READS` waveforms answer `io` until restart |
-| still reader `openlab-still` | one `openlab-stage --frame` process (`still_reader.rs`) | only for guests' `cue_still`; one at a time, one started a second; killed at 20 s or once nobody waits; the thread given up 2 s later, after 4 such none is started |
+| still reader `openlab-still` | one `openlab-stage --frame` process (`still_reader.rs`) | only for guests' `cue_still`; one at a time, one started a second; killed at 20 s or once nobody waits; the thread given up 2 s later: none for that file until it comes back, none at all while 4 files have one stuck |
 | document worker | show and template reads, recovery scans, `settings.json` writes | answers via `Inbox::Doc` |
 | templates `openlab-templates` | template listing and changes (skill `persistence`) | answers via `Inbox::Template` |
 | writer `SaveWriter` | serialising/writing saves and autosaves | polled each tick |

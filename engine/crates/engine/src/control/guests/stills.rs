@@ -40,8 +40,8 @@ const START_EVERY: Duration = Duration::from_secs(1);
 const MAX_KEPT: usize = 32;
 /// How long after the process should have been killed its thread is given up.
 const GRACE: Duration = Duration::from_secs(2);
-/// Threads given up before no more are started.
-const MAX_ABANDONED: usize = 4;
+/// Files whose threads are given up and still stuck, before no more are started.
+const MAX_STUCK: usize = 4;
 
 /// How long a file that gave no picture, or not in time, is left alone: twice as long each time, to the most.
 const TRY_AGAIN: Duration = Duration::from_secs(30);
@@ -105,7 +105,9 @@ pub(super) struct Stills {
     /// Who was answered last, or had a picture begun: the next one's turn is after it, so that one
     /// who asks for another picture again and again keeps none waiting.
     turn: Option<GuestId>,
-    abandoned: usize,
+    /// The threads given up that have not come back, and the file each is stuck in: one for a file,
+    /// as none is started for it meanwhile.
+    stuck: Vec<(u64, PathBuf)>,
 }
 
 impl Stills {
@@ -119,7 +121,7 @@ impl Stills {
             start_at: None,
             piece_at: None,
             turn: None,
-            abandoned: 0,
+            stuck: Vec::new(),
         }
     }
 
@@ -164,7 +166,10 @@ impl Stills {
             let same = running.file.as_ptr() == Arc::as_ptr(file) && running.wanted.is_some();
             return Ok(same.then_some(running.ticket));
         }
-        if self.abandoned >= MAX_ABANDONED {
+        if self.stuck.iter().any(|(_, path)| *path == file.path) {
+            return Err("the disk with the file does not answer".into());
+        }
+        if self.stuck.len() >= MAX_STUCK {
             return Err("disks with files did not answer: no more are read".into());
         }
         let Some(make) = self.make.clone() else {
@@ -241,10 +246,12 @@ impl Control {
     fn take_stills(&mut self, now: Instant) {
         let stills = &mut self.eng.guests.stills;
         let mut said = std::mem::take(&mut stills.said);
+        // Come back after all.
+        (stills.stuck).retain(|(stuck, _)| said.iter().all(|(ticket, _)| ticket != stuck));
         let late = |r: &Running| now.saturating_duration_since(r.since) >= LIMIT + GRACE;
         let given_up = (stills.running.as_ref()).is_some_and(late);
         if given_up && let Some(running) = &stills.running {
-            stills.abandoned += 1;
+            stills.stuck.push((running.ticket, running.path.clone()));
             said.push((running.ticket, Err("its disk does not answer".into())));
         }
         for (ticket, made) in said {

@@ -726,8 +726,61 @@ fn a_file_whose_reading_hangs_is_left_alone_for_a_while() {
     assert_eq!(p.whole(&mut g, 1, None).unwrap().unwrap().1, 7);
 }
 
+/// One file whose reader stays stuck, asked for again and again: no other reader is started for it,
+/// and every other file still gives its picture. Once the reader comes back the file is tried again.
+#[test]
+fn a_stuck_file_is_not_tried_again_and_takes_no_other_files_place() {
+    let mut p = pictures(&["a.png", "b.png"]);
+    let (stuck, held) = crossbeam_channel::bounded::<()>(0);
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&tries);
+    // Deaf to being given up, as a thread stuck in the system is.
+    let maker = StillMaker::new(move |path, _, _| {
+        if path.ends_with("a.png") {
+            count.fetch_add(1, Ordering::AcqRel);
+            let _ = held.recv();
+        }
+        Ok(FirstFrame::new(320, 180, vec![7; 320 * 180 * 4]))
+    });
+    let files = ["a.png", "b.png"].map(|name| p.files.path().join(name));
+    let cues = (1..).zip(&files).map(|(n, path)| video(n, Some(path)));
+    p.r = rig_with(
+        cues.collect(),
+        |c| c,
+        |c| {
+            c.still = Some(maker);
+            c.picture_probe = Some(probe);
+        },
+    );
+    p.r.s.settle_media();
+    let mut g = p.view(1);
+    let asked = g.id();
+    g.line.send(piece(1, None, 0)(asked), None).unwrap();
+    p.until("it is being read", |_| tries.load(Ordering::Acquire) == 1);
+    p.r.wait(22_000);
+    let mut answer = None;
+    p.until("it is given up", |_| {
+        answer = answer.take().or_else(|| g.answer_to(asked));
+        answer.is_some()
+    });
+    assert_eq!(code(answer.unwrap()), Err(ErrorCode::Io));
+    for _ in 0..6 {
+        p.r.wait(600_000);
+        assert_eq!(p.whole(&mut g, 1, None), Err(ErrorCode::Io));
+    }
+    assert_eq!(tries.load(Ordering::Acquire), 1, "no other reader");
+    assert_eq!(p.whole(&mut g, 2, None).unwrap().unwrap().1, 7);
+    drop(stuck);
+    let mut picture = None;
+    p.until("it is read", |p| {
+        picture = p.whole(&mut g, 1, None).ok().flatten();
+        picture.is_some()
+    });
+    assert_eq!(picture.unwrap().1, 7);
+}
+
 /// A disk that never answers: the wait ends, nothing else waits for it, and after a few such
-/// files no more are tried.
+/// files no more are tried until a reader comes back.
 #[test]
 fn a_disk_that_does_not_answer_costs_only_its_picture() {
     let names = ["1.png", "2.png", "3.png", "4.png", "5.png"];
@@ -775,6 +828,10 @@ fn a_disk_that_does_not_answer_costs_only_its_picture() {
     }
     assert_eq!(started.load(Ordering::Acquire), 4, "no more are tried");
     drop(stuck);
+    p.until("it is tried", |p| {
+        p.whole(&mut g, 5, None) == Err(ErrorCode::Unsupported)
+    });
+    assert_eq!(started.load(Ordering::Acquire), 5);
 }
 
 /// 32 pictures are kept, those asked for last.
