@@ -47,9 +47,9 @@ asks! {
 pub(super) struct Told {
     /// The connection it was told over, and what.
     last: Option<(u64, bool)>,
-    answer: Option<(Call, bool)>,
-    /// The last the engine said it did.
-    done: Option<bool>,
+    answer: Option<(Call, u64, bool)>,
+    /// The last the engine said it did, and over which connection.
+    done: Option<(u64, bool)>,
 }
 
 impl App {
@@ -80,21 +80,25 @@ impl App {
         };
         if self.told.last != Some((link, on)) {
             self.told.last = Some((link, on));
-            self.told.answer = Some((self.client.set_stand_back(on), on));
+            self.told.answer = Some((self.client.set_stand_back(on), link, on));
         }
-        if let Some((call, on)) = &self.told.answer
+        if let Some((call, link, on)) = &self.told.answer
             && let Some(answer) = call.take()
         {
             if answer.is_ok() {
-                self.told.done = Some(*on);
+                self.told.done = Some((*link, *on));
             }
             self.told.answer = None;
         }
     }
 
-    /// Whether the stages stand back for a question, as the engine last answered; none before it
-    /// has.
+    /// Whether the stages stand back for a question, as the engine answered over the connection
+    /// that is up; none before it has.
     pub fn stages_stand_back(&self) -> Option<bool> {
-        self.told.done
+        let link = self.client.app_link()?;
+        self.told
+            .done
+            .filter(|(of, _)| *of == link)
+            .map(|(_, on)| on)
     }
 }

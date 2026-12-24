@@ -137,7 +137,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - ~~**PB-06** Whole-show load-to-time: start the show from an arbitrary point with correct state, including what should already be playing.~~ *(dropped 2026-11-30 by the owner: QLab 5 has none; its Load to Time on the standing-by cue or sequence is built.)*
 - [x] **PB-07** `v0.0.1` Active Cues panel: running cues with elapsed/remaining time, progress, and per-cue stop/pause/fade-out controls. No meters here (QLab 5 has none).
 - [ ] **PB-08** Per-cue live level adjustment while running (temporary, not saved unless chosen).
-- [ ] **PB-09** Audition / preview: try a cue beside the show without touching the cues the show plays, on outputs chosen per kind of cue (its own output, another, a window for pictures, or none). Audition GO moves the playhead, and what follows on from the cue is auditioned too; a preview triggers no follow-ons.
+- [ ] **PB-09** Audition / preview: try a cue beside the show without starting, stopping or fading a cue of the show, on outputs chosen per kind of cue (its own output, another, a window for pictures, or none). Audition GO moves the playhead, and what follows on from the cue is auditioned too; an auditioned Arm, Disarm, Target or GoTo cue acts on the show as ever; a preview triggers no follow-ons.
 - [x] **PB-10** `v0.0.1` Global output overrides: independently disable MIDI, OSC/network, timecode output (for rehearsal/editing), with clear on-screen indication.
 - [x] **PB-11** `v0.0.1` Per-patch main level and per-output level in the patch editor, within the workspace's output dB limits. *(Global master dropped 2026-10-29: QLab 5 has none.)*
 - [x] **PB-12** `v0.0.1` Wall clock and per-show countdown/elapsed timers visible.

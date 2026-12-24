@@ -25,6 +25,16 @@ pub const PREVIEW_RUN_BASE: u64 = 1 << 63;
 /// How long a stopped preview fades out, so the operator's headphones do not click.
 pub const PREVIEW_STOP_FADE_SECONDS: f64 = 0.05;
 
+/// Whether a cue of this kind is heard or seen in a preview, by itself and in its group's alike. A
+/// Network or MIDI cue is not: its preview is a message sent out, which nothing takes back, so only
+/// the operator sends it, cue by cue.
+fn plays(kind: &CueKind) -> bool {
+    matches!(
+        kind,
+        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. }
+    )
+}
+
 /// A cue being previewed.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Preview {
@@ -123,8 +133,8 @@ impl CueEngine {
         self.previews.get(&cue).map(|p| p.run)
     }
 
-    /// Plays `cue` from its start, now. An audio cue plays itself; a group plays every armed
-    /// audio cue inside it at once (QLab check V1). A disarmed cue is refused (check V2),
+    /// Plays `cue` from its start, now. A cue that [`plays`] plays itself; a group plays every armed
+    /// one inside it at once, whatever its mode (QLab check V1). A disarmed cue is refused (check V2),
     /// a cue with problems is refused as for any start, and one that is already being previewed
     /// is left alone.
     pub(super) fn preview(&mut self, cue: CueId, route: Route, cx: &mut Ctx) {
@@ -179,8 +189,8 @@ impl CueEngine {
                 };
                 return cx.out.extend(route.send(action));
             }
-            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => false,
             CueKind::Group { .. } => true,
+            kind if plays(kind) => false,
             _ => return cx.warn(ignored(PreviewIgnoredReason::NotAudio)),
         };
         if self.is_previewing(cue) {
@@ -221,7 +231,7 @@ impl CueEngine {
         });
     }
 
-    /// The audio cues a preview of `group` plays: every armed one inside it, at any depth,
+    /// The cues a preview of `group` plays: every armed one inside it, at any depth,
     /// leaving out what is inside a disarmed group (the show would not start it either).
     /// Iterative, so nesting depth cannot overflow the stack.
     ///
@@ -248,9 +258,9 @@ impl CueEngine {
             if !self.is_armed(child) {
                 continue;
             }
-            match child.kind {
-                CueKind::Audio { .. } | CueKind::Video { .. } if named(child) => out.push(child.id),
+            match &child.kind {
                 CueKind::Group { .. } => stack.push(child.children().iter()),
+                kind if plays(kind) && named(child) => out.push(child.id),
                 _ => {}
             }
         }
@@ -683,7 +693,7 @@ impl CueEngine {
         found.is_some()
     }
 
-    /// Stops previews of cues that are gone from the workspace or are no longer audio cues, and
+    /// Stops previews of cues that are gone from the workspace or no longer play, and
     /// group previews whose group is gone or no longer a group (with the audio cues they play).
     pub(super) fn sync_previews(&mut self, cx: &mut Ctx) {
         let ws = cx.ws;
@@ -696,14 +706,7 @@ impl CueEngine {
             .collect();
         let gone: Vec<CueId> = (self.previews.keys())
             .copied()
-            .filter(|cue| {
-                !ws.find_cue(*cue).is_some_and(|c| {
-                    matches!(
-                        c.kind,
-                        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. }
-                    )
-                })
-            })
+            .filter(|cue| !ws.find_cue(*cue).is_some_and(|c| plays(&c.kind)))
             .collect();
         for group in groups {
             self.stop_previews(Some(group), true, cx);

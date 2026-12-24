@@ -1289,6 +1289,7 @@ fn a_stages_size_is_changed_in_its_dialog() {
     s.type_text("960");
     assert_eq!(shown_in(&s, words::WIDTH_PIXELS), "960");
     assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "540");
+    s.until_stages(true);
     s.key(NONE, Key::Tab);
     s.type_text("0");
     assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "0");
@@ -1304,6 +1305,7 @@ fn a_stages_size_is_changed_in_its_dialog() {
     s.key(NONE, Key::Enter);
     s.settle();
     assert!(!s.shows(words::RESIZE_TITLE));
+    s.until_stages(false);
     let region = stage(&s).regions[0].clone();
     assert_eq!((stage(&s).width, stage(&s).height), (960, 540));
     assert_eq!((region.width, region.height), (960, 540));
@@ -1439,8 +1441,10 @@ fn a_stage_with_cues_on_it_asks_before_it_is_deleted() {
     s.settle();
     assert_eq!(s.store().workspace().stages.len(), 1);
     assert!(s.shows(&title) && s.window().settings_open);
+    s.until_stages(true);
     s.click(strings::CANCEL);
     s.settle();
+    s.until_stages(false);
     assert!(!s.shows(&title));
     assert_eq!(s.store().workspace().stages.len(), 1);
     s.click(&words::remove_named(&stage));
@@ -1532,9 +1536,11 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     s.click(words::IMPORT_GO);
     s.settle();
     assert!(s.shows(words::IMPORT_KEYS));
+    s.until_stages(true);
     s.click(words::group(Group::OscControls));
     s.click(words::IMPORT_GO);
     s.settle();
+    s.until_stages(false);
     let go = |s: &Screen| {
         let controls = &s.store().workspace().settings.osc_controls;
         controls
