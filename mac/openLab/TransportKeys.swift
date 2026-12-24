@@ -137,11 +137,12 @@ extension WorkspaceKey {
         return keys[self].map { KeyChord($0) }
     }
 
+    var titleKey: String { command?.titleKey ?? "keymap.action.\(rawValue)" }
+
     /// The name on the key-map page, where the menu's longer words for Pause or Resume Selected would
     /// not fit on a line.
-    var titleKey: String {
-        if self == .pauseResumeSelected { return "keymap.action.pause_resume_selected" }
-        return command?.titleKey ?? "keymap.action.\(rawValue)"
+    var pageTitleKey: String {
+        self == .pauseResumeSelected ? "keymap.action.pause_resume_selected" : titleKey
     }
 
     /// The key-map page's columns: the workspace actions, each audition one under the one it is like, then

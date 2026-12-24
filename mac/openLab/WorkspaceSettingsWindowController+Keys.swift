@@ -53,11 +53,11 @@ extension WorkspaceSettingsWindowController {
         return columns
     }
 
-    static let keyFieldWidth: CGFloat = 76
-    static let longNameExtra: CGFloat = 46
+    static let keyFieldWidth: CGFloat = 82
+    static let longNameExtra: CGFloat = 50
 
     private func keyRow(_ key: WorkspaceKey) -> NSView {
-        let title = loc(key.titleKey)
+        let title = loc(key.pageTitleKey)
         let field = HotkeyRecorder()
         field.isEditable = false
         field.isSelectable = false
@@ -198,9 +198,10 @@ extension WorkspaceSettingsWindowController {
     }
 }
 
-/// A button of a picture alone in a row aligned on its text's baseline: without one of its own it
-/// would sit on that line, above the row's middle.
+/// A button of a picture alone in a row aligned on its text's baseline: its baseline is said to be 4 pt
+/// under its middle, as its neighbours' is, or it would sit 4 pt low. From the intrinsic size, since
+/// the bounds are not final when the baseline is first asked for.
 final class CentredImageButton: NSButton {
-    override var firstBaselineOffsetFromTop: CGFloat { bounds.height / 2 }
-    override var lastBaselineOffsetFromBottom: CGFloat { bounds.height / 2 }
+    override var firstBaselineOffsetFromTop: CGFloat { intrinsicContentSize.height / 2 + 4 }
+    override var lastBaselineOffsetFromBottom: CGFloat { intrinsicContentSize.height / 2 - 4 }
 }

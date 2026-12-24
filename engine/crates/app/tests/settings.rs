@@ -4593,3 +4593,111 @@ fn preferences_lists_an_output_plugged_in_while_it_is_open() {
     s.settle();
     s.until("the next reading", |s| s.shows(SECOND));
 }
+
+/// The settings window dragged to its least width, which is the Mac's.
+fn narrowed(s: &mut Screen) {
+    use openlab_app::ui::tool_window::{Tool, Which};
+    let id = eframe::egui::Id::unique(("tool window", s.window().key.0, Which::of(Tool::Settings)));
+    let frame = s.h.ctx.memory(|m| m.area_rect(id)).unwrap();
+    let corner = frame.max - egui::vec2(2.0, 2.0);
+    s.drag(corner, corner - egui::vec2(frame.width() - 808.0, 0.0));
+    s.settle();
+    let width = s.h.ctx.memory(|m| m.area_rect(id)).unwrap().width();
+    assert!((width - 808.0).abs() < 2.0, "{width}");
+}
+
+/// A patch's name has room for a few words, and one emptied says the patch is untitled: in both
+/// pages' fields, in the patch editor's field and title, among the patches to copy from and in
+/// warnings.
+#[test]
+fn a_patch_with_no_name_says_it_is_untitled_wherever_it_is_named() {
+    use openlab_app::strings::problems::Item;
+    let untitled = words::UNTITLED_PATCH;
+    let said = |s: &Screen| s.drawn().iter().filter(|(t, _)| t == untitled).count();
+    let mut s = settings(words::PAGE_AUDIO);
+    narrowed(&mut s);
+    let field = words::row_field(words::COL_NAME, 0);
+    let width = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    // The words' box inside a field 130 wide.
+    assert!(width.width() >= 117.0, "{width:?}");
+    s.click(words::NEW_PATCH);
+    s.settle();
+    for patch in s.store().workspace().patches.clone() {
+        let property = openlab_core::PatchProperty::Name {
+            value: String::new(),
+        };
+        s.edit(Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        });
+    }
+    s.settle();
+    assert_eq!(said(&s), 2, "both rows of Audio Outputs");
+    let id = s.store().workspace().patches[0].id;
+    for item in [Item::Patch(id), Item::Any(id.0)] {
+        let label = openlab_app::ui::warnings::labeler(s.store());
+        assert_eq!(label(item), untitled);
+    }
+    click_nth(&mut s, &words::patch_edit_for(""), 0);
+    assert!(s.shows(&words::patch_editor_title(untitled)));
+    assert!(said(&s) > 2, "the editor's name field");
+    s.click(words::COPY_ROUTING);
+    assert!(s.shows(&words::copy_from(untitled)));
+
+    let mut s = settings(words::PAGE_AUDIO_INPUTS);
+    s.click(words::NEW_INPUT_PATCH);
+    s.settle();
+    let id = s.store().workspace().input_patches[0].id;
+    let property = openlab_core::InputPatchProperty::Name {
+        value: String::new(),
+    };
+    s.edit(Command::SetInputPatchProperty { id, property });
+    s.settle();
+    assert_eq!(said(&s), 1, "the row of Audio Inputs");
+    let label = openlab_app::ui::warnings::labeler(s.store());
+    assert_eq!(label(Item::InputPatch(id)), untitled);
+}
+
+/// In the least window every action of the key map is named on one line, as on the Mac, its key
+/// taken off by a small cross.
+#[test]
+fn the_key_map_names_each_action_on_one_line() {
+    let mut s = settings(words::PAGE_KEYS);
+    narrowed(&mut s);
+    let line = s.h.get_by_role_and_label(Role::Label, "GO").rect().height();
+    let slots = s.store().workspace().settings.hotkeys.slots();
+    for (slot, _) in slots {
+        let name = words::transport_key(slot);
+        let label = (s.h.query_all_by_label(name))
+            .find(|n| n.accesskit_node().role() == Role::Label)
+            .unwrap_or_else(|| panic!("{name} is not named"));
+        assert!(label.rect().height() <= line, "{name} wraps");
+    }
+    assert_eq!(
+        words::transport_key("pause_resume_selected"),
+        "Toggle Selected Pause"
+    );
+    assert_eq!(words::transport_key("cycle_target_type"), "Target type");
+    for cross in s.h.query_all_by_label(words::CLEAR) {
+        assert!(cross.rect().width() <= 16.0, "{:?}", cross.rect());
+    }
+}
+
+/// At the least window a route's name keeps room for a short name, as on the Mac.
+#[test]
+fn a_route_name_keeps_its_room_at_the_least_window() {
+    let mut s = settings(words::PAGE_VIDEO_OUTPUTS);
+    narrowed(&mut s);
+    let routes = s.store().workspace().routes.len();
+    s.click(words::NEW_ROUTE);
+    s.settle();
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| {
+        s.store().workspace().routes.len() == routes + 1
+    });
+    s.settle();
+    let field = words::row_field(words::COL_NAME, routes);
+    let field = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    // The words' box inside a field of the column's 80 less the icon's 20.
+    assert!(field.width() >= 47.0, "{field:?}");
+}

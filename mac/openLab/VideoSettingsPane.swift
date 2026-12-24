@@ -244,9 +244,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     nonisolated static let guidesWidth: CGFloat = 78
     nonisolated static let leastDisplayWidth: CGFloat = 120
     static let mostDisplayWidth: CGFloat = 260
-    /// What the name column keeps before the display column grows past its least: enough for a name
-    /// of two or three words, so routes named alike at the start still read apart.
-    static let comfortName: CGFloat = 120
+    /// What the name column keeps before the display column grows past its least: the icon and a short
+    /// name, and no more, or a virtual display's name with its size is cut at the least window.
+    static let comfortName: CGFloat = 80
     static let columnSpacing: CGFloat = 5
     /// Between the table's edge and its rows.
     static let inset: CGFloat = 6

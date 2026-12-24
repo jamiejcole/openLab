@@ -948,7 +948,7 @@ final class VideoSettingsTests: XCTestCase {
 
     /// At the least window size route names that start alike still read apart: each is drawn whole.
     func testShortRouteNamesReadWholeAtTheLeastSize() async throws {
-        let names = ["Main left", "Main right", "Main rear"]
+        let names = ["Main left", "Main L", "Main R"]
         let (_, sc) = try await openRouted(
             routes: [(route1, names[0], 1920, 1080), (route2, names[1], 1280, 720), (stageB, names[2], 1280, 720)],
             width: 1920, regions: [(regionA, route1, 0, 1920)])

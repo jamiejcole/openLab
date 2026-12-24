@@ -233,6 +233,9 @@ final class KeyMapPageTests: XCTestCase {
         let field = try XCTUnwrap(sc.keyFields[.editNotes])
         XCTAssertTrue(sc.window?.firstResponder === field, "the field waits for a key")
         XCTAssertEqual(field.placeholderString, loc("settings.keys.press"))
+        sc.window?.contentView?.layoutSubtreeIfNeeded()
+        let prompt = try XCTUnwrap(field.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 1000, height: 30))
+        XCTAssertLessThanOrEqual(prompt.width, field.frame.width, "the prompt is cut")
         field.keyDown(with: try key("\t", code: 48))
         await assertEventually("Tab is a key here") { self.stored(.editNotes) == "tab" }
         XCTAssertTrue(sc.window?.firstResponder !== field, "the field stopped waiting")
@@ -273,7 +276,7 @@ final class KeyMapPageTests: XCTestCase {
         XCTAssertEqual(clear.imagePosition, .imageOnly)
         XCTAssertEqual(
             clear.accessibilityLabel(),
-            String(format: loc("settings.keys.clearKey"), loc(WorkspaceKey.pauseResumeSelected.titleKey)))
+            String(format: loc("settings.keys.clearKey"), loc(WorkspaceKey.pauseResumeSelected.pageTitleKey)))
         XCTAssertEqual(stored(.pauseResumeSelected), "p")
         clear.performClick(nil)
         await assertEventually { self.rig.store.model?.hotkey(.pauseResumeSelected) == nil }
