@@ -778,7 +778,7 @@ fn each_click_on_a_right_changes_that_right_alone_however_late_the_news() {
     s.h.state_mut().client.transport(key, action);
     tick(s, words::EDIT);
     s.settle();
-    assert_eq!(told(s), [true, true, false], "not heard yet");
+    assert_eq!(told(s), [true, false, false], "read, not heard yet");
     assert_eq!(ticked(s), [true, false, false], "as clicked");
     // A word from before the click: the page is wrong for a moment, the next click is not.
     let client = &mut s.h.state_mut().client;
@@ -795,6 +795,49 @@ fn each_click_on_a_right_changes_that_right_alone_however_late_the_news() {
         let rights = l.doc().store.remote.as_ref().unwrap().rights;
         rights.control && !rights.edit
     });
+}
+
+/// Old news comes between a click's answer and the engine's own word of it: the box stays as it was
+/// clicked until what the engine holds has been read.
+#[test]
+fn a_right_clicked_stays_shown_through_old_news_until_the_engine_is_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = launch_as("Booth", dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let booth = Screen::starting(launch, Look::default(), dir);
+    let mut pair = Pair::with(booth).join(true, false);
+    page(&mut pair);
+    let s = &mut pair.booth;
+    let older = s.store().collaboration.clone().unwrap();
+    // A playhead move is held back, and the news of the rights behind it.
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    let (key, list) = (s.window().key, s.window().list);
+    let cue = Some(cue_id(2));
+    let action = openlab_core::protocol::TransportAction::SetPlayhead { list, cue };
+    s.h.state_mut().client.transport(key, action);
+    s.until("the move is answered", |s| {
+        s.h.state().client.waiting() == 0
+    });
+    let paused = s.pause_engine();
+    tick(s, words::CONTROL);
+    let mut paused = Some(paused);
+    s.until("all is answered", |s| {
+        assert_eq!(ticked(s), [true, true, true]);
+        let client = &mut s.h.state_mut().client;
+        let over = client.waiting() == 0;
+        if !over {
+            let store = &mut client.doc_mut(key).unwrap().store;
+            store.set_collaboration(older.clone());
+        }
+        paused = None;
+        over
+    });
+    s.frame();
+    assert_eq!(ticked(s), [true, true, true]);
+    assert_eq!(told(s), [true, true, true], "read, with its news held back");
+    std::fs::remove_file(&news).unwrap();
 }
 
 /// On a busy engine: Edit is ticked, Edit is taken away elsewhere and Control ticked. The last word

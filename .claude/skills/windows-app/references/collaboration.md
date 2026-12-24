@@ -45,4 +45,4 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
   `Pair::until` draws both. `pair_on_a_network` gives the two a port of their own on the loopback to find each other by; without it an engine under test finds nothing (`FindState::Unavailable`).
 - `--example shots -- <folder> remote` draws a real join, a refusal, choosing a file and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).
 - A click on a computer's right sends that right alone (`RightsChange`), never the three the page shows, which can be old. View is named too when Edit or Control is given with the View box off; View taken away names all three.
-  The boxes show a click until it is answered and the engine's next word has come, or one second after the answer (`collaboration::Ticked`): for show alone. A refused click goes at once.
+  The boxes show a click until it is refused, or `collaboration` has been read again after it was done (`collaboration::Ticked`): for show alone. News heard between is older than the click and does not take it back.

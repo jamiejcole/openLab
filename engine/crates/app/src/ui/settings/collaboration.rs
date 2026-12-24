@@ -19,10 +19,10 @@ use openlab_core::{CollabKey, CollabRights, RightsChange};
 
 use super::Form;
 use crate::strings::{self, collab as words};
-use crate::ui::ask_strip;
 use crate::ui::controls::{self, Button, Size, Tick};
 use crate::ui::theme::{Look, fixed, semibold};
 use crate::ui::window::{Do, View};
+use crate::ui::{App, ask_strip};
 
 const GAP: f32 = 12.0;
 const LABEL_GAP: f32 = 10.0;
@@ -299,7 +299,7 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             look.label_dim
         };
         words_in(ui, cell(1, y, LINE), place, place, font, ink);
-        let now = shown(ui, view, guest);
+        let now = shown(view, guest);
         let boxes = [
             (words::VIEW, words::VIEW_TIP, now.view),
             (words::EDIT, words::EDIT_TIP, now.edit),
@@ -404,42 +404,23 @@ fn ask(view: &mut View<'_>, request: Request) {
     ));
 }
 
-/// A click on a box, shown until the engine has answered it and said its next word. For show alone:
-/// nothing is sent from it.
+/// A click on a computer's box, shown until the engine refuses it or has been read again after doing
+/// it, as [`Asked`]. For show alone: nothing is sent from it.
 #[derive(Clone, Debug)]
 pub(super) struct Ticked {
     key: CollabKey,
     change: RightsChange,
     ticket: u64,
-    answered: bool,
-    /// How many words the engine had said as it was clicked.
-    said: u64,
-    /// When it is shown no longer, once it is answered.
-    until: Option<f64>,
 }
 
-/// How long after its answer a click is shown with no word from the engine, seconds.
-const TICKED_WAIT: f64 = 1.0;
-
 /// The rights of `guest` as its boxes show them.
-fn shown(ui: &Ui, view: &mut View<'_>, guest: &GuestEntry) -> CollabRights {
-    let (now, said) = (view.now, view.doc.store.collaboration_said);
-    let ticked = &mut view.win.settings.rights_ticked;
-    for one in ticked.iter_mut().filter(|t| t.answered) {
-        one.until.get_or_insert(now + TICKED_WAIT);
-    }
-    ticked.retain(|t| !t.answered || t.said == said && t.until.is_none_or(|until| now < until));
-    // With no word from the engine the page is drawn again as the wait ends.
-    if let Some(ends) = ticked.iter().filter_map(|t| t.until).reduce(f64::min) {
-        let left = std::time::Duration::from_secs_f64((ends - now).max(0.0));
-        ui.ctx().request_repaint_after(left);
-    }
-    let mine = ticked.iter().filter(|t| t.key == guest.key);
+fn shown(view: &View<'_>, guest: &GuestEntry) -> CollabRights {
+    let ticked = view.win.settings.rights_ticked.iter();
+    let mine = ticked.filter(|t| t.key == guest.key);
     mine.fold(guest.rights, |rights, t| t.change.of(rights))
 }
 
 fn change(view: &mut View<'_>, key: CollabKey, change: RightsChange) {
-    let said = view.doc.store.collaboration_said;
     let state = &mut view.win.settings;
     state.problem = None;
     state.rights_tickets += 1;
@@ -448,28 +429,26 @@ fn change(view: &mut View<'_>, key: CollabKey, change: RightsChange) {
         key: key.clone(),
         change,
         ticket,
-        answered: false,
-        said,
-        until: None,
     });
+    let over = move |app: &mut App, key| {
+        if let Some(window) = app.window_mut(key) {
+            window.settings.rights_ticked.retain(|t| t.ticket != ticket);
+        }
+    };
     view.out.push(Do::Ask(
         Request::SetGuestRights {
             key,
             rights: change,
         },
-        Box::new(move |app, key, answer| {
-            let Some(window) = app.window_mut(key) else {
-                return;
-            };
-            let ticked = &mut window.settings.rights_ticked;
-            match answer {
-                Ok(_) => {
-                    for one in ticked.iter_mut().filter(|t| t.ticket == ticket) {
-                        one.answered = true;
-                    }
-                }
-                Err(why) => {
-                    ticked.retain(|t| t.ticket != ticket);
+        Box::new(move |app, key, answer| match answer {
+            // What is there after it: the client keeps the answer in the store.
+            Ok(_) => {
+                let call = app.client.request(key, Request::Collaboration);
+                app.then(call, move |app, _| over(app, key));
+            }
+            Err(why) => {
+                over(app, key);
+                if let Some(window) = app.window_mut(key) {
                     window.settings.say(strings::failure(&why));
                 }
             }
