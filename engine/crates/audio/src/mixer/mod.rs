@@ -831,6 +831,12 @@ pub struct Mixer {
     applying: u64,
     /// Voices or effects came in on this sample: tails may have to make way.
     crowded: bool,
+    /// Blocks became too short for the budget there was: tails may be past the new one.
+    tight: bool,
+    /// What effects might cost in the last call's blocks ([`EffectLoad::whole`]).
+    ///
+    /// [`EffectLoad::whole`]: inserts::EffectLoad::whole
+    effects_room: u64,
     outbox: Outbox,
     /// Voices of the pool that are not guests': the first ones.
     show_voices: usize,
@@ -950,6 +956,8 @@ impl Mixer {
             pending_full: false,
             applying: 0,
             crowded: false,
+            tight: false,
+            effects_room: 0,
             outbox: Outbox {
                 events: ev_tx,
                 effect_events: fx_tx,
@@ -1077,6 +1085,9 @@ impl Mixer {
         let ch = self.outputs;
         let frames = frames.min(out.len() / ch);
         self.outbox.shared.effects.called(frames);
+        let room = self.outbox.shared.effects.whole();
+        self.tight |= room < self.effects_room;
+        self.effects_room = room;
         let mut done = 0;
         for chunk in out.chunks_mut(self.block * ch) {
             if done >= frames {
@@ -1127,8 +1138,12 @@ impl Mixer {
                     self.stage.now = Stage::Idle;
                 }
             }
-            if std::mem::take(&mut self.crowded) {
-                self.make_way(t);
+            let (crowded, tight) = (
+                std::mem::take(&mut self.crowded),
+                std::mem::take(&mut self.tight),
+            );
+            if crowded || tight {
+                self.make_way(crowded, t);
             }
             let closes = self.close_outputs(t);
             let next = (self.pending.peek().map(|p| p.at).into_iter())

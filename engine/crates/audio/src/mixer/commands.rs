@@ -293,13 +293,15 @@ impl Mixer {
     /// oldest tails fade out over the de-zipper until the effects cost no more than the budget
     /// (the control thread admitted no more than fits without the tails), and until a few slots
     /// are free for the next starts. The guests' tails make way for guests alone, and nobody else's.
-    pub(super) fn make_way(&mut self, t: SampleTime) {
+    /// Not `crowded`: nothing came in, but the device's blocks became too short for the budget there
+    /// was. Only the budget counts then.
+    pub(super) fn make_way(&mut self, crowded: bool, t: SampleTime) {
         for guest in [false, true] {
-            self.make_way_in(guest, t);
+            self.make_way_in(guest, crowded, t);
         }
     }
 
-    fn make_way_in(&mut self, guest: bool, t: SampleTime) {
+    fn make_way_in(&mut self, guest: bool, crowded: bool, t: SampleTime) {
         let budget = self.outbox.shared.effects.budget(guest);
         // Those on outputs stay: they make way for none.
         let outputs = if guest { 0 } else { self.outputs_cost() };
@@ -322,7 +324,8 @@ impl Mixer {
             }
         }
         let fade = Fade::new(self.dezip, Curve::Linear);
-        while tails && (total > budget || free < free_slots(voices.len())) {
+        let wanted = if crowded { free_slots(voices.len()) } else { 0 };
+        while tails && (total > budget || free < wanted) {
             let lasting = |v: &&mut Voice| v.ringing.is_some() && !v.gone_by(by);
             let oldest = voices.iter_mut().filter(lasting);
             let Some(v) = oldest.min_by_key(|v| v.ringing) else {

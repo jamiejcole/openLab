@@ -193,7 +193,7 @@ A voice carries at most one chain (`effects/`, below). Tests: `tests/mixer.rs` f
   - At 48 kHz on stereo voices: 48 reverbs, 56 EQs, 21 of EQ + compressor + reverb.
   - Below 48 frames a block the budget shrinks in proportion (two thirds at 32, a third at 16), or as many voices starting on one sample over a full budget of tails make that block late. It follows the longer of the last two callbacks, so a device opened again with another block size has its budget at once (`effects_budget`).
   - Above it `admit_effects` answers `EffectsRefused::Budget`: the cue plays dry and the control thread says so. Admit when the voice starts, not when a cue is primed: an admitted chain holds its share, played or not.
-  - Tails do not count: the mixer fades the oldest ones when new effects need their share, so for 5 ms it runs up to twice the budget. `cpu_budget.rs` gates the worst block of both.
+  - Tails do not count: the mixer fades the oldest ones when new effects need their share, so for 5 ms it runs up to twice the budget. `cpu_budget.rs` gates the worst block of both. It does so too in the first block of a size that has less of the budget (`Mixer::effects_room`), without waiting for the next start.
 
 ## Effects on outputs (`mixer/outputs.rs`)
 A patch's cue output or device output, or a pair of neighbours, has one chain for all that plays through it (`OutputPlace`: patch, side, pair). Same `Inserts` as a voice's, so crossfades, faults, bypass, following compressors and hand-back are the ones above. Tests: `tests/mixer.rs` from "Effects on outputs", `mixer/faults.rs`, `tests/rt_safety.rs`, `tests/cpu_budget.rs`.
