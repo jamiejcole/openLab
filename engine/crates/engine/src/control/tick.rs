@@ -5,12 +5,15 @@
 
 use openlab_audio::{Event, VoiceId};
 use openlab_core::protocol::LogLevel;
-use openlab_core::{CueState, Input, SampleTime, seconds_to_samples};
+use openlab_core::{CALL_WORK, CueState, Input, SampleTime, seconds_to_samples};
 
 use super::devices::OutputKey;
 use super::voices::{Effects, MOVIE_LOST, STREAM_FAILED_AHEAD};
 use super::watch::WatchEvent;
 use super::{Control, DocCx, DocId, PROBE_HOLD_LIMIT, STREAM_START_LIMIT, media};
+
+/// The work a call of the cue engine counts for in a wake at the least: some 20 µs of the loop's.
+const LEAST_WORK: usize = 16;
 
 impl Control {
     /// One wake of the loop (every tick): the device,
@@ -486,7 +489,17 @@ impl DocCx<'_> {
         self.wall_clock_triggers(now);
         self.timecode_inputs(now);
         if self.doc.model.engine().is_due(now) {
-            self.feed(Input::Tick, now);
+            // As much as one call may do, though it may take several: each hands out what one moment
+            // did, which is answered before the next is worked out.
+            let mut work = 0;
+            loop {
+                self.feed(Input::Tick, now);
+                let engine = self.doc.model.engine();
+                work += engine.last_work().max(LEAST_WORK);
+                if !engine.is_behind() || work >= CALL_WORK {
+                    break;
+                }
+            }
         }
         // The playhead may stand on a cue whose stopped voice was still there at the playhead
         // move's priming pass (a Reset All, a stop then Set Playhead): now it is gone, the cue

@@ -1233,7 +1233,7 @@ fn follow_through_without_loop_ends_after_the_last_child() {
 }
 
 #[test]
-fn a_looping_follow_through_of_zero_length_children_is_bounded_by_the_chain_budget() {
+fn a_looping_follow_through_of_zero_length_children_is_cut() {
     let g = grp(
         1,
         GroupMode::Playlist {

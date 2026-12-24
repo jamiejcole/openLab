@@ -624,16 +624,55 @@ fn performance_budgets() {
     two_doc_budgets(&path);
     copy_budget(&path);
     guest_budget(edit_limit);
-    list_round_budget(edit_limit);
+    list_round_budget();
     many_cues_budget(edit_limit);
 }
 
+/// The longest any one wake may take whatever a show does at one moment: a GO, a Panic or a deadline
+/// waits for no more than this to be read.
+const WAKE_LIMIT: Duration = Duration::from_millis(50);
+/// The longest a GO may wait for what is still due before it, given the moment a cycle with no waits
+/// has begun.
+const GO_WAIT_LIMIT: Duration = Duration::from_millis(500);
+
+/// The longest wake of all that comes of a GO, one call each, and how long they take together: what a
+/// GO given right after it waits.
+fn wakes(s: &mut OfflineShow, audition: bool) -> (Duration, Duration) {
+    let list = list_id();
+    let t = Instant::now();
+    s.transport(TransportAction::Go { list, audition });
+    let mut last = t.elapsed();
+    let mut longest = last;
+    loop {
+        s.control_mut().tick();
+        let now = t.elapsed();
+        longest = longest.max(now - last);
+        last = now;
+        if !s.control().is_behind() {
+            return (longest, now);
+        }
+    }
+}
+
+/// [`wakes`] by [`RUNS`] runs, the best of each, within the limits.
+fn wakes_within(what: &str, mut run: impl FnMut() -> (Duration, Duration)) {
+    let (mut longest, mut all) = (Duration::MAX, Duration::MAX);
+    for _ in 0..RUNS {
+        let (wake, wait) = run();
+        (longest, all) = (longest.min(wake), all.min(wait));
+    }
+    eprintln!(
+        "{what}: longest wake {longest:?} (limit {WAKE_LIMIT:?}), a GO behind it waits {all:?} (limit {GO_WAIT_LIMIT:?})"
+    );
+    assert!(longest < WAKE_LIMIT, "{what}: a wake took {longest:?}");
+    assert!(all < GO_WAIT_LIMIT, "{what}: a GO waits {all:?}");
+}
+
 /// Cues that act on many cues, in a show of 10,550: 10,000 of them run in a list or in a group, and
-/// a cycle with no waits pauses them, resumes them, or only goes round beside them. Without a bound
-/// on its work that took half a minute. One act on them all is one piece, so it has twice the limit
-/// of an edit, as Stop All of 4,096 has. The cycle that does nothing to them starts as many cues as
-/// the show has, 12,000, before it is cut, and has twice that. Then a list disarmed by a cue, and the
-/// GO after it.
+/// a cycle with no waits pauses them, pauses and resumes them all or one of them, pauses two idle cues
+/// beside them, or only goes round; then a cycle over groups of a middling size, which costs the most
+/// for each turn. Then 2,000 cues that each stop 10,000 at one moment, none of which may be cut, and a
+/// list disarmed by a cue with the GO after it; and 1,000 sounds that duck each other in one GO.
 fn many_cues_budget(limit: Duration) {
     use openlab_core::ContinueMode::AutoContinue;
     const RUNNING: u128 = 10_000;
@@ -658,20 +697,26 @@ fn many_cues_budget(limit: Duration) {
             list.as_target()
         };
         let target = Some(whole);
+        let two = Some(id(900_200));
         let cycles = [
             ("pause", vec![CueKind::Pause { target }]),
             (
                 "pause, start",
                 vec![CueKind::Pause { target }, CueKind::Start { target }],
             ),
+            (
+                "pause, start one",
+                vec![
+                    CueKind::Pause { target },
+                    CueKind::Start {
+                        target: Some(waits[0].id),
+                    },
+                ],
+            ),
+            ("pause of two", vec![CueKind::Pause { target: two }]),
             ("nothing", vec![CueKind::Memo]),
         ];
         for (name, acts) in cycles {
-            let limit = if name == "nothing" {
-                limit * 4
-            } else {
-                limit * 2
-            };
             let mut ws = scaled_workspace(1);
             let mut second = ws.cue_lists[0].clone();
             (second.id, second.cues) = (list, held.clone());
@@ -679,9 +724,13 @@ fn many_cues_budget(limit: Duration) {
             let mut cues: Vec<_> = (900_001..).zip(acts).map(|(n, k)| on(n, k)).collect();
             let first = Some(id(900_001));
             cues.push(cue(900_010, CueKind::Start { target: first }));
+            let pair = [900_201, 900_202].map(|n| cue(n, CueKind::Memo));
+            let (mode, children) = (GroupMode::Timeline, pair.to_vec());
+            cues.push(cue(900_200, CueKind::Group { mode, children }));
             ws.cue_lists[0].cues.splice(0..0, cues);
             let mut s = show(ws);
-            let took = best(RUNS, || {
+            let what = format!("10,000 run, grouped {grouped}, cycle of {name}");
+            wakes_within(&what, || {
                 s.transport(TransportAction::ResetAll);
                 s.run(BLOCK * 2);
                 if grouped {
@@ -699,18 +748,84 @@ fn many_cues_budget(limit: Duration) {
                     }
                 }
                 s.run(BLOCK * 2);
-                let t = Instant::now();
-                s.transport(TransportAction::Go {
-                    list: list_id(),
-                    audition: false,
-                });
-                s.tick();
-                t.elapsed()
+                wakes(&mut s, false)
             });
-            eprintln!("10,000 run, grouped {grouped}, cycle of {name}: {took:?} (limit {limit:?})");
-            assert!(took < limit, "cycle of {name}: {took:?}");
         }
     }
+
+    for (groups, size) in [(8u128, 8u128), (40, 48), (100, 100)] {
+        let mut ws = scaled_workspace(5);
+        let mut second = ws.cue_lists[0].clone();
+        let held = (0..groups).map(|g| {
+            let children = (0..size)
+                .map(|i| cue(1_000_000 + g * size + i, CueKind::Wait { duration: 9999.0 }));
+            let (mode, children) = (GroupMode::Timeline, children.collect());
+            cue(920_000 + g, CueKind::Group { mode, children })
+        });
+        (second.id, second.cues) = (list, held.collect());
+        ws.cue_lists.push(second);
+        let acts = (0..groups).flat_map(|g| {
+            let target = Some(id(920_000 + g));
+            [
+                on(930_000 + 2 * g, CueKind::Pause { target }),
+                on(930_001 + 2 * g, CueKind::Start { target }),
+            ]
+        });
+        let mut cues: Vec<_> = acts.collect();
+        let first = Some(id(930_000));
+        cues.push(cue(940_000, CueKind::Start { target: first }));
+        ws.cue_lists[0].cues.splice(0..0, cues);
+        let mut s = show(ws);
+        wakes_within(&format!("a cycle over {groups} groups of {size}"), || {
+            s.transport(TransportAction::ResetAll);
+            s.run(BLOCK * 2);
+            wakes(&mut s, false)
+        });
+    }
+
+    // More sounds than the mixer plays, each of which ducks all the others.
+    let mut ws = scaled_workspace(1);
+    let sound = (ws.cues()).find(|c| matches!(c.kind, CueKind::Audio { .. }));
+    let sound = sound.expect("a sound").kind.clone();
+    let sounds = (0..1_000).map(|i| {
+        let mut c = cue(950_000 + i, sound.clone());
+        c.duck_others.enabled = true;
+        c
+    });
+    let (mode, children) = (GroupMode::Timeline, sounds.collect());
+    let all = cue(900_001, CueKind::Group { mode, children });
+    ws.cue_lists[0].cues.insert(0, all);
+    let mut s = show(ws);
+    wakes_within("1,000 sounds that duck the others in one GO", || {
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        wakes(&mut s, false)
+    });
+
+    let mut ws = scaled_workspace(1);
+    let mut second = ws.cue_lists[0].clone();
+    (second.id, second.cues) = (list, waits.clone());
+    ws.cue_lists.push(second);
+    let target = Some(list.as_target());
+    let stops = (0..2_000).map(|i| cue(910_000 + i, CueKind::Stop { target }));
+    let (mode, children) = (GroupMode::Timeline, stops.collect());
+    let all = cue(900_001, CueKind::Group { mode, children });
+    ws.cue_lists[0].cues.insert(0, all);
+    let mut s = show(ws);
+    wakes_within("10,000 run, stopped by 2,000 cues at one moment", || {
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        for cue in waits.iter().map(|c| c.id) {
+            s.transport(TransportAction::Start {
+                cue,
+                audition: false,
+            });
+        }
+        let took = wakes(&mut s, false);
+        let engine = s.control().engine();
+        assert!(!engine.has_active_cues(), "a stop was cut");
+        took
+    });
 
     let mut ws = scaled_workspace(5);
     let target = Some(list_id().as_target());
@@ -737,9 +852,8 @@ fn many_cues_budget(limit: Duration) {
 }
 
 /// Two lists that start each other for ever with no waits, in a show of over 10,000 cues, with every
-/// option a start of a list has: the wake that cuts the round is over within an edit's time, so a GO
-/// beside it is not kept waiting; auditioned, where each GO is a call of its own, within twice that.
-fn list_round_budget(limit: Duration) {
+/// option a start of a list has, in the show and auditioned.
+fn list_round_budget() {
     let mut ws = scaled_workspace(5);
     let (main, second) = (ws.cue_lists[0].id, uuid::Uuid::from_u128(0x2_0000));
     let half = ws.cue_lists[0].cues.len() / 2;
@@ -766,21 +880,13 @@ fn list_round_budget(limit: Duration) {
         s.duck_others.enabled = true;
     }
     let mut s = show(ws);
-    for (audition, limit) in [(false, limit), (true, limit * 2)] {
-        let took = best(RUNS, || {
+    for audition in [false, true] {
+        let what = format!("lists that start each other, auditioned {audition}");
+        wakes_within(&what, || {
             s.transport(TransportAction::ResetAll);
             s.run(BLOCK * 2);
-            let list = list_id();
-            let t = Instant::now();
-            s.transport(TransportAction::Go { list, audition });
-            t.elapsed()
+            wakes(&mut s, audition)
         });
-        let acts = s.control().engine().list_acts().len();
-        assert!(acts > openlab_core::CHAIN_MARGIN, "{acts} starts of lists");
-        eprintln!(
-            "lists that start each other, auditioned {audition}: {took:?} (limit {limit:?}), {acts} starts"
-        );
-        assert!(took < limit, "lists that start each other took {took:?}");
     }
 }
 
@@ -1069,7 +1175,6 @@ fn guest_budget(limit: Duration) {
             action: batch(&waits[..90], start),
         });
         let start_all = |s: &mut OfflineShow| {
-            // The rest of a batch over the chain limit is not started.
             for part in waits.chunks(512) {
                 s.run(BLOCK);
                 s.transport(batch(part, start));

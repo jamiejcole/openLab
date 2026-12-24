@@ -12,6 +12,7 @@ use crate::tree;
 
 use super::audition::Route;
 use super::operations::StopHow;
+use super::repeats::Act;
 use super::run::{Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
 use super::time::SampleTime;
 use super::types::EngineWarning;
@@ -196,7 +197,7 @@ impl CueEngine {
     }
 
     /// The group's action has started on `at`: start its children per its mode. If none ends up
-    /// busy (no children, all broken, chain limit), the action completes at once. A child that is
+    /// busy (no children, all broken, cut), the action completes at once. A child that is
     /// broken when the group gets to it is skipped and does not keep the group from
     /// auto-following (QLab 5); only a child that breaks while it runs does (`child_left`).
     pub(super) fn start_children(&mut self, group: CueId, at: SampleTime, cx: &mut Ctx) {
@@ -331,8 +332,8 @@ impl CueEngine {
     /// Starts the playlist's next child on `at` (its first when nothing has played yet); a
     /// devamped playlist starts none, so it completes with its current child. Broken
     /// children are skipped; after the last child a looping playlist starts a new pass (shuffled
-    /// afresh). Stops trying after a pass in which nothing could start, or when the chain budget
-    /// is spent, so a playlist of broken or zero-length children cannot spin.
+    /// afresh). Stops trying after a pass in which nothing could start, or when it is cut
+    /// as a cycle is, so a playlist of broken or zero-length children cannot spin.
     fn playlist_next(&mut self, group: CueId, at: SampleTime, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(CueKind::Group {
@@ -358,11 +359,6 @@ impl CueEngine {
         let mut playing = None;
         while attempts > 0 {
             attempts -= 1;
-            // Leave a few starts for the group's own continue (see `PLAYLIST_RESERVE`).
-            if cx.budget <= super::PLAYLIST_RESERVE {
-                cx.warn_cut(group, cx.limit);
-                break;
-            }
             let next = match state.as_mut() {
                 None => None,
                 Some(p) if p.order.is_empty() => {
@@ -433,9 +429,6 @@ impl CueEngine {
             }
             // Mark it passed, so the next attempt moves on from it.
             p.current = Some((child, u64::MAX));
-            if cx.budget == 0 {
-                break;
-            }
         }
         if let Some(p) = state.as_mut() {
             p.current = playing;
@@ -453,7 +446,7 @@ impl CueEngine {
     /// pass's order is followed (a new pass after its end, as usual; "previous" from its first
     /// child wraps to its last with loop, and stops the group without). A paused playlist
     /// resumes on the new child. The new child's
-    /// start is charged to the chain budget like any playlist move.
+    /// start counts as any does.
     pub(super) fn playlist_skip(&mut self, group: CueId, back: bool, at: SampleTime, cx: &mut Ctx) {
         let state = self.state(group);
         let ws = cx.ws;
@@ -479,11 +472,6 @@ impl CueEngine {
             }
             _ => return cx.warn(EngineWarning::TriggerIgnored { cue: group, state }),
         };
-        // The child playing is stopped only if the next one can be started (see
-        // `PLAYLIST_RESERVE`), so a cut chain leaves the playlist as it was.
-        if !self.budget_left(cx) || cx.budget <= super::PLAYLIST_RESERVE {
-            return cx.warn_cut(group, cx.limit);
-        }
         let loop_ = *loop_;
         // Children a start would refuse at once (static problems, disarmed, broken): going back
         // passes over them, as going forward does.
@@ -826,7 +814,7 @@ impl CueEngine {
     /// one a looping playlist wraps to its first child and keeps going until stopped (Q4), a
     /// non-looping one ends. The group itself does not run, so it fires no continue of its own.
     /// Children a start refuses (broken at run time and not reset) are passed over, at most one
-    /// round of them per call; each start is charged to the chain budget like any continue.
+    /// round of them per call.
     fn follow_through(&mut self, group: CueId, cue: CueId, at: SampleTime, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(CueKind::Group {
@@ -848,7 +836,7 @@ impl CueEngine {
                 continue;
             }
             self.start(next.id, at, self.route_of(cue), cx);
-            if matches!(self.slots.get(&next.id), Some(Slot::Active(_))) || cx.budget == 0 {
+            if matches!(self.slots.get(&next.id), Some(Slot::Active(_))) {
                 return;
             }
         }
@@ -1056,14 +1044,24 @@ impl CueEngine {
 
     /// Stops the cue and every descendant, children before their groups.
     pub(super) fn stop_tree(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
+        let inside = match how {
+            StopHow::Ring => self.inside_for(Act::Stop, cue, cx),
+            StopHow::Cut => self.inside_for(Act::HardStop, cue, cx),
+            StopHow::Fade(_) => self.inside(cue, cx),
+        };
         self.with_ducks_held(cx, |e, cx| {
-            for id in e.inside(cue, cx).into_iter().rev() {
+            for id in inside.into_iter().rev() {
                 if e.slots.contains_key(&id) {
                     e.stop_one(id, how, cx);
                 }
             }
             e.stop_one(cue, how, cx);
         });
+        match how {
+            StopHow::Ring => self.act_done(Act::Stop, cue),
+            StopHow::Cut => self.act_done(Act::HardStop, cue),
+            StopHow::Fade(_) => {}
+        }
         if how == StopHow::Cut {
             self.silence_tree(cue, None, cx);
         }
@@ -1073,15 +1071,17 @@ impl CueEngine {
     /// fade ending on `end`, or at once.
     pub(super) fn silence_tree(&mut self, cue: CueId, end: Option<SampleTime>, cx: &mut Ctx) {
         if !self.tails.is_empty() {
-            let inside = self.inside(cue, cx);
-            self.silence_tails(|_, t| t.cue == cue || inside.contains(&t.cue), end, cx);
+            let ringing: BTreeSet<CueId> = (self.tails.values().map(|t| t.cue))
+                .filter(|c| *c == cue || self.groups_of(cx.ws, *c).contains(&cue))
+                .collect();
+            self.silence_tails(|_, t| ringing.contains(&t.cue), end, cx);
         }
     }
 
     /// Resets the cue and every descendant, children before their groups; each shows its first
     /// colour again.
     pub(super) fn reset_tree(&mut self, cue: CueId, cx: &mut Ctx) {
-        for id in self.inside(cue, cx).into_iter().rev() {
+        for id in self.inside_for(Act::Reset, cue, cx).into_iter().rev() {
             if self.slots.contains_key(&id) {
                 self.reset_one(id, cx);
             }
@@ -1090,6 +1090,7 @@ impl CueEngine {
         self.reset_one(cue, cx);
         self.silence_tree(cue, None, cx);
         self.forget_start(cue, cx);
+        self.act_done(Act::Reset, cue);
     }
 
     /// A reset cue shows its first colour again and loses the temporary target a Target cue set
@@ -1102,10 +1103,12 @@ impl CueEngine {
     }
 
     pub(super) fn pause_tree(&mut self, cue: CueId, cx: &mut Ctx) {
+        let inside = self.inside_for(Act::Pause, cue, cx);
         self.pause_one(cue, cx);
-        for id in self.inside(cue, cx) {
+        for id in inside {
             self.pause_one(id, cx);
         }
+        self.act_done(Act::Pause, cue);
     }
 
     /// Resumes the cue and every paused descendant as of `at`, then ends groups whose last
@@ -1173,6 +1176,11 @@ impl CueEngine {
         route: Route,
         cx: &mut Ctx,
     ) {
+        // Many Loads of one cue at a moment are one.
+        if sequence && self.stands_loaded(cue, time, route) {
+            return;
+        }
+        let whole = time;
         let mut work = vec![(cue, time)];
         let mut done = HashSet::new();
         while let Some((first, time)) = work.pop() {
@@ -1182,10 +1190,7 @@ impl CueEngine {
             } else {
                 vec![(first, 0)]
             };
-            // How long a group in it lasts goes by the cues it holds.
-            let inside = |(id, _): &(CueId, SampleTime)| self.inside(*id, cx).len();
-            let looked_at = cues.iter().map(inside).sum::<usize>();
-            cx.charge(looked_at.saturating_add(cues.len()));
+            self.slots.look(cues.len());
             for (id, start) in cues {
                 let time = time - self.seconds(start);
                 if !done.insert(id) {
@@ -1233,6 +1238,9 @@ impl CueEngine {
             }
             // Children first, in list order: the stack pops the last pushed first.
             work.extend(later.into_iter().rev());
+        }
+        if sequence {
+            self.note_load(cue, whole, route, done);
         }
     }
 

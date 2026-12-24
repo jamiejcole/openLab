@@ -77,6 +77,18 @@ pub struct Effects {
     pub hand_overs: Vec<(RunId, HandOver)>,
 }
 
+impl Effects {
+    /// Dates no command before `now`: what was worked out late falls together.
+    pub fn not_before(&mut self, now: SampleTime) {
+        for (at, _) in &mut self.commands {
+            *at = now.max(*at);
+        }
+        for (at, _) in &mut self.chains {
+            *at = now.max(*at);
+        }
+    }
+}
+
 /// What became of a Video cue's sound handed its picture's edited plan on a swap sample (the
 /// sample is the hand-over's, so news of one replaced since is told apart).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -125,6 +137,17 @@ pub struct Env<'a> {
     /// While the primary device is away: the sample its mixer renders first when it is back.
     /// Stops of the voices on it are dated there (see [`Voices::stop_date`]).
     pub floor: Option<SampleTime>,
+}
+
+impl Env<'_> {
+    /// `at`, or the soonest sample there is for what the engine worked out late. While the primary
+    /// device is away, its commands are dated on `floor` instead.
+    fn soonest(&self, at: SampleTime) -> SampleTime {
+        match self.floor {
+            None => at.max(self.now),
+            Some(_) => at,
+        }
+    }
 }
 
 /// Whether the cue engine still holds a run of a cue: a show run that is not broken, or the

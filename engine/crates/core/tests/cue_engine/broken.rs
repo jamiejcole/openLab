@@ -1040,7 +1040,7 @@ fn model_changes_count_from_the_signal() {
 }
 
 /// Edits nobody signalled inside a group (the outline is unchanged): a running cue deleted, a
-/// cue newly broken, cues added (the chain limit) and the playhead's cue replaced. An engine
+/// cue newly broken, cues added and the playhead's cue replaced. An engine
 /// with the edit cross-check (debug builds) acts exactly as one without it (release builds) on
 /// every call, before and after the next signal: the check only counts.
 #[test]
@@ -1714,8 +1714,8 @@ fn set_armed(actions: &[Action]) -> Vec<(CueId, bool)> {
 /// The binary marks the patch missing, then fails each run that played on it, then sends
 /// `DeviceLost` (control/device_events.rs). Between the failure and `DeviceLost` the playlist
 /// must not move on: its next audio child would be refused as broken, but a control cue would
-/// act (a Disarm is saved with the show), and a looping playlist of such children spun it to the
-/// chain limit.
+/// act (a Disarm is saved with the show), and a looping playlist of such children spun it until
+/// it was cut.
 #[test]
 fn a_device_lost_failure_does_not_move_a_playlist_on() {
     for (loop_, on_its_own) in [(false, false), (true, false), (false, true), (true, true)] {

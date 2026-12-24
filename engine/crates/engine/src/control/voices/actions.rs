@@ -1653,10 +1653,11 @@ impl Voices {
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
-        let id = self.keep_for_resume(id, at, env, fx);
+        let soonest = env.soonest(at);
+        let id = self.keep_for_resume(id, soonest, env, fx);
         // What sounds is a waiting move's old voice, on its own device.
         let sounding = self.sounding_for(id);
-        let date = self.stop_date(sounding, at, floor).max(self.hold);
+        let date = self.stop_date(sounding, soonest, floor).max(self.hold);
         // A move still waiting: what its voice will play from the pause (its cue's edited plan
         // when it follows one).
         let plan_at_pause = self
@@ -1727,6 +1728,7 @@ impl Voices {
         r.run = run;
         // Not before the pause, which may still be ahead: the mixer would ignore it.
         let asked = at;
+        let at = env.soonest(at);
         let at = match r.phase {
             Phase::Playing => at.max(r.began()),
             _ => at,

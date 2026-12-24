@@ -25,27 +25,20 @@ impl CueEngine {
         at: SampleTime,
         cx: &mut Ctx,
     ) {
-        let many = |e: &Self, cx: &Ctx| e.inside(cue, cx).len();
         match option {
             SecondTrigger::Nothing => {
                 let state = self.state(cue);
                 cx.warn(EngineWarning::TriggerIgnored { cue, state });
             }
             SecondTrigger::Panic => {
-                self.counted(many(self, cx), cx, |e, cx| {
-                    e.as_of(at, cx, |e, cx| e.panic_tree(cue, cx));
-                });
+                self.as_of(at, cx, |e, cx| e.panic_tree(cue, cx));
             }
             // The two differ only for effects: a hard stop leaves nothing of them ringing.
             SecondTrigger::Stop => {
-                self.counted(many(self, cx), cx, |e, cx| {
-                    e.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Ring, cx));
-                });
+                self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Ring, cx));
             }
             SecondTrigger::HardStop => {
-                self.counted(many(self, cx), cx, |e, cx| {
-                    e.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
-                });
+                self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
             }
             SecondTrigger::HardStopAndRestart => self.restart(cue, at, cx),
             SecondTrigger::Devamp => {
@@ -82,9 +75,9 @@ impl CueEngine {
     }
 
     /// Hard-stops the cue (and everything in it) and starts it afresh on `at`: a new run, from
-    /// the top of its pre-wait. Charged as a start. At most once per sample: a run triggered on
+    /// the top of its pre-wait. At most once per sample: a run triggered on
     /// `at` (also one this restart made) ignores it, so a trigger chain from the cue back to
-    /// itself restarts it once, not until the chain limit.
+    /// itself restarts it once.
     fn restart(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
         let (seq, started, state) = match self.slots.get(&cue) {
             Some(Slot::Active(run)) => (run.seq, run.started, run.state()),
@@ -93,12 +86,10 @@ impl CueEngine {
         if started == at {
             return cx.warn(EngineWarning::TriggerIgnored { cue, state });
         }
-        if !self.budget_left(cx) {
-            return cx.warn_cut(cue, cx.limit);
+        if (self.cue_in(cx.ws, cue)).is_some_and(|c| self.is_cut(c, cx)) {
+            return;
         }
-        self.counted(self.inside(cue, cx).len(), cx, |e, cx| {
-            e.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
-        });
+        self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         // The stop left the cue idle, so the start below is a fresh one and cannot come back
         // here. Should it not have (it cannot), nothing more is done rather than loop.
         if self.slots.contains_key(&cue) {

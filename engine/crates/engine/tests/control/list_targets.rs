@@ -480,11 +480,8 @@ fn starting_each_other(wait: f64) -> Workspace {
     ws
 }
 
-/// "Two lists that start each other": whether the round ends by itself or is cut (each puts the
-/// other's playhead back first), the engine answers on and says that it cut it; a cue in a third
-/// list sounds without a gap, Panic ends the rest, and after Reset All a GO works.
-#[test]
-fn two_lists_that_start_each_other() {
+/// [`starting_each_other`] with no end: each puts the other's playhead back first.
+fn endless() -> Workspace {
     let mut endless = starting_each_other(0.0);
     for (list, other, first) in [(0, effects(), 11), (1, list_id(), 1)] {
         let cues = &mut endless.cue_lists[list].cues;
@@ -494,12 +491,21 @@ fn two_lists_that_start_each_other() {
             at(n + 1, "start", other),
         ];
     }
-    for (ws, is_cut) in [(starting_each_other(0.0), false), (endless, true)] {
+    endless
+}
+
+/// "Two lists that start each other": whether the round ends by itself or is cut (each puts the
+/// other's playhead back first), the engine answers on and says that it cut it; a cue in a third
+/// list sounds without a gap, Panic ends the rest, and after Reset All a GO works.
+#[test]
+fn two_lists_that_start_each_other() {
+    for (ws, is_cut) in [(starting_each_other(0.0), false), (endless(), true)] {
         let mut s = show(ws);
         start(&mut s, 31);
         s.run(800);
         s.take_outbound();
         go(&mut s);
+        s.run(BLOCK);
         let cut = |m: &[ServerMessage]| {
             let is = |w: &_| matches!(w, openlab_core::protocol::WireWarning::ChainLimit { .. });
             warnings(m).iter().any(is)
@@ -515,6 +521,97 @@ fn two_lists_that_start_each_other() {
         start(&mut s, 31);
         assert_eq!(state(&s, 31), RUNS);
     }
+}
+
+/// A GO on another list while that round goes on waits its turn: until then its playhead and what
+/// stands by are as before, and it starts its cue as soon as the round is cut, with no sound asked for
+/// late. A Stop All or a Panic instead acts at once and takes the round and the GO with it.
+#[test]
+fn a_go_in_the_middle_of_a_round_waits_and_a_stop_does_not() {
+    let third = CueListId(Uuid::from_u128(952));
+    for stop in [
+        None,
+        Some(TransportAction::StopAll),
+        Some(TransportAction::HardStopAll),
+        Some(TransportAction::Panic),
+        Some(TransportAction::ResetAll),
+    ] {
+        let mut ws = endless();
+        ws.settings.panic_duration = 0.0;
+        let mut s = show(ws);
+        go(&mut s);
+        assert!(s.control().is_behind());
+        assert_eq!(s.control().wait_hint(), std::time::Duration::ZERO);
+        go_on(&mut s, third);
+        assert!(s.control().is_behind());
+        states(&s, &[(31, IDLE)]);
+        assert_eq!(playhead(&s, third), Some(id(31)));
+        assert_eq!(logged(&s, "GO, after what is still starting"), 1);
+        let Some(stop) = stop else {
+            // The next block has all of it.
+            s.run(3 * BLOCK);
+            assert!(!s.control().is_behind());
+            states(&s, &[(31, RUNS)]);
+            assert_eq!(playhead(&s, third), None);
+            let first = first_nonzero(&s.channel(1)).unwrap() as u64;
+            assert!(first <= 2 * BLOCK, "{first}");
+            continue;
+        };
+        s.transport(stop.clone());
+        assert!(!s.control().is_behind(), "{stop:?}");
+        s.run(800);
+        assert!(s.control().is_idle(), "{stop:?}");
+        assert_eq!(first_nonzero(&s.channel(1)), None, "{stop:?}");
+        go_on(&mut s, third);
+        states(&s, &[(31, RUNS)]);
+    }
+}
+
+/// What one GO does falls on one sample though the work takes many calls while the device plays on: the
+/// sounds it starts first and last start together, just where the one it pauses stops.
+#[test]
+fn a_go_worked_out_over_many_blocks_is_carried_out_on_one_sample() {
+    let big = Some(id(900));
+    let mut main = vec![
+        then(aimed(1, "pause", id(31)), AC),
+        then(audio(2, &tone(0.1), 1), AC),
+    ];
+    for n in 0..12 {
+        main.push(then(cue(500 + 2 * n, CueKind::Pause { target: big }), AC));
+        main.push(then(cue(501 + 2 * n, CueKind::Start { target: big }), AC));
+    }
+    main.push(audio(3, &tone(0.2), 1));
+    let mut ws = with(main, vec![]);
+    let children = (0..5_000).map(|n| long(10_000 + n)).collect();
+    let mode = GroupMode::Timeline;
+    let rest = vec![
+        audio(31, &wav(&dc(200_000, LEVEL)), 0),
+        cue(900, CueKind::Group { mode, children }),
+    ];
+    let third = CueListId(Uuid::from_u128(952));
+    ws.cue_lists.push(new_list(third, "Third", "T", rest));
+    let mut s = show(ws);
+    start(&mut s, 31);
+    start(&mut s, 900);
+    s.run(1600);
+    go(&mut s);
+    let mut calls = 1;
+    while s.control().is_behind() {
+        s.render_only(BLOCK);
+        s.control_mut().tick();
+        calls += 1;
+    }
+    assert!(calls > 3, "{calls}");
+    s.run(1600);
+    let (before, after) = (s.channel(0), s.channel(1));
+    let begins = first_nonzero(&after).unwrap();
+    let sounding = after[begins + 1..].iter().all(|v| (v - 0.3).abs() < 0.001);
+    assert!(sounding, "both from {begins}");
+    let stops = before
+        .iter()
+        .rposition(|v| (v - LEVEL).abs() < 0.001)
+        .unwrap();
+    assert!(stops.abs_diff(begins) <= 1, "{stops} and {begins}");
 }
 
 /// "The same with waits": round and round at the pace of the waits, until Panic ends it and

@@ -9,7 +9,7 @@
 //! Per-cue second-trigger options (QLab 5):
 //! every option on a running, paused, pre-waiting and stopping cue; playlist next/previous;
 //! the trigger sources (Start, GO, Start cue, GoTo-and-GO, continue, Devamp "start next cue");
-//! the release input; cycles staying within the chain budget; editing with undo and validation.
+//! the release input; cycles that are cut; editing with undo and validation.
 //! Virtual sample clock at 1 kHz: one second is 1000 samples.
 
 use crate::common::*;
@@ -1001,12 +1001,12 @@ fn release_of_an_unknown_cue_warns() {
     );
 }
 
-// ----- cycles stay within the chain budget -----
+// ----- cycles are cut -----
 
 /// A sound that auto-continues into a Start cue targeting it: with "hard stop and
 /// restart", the Start cue's trigger reaches the sound on the sample the sound was triggered
 /// on, so it is ignored. A restart happens at most once per sample, so a GO plays the sound
-/// once instead of restarting it until the chain limit.
+/// once instead of restarting it until the cycle is cut.
 #[test]
 fn a_restart_reached_again_on_the_same_sample_is_ignored() {
     let mut rig = Rig::panicking(vec![
@@ -1081,10 +1081,10 @@ fn a_timed_restart_cycle_restarts_once_per_lap() {
 
 /// A looping playlist whose children are Start cues targeting it with "play next": the playlist
 /// moves on once per sample (the next child's trigger on the same sample is ignored); its
-/// zero-length children then loop until the chain budget's reserve, as in any such playlist, and
+/// zero-length children then loop until they are cut, as in any such playlist, and
 /// the playlist completes.
 #[test]
-fn a_play_next_cycle_ends_at_the_chain_limit() {
+fn a_play_next_cycle_is_cut() {
     let mut rig = Rig::panicking(vec![
         with(
             grp(1, playlist(true), vec![start_cue(2, 1), start_cue(3, 1)]),
@@ -1092,9 +1092,8 @@ fn a_play_next_cycle_ends_at_the_chain_limit() {
         ),
         memo(4),
     ]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     let out = rig.start(0, 1);
-    assert!(starts(&out).len() <= limit);
+    assert!(starts(&out).len() < CHAIN_WORK);
     assert!(has_chain_limit(&out));
     assert_eq!(rig.state(1), CueState::Idle);
     assert_eq!(rig.engine.next_deadline(), None);
@@ -1607,7 +1606,10 @@ fn starting_a_cart_loads_its_armed_cues_up_to_the_limit_and_starts_none() {
         states.filter(|(_, s)| *s == CueState::Loaded).count()
     };
     assert_eq!(loaded(&rig), MAX_CART_LOADS);
-    assert_eq!(rig.engine.cart_cues_not_loaded(), 90 - 2 - MAX_CART_LOADS);
+    assert_eq!(
+        rig.engine.cart_cues_not_loaded().map(|(_, left)| left),
+        Some(90 - 2 - MAX_CART_LOADS)
+    );
     // Again: no more of them.
     start_list(&mut rig, 20);
     assert_eq!(loaded(&rig), MAX_CART_LOADS);

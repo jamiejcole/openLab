@@ -17,6 +17,8 @@ use super::CueEngine;
 pub enum PlayheadMove {
     /// A GO on the list, or a playhead control.
     Operator,
+    /// The same by a person at another computer.
+    Guest,
     /// A GoTo cue of this list.
     GoTo(Option<CueListId>),
 }
@@ -25,6 +27,14 @@ impl CueEngine {
     /// Who moved `list`'s playhead in the last call, if anybody did.
     pub fn playhead_move(&self, list: CueListId) -> Option<PlayheadMove> {
         self.moved_by.get(&list).copied()
+    }
+
+    /// Who moves a playhead by what is carried out now.
+    pub(super) fn mover(&self) -> PlayheadMove {
+        match self.guest {
+            true => PlayheadMove::Guest,
+            false => PlayheadMove::Operator,
+        }
     }
 
     /// Whether the event under way has started `cue`, or stopped it by its list's second trigger.

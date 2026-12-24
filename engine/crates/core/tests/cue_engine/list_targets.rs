@@ -76,43 +76,53 @@ fn gos(rig: &Rig) -> usize {
         .count()
 }
 
-/// The lists one sample starts are few however many cues the show has: with the cue limit alone, a
-/// show of 10,000 cues would read its lists 10,000 times over. The next sample has a GO again.
-#[test]
-fn lists_that_start_each_other_are_cut_after_a_number_of_starts_that_no_show_size_raises() {
-    for idle in [0, 5_000] {
-        let mut rig = rig(round(idle));
-        let out = rig.go(0);
-        // A small show's own limit on cues comes first.
-        let most = CHAIN_MARGIN + 2;
-        assert!(gos(&rig) <= most && (idle == 0 || gos(&rig) == most));
-        let cut = warnings(&out);
-        assert!(
-            cut.iter()
-                .any(|w| matches!(w, EngineWarning::ChainLimit { .. })),
-            "{cut:?}"
-        );
-        assert_eq!(rig.engine.next_deadline(), None);
-        // Cut, not put off.
-        assert!(rig.tick(0).is_empty() && rig.tick(1).is_empty());
-        rig.at(2, Input::ResetAll);
-        assert_eq!(rig.playhead(), Some(id(10)));
-        rig.go(3);
-        assert!(gos(&rig) > 1, "the next sample has a share of its own");
+/// `input` at `now`, then the calls the binary makes while something waits; the most work of one call
+/// and of all.
+fn calls(rig: &mut Rig, now: SampleTime, input: Input) -> (Vec<Action>, usize, usize) {
+    let mut out = rig.engine.handle(&rig.ws, input, now);
+    let (mut most, mut all) = (rig.engine.last_work(), rig.engine.last_work());
+    while rig.engine.is_behind() {
+        out.extend(rig.engine.handle(&rig.ws, Input::Tick, now));
+        most = most.max(rig.engine.last_work());
+        all += rig.engine.last_work();
     }
+    (out, most, all)
 }
 
-/// The same auditioned, where each GO asks the show for its playhead.
+fn cuts(out: &[Action]) -> usize {
+    let cut = |w: &&EngineWarning| matches!(w, EngineWarning::ChainLimit { .. });
+    warnings(out).iter().filter(cut).count()
+}
+
+/// Lists that start each other for ever are cut, in the show and auditioned, however long they are;
+/// the next sample has a GO again.
 #[test]
-fn auditioned_lists_that_start_each_other_are_cut_as_the_shows_are() {
-    let mut rig = rig(round(5_000));
-    rig.at(0, Input::AuditionGo { list: list() });
-    assert_eq!(gos(&rig), CHAIN_MARGIN + 2);
-    assert!(rig.engine.auditioning().next().is_none());
-    // The show's own share of the sample is untouched.
-    rig.set_playhead(0, 10);
-    rig.at(0, Input::Go { list: list() });
-    assert_eq!(gos(&rig), CHAIN_MARGIN + 2);
+fn lists_that_start_each_other_are_cut() {
+    for idle in [0, 5_000] {
+        for input in [
+            Input::Go { list: list() },
+            Input::AuditionGo { list: list() },
+        ] {
+            let mut rig = rig(round(idle));
+            rig.engine.set_edit_cross_check(false);
+            let (out, most, all) = calls(&mut rig, 0, input);
+            assert_eq!(cuts(&out), 1);
+            assert!(most < 2 * CALL_WORK && all < 2 * CHAIN_WORK, "{most} {all}");
+            assert!(rig.engine.auditioning().next().is_none());
+            assert_eq!(rig.engine.next_deadline(), None);
+            // Cut, not put off.
+            assert!(rig.tick(0).is_empty() && rig.tick(1).is_empty());
+            rig.at(2, Input::ResetAll);
+            assert_eq!(rig.playhead(), Some(id(10)));
+            rig.engine.handle(&rig.ws, Input::Go { list: list() }, 3);
+            let mut again = gos(&rig);
+            while rig.engine.is_behind() {
+                rig.engine.handle(&rig.ws, Input::Tick, 3);
+                again += gos(&rig);
+            }
+            assert!(again > 1);
+        }
+    }
 }
 
 /// A Start auditioned whose pre-wait ends in the very call that stops everything: its GO, which
@@ -287,11 +297,11 @@ fn cycle(acts: Vec<CueKind>, n: u128, grouped: bool) -> Rig {
     rig
 }
 
-/// Whatever a cycle does to many cues, the sample ends within a budget of work: the cue limit
-/// alone let a Pause of 10,000 cues run half a minute. It is told once, a stop by hand is carried out
-/// at that very sample, and the next one starts cues again.
+/// A cycle that acts on many cues ends once it has had its share of work and its cues have come round:
+/// without that a Pause of 10,000 cues went on for half a minute. A stop by hand is carried out at that
+/// very sample, and the next one starts cues again.
 #[test]
-fn a_cycle_that_acts_on_many_cues_is_cut_by_what_it_does_to_them() {
+fn a_cycle_that_acts_on_many_cues_is_cut_when_its_cues_come_round() {
     const N: u128 = 3000;
     for grouped in [false, true] {
         let target = Some(if grouped { id(900) } else { two().as_target() });
@@ -321,15 +331,12 @@ fn a_cycle_that_acts_on_many_cues_is_cut_by_what_it_does_to_them() {
         ] {
             let name = format!("{acts:?} grouped {grouped}");
             let mut rig = cycle(acts, N, grouped);
-            let out = rig.go(100);
-            let cuts = |out: &[Action]| {
-                let cut = |w: &&EngineWarning| matches!(w, EngineWarning::ChainLimit { .. });
-                warnings(out).iter().filter(cut).count()
-            };
+            rig.engine.set_edit_cross_check(false);
+            let (out, most, all) = calls(&mut rig, 100, Input::Go { list: list() });
             assert_eq!(cuts(&out), 1, "{name}");
-            // One act that began within the budget is carried out whole.
-            let most = WORK_LIMIT + 6 * 4 * N as usize;
-            assert!(rig.engine.work_done() < most, "{name}");
+            // A call may end with one act begun within it.
+            assert!(most < CALL_WORK + 4 * N as usize, "{name}: {most}");
+            assert!(all < CHAIN_WORK + 40 * N as usize, "{name}: {all}");
             assert!(rig.tick(100).is_empty() && rig.tick(101).is_empty());
             rig.at(101, Input::StopAll);
             assert!(!rig.engine.has_active_cues(), "{name}");
@@ -339,7 +346,338 @@ fn a_cycle_that_acts_on_many_cues_is_cut_by_what_it_does_to_them() {
     }
 }
 
-/// What a stop by hand does asks nothing of the budget, at the sample that spent it.
+/// `groups` groups of `size` cues that run, and a cycle that pauses and starts each in turn.
+fn groups_in_a_cycle(groups: u128, size: u128) -> Rig {
+    let mut acts: Vec<Cue> = Vec::new();
+    for g in 0..groups {
+        let target = Some(id(100_000 + g));
+        acts.push(go_on(cue(1000 + 2 * g, CueKind::Pause { target })));
+        acts.push(go_on(cue(1001 + 2 * g, CueKind::Start { target })));
+    }
+    acts.push(start_at(5, id(1000)));
+    let held = |g: u128| (0..size).map(move |i| wait(1_000_000 + g * 1000 + i, 9999.0));
+    let held = (0..groups).map(|g| cue(100_000 + g, group(held(g).collect())));
+    let mut rig = rig(with_second(acts, held.collect()));
+    rig.engine.set_edit_cross_check(false);
+    let inputs = (0..groups).map(|g| Input::Start {
+        cue: id(100_000 + g),
+    });
+    let inputs = inputs.collect();
+    rig.at(0, Input::Each { inputs });
+    rig
+}
+
+/// Many groups in one cycle: no call does more than its share, and the cycle ends soon after its own.
+#[test]
+fn a_cycle_over_many_groups_is_bounded_in_each_call_and_in_all() {
+    for (groups, size) in [(40, 48), (100, 100)] {
+        let mut rig = groups_in_a_cycle(groups, size);
+        let (out, most, all) = calls(&mut rig, 10, Input::Go { list: list() });
+        assert!(cuts(&out) >= 1);
+        assert!(most < CALL_WORK + 1000, "{most}");
+        // Each cue has its first turns whatever they cost.
+        let lap = (groups * size) as usize * 8;
+        assert!(all < CHAIN_WORK + 5 * lap, "{all}");
+    }
+}
+
+/// Main list: work for several calls, then `then`; the second list as given.
+fn long_work(then: Vec<Cue>, second: Vec<Cue>) -> Rig {
+    let big = Some(id(900));
+    let mut acts = Vec::new();
+    for n in 0..12 {
+        acts.push(go_on(cue(500 + 2 * n, CueKind::Pause { target: big })));
+        acts.push(go_on(start_at(501 + 2 * n, id(900))));
+    }
+    acts.extend(then);
+    let mut ws = with_second(acts, second);
+    let mut held = ws.cue_lists[0].clone();
+    let many = (0..5000).map(|i| wait(10_000 + i, 9999.0)).collect();
+    (held.id, held.cues) = (list_id(3), vec![cue(900, group(many))]);
+    ws.cue_lists.push(held);
+    let mut rig = rig(ws);
+    rig.engine.set_edit_cross_check(false);
+    rig.start(0, 900);
+    rig
+}
+
+/// The GO that begins the long work, then `inputs` one call each while it goes on.
+fn in_the_middle(rig: &mut Rig, inputs: Vec<Input>) {
+    rig.engine.handle(&rig.ws, Input::Go { list: list() }, 10);
+    for (now, input) in (11..).zip(inputs) {
+        assert!(rig.engine.is_behind());
+        rig.engine.handle(&rig.ws, input, now);
+    }
+}
+
+/// GO on the second list.
+fn go_two() -> Input {
+    Input::Go { list: two() }
+}
+
+/// A GO given while a GoTo is still due starts the GoTo's target, as if all had been done at once;
+/// until its turn the playhead and what stands by are as before.
+#[test]
+fn a_go_behind_a_go_to_that_is_due_starts_its_target() {
+    let mut rig = long_work(vec![go_to(1, id(21))], vec![wait(20, 9.0), wait(21, 9.0)]);
+    in_the_middle(&mut rig, vec![go_two()]);
+    assert!(rig.engine.is_behind());
+    assert_eq!(rig.engine.playhead(two()), Some(id(20)));
+    assert_eq!(
+        (rig.state(20), rig.state(21)),
+        (CueState::Idle, CueState::Idle)
+    );
+    rig.tick(12);
+    assert_eq!(
+        (rig.state(20), rig.state(21)),
+        (CueState::Idle, CueState::Running)
+    );
+}
+
+/// What falls due after a press never comes before it, however long the press waits: the result is that
+/// of doing each on its own sample.
+#[test]
+fn what_falls_due_after_a_press_never_overtakes_it() {
+    let at_15 = |mut c: Cue| {
+        c.pre_wait = 0.025;
+        c
+    };
+    let stop = |n: u128| CueKind::Stop {
+        target: Some(id(n)),
+    };
+    // Due at 25; the work of 10 is done long after.
+    for (late, press, want) in [
+        (
+            cue(2, stop(20)),
+            Input::Start { cue: id(20) },
+            [false, false],
+        ),
+        (
+            start_at(2, id(20)),
+            Input::Stop {
+                cue: id(20),
+                fade_out: None,
+            },
+            [true, false],
+        ),
+        (go_to(2, id(21)), go_two(), [true, false]),
+    ] {
+        let mut rig = long_work(vec![memo(1)], vec![wait(20, 9.0), wait(21, 9.0)]);
+        rig.ws.cue_lists[0].cues.push(at_15(late));
+        rig.engine.model_changed();
+        rig.start(0, 2);
+        rig.engine.handle(&rig.ws, Input::Go { list: list() }, 1);
+        rig.engine.handle(&rig.ws, press.clone(), 10);
+        let mut now = 10;
+        while rig.engine.is_behind() {
+            now += 10;
+            rig.engine.handle(&rig.ws, Input::Tick, now);
+        }
+        assert!(now > 40, "{now}");
+        rig.tick(now + 100);
+        let runs = [20, 21].map(|n| rig.state(n).is_active());
+        assert_eq!(runs, want, "{press:?}");
+    }
+}
+
+/// A timed loop that asks for more than the computer does falls behind no further than a quarter of a
+/// second: a GO beside it has its turn, and its cue starts.
+#[test]
+fn a_timed_loop_that_costs_too_much_holds_no_go_for_long() {
+    let big = Some(id(900));
+    let mut again = start_at(10, id(8));
+    again.pre_wait = 0.001;
+    let lap = vec![
+        go_on(cue(8, CueKind::Pause { target: big })),
+        go_on(start_at(9, id(900))),
+        again,
+    ];
+    let mut rig = long_work(lap, vec![wait(20, 9.0)]);
+    rig.engine.handle(&rig.ws, Input::Go { list: list() }, 10);
+    // Each call takes 20 ms, and a lap more than one.
+    let mut now = 10;
+    for _ in 0..60 {
+        now += 20;
+        rig.engine.handle(&rig.ws, Input::Tick, now);
+    }
+    rig.engine.handle(&rig.ws, go_two(), now);
+    let pressed = now;
+    while !rig.state(20).is_active() {
+        now += 20;
+        rig.engine.handle(&rig.ws, Input::Tick, now);
+        assert!(now - pressed < 1000, "still waiting");
+    }
+}
+
+/// All that one GO starts starts on one sample, and every other sound ducks at once, though the work
+/// takes many calls while the clock goes on; and working out ducks costs no more than the rest.
+#[test]
+fn what_one_go_starts_shares_a_sample_however_many_calls_it_takes() {
+    for count in [64, 150, 1_000] {
+        let sounds = (0..count).map(|i| {
+            let mut c = sound(100 + i);
+            c.duck_others.enabled = true;
+            c
+        });
+        let mut rig = rig(with_second(
+            vec![cue(1, group(sounds.collect()))],
+            vec![wait(20, 9.0)],
+        ));
+        rig.engine.set_call_work(200);
+        let mut out = rig.engine.handle(&rig.ws, Input::Go { list: list() }, 1000);
+        let (mut calls, mut work) = (1, rig.engine.last_work());
+        while rig.engine.is_behind() {
+            let now = 1000 + 10 * calls;
+            out.extend(rig.engine.handle(&rig.ws, Input::Tick, now));
+            calls += 1;
+            work += rig.engine.last_work();
+        }
+        let at: Vec<_> = (out.iter())
+            .filter_map(|a| match a {
+                Action::StartVoice { at, .. } | Action::DuckVoice { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect();
+        assert!(at.len() as u128 >= 2 * count - 1 && at.iter().all(|at| *at == 1000));
+        assert!(
+            calls > 1 && work < CALL_WORK,
+            "{count}: {calls} calls, {work}"
+        );
+    }
+}
+
+/// An older Stop that is still due does not take what a later GO starts.
+#[test]
+fn a_go_behind_an_older_stop_that_is_due_plays() {
+    let stop = CueKind::Stop {
+        target: Some(two().as_target()),
+    };
+    let mut rig = long_work(vec![cue(1, stop)], vec![wait(20, 9.0), wait(21, 9.0)]);
+    in_the_middle(&mut rig, vec![go_two()]);
+    rig.tick(12);
+    assert_eq!(rig.state(20), CueState::Running);
+}
+
+/// A GO by a person at another computer is theirs when its turn comes too.
+#[test]
+fn a_go_of_a_guest_that_waited_moves_the_playhead_as_theirs() {
+    for (guest, by) in [(false, PlayheadMove::Operator), (true, PlayheadMove::Guest)] {
+        let mut rig = long_work(vec![memo(1)], vec![wait(20, 9.0), wait(21, 9.0)]);
+        in_the_middle(&mut rig, vec![]);
+        rig.engine.set_guest(guest);
+        rig.engine.handle(&rig.ws, go_two(), 11);
+        rig.engine.set_guest(false);
+        let mut moved = None;
+        while rig.engine.is_behind() {
+            rig.engine.handle(&rig.ws, Input::Tick, 12);
+            moved = moved.or(rig.engine.playhead_move(two()));
+        }
+        assert_eq!(moved, Some(by));
+    }
+}
+
+/// Two presses are two GOs, in order, and double-GO protection goes by when they were made.
+#[test]
+fn two_gos_that_wait_are_two_by_the_time_they_were_pressed() {
+    for (interval, second) in [(0.0, CueState::Running), (0.5, CueState::Idle)] {
+        let mut rig = long_work(vec![memo(1)], vec![wait(20, 9.0), wait(21, 9.0)]);
+        in_the_middle(&mut rig, vec![]);
+        rig.ws.settings.min_go_interval = interval;
+        rig.engine.model_changed();
+        rig.engine.handle(&rig.ws, go_two(), 1000);
+        rig.engine.handle(&rig.ws, go_two(), 1400);
+        assert!(rig.engine.is_behind());
+        rig.tick(3000);
+        assert_eq!((rig.state(20), rig.state(21)), (CueState::Running, second));
+    }
+}
+
+/// What stops everything acts in its own call, in the middle of a cycle: nothing of it is left, nor a GO
+/// given before; one given after plays.
+#[test]
+fn stopping_everything_in_the_middle_of_a_cycle_leaves_nothing_queued() {
+    for input in [
+        Input::StopAll,
+        Input::HardStopAll,
+        Input::Panic,
+        Input::ResetAll,
+        Input::DeviceLost,
+    ] {
+        let mut rig = groups_in_a_cycle(100, 100);
+        rig.ws.settings.panic_duration = 0.0;
+        rig.engine.model_changed();
+        in_the_middle(
+            &mut rig,
+            vec![Input::Tick, Input::Start { cue: id(5) }, input.clone()],
+        );
+        assert!(
+            !rig.engine.is_behind() && !rig.engine.has_active_cues(),
+            "{input:?}"
+        );
+        assert!(starts(&rig.tick(20)).is_empty(), "{input:?}");
+        rig.at(21, Input::Start { cue: id(1_000_000) });
+        assert_eq!(rig.state(1_000_000), CueState::Running, "{input:?}");
+    }
+}
+
+/// Pause All holds what is due where it is: nothing starts, and Resume All goes on with it.
+#[test]
+fn pause_all_holds_what_is_due_and_resume_all_goes_on() {
+    let mut rig = long_work(vec![wait(1, 9.0)], vec![wait(20, 9.0)]);
+    in_the_middle(&mut rig, vec![go_two(), Input::PauseAll]);
+    assert!(!rig.engine.is_behind());
+    assert!(starts(&rig.tick(1000)).is_empty());
+    assert_eq!(
+        (rig.state(1), rig.state(20)),
+        (CueState::Idle, CueState::Idle)
+    );
+    rig.at(2000, Input::ResumeAll);
+    assert_eq!(
+        (rig.state(1), rig.state(20)),
+        (CueState::Running, CueState::Idle)
+    );
+}
+
+/// A stop of one cue acts at once, takes the start asked for before it and what an older GO would have
+/// started, and leaves a start asked for after it.
+#[test]
+fn a_stop_of_a_cue_takes_what_was_asked_for_before_it_and_not_after() {
+    let start = |n| Input::Start { cue: id(n) };
+    let stop = |n| Input::Stop {
+        cue: id(n),
+        fade_out: None,
+    };
+    let second = || vec![wait(20, 9.0), wait(21, 9.0), wait(22, 9.0)];
+    let mut rig = long_work(vec![memo(1)], second());
+    rig.start(5, 22);
+    in_the_middle(
+        &mut rig,
+        vec![start(21), go_two(), stop(21), stop(20), stop(22)],
+    );
+    assert_eq!(rig.state(22), CueState::Idle, "at once");
+    rig.tick(30);
+    for n in [20, 21, 22] {
+        assert_eq!(rig.state(n), CueState::Idle, "{n}");
+    }
+    let mut rig = long_work(vec![memo(1)], second());
+    in_the_middle(&mut rig, vec![stop(21), start(21)]);
+    rig.tick(30);
+    assert_eq!(rig.state(21), CueState::Running);
+}
+
+/// A show that is only big is never cut: four thousand cues in one GO all start.
+#[test]
+fn four_thousand_cues_in_one_go_all_start() {
+    let cues = (0..4000).map(|n| wait(1000 + n, 9.0)).collect();
+    let mut rig = rig(workspace(vec![cue(1, group(cues))]));
+    rig.engine.set_edit_cross_check(false);
+    let (out, most, _) = calls(&mut rig, 0, Input::Go { list: list() });
+    assert_eq!(warnings(&out), []);
+    assert_eq!(starts(&out).len(), 4001);
+    assert!(most < 2 * CALL_WORK);
+}
+
+/// Nothing holds back a stop by hand at the sample a cycle was cut.
 #[test]
 fn a_stop_by_hand_is_carried_out_at_the_sample_a_cycle_was_cut() {
     let target = Some(two().as_target());
@@ -357,19 +695,163 @@ fn a_stop_by_hand_is_carried_out_at_the_sample_a_cycle_was_cut() {
             true,
         );
         rig.go(100);
-        assert!(rig.engine.work_done() >= WORK_LIMIT);
         rig.at(100, input.clone());
         assert_ne!(rig.state(900), CueState::Running, "{input:?}");
-        let fading = if input == Input::Panic {
-            CueState::Stopping
-        } else {
-            CueState::Idle
-        };
-        assert_eq!(rig.state(1000), fading, "{input:?}");
+        // Paused when the cycle was cut, so a panic has nothing to fade.
+        assert_eq!(rig.state(1000), CueState::Idle, "{input:?}");
     }
 }
 
-/// Far more than a show does at one sample is within the budget: 40 lists stopped and 40 groups
+/// `lists` more lists of `each` sounds, all running, and `acts` in the main list.
+fn sounding(acts: Vec<Cue>, lists: u128, each: u128) -> Rig {
+    let mut ws = workspace(acts);
+    for l in 0..lists {
+        let mut list = ws.cue_lists[0].clone();
+        list.id = list_id(100 + l);
+        list.cues = (0..each).map(|i| sound(100_000 * (l + 1) + i)).collect();
+        ws.cue_lists.push(list);
+    }
+    let all = |l: &CueList| l.cues.iter().map(|c| c.id).collect::<Vec<_>>();
+    let cues: Vec<CueId> = ws.cue_lists.iter().skip(1).flat_map(all).collect();
+    let mut rig = rig(ws);
+    let inputs = cues.into_iter().map(|cue| Input::Start { cue }).collect();
+    rig.at(0, Input::Each { inputs });
+    rig
+}
+
+fn stop_of(n: u128, list: u128) -> Cue {
+    let target = Some(list_id(100 + list).as_target());
+    cue(n, CueKind::Stop { target })
+}
+
+/// Nothing comes round, so nothing is cut however much one GO does: 300 Stops at once, each of a list
+/// of its own.
+#[test]
+fn three_hundred_stops_at_one_sample_leave_nothing_sounding() {
+    let stops = (0..300).map(|n| stop_of(1000 + n, n)).collect();
+    let mut rig = sounding(vec![cue(1, group(stops))], 300, 1);
+    let out = rig.go(10);
+    assert_eq!(warnings(&out), []);
+    assert_eq!(voice_stops(&out).len(), 300);
+    assert!(!rig.engine.has_active_cues());
+}
+
+/// A big stop takes nothing from the next one, nor from the cue after them.
+#[test]
+fn two_stops_of_big_lists_are_both_made_and_the_next_cue_starts() {
+    for each in [3000, 5000] {
+        let acts = vec![go_on(stop_of(1, 0)), go_on(stop_of(2, 1)), wait(3, 9.0)];
+        let mut rig = sounding(acts, 2, each);
+        let out = rig.go(10);
+        assert_eq!(warnings(&out), []);
+        assert_eq!(voice_stops(&out).len(), 2 * each as usize);
+        assert_eq!(rig.state(3), CueState::Running);
+    }
+}
+
+/// Nor is a GO on a list by a cue that has not had its turns, however many others there were: a
+/// hundred Starts of one list start a hundred of its cues.
+#[test]
+fn a_hundred_starts_of_one_list_are_a_hundred_gos() {
+    let starts = (0..100).map(|n| start_at(1000 + n, two().as_target()));
+    let main = vec![cue(1, group(starts.collect()))];
+    let mut rig = rig(with_second(
+        main,
+        (0..150).map(|n| wait(2000 + n, 9.0)).collect(),
+    ));
+    let out = rig.go(0);
+    assert_eq!(warnings(&out), []);
+    assert_eq!(gos(&rig), 100);
+    assert_eq!(rig.state(2099), CueState::Running);
+    assert_eq!(rig.engine.playhead(two()), Some(id(2100)));
+}
+
+/// A cue that changes, is acted on and changes again is seen by the next act too.
+#[test]
+fn a_second_act_sees_a_change_right_after_the_first() {
+    let mut rig = rig(workspace(vec![cue(1, group(vec![sound(2)]))]));
+    let load = Input::Load {
+        cue: id(2),
+        time: 0.0,
+    };
+    let reset = Input::Reset { cue: id(1) };
+    let inputs = vec![reset.clone(), load.clone(), reset.clone(), load, reset];
+    rig.at(0, Input::Each { inputs });
+    assert_eq!(rig.state(2), CueState::Idle);
+}
+
+/// A stop that does nothing, disarmed or broken, does not keep a cycle going: it is no stop to be made.
+#[test]
+fn a_disarmed_or_broken_stop_does_not_hold_a_cycle_open() {
+    for broken in [false, true] {
+        let mut stop = go_on(cue(
+            11,
+            CueKind::Stop {
+                target: Some(two().as_target()),
+            },
+        ));
+        stop.armed = broken;
+        let mut others = go_on(cue(12, CueKind::Stop { target: None }));
+        others.armed = broken;
+        others.fade_and_stop_others.enabled = true;
+        let close = start_at(13, id(11));
+        let mut rig = rig(with_second(vec![stop, others, close], vec![sound(30)]));
+        rig.start(0, 30);
+        let out = rig.start(10, 11);
+        // The armed one stops the sound; either way the cycle is over with the call.
+        assert_eq!(rig.state(30) == CueState::Idle, broken);
+        assert!(out.len() < 2 * CHAIN_WORK);
+        assert!(!rig.engine.is_due(10));
+        assert_ne!(warnings(&out), []);
+    }
+}
+
+/// Cues that several others share have all the turns they are given where a turn costs little: `n`
+/// Starts in a chain, each of one relative Fade of no length, or of one Stop whose GO follows it.
+#[test]
+fn a_cue_shared_by_a_long_chain_of_starts_has_every_turn() {
+    for n in [8u128, 100, 250] {
+        let chain = |target| (0..n).map(move |i| go_on(start_at(1000 + i, id(target))));
+        let mut down = fade(2);
+        down.set_target(Some(two().as_target()));
+        if let CueKind::Fade {
+            duration,
+            stop_target_when_done,
+            levels,
+            ..
+        } = &mut down
+        {
+            (*duration, *stop_target_when_done) = (0.0, false);
+            levels.master_db = Some(-0.1);
+        }
+        let main = chain(1).chain([memo(2), cue(1, down)]).collect();
+        let mut faded = rig(with_second(main, vec![sound(30), sound(31)]));
+        faded.start(0, 30);
+        let out = faded.go(10);
+        assert_eq!(warnings(&out), [], "{n}");
+        let ramps = out.iter().filter(|a| matches!(a, Action::Ramp { .. }));
+        assert_eq!(ramps.count() as u128, n);
+
+        let stop = go_on(cue(
+            1,
+            CueKind::Stop {
+                target: Some(two().as_target()),
+            },
+        ));
+        let then = [memo(2), stop, start_at(3, two().as_target())];
+        let sounds = (0..n + 1).map(|i| sound(3000 + i)).collect();
+        let mut gone = rig(with_second(chain(1).chain(then).collect(), sounds));
+        let out = gone.go(10);
+        assert_eq!(warnings(&out), [], "{n}");
+        assert_eq!(
+            starts(&out).iter().filter(|(c, _)| *c >= id(3000)).count() as u128,
+            n
+        );
+        assert_eq!(gone.engine.playhead(two()), Some(id(3000 + n)));
+    }
+}
+
+/// Acts of several kinds at one sample are all carried out: 40 lists stopped and 40 groups
 /// paused by one GO, 200 cues running.
 #[test]
 fn many_acts_at_one_sample_are_all_carried_out() {
@@ -406,6 +888,75 @@ fn many_acts_at_one_sample_are_all_carried_out() {
         assert_eq!(rig.state(4000 + i), CueState::Paused);
         assert_eq!(rig.state(5000 + i * 10), CueState::Idle);
     }
+}
+
+/// A cycle is cut where it starts something, never where it still stops something: whatever it
+/// started last is stopped, however it is laid out.
+#[test]
+fn a_cycle_is_never_cut_with_what_it_stops_still_playing() {
+    let whole = || Some(two().as_target());
+    let sounds = || (0..3).map(|i| sound(30 + i)).collect::<Vec<_>>();
+    let again = || go_on(start_at(10, id(30)));
+    let mut others = go_on(memo(11));
+    others.fade_and_stop_others.enabled = true;
+    others.fade_and_stop_others.scope = OthersScope::All;
+    others.fade_and_stop_others.duration = 0.0;
+    let mut down = fade(2);
+    down.set_target(whole());
+    if let CueKind::Fade {
+        duration,
+        stop_target_when_done,
+        ..
+    } = &mut down
+    {
+        (*duration, *stop_target_when_done) = (0.0, true);
+    }
+    let mut down = cue(11, down);
+    down.continue_mode = ContinueMode::AutoFollow;
+    let stop = go_on(cue(11, CueKind::Stop { target: whole() }));
+    for silence in [stop, down, others] {
+        let name = silence.display_name().to_string();
+        // The start of the sound first, and the stop first.
+        for (first, then) in [(again(), silence.clone()), (silence.clone(), again())] {
+            let close = start_at(12, first.id);
+            let mut rig = rig(with_second(vec![first, then, close], sounds()));
+            let out = rig.go(0);
+            assert_eq!(rig.state(30), CueState::Idle, "{name}: {out:?}");
+            assert_ne!(warnings(&out), [], "{name}");
+        }
+    }
+}
+
+/// A cue started by several others at one moment has all its turns, and one that acts for the first
+/// time beside a cycle is not cut with it.
+#[test]
+fn only_what_comes_round_is_cut() {
+    let whole = Some(two().as_target());
+    let pause = go_on(cue(10, CueKind::Pause { target: whole }));
+    let cycle = cue(
+        1,
+        CueKind::Group {
+            mode: GroupMode::StartFirstAndGoToNext,
+            children: vec![pause, start_at(11, id(10))],
+        },
+    );
+    let reset = CueKind::Reset {
+        target: whole,
+        target_type: Default::default(),
+        target_patch: None,
+    };
+    let after = cue(20, reset);
+    let both = cue(2, group(vec![cycle, after, wait(21, 9.0)]));
+    let mut rig = rig(with_second(vec![both], vec![sound(30), sound(31)]));
+    rig.start(0, 30);
+    rig.start(0, 31);
+    let out = rig.go(10);
+    assert_eq!(warnings(&out).len(), 1, "the cycle: {out:?}");
+    assert_eq!(
+        (rig.state(30), rig.state(31)),
+        (CueState::Idle, CueState::Idle)
+    );
+    assert_eq!(rig.state(21), CueState::Running);
 }
 
 /// Pause All in the call an auditioned Start falls due pauses what it starts, by way of a list as well

@@ -1008,6 +1008,9 @@ impl Control {
         inbox: &Receiver<Inbox>,
         frames: u64,
     ) -> Result<(), Stop> {
+        if self.is_behind() {
+            self.tick_through();
+        }
         self.settle(inbox)?;
         let mut left = frames;
         while left > 0 {
@@ -1035,7 +1038,7 @@ impl Control {
             if self.pump(inbox) == Flow::Shutdown {
                 return Err(Stop::Shutdown);
             }
-            self.tick();
+            self.tick_through();
             self.settle(inbox)?;
             left -= n;
         }

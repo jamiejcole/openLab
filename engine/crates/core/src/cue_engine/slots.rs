@@ -24,6 +24,12 @@ pub(super) struct Slots {
     due: BTreeSet<(SampleTime, u64, CueId)>,
     /// Each group with the busy cues whose runs started in it.
     children: BTreeSet<(CueId, CueId)>,
+    /// Every cue whose runtime may have changed in this call, in order (`repeats.rs`).
+    changes: Vec<CueId>,
+    /// How many of them somebody has seen ([`Self::mark`]).
+    marked: usize,
+    /// How many times a runtime has been touched in this call, what was only looked at counting less.
+    touched: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,25 +60,69 @@ impl Deref for Slots {
 
 impl Slots {
     pub fn get_mut(&mut self, cue: &CueId) -> Option<&mut Slot> {
-        let slot = self.map.get_mut(cue)?;
-        self.stale.insert(*cue);
-        Some(slot)
+        if self.map.contains_key(cue) {
+            self.note(*cue);
+        }
+        self.map.get_mut(cue)
     }
 
     pub fn insert(&mut self, cue: CueId, slot: Slot) -> Option<Slot> {
-        self.stale.insert(cue);
+        self.note(cue);
         self.map.insert(cue, slot)
     }
 
     pub fn remove(&mut self, cue: &CueId) -> Option<Slot> {
         let slot = self.map.remove(cue)?;
-        self.stale.insert(*cue);
+        self.note(*cue);
         Some(slot)
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&CueId, &mut Slot)> {
         self.stale.extend(self.map.keys());
+        self.changes.extend(self.map.keys());
+        self.look(self.map.len());
         self.map.iter_mut()
+    }
+
+    /// Notes that something kept of `cue` beside its runtime has changed, or that may.
+    pub fn note(&mut self, cue: CueId) {
+        self.touched = self.touched.saturating_add(1);
+        self.stale.insert(cue);
+        // One entry for changes in a row, but for those after a mark.
+        if self.changes.len() == self.marked || self.changes.last() != Some(&cue) {
+            self.changes.push(cue);
+        }
+    }
+
+    /// The place in the changes from which the next ones come.
+    pub fn mark(&mut self) -> usize {
+        self.marked = self.changes.len();
+        self.marked
+    }
+
+    /// The changes from the `from`th on.
+    pub fn changes(&self, from: usize) -> &[CueId] {
+        self.changes.get(from..).unwrap_or_default()
+    }
+
+    pub fn touched(&self) -> usize {
+        self.touched
+    }
+
+    /// `cues` have been looked at: an eighth of the work of touching them.
+    pub fn look(&mut self, cues: usize) {
+        self.touched = self.touched.saturating_add(cues / 8);
+    }
+
+    /// A new call begins.
+    pub fn new_call(&mut self) {
+        self.touched = 0;
+        self.forget_changes();
+    }
+
+    pub fn forget_changes(&mut self) {
+        self.changes.clear();
+        self.marked = 0;
     }
 
     /// Looks again at the runtimes that may have changed.

@@ -104,10 +104,6 @@ impl DocCx<'_> {
             TransportAction::HardStopAll | TransportAction::ResetAll
         );
         self.observe_transport(&action);
-        let started = match &action {
-            TransportAction::StartList { list } => Some(*list),
-            _ => None,
-        };
         if let Some(input) = transport_input(action) {
             let input = match input {
                 Input::StartList { list, .. } => Input::StartList {
@@ -118,9 +114,6 @@ impl DocCx<'_> {
                 input => input,
             };
             self.feed(input, now);
-        }
-        if let Some(list) = started {
-            self.observe_cart_load(list);
         }
         // While no device plays a panic fade could only play once one is back, so it stops
         // everything at once: a second Panic within the fade is a hard stop (unless this one

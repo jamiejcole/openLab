@@ -16,33 +16,19 @@ impl CueEngine {
 
     /// Carries out every deadline up to the horizon, earliest first, each at its own sample.
     pub(super) fn advance(&mut self, cx: &mut Ctx) {
-        // Each step consumes a pending deadline. Deadlines come only from starts (bounded by the
-        // budget), a run's own progress (pre-wait, action end, post-wait) and devamp answers (at
-        // most one per run), so this ends; the guard is a second line of defence against a bug
-        // turning into a hung show.
+        // What the call has no room for stays due (`queue.rs`).
         // Those fading out first: a timed one that ends after them is then over, not fading.
         self.end_panicked_previews(false, cx);
         self.end_timed_previews(cx);
         self.end_tails(cx);
-        let mut steps = 0usize;
         while let Some((cue, at)) = self.earliest_due(cx.horizon) {
-            // A Network cue's next message starts nothing and moves its run on by one message,
-            // of which a call holds at most the lookahead's worth: not a step of the guard.
+            if self.call_is_full(cx) {
+                break;
+            }
             if self.sends_on(cue, at) {
                 self.send_next(cue, cx);
                 continue;
             }
-            // Read each round: a stale limit can be raised while this runs (`budget_left`).
-            let guard = self
-                .slots
-                .len()
-                .saturating_add(cx.limit)
-                .saturating_add(1)
-                .saturating_mul(4);
-            if steps >= guard {
-                return cx.warn_cut(cue, cx.limit);
-            }
-            steps += 1;
             self.step(cue, at, cx);
             self.drain(cx);
         }
@@ -51,7 +37,7 @@ impl CueEngine {
         self.end_tails(cx);
     }
 
-    fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
+    pub(super) fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
         self.slots.settle();
         let (at, cue) = self.slots.first_due()?;
         (at <= horizon).then_some((cue, at))
@@ -366,17 +352,15 @@ impl CueEngine {
         self.report(cue, before, at, cx);
         // On its action start (after the pre-wait), as the duck does (QLab 5, manual p. 130); a
         // disarmed or broken cue acts on nothing.
-        if !skipped && model.fade_and_stop_others.enabled && !cx.overworked(cue) {
-            self.counted(self.slots.len(), cx, |e, cx| {
-                e.as_of(at, cx, |e, cx| e.fade_and_stop_others(cue, cx));
-            });
+        if !skipped && model.fade_and_stop_others.enabled {
+            self.as_of(at, cx, |e, cx| e.fade_and_stop_others(cue, cx));
         }
         // A voice started while another cue ducks its list starts ducked.
         if act == Act::Voice {
             self.duck_new_voice(cue, cx);
         }
         // From the action start too (QLab 5, manual p. 130: after the pre-wait).
-        if !skipped && model.duck_others.enabled && !cx.overworked(cue) {
+        if !skipped && model.duck_others.enabled {
             self.start_duck(cue, at, cx);
         }
         // The cue is in its action while it acts, so a trigger cycle back to it is ignored.

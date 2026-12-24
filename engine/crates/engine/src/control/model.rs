@@ -70,6 +70,11 @@ impl DocModel {
         self.engine.set_cart_room(room, auditions);
     }
 
+    /// [`CueEngine::set_guest`].
+    pub(super) fn set_guest(&mut self, guest: bool) {
+        self.engine.set_guest(guest);
+    }
+
     /// [`CueEngine::set_live_fade_preview`].
     pub(super) fn set_live_fade_preview(&mut self, on: bool) {
         self.engine.set_live_fade_preview(&self.ws, on);
