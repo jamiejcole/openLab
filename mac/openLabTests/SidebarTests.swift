@@ -1027,7 +1027,7 @@ final class SidebarTests: XCTestCase {
         let end = try listDrag(r, spots, atY: try top(r, 32) + 19)
         // The window may draw the new order before the sidebar has heard of it: nobody says who is told first.
         let drawers = (0..<30).map { _ in r.wired.store.changes.sink { _ in r.side.syncSelection() } }
-        defer { drawers.forEach { $0.cancel() } }
+        defer { for drawer in drawers { drawer.cancel() } }
         XCTAssertTrue(drop(r, end).taken)
         await assertEventually { r.side.lists.last?.id == spots }
         XCTAssertTrue(table.rows(in: table.visibleRect).contains(32), "the dropped list is still in view")

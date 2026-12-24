@@ -426,6 +426,8 @@ fn a_turned_pictures_spill_goes_on_in_its_plane() {
     let turned = VideoGeometry {
         orientation: Orientation::about([0.0, 1.0, 0.0], 40.0)
             .then(Orientation::about([0.0, 0.0, 1.0], 30.0)),
+        // The two have their corners elsewhere, so an edge between two texels would be too.
+        smooth: true,
         ..own_size()
     };
     let small = Cue::new((40, 40), vec![[255; 4]; 1600], list(&[blur(3.0)])).at(turned);

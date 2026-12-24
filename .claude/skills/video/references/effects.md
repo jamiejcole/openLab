@@ -81,6 +81,9 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 ## The Direct3D tests on Linux
 - `cargo test -p openlab-video --lib --target x86_64-pc-windows-gnu --no-run` (mingw-w64), then the test's `.exe` under Wine with a virtual X display (Xvfb), Mesa's software OpenGL, an `XDG_RUNTIME_DIR` that exists, and Microsoft's own `d3dcompiler_47.dll` in the prefix's `system32` with `WINEDLLOVERRIDES=d3dcompiler_47=n`: Wine's cannot compile the shaders. `effect_tests` and `paint::tests` run; `a_picture_with_an_effect_too_small_to_see_*` fails there by a rounding of its scaled YCoCg.
 - `--test video_cues` the same way, engine and stage host for real: mingw-w64's `libstdc++-6.dll`, `libgcc_s_seh-1.dll` and `libwinpthread-1.dll` in `system32` too, run from `engine/crates/video`. Stills and HAP movies are drawn; text is not (Wine's Direct2D), nor H.264.
+- Wine's server dies at once (`free(): invalid pointer`) where `/run/user/<uid>` is missing: make it.
+- **Pixels at an edge.** A test never holds a pixel to one side of a hard edge that a graphics card may draw a little elsewhere: the nearest sampler of an Intel Mac rounds its place to a 256th of a texel first (texels change up to a 512th of one early, 0.1 pixels where a texel is 50 wide), the effects' shader picks its texel exactly, and corners are put on a 256th of a pixel.
+  Choose sizes and turns with no pixel's centre there, or leave out what an edge moved by that much changes and show that the rest still tells half a pixel (`assert_same_as_worked`, `EDGE`).
 - Metal: `cargo check -p openlab-video --lib --bins --features test-support --target aarch64-apple-darwin` checks the types alone.
 
 ## Not proven
