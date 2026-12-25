@@ -75,7 +75,7 @@ impl DocCx<'_> {
             })
             .collect();
         self.feed(Input::Each { inputs }, now);
-        if self.doc.model.engine().stop_waits() {
+        if self.stop_to_come() {
             self.hush_cues(&stops, true, now);
         }
         self.silence_orphans(Scope::Cues(&cut), now);
@@ -135,7 +135,7 @@ impl DocCx<'_> {
         }
         // Incoming timecode stops the show alone.
         let auditions = press != Press::Timecode;
-        if self.doc.model.engine().stop_waits() {
+        if self.stop_to_come() {
             self.hush_cues(std::slice::from_ref(&action), auditions, now);
         }
         if let Some(scope) = scope {

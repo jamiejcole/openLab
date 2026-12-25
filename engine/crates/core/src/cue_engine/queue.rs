@@ -12,11 +12,11 @@
 //! What a moment does is handed out when it is worked out (`held`), so all that starts, stops or fades
 //! on one sample does so on one, late or not.
 //!
-//! A stop, pause, panic or reset has its turn in the line like all else, after all that was asked for before
-//! it, so the show ends as if nothing had waited. Nothing is handed out while one waits: what begins on the
-//! way there goes out with it. What sounds meanwhile is silenced by the binary, which a stop of everything
-//! tells when it is over ([`CueEngine::stops_of_all`]). That one also takes along the GOs, and the starts that
-//! would only have run ([`goes_with_a_stop_of_all`](CueEngine::goes_with_a_stop_of_all)).
+//! A stop, pause, panic or reset has its turn in the line like all else, once all that was asked for before
+//! it is done and handed out, so the show ends as if nothing had waited. What sounds or begins meanwhile is
+//! silenced by the binary, which asks how many are not over yet ([`CueEngine::stops`],
+//! [`CueEngine::stops_of_all`]). A stop of everything also takes along the GOs, and the starts that would
+//! only have run ([`goes_with_a_stop_of_all`](CueEngine::goes_with_a_stop_of_all)).
 //!
 //! So that a cycle with no waits never holds a GO for long, the cues that have had [`FEW_TURNS`] are cut
 //! once a moment's work comes to [`CHAIN_WORK`]. Not one that would still stop or pause something, and
@@ -248,9 +248,10 @@ impl CueEngine {
         self.stops_of_all
     }
 
-    /// Whether a stop, pause or reset was given and not handed out yet.
-    pub fn stop_waits(&self) -> bool {
-        self.stops_waiting > 0 || self.stop_under_way
+    /// How many inputs with a stop, pause or reset in them were given, ever, and how many of those were
+    /// handed out: in order, one a call.
+    pub fn stops(&self) -> (u64, u64) {
+        (self.stops_given, self.stops_done)
     }
 
     /// Whether what the last call handed out was worked out late: it is dated on the sample it belongs
@@ -297,13 +298,18 @@ impl CueEngine {
             // What falls due with it comes before it.
             self.begin_moment(self.arrived(Input::Tick), now);
             self.work_on(ws, &mut out);
-            self.behind = self.in_moment || !self.held.is_empty();
+            // What it armed is for the binary to set first.
+            let arms =
+                |a: &Action| matches!(a, Action::SetArmed { .. } | Action::SetListArmed { .. });
+            self.behind = self.in_moment || !self.held.is_empty() || out.iter().any(arms);
         }
         if !self.behind {
             let all = kind(&input) == Kind::All;
             self.stops_of_all += usize::from(all);
+            let stops = stops(&input);
+            self.stops_given += u64::from(stops);
             let next = Waiting {
-                stops: stops(&input),
+                stops,
                 all,
                 ..self.arrived(input)
             };
@@ -349,8 +355,7 @@ impl CueEngine {
         self.input = Some(next.input);
     }
 
-    /// Works on the moment under way for as long as the call has room, and hands it out once done. While a
-    /// stop waits it is held for that.
+    /// Works on the moment under way for as long as the call has room, and hands it out once done.
     fn work_on(&mut self, ws: &Workspace, out: &mut Vec<Action>) {
         let input = self.input.take().unwrap_or(Input::Tick);
         let did = self.part(ws, input, self.moment_at, How::Moment);
@@ -364,10 +369,6 @@ impl CueEngine {
         }
         if std::mem::take(&mut self.stops_all) {
             self.stops_over += 1;
-            self.stopped_all = true;
-        }
-        if self.is_kept() {
-            return self.let_out(out);
         }
         let much = self.spent.saturating_add(self.held.len()) > self.call_work.max(HELD_MOST);
         if whole || !much || self.held.is_empty() {
@@ -400,16 +401,10 @@ impl CueEngine {
             })
     }
 
-    /// Whether what is worked out is kept for a stop that waits. What a stop of everything did is not:
-    /// what comes after it is no more of what it stopped.
-    fn is_kept(&self) -> bool {
-        self.stops_waiting > 0 && self.stops_over == 0
-    }
-
     fn hand_out(&mut self, out: &mut Vec<Action>) {
         out.append(&mut self.held);
         self.stops_of_all -= std::mem::take(&mut self.stops_over).min(self.stops_of_all);
-        self.stop_under_way = false;
+        self.stops_done += u64::from(std::mem::take(&mut self.stop_under_way));
         self.worked_out = true;
     }
 
@@ -431,11 +426,11 @@ impl CueEngine {
     /// Goes on with what waits until the call is full or something is handed out, which the binary is to
     /// answer first.
     fn catch_up(&mut self, ws: &Workspace, out: &mut Vec<Action>) {
-        self.stopped_all = false;
-        // What comes after a stop of everything is for the binary to hear of once that is over.
-        while out.is_empty() && self.spent < self.call_work && !self.stopped_all {
+        // What comes after a stop is for the binary to hear of once that is over.
+        let stops = self.stops_done;
+        while out.is_empty() && self.spent < self.call_work && self.stops_done == stops {
             if !self.in_moment {
-                if !self.held.is_empty() && !self.is_kept() {
+                if !self.held.is_empty() {
                     return self.hand_out(out);
                 }
                 let Some((next, at)) = self.next_moment() else {
@@ -485,10 +480,7 @@ impl CueEngine {
                 Some((self.arrived(Input::Tick), at))
             }
             _ => match self.waiting.pop_front() {
-                Some(next) => {
-                    self.stops_waiting -= usize::from(next.stops).min(self.stops_waiting);
-                    Some((next, until))
-                }
+                Some(next) => Some((next, until)),
                 None => (due.is_some() && !again || self.model_dirty)
                     .then(|| (self.arrived(Input::Tick), until)),
             },
@@ -543,7 +535,7 @@ impl CueEngine {
             }
         };
         let (stops, all) = (stops(&input), kind(&input) == Kind::All);
-        self.stops_waiting += usize::from(stops);
+        self.stops_given += u64::from(stops);
         self.stops_of_all += usize::from(all);
         let arrived = Waiting {
             stops,

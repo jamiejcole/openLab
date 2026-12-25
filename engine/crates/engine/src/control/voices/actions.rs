@@ -1124,10 +1124,11 @@ impl Voices {
                     };
                     self.let_go(old, run, (old_at, fade), fx);
                 }
+                let hushed = self.is_hushed(cue, run);
                 let Some(r) = self.recs.get_mut(&id) else {
                     return;
                 };
-                if self.starts_hushed || self.hushed.contains(&run) {
+                if hushed {
                     (vs.hushed, r.hushed) = (true, hush::Hushed::Gone);
                 }
                 r.stream = Some(handle);

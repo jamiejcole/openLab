@@ -2988,7 +2988,7 @@ impl DocCx<'_> {
             }
             _ => self.eng.picture(load),
         }
-        if self.doc.voices.is_hushed(run) {
+        if self.doc.voices.is_hushed(cue, run) {
             let now = self.now();
             self.eng.hush_picture(id, now, 0);
         }

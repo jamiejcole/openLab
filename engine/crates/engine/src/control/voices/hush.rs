@@ -3,7 +3,25 @@
 //! A stop is heard before its turn: what sounds is hushed in the mixers
 //! ([`CommandKind::HushVoice`]), and nothing else changes.
 
+use std::collections::HashSet;
+
 use super::*;
+
+/// The cues a stop of some reaches, with what is in them: their previews, or all but those.
+#[derive(Debug, Default)]
+pub struct Cover {
+    pub cues: HashSet<CueId>,
+    pub every: bool,
+    pub previews: bool,
+}
+
+impl Cover {
+    pub fn holds(&self, cue: CueId, run: RunId) -> bool {
+        // A preview is no part of the show's cue.
+        (run.0 >= openlab_core::PREVIEW_RUN_BASE) == self.previews
+            && (self.every || self.cues.contains(&cue))
+    }
+}
 
 /// How a stop sounds.
 #[derive(Clone, Copy, Debug)]
@@ -91,8 +109,23 @@ impl Voices {
         self.starts_hushed = hushed;
     }
 
-    pub fn is_hushed(&self, run: RunId) -> bool {
-        self.starts_hushed || self.hushed.contains(&run)
+    /// What starts of the cues of `cover` is not heard until the cue engine has handed out its stop
+    /// `number` ([`Self::covers_over`]).
+    pub fn hush_starts_of(&mut self, number: u64, cover: Arc<Cover>) {
+        self.starts_covered.push_back((number, cover));
+    }
+
+    /// The cue engine has handed out its stops up to `done`. Whether one with a cover is still to come.
+    pub fn covers_over(&mut self, done: u64) -> bool {
+        while self.starts_covered.front().is_some_and(|(n, _)| *n <= done) {
+            self.starts_covered.pop_front();
+        }
+        !self.starts_covered.is_empty()
+    }
+
+    pub fn is_hushed(&self, cue: CueId, run: RunId) -> bool {
+        let covered = || self.starts_covered.iter().any(|(_, c)| c.holds(cue, run));
+        self.starts_hushed || self.hushed.contains(&run) || covered()
     }
 
     /// The cues and runs whose voice was hushed and is not over.

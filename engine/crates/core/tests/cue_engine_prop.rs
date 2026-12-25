@@ -4508,7 +4508,7 @@ fn stopped_and_deleted(
                 let sounding = alone.sounding(now + lookahead);
                 let pause = matches!(input, Input::PauseAll);
                 prop_assert!(sounding.is_empty(), "{:?} after {:?}", sounding, input);
-                prop_assert!(alone.engine.stops_of_all() == 0 && !alone.engine.stop_waits());
+                prop_assert!(alone.engine.stops_of_all() == 0);
                 let told = alone.did.len();
                 // Nor by a deadline of before it, however long it is left.
                 alone.handle(Input::Tick, now + 5000);

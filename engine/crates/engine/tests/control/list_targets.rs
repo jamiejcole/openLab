@@ -20,8 +20,8 @@ use openlab_core::protocol::{TransportAction, Upsert, WireProblem};
 use openlab_core::{
     AuditionOutput, AuditionOutputs, CartGrid, CartPosition, Command, ContinueMode, Cue, CueId,
     CueKind, CueList, CueListId, CueProblem, CueProperty, CueState, FadeCueCurve, FadeCurve,
-    FadeLevels, GroupMode, LevelParam, MAX_CART_LOADS, Position, SecondTrigger, Workspace,
-    db_to_gain, load_show, save_show,
+    FadeLevels, FadeSpec, GroupMode, LevelParam, MAX_CART_LOADS, Position, SecondTrigger,
+    Workspace, db_to_gain, load_show, save_show,
 };
 use openlab_engine::control::offline::OfflineShow;
 use serde_json::json;
@@ -840,6 +840,130 @@ fn a_group_in_a_go_that_a_panic_cuts_has_not_ended() {
         assert_eq!(s.control().live_voices(), 0);
         go_on(&mut s, effects());
         near(heard(&mut s).1, 0.2);
+    }
+}
+
+/// The third list of [`endless`] with sounds 32 and 33, sound 34 disarmed, and cues that disarm 32 (60) and
+/// arm 34 (61).
+fn armed_and_not() -> OfflineShow {
+    let mut ws = endless();
+    let third = CueListId(Uuid::from_u128(952));
+    let list = ws.cue_lists.iter_mut().find(|l| l.id == third).unwrap();
+    let mut silent = audio(34, &tone(0.1), 1);
+    silent.armed = false;
+    list.cues.extend([
+        audio(32, &tone(0.2), 1),
+        audio(33, &wav(&dc(200_000, LEVEL)), 0),
+        silent,
+        aimed(60, "disarm", id(32)),
+        aimed(61, "arm", id(34)),
+    ]);
+    show(ws)
+}
+
+/// Behind long work, a cue armed or disarmed is so for the start pressed after it, also with a stop, a pause
+/// or a stop with a fade of another cue behind them.
+#[test]
+fn what_is_armed_before_a_start_that_waits_counts_whatever_stop_comes_after() {
+    let it = id(33);
+    let fade = FadeSpec {
+        duration: 0.1,
+        curve: FadeCurve::Linear,
+    };
+    for last in [
+        None,
+        Some(TransportAction::HardStop { cue: it }),
+        Some(TransportAction::Pause { cue: it }),
+        Some(TransportAction::Stop {
+            cue: it,
+            fade_out: Some(fade),
+        }),
+    ] {
+        let mut s = armed_and_not();
+        start(&mut s, 33);
+        s.run(8 * BLOCK);
+        go(&mut s);
+        assert!(s.control().is_behind());
+        for n in [60, 32, 61, 34] {
+            start(&mut s, n);
+        }
+        let from = s.channel(0).len();
+        if let Some(last) = &last {
+            s.transport(last.clone());
+        }
+        // A stop with a fade is heard at once too.
+        if matches!(last, Some(TransportAction::Stop { .. })) {
+            s.render_only(1_000);
+            assert!(s.control().is_behind());
+            let faded = &s.channel(0)[from + 800 + 2 * BLOCK as usize..];
+            assert_eq!(first_nonzero(faded), None);
+        }
+        s.run(8 * BLOCK);
+        states(&s, &[(32, IDLE), (34, RUNS)]);
+        near(heard(&mut s).1, 0.1);
+    }
+}
+
+/// Any messages behind long work do what they do one by one: starts, arming, GOs, stops, pauses.
+#[test]
+fn a_mix_behind_long_work_ends_as_one_by_one() {
+    let third = CueListId(Uuid::from_u128(952));
+    let mut seed = 7_u64;
+    let mut next = |of: usize| {
+        seed =
+            (seed.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % of
+    };
+    let fade = FadeSpec {
+        duration: 0.05,
+        curve: FadeCurve::Linear,
+    };
+    for case in 0..40 {
+        let mix: Vec<TransportAction> = (0..8)
+            .map(|_| {
+                let sound = id([32, 33, 34][next(3)]);
+                let start = |cue| TransportAction::Start {
+                    cue,
+                    audition: false,
+                };
+                match next(11) {
+                    0 | 1 => start(sound),
+                    2 => start(id(60)),
+                    3 => start(id(61)),
+                    4 => TransportAction::Go {
+                        list: third,
+                        audition: false,
+                    },
+                    5 => TransportAction::HardStop { cue: sound },
+                    6 => TransportAction::Stop {
+                        cue: sound,
+                        fade_out: Some(fade),
+                    },
+                    7 => TransportAction::Pause { cue: sound },
+                    8 => TransportAction::Resume { cue: sound },
+                    9 => TransportAction::PlayheadNext { list: third },
+                    _ => TransportAction::PanicCue { cue: sound },
+                }
+            })
+            .collect();
+        let ends = [false, true].map(|one_by_one| {
+            let mut s = armed_and_not();
+            go(&mut s);
+            assert!(s.control().is_behind());
+            for action in &mix {
+                while one_by_one && s.control().is_behind() {
+                    s.control_mut().tick();
+                }
+                s.transport(action.clone());
+            }
+            s.run(4_000);
+            let all: Vec<_> = [31, 32, 33, 34].map(|n| state(&s, n)).to_vec();
+            let armed: Vec<bool> = s.control().workspace().cues().map(|c| c.armed).collect();
+            let (a, b) = heard(&mut s);
+            let level = |v: f32| (v * 1000.0).round();
+            (all, armed, playhead(&s, third), level(a), level(b))
+        });
+        assert_eq!(ends[0], ends[1], "{case}: {mix:?}");
     }
 }
 

@@ -210,15 +210,15 @@ pub struct CueEngine {
     todo: Option<Input>,
     /// What the moment has done so far, not handed out yet.
     held: Vec<Action>,
-    /// How much of what waits has a stop in it; whether what is under way or held has; the stops of
-    /// everything not handed out yet; the moment under way is of one; the last call ended with one.
-    stops_waiting: usize,
+    /// The inputs with a stop in them that were given, and handed out; whether what is under way or held is
+    /// one; the stops of everything not handed out yet; the moment under way is of one.
+    stops_given: u64,
+    stops_done: u64,
     stop_under_way: bool,
     stops_of_all: usize,
     /// How many of them are worked out and not handed out yet.
     stops_over: usize,
     stops_all: bool,
-    stopped_all: bool,
     /// The last call handed out what a moment did.
     worked_out: bool,
     /// The deadline the last tick went through, and when.
@@ -366,12 +366,12 @@ impl CueEngine {
             with_auditions: false,
             todo: None,
             held: Vec::new(),
-            stops_waiting: 0,
+            stops_given: 0,
+            stops_done: 0,
             stop_under_way: false,
             stops_of_all: 0,
             stops_over: 0,
             stops_all: false,
-            stopped_all: false,
             worked_out: false,
             gone_through: None,
             how: queue::How::Moment,

@@ -19,7 +19,7 @@
 //! sound). The other frame counts of its commands are converted where commands are routed to
 //! the device.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -914,6 +914,8 @@ pub struct Voices {
     hushed: BTreeSet<RunId>,
     /// See [`Voices::hush_starts`].
     starts_hushed: bool,
+    /// See [`Voices::hush_starts_of`].
+    starts_covered: VecDeque<(u64, Arc<hush::Cover>)>,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1114,7 +1116,7 @@ pub(super) use chains::{
     ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
 };
 pub(super) use end_time::{Planned, new_end};
-pub(super) use hush::Hush;
+pub(super) use hush::{Cover, Hush};
 pub(super) use replan::replanned;
 
 impl VoiceRec {

@@ -483,12 +483,13 @@ fn a_moment_cut_anywhere_has_done_all_that_lasts_once() {
                 let told = it.engine.handle(&it.ws, stop.clone(), 11);
                 it.take(told);
                 while it.engine.is_behind() {
+                    // What begins until the stop is over, the binary keeps silent.
+                    let over = it.engine.stops_of_all() == 0;
                     let out = it.engine.handle(&it.ws, Input::Tick, 11);
-                    // What begins is stopped with it.
-                    let (starts, stops) = (voices(&out, true), voices(&out, false));
+                    let starts = voices(&out);
                     assert!(
-                        starts.is_subset(&stops),
-                        "{shape} {stop:?} slice {cuts}: {starts:?} {stops:?}"
+                        !over || starts.is_empty(),
+                        "{shape} {stop:?} slice {cuts}: {starts:?}"
                     );
                     it.take(out);
                 }
@@ -509,11 +510,10 @@ fn a_moment_cut_anywhere_has_done_all_that_lasts_once() {
     assert!(cuts > 100, "{cuts}");
 }
 
-/// The runs whose voices begin in `out`, or are stopped in it.
-fn voices(out: &[Action], begin: bool) -> std::collections::BTreeSet<RunId> {
+/// The runs whose voices begin in `out`.
+fn voices(out: &[Action]) -> Vec<RunId> {
     let run = |a: &Action| match a {
-        Action::StartVoice { run, .. } if begin => Some(*run),
-        Action::StopVoice { run, .. } if !begin => Some(*run),
+        Action::StartVoice { run, .. } => Some(*run),
         _ => None,
     };
     (out.iter())

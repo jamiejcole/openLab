@@ -17,7 +17,8 @@
 //! cue engine to say ([`CueEngine::stops_of_all`](openlab_core::CueEngine::stops_of_all)) and for no
 //! clock. A stop of some cues that waits so is heard at once for those cues ([`DocCx::hush_cues`]).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 use openlab_audio::Fade;
 use openlab_core::protocol::{ClientMessage, LogLevel, TransportAction};
@@ -28,7 +29,7 @@ use openlab_core::{
     PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS, is_audition_run, seconds_to_samples,
 };
 
-use super::voices::{Hush, to_curve};
+use super::voices::{Cover, Hush, to_curve};
 use super::{Control, DocCx, DocId, Flow, Inbox};
 
 /// The docs whose stops in a message were hushed, once for each.
@@ -46,7 +47,7 @@ pub(super) struct Hushes {
     started: bool,
     /// The stops that wait in the cue engine, in order.
     stopping: VecDeque<TransportAction>,
-    /// A stop of some cues was heard before the cue engine had made it.
+    /// A stop of some cues was heard ahead since [`DocCx::cues_stopped`] last looked.
     cues: bool,
 }
 
@@ -70,13 +71,6 @@ pub(super) fn stops_all(action: &TransportAction) -> bool {
             | TransportAction::HardStopAll
             | TransportAction::ResetAll
     )
-}
-
-/// The cues a stop of some reaches, with what is in them: their previews, or all but those.
-struct Only<'a> {
-    cues: &'a HashSet<CueId>,
-    every: bool,
-    previews: bool,
 }
 
 impl Control {
@@ -165,32 +159,13 @@ impl DocCx<'_> {
         self.eng.outputs.pump();
     }
 
-    /// Hushes what sounds and shows as `how` says: all of it, or what a stop of the cues of `only`
-    /// reaches; with `auditions` theirs too.
-    fn silence(&mut self, how: Hush, only: Option<Only>, auditions: bool, now: SampleTime) {
+    /// Hushes what sounds and shows as `how` says: all of it, or what `only` holds; with `auditions` theirs too.
+    fn silence(&mut self, how: Hush, only: Option<&Cover>, auditions: bool, now: SampleTime) {
         let seen = match how {
             Hush::Fade(fade) => fade.frames,
             Hush::Ring | Hush::Cut => 0,
         };
-        let (ws, index) = (self.doc.model.ws(), self.doc.media.index());
-        let mut covered = HashSet::new();
-        for cue in only.iter().flat_map(|only| only.cues) {
-            covered.insert(*cue);
-            let model = index.locate(ws, *cue);
-            covered.extend(
-                model
-                    .iter()
-                    .flat_map(|c| descendants(c.children()))
-                    .map(|c| c.id),
-            );
-        }
-        // A preview is no part of the show's cue.
-        let covers = |cue: CueId, run: RunId| {
-            only.as_ref().is_none_or(|only| {
-                (run.0 >= PREVIEW_RUN_BASE) == only.previews
-                    && (only.every || covered.contains(&cue))
-            })
-        };
+        let covers = |cue: CueId, run: RunId| only.is_none_or(|only| only.holds(cue, run));
         let shown = self.eng.hush_pictures(self.doc.id, covers, now, seen);
         let mut auditioned = Vec::new();
         if auditions {
@@ -270,73 +245,91 @@ impl DocCx<'_> {
         self.cues_stopped(now);
     }
 
-    /// Hushes what `stops`, of some cues, stop, as they wait in the cue engine. One with a fade, and a
-    /// pause, are heard in their turn.
+    /// Whether a stop was given to the cue engine that it has not handed out.
+    pub(super) fn stop_to_come(&self) -> bool {
+        let (given, done) = self.doc.model.engine().stops();
+        given > done
+    }
+
+    /// Hushes what `stops`, of some cues, stop, and what starts of it until they are over, as they wait in
+    /// the cue engine. A pause is heard in its turn: a hush would lose the sound.
     pub(super) fn hush_cues(
         &mut self,
         stops: &[TransportAction],
         auditions: bool,
         now: SampleTime,
     ) {
-        let ring = |a: &TransportAction| match a {
-            TransportAction::Stop {
-                cue,
-                fade_out: None,
-            } => Some(*cue),
-            _ => None,
-        };
-        let cut = |a: &TransportAction| match a {
-            TransportAction::HardStop { cue } | TransportAction::Reset { cue } => Some(*cue),
-            _ => None,
-        };
-        let panic = |a: &TransportAction| match a {
-            TransportAction::PanicCue { cue } => Some(*cue),
-            _ => None,
-        };
-        let preview = |a: &TransportAction| match a {
-            TransportAction::StopPreview { cue } => *cue,
-            _ => None,
-        };
-        let fade = |frames| match frames {
-            0 => Hush::Cut,
-            _ => Hush::Fade(Fade::new(frames, to_curve(PANIC_CURVE))),
-        };
-        let panicked = fade(self.doc.model.engine().panic_frames(self.doc.model.ws()));
         let rate = self.eng.rate;
-        let stopped = fade(seconds_to_samples(PREVIEW_STOP_FADE_SECONDS, rate));
-        let of = |which: &dyn Fn(&TransportAction) -> Option<CueId>| -> HashSet<CueId> {
-            stops.iter().filter_map(which).collect()
+        let fade = |frames, curve| match frames {
+            0 => Hush::Cut,
+            _ => Hush::Fade(Fade::new(frames, to_curve(curve))),
         };
-        for (cues, how, previews) in [
-            (of(&ring), Hush::Ring, false),
-            (of(&cut), Hush::Cut, false),
-            (of(&panic), panicked, false),
-            (of(&preview), stopped, true),
-        ] {
-            // A stop of the previews may name none: all of them.
-            let every = previews
-                && (stops.iter()).any(|a| matches!(a, TransportAction::StopPreview { cue: None }));
-            if cues.is_empty() && !every {
-                continue;
+        let frames = self.doc.model.engine().panic_frames(self.doc.model.ws());
+        let panicked = fade(frames, PANIC_CURVE);
+        let frames = seconds_to_samples(PREVIEW_STOP_FADE_SECONDS, rate);
+        let previewed = fade(frames, PANIC_CURVE);
+        // Those of a batch that stop alike go together.
+        let (mut ring, mut cut) = (Cover::default(), Cover::default());
+        let (mut panic, mut preview) = (Cover::default(), Cover::default());
+        preview.previews = true;
+        let mut all = Vec::new();
+        for stop in stops {
+            match stop {
+                TransportAction::Stop { cue, fade_out } => match fade_out {
+                    None => self.cover(&mut ring, *cue),
+                    Some(f) => {
+                        let mut one = Cover::default();
+                        self.cover(&mut one, *cue);
+                        all.push((one, fade(seconds_to_samples(f.duration, rate), f.curve)));
+                    }
+                },
+                TransportAction::HardStop { cue } | TransportAction::Reset { cue } => {
+                    self.cover(&mut cut, *cue);
+                }
+                TransportAction::PanicCue { cue } => self.cover(&mut panic, *cue),
+                TransportAction::StopPreview { cue: Some(cue) } => self.cover(&mut preview, *cue),
+                TransportAction::StopPreview { cue: None } => preview.every = true,
+                _ => {}
             }
-            let cues = &cues;
-            let only = Only {
-                cues,
-                every,
-                previews,
-            };
-            self.silence(how, Some(only), auditions, now);
-            self.doc.hushes.cues = true;
         }
+        all.extend([
+            (ring, Hush::Ring),
+            (cut, Hush::Cut),
+            (panic, panicked),
+            (preview, previewed),
+        ]);
+        all.retain(|(cover, _)| cover.every || !cover.cues.is_empty());
+        if all.is_empty() {
+            return;
+        }
+        let (given, _) = self.doc.model.engine().stops();
+        for (cover, how) in all {
+            self.silence(how, Some(&cover), auditions, now);
+            let cover = Arc::new(cover);
+            (self.doc.auditions).hush_starts_of(given, Arc::clone(&cover));
+            self.doc.voices.hush_starts_of(given, cover);
+        }
+        self.doc.hushes.cues = true;
         self.eng.outputs.pump();
+    }
+
+    /// Adds `cue` and what is in it.
+    fn cover(&self, cover: &mut Cover, cue: CueId) {
+        let model = self.doc.media.index().locate(self.doc.model.ws(), cue);
+        let inner = model.iter().flat_map(|c| descendants(c.children()));
+        cover.cues.extend(inner.map(|c| c.id));
+        cover.cues.insert(cue);
     }
 
     /// Once the cue engine has made every stop of cues that was heard ahead, a cue that was hushed for one
     /// and plays on (an edit took it out of the group that was stopped) is stopped: it cannot be heard again.
     fn cues_stopped(&mut self, now: SampleTime) {
+        let (_, done) = self.doc.model.engine().stops();
+        self.doc.auditions.covers_over(done);
+        let waits = self.doc.voices.covers_over(done);
         let engine = self.doc.model.engine();
         let hushes = &mut self.doc.hushes;
-        if !hushes.cues || hushes.waiting > 0 || engine.stop_waits() {
+        if !hushes.cues || hushes.waiting > 0 || waits {
             return;
         }
         hushes.cues = false;

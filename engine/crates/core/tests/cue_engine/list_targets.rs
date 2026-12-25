@@ -519,7 +519,7 @@ fn a_stop_has_its_turn_right_after_what_falls_due_with_it() {
         let mut out = rig.engine.handle(&rig.ws, input.clone(), 1005);
         while !out.iter().any(silent) && rig.engine.is_behind() {
             assert!(
-                rig.engine.stop_waits() || rig.engine.stops_of_all() > 0,
+                rig.engine.stops().0 > rig.engine.stops().1,
                 "{input:?} {}",
                 out.len()
             );
