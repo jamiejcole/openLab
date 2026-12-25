@@ -4308,7 +4308,9 @@ fn the_logs_page_shows_the_newest_record_while_messages_flood_in() {
         flood(batch * 8, batch * 8 + 8);
         s.until("the batch", |s| {
             let newest = last(s).unwrap();
-            assert!(drawn(s, &newest), "not in view: {newest}");
+            // Before the flood it can be a warning of a port that was taken, cut to its column.
+            let flooded = newest.contains("/flood/");
+            assert!(!flooded || drawn(s, &newest), "not in view: {newest}");
             has(s, batch * 8 + 7)
         });
     }
