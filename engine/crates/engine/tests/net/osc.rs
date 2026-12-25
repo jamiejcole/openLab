@@ -45,7 +45,8 @@ use serde_json::{Value, json};
 use tokio::net::{TcpStream, UdpSocket};
 use tokio::sync::Notify;
 
-const GUARD: Duration = Duration::from_secs(20);
+/// Only against a hang: a slow machine takes over 20 s for the work of some tests here.
+const GUARD: Duration = Duration::from_secs(60);
 
 /// Runs `f` within [`GUARD`], or fails the test naming `what`.
 async fn guard<F: std::future::Future>(what: &str, f: F) -> F::Output {

@@ -42,7 +42,14 @@ impl Computer {
     async fn start_with(name: &str, options: &[&str]) -> Self {
         let mut more = vec!["--collaboration", name, "--collaboration-port", "0"];
         more.extend(options);
-        let (engine, support, port, token) = spawn_virtual_with("stepped", &more);
+        let more: Vec<String> = more.into_iter().map(Into::into).collect();
+        // Off this thread: another computer that starts beside this one has 5 s to say hello.
+        let (engine, support, port, token) = tokio::task::spawn_blocking(move || {
+            let more: Vec<&str> = more.iter().map(String::as_str).collect();
+            spawn_virtual_with("stepped", &more)
+        })
+        .await
+        .unwrap();
         let shows = tempfile::tempdir().unwrap();
         let (mut app, _) = App::connect_to(port, &token).await;
         let doc = open_show(&mut app, 1, &three_cue_show(shows.path())).await;
