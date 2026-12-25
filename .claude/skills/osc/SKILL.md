@@ -204,7 +204,8 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 
 ## Identical messages
 A message with the same address and arguments as the peer's previous one, arriving less than the duplicate window (**100 ms** by default; the `duplicate_osc_ms` preference, 0 turns it off) after it, is dropped: no action, no reply (`/go` included; QLab-measured).
-Time is arrival, not handling time; frames from one TCP read share its arrival time. A repeat is judged by what the peer sent, in order of arrival, however late it is handled: input that waits is noted as it arrives (`Dedupe::sent`), a passing stop of everything is compared with that, and two waiting messages with a passing one between them are no repeat (`Turn`). Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
+Time is arrival, not handling time; frames from one TCP read share its arrival time. A repeat is judged by what the peer sent, in order of arrival, however late it is handled: input that waits is noted as it arrives (`Dedupe::sent`), a passing stop of everything is compared with that, and two waiting messages with a passing one between them are no repeat (`Turn`).
+Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
 
 ## Differences from QLab (deliberate; do not "fix")
 - Lockout is our stricter shared guard; QLab backs off per TCP connection, unshared. Replies are QLab's (`denied`).
