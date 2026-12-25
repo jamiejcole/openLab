@@ -35,6 +35,21 @@ fn of_audition(input: &Input) -> bool {
     input.run().is_some_and(is_audition_run)
 }
 
+/// `inputs` in turns: what follows each other of the show, or of the auditions, is one, as the cue
+/// engine looks at every sound that plays for each it is given.
+fn in_turns(inputs: Vec<Input>) -> Vec<Vec<Input>> {
+    let mut turns: Vec<Vec<Input>> = Vec::new();
+    for input in inputs {
+        match turns.last_mut() {
+            Some(turn) if turn.first().map(of_audition) == Some(of_audition(&input)) => {
+                turn.push(input);
+            }
+            _ => turns.push(vec![input]),
+        }
+    }
+    turns
+}
+
 impl DocCx<'_> {
     pub(super) fn probe_answer(&mut self, answer: ProbeAnswer) {
         let key = match &answer {
@@ -167,34 +182,42 @@ impl DocCx<'_> {
                 take
             });
         self.doc.deferred = wait;
-        for (_, input) in due {
-            self.feed(input, now);
-        }
+        self.feed_all(due.into_iter().map(|(_, input)| input).collect(), now);
     }
 
     /// Hands `input` to the engine and carries out what it says, then the feedback that causes.
     pub(super) fn feed(&mut self, input: Input, now: SampleTime) {
-        let mut queue = VecDeque::from([input]);
+        self.feed_all(vec![input], now);
+    }
+
+    fn feed_all(&mut self, inputs: Vec<Input>, now: SampleTime) {
+        let mut queue = VecDeque::from(in_turns(inputs));
         let limit = self.eng.config.feedback_limit;
         let (mut show, mut auditions) = (0, 0);
         let mut rest = VecDeque::new();
-        while let Some(input) = queue.pop_front() {
+        while let Some(mut turn) = queue.pop_front() {
             // The auditions' feedback counts for itself: theirs never holds up the show's.
-            let count = if of_audition(&input) {
+            let count = if turn.first().is_some_and(of_audition) {
                 &mut auditions
             } else {
                 &mut show
             };
-            if *count >= limit {
-                rest.push_back(input);
-                continue;
-            }
-            *count += 1;
+            rest.extend(turn.drain(turn.len().min(limit.saturating_sub(*count))..));
+            *count += turn.len();
+            let input = match turn.len() {
+                0 | 1 => match turn.pop() {
+                    Some(input) => input,
+                    None => continue,
+                },
+                _ => Input::Each { inputs: turn },
+            };
             let silences = output_chains::silences(&input);
             let (room, auditions) = (self.eng.cart_room(), self.eng.audition_cart_room());
             self.doc.model.set_cart_room(room, auditions);
+            self.doc.model.set_guest(self.doc.guest_acts.is_some());
             let actions = self.doc.model.handle(input, now);
             self.observe_list_acts();
+            self.observe_cart_load();
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
                 self.doc.seen_unsignalled = unsignalled;
@@ -210,8 +233,18 @@ impl DocCx<'_> {
                 self.doc.seen_temp_targets = retargets;
                 self.doc.primes_dirty = true;
             }
-            queue.extend(self.execute(&actions, now));
-            self.silence_with(silences, now);
+            // What took more than one call is carried out on one sample still ahead, and what it was
+            // late is counted into the lengths, as for a start held up by its file.
+            let now = match self.doc.model.engine().is_late() {
+                true => self.now().max(now),
+                false => now,
+            };
+            queue.extend(in_turns(self.execute(&actions, now)));
+            // One that waits is not carried out yet.
+            if self.doc.model.engine().stops_of_all() == 0 {
+                self.silence_with(silences, now);
+            }
+            self.stops_over(now);
         }
         if !rest.is_empty() {
             self.carry(rest);
@@ -294,7 +327,6 @@ impl DocCx<'_> {
                             &mut self.doc.active_list,
                             self.doc.model.engine(),
                             action,
-                            self.doc.guest_acts.is_some(),
                         );
                     }
                     changes.push(change);
@@ -312,6 +344,10 @@ impl DocCx<'_> {
                     (true, _) => {}
                 }
             }
+        }
+        // A sequence of pictures shifts all it holds by the same.
+        if group.is_none() && self.stop_floor().is_none() {
+            fx.not_before(now);
         }
         self.ramp_patches(actions);
         for action in actions {
@@ -340,13 +376,15 @@ impl DocCx<'_> {
                     }
                 }
                 Action::SetListArmed { list, armed: value } => {
-                    // The guard tells the engine: the lists changed.
                     let mut edit = self.doc.model.edit();
                     let found = edit.cue_lists.iter_mut().find(|l| l.id == *list);
                     if let Some(found) = found.filter(|l| l.settings.armed != *value) {
                         found.settings.armed = *value;
                         armed.lists.changed.insert(*list);
                     }
+                    // No cue changed, and the engine keeps nothing that goes by whether a list is
+                    // armed: it reads that where a list starts. A rebuild would hold up the next GO.
+                    edit.touched(&Footprint::default());
                 }
                 Action::SendOsc {
                     cue,
@@ -553,21 +591,16 @@ fn set_armed(ws: &mut Workspace, cue: CueId, armed: bool) -> bool {
 /// Whether a playhead's move makes its list the one GO acts on, and makes it so: only a move the
 /// operator made does, or a GoTo cue of the list the operator is on. A trigger, a reset, an edit
 /// or the first report of a list never takes GO away from it. Nor does a move by a person at
-/// another computer (`guest`): the operator here, and what is wired to this computer, stay on
+/// another computer: the operator here, and what is wired to this computer, stay on
 /// their list.
-fn follow_active(
-    active: &mut Option<CueListId>,
-    engine: &CueEngine,
-    action: &Action,
-    guest: bool,
-) -> bool {
+fn follow_active(active: &mut Option<CueListId>, engine: &CueEngine, action: &Action) -> bool {
     let Action::PlayheadChanged { list, .. } = action else {
         return false;
     };
     let follows = match engine.playhead_move(*list) {
-        Some(PlayheadMove::Operator) => !guest,
+        Some(PlayheadMove::Operator) => true,
         Some(PlayheadMove::GoTo(from)) => from.is_some() && from == *active,
-        None => false,
+        Some(PlayheadMove::Guest) | None => false,
     };
     if follows {
         *active = Some(*list);

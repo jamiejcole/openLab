@@ -31,7 +31,8 @@ use std::time::{Duration, Instant};
 
 use gate::{Gate, Gates};
 use openlab_core::protocol::{
-    ClientMessage, Outcome, RequestId, ServerMessage, TransportAction, encode_server,
+    ClientMessage, Outcome, RequestId, RuntimeChange, ServerMessage, TransportAction, WireWarning,
+    encode_server,
 };
 use openlab_core::{
     Command, Cue, CueKind, CueProperty, FadeCurve, FadeLevels, FadeSpec, GroupMode,
@@ -627,7 +628,356 @@ fn performance_budgets() {
     list_round_budget(&mut gates);
     stop_behind_edits_budget(&mut gates);
     start_budget(&mut gates);
+    many_cues_budget(&mut gates);
+    stops_behind_budget(&mut gates);
     gates.finish();
+}
+
+/// The longest any one wake may take whatever a show does at one moment: a GO, a Panic or a deadline
+/// waits for no more than this to be read.
+const WAKE_LIMIT: Duration = Duration::from_millis(50);
+/// The longest a GO may wait for what is still due before it, given the moment a cycle with no waits
+/// has begun.
+const GO_WAIT_LIMIT: Duration = Duration::from_millis(500);
+
+/// The longest wake of all that comes of a GO, one call each, and how long they take together: what a
+/// GO given right after it waits.
+fn wakes(s: &mut OfflineShow, audition: bool) -> (Duration, Duration) {
+    let list = list_id();
+    let t = Instant::now();
+    s.transport(TransportAction::Go { list, audition });
+    let mut last = t.elapsed();
+    let mut longest = last;
+    loop {
+        s.control_mut().tick();
+        let now = t.elapsed();
+        longest = longest.max(now - last);
+        last = now;
+        if !s.control().is_behind() {
+            return (longest, now);
+        }
+    }
+}
+
+/// [`wakes`] by [`RUNS`] runs, held against the limits.
+fn wakes_within(gates: &mut Gates, what: &str, mut run: impl FnMut() -> (Duration, Duration)) {
+    let (longest, all): (Vec<_>, Vec<_>) = (0..RUNS).map(|_| run()).unzip();
+    let wake = format!("{what}, longest wake");
+    gates.judge_time(&wake, Gate::time(WAKE_LIMIT), &longest);
+    let wait = format!("{what}, a GO behind it");
+    gates.judge_time(&wait, Gate::time(GO_WAIT_LIMIT), &all);
+}
+
+/// A show of 10,000 cues, 200 sounds of it playing, in the middle of a cycle with no waits: from a stop's
+/// arrival to the mixer having its command, with nothing else waiting and behind 2,000 commands, which it
+/// must not cost more for; 50 such stops in 100 ms; and the longest wake until all is done.
+fn stops_behind_budget(gates: &mut Gates) {
+    const PLAYING: u128 = 200;
+    const WAITING: u128 = 2_000;
+    let tone = wav(&dc(48_000 * 20, 0.001));
+    let starts = |n: u128, next| {
+        let target = Some(id(next));
+        cue(n, CueKind::Start { target })
+    };
+    let mut ws = workspace(vec![starts(1, 2), starts(2, 1)]);
+    let sounds = (0..PLAYING).map(|n| audio(1_000 + n, &tone, 0));
+    ws.cue_lists[0].cues.extend(sounds);
+    let rest = (0..10_000 - PLAYING - 2).map(|n| cue(10_000 + n, CueKind::Memo));
+    ws.cue_lists[0].cues.extend(rest);
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+    let stop = |n| TransportAction::HardStop { cue: id(n) };
+    let mut s = show(ws);
+    let (mut alone, mut behind, mut many) = (Vec::new(), Vec::new(), Vec::new());
+    let mut longest = Vec::new();
+    for round in 0..RUNS {
+        for waiting in [0, WAITING] {
+            s.transport(TransportAction::ResetAll);
+            s.run(BLOCK * 2);
+            for n in 0..PLAYING {
+                s.transport(start(1_000 + n));
+            }
+            s.run(BLOCK * 8);
+            assert_eq!(s.control().engine().runs(), PLAYING as usize);
+            s.transport(start(1));
+            for n in 0..waiting {
+                let (n, stops) = (10_000 + n, n % 2 == 1);
+                s.transport(if stops { stop(n) } else { start(n) });
+            }
+            assert!(s.control().is_behind());
+            let t = Instant::now();
+            s.transport(stop(1_000 + round as u128));
+            let one = if waiting == 0 {
+                &mut alone
+            } else {
+                &mut behind
+            };
+            one.push(t.elapsed());
+            let (mut told, mut wake) = (Duration::ZERO, Duration::ZERO);
+            for n in 0..50 {
+                let t = Instant::now();
+                s.transport(stop(1_050 + n));
+                told += t.elapsed();
+                s.control_mut().tick();
+                wake = wake.max(t.elapsed());
+            }
+            while s.control().is_behind() {
+                let t = Instant::now();
+                s.control_mut().tick();
+                wake = wake.max(t.elapsed());
+            }
+            if waiting > 0 {
+                many.push(told);
+                longest.push(wake);
+            }
+            s.take_outbound();
+        }
+    }
+    let step = || Gate::time(EDIT_LIMIT);
+    gates.judge_time(
+        "200 play, a stop in the middle of long work",
+        step(),
+        &alone,
+    );
+    gates.judge_time("200 play, a stop behind 2,000 commands", step(), &behind);
+    let what = "200 play, 50 stops behind 2,000 commands, together";
+    gates.judge_time(what, Gate::time(Duration::from_millis(100)), &many);
+    let what = "200 play, 50 stops behind 2,000 commands, longest wake";
+    gates.judge_time(what, Gate::time(WAKE_LIMIT), &longest);
+}
+
+/// Cues that act on many cues, in a show of 10,550: 10,000 of them run in a list or in a group, and
+/// a cycle with no waits pauses them, pauses and resumes them all or one of them, pauses two idle cues
+/// beside them, or only goes round; then a cycle over groups of a middling size, which costs the most
+/// for each turn. Then 2,000 cues that each stop 10,000 at one moment, none of which may be cut, and a
+/// list disarmed by a cue with the GO after it; and 1,000 sounds that duck each other in one GO.
+fn many_cues_budget(gates: &mut Gates) {
+    use openlab_core::ContinueMode::AutoContinue;
+    const RUNNING: u128 = 10_000;
+    let list = openlab_core::CueListId(uuid::Uuid::from_u128(0x2_0000));
+    let on = |n: u128, kind: CueKind| {
+        let mut c = cue(n, kind);
+        c.continue_mode = AutoContinue;
+        c
+    };
+    let waits = (0..RUNNING).map(|i| cue(1_000_000 + i, CueKind::Wait { duration: 9999.0 }));
+    let waits: Vec<_> = waits.collect();
+    for grouped in [false, true] {
+        let held = if grouped {
+            let (mode, children) = (GroupMode::Timeline, waits.clone());
+            vec![cue(900_100, CueKind::Group { mode, children })]
+        } else {
+            waits.clone()
+        };
+        let whole = if grouped {
+            id(900_100)
+        } else {
+            list.as_target()
+        };
+        let target = Some(whole);
+        let two = Some(id(900_200));
+        let cycles = [
+            ("pause", vec![CueKind::Pause { target }]),
+            (
+                "pause, start",
+                vec![CueKind::Pause { target }, CueKind::Start { target }],
+            ),
+            (
+                "pause, start one",
+                vec![
+                    CueKind::Pause { target },
+                    CueKind::Start {
+                        target: Some(waits[0].id),
+                    },
+                ],
+            ),
+            ("pause of two", vec![CueKind::Pause { target: two }]),
+            ("nothing", vec![CueKind::Memo]),
+        ];
+        for (name, acts) in cycles {
+            let mut ws = scaled_workspace(1);
+            let mut second = ws.cue_lists[0].clone();
+            (second.id, second.cues) = (list, held.clone());
+            ws.cue_lists.push(second);
+            let mut cues: Vec<_> = (900_001..).zip(acts).map(|(n, k)| on(n, k)).collect();
+            let first = Some(id(900_001));
+            cues.push(cue(900_010, CueKind::Start { target: first }));
+            let pair = [900_201, 900_202].map(|n| cue(n, CueKind::Memo));
+            let (mode, children) = (GroupMode::Timeline, pair.to_vec());
+            cues.push(cue(900_200, CueKind::Group { mode, children }));
+            ws.cue_lists[0].cues.splice(0..0, cues);
+            let mut s = show(ws);
+            let what = format!("10,000 run, grouped {grouped}, cycle of {name}");
+            wakes_within(gates, &what, || {
+                s.transport(TransportAction::ResetAll);
+                s.run(BLOCK * 2);
+                if grouped {
+                    s.transport(TransportAction::Start {
+                        cue: whole,
+                        audition: false,
+                    });
+                } else {
+                    let inputs = waits.iter().map(|c| c.id);
+                    for cue in inputs {
+                        s.transport(TransportAction::Start {
+                            cue,
+                            audition: false,
+                        });
+                    }
+                }
+                s.run(BLOCK * 2);
+                wakes(&mut s, false)
+            });
+        }
+    }
+
+    for (groups, size) in [(8u128, 8u128), (40, 48), (100, 100)] {
+        let mut ws = scaled_workspace(5);
+        let mut second = ws.cue_lists[0].clone();
+        let held = (0..groups).map(|g| {
+            let children = (0..size)
+                .map(|i| cue(1_000_000 + g * size + i, CueKind::Wait { duration: 9999.0 }));
+            let (mode, children) = (GroupMode::Timeline, children.collect());
+            cue(920_000 + g, CueKind::Group { mode, children })
+        });
+        (second.id, second.cues) = (list, held.collect());
+        ws.cue_lists.push(second);
+        let acts = (0..groups).flat_map(|g| {
+            let target = Some(id(920_000 + g));
+            [
+                on(930_000 + 2 * g, CueKind::Pause { target }),
+                on(930_001 + 2 * g, CueKind::Start { target }),
+            ]
+        });
+        let mut cues: Vec<_> = acts.collect();
+        let first = Some(id(930_000));
+        cues.push(cue(940_000, CueKind::Start { target: first }));
+        ws.cue_lists[0].cues.splice(0..0, cues);
+        let mut s = show(ws);
+        wakes_within(
+            gates,
+            &format!("a cycle over {groups} groups of {size}"),
+            || {
+                s.transport(TransportAction::ResetAll);
+                s.run(BLOCK * 2);
+                wakes(&mut s, false)
+            },
+        );
+    }
+
+    // More sounds than the mixer plays, each of which ducks all the others.
+    let mut ws = scaled_workspace(1);
+    let sound = (ws.cues()).find(|c| matches!(c.kind, CueKind::Audio { .. }));
+    let sound = sound.expect("a sound").kind.clone();
+    let sounds = (0..1_000).map(|i| {
+        let mut c = cue(950_000 + i, sound.clone());
+        c.duck_others.enabled = true;
+        c
+    });
+    let (mode, children) = (GroupMode::Timeline, sounds.collect());
+    let all = cue(900_001, CueKind::Group { mode, children });
+    ws.cue_lists[0].cues.insert(0, all);
+    let mut s = show(ws);
+    wakes_within(gates, "1,000 sounds that duck the others in one GO", || {
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        wakes(&mut s, false)
+    });
+
+    // A Panic in the middle of a GO of 1,000 cues that pause and resume 64 sounds in turn: until all that
+    // plays is hushed, and until it is carried out.
+    let tone = wav(&dc(48_000 * 20, 0.001));
+    let mut ws = scaled_workspace(1);
+    let children = (0..64).map(|i| audio(960_000 + i, &tone, 0)).collect();
+    let all = cue(900_001, CueKind::Group { mode, children });
+    let target = Some(all.id);
+    let acts = [CueKind::Pause { target }, CueKind::Start { target }];
+    let acts = (0..1_000).zip(acts.iter().cycle());
+    let acts = acts.map(|(i, kind)| on(950_000 + i, kind.clone()));
+    ws.cue_lists[0].cues.splice(0..0, acts);
+    ws.cue_lists[0].cues.push(all);
+    let mut s = show(ws);
+    let (mut hushed, mut over) = (Vec::new(), Vec::new());
+    for _ in 0..RUNS {
+        // The mixer takes its time over all that the GO tells it.
+        s.run(BLOCK * 200);
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        let audition = false;
+        let cue = id(900_001);
+        s.transport(TransportAction::Start { cue, audition });
+        s.run(BLOCK * 8);
+        assert_eq!(s.control().live_voices(), 64);
+        let list = list_id();
+        s.transport(TransportAction::Go { list, audition });
+        assert!(s.control().is_behind());
+        let t = Instant::now();
+        s.transport(TransportAction::Panic);
+        hushed.push(t.elapsed());
+        assert!(s.control().engine().stops_of_all() > 0);
+        while s.control().engine().stops_of_all() > 0 {
+            s.control_mut().tick();
+        }
+        over.push(t.elapsed());
+    }
+    let what = "a Panic in the middle of a GO of 1,000 heavy cues, all hushed";
+    gates.judge_time(what, Gate::time(EDIT_LIMIT), &hushed);
+    let what = "a Panic in the middle of a GO of 1,000 heavy cues, carried out";
+    gates.judge_time(what, Gate::time(GO_WAIT_LIMIT), &over);
+
+    let mut ws = scaled_workspace(1);
+    let mut second = ws.cue_lists[0].clone();
+    (second.id, second.cues) = (list, waits.clone());
+    ws.cue_lists.push(second);
+    let target = Some(list.as_target());
+    let stops = (0..2_000).map(|i| cue(910_000 + i, CueKind::Stop { target }));
+    let (mode, children) = (GroupMode::Timeline, stops.collect());
+    let all = cue(900_001, CueKind::Group { mode, children });
+    ws.cue_lists[0].cues.insert(0, all);
+    let mut s = show(ws);
+    wakes_within(
+        gates,
+        "10,000 run, stopped by 2,000 cues at one moment",
+        || {
+            s.transport(TransportAction::ResetAll);
+            s.run(BLOCK * 2);
+            for cue in waits.iter().map(|c| c.id) {
+                s.transport(TransportAction::Start {
+                    cue,
+                    audition: false,
+                });
+            }
+            let took = wakes(&mut s, false);
+            let engine = s.control().engine();
+            assert!(!engine.has_active_cues(), "a stop was cut");
+            took
+        },
+    );
+
+    let mut ws = scaled_workspace(5);
+    let target = Some(list_id().as_target());
+    let acts = [CueKind::Disarm { target }, CueKind::Arm { target }];
+    let acts = (900_001..).zip(acts).map(|(n, k)| cue(n, k));
+    ws.cue_lists[0].cues.splice(0..0, acts);
+    let mut s = show(ws);
+    let took = [(); RUNS].map(|()| {
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        let t = Instant::now();
+        s.transport(TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        });
+        s.transport(TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        });
+        t.elapsed()
+    });
+    let what = "10,550 cues, a list disarmed by a cue and the next GO";
+    gates.judge_time(what, edit_gate(), &took);
 }
 
 /// How soon Esc stops a show of 4,000 cues of which 1,000 run while the loop is at a console's
@@ -858,8 +1208,7 @@ fn stop_flood_budget(gates: &mut Gates) {
 }
 
 /// Two lists that start each other for ever with no waits, in a show of over 10,000 cues, with every
-/// option a start of a list has: the wake that cuts the round is over within an edit's time, so a GO
-/// beside it is not kept waiting; auditioned, where each GO is a call of its own, within twice that.
+/// option a start of a list has, in the show and auditioned.
 fn list_round_budget(gates: &mut Gates) {
     let mut ws = scaled_workspace(5);
     let (main, second) = (ws.cue_lists[0].id, uuid::Uuid::from_u128(0x2_0000));
@@ -887,19 +1236,28 @@ fn list_round_budget(gates: &mut Gates) {
         s.duck_others.enabled = true;
     }
     let mut s = show(ws);
-    for (audition, gate) in [(false, edit_gate()), (true, Gate::time(EDIT_LIMIT * 2))] {
-        let took = [(); RUNS].map(|()| {
+    for audition in [false, true] {
+        let what = format!("lists that start each other, auditioned {audition}");
+        wakes_within(gates, &what, || {
             s.transport(TransportAction::ResetAll);
             s.run(BLOCK * 2);
-            let list = list_id();
-            let t = Instant::now();
-            s.transport(TransportAction::Go { list, audition });
-            t.elapsed()
+            wakes(&mut s, audition)
         });
-        let acts = s.control().engine().list_acts().len();
-        assert!(acts > openlab_core::CHAIN_MARGIN, "{acts} starts of lists");
-        let what = format!("lists that start each other {acts} times, auditioned {audition}");
-        gates.judge_time(&what, gate, &took);
+        // It is cut, and only once its cues have come round.
+        let cuts = s.take_outbound().into_iter().filter_map(|m| match m {
+            ServerMessage::Runtime { changes, .. } => Some(changes),
+            _ => None,
+        });
+        let turns = cuts.flatten().find_map(|c| match c {
+            RuntimeChange::Warning {
+                warning: WireWarning::ChainLimit { limit, .. },
+            } => Some(limit),
+            _ => None,
+        });
+        assert!(
+            turns >= Some(openlab_core::FEW_TURNS as u64),
+            "cut after {turns:?}"
+        );
     }
 }
 
@@ -1106,6 +1464,7 @@ fn guest_budget(gates: &mut Gates) {
         fade_out: None,
     };
 
+    const GESTURE: &str = "part of a gesture";
     let mut times = std::collections::BTreeMap::<&str, Vec<Duration>>::new();
     let mut next_id = 0;
     for round in 1..=RUNS {
@@ -1130,10 +1489,14 @@ fn guest_budget(gates: &mut Gates) {
                 }
             }
             s.take_outbound();
-            // A gesture has many parts in a round: a sample is its longest wake.
             let samples = times.entry(what).or_default();
-            samples.resize(round, Duration::ZERO);
-            samples[round - 1] = longest.max(samples[round - 1]);
+            if what == GESTURE {
+                // It has many parts in a round: a sample is its longest wake.
+                samples.resize(round, Duration::ZERO);
+                samples[round - 1] = longest.max(samples[round - 1]);
+            } else {
+                samples.push(longest);
+            }
         };
         let undo: &dyn Fn(RequestId) -> ClientMessage = &|id| ClientMessage::Undo { id };
         let ws = s.control().workspace().clone();
@@ -1161,7 +1524,7 @@ fn guest_budget(gates: &mut Gates) {
                 runs: Vec::new(),
             };
             let part = Command::BatchSet { ids, property };
-            send(&mut s, "part of a gesture", &|id| ClientMessage::Command {
+            send(&mut s, GESTURE, &|id| ClientMessage::Command {
                 id,
                 command: Box::new(part.clone()),
                 coalesce: Some(format!("{round}")),
@@ -1191,7 +1554,6 @@ fn guest_budget(gates: &mut Gates) {
             action: batch(&waits[..90], start),
         });
         let start_all = |s: &mut OfflineShow| {
-            // The rest of a batch over the chain limit is not started.
             for part in waits.chunks(512) {
                 s.run(BLOCK);
                 s.transport(batch(part, start));
@@ -1228,24 +1590,32 @@ fn guest_budget(gates: &mut Gates) {
         assert!(s.control().engine().loaded_count() > 0);
         s.transport(TransportAction::ResetAll);
         s.tick();
-        start_all(&mut s);
-        let release = TransportAction::ListTriggerReleased { list };
-        send(&mut s, "release of a list of 4,096", &|id| {
-            ClientMessage::Transport {
-                id,
-                action: release.clone(),
+        // The dearest two, a wake each: [`STEP_SAMPLES`] of them at least.
+        for _ in 0..STEP_SAMPLES.div_ceil(RUNS) {
+            for (what, action) in [
+                (
+                    "release of a list of 4,096",
+                    TransportAction::ListTriggerReleased { list },
+                ),
+                (
+                    "start of a list that stops 4,096",
+                    TransportAction::StartList { list: keys_id },
+                ),
+            ] {
+                start_all(&mut s);
+                send(&mut s, what, &|id| ClientMessage::Transport {
+                    id,
+                    action: action.clone(),
+                });
+                // None is left running: the start fades out all that were.
+                let running =
+                    |c: &&CueId| s.control().engine().state(**c) == openlab_core::CueState::Running;
+                assert_eq!(waits.iter().find(running), None, "{what}");
+                // The playhead of the list that is started goes back too.
+                s.transport(TransportAction::ResetAll);
+                s.tick();
             }
-        });
-        assert!(!s.control().engine().has_active_cues());
-        start_all(&mut s);
-        send(&mut s, "start of a list that stops 4,096", &|id| {
-            ClientMessage::Transport {
-                id,
-                action: TransportAction::StartList { list: keys_id },
-            }
-        });
-        s.transport(TransportAction::HardStopAll);
-        s.tick();
+        }
         for (what, action) in [
             ("host: stop of 4,096", batch(&waits[..4096], stop)),
             ("host: stop all", TransportAction::StopAll),

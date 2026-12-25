@@ -24,9 +24,29 @@ impl Doc {
 }
 
 impl Control {
+    /// Whether a doc has more to do than one call did ([`CueEngine::is_behind`]).
+    ///
+    /// [`CueEngine::is_behind`]: openlab_core::CueEngine::is_behind
+    pub fn is_behind(&self) -> bool {
+        self.open_docs().any(|doc| doc.model.engine().is_behind())
+    }
+
+    /// [`Self::tick`] until nothing is left for the next, as the loop does before device time has
+    /// moved on by more than a few blocks.
+    pub(super) fn tick_through(&mut self) {
+        self.tick();
+        while self.is_behind() {
+            self.tick();
+        }
+    }
+
     /// How long the loop may wait for the inbox before it must tick again: the shortest wait
     /// any doc asks for ([`Doc::wait`]), at most [`MAX_WAIT`].
     pub fn wait_hint(&self) -> Duration {
+        // What a call left for the next goes on at once, whether or not sample time moves.
+        if self.is_behind() {
+            return Duration::ZERO;
+        }
         // Nothing becomes due by waiting while sample time stands still (no device plays).
         if self.eng.outputs.is_frozen() {
             return MAX_WAIT;

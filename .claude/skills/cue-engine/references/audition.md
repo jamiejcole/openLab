@@ -3,7 +3,7 @@
 A cue tried on outputs of its own (`settings.audition`) while the show runs. Source: `audition.rs`; decisions: skill `qlab-behaviour` Q1720-Q1731, Q1770-Q1779.
 
 ## Two engines
-- The show's `CueEngine` holds a second one for the auditions (`auditions`), with its own runs, previews, fades, levels, ducks, tails, random picks and chain budget. One cue has a run on each side at most.
+- The show's `CueEngine` holds a second one for the auditions (`auditions`), with its own runs, previews, fades, levels, ducks, tails, random picks, queue and count of work. One cue has a run on each side at most.
 - So isolation is by construction: an operation finds only runs of its own engine. An auditioned Stop, Fade, Pause, Reset, duck or "stop others" cannot reach a show cue, nor the other way round, and what a cue starts (continue, follow, group children, Start cue, Devamp's next) plays on its side.
 - `start` and `load` take a `Route` (`Show`, or `Audition(outputs)`) from every caller; an engine refuses the other side's (`takes`).
 - It sleeps while nothing auditions (no model problems held, no work per call) and wakes with the first audition, taking the problems over from the show's. While awake an edit is followed twice.
@@ -23,6 +23,7 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - A cue started in the show, by anything and also when its run is over at once (`started`), ends its audition (`yield_to_show`): 50 ms fade, or at once if it does not sound. Its Audition Preview goes on.
 - A child auditioned on its own while its playlist plays in the show ends alone.
 - What an auditioned cue wants of the show's playheads waits in `Side::asks` until the auditions' part of the call is done (`handle_both`): a GoTo's move, and a Start's GO or a Load on a list, whose cue then begins in a further run of the auditions' engine in the same call. Panic, Stop All, Reset All and a lost device drop the waiting starts and loads (`drop_waiting_starts`), Reset All the moves too.
+  - Pause All pauses what a waiting start then starts, as it does what the call had started already (`hold_waiting_starts`).
 - An auditioned Start of a list is an audition's GO on it if it is armed: none of the list's options, which act on the show (Q1905).
 - Arm, Disarm, Target and GoTo act on the show as usual; an auditioned GoTo and an audition's GO also say who moved the playhead (`playhead_move`), so GO goes to that list as after the show's.
 

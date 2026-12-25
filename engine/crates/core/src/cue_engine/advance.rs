@@ -16,36 +16,19 @@ impl CueEngine {
 
     /// Carries out every deadline up to the horizon, earliest first, each at its own sample.
     pub(super) fn advance(&mut self, cx: &mut Ctx) {
-        // Each step consumes a pending deadline. Deadlines come only from starts (bounded by the
-        // budget), a run's own progress (pre-wait, action end, post-wait) and devamp answers (at
-        // most one per run), so this ends; the guard is a second line of defence against a bug
-        // turning into a hung show.
+        // What the call has no room for stays due (`queue.rs`).
         // Those fading out first: a timed one that ends after them is then over, not fading.
         self.end_panicked_previews(false, cx);
         self.end_timed_previews(cx);
         self.end_tails(cx);
-        let mut steps = 0usize;
         while let Some((cue, at)) = self.earliest_due(cx.horizon) {
-            // A Network cue's next message starts nothing and moves its run on by one message,
-            // of which a call holds at most the lookahead's worth: not a step of the guard.
+            if self.call_is_full(cx) {
+                break;
+            }
             if self.sends_on(cue, at) {
                 self.send_next(cue, cx);
                 continue;
             }
-            // Read each round: a stale limit can be raised while this runs (`budget_left`).
-            let guard = self
-                .slots
-                .len()
-                .saturating_add(cx.limit)
-                .saturating_add(1)
-                .saturating_mul(4);
-            if steps >= guard {
-                return cx.warn(EngineWarning::ChainLimit {
-                    cue,
-                    limit: cx.limit,
-                });
-            }
-            steps += 1;
             self.step(cue, at, cx);
             self.drain(cx);
         }
@@ -54,7 +37,7 @@ impl CueEngine {
         self.end_tails(cx);
     }
 
-    fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
+    pub(super) fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
         let next = self.slots.due();
         next.filter(|(at, _)| *at <= horizon)
             .map(|(at, id)| (id, at))
@@ -239,6 +222,7 @@ impl CueEngine {
             self.effective_continue(ws, model)
         };
         let now = cx.now;
+        let loops = super::fade::loops_forever(self, cx.ws, &model.kind);
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -344,8 +328,7 @@ impl CueEngine {
         // A Fade following a looping path goes round until it is stopped: no end. Only a path it
         // can follow on a Video target loops; any other Fade ends after its duration.
         // A Network cue's 2D fade round a looping path is endless too (QLab 5 manual p. 369).
-        let loops = super::fade::loops_forever(cx.ws, &model.kind)
-            || run.net.as_ref().is_some_and(|n| n.is_looped());
+        let loops = loops || run.net.as_ref().is_some_and(|n| n.is_looped());
         run.phase = Phase::Action {
             start: at,
             end: match act {

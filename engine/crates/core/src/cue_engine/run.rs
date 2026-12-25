@@ -28,6 +28,13 @@ pub(super) enum Slot {
     Lost(Lost),
 }
 
+impl Slot {
+    pub fn can_be_paused(&self) -> bool {
+        matches!(self, Self::Active(run)
+            if run.paused_at.is_none() && run.stop_end.is_none() && !run.is_group_stopping())
+    }
+}
+
 /// Where a cue stood when its device was lost (`Slot::Lost`): the timer that was counting
 /// (its action, or its pre-wait or post-wait) with its elapsed time and what was left, in
 /// samples, shown frozen until the mark is cleared.

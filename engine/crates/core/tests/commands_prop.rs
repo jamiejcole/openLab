@@ -2320,8 +2320,8 @@ proptest! {
     /// (`model_changed`) has: the same actions on every call (playhead moves and group visits
     /// included), the same playheads, broken cues and group warnings, and its bookkeeping
     /// equals a from-scratch rebuild. Some edits come two or more to a call, as
-    /// footprints the engine adds up. Following footprints never walks the whole show for the
-    /// chain limit, the playheads or the cues present.
+    /// footprints the engine adds up. Following footprints never walks the whole show for
+    /// the playheads or the cues present.
     #[test]
     fn incremental_problems_equal_a_full_rebuild(sequence in picks(80)) {
         let config = EngineConfig::new(48_000, 0, 1).unwrap();

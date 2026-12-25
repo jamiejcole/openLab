@@ -9,7 +9,7 @@ use crate::model::{CueId, CueListId, Workspace};
 use super::audition::Route;
 use super::playhead::{self, Playhead};
 use super::types::{Action, EngineWarning, GoIgnoredReason, HeadPut, HeadSeen};
-use super::{Ctx, CueEngine, PlayheadMove};
+use super::{Ctx, CueEngine};
 
 impl CueEngine {
     // ----- GO and playheads -----
@@ -25,9 +25,10 @@ impl CueEngine {
         if let Err(reason) = self.go_on(list, cx.now, route, cx) {
             return ignored(reason, cx);
         }
-        self.last_go = Some(cx.now);
+        self.last_go = Some(self.pressed(cx));
+        let pressed = self.last_go;
         if let Some(playhead) = self.playheads.get_mut(&list) {
-            playhead.last_go = Some(cx.now);
+            playhead.last_go = pressed;
         }
         self.begin_go_protection(cx);
     }
@@ -39,7 +40,7 @@ impl CueEngine {
         if interval == 0 {
             return;
         }
-        self.go_protect_until = Some(cx.now.saturating_add(interval));
+        self.go_protect_until = Some(self.pressed(cx).saturating_add(interval));
         cx.out.push(Action::GoProtection { active: true });
     }
 
@@ -59,8 +60,9 @@ impl CueEngine {
     /// (device restart) never blocks GO.
     fn double_go(&self, list: CueListId, cx: &Ctx) -> bool {
         let interval = cx.secs(cx.ws.settings.min_go_interval, &self.config);
+        let now = self.pressed(cx);
         self.last_go
-            .is_some_and(|last| cx.now >= last && cx.now - last < interval)
+            .is_some_and(|last| now >= last && now - last < interval)
             || self.list_double_go(list, cx)
     }
 
@@ -85,7 +87,7 @@ impl CueEngine {
                 reason: GoIgnoredReason::DoubleGo,
             });
         }
-        self.moved_by.insert(list, PlayheadMove::Operator);
+        self.moved_by.insert(list, self.mover());
         self.move_playhead(list, Some(cue), cx);
         self.go(list, route, cx);
     }
@@ -185,10 +187,11 @@ impl CueEngine {
         else {
             return cx.warn(EngineWarning::UnknownList { list });
         };
+        let mover = self.mover();
         if let Some(playhead) = self.playheads.get_mut(&list)
             && step(playhead, cues)
         {
-            self.moved_by.insert(list, PlayheadMove::Operator);
+            self.moved_by.insert(list, mover);
             self.playhead_changed(list, cx);
             self.forget_continues(cx.ws, list, None);
         }
@@ -240,7 +243,7 @@ impl CueEngine {
         {
             return cx.warn(EngineWarning::NotInList { list, cue: id });
         }
-        self.moved_by.insert(list, PlayheadMove::Operator);
+        self.moved_by.insert(list, self.mover());
         self.move_playhead(list, cue, cx);
     }
 
@@ -257,7 +260,7 @@ impl CueEngine {
         let numbered = |c: &&Cue| c.number.as_deref() == Some(number.as_str());
         match playhead::position_cues(cues).into_iter().find(numbered) {
             Some(cue) => {
-                self.moved_by.insert(list, PlayheadMove::Operator);
+                self.moved_by.insert(list, self.mover());
                 self.move_playhead(list, Some(cue.id), cx);
             }
             None => cx.warn(EngineWarning::NumberNotFound { list, number }),

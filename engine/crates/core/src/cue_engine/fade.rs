@@ -13,7 +13,6 @@ use crate::cue::{Cue, CueKind, TargetType};
 use crate::fade_curve::{AudioDomain, RampCurve};
 use crate::fade_path::{FadePath, PathAxis, PathRamp};
 use crate::model::{CueId, Target, Workspace};
-use crate::tree;
 use crate::video_geometry::{FadeGeometry, Orientation, PictureParam, Turn, VideoGeometry};
 
 use super::effects::effect_moves;
@@ -144,13 +143,14 @@ impl CueEngine {
                 | CueKind::Video { .. }
                 | CueKind::Text { .. } => vec![model],
                 // A group fades the cues with sound inside it (any depth) that are playing now.
-                CueKind::Group { .. } => tree::descendants(model.children())
+                CueKind::Group { .. } => (self.members(aimed_at, ws).into_iter())
+                    .filter_map(|id| self.cue_in(ws, id))
                     .filter(|c| c.kind.levels().is_some())
                     .collect(),
                 _ => return cx.warn(EngineWarning::TargetWrongKind { cue, target }),
             },
             // As a list does.
-            Target::List(list) => (self.running_in(cue, list.id, ws).into_iter())
+            Target::List(_) => (self.members(aimed_at, ws).into_iter())
                 .filter_map(|id| self.cue_in(ws, id))
                 .filter(|c| c.kind.levels().is_some())
                 .collect(),
@@ -443,7 +443,7 @@ impl CueEngine {
         if let Some(target) = fade.stop_target {
             let aimed_at = self.target_in(cx.ws, target);
             self.as_of(at, cx, |e, cx| match aimed_at {
-                Some(Target::List(list)) => e.stop_list(cue, list.id, cx),
+                Some(Target::List(list)) => e.stop_list(cue, list, cx),
                 _ => e.stop_tree(target, StopHow::Ring, cx),
             });
         }
@@ -722,10 +722,10 @@ impl CueEngine {
 
 /// Whether a cue of `kind` is a Fade that goes round its path until stopped: a looping path it
 /// can follow, aimed at a Video cue (no other target follows a path).
-pub(super) fn loops_forever(ws: &Workspace, kind: &CueKind) -> bool {
+pub(super) fn loops_forever(engine: &CueEngine, ws: &Workspace, kind: &CueKind) -> bool {
     matches!(kind, CueKind::Fade { path, target: Some(target), .. }
         if path.loops()
-            && matches!(ws.find_cue(*target).map(|c| &c.kind), Some(CueKind::Video { .. } | CueKind::Text { .. })))
+            && matches!(engine.cue_in(ws, *target).map(|c| &c.kind), Some(CueKind::Video { .. } | CueKind::Text { .. })))
 }
 
 /// One value of a picture a Fade moves: from `from` to `to`, about `turn` (a `Rotation`) or

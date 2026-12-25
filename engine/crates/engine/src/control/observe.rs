@@ -765,10 +765,14 @@ impl DocCx<'_> {
                 .get("list")
                 .and_then(|l| serde_json::from_value::<CueListId>(l.clone()).ok())
                 .and_then(|list| self.doc.model.engine().playhead(list));
+            // One that waits its turn acts on the cue that stands by then.
+            let waits = self.doc.model.engine().is_behind();
             let message = match at {
+                _ if waits => "GO, after what is still starting".to_owned(),
                 Some(cue) => format!("GO: {}", self.cue_label(cue)),
                 None => "GO: nothing at the playhead".to_owned(),
             };
+            let at = at.filter(|_| !waits);
             self.record(LogKind::Go, LogLevel::Info, message, at, None);
         } else if let TransportAction::StartList { list } = action {
             self.observe_list_start(*list);
@@ -787,7 +791,12 @@ impl DocCx<'_> {
         let found = (self.doc.model.ws().cue_lists.iter()).find(|l| l.id == list);
         let (armed, cart) = found.map_or((true, false), |l| (l.settings.armed, l.is_cart()));
         let at = self.doc.model.engine().playhead(list);
+        let waits = self.doc.model.engine().is_behind();
         let (level, message) = match at {
+            _ if waits => (
+                LogLevel::Info,
+                format!("{label} is started, after what is still starting"),
+            ),
             _ if !armed => (
                 LogLevel::Warn,
                 format!("{label} is disarmed; it does not start"),
@@ -802,15 +811,24 @@ impl DocCx<'_> {
                 format!("GO on {label}: nothing at the playhead"),
             ),
         };
-        self.record(LogKind::Go, level, message, at.filter(|_| armed), None);
+        self.record(
+            LogKind::Go,
+            level,
+            message,
+            at.filter(|_| armed && !waits),
+            None,
+        );
     }
 
     /// What cues of the last call did to the lists they start or load.
     pub(super) fn observe_list_acts(&mut self) {
         for act in self.doc.model.engine().list_acts().to_vec() {
             // A GO there by a cue makes up for the list's time of day, as any other start of it, also
-            // when what it started is over at once; an audition does not.
+            // when what it started is over at once or the cue standing by is skipped; an audition does not.
             if let ListActCame::Go {
+                audition: false, ..
+            }
+            | ListActCame::Skipped {
                 audition: false, ..
             } = act.came
             {
@@ -821,6 +839,14 @@ impl DocCx<'_> {
                 ListActCame::Go { cue, .. } => (
                     LogLevel::Info,
                     format!("GO on {label}: {}", self.cue_label(cue)),
+                    Some(cue),
+                ),
+                ListActCame::Skipped { cue, .. } => (
+                    LogLevel::Info,
+                    format!(
+                        "{label} stood on {}, which is disarmed and skipped; nothing starts",
+                        self.cue_label(cue)
+                    ),
                     Some(cue),
                 ),
                 ListActCame::NothingStandingBy => (
@@ -851,10 +877,9 @@ impl DocCx<'_> {
         }
     }
 
-    /// Says so when a start of a cart left cues of it unloaded.
-    pub(super) fn observe_cart_load(&mut self, list: CueListId) {
-        let left = self.doc.model.engine().cart_cues_not_loaded();
-        if left > 0 {
+    /// Says so when the cart started in the last call left cues of it unloaded.
+    pub(super) fn observe_cart_load(&mut self) {
+        if let Some((list, left)) = self.doc.model.engine().cart_cues_not_loaded() {
             let message = format!(
                 "{}: {left} of its cues were not loaded, {NO_CART_ROOM}",
                 self.list_label(list)

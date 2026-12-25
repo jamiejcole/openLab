@@ -812,7 +812,7 @@ impl<D: Driver> Soak<D> {
             }
             3 => {
                 // Not the cues of the GoTo loop: a disarmed cue in an endless chain makes the
-                // chain spin without time passing, and the engine's chain limit rightly warns.
+                // chain spin without time passing, and the engine rightly cuts it and warns.
                 let cue = id(self.rng.pick(&DISARMABLE));
                 let value = self.rng.chance(70);
                 self.property(cue, CueProperty::Armed { value });

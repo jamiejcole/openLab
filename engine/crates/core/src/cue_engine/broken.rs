@@ -651,12 +651,12 @@ impl CueEngine {
             return false;
         }
         let ws = cx.ws;
-        let fresh = ws
-            .find_cue(cue)
+        let fresh = self
+            .cue_in(ws, cue)
             .and_then(|c| {
                 facts_of(
                     c,
-                    |t| ws.target(t),
+                    |t| self.target_in(ws, t),
                     |p| {
                         ws.patches
                             .iter()

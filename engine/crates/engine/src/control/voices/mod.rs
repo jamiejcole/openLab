@@ -19,7 +19,7 @@
 //! sound). The other frame counts of its commands are converted where commands are routed to
 //! the device.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -81,6 +81,18 @@ pub struct Effects {
     pub hand_overs: Vec<(RunId, HandOver)>,
 }
 
+impl Effects {
+    /// Dates no command before `now`: what was worked out late falls together.
+    pub fn not_before(&mut self, now: SampleTime) {
+        for (at, _) in &mut self.commands {
+            *at = now.max(*at);
+        }
+        for (at, _) in &mut self.chains {
+            *at = now.max(*at);
+        }
+    }
+}
+
 /// What became of a Video cue's sound handed its picture's edited plan on a swap sample (the
 /// sample is the hand-over's, so news of one replaced since is told apart).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -129,6 +141,17 @@ pub struct Env<'a> {
     /// While the primary device is away: the sample its mixer renders first when it is back.
     /// Stops of the voices on it are dated there (see [`Voices::stop_date`]).
     pub floor: Option<SampleTime>,
+}
+
+impl Env<'_> {
+    /// `at`, or the soonest sample there is for what the engine worked out late. While the primary
+    /// device is away, its commands are dated on `floor` instead.
+    fn soonest(&self, at: SampleTime) -> SampleTime {
+        match self.floor {
+            None => at.max(self.now),
+            Some(_) => at,
+        }
+    }
 }
 
 /// Whether the cue engine still holds a run of a cue: a show run that is not broken, or the
@@ -889,6 +912,10 @@ pub struct Voices {
     auditions: bool,
     /// Runs a hush has reached: a voice they get is not heard ([`Voices::hush`]).
     hushed: BTreeSet<RunId>,
+    /// See [`Voices::hush_starts`].
+    starts_hushed: bool,
+    /// See [`Voices::hush_starts_of`].
+    starts_covered: VecDeque<(u64, Arc<hush::Cover>)>,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1089,7 +1116,7 @@ pub(super) use chains::{
     ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
 };
 pub(super) use end_time::{Planned, new_end};
-pub(super) use hush::Hush;
+pub(super) use hush::{Cover, Hush};
 pub(super) use replan::replanned;
 
 impl VoiceRec {

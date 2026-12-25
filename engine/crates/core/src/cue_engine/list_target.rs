@@ -5,9 +5,7 @@
 //! acts on, and a Stop, Pause or Reset acts on all that runs in it, but not on the acting cue
 //! itself. A Fade of a list is one of a Group (`fade.rs`).
 //!
-//! Lists can start each other for ever, and a GO reads its list, so beside the cues a call starts
-//! the lists it starts or loads this way are counted too: at most [`CHAIN_MARGIN`] and one for each list of
-//! the show, at one sample. That bounds the work of a cycle, not only its starts.
+//! Lists that start each other for ever are cut as any cycle is (`queue.rs`).
 
 use std::collections::BTreeSet;
 
@@ -18,10 +16,11 @@ use crate::model::{CueId, CueList, CueListId, Workspace};
 use super::audition::Route;
 use super::list_start::MAX_CART_LOADS;
 use super::operations::StopHow;
+use super::repeats::Act;
 use super::run::Slot;
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, GoIgnoredReason};
-use super::{CHAIN_MARGIN, Ctx, CueEngine};
+use super::{Ctx, CueEngine};
 
 /// What a cue that starts or loads a list did to it, for the show log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +35,9 @@ pub struct ListAct {
 pub enum ListActCame {
     /// A GO on the list: what stood by there started, in the show or as an `audition`.
     Go { cue: CueId, audition: bool },
+    /// The cue that stood by is skipped while it is disarmed: the playhead moved on from it, and
+    /// nothing started.
+    Skipped { cue: CueId, audition: bool },
     /// Nothing stands by in the list.
     NothingStandingBy,
     /// The list is disarmed, so it does not start.
@@ -49,7 +51,7 @@ pub enum ListActCame {
 /// How many cues a cart may still load, as the binary last counted it.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct CartRoom {
-    room: usize,
+    pub(super) room: usize,
     /// How many cues stood loaded then, and how many carts have loaded since.
     loaded: usize,
     by_carts: usize,
@@ -75,12 +77,14 @@ pub(super) enum Ask {
         list: CueListId,
         cue: Option<CueId>,
     },
-    /// Start cue `by` GOes on `list` on sample `at`; what starts plays on `outputs`.
+    /// Start cue `by` GOes on `list` on sample `at`; what starts plays on `outputs`, and is paused
+    /// at once if a Pause All came after the Start in the call.
     Go {
         by: CueId,
         list: CueListId,
         at: SampleTime,
         outputs: AuditionOutputs,
+        paused: bool,
     },
     /// A Load cue loads what stands by in `list`, to `time`.
     Load {
@@ -105,19 +109,20 @@ impl CueEngine {
             CueKind::Disarm { .. } => self.set_list_armed(list, false, cx),
             CueKind::Stop { .. } => {
                 self.warn_list_in_show(by.id, list.id, cx);
-                self.as_of(at, cx, |e, cx| e.stop_list(by.id, list.id, cx));
+                self.as_of(at, cx, |e, cx| e.stop_list(by.id, list, cx));
             }
             CueKind::Pause { .. } => {
                 self.warn_list_in_show(by.id, list.id, cx);
                 self.as_of(at, cx, |e, cx| {
-                    for cue in e.running_in(by.id, list.id, cx.ws) {
+                    for cue in e.running_in(Act::Pause, by.id, list, cx.ws) {
                         e.pause_one(cue, cx);
                     }
+                    e.act_done(Act::Pause, list.id.as_target());
                 });
             }
             CueKind::Reset { .. } => {
                 self.warn_list_in_show(by.id, list.id, cx);
-                self.as_of(at, cx, |e, cx| e.reset_list(by.id, list.id, cx));
+                self.as_of(at, cx, |e, cx| e.reset_list(by.id, list, cx));
             }
             // A problem of the cue, so only here when the problems are out of date (`control`).
             _ => cx.warn(EngineWarning::TargetWrongKind {
@@ -128,40 +133,60 @@ impl CueEngine {
     }
 
     /// Stops all that runs in the list; its loaded cues stay loaded and its playhead where it is.
-    pub(super) fn stop_list(&mut self, by: CueId, list: CueListId, cx: &mut Ctx) {
+    pub(super) fn stop_list(&mut self, by: CueId, list: &CueList, cx: &mut Ctx) {
+        let running = self.running_in(Act::Stop, by, list, cx.ws);
         self.with_ducks_held(cx, |e, cx| {
             // Children before their groups.
-            for cue in e.running_in(by, list, cx.ws).into_iter().rev() {
+            for cue in running.into_iter().rev() {
                 e.stop_one(cue, StopHow::Ring, cx);
             }
         });
+        self.act_done(Act::Stop, list.id.as_target());
     }
 
     /// Resets every cue of the list, as a Reset of each does; its playhead stays.
-    fn reset_list(&mut self, by: CueId, list: CueListId, cx: &mut Ctx) {
-        let mut held: BTreeSet<CueId> = self.slots.keys().copied().collect();
-        held.extend(&self.continued);
-        held.extend(self.ended_ahead.keys());
-        if self.side.is_none() {
-            held.extend(&self.played);
-            held.extend(self.temp_targets.keys());
-        }
-        for cue in self.of_list(by, list, held, cx.ws).into_iter().rev() {
+    fn reset_list(&mut self, by: CueId, list: &CueList, cx: &mut Ctx) {
+        let held = match self.act_again(Act::Reset, list.id.as_target(), Some(by), cx.ws) {
+            Some(changed) => changed,
+            None => {
+                let mut held = self.runs_near(list);
+                self.slots
+                    .look(held.len().saturating_add(self.played.len()));
+                held.extend(&self.continued);
+                held.extend(self.ended_ahead.keys());
+                if self.side.is_none() {
+                    held.extend(&self.played);
+                    held.extend(self.temp_targets.keys());
+                }
+                held
+            }
+        };
+        for cue in self.of_list(by, list.id, held, cx.ws).into_iter().rev() {
             self.reset_one(cue, cx);
             self.forget_start(cue, cx);
         }
+        self.act_done(Act::Reset, list.id.as_target());
         let rings: BTreeSet<CueId> = self.tails.values().map(|t| t.cue).collect();
-        let rings = self.cues_of(list, rings, cx.ws);
+        let rings = self.cues_of(list.id, rings, cx.ws);
         self.silence_tails(|_, t| rings.contains(&t.cue), None, cx);
     }
 
-    /// The cues with a run in `list`, groups before their children, without the acting cue `by`
-    /// ([`Self::spared`]).
-    pub(super) fn running_in(&self, by: CueId, list: CueListId, ws: &Workspace) -> Vec<CueId> {
-        let running = (self.slots.iter())
-            .filter(|(_, slot)| !matches!(slot, Slot::Loaded(_) | Slot::Broken(_)))
-            .map(|(cue, _)| *cue);
-        self.of_list(by, list, running.collect(), ws)
+    /// The cues with a run in `list` for an `act` on it by cue `by` to look at, groups before their
+    /// children, without `by` ([`Self::spared`]).
+    fn running_in(&mut self, act: Act, by: CueId, list: &CueList, ws: &Workspace) -> Vec<CueId> {
+        let mut look = match self.act_again(act, list.id.as_target(), Some(by), ws) {
+            Some(changed) => changed,
+            None => {
+                let near = self.runs_near(list);
+                self.slots.look(near.len());
+                near
+            }
+        };
+        look.retain(|cue| {
+            let slot = self.slots.get(cue);
+            slot.is_some_and(|s| !matches!(s, Slot::Loaded(_) | Slot::Broken(_)))
+        });
+        self.of_list(by, list.id, look, ws)
     }
 
     /// Those of `cues` that are in `list`, groups before their children, without the acting cue.
@@ -206,27 +231,8 @@ impl CueEngine {
         (!groups.unwrap_or_default().iter().any(|g| self.busy(*g))).then_some(by)
     }
 
-    /// Counts a start or load of a list by cue `by`; `false` (and a warning): the sample has had all
-    /// it may have, so this one is dropped, and a cycle of lists with it.
-    fn may_start_list(&mut self, by: CueId, cx: &mut Ctx) -> bool {
-        let done = match self.list_starts {
-            (sample, n) if sample == cx.now => n,
-            _ => 0,
-        };
-        let limit = cx.ws.cue_lists.len().saturating_add(CHAIN_MARGIN);
-        if done >= limit {
-            cx.warn(EngineWarning::ChainLimit { cue: by, limit });
-            return false;
-        }
-        self.list_starts = (cx.now, done.saturating_add(1));
-        true
-    }
-
     /// Start cue `by` aimed at `list`: a GO on a list, a load of a cart's cues.
     fn start_list_by(&mut self, by: CueId, list: &CueList, at: SampleTime, cx: &mut Ctx) {
-        if !self.may_start_list(by, cx) {
-            return;
-        }
         if let Route::Audition(outputs) = self.route_of(by) {
             // The GO of the show's playhead, without the options a start of the list has: they act
             // on the show.
@@ -240,6 +246,7 @@ impl CueEngine {
                     list: list.id,
                     at,
                     outputs,
+                    paused: false,
                 });
             }
             return;
@@ -259,9 +266,6 @@ impl CueEngine {
     /// Load cue `by` aimed at `list`: what a GO there would start is loaded to `time`, each cue of
     /// a cart to that time.
     fn load_list(&mut self, by: CueId, list: &CueList, time: f64, at: SampleTime, cx: &mut Ctx) {
-        if !self.may_start_list(by, cx) {
-            return;
-        }
         if list.is_cart() {
             return self.load_cart_by(by, list, time, at, cx);
         }
@@ -373,7 +377,12 @@ impl CueEngine {
 
     /// What cues that start or load lists did to them in the last call, in order.
     pub fn list_acts(&self) -> &[ListAct] {
-        &self.list_acts
+        // Told with the moment they are of.
+        if self.worked_out {
+            &self.list_acts
+        } else {
+            &[]
+        }
     }
 
     pub(super) fn note_act(&mut self, by: CueId, list: CueListId, came: ListActCame) {
@@ -416,12 +425,12 @@ impl CueEngine {
         let (stops, ducks) = (settings.fade_and_stop_others, settings.duck_others);
         // Nothing else is touched for a start that starts nothing.
         let plays = (stops.enabled || ducks.enabled)
-            && (self.playhead(list.id)).is_some_and(|c| self.go_plays(c, cx))
-            && self.budget_left(cx);
+            && (self.playhead(list.id)).is_some_and(|c| self.go_plays(c, cx));
         if plays && stops.enabled {
             self.as_of(at, cx, |e, cx| e.stop_other_lists(by, list, cx));
         }
-        let stood = self.playhead(list.id);
+        let stood = self.stood_by(list.id, false, cx.ws);
+        let pressed = self.pressed(cx);
         match (self.go_on(list.id, at, Route::Show, cx), by) {
             (Err(reason), None) => {
                 return cx.out.push(Action::GoIgnored {
@@ -429,24 +438,19 @@ impl CueEngine {
                     reason,
                 });
             }
-            (Err(GoIgnoredReason::ChainLimit), Some(cue)) => {
-                return cx.warn(EngineWarning::ChainLimit {
-                    cue,
-                    limit: cx.limit,
-                });
-            }
+            // Told already.
+            (Err(GoIgnoredReason::ChainLimit), Some(_)) => return,
             (Err(_), Some(by)) => {
                 return self.note_act(by, list.id, ListActCame::NothingStandingBy);
             }
             (Ok(()), None) => {
                 if let Some(playhead) = self.playheads.get_mut(&list.id) {
-                    playhead.last_go = Some(cx.now);
+                    playhead.last_go = Some(pressed);
                 }
             }
             (Ok(()), Some(by)) => {
-                if let Some(cue) = stood {
-                    let audition = false;
-                    self.note_act(by, list.id, ListActCame::Go { cue, audition });
+                if let Some(came) = stood {
+                    self.note_act(by, list.id, came);
                 }
             }
         }
@@ -455,11 +459,30 @@ impl CueEngine {
         }
     }
 
+    /// What a GO on `list` (in the show or as an `audition`) comes to if it is made, by the cue at the
+    /// playhead.
+    fn stood_by(&self, list: CueListId, audition: bool, ws: &Workspace) -> Option<ListActCame> {
+        let cue = self.playhead(list)?;
+        let skipped = self.cue_in(ws, cue).is_some_and(|c| self.is_skipped(c));
+        Some(if skipped {
+            ListActCame::Skipped { cue, audition }
+        } else {
+            ListActCame::Go { cue, audition }
+        })
+    }
+
     /// Says that auditioned cue `by` leaves a cue of `list` playing in the show.
-    pub(super) fn warn_list_in_show(&self, by: CueId, list: CueListId, cx: &mut Ctx) {
+    pub(super) fn warn_list_in_show(&mut self, by: CueId, list: CueListId, cx: &mut Ctx) {
         let Some(side) = &self.side else { return };
-        let playing = self.of_list(by, list, side.in_show().clone(), cx.ws);
-        if let Some(cue) = playing.first().copied() {
+        if side.in_show().is_empty() {
+            return;
+        }
+        let playing = self.first_in_show(list.as_target(), |e| {
+            let playing = e.side.as_ref().map(|s| s.in_show().clone());
+            let playing = e.of_list(by, list, playing.unwrap_or_default(), cx.ws);
+            playing.first().copied()
+        });
+        if let Some(cue) = playing {
             let by = Some(by);
             cx.warn(EngineWarning::AuditionInShow { cue, by });
         }
@@ -478,16 +501,19 @@ impl CueEngine {
                 list,
                 at,
                 outputs,
+                paused,
             } => {
+                let stood = self.stood_by(list, true, cx.ws);
                 let went = self.go_on(list, at, Route::Audition(outputs), cx);
                 let Some(cue) = self.begun.take().filter(|_| went.is_ok()) else {
                     match went {
-                        Err(GoIgnoredReason::ChainLimit) => cx.warn(EngineWarning::ChainLimit {
-                            cue: by,
-                            limit: self.limit,
-                        }),
                         // The playhead stood on a skipped cue and has moved on, as on any GO.
-                        Ok(()) => {}
+                        Ok(()) => {
+                            if let Some(came) = stood {
+                                self.note_act(by, list, came);
+                            }
+                        }
+                        Err(GoIgnoredReason::ChainLimit) => {}
                         Err(_) => self.note_act(by, list, ListActCame::NothingStandingBy),
                     }
                     return None;
@@ -499,6 +525,7 @@ impl CueEngine {
                     at,
                     outputs,
                     load: None,
+                    paused,
                 })
             }
             Ask::Load {
@@ -517,6 +544,7 @@ impl CueEngine {
                     at,
                     outputs,
                     load: Some(time),
+                    paused: false,
                 })
             }
         }
@@ -529,10 +557,19 @@ impl CueEngine {
             at,
             outputs,
             load,
+            paused,
         } = begin;
         let route = Route::Audition(outputs);
         match load {
-            None => self.start(cue, at, route, cx),
+            None => {
+                self.start(cue, at, route, cx);
+                if paused {
+                    // As a cue the Start itself had started: what is due now is under way.
+                    self.drain(cx);
+                    self.advance(cx);
+                    self.pause_all(cx);
+                }
+            }
             Some(time) => {
                 let time = self.load_time(cue, time, cx);
                 self.as_of(at, cx, |e, cx| e.load_tree(cue, time, true, route, cx));
@@ -551,4 +588,5 @@ pub(super) struct Begin {
     at: SampleTime,
     outputs: AuditionOutputs,
     load: Option<f64>,
+    paused: bool,
 }

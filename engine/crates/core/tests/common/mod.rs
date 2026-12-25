@@ -345,7 +345,8 @@ pub fn show_text(workspace: &Workspace) -> String {
 }
 
 /// Calls `handle` as the binary must: `model_changed` before the first call
-/// after any change to the workspace. Checks that the engine never caught an unsignalled change.
+/// after any change to the workspace, and again at once while something waits for its turn. Checks
+/// that the engine never caught an unsignalled change.
 pub fn handle_as_binary(
     engine: &mut CueEngine,
     ws: &Workspace,
@@ -357,8 +358,27 @@ pub fn handle_as_binary(
         engine.model_changed();
         *last = Some(ws.clone());
     }
-    let out = engine.handle(ws, input, now);
+    let out = handle_all(engine, ws, input, now);
     assert_eq!(engine.unsignalled_model_changes(), 0);
+    out
+}
+
+/// `handle`, and again at once while something waits for its turn, as the binary does.
+pub fn handle_all(
+    engine: &mut CueEngine,
+    ws: &Workspace,
+    input: Input,
+    now: SampleTime,
+) -> Vec<Action> {
+    let mut out = engine.handle(ws, input, now);
+    while engine.is_behind() {
+        out.extend(engine.handle(ws, Input::Tick, now));
+        assert!(
+            out.len() < 4 * CHAIN_WORK,
+            "a cycle goes on: {:?}",
+            out.get(out.len() - 24..)
+        );
+    }
     out
 }
 

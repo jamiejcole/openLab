@@ -11,6 +11,7 @@ use crate::model::{CueId, Workspace};
 
 use super::list_target::Ask;
 use super::operations::StopHow;
+use super::repeats::Act;
 use super::run::{Phase, Run, Slot, Voice};
 use super::tails::Tail;
 use super::time::{SampleTime, seconds_to_samples};
@@ -29,12 +30,21 @@ impl CueEngine {
         }
     }
 
+    /// Everything is paused (or resumed): so is what those lists start, once they do.
+    fn hold_waiting_starts(&mut self, on: bool) {
+        for ask in self.side.iter_mut().flat_map(|side| &mut side.asks) {
+            if let Ask::Go { paused, .. } = ask {
+                *paused = on;
+            }
+        }
+    }
+
     /// The cues that have a runtime, top-level cue by top-level cue in workspace order: each one's
     /// tree depth-first (a group before its children), or, `children_first`, that backwards. Each
     /// id once. Walks the model itself, so even a group whose id is duplicated (an invalid
     /// workspace) has its children reached; the cues at rest cost it a look each and no more, as a
     /// show has thousands of them.
-    fn under_way(&self, children_first: bool, cx: &Ctx) -> Vec<CueId> {
+    pub(super) fn under_way(&self, children_first: bool, cx: &Ctx) -> Vec<CueId> {
         let mut left: HashSet<CueId> = self.slots.keys().copied().collect();
         let mut out = Vec::with_capacity(left.len());
         for top in cx.ws.cue_lists.iter().flat_map(|list| &list.cues) {
@@ -185,6 +195,13 @@ impl CueEngine {
     /// fading out that ends sooner keeps its fade); a group in its action whose children are
     /// fading out waits for them; anything else stops at once.
     fn panic_one(&mut self, cue: CueId, end: SampleTime, cx: &mut Ctx) {
+        // Fading out in this panic already: looked at first, so it does not count as changed
+        // (`repeats.rs`).
+        if matches!(self.slots.get(&cue), Some(Slot::Active(r))
+            if r.panicked && r.group.is_none() && r.stop_end.is_some_and(|e| e <= end))
+        {
+            return;
+        }
         let before = self.state(cue);
         let now = cx.now;
         let rate = self.config.sample_rate().get();
@@ -332,20 +349,23 @@ impl CueEngine {
             return self.stop_tree(cue, StopHow::Cut, cx);
         }
         let end = cx.now.saturating_add(frames);
+        let inside = self.inside_for(Act::Panic, cue, cx);
         self.with_ducks_held(cx, |e, cx| {
-            for id in e.inside(cue, cx).into_iter().rev() {
+            for id in inside.into_iter().rev() {
                 if e.slots.contains_key(&id) {
                     e.panic_one(id, end, cx);
                 }
             }
             e.panic_one(cue, end, cx);
         });
+        self.act_done(Act::Panic, cue);
         self.silence_tree(cue, Some(end), cx);
     }
 
     /// Pause All: pauses every active cue, groups before their children (as Pause does), and
     /// every preview (QLab check V4).
     pub(super) fn pause_all(&mut self, cx: &mut Ctx) {
+        self.hold_waiting_starts(true);
         // With nothing left to pause (asked for again) the walk of every cue is skipped.
         let plays = |slot: &Slot| matches!(slot, Slot::Active(run) if run.paused_at.is_none());
         if self.slots.values().any(plays) {
@@ -359,6 +379,7 @@ impl CueEngine {
     /// Resume All: resumes every paused cue, however it was paused (QLab), outermost first so a
     /// group resumes with its children.
     pub(super) fn resume_all(&mut self, cx: &mut Ctx) {
+        self.hold_waiting_starts(false);
         for cue in self.under_way(false, cx) {
             // A group resumed earlier in this loop has already resumed this one.
             let paused = self

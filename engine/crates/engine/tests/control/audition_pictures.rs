@@ -948,6 +948,55 @@ fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
     }
 }
 
+/// A stop of everything in the middle of a GO that takes many calls takes the picture there is from sight
+/// at once; the one the GO still starts never comes up, and one started after the stop does.
+#[test]
+fn a_picture_that_a_stopped_go_still_starts_is_never_seen() {
+    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    for stop in [Panic, StopAll, HardStopAll, ResetAll] {
+        let starts = |n: u128, next| {
+            let target = Some(id(next));
+            cue(n, CueKind::Start { target })
+        };
+        let mut with = text(2);
+        with.continue_mode = openlab_core::ContinueMode::AutoContinue;
+        // Two that start each other go on until they are cut.
+        let cues = vec![text(1), with, starts(5, 6), starts(6, 5), text(3)];
+        let mut rig = Rig::window(cues);
+        start(&mut rig.s, 1);
+        rig.s.run(BLOCK);
+        start(&mut rig.s, 2);
+        assert!(rig.s.control().is_behind());
+        rig.act(stop.clone());
+        assert!(rig.s.control().is_behind());
+        rig.written();
+        let first = rig.show.plays()[0].0;
+        let hushed = |rig: &Rig| -> Vec<u64> {
+            let of = |m: &ToStage| match m {
+                ToStage::Hush { picture, .. } => Some(*picture),
+                _ => None,
+            };
+            rig.show.sent().iter().filter_map(of).collect()
+        };
+        assert_eq!(hushed(&rig).first(), Some(&first), "{stop:?}");
+
+        rig.s.run(20 * BLOCK);
+        assert!(!rig.s.control().is_behind());
+        rig.written();
+        let out = hushed(&rig);
+        let seen = |rig: &Rig| -> Vec<u64> {
+            let plays = rig.show.plays().into_iter().map(|p| p.0);
+            plays.filter(|p| !out.contains(p)).collect()
+        };
+        assert_eq!(seen(&rig), [0; 0], "{stop:?}");
+        start(&mut rig.s, 3);
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        assert_eq!(seen(&rig).len(), 1, "{stop:?}");
+        assert_eq!(hushed(&rig), out, "{stop:?}");
+    }
+}
+
 /// The stage host of the auditions ends with the engine, with the last workspace that auditioned
 /// on it, and when it was not used for long; none is left behind.
 #[test]

@@ -93,7 +93,7 @@ use openlab_audio::{
 use openlab_core::protocol::{
     CueProblems, CueStateEntry, DocumentState, ErrorBody, ErrorCode, LogKind, LogLevel, OkBody,
     Outcome, PlayheadEntry, PlaylistNextEntry, Request, RuntimeChange, ServerMessage, Snapshot,
-    WireProblem, WireWarning,
+    TransportAction, WireProblem, WireWarning,
 };
 use openlab_core::{
     CommandError, CueEngine, CueId, DeviceInfo, EngineConfig, EngineConfigError, Histories, Input,
@@ -181,6 +181,8 @@ const FEEDBACK_LIMIT: usize = 4096;
 /// safety net; the cue engine bounds its own chains): with [`FEEDBACK_LIMIT`], some 260,000
 /// rounds.
 const MAX_CARRIES: u32 = 64;
+/// The calls of the cue engine a quit gives what is under way: four times a cycle's, which is cut.
+const MAX_LAST_CALLS: usize = 100;
 /// Workspaces open at once (REQUIREMENTS §21); one more is `command_refused`.
 pub const MAX_DOCS: usize = 8;
 // Every open show's show file and recovery file may be stuck on a hung volume with a writer
@@ -1804,9 +1806,19 @@ impl Control {
         self.eng.copies.stop_all();
         self.each_doc(|cx| {
             let now = cx.now();
+            if cx.doc.model.engine().is_behind() {
+                cx.hush(&TransportAction::HardStopAll);
+            }
             // A second panic within the fade is a hard stop.
             cx.feed(Input::Panic, now);
             cx.feed(Input::Panic, now);
+            // It has its turn after a GO under way, whose work is bounded.
+            for _ in 0..MAX_LAST_CALLS {
+                if cx.doc.model.engine().stops_of_all() == 0 {
+                    break;
+                }
+                cx.feed(Input::Tick, now);
+            }
             cx.eng.sweep(cx.doc.id, now);
             cx.doc.voices.clear_primes();
         });

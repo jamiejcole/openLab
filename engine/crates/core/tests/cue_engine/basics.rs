@@ -258,18 +258,18 @@ fn zero_wait_auto_continue_chain_starts_on_one_sample() {
 }
 
 #[test]
-fn self_triggering_cycle_stops_at_the_chain_limit() {
+fn self_triggering_cycle_is_cut() {
     // Two cues with one id (invalid, but the engine must survive it): each time the first
     // completes it follows on to the "next" one, which is itself again.
     let a = timed(memo(1), 0.0, 0.0, AF);
     let mut rig = Rig::new(vec![a.clone(), a]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     let go = rig.go(0);
     let starts = changes(&go, 1)
         .iter()
         .filter(|(s, _)| *s == CueState::PreWaiting)
         .count();
-    assert_eq!(starts, limit);
+    assert!((FEW_TURNS..CHAIN_WORK).contains(&starts));
+    let limit = starts;
     assert_eq!(
         warnings(&go),
         vec![EngineWarning::ChainLimit { cue: id(1), limit }]
@@ -280,12 +280,11 @@ fn self_triggering_cycle_stops_at_the_chain_limit() {
 }
 
 #[test]
-fn two_cue_cycle_stops_at_the_chain_limit() {
+fn two_cue_cycle_is_cut() {
     // A → B → A (a duplicate of A's id) → B → …
     let a = timed(memo(1), 0.0, 0.0, AC);
     let b = timed(memo(2), 0.0, 0.0, AC);
     let mut rig = Rig::new(vec![a.clone(), b, a]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     let go = rig.go(0);
     let starts = go
         .iter()
@@ -299,7 +298,7 @@ fn two_cue_cycle_stops_at_the_chain_limit() {
             )
         })
         .count();
-    assert_eq!(starts, limit);
+    assert!((2 * FEW_TURNS..CHAIN_WORK).contains(&starts));
     assert!(matches!(
         warnings(&go).as_slice(),
         [EngineWarning::ChainLimit { .. }]
