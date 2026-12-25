@@ -1877,15 +1877,25 @@ fn drawn(gpu: &mut Gpu, size: (u32, u32), cues: &[Cue]) -> Vec<Px> {
 
 /// The two pictures differ by at most `by` in any channel.
 fn assert_near(got: &[Px], want: &[Px], by: u8, what: &str) {
+    assert_within(got, want, |_| by, what);
+}
+
+/// The two pictures differ by at most what `by` allows each point, in any channel.
+fn assert_within(got: &[Px], want: &[Px], by: impl Fn(usize) -> u8, what: &str) {
     assert_eq!(got.len(), want.len());
-    let off = |g: &Px, w: &Px| g.iter().zip(w).map(|(g, w)| g.abs_diff(*w)).max();
-    let far = (got.iter().zip(want).enumerate())
-        .filter(|(_, (g, w))| off(g, w) > Some(by))
-        .collect::<Vec<_>>();
-    if let Some((i, (g, w))) = far.iter().max_by_key(|(_, (g, w))| off(g, w)) {
+    let far: Vec<(u8, usize)> = (got.iter().zip(want).enumerate())
+        .filter_map(|(i, (g, w))| {
+            let off = g.iter().zip(w).map(|(g, w)| g.abs_diff(*w)).max()?;
+            (off > by(i)).then_some((off, i))
+        })
+        .collect();
+    if let Some((_, i)) = far.iter().max() {
         panic!(
-            "{what}: {} points more than {by} off, most of all point {i}: {g:?}, not {w:?}",
-            far.len()
+            "{what}: {} points too far off, most of all point {i}: {:?}, not {:?} within {}",
+            far.len(),
+            got[*i],
+            want[*i],
+            by(*i)
         );
     }
 }

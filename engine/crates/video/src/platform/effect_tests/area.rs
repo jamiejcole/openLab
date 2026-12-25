@@ -305,6 +305,21 @@ fn own_size() -> VideoGeometry {
     }
 }
 
+/// How far each pixel may be off: 2, and where Sharpen divides its blur by the blur's alpha, what a
+/// quarter of a level makes there. A card may round the blur's bytes the other way, and a wide blur
+/// of a small picture has little alpha.
+fn allowed(size: (u32, u32), (native, px): &((u32, u32), Vec<Px>), effects: &[Effect]) -> Vec<u8> {
+    let &[Effect::Sharpen { amount, radius }] = effects else {
+        return vec![2; size.0 as usize * size.1 as usize];
+    };
+    let alpha = (*native, px.iter().map(|[.., a]| [*a; 4]).collect());
+    let black = [0, 0, 0, 255];
+    let soft = expected(size, black, &alpha, &list(&[blur(radius)]), (48, 36));
+    (soft.iter())
+        .map(|[a, ..]| 2 + (amount * 0.25 * 255.0 / f64::from((*a).max(1))).ceil() as u8)
+        .collect()
+}
+
 /// Every one of these effects, small and wide, alone and between others, on a picture partly
 /// see-through, is what the passes give in Rust, over what is below and past the picture's edges.
 #[test]
@@ -357,14 +372,8 @@ fn every_effect_of_a_pixels_surroundings_is_drawn_as_the_maths_has_it() {
         let cue = Cue::new(picture.0, picture.1.clone(), look).at(own_size());
         let got = drawn(&mut gpu, size, &[Cue::solid(below, plain()), cue]);
         let want = expected(size, below, &picture, &look, (48, 36));
-        // A sampler may leave a blur 2 off, and Sharpen adds its blur's difference `amount` times.
-        let by = (effects.iter())
-            .map(|e| match e {
-                Effect::Sharpen { amount, .. } => (2.0 * amount.max(1.0)).ceil() as u8,
-                _ => 2,
-            })
-            .max();
-        assert_near(&got, &want, by.unwrap(), &format!("{effects:?}"));
+        let by = allowed(size, &picture, &effects);
+        assert_within(&got, &want, |i| by[i], &format!("{effects:?}"));
     }
 }
 
