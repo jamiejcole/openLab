@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 33;
+pub const LINK_VERSION: u32 = 34;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -222,9 +222,11 @@ pub enum ToStage {
         cut: Option<u64>,
     },
     /// The picture is no longer seen from `fade` samples after sample `at` on (0: from `at`), having
-    /// faded until then, for good: nothing sent for it later shows it again, but it plays on, and
+    /// faded until then: nothing sent for it later shows it again but `unhush`, and it plays on, and
     /// follows its stop, as if it were seen. One sent before that is over sooner stands.
     Hush { picture: u64, at: u64, fade: u64 },
+    /// Takes back every `hush` of the picture: it is seen again, where it is by now.
+    Unhush { picture: u64 },
     /// The picture, an audition's, goes without what reads a pixel's surroundings (its blur,
     /// sharpen, bloom and shadow) to the end of its run, for the show's sake. Not answered by
     /// `effects_status`: the engine knows.
@@ -1851,6 +1853,7 @@ mod tests {
                 at: 100,
                 fade: 50,
             },
+            ToStage::Unhush { picture: 4 },
             ToStage::ShedEffects { picture: 4 },
             ToStage::Auditions { beside: true },
             ToStage::MonitorRate { slow: true },

@@ -888,7 +888,7 @@ pub struct Voices {
     /// The voices are auditions' ([`Voices::for_auditions`]).
     auditions: bool,
     /// Runs a hush has reached: a voice they get is not heard ([`Voices::hush`]).
-    hushed: BTreeSet<RunId>,
+    hushed: hush::HushedRuns,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1089,7 +1089,7 @@ pub(super) use chains::{
     ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
 };
 pub(super) use end_time::{Planned, new_end};
-pub(super) use hush::Hush;
+pub(super) use hush::{Hush, HushId};
 pub(super) use replan::replanned;
 
 impl VoiceRec {

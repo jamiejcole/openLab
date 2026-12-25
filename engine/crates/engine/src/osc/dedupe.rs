@@ -18,11 +18,24 @@ pub const DUPLICATE_WINDOW: Duration = Duration::from_millis(100);
 /// one that is working.
 pub const MAX_PEERS: usize = 1024;
 
+/// The last message handled for a peer.
+#[derive(Clone, Copy, Debug)]
+struct Last {
+    fingerprint: u64,
+    at: Duration,
+    /// Its place in the order of arrival.
+    place: u64,
+    /// The place of the last message of the peer that was handled before others that wait.
+    passed: u64,
+}
+
 #[derive(Debug)]
 pub struct Dedupe {
-    /// The last message handled for each peer: its fingerprint and when it arrived.
-    last: HashMap<Peer, (u64, Duration)>,
+    last: HashMap<Peer, Last>,
     window: Duration,
+    /// Of the messages handled from now on: see [`Self::set_place`].
+    place: u64,
+    passes: bool,
 }
 
 impl Default for Dedupe {
@@ -30,6 +43,8 @@ impl Default for Dedupe {
         Self {
             last: HashMap::new(),
             window: DUPLICATE_WINDOW,
+            place: 0,
+            passes: false,
         }
     }
 }
@@ -40,6 +55,13 @@ impl Dedupe {
         self.window = window;
     }
 
+    /// The messages handled from now on arrived at `place` in the order of arrival. `passes`: they are
+    /// handled before others that wait. One and what is handled after it do not follow each other as
+    /// they were sent, so neither it nor a message across it is taken for a repeat.
+    pub fn set_place(&mut self, place: u64, passes: bool) {
+        (self.place, self.passes) = (place, passes);
+    }
+
     /// Whether the message with `bytes` (its encoded form) repeats the one handled for `peer`
     /// within [`DUPLICATE_WINDOW`]. A message that is not a repeat becomes the one remembered; a
     /// dropped repeat does not refresh the time, so a message sent every 50 ms is handled every
@@ -48,9 +70,16 @@ impl Dedupe {
         let mut hasher = DefaultHasher::new();
         bytes.hash(&mut hasher);
         let fingerprint = hasher.finish();
-        if let Some((last, at)) = self.last.get(&peer)
-            && *last == fingerprint
-            && now.saturating_sub(*at) < self.window
+        let before = self.last.get(&peer).copied();
+        let passed = match before {
+            _ if self.passes => self.place,
+            Some(last) => last.passed,
+            None => 0,
+        };
+        if let Some(last) = before
+            && last.fingerprint == fingerprint
+            && now.saturating_sub(last.at) < self.window
+            && !(last.place < passed && passed <= self.place)
         {
             return true;
         }
@@ -60,7 +89,13 @@ impl Dedupe {
                 return false;
             }
         }
-        self.last.insert(peer, (fingerprint, now));
+        let last = Last {
+            fingerprint,
+            at: now,
+            place: self.place,
+            passed,
+        };
+        self.last.insert(peer, last);
         false
     }
 
@@ -73,7 +108,7 @@ impl Dedupe {
     pub fn expire(&mut self, now: Duration) {
         let window = self.window;
         self.last
-            .retain(|_, (_, at)| now.saturating_sub(*at) < window);
+            .retain(|_, last| now.saturating_sub(last.at) < window);
     }
 
     pub fn len(&self) -> usize {

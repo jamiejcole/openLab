@@ -526,6 +526,7 @@ impl Outputs {
                 }
                 CommandKind::StopVoice { voice, .. }
                 | CommandKind::HushVoice { voice, .. }
+                | CommandKind::UnhushVoice { voice }
                 | CommandKind::Ramp { voice, .. }
                 | CommandKind::RampSet { voice, .. }
                 | CommandKind::MoveVoice { voice, .. }
@@ -813,6 +814,7 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
         | CommandKind::SplitOutput { .. }
         | CommandKind::ClearOutputs { .. }
         | CommandKind::MoveVoice { .. }
+        | CommandKind::UnhushVoice { .. }
         | CommandKind::SetMaster { .. }
         | CommandKind::Devamp { .. }
         // Its frames are the voice's own table's, at the device's rate already.
@@ -849,6 +851,7 @@ pub(super) fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
         CommandKind::StartVoice(v) => Some(v.voice),
         CommandKind::StopVoice { voice, .. }
         | CommandKind::HushVoice { voice, .. }
+        | CommandKind::UnhushVoice { voice }
         | CommandKind::Ramp { voice, .. }
         | CommandKind::RampSet { voice, .. }
         | CommandKind::MoveVoice { voice, .. }

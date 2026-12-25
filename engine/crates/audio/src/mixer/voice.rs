@@ -311,7 +311,7 @@ fn apply_fade_out(
     }
 }
 
-/// What a hush has silenced of a voice for good ([`super::CommandKind::HushVoice`]).
+/// What a hush has silenced of a voice ([`super::CommandKind::HushVoice`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Hush {
     No,
@@ -382,7 +382,7 @@ pub(super) struct Voice {
     /// See [`super::EffectCommand::Release`]: like `stop`, but on what goes into the effects.
     pub(super) release: Param,
     pub(super) release_end: Option<SampleTime>,
-    /// What of it was hushed: `stop` or `release` is on its way to 0 or there, for good.
+    /// What of it was hushed: `stop` or `release` is on its way to 0 or there.
     pub(super) hush: Hush,
     /// Frames it still waits for its effects without a sound ([`VoiceStart::effects_within`]):
     /// `declick` is 0 meanwhile.
@@ -1504,7 +1504,7 @@ impl Voice {
         }
     }
 
-    /// Falls silent for good as [`super::CommandKind::HushVoice`] says.
+    /// Falls silent as [`super::CommandKind::HushVoice`] says.
     pub(super) fn hush(&mut self, fade: Fade, ring: bool, dezip: u64) {
         let input = ring && self.hush < Hush::All;
         if input && self.ringing.is_some() {
@@ -1525,6 +1525,21 @@ impl Voice {
             gain.ramp_to(0.0, frames, fade.curve);
         }
         self.hush = self.hush.max(if input { Hush::Input } else { Hush::All });
+    }
+
+    /// Is heard again as [`super::CommandKind::UnhushVoice`] says. In a pause its gains stand still, so
+    /// it comes back with the resume.
+    pub(super) fn unhush(&mut self, dezip: u64) {
+        if self.hush == Hush::No || self.stopping() || self.ringing.is_some() {
+            return;
+        }
+        self.hush = Hush::No;
+        self.stop.ramp_to(1.0, dezip, Curve::Linear);
+        self.release.ramp_to(1.0, dezip, Curve::Linear);
+        // A resume left it silent here ([`Self::resume`]).
+        if self.paused.is_none() && self.waits == 0 {
+            self.declick.ramp_to(1.0, dezip, Curve::Linear);
+        }
     }
 
     /// How many frames this segment of `len` output frames slips (see

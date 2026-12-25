@@ -526,82 +526,8 @@ fn in_turns(script: &[Msg]) -> Vec<Msg> {
         let last = behind.clone().next().is_some();
         !stops_all(msg) && !(last && is_called_off(msg, behind.any(reset)))
     });
-    let mut line: Vec<Msg> = rest.map(|(_, msg)| msg.clone()).collect();
-    let mut turns: Vec<Msg> = stops.cloned().collect();
-    // A stop of cues goes ahead of inert edits, and calls off the starts of just those cues among them.
-    while !line.is_empty() {
-        let mut starts = Vec::new();
-        let mut next = 0;
-        for (at, msg) in line.iter().enumerate() {
-            match action_of(msg) {
-                None if is_inert(msg) => {}
-                Some(TransportAction::Start { cue, .. }) => starts.push(*cue),
-                Some(action)
-                    if starts.is_empty() || starts.iter().all(|c| stopped(action).contains(c)) =>
-                {
-                    if only_stops(action) {
-                        next = at;
-                    }
-                    break;
-                }
-                _ => break,
-            }
-        }
-        turns.push(line.remove(next));
-        if next > 0 {
-            let mut ahead = next;
-            line.retain(|msg| {
-                let among = ahead > 0;
-                ahead = ahead.saturating_sub(1);
-                !(among && matches!(action_of(msg), Some(TransportAction::Start { .. })))
-            });
-        }
-    }
-    turns
-}
-
-/// The cues `action` stops for good, by name.
-fn stopped(action: &TransportAction) -> Vec<CueId> {
-    match action {
-        TransportAction::Stop { cue, .. }
-        | TransportAction::HardStop { cue }
-        | TransportAction::PanicCue { cue } => vec![*cue],
-        TransportAction::Batch { actions } => actions.iter().flat_map(stopped).collect(),
-        _ => vec![],
-    }
-}
-
-fn only_stops(action: &TransportAction) -> bool {
-    match action {
-        TransportAction::Batch { actions } => actions.iter().all(only_stops),
-        TransportAction::Pause { .. } | TransportAction::PauseAll => true,
-        action => !stopped(action).is_empty(),
-    }
-}
-
-/// Of what [`edits`] makes, what no stop of a cue waits for.
-fn is_inert(msg: &Msg) -> bool {
-    fn inert(command: &Command) -> bool {
-        match command {
-            Command::Transaction { commands } => commands.iter().all(inert),
-            Command::SetCueProperty { property, .. } | Command::BatchSet { property, .. } => {
-                !matches!(
-                    property,
-                    CueProperty::PostWait { .. }
-                        | CueProperty::Duration { .. }
-                        | CueProperty::Kind { .. }
-                        | CueProperty::GroupMode { .. }
-                        | CueProperty::ContinueMode { .. }
-                )
-            }
-            _ => false,
-        }
-    }
-    match msg {
-        Rename(_) | OscRename(_) => true,
-        Edit(command) => inert(command),
-        _ => false,
-    }
+    let rest = rest.map(|(_, msg)| msg);
+    stops.chain(rest).cloned().collect()
 }
 
 #[track_caller]
@@ -809,105 +735,106 @@ fn a_stop_of_everything_is_allowed_by_the_show_as_it_is() {
     }
 }
 
-/// A stop of a cue, or a pause, waits for no edit that cannot change what it stops, whoever sent it; it
-/// waits for anything else.
+/// A stop of cues has its turn as every message has: what was sent before it happens, a start of the very
+/// cue it stops too, and one sent after it stays. But what of them sounds as it arrives, from the app or
+/// over OSC, is silent at once, whatever waits before it.
 #[test]
-fn a_stop_goes_ahead_of_edits_that_do_not_change_what_it_stops() {
-    let osc_stop = Osc(TransportAction::Stop {
-        cue: id(1),
-        fade_out: None,
-    });
-    let osc = |action| Osc(action);
-    let edits = |edit: Msg| vec![edit; 500];
-    let silent_from = |script: Vec<Msg>| {
-        let (_, levels) = heard(&[start(1)], &script);
-        levels.iter().position(|x| *x < 0.4).unwrap()
-    };
-    let behind = |mut before: Vec<Msg>, stop: &Msg| {
-        before.push(stop.clone());
-        silent_from(before)
-    };
-    let others = [
-        osc_stop.clone(),
-        stop(1),
-        osc(TransportAction::PauseAll),
-        Guest(TransportAction::PauseAll),
-    ];
+fn a_stop_of_a_cue_is_heard_as_it_arrives_and_calls_nothing_off() {
+    let state = |left: &Left, n: u128| left.0.iter().find(|(cue, _)| *cue == id(n)).map(|c| c.1);
+    let (runs, idle) = (Some(CueState::Running), Some(CueState::Idle));
+    // Cue 42 stops what 41 started, though it is stopped itself right after.
+    let left = assert_same(&[start(41), start(42), Osc(stop_of(0, id(42)))]);
+    assert_eq!((state(&left, 51), state(&left, 52)), (idle, idle));
+    let left = assert_same(&[start(4), Osc(stop_of(0, id(4))), start(4)]);
+    assert_eq!(state(&left, 4), runs);
+
     // Five messages a wake, so in its turn it comes some 100 blocks on.
-    for stop in &others {
-        let at = behind(edits(Rename(4)), stop);
-        assert!(at < 10, "{stop:?} {at}");
-        let at = behind(edits(OscRename(4)), stop);
-        assert!(at < 10, "{stop:?} {at}");
+    let edits = vec![Edit(Box::new(move_of(31))); 500];
+    let plain = |fade_out| TransportAction::Stop {
+        cue: id(1),
+        fade_out,
+    };
+    let fade = plain(Some(openlab_core::FadeSpec {
+        duration: 0.1,
+        curve: openlab_core::FadeCurve::Linear,
+    }));
+    let batch = TransportAction::Batch {
+        actions: vec![stop_of(0, id(4)), plain(None)],
+    };
+    for action in [
+        plain(None),
+        stop_of(0, id(1)),
+        stop_of(3, id(1)),
+        batch,
+        fade,
+    ] {
+        for stop in [Do(action.clone()), Osc(action)] {
+            let script = [&[go()], &edits[..], std::slice::from_ref(&stop)].concat();
+            let (left, levels) = heard(&[start(1)], &script);
+            assert!(levels[0] > 0.4, "{stop:?} {levels:?}");
+            let quieter = levels.windows(2).position(|w| w[1] < w[0]).unwrap();
+            assert!(quieter < 10, "{stop:?} {quieter}");
+            let rises = levels.windows(2).position(|w| w[1] > w[0] + 1e-6);
+            assert_eq!(rises, None, "{stop:?} {levels:?}");
+            assert_eq!(state(&left, 1), idle, "{stop:?}");
+        }
     }
-    // So does one of a sound that an auditioned Start aimed at a list started there.
+    // An auditioned one too.
     let audition = Do(TransportAction::Start {
         cue: id(41),
         audition: true,
     });
-    let stop = osc(TransportAction::HardStop { cue: id(51) });
-    let (_, levels) = heard(&[audition], &[edits(Rename(4)), vec![stop]].concat());
+    let stop = Osc(TransportAction::HardStop { cue: id(51) });
+    let (_, levels) = heard(&[audition], &[&edits[..], &[stop]].concat());
     assert!(levels[0] > 0.4, "it sounds: {levels:?}");
     let at = levels.iter().position(|x| *x < 0.4).unwrap();
     assert!(at < 10, "auditioned: {at}");
-    // The start of the cue itself is called off, and only that: a GO or another start has its turn.
-    let again = [edits(Rename(4)), vec![start(1)], edits(Rename(4))].concat();
-    let script = [again, vec![osc_stop.clone(), start(4)]].concat();
-    let (left, levels) = heard(&[start(1)], &script);
-    assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
-    assert!(left.0.contains(&(id(4), CueState::Running)), "{left:?}");
-    for before in [next(), Undo, resume(4), start(4), go()] {
-        let last = before.clone();
-        let at = behind([edits(Rename(4)), vec![before]].concat(), &osc_stop);
-        assert!((90..115).contains(&at), "{last:?} {at}");
-    }
-    // Moved into a group, or out of it, before the group is stopped: the stop reaches it, or not.
-    let to = |parent| Position {
-        list: list_id(),
-        parent,
-        index: 0,
-    };
-    let moves = |parent| {
+}
+
+/// A stop that no longer reaches a cue as its turn comes, as it did when it arrived, leaves it as loud as
+/// it was; one that reaches it only then stops it.
+#[test]
+fn a_cue_a_stop_does_not_reach_in_its_turn_is_heard_again() {
+    let moved = |n, parent| {
         Edit(Box::new(Command::ReparentCue {
-            id: id(1),
-            to: to(parent),
+            id: id(n),
+            to: Position {
+                list: list_id(),
+                parent,
+                index: 0,
+            },
         }))
     };
-    for stop in [
-        TransportAction::HardStop { cue: id(10) },
-        TransportAction::Stop {
-            cue: id(10),
-            fade_out: None,
-        },
-        TransportAction::Pause { cue: id(10) },
-    ] {
-        let script = [moves(Some(id(10))), Osc(stop.clone())];
-        let (left, _) = heard(&[start(1)], &script);
+    let to = |parent| moved(1, parent);
+    let edits = vec![Edit(Box::new(move_of(31))); 500];
+    let fade = TransportAction::Stop {
+        cue: id(10),
+        fade_out: Some(openlab_core::FadeSpec {
+            duration: 0.05,
+            curve: openlab_core::FadeCurve::Linear,
+        }),
+    };
+    for action in [stop_of(0, id(10)), stop_of(4, id(10)), fade] {
+        let stop = Osc(action);
+        // Paused and resumed meanwhile, or not.
+        for between in [vec![], vec![pause(1), resume(1)]] {
+            let script = [&edits[..], &between, &[to(None), stop.clone()]].concat();
+            let (left, levels) = heard(&[to(Some(id(10))), start(1)], &script);
+            assert!(levels[10..90].contains(&0.0), "{stop:?} {levels:?}");
+            assert!(left.0.contains(&(id(1), CueState::Running)), "{left:?}");
+            assert_eq!(levels.last(), levels.first(), "{stop:?} {between:?}");
+        }
+        let script = [&edits[..], &[to(Some(id(10))), stop.clone()]].concat();
+        let (left, levels) = heard(&[start(1)], &script);
+        assert!(levels[80] > 0.4, "{stop:?} {levels:?}");
         assert!(!left.0.contains(&(id(1), CueState::Running)), "{stop:?}");
-        assert_same(&[start(1), moves(Some(id(10))), Osc(stop.clone())]);
-        let out = [
-            start(1),
-            moves(Some(id(10))),
-            moves(None),
-            Osc(stop.clone()),
-        ];
-        let left = assert_same(&out);
-        assert!(
-            left.0.contains(&(id(1), CueState::Running)),
-            "{stop:?} {left:?} {levels:?}"
-        );
-        let before = [edits(Rename(4)), vec![moves(Some(id(10)))]].concat();
-        let at = behind(before, &Osc(stop));
-        assert!((90..115).contains(&at), "{at}");
     }
-    // It passes no stop: the second Escape cuts what the first fades, and each has one answer.
-    let fade = [
-        edits(Rename(4)),
-        vec![Note(PANIC), osc(TransportAction::Panic)],
-    ]
-    .concat();
-    let (_, levels) = heard(&[start(1)], &fade);
-    assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
+    // A picture too.
+    let first = [moved(40, Some(id(10))), start(40)];
+    let script = [&edits[..], &[moved(40, None), Osc(stop_of(0, id(10)))]].concat();
+    let (_, _, blocks) = perceived(&first, &script, Together, true);
+    let up: Vec<bool> = blocks.iter().map(|b| b.1.contains(&id(40))).collect();
+    assert_eq!((up[50], up.last()), (false, Some(&true)));
 }
 
 fn stop_of(kind: u8, cue: CueId) -> TransportAction {
@@ -921,7 +848,7 @@ fn stop_of(kind: u8, cue: CueId) -> TransportAction {
     }
 }
 
-/// Every stop that may go ahead of the app's edits.
+/// The stops of others than the app.
 fn others_stop() -> impl Strategy<Value = Msg> {
     let all = || {
         prop::sample::select(vec![
@@ -1121,7 +1048,7 @@ proptest! {
     /// Cues run, the app edits cues and somebody else stops: what is stopped is what would be with each
     /// message in its turn.
     #[test]
-    fn a_stop_that_goes_ahead_stops_what_it_would_in_its_turn(
+    fn a_stop_behind_edits_stops_what_it_would_in_its_turn(
         first in prop::collection::vec(prop::sample::select(&CUES[..]).prop_map(start), 1..5),
         blocks in prop::collection::vec(
             (prop::collection::vec(edits(), 1..4), others_stop()),

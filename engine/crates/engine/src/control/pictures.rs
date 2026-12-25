@@ -48,7 +48,7 @@ mod primes;
 mod sequence;
 mod suspects;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use openlab_core::protocol::LogLevel;
@@ -1077,27 +1077,42 @@ impl Engine {
         }
     }
 
-    /// The pictures of `doc` that have started go from sight over `fade` samples from `now`, for good,
-    /// and play on ([`ToStage::Hush`]); one that is not up yet never comes up. Returns the runs
+    /// The pictures of the cues `of` in `doc` that have started go from sight over `fade` samples from
+    /// `now` and play on ([`ToStage::Hush`]); one that is not up yet never comes up. Returns the runs
     /// that have started.
     pub(super) fn hush_pictures(
         &mut self,
         doc: DocId,
+        of: impl Fn(CueId) -> bool,
         now: SampleTime,
         fade: SampleTime,
     ) -> Vec<RunId> {
         let started = (self.pictures.live.iter())
-            .filter(|(_, l)| l.doc == doc && (l.first.is_some() || l.wait.is_some()))
+            .filter(|(_, l)| l.doc == doc && of(l.cue))
+            .filter(|(_, l)| l.first.is_some() || l.wait.is_some())
             .map(|(id, l)| (*id, l.run, if l.first.is_some() { fade } else { 0 }));
         let started: Vec<_> = started.collect();
         let held = (self.pictures.held.iter())
-            .filter(|h| h.doc == doc && (h.start.is_some() || h.paused))
+            .filter(|h| h.doc == doc && of(h.cue))
+            .filter(|h| h.start.is_some() || h.paused)
             .map(|h| h.run);
         let runs = held.chain(started.iter().map(|s| s.1)).collect();
         for (picture, _, fade) in started {
             self.hush_picture(picture, now, fade);
         }
         runs
+    }
+
+    /// The pictures of `runs` in `doc` whose hush is over are seen again, but for those being stopped.
+    pub(super) fn unhush_pictures(&mut self, doc: DocId, runs: &BTreeSet<RunId>) {
+        let hushed = (self.pictures.live.iter_mut())
+            .filter(|(_, l)| l.doc == doc && runs.contains(&l.run) && l.stop.is_none());
+        let back: Vec<u64> = hushed
+            .filter_map(|(id, l)| l.hush.take().map(|_| *id))
+            .collect();
+        for picture in back {
+            self.picture(ToStage::Unhush { picture });
+        }
     }
 
     /// See [`Control::pictures_in_sight`](super::Control::pictures_in_sight).

@@ -39,7 +39,7 @@ use crate::control::hush::stops_all;
 use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::diag::health::Throttle;
 use crate::osc::{
-    Asking, DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput,
+    Asking, DocShow, HeavyQueries, Here, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput,
     OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder,
     decode_packet, encode_message, holds_a_stop, named_workspaces, parse_text, slip_encode,
     stops_everything, upper,
@@ -488,6 +488,7 @@ pub fn start(
         arrived_bytes: 0,
         arrived_datagrams: 0,
         taken: Taken::default(),
+        hushed_here: Arc::default(),
         answered: true,
         inputs: 0,
         stopped_at: HashMap::new(),
@@ -1316,6 +1317,9 @@ fn has_room_kept(input: &OscInput) -> bool {
     stops_cues(input) || matches!(input, OscInput::Transport(action) if may_only_stop(action))
 }
 
+/// Most inputs waiting here whose stops of cues are heard already: the control loop looks each cue up.
+const MAX_HUSHED_HERE: usize = 64;
+
 /// What a held frame is charged: its bytes and [`HELD_FRAME_COST`].
 fn held_cost(frame: &[u8]) -> usize {
     frame.len().saturating_add(HELD_FRAME_COST)
@@ -1343,12 +1347,36 @@ struct HeldInput {
 
 /// When an input was taken, among the stops of everything: what it starts where everything was stopped
 /// since is called off.
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Taken {
     /// Its place among the inputs of this listener.
     place: u64,
     /// The stops of others there had been then, and how many were resets.
     stops: BTreeMap<DocId, (u64, u64)>,
+    /// The hush of the stops of cues in it, if it had to wait here.
+    hush: Option<HushedHere>,
+}
+
+/// Stops of cues that wait here and are heard already ([`Inbox::OscHush`]). Dropping it ends that, so it
+/// ends whatever becomes of them: sent on, too late, or their connection gone.
+struct HushedHere {
+    inbox: Sender<Inbox>,
+    id: RequestId,
+    docs: Vec<DocId>,
+    /// How many there are.
+    out: Arc<AtomicUsize>,
+}
+
+impl Drop for HushedHere {
+    fn drop(&mut self) {
+        self.out.fetch_sub(1, Ordering::Relaxed);
+        for doc in &self.docs {
+            let _ = self.inbox.send(Inbox::OscHushOver {
+                doc: *doc,
+                id: self.id,
+            });
+        }
+    }
 }
 
 /// A request of the actor's own whose answer it waits for.
@@ -1419,6 +1447,8 @@ struct Actor {
     stopped_at: HashMap<DocId, (u64, u64)>,
     own_stops: BTreeMap<DocId, (u64, u64)>,
     called_off: Throttle,
+    /// How many [`HushedHere`] there are, at most [`MAX_HUSHED_HERE`].
+    hushed_here: Arc<AtomicUsize>,
     /// Who waits for the answer, for what may be called off: to be told if it was.
     inflight: HashMap<RequestId, Option<(Peer, DocId, Asking)>>,
     /// Override sets forwarded and not yet answered, in order: the published state does not
@@ -1962,7 +1992,7 @@ impl Actor {
         };
         let taken = self.take_note();
         let rest = self.without_stops(event, taken);
-        for (event, taken) in rest {
+        for (event, mut taken) in rest {
             if let Event::Datagram { bytes, .. } = &event {
                 // As when the queue is full ([`queue_datagram`]).
                 if self.arrived_datagrams >= UDP_QUEUE
@@ -1973,6 +2003,7 @@ impl Actor {
                 }
                 self.arrived_datagrams += 1;
             }
+            taken.hush = self.hush_waiting(&event);
             self.arrived_bytes = self.arrived_bytes.saturating_add(cost_of(&event));
             self.arrived.push_back((event, taken));
         }
@@ -2096,11 +2127,59 @@ impl Actor {
 
     fn stop_now(&mut self, event: Event) {
         self.taken = self.take_note();
+        self.osc.set_place(self.taken.place, true);
         self.event(event);
     }
 
+    /// Has the control loop silence what the stops of cues in `event`, which must wait here, are for. It
+    /// looks the cues up itself, as a copy that is not ready may have their numbers wrong.
+    fn hush_waiting(&mut self, event: &Event) -> Option<HushedHere> {
+        let peer = self.peer_of(event)?;
+        let frames = match event {
+            Event::Datagram { bytes, .. } => std::slice::from_ref(bytes),
+            Event::TcpFrames { frames, .. } => frames,
+            _ => return None,
+        };
+        // A flood of anything else costs no more for it.
+        let may_stop = |frame: &Vec<u8>| {
+            let named = |w: &[u8]| w == b"stop" || w == b"Stop" || w == b"pani";
+            frame.windows(4).any(named)
+        };
+        if self.hushed_here.load(Ordering::Relaxed) >= MAX_HUSHED_HERE
+            || !frames.iter().any(may_stop)
+        {
+            return None;
+        }
+        let shows = shows(&self.docs);
+        let docs = doc_shows(&shows);
+        let mut stops: BTreeMap<DocId, Vec<Here>> = BTreeMap::new();
+        let messages = frames
+            .iter()
+            .flat_map(|f| decode_packet(f).unwrap_or_default());
+        for message in messages.take(MAX_HUSHED_HERE) {
+            for (doc, stop) in self.osc.stops_of_named(peer, &message, &docs) {
+                stops.entry(doc).or_default().push(stop);
+            }
+        }
+        if stops.is_empty() {
+            return None;
+        }
+        let id = self.next_id();
+        self.hushed_here.fetch_add(1, Ordering::Relaxed);
+        let hushed = HushedHere {
+            inbox: self.inbox.clone(),
+            id,
+            docs: stops.keys().copied().collect(),
+            out: Arc::clone(&self.hushed_here),
+        };
+        for (doc, stops) in stops {
+            let _ = self.post(Inbox::OscHush { doc, id, stops });
+        }
+        Some(hushed)
+    }
+
     /// Keeps `event` until the copies it may reach are ready.
-    fn hold(&mut self, peer: Peer, reach: Reach, mut event: Event, taken: Taken) {
+    fn hold(&mut self, peer: Peer, reach: Reach, mut event: Event, mut taken: Taken) {
         if let Event::TcpFrames { frames, .. } = &mut event {
             // A read that ended no frame changes nothing when handled.
             if frames.is_empty() {
@@ -2116,6 +2195,9 @@ impl Actor {
                     return;
                 }
             }
+        }
+        if taken.hush.is_none() {
+            taken.hush = self.hush_waiting(&event);
         }
         let bytes = cost_of(&event);
         self.held_input_bytes = self.held_input_bytes.saturating_add(bytes);
@@ -2265,8 +2347,11 @@ impl Actor {
     }
 
     /// Handles `event`, which was `taken` then.
-    fn begin(&mut self, event: Event, taken: Taken) {
+    fn begin(&mut self, event: Event, mut taken: Taken) {
+        // Over once its stops have been sent on.
+        let _hushed = taken.hush.take();
         self.taken = taken;
+        self.osc.set_place(self.taken.place, false);
         self.event(event);
     }
 
@@ -2276,6 +2361,7 @@ impl Actor {
         Taken {
             place: self.inputs,
             stops: self.others_stops(),
+            hush: None,
         }
     }
 

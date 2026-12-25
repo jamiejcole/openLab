@@ -3529,8 +3529,8 @@ fn a_stop_on_the_sample_a_voice_starts_or_resumes_on_is_silence() {
     }
 }
 
-/// A hush: the voice's sound falls away over the fade and nothing brings it back, whatever is sent
-/// meanwhile, and all else (its events, the samples they are on) is as without it.
+/// A hush: the voice's sound falls away over the fade and stays away, whatever is sent
+/// meanwhile, until the hush is taken back; and all else (its events, the samples they are on) is as without it.
 #[test]
 fn a_hushed_voice_goes_on_unheard_as_if_it_were_heard() {
     let lin = |frames| Fade::new(frames, Curve::Linear);
@@ -3639,7 +3639,33 @@ fn a_hushed_voice_goes_on_unheard_as_if_it_were_heard() {
             assert!(w[1] <= w[0] + 1e-6, "case {case}: louder at {}", from + k);
         }
     }
-    // One that goes on with a hushed voice is never heard.
+    // Taken back, it is as loud as it would be, unless something has stopped it since.
+    let unhush = |id| CommandKind::UnhushVoice { voice: VoiceId(id) };
+    for (case, sent, last) in [
+        ("playing", vec![], 0.5),
+        ("paused then", vec![(2000, pause()), (3500, again(1))], 0.5),
+        (
+            "resumed silent",
+            vec![(1500, pause()), (2500, again(1))],
+            0.5,
+        ),
+        ("stopped", vec![(2000, stop(1, lin(3000)))], 0.0),
+    ] {
+        let (mut ctl, mut r) = setup(config(1));
+        start(&mut ctl, 100, 1, mono_dc(20_000), 1);
+        ctl.send(1000, hush(lin(300)));
+        for (at, command) in sent {
+            ctl.send(at, command);
+        }
+        ctl.send(3000, unhush(1));
+        let out = r.render(9000, &[64, 7]);
+        let full = out[900];
+        assert!(out[1400..2900].iter().all(|&x| x == 0.0), "{case}");
+        assert!((out[8999] - full * last * 2.0).abs() < 1e-6, "{case}");
+        // Three gains may rise together.
+        assert!(max_step(&out[1000..]) < 0.02, "{case}: a click");
+    }
+    // One that goes on with a hushed voice is not heard either.
     let (mut ctl, mut r) = setup(config(1));
     let mut v = VoiceStart::new(voice, mono_dc(1000), 1, 1);
     v.set_crosspoint(0, 0, 1.0);

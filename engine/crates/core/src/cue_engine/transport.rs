@@ -376,6 +376,11 @@ impl CueEngine {
         self.resume_previews(cx);
     }
 
+    /// Whether `cue` is fading out in a panic: its next one cuts it.
+    pub fn is_panicking(&self, cue: CueId) -> bool {
+        matches!(self.slots.get(&cue), Some(Slot::Active(run)) if run.panicked)
+    }
+
     /// The sample the panic fade under way ends on: a Panic before it stops everything at once.
     pub fn panic_end(&self) -> Option<SampleTime> {
         self.panic.map(|(_, end)| end)

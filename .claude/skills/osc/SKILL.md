@@ -79,6 +79,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
   - Refused there (no cue at the playhead, a wrong argument, a kind without the property) it answers as any request, and the peer gets the `error` (`Osc::refused`).
   - The OSC side still judges the rights, the passcode and the address, and answers reads, from its copy: a read of the selected cue can be as old as the broadcasts. Patterns, numbers and `/cue/active` are worked out there too.
 - **A stop of everything waits for no copy**: `/stop`, `/hardStop`, `/panic`, `/reset` and the custom addresses of Panic All and Reset All are carried out while a snapshot is out (`stops_all_now`, by the rights the copies hold; not before every doc has one) and between two broadcasts of a backlog, which the rest of the input is taken behind (`look_at`, `arrived`: bounded as the queues are).
+- **A stop of a cue waits, but not its sound**: for one named by number or id that must wait here, `hush_waiting` posts `OscHush`, and the control loop looks the cue up in the show as it is. `HushedHere` ends it as it is dropped (`OscHushOver`, after what was sent on), so it can never stay on. At most `MAX_HUSHED_HERE`.
 - **What waits here for a copy while everything is stopped is called off**, wherever the stop came from: each input notes when it was taken (`Taken`: its place, and `StopCounts`, which the control loop adds others' stops to and each listener its own as it sends them), and what it would start is judged by that as it is sent (`stopped_since`). What is taken after the stop plays.
 - The peer of a GO or start that is called off, here or in the control loop's line, gets an `error` with a `warning`; the log gets a line now and then with the count.
 - A show of another computer that is open here has no OSC: its doc is the relay's, not the control loop's, and the tap and the list OSC asks for never hold it (`collab-link.md`).
@@ -203,7 +204,7 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 
 ## Identical messages
 A message with the same address and arguments as the peer's previous one, arriving less than the duplicate window (**100 ms** by default; the `duplicate_osc_ms` preference, 0 turns it off) after it, is dropped: no action, no reply (`/go` included; QLab-measured).
-Time is arrival, not handling time; frames from one TCP read share its arrival time. Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
+Time is arrival, not handling time; frames from one TCP read share its arrival time. A stop of everything that passed waiting input is never a repeat, nor are two messages on either side of it (`Dedupe::set_place`). Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
 
 ## Differences from QLab (deliberate; do not "fix")
 - Lockout is our stricter shared guard; QLab backs off per TCP connection, unshared. Replies are QLab's (`denied`).

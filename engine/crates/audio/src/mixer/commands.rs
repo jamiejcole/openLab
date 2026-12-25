@@ -350,6 +350,12 @@ impl Mixer {
                     v.hush(fade, ring, dezip);
                 }
             }
+            CommandKind::UnhushVoice { voice } => {
+                let dezip = self.dezip;
+                if let Some(v) = self.voice_mut(voice) {
+                    v.unhush(dezip);
+                }
+            }
             CommandKind::StopShow { show, guest } => self.stop_show(show, guest, t),
             CommandKind::Ramp {
                 voice,

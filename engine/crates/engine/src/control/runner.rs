@@ -7,16 +7,13 @@
 //! every open doc ([`Control::tick`]) and the next wait is the shortest any doc asks for
 //! ([`Control::wait_hint`]), so a doc with a deadline near is never held up by an idle one.
 //!
-//! Messages are carried out in the order they came, whoever sent them, and none is left out for one
-//! that came after it; only a stop goes ahead of others' edits of cues right before it that cannot
-//! change what it stops (`ahead`). What has arrived is handled before the tick, so a burst costs one
-//! tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of
-//! any doc. The rest waits for the next wake, which comes at once.
+//! Messages are carried out in the order they came, whoever sent them; only a stop of everything goes
+//! ahead (`ahead`). What has arrived is handled before the tick, so a burst costs one tick, but for no
+//! longer than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of any doc. The rest
+//! waits for the next wake, which comes at once.
 //!
-//! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
-//! sounding: what sounds and shows then is hushed ([`Control::hush`]), once for each show however many
-//! stops wait, which changes nothing of what the messages before it find. Only one from the app on this
-//! computer is, as nobody can refuse it.
+//! A stop is besides heard as it arrives, so that no backlog keeps the show, or a cue, sounding
+//! ([`Control::hush`]): that changes nothing of what the messages before it find.
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -35,7 +32,7 @@ impl Control {
         false
     }
 
-    /// Whether a stop of the whole show is heard before its turn.
+    /// Whether a stop is heard before its turn.
     pub(super) fn hushes(&self) -> bool {
         #[cfg(feature = "test-support")]
         return self.eng.config.hushes && !self.reads_the_inbox();
@@ -135,8 +132,7 @@ fn handle_arrived(
     Flow::Continue
 }
 
-/// Puts what is in the inbox now in line, and hushes at once what the stops of the whole show in it
-/// will stop.
+/// Puts what is in the inbox now in line, and hushes at once what the stops in it will stop.
 fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
     // A stepped virtual device reads the inbox itself while it waits for a worker's answer: what
     // it finds there must not have older messages in line behind it.

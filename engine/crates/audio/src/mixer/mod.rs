@@ -239,7 +239,7 @@ pub struct VoiceStart {
     pub output_trims: Vec<f32>,
     /// Frames discarded from the source before playback (in point).
     pub skip_frames: u64,
-    /// It is not heard from its first sample on, for good: it goes on with a voice that was hushed
+    /// It is not heard from its first sample on: it goes on with a voice that was hushed
     /// ([`CommandKind::HushVoice`]).
     pub hushed: bool,
     /// Frames played after the skip (out point); `None` plays to end of stream.
@@ -347,8 +347,8 @@ pub enum CommandKind {
         voice: VoiceId,
         fade: Fade,
     },
-    /// What is heard of a voice falls silent over `fade` (0 frames: over the de-zipper) and never comes
-    /// back, but the voice plays on: it takes every command, keeps its time and reports its end as if
+    /// What is heard of a voice falls silent over `fade` (0 frames: over the de-zipper) and does not
+    /// come back until [`Self::UnhushVoice`], but the voice plays on: it takes every command, keeps its time and reports its end as if
     /// it were heard. A stop that comes after goes on with this fall, neither anew nor for longer. With
     /// `ring` only what goes into its effects falls, and they ring on, unless a hush of the whole of it
     /// came before: that one is brought to its end then. Another hush only ever brings the silence
@@ -357,6 +357,11 @@ pub enum CommandKind {
         voice: VoiceId,
         fade: Fade,
         ring: bool,
+    },
+    /// Takes back every [`Self::HushVoice`] (and [`VoiceStart::hushed`]) of a voice: it is heard again
+    /// where it is by now, over the de-zipper. One that something has stopped since stays as it is.
+    UnhushVoice {
+        voice: VoiceId,
     },
     /// Cuts every voice of `show` that was sent to start before this command was sent, guests' if
     /// `guest` or else the others: also those only ringing, and those fading out. A hard stop of a
@@ -523,7 +528,7 @@ pub(crate) enum AnyCommand {
 }
 
 impl AnyCommand {
-    /// Whether it only ends voices, or their sound for good.
+    /// Whether it only ends voices, or silences them.
     pub(crate) fn is_stop(&self) -> bool {
         matches!(
             self,

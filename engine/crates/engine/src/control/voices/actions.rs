@@ -1127,7 +1127,7 @@ impl Voices {
                 let Some(r) = self.recs.get_mut(&id) else {
                     return;
                 };
-                if self.hushed.contains(&run) {
+                if self.hushed.contains(run) {
                     (vs.hushed, r.hushed) = (true, hush::Hushed::Gone);
                 }
                 r.stream = Some(handle);

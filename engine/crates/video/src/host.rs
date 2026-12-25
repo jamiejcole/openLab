@@ -1619,6 +1619,11 @@ impl<P: Platform> Host<P> {
                     }
                 }
             }
+            ToStage::Unhush { picture } => {
+                if let Some(p) = self.pics.get_mut(&picture) {
+                    p.hush = None;
+                }
+            }
             ToStage::Unload { picture } => self.drop_picture(picture),
             ToStage::ShedEffects { picture } => match self.pics.get_mut(&picture) {
                 Some(p) => {
@@ -4538,11 +4543,13 @@ pub(crate) mod tests {
         h.redraw(&mut Vec::new());
         assert!(!h.playing(), "gone once its stop is over");
 
-        // One hushed before it plays is never seen.
+        // One hushed before it plays is not seen, until that is taken back.
         load(&mut h, 7, 1);
         send(&mut h, hush(2600, 0));
         send(&mut h, plain_play(7, 2700, 0.0));
         assert_eq!(opacity(&mut h, 2800), 0.0);
+        send(&mut h, ToStage::Unhush { picture: 7 });
+        assert_eq!(opacity(&mut h, 2900), 1.0);
     }
 
     /// A movie's plan (VID-07): the picture follows its passes (a trimmed range played twice),

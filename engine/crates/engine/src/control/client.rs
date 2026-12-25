@@ -36,6 +36,7 @@ fn osc_result(
 }
 use super::ahead::{CALLED_OFF, CalledOff};
 use super::inbox::reply;
+use super::voices::HushId;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
 
@@ -67,6 +68,9 @@ impl Control {
                 Some(mut cx) => cx.osc_here(id, *here, source, &to),
                 None => fail(&to, id, ErrorCode::NoWorkspace, "it is not open"),
             },
+            // Heard as it arrives (`line_up`).
+            Inbox::OscHush { .. } => {}
+            Inbox::OscHushOver { doc, id } => self.cues_unhushed(doc, HushId::Osc(id)),
             Inbox::Override {
                 id,
                 switch,

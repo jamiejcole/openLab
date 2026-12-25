@@ -57,6 +57,8 @@ async fn guard<F: std::future::Future>(what: &str, f: F) -> F::Output {
 
 #[derive(Default)]
 struct Stand {
+    /// The hushes asked for, with how many stops, and their ends.
+    hushes: Mutex<Vec<(RequestId, Option<usize>)>>,
     workspace: Mutex<Option<Workspace>>,
     seen: Mutex<Vec<ClientMessage>>,
     logs: Mutex<Vec<String>>,
@@ -319,6 +321,11 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 }
                 c.changed.notify_one();
             }
+            Inbox::OscHush { id, stops, .. } => {
+                c.hushes.lock().unwrap().push((id, Some(stops.len())));
+                c.changed.notify_one();
+            }
+            Inbox::OscHushOver { id, .. } => c.hushes.lock().unwrap().push((id, None)),
             Inbox::Log { message, .. } => {
                 c.logs.lock().unwrap().push(message);
                 c.changed.notify_one();
@@ -4814,8 +4821,8 @@ async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
 }
 
 /// A port flooded until its queue and all that is held are full: what comes then is dropped, but not a
-/// console's stop, whether it is the dictionary's or the address the workspace gave its panic. It waits its
-/// turn and comes after what came before it, however late that is.
+/// console's stop, whether it is the dictionary's or the address the workspace gave its panic. A
+/// stop of a cue waits its turn, however late that is.
 #[tokio::test]
 async fn a_stop_is_not_what_a_flooded_port_drops() {
     let mut ws = test_workspace();
@@ -4862,7 +4869,6 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
         .await;
     f.udp_send(&msg("/desk/panic", vec![])).await;
     f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
-    f.control.release();
     let stops = |seen: &[ClientMessage]| -> Vec<TransportAction> {
         seen.iter()
             .filter_map(|m| match m {
@@ -4872,6 +4878,11 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
             .filter(|a| !matches!(a, TransportAction::Start { .. }))
             .collect()
     };
+    // It waits for no copy, and calls off the starts before it: one just come would take the last room.
+    f.control
+        .wait_seen("the panic", |seen| stops(seen).len() == 1)
+        .await;
+    f.control.release();
     f.control
         .wait_seen("the stops", |seen| stops(seen).len() == 2)
         .await;
@@ -6293,6 +6304,42 @@ async fn a_stop_of_another_cue_loses_no_message_before_it() {
     real.stop();
 }
 
+/// Of the messages of one bundle each has its turn: a cue that stops another does so though it is stopped
+/// right after, and a cue stopped between two starts of it runs.
+#[tokio::test]
+async fn a_bundle_that_starts_and_stops_a_cue_does_both() {
+    let mut ws = test_workspace();
+    let numbered = |n: u128, kind| {
+        let mut cue = cue(n, kind);
+        cue.number = Some(n.to_string());
+        cue
+    };
+    let stops_3 = CueKind::Stop {
+        target: Some(id(3)),
+    };
+    let lasts = CueKind::Wait { duration: 600.0 };
+    ws.cue_lists[0].cues = vec![numbered(3, lasts), numbered(5, stops_3)];
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/cue/3/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(3)]);
+    let bundle = async |addrs: &[&str]| {
+        let messages = addrs
+            .iter()
+            .map(|a| rosc::OscPacket::Message(msg(a, vec![])));
+        let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+            timetag: (0, 1).into(),
+            content: messages.collect(),
+        });
+        let bytes = rosc::encoder::encode(&bundle).unwrap();
+        real.client.send_to(&bytes, real.target).await.unwrap();
+    };
+    bundle(&["/cue/5/start", "/cue/5/stop"]).await;
+    assert_eq!(runs(&real).await.0, []);
+    bundle(&["/cue/3/start", "/cue/3/stop", "/cue/3/start"]).await;
+    assert_eq!(runs(&real).await.0, [id(3)]);
+    real.stop();
+}
+
 /// A GO waits behind edits, and a panic comes on a connection opened since: all is stopped, the GO is
 /// never made and its sender is told, and a GO after the panic plays.
 #[tokio::test]
@@ -6422,6 +6469,88 @@ async fn a_stop_of_everything_does_not_wait_for_a_workspaces_state_to_be_read() 
         audition: false,
     };
     assert_eq!(actions(&f).last(), Some(&start));
+}
+
+/// While the show's state is being read anew: a stop of a cue has its turn after the start before it, but
+/// what it is for is hushed at once, until it has been sent on. No message is lost as a repeat of one that
+/// others came between, nor is a second panic.
+#[tokio::test]
+async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_is_lost() {
+    let hour = Duration::from_secs(3600);
+    let f = fixture_with(test_workspace(), |c| c.duplicate_window = hour).await;
+    f.udp_sync().await;
+    let read_anew = async || {
+        let hold = &f.control.hold;
+        hold.store(true, std::sync::atomic::Ordering::SeqCst);
+        let asked = f.control.snapshot_requests();
+        let changed = ServerMessage::ModelChanged {
+            revision: 9,
+            upserts: vec![],
+            deletes: vec![],
+        };
+        f.out.send(changed).await.unwrap();
+        f.control
+            .wait_for("the resync", |c| c.snapshot_requests() > asked)
+            .await;
+    };
+    let done = || {
+        let hold = &f.control.hold;
+        hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        f.control.release();
+    };
+    let actions = |from: usize| -> Vec<TransportAction> {
+        let action = |m: ClientMessage| match m {
+            ClientMessage::Transport { action, .. } => Some(action),
+            _ => None,
+        };
+        (f.control.inputs().into_iter().skip(from))
+            .filter_map(action)
+            .collect()
+    };
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+
+    read_anew().await;
+    for addr in ["/cue/1/start", "/cue/1/hardStop", "/cue/1/start"] {
+        f.udp_send(&msg(addr, vec![])).await;
+    }
+    f.control
+        .wait_for("the hush", |c| !c.hushes.lock().unwrap().is_empty())
+        .await;
+    let hush = f.control.hushes.lock().unwrap()[0];
+    assert_eq!((hush.1, actions(0)), (Some(1), vec![]));
+    done();
+    f.control
+        .wait_for("all three", |c| c.inputs().len() == 3)
+        .await;
+    let stop = TransportAction::HardStop { cue: id(1) };
+    assert_eq!(actions(0), [start(1), stop, start(1)]);
+    assert_eq!(f.control.hushes.lock().unwrap()[..], [hush, (hush.0, None)]);
+
+    read_anew().await;
+    for addr in [
+        "/cue/2/start",
+        "/panic",
+        "/panic",
+        "/cue/2/start",
+        "/cue/2/start",
+    ] {
+        f.udp_send(&msg(addr, vec![])).await;
+    }
+    f.control
+        .wait_for("both panics", |c| c.inputs().len() == 5)
+        .await;
+    done();
+    // The start before them is called off, and the last is a repeat.
+    assert_eq!(f.udp_recv().await.addr, "/reply/cue/2/start");
+    f.udp_sync().await;
+    f.control
+        .wait_for("the start after them", |c| c.inputs().len() == 6)
+        .await;
+    let panic = TransportAction::Panic;
+    assert_eq!(actions(3), [panic.clone(), panic, start(2)]);
 }
 
 /// The same with the real control loop: the app's Esc comes while a GO over OSC waits behind edits.

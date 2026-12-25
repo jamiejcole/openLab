@@ -427,6 +427,11 @@ impl Osc {
         self.dedupe.set_window(window);
     }
 
+    /// When the messages handled from now on arrived ([`Dedupe::set_place`]).
+    pub fn set_place(&mut self, place: u64, passes: bool) {
+        self.dedupe.set_place(place, passes);
+    }
+
     /// Whether the messages handled from now on are listed in [`Outcome::received`] for the
     /// show log. Off by default, as a workspace's OSC input log is.
     pub fn set_log_received(&mut self, on: bool) {
@@ -714,6 +719,45 @@ impl Osc {
             d.show.enabled()
                 && is_allowed(rights, action.as_ref().unwrap_or(&address), &message.args)
         })
+    }
+
+    /// What `message` asks to stop of cues it names by number or id, if `peer` may: in which docs, and
+    /// what. Not by a pattern, which takes a while to match.
+    pub fn stops_of_named(
+        &self,
+        peer: Peer,
+        message: &OscMessage,
+        docs: &[DocShow<'_>],
+    ) -> Vec<(DocId, Here)> {
+        let Some(parsed) = parse_address(&message.addr) else {
+            return Vec::new();
+        };
+        let named = matches!(
+            parsed.address,
+            Address::Cue {
+                cue: CueRef::Number(_) | CueRef::Id(_),
+                verb: Verb::Stop | Verb::HardStop | Verb::Panic,
+            }
+        );
+        if !named {
+            return Vec::new();
+        }
+        let only = match parsed.workspace.as_deref().map(|name| find_doc(docs, name)) {
+            None => None,
+            Some(Named::Doc(doc)) => Some(doc.doc),
+            Some(Named::None | Named::Ambiguous) => return Vec::new(),
+        };
+        (docs.iter())
+            .filter(|d| only.is_none_or(|doc| doc == d.doc) && d.show.enabled())
+            .filter(|d| {
+                let rights = self.rights_of(d.doc, peer, d.show);
+                is_allowed(rights, &parsed.address, &message.args)
+            })
+            .map(|d| {
+                let (address, args) = (parsed.address.clone(), message.args.clone());
+                (d.doc, Here { address, args })
+            })
+            .collect()
     }
 
     /// Whether `peer` may ask anything (has View) in one of `docs`: its TCP frames may then be

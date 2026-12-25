@@ -84,6 +84,18 @@ pub enum Inbox {
         source: String,
         reply: ReplyTx,
     },
+    /// Stops of cues that wait at the OSC listener, for the sake of what sounds: heard as this arrives,
+    /// and nothing else. An [`Inbox::OscHushOver`] with this `id` follows them.
+    OscHush {
+        doc: super::DocId,
+        id: openlab_core::protocol::RequestId,
+        stops: Vec<crate::osc::Here>,
+    },
+    /// The messages of an [`Inbox::OscHush`] were sent on, or dropped.
+    OscHushOver {
+        doc: super::DocId,
+        id: openlab_core::protocol::RequestId,
+    },
     /// One Override Controls switch set over OSC (`/overrides/...`), answered on `reply` as a
     /// request is.
     Override {
