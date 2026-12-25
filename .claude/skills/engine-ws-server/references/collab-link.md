@@ -56,7 +56,7 @@ Announces the shared shows and lists others' by multicast DNS (`_openlab-show._t
 - What is announced: show name (as its window has it), computer name, port, protocol version, tag. Never a path, a code or a key.
 - `directory.rs` is pure (time and messages passed in); `lan.rs` has the sockets behind the trait `Net`. Networks are looked at every 3 s, and a change opens the socket anew and says and asks everything again.
 - `Listener` tells the `Finder` (`Shared::announce`) when it listens and stops; the control loop which shows (`HostLink::announce`). `find_shows` is answered by the control loop (`control/hosts.rs`), which only copies what the thread last found.
-- A test-support engine with `--collaboration-port` finds and announces nothing unless `--collaboration-finder PORT` gives it a port on the loopback.
+- A test-support engine with `--collaboration-port` finds and announces nothing unless `--collaboration-finder PORT` gives it a port on the loopback; `--collaboration-finder-peer PORT` has two engines say everything to each other's port without multicast (hosted Macs did not carry it between two engines; inside one process it works).
 - Known limits: a flood hides the shows of computers never joined before while it lasts (one that claims to be a known computer from eight addresses, 16 entries each, known ones too), and anybody on the network can read the names. No IPv6-only network, and nothing beyond the local network (a VPN, a routed one): the address is typed there.
 
 ## For the code that joins this to the engine

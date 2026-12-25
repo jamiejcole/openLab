@@ -35,6 +35,8 @@ pub trait Net: Send {
 pub struct Lan {
     /// This computer alone, on a port of a test's own.
     loopback: Option<u16>,
+    /// For tests: the other computer's port. Messages go to it alone, with no multicast.
+    peer: Option<u16>,
     socket: Option<UdpSocket>,
 }
 
@@ -44,7 +46,18 @@ impl Lan {
     pub fn loopback(port: u16) -> Self {
         Self {
             loopback: Some(port),
+            peer: None,
             socket: None,
+        }
+    }
+
+    /// As [`Lan::loopback`], but two computers that each have a port and say everything to the
+    /// other's: for two engines on a machine that hands multicast to one of them only.
+    #[cfg(feature = "test-support")]
+    pub fn loopback_pair(port: u16, peer: u16) -> Self {
+        Self {
+            peer: Some(peer),
+            ..Self::loopback(port)
         }
     }
 
@@ -52,12 +65,18 @@ impl Lan {
     pub(super) fn again(&self) -> Self {
         Self {
             loopback: self.loopback,
+            peer: self.peer,
             socket: None,
         }
     }
 
     fn port(&self) -> u16 {
         self.loopback.unwrap_or(PORT)
+    }
+
+    /// The port what is heard comes from.
+    fn heard_port(&self) -> u16 {
+        self.peer.unwrap_or_else(|| self.port())
     }
 
     fn open(&self, on: &[Local]) -> io::Result<UdpSocket> {
@@ -67,6 +86,9 @@ impl Lan {
         #[cfg(unix)]
         socket.set_reuse_port(true)?;
         socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, self.port())).into())?;
+        if self.peer.is_some() {
+            return Ok(socket.into());
+        }
         socket.set_multicast_ttl_v4(255)?;
         // One network that refuses does not keep the others from working.
         let joined = on
@@ -119,7 +141,11 @@ impl Net for Lan {
             // A network just gone, or one the system keeps this program off: what is said there
             // is lost, as on any network, and said again when it is asked for.
             if SockRef::from(socket).set_multicast_if_v4(&from).is_ok() {
-                let _ = socket.send_to(message, SocketAddrV4::new(GROUP, self.port()));
+                let to = match self.peer {
+                    Some(peer) => SocketAddrV4::new(Ipv4Addr::LOCALHOST, peer),
+                    None => SocketAddrV4::new(GROUP, self.port()),
+                };
+                let _ = socket.send_to(message, to);
             }
         }
     }
@@ -129,6 +155,7 @@ impl Net for Lan {
         into: &mut [u8],
         wait: Duration,
     ) -> io::Result<Option<(usize, Ipv4Addr)>> {
+        let heard_port = self.heard_port();
         let Some(socket) = &self.socket else {
             return Ok(None);
         };
@@ -136,7 +163,7 @@ impl Net for Lan {
         socket.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
         match socket.recv_from(into) {
             // Every answer comes from that port (RFC 6762, 6), and so do openLab's questions.
-            Ok((length, SocketAddr::V4(from))) if from.port() == self.port() => {
+            Ok((length, SocketAddr::V4(from))) if from.port() == heard_port => {
                 Ok(Some((length, *from.ip())))
             }
             Ok(_) => Ok(Some((0, Ipv4Addr::UNSPECIFIED))),
