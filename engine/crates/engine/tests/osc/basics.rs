@@ -5595,3 +5595,19 @@ proptest! {
         prop_assert_eq!(dropped, expected);
     }
 }
+
+/// A stop of everything that was heard of as it arrived and passes later (its sender was let in
+/// only then) is not dropped as a repeat of itself; one sent again just after it is.
+#[test]
+fn a_stop_noted_as_it_arrived_is_no_repeat_of_itself() {
+    use openlab_engine::osc::{Dedupe, Turn};
+    let (peer, panic) = (Peer::Udp(ip_n(1)), [0]);
+    let at = Duration::from_millis;
+    let mut dedupe = Dedupe::default();
+    dedupe.sent(peer, at(10), &[1]);
+    dedupe.sent(peer, at(20), &panic);
+    dedupe.set_turn(Turn::Passing);
+    assert!(!dedupe.is_duplicate(peer, at(20), &panic));
+    assert!(dedupe.is_duplicate(peer, at(60), &panic));
+    assert!(!dedupe.is_duplicate(peer, at(130), &panic));
+}

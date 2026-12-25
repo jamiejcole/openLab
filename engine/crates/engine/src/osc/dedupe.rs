@@ -27,12 +27,20 @@ struct Last {
     run: u64,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Sent {
+    fingerprint: u64,
+    at: Duration,
+    /// It was handled as it arrived. `false`: it was only heard of, and waits or waited.
+    handled: bool,
+}
+
 /// What is remembered of a peer.
 #[derive(Clone, Copy, Debug, Default)]
 struct Seen {
     handled: Option<Last>,
-    /// The fingerprint and time of the last message the peer sent, in the order of arrival.
-    sent: Option<(u64, Duration)>,
+    /// The last message the peer sent, in the order of arrival.
+    sent: Option<Sent>,
     /// How many of its messages passed those that wait.
     run: u64,
 }
@@ -92,8 +100,13 @@ impl Dedupe {
         let Some(seen) = self.entry(peer, now) else {
             return 0;
         };
-        if !repeats(seen.sent, fingerprint, now, window) {
-            seen.sent = Some((fingerprint, now));
+        let before = seen.sent.map(|sent| (sent.fingerprint, sent.at));
+        if !repeats(before, fingerprint, now, window) {
+            seen.sent = Some(Sent {
+                fingerprint,
+                at: now,
+                handled: false,
+            });
         }
         seen.run
     }
@@ -104,7 +117,8 @@ impl Dedupe {
     /// handled every other time, as QLab does.
     ///
     /// One that waited is compared with the last handled of those that waited with it: a passing
-    /// message that arrived between the two parts them.
+    /// message that arrived between the two parts them. A passing one repeats only what was handled:
+    /// what was heard of alone may be this very message, and a stop is never dropped for itself.
     pub fn is_duplicate(&mut self, peer: Peer, now: Duration, bytes: &[u8]) -> bool {
         let fingerprint = fingerprint(bytes);
         let (window, turn) = (self.window, self.turn);
@@ -116,7 +130,10 @@ impl Dedupe {
                 let last = seen.handled.filter(|last| last.run == run);
                 (last.map(|last| (last.fingerprint, last.at)), run)
             }
-            Turn::Arriving | Turn::Passing => (seen.sent, seen.run),
+            Turn::Arriving | Turn::Passing => {
+                let sent = seen.sent.filter(|s| s.handled || turn == Turn::Arriving);
+                (sent.map(|sent| (sent.fingerprint, sent.at)), seen.run)
+            }
         };
         let repeat = repeats(before, fingerprint, now, window);
         if turn == Turn::Passing {
@@ -126,7 +143,13 @@ impl Dedupe {
             return true;
         }
         if !matches!(turn, Turn::Waited(_)) {
-            seen.sent = Some((fingerprint, now));
+            seen.sent = Some(Sent {
+                fingerprint,
+                at: now,
+                handled: true,
+            });
+        } else if let Some(sent) = &mut seen.sent {
+            sent.handled |= (sent.fingerprint, sent.at) == (fingerprint, now);
         }
         if turn != Turn::Passing {
             seen.handled = Some(Last {
@@ -160,7 +183,7 @@ impl Dedupe {
         let lives = |at: Duration| now.saturating_sub(at) < window;
         self.peers.retain(|_, seen| {
             seen.handled.is_some_and(|last| lives(last.at))
-                || seen.sent.is_some_and(|(_, at)| lives(at))
+                || seen.sent.is_some_and(|sent| lives(sent.at))
         });
     }
 
