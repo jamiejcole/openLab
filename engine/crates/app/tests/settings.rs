@@ -1955,6 +1955,40 @@ fn a_refused_import_leaves_the_devices_as_they_were_and_says_why() {
     assert_eq!(first_patch(&mut s).mapping, was);
 }
 
+/// An OSC number in a file's template that no float argument holds is refused as it is in an edit, and
+/// the engine is still there after it.
+#[test]
+fn an_import_whose_template_has_an_osc_number_too_large_is_refused() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let workspace = s.store().workspace();
+    let patch = workspace.network_patches.first().map(|p| p.id);
+    let mut cue = openlab_app::cues::new_cue("network", workspace, patch).unwrap();
+    cue.number = None;
+    if let CueKind::Network { args, .. } = &mut cue.kind {
+        *args = vec![openlab_core::OscArg::Float { value: 1.5 }];
+    }
+    s.edit(Command::SetCueTemplate {
+        kind: "network".into(),
+        template: Some(Box::new(cue)),
+    });
+    let file = exported(&mut s, "too large");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let args = &mut json["settings"]["cue_templates"]["network"]["kind"]["args"];
+    assert_eq!(args[0]["value"], 1.5);
+    args[0]["value"] = 1e39.into();
+    std::fs::write(&file, json.to_string()).unwrap();
+    let was = s.store().workspace().clone();
+    offered(&mut s, file);
+    tick(&mut s, Group::Templates);
+    s.key(NONE, Key::Enter);
+    s.until("the refusal", |s| !said(s).is_empty());
+    assert_eq!(s.store().workspace(), &was);
+    let cues = was.cues().count();
+    s.menu(strings::menu::CUES, strings::kind("memo"));
+    s.until("a cue", |s| s.store().workspace().cues().count() == cues + 1);
+}
+
 /// Two actions that trade their OSC addresses in the file trade them here.
 #[test]
 fn an_import_trades_two_actions_osc_addresses() {
