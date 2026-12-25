@@ -273,7 +273,11 @@ impl Rig {
                 main: true,
             }],
         });
-        std::fs::write(self.dir.path().join("say"), text.to_owned() + &after).unwrap();
+        // A file of its own each time: the stand-in can still be at the end of the last one, and would
+        // read on into this one from there.
+        let new = self.dir.path().join("say-next");
+        std::fs::write(&new, text.to_owned() + &after).unwrap();
+        std::fs::rename(&new, self.dir.path().join("say")).unwrap();
         self.s.control().send_stage_picture(ToStage::TestCard {
             stage: stage_id(),
             frame: 1,
