@@ -1360,3 +1360,64 @@ fn a_cart_tiles_start_button_plays_in_the_show_while_always_audition_is_on() {
     only_in_headphones(&mut s, "the cart's GO");
     assert!(s.store().auditioning.contains(&id));
 }
+
+/// A Start aimed at a cue list, auditioned (flow S13 of the cues aimed at lists): the cue standing by
+/// there is heard in the headphones alone, that list moves on as by an audition GO on it, and what plays
+/// in the show plays on.
+#[test]
+fn s13_an_auditioned_start_of_a_list_is_an_audition_go_there() {
+    let mut s = show();
+    in_headphones(&mut s);
+    let list = openlab_core::CueListId(uuid(900));
+    s.edit(Command::AddCueList {
+        index: 1,
+        id: list,
+        name: "Effects".into(),
+    });
+    let sound = s.store().workspace().find_cue(cue(201)).unwrap().clone();
+    for (index, (n, name)) in [(901, "Hail"), (902, "Wind")].into_iter().enumerate() {
+        let parent = None;
+        s.edit(Command::AddCue {
+            at: openlab_core::Position {
+                list,
+                parent,
+                index,
+            },
+            cue: openlab_core::Cue {
+                id: cue(n),
+                number: None,
+                name: name.into(),
+                ..sound.clone()
+            },
+            auto_number: false,
+        });
+    }
+    s.edit(Command::SetCueProperty {
+        id: cue(207),
+        property: openlab_core::CueProperty::Target {
+            value: Some(list.as_target()),
+        },
+    });
+    s.settle();
+    click(&mut s, START_RAIN);
+    s.menu(menu::TOOLS, strings::action(Action::AuditionGo));
+    in_time(&mut s, "the audition", |s| {
+        s.store().auditioning.contains(&cue(901))
+    });
+    assert_eq!(s.store().playhead(list), Some(cue(902)));
+    only_in_headphones(&mut s, "the list's cue");
+
+    // Beside it, a cue of the show.
+    click(&mut s, DOOR);
+    click(&mut s, RAIN);
+    s.key(NONE, Key::Space);
+    in_time(&mut s, "Rain in the show", |s| plays(s, RAIN));
+    click(&mut s, START_RAIN);
+    s.menu(menu::TOOLS, strings::action(Action::AuditionGo));
+    in_time(&mut s, "the next audition", |s| {
+        s.store().auditioning.contains(&cue(902))
+    });
+    assert!(plays(&s, RAIN), "it plays on");
+    let (in_house, in_phones) = heard(&mut s);
+    assert!(in_house > 0.05 && in_phones > 0.05);
+}

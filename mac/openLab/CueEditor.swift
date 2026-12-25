@@ -470,7 +470,10 @@ final class CueEditor {
             notify(loc("cuelist.edit.cueGone"))
             return false
         }
-        switch InspectorEdit.command(field, text: text, cue: cue, model: model, media: store.mediaDurations[id]) {
+        // Only text changed since the cell opened comes here (`takeCellEdit`): an empty one was emptied.
+        switch InspectorEdit.command(
+            field, text: text, cue: cue, model: model, emptied: true, media: store.mediaDurations[id])
+        {
         case .failure(let rejection):
             if field == .target { refuseTarget(loc(rejection.messageKey)) } else { notify(loc(rejection.messageKey)) }
             return false

@@ -57,6 +57,13 @@ pub fn messages(
                     .map(|cue| TransportAction::PanicCue { cue }),
             )
             .collect(),
+        Action::RevertFade => (selected.iter())
+            .filter(|id| {
+                let cue = store.cue(**id);
+                cue.is_some_and(|c| matches!(c.kind, CueKind::Fade { .. }))
+            })
+            .map(|cue| TransportAction::RevertFade { cue: *cue })
+            .collect(),
         Action::PauseResumeSelected => super::cue_list::pause_resume(store, selected),
         Action::PreviewSelected | Action::AuditionPreview => selected
             .iter()

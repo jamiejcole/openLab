@@ -131,8 +131,7 @@ impl CueEngine {
     /// the groups that had a mark (one may be gone); every group with a run; those in
     /// [`MarksNear`] before this moment or after it; each cue loaded in this moment; and each cue whose
     /// state, arming, problems or length changed in this moment, with the groups around it. So a moment
-    /// costs what it touched (and how
-    /// deep it is nested).
+    /// costs what it touched (and how deep it is nested).
     pub(super) fn sync_playlist_marks(&mut self, edit: Option<MarksEdit>, cx: &mut Ctx) {
         self.note_reported(cx);
         let ws = cx.ws;

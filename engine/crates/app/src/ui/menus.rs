@@ -294,6 +294,12 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         edit && !doc.is_remote(),
     );
     ui.add(egui::Separator::default().spacing(9.0));
+    // Not an edit: Show Mode keeps it.
+    let fades = (items.view.win.selected(doc).iter())
+        .filter_map(|id| doc.store.cue(*id))
+        .any(|cue| matches!(cue.kind, openlab_core::CueKind::Fade { .. }));
+    items.item(ui, Action::RevertFade, words::REVERT_FADE, fades && runs);
+    ui.add(egui::Separator::default().spacing(9.0));
     let (live, bound) = (
         items.view.doc.store.document.live_fade_preview,
         items.view.bound && !doc.is_remote(),

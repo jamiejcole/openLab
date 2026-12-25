@@ -188,9 +188,10 @@ enum InspectorEdit {
 
     /// The command for `text` in `field`; `.success(nil)` when it changes nothing. `notesRuns`: the notes'
     /// styled parts as typed (nil: plain words, which keep the cue's parts while the words are unchanged).
+    /// `emptied`: the operator took away what the field held as it opened.
     static func command(
         _ field: InspectorField, text: String, cue: Cue, model: WorkspaceModel, typed: Bool = false,
-        media: CueMediaDuration? = nil, notesRuns: [JSONValue]? = nil
+        emptied: Bool = false, media: CueMediaDuration? = nil, notesRuns: [JSONValue]? = nil
     ) -> Result<Command?, Rejection> {
         if field == .notes, let runs = notesRuns {
             let same =
@@ -201,7 +202,12 @@ enum InspectorEdit {
         // An empty field over a target that is gone is a target to clear only when the operator emptied it:
         // a field that was only passed through must not change the cue.
         let dangling = typed && field == .target && hasMissingTarget(cue, model: model)
-        if !dangling,
+        // So is one that reads empty by now, its number having come to name something else, when the field
+        // held it as it opened.
+        let clears =
+            emptied && (field == .target || field == .newTarget)
+            && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !dangling, !clears,
             text == display(field, cue: cue, model: model, media: media)
                 || text == display(field, cue: cue, model: model, media: media, inList: true)
         {
@@ -255,7 +261,10 @@ enum InspectorEdit {
         case .target:
             guard targetKinds.contains(cue.kindType) else { return .failure(.notApplicable) }
             let n = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if n.isEmpty { return .success(.setProperty(cue.id, .target(nil))) }
+            if n.isEmpty {
+                let has = cue.raw["kind"]?["target"]?.stringValue != nil
+                return .success(has ? .setProperty(cue.id, .target(nil)) : nil)
+            }
             guard let target = model.targetCue(number: n) else { return .failure(.unknownTarget) }
             if let rejection = targetRejection(of: cue, target: target) { return .failure(rejection) }
             return .success(.setProperty(cue.id, .target(target.id)))

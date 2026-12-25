@@ -48,6 +48,7 @@ pub const FIND_PREVIOUS: &str = "Find Previous";
 pub const LOAD_TO_TIME: &str = "Load to Time\u{2026}";
 pub const RENUMBER: &str = "Renumber Selected Cues\u{2026}";
 pub const DELETE_NUMBERS: &str = "Delete Numbers of Selected Cues";
+pub const REVERT_FADE: &str = "Revert Fade Changes";
 pub const LIVE_FADE_PREVIEW: &str = "Live Fade Preview";
 pub const ALWAYS_AUDITION: &str = "Always Audition";
 pub const JUMP_TO_TARGETS: &str = "Jump to Targets of Selected Cues";

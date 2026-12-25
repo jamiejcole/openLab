@@ -2419,6 +2419,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         editingCell = (id, column)
         cellEditor.stringValue = InspectorEdit.display(
             field, cue: node.cue, model: model, media: store.mediaDurations[node.id], inList: true)
+        openedCellText = cellEditor.stringValue
         // An unnamed cue's editor starts empty, with the name it follows as a hint.
         cellEditor.placeholderString = column == "name" ? node.cue.targetDefaultName(lookup: cueLookup) : nil
         switch column {
@@ -2475,12 +2476,20 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         Task { await editor?.setKindFields([(ModelID(ids[0]), PatchTarget.aim(at: ModelID(ids[1])))]) }
     }
 
-    /// Ends the in-place edit and returns what was typed, to be sent (nil when none was open).
+    /// What the open cell held as it opened.
+    private var openedCellText = ""
+
+    /// Ends the in-place edit and returns what was typed, to be sent (nil when none was open). Text left as it
+    /// was is nil too, whatever others did to the show meanwhile: a number may name something else by now.
     /// `keepShown`: the field gives up the caret but stays over its cell with the typed text.
     func takeCellEdit(keepShown: Bool = false) -> (id: ModelID, column: String, text: String)? {
         guard let cell = editingCell else { return nil }
         editingCell = nil
         let text = cellEditor.stringValue
+        guard text != openedCellText else {
+            closeCellEditor()
+            return nil
+        }
         if keepShown {
             cellEditor.isEditable = false
             if cellEditor.currentEditor() != nil { view.window?.makeFirstResponder(outlineView) }

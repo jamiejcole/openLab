@@ -136,6 +136,9 @@ pub struct GridRefusal {
 pub struct CellEdit {
     pub cue: CueId,
     pub field: Field,
+    /// What the cell held as it opened: text left as it was is not sent, whatever others did to
+    /// the show meanwhile (a number may name something else by now).
+    pub shown: String,
     pub text: String,
     /// The caret is not in it yet.
     pub new: bool,
@@ -706,10 +709,12 @@ impl Window {
         if doc.edit_locked() || cart || !field.is_typed(&doc.store, c) {
             return;
         }
+        let text = field.text(&doc.store, c);
         self.editing = Some(CellEdit {
             cue,
             field,
-            text: field.text(&doc.store, c),
+            shown: text.clone(),
+            text,
             new: true,
         });
         self.scroll_to = Some(cue);
@@ -789,11 +794,14 @@ impl View<'_> {
     }
 
     /// Carries out what a typed value makes, or says why it cannot be.
-    pub fn commit(&mut self, cue: CueId, field: Field, text: &str) {
-        let Some(c) = self.doc.store.cue(cue) else {
+    pub fn commit(&mut self, edit: &CellEdit) {
+        if edit.text == edit.shown {
+            return;
+        }
+        let Some(c) = self.doc.store.cue(edit.cue) else {
             return;
         };
-        match field.command(&self.doc.store, c, text) {
+        match edit.field.command(&self.doc.store, c, &edit.text) {
             Ok(Some(command)) => self.edit(command),
             Ok(None) => {}
             Err(why) => self.out.push(Do::Refuse(why.to_owned())),

@@ -12,11 +12,12 @@
 //! draw is theirs. The show: list "Main" (number M), list "Effects" (E) with cues 11, 12 and 13, and
 //! cart "Spots" (S) with cues 21 to 24.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::show::*;
-use openlab_core::protocol::{ClientMessage, Outcome, RuntimeChange, ServerMessage};
-use openlab_core::protocol::{TransportAction, Upsert, WireProblem};
+use openlab_core::protocol::{ClientMessage, Outcome, RequestId, RuntimeChange, ServerMessage};
+use openlab_core::protocol::{TransportAction, Upsert, WireCueState, WireProblem};
 use openlab_core::{
     AuditionOutput, AuditionOutputs, CartGrid, CartPosition, Command, ContinueMode, Cue, CueId,
     CueKind, CueList, CueListId, CueProblem, CueProperty, CueState, FadeCueCurve, FadeCurve,
@@ -24,6 +25,7 @@ use openlab_core::{
     Workspace, db_to_gain, load_show, save_show,
 };
 use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{Inbox, reply_channel};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -1014,6 +1016,129 @@ fn what_starts_after_any_stops_of_everything_is_heard() {
     }
 }
 
+/// A GO on a cue aimed at a list of thousands, then a stop, an edit of that list and a GO on it again,
+/// come while the first GO is still worked out, or all together: the show ends as when each has had its
+/// time, and so does what the apps were told of each cue and playhead on the way.
+#[test]
+fn a_stop_an_edit_and_a_go_behind_a_large_list_end_as_one_at_a_time() {
+    const CUES: u128 = 8_000;
+    let last = 10_000 + CUES;
+    let the_show = || {
+        let mut held: Vec<_> = (10_001..=last).map(long).collect();
+        held[5].duck_others.enabled = true;
+        let large = vec![
+            then(audio(11, &tone(LEVEL), 1), AC),
+            group(10_000, GroupMode::Timeline, held),
+        ];
+        let main = vec![
+            at(1, "start", effects()),
+            then(aimed(2, "go_to", id(11)), AC),
+            at(3, "start", effects()),
+            audio(4, &tone(LEVEL), 1),
+        ];
+        let mut ws = with(main, large);
+        ws.settings.panic_duration = 0.0;
+        let mut s = show(ws);
+        s.take_outbound();
+        s
+    };
+    // The apps' copy, as each keeps it.
+    let told = |s: &mut OfflineShow| {
+        let (mut cues, mut playheads) = (BTreeMap::new(), BTreeMap::new());
+        for message in s.take_outbound() {
+            let ServerMessage::Runtime { changes, .. } = message else {
+                continue;
+            };
+            for change in changes {
+                match change {
+                    RuntimeChange::CueState { cue, state, .. } => {
+                        cues.insert(cue, state);
+                    }
+                    RuntimeChange::Playhead { list, cue, .. } => {
+                        playheads.insert(list, cue);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        cues.retain(|_, state| *state != WireCueState::Idle);
+        (cues, playheads)
+    };
+    let left = |s: &mut OfflineShow| {
+        let engine = s.control().engine();
+        assert!(engine.runs_match());
+        let ids = s.control().workspace().cues().map(|c| c.id);
+        let states: BTreeMap<_, _> = ids.map(|c| (c, engine.state(c))).collect();
+        let heads = [list_id(), effects(), spots()].map(|l| engine.playhead(l));
+        let told = told(s);
+        let runs = |state: &&CueState| **state != CueState::Idle;
+        assert_eq!(
+            told.0.len(),
+            states.values().filter(runs).count(),
+            "the apps were told of all"
+        );
+        for (list, head) in &told.1 {
+            assert_eq!(*head, playhead(s, *list));
+        }
+        (states, heads, told.0)
+    };
+    let go = TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    };
+    for stop in [
+        TransportAction::StopAll,
+        TransportAction::Panic,
+        TransportAction::PauseAll,
+        TransportAction::Stop {
+            cue: id(10_001),
+            fade_out: None,
+        },
+    ] {
+        let transport = |action: &TransportAction| ClientMessage::Transport {
+            id: RequestId(1),
+            action: action.clone(),
+        };
+        // One of the cues is gone when the list is started again.
+        let edit = ClientMessage::Command {
+            id: RequestId(2),
+            command: Box::new(Command::RemoveCue { id: id(10_002) }),
+            coalesce: None,
+        };
+        let rest = [transport(&stop), edit, transport(&go)];
+        let mut apart = the_show();
+        apart.transport(go.clone());
+        apart.tick();
+        states(&apart, &[(last, CueState::Running)]);
+        for message in rest.clone() {
+            apart.send(message);
+            apart.tick();
+            assert!(!apart.control().is_behind());
+        }
+        let apart = left(&mut apart);
+        let runs = apart.0.get(&id(last)) == Some(&CueState::Running);
+        assert!(runs || stop == TransportAction::PauseAll, "{stop:?}");
+        for ticks in 0..2 {
+            let mut s = the_show();
+            s.transport(go.clone());
+            for _ in 0..ticks {
+                s.control_mut().tick();
+            }
+            assert!(s.control().is_behind(), "after {ticks}");
+            let doc = Some(s.control().doc_ids()[0]);
+            let conn = |message| Inbox::Conn {
+                doc,
+                message,
+                reply: reply_channel().0,
+            };
+            s.arrive_together(rest.clone().map(conn).into());
+            s.tick();
+            assert!(!s.control().is_behind());
+            assert!(left(&mut s) == apart, "{stop:?} after {ticks} ticks");
+        }
+    }
+}
+
 /// A stop of one cue in the middle of a GO is heard at once and has its turn after the GO: Stop, Hard Stop,
 /// Reset, a panic of it. What the GO starts beside it is heard. One taken out of the group that was stopped
 /// before the stop had its turn does not play on unheard.
@@ -1254,6 +1379,31 @@ fn stop() {
     s.run(u64::from(RATE) * 6);
     states(&s, &[(12, IDLE), (14, IDLE), (13, LOADED)]);
     assert_eq!(playhead(&s, effects()), Some(id(11)));
+}
+
+/// "Stop", the effects: what a cue of the list sounded last goes on in its echo, which then dies away.
+#[test]
+fn stop_lets_the_effects_of_the_list_ring_on() {
+    let echoing = with_effects(audio(11, &tone(LEVEL), 0), &[echo(1, 1600, 50.0)]);
+    let mut s = show(with(vec![at(1, "stop", effects())], vec![echoing]));
+    start(&mut s, 11);
+    s.run(8000);
+    let from = go(&mut s) as usize;
+    s.run(u64::from(RATE) * 4);
+    assert_eq!(state(&s, 11), IDLE);
+    let x = s.channel(0);
+    let heard = |at: usize| {
+        x[from + at..from + at + 400]
+            .iter()
+            .fold(0.0_f32, |a, v| a.max(v.abs()))
+    };
+    let (first, second) = (heard(800), heard(2400));
+    assert!(first > 0.1 * LEVEL, "its echo is cut: {first}");
+    assert!(
+        second > 0.0 && second < 0.7 * first,
+        "{second} after {first}"
+    );
+    assert!(heard(30_000) < 0.001, "it dies away");
 }
 
 /// "Cues the list started elsewhere" play on.
