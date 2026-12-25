@@ -5908,8 +5908,17 @@ fn cut_and_delete_take_the_cue_clicked_last_while_the_playheads_news_is_late() {
         s.click_at(third, NONE);
         s.settle();
         assert_eq!(head(&s), Some(cue_id(1)), "the answers came first");
-        std::fs::write(&news, (seq + 1).to_string()).unwrap();
-        s.until("the first move", |s| head(s) == Some(cue_id(2)));
+        // One message at a time up to the first move: other news may still have been on its way when
+        // `seq` was read, and it comes before the move.
+        let mut up_to = seq;
+        s.until("the first move", |s| {
+            let moved = head(s) == Some(cue_id(2));
+            if !moved && s.store().runtime_seq() >= up_to {
+                up_to += 1;
+                std::fs::write(&news, up_to.to_string()).unwrap();
+            }
+            moved
+        });
         let chosen = |s: &Screen| {
             let w = s.window();
             let of = if in_list_window {

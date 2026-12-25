@@ -309,9 +309,14 @@ pub async fn hold_news(
     while let Some(out) = from.recv().await {
         if let ServerMessage::Runtime { seq, .. } = &out.message {
             let held = || {
-                let up_to = std::fs::read_to_string(&file).ok();
-                let up_to = up_to.and_then(|text| text.trim().parse::<u64>().ok());
-                up_to.is_some_and(|up_to| *seq > up_to)
+                // A file caught while it is written has no number yet: it holds, or all would pass.
+                match std::fs::read_to_string(&file) {
+                    Ok(text) => text
+                        .trim()
+                        .parse::<u64>()
+                        .map_or(true, |up_to| *seq > up_to),
+                    Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+                }
             };
             while held() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
