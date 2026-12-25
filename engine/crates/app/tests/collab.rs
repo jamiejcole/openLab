@@ -785,13 +785,44 @@ fn change_elsewhere(s: &mut Screen, change: RightsChange) {
     client.app_request(openlab_core::protocol::Request::SetGuestRights { key, rights });
 }
 
-/// What the engine itself holds, asked for now: no word of it still on its way.
+/// What the engine itself holds, asked for now: its answer, which older news can follow.
 fn held(s: &mut Screen) -> [bool; 3] {
+    use openlab_core::protocol::ResultData;
     let key = s.window().key;
     let client = &mut s.h.state_mut().client;
-    client.request(key, openlab_core::protocol::Request::Collaboration);
-    s.settle();
-    told(s)
+    let call = client.request(key, Request::Collaboration);
+    s.until("what the engine holds", |_| call.is_answered());
+    let Some(ResultData::Collaboration(state)) = call.take().unwrap().unwrap().data else {
+        panic!("no answer to that");
+    };
+    let rights = state.guests[0].rights;
+    [rights.view, rights.edit, rights.control]
+}
+
+/// Laptop has joined, and Booth's window hears none of its engine's news from here on, only answers:
+/// late news of what was before would undo what a test tells the window.
+fn joined_with_news_held_back(edit: bool, control: bool) -> Pair {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = launch_as("Booth", dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let booth = Screen::starting(launch, Look::default(), dir);
+    let mut pair = Pair::with(booth).join(edit, control);
+    page(&mut pair);
+    let s = &mut pair.booth;
+    s.wait_unframed("what was said before", |_| true);
+    s.frame();
+    // A playhead move is held back, and all news behind it.
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    let (key, list) = (s.window().key, s.window().list);
+    let cue = Some(cue_id(2));
+    let action = openlab_core::protocol::TransportAction::SetPlayhead { list, cue };
+    s.h.state_mut().client.transport(key, action);
+    s.until("the move is answered", |s| {
+        s.h.state().client.waiting() == 0
+    });
+    pair
 }
 
 fn page(pair: &mut Pair) {
@@ -955,8 +986,7 @@ fn a_computer_forgotten_after_two_ticks_joins_again_with_view_alone() {
 /// a computer just forgotten, goes from its box at once.
 #[test]
 fn view_goes_with_the_rest_and_a_refused_right_goes_from_its_box() {
-    let mut pair = Pair::joined(true, true);
-    page(&mut pair);
+    let mut pair = joined_with_news_held_back(true, true);
     let s = &mut pair.booth;
     tick(s, words::VIEW);
     s.settle();
@@ -965,19 +995,11 @@ fn view_goes_with_the_rest_and_a_refused_right_goes_from_its_box() {
     s.settle();
     assert_eq!(held(s), [true, true, false]);
 
-    let still = s.store().collaboration.clone().unwrap();
-    let forget = openlab_core::protocol::Request::ForgetGuest {
-        key: still.guests[0].key.clone(),
-    };
-    s.request(forget).unwrap();
-    s.until("it is forgotten", |s| {
-        s.store().collaboration.as_ref().unwrap().guests.is_empty()
-    });
-    // The page still has it, as with a word on its way.
-    let key = s.window().key;
-    let client = &mut s.h.state_mut().client;
-    client.doc_mut(key).unwrap().store.set_collaboration(still);
-    s.frame();
+    // The page still has it: the word of that is on its way.
+    let key = s.store().collaboration.as_ref().unwrap().guests[0]
+        .key
+        .clone();
+    s.request(Request::ForgetGuest { key }).unwrap();
     let paused = s.pause_engine();
     tick(s, words::CONTROL);
     assert_eq!(ticked(s), [true, true, true]);
@@ -1001,10 +1023,8 @@ fn is_ticked(s: &Screen, name: &str) -> bool {
 /// was asked, on the page meanwhile too, and what is said elsewhere counts after them.
 #[test]
 fn a_tick_is_kept_by_the_next_one_with_old_news_between_them() {
-    let mut pair = Pair::joined(false, false);
+    let mut pair = joined_with_news_held_back(false, false);
     let s = &mut pair.booth;
-    s.key(CTRL, Key::Comma);
-    s.settle();
     let key = s.window().key;
     let names = [words::EDIT, words::CONTROL].map(|r| words::of_computer(r, "Laptop"));
     let rights = |edit, control| CollabRights {
