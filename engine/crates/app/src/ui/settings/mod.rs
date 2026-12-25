@@ -340,8 +340,8 @@ pub struct State {
     pub overrides_open: bool,
     /// Why the engine gives no answer about who may join (it was started without that).
     collab_unavailable: Option<String>,
-    /// What was asked with the page's two boxes above the computers and is not known to be in what is
-    /// shown yet.
+    /// What was asked with the page's boxes, the two above the computers and each computer's rights,
+    /// and is not known to be in what is shown yet.
     collab_asked: collaboration::Asked,
     /// The last refusal on that page.
     collab_refused: Option<collaboration::Refused>,

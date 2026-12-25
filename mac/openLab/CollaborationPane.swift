@@ -72,21 +72,22 @@ final class CollaborationPane: NSObject, SettingsPane {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
     }
     func answered() async { await waitForLast { pending } }
-    /// The clicks on computers' rights, oldest first, each shown until the engine has answered it and said its
-    /// next word. For show alone: nothing is sent from them.
+    /// The clicks on computers' rights, oldest first, each shown until the engine refuses it or has been read again
+    /// after doing it (`clickWait` longer if nothing was heard since the click). For show alone: nothing is sent
+    /// from them.
     private struct Click {
         let id: Int
         let key: String
         let change: RightsChange
         /// How many words the engine had said as it was clicked.
         let words: Int
-        /// Once it is answered, when it is shown no longer, on `now`'s clock.
+        /// Once the engine was read after it, when it is shown no longer, on `now`'s clock.
         var until: TimeInterval?
     }
     private var clicks: [Click] = []
     private var clicked = 0
     private var words = 0
-    /// How long after its answer a click is shown with no word from the engine.
+    /// How long after that reading a click is shown with no word from the engine since it.
     private static let clickWait: TimeInterval = 1
     private var subs: [AnyCancellable] = []
     /// When the code shown stops being good, on `now`'s clock.
