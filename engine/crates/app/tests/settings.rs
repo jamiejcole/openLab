@@ -1986,7 +1986,9 @@ fn an_import_whose_template_has_an_osc_number_too_large_is_refused() {
     assert_eq!(s.store().workspace(), &was);
     let cues = was.cues().count();
     s.menu(strings::menu::CUES, strings::kind("memo"));
-    s.until("a cue", |s| s.store().workspace().cues().count() == cues + 1);
+    s.until("a cue", |s| {
+        s.store().workspace().cues().count() == cues + 1
+    });
 }
 
 /// Two actions that trade their OSC addresses in the file trade them here.
