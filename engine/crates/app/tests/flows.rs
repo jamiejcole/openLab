@@ -3484,6 +3484,84 @@ fn an_undone_add_in_a_list_window_leaves_nothing_chosen_there() {
     assert_eq!((kids.len(), chosen), (3, kids.last().copied()));
 }
 
+/// Paste, then Undo before the playhead's news comes → nothing is chosen, in the workspace window and
+/// in a list window: Delete would take the cue after it.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn an_add_undone_before_the_playheads_news_leaves_nothing_chosen() {
+    use openlab_core::protocol::{Delete, RuntimeChange, ServerMessage};
+    for in_list_window in [false, true] {
+        let mut s = Screen::workspace();
+        let other = a_list_in_each_window(&mut s);
+        if !in_list_window {
+            click_main_row(&mut s, "1 \u{b7} cue 1");
+        }
+        let list = if in_list_window {
+            other
+        } else {
+            s.window().list
+        };
+        let chosen = |s: &Screen| {
+            let window = s.window();
+            let selection = if in_list_window {
+                window.list_windows[0].selection()
+            } else {
+                &window.selection
+            };
+            selection.in_order(s.store())
+        };
+        s.copy();
+        let was = chosen(&s);
+        s.h.event(Event::Paste(s.clipboard.clone()));
+        s.frame();
+        s.wait_unframed("the paste", |_| true);
+        // What the engine says from here on is told by hand: the undo and the move to the pasted
+        // cue in one frame, the playhead's move on in the next.
+        let paused = s.pause_engine();
+        s.frame();
+        assert_ne!(chosen(&s), was, "the pasted cue");
+        let made = chosen(&s)[0];
+        assert_ne!(s.store().playhead(list), Some(made), "its news is to come");
+        s.key_unanswered(CTRL, Key::Z);
+        let index = s.store().index();
+        let kids = index.kids(openlab_core::CueContainer::List(list));
+        let at = kids.iter().position(|id| *id == made).unwrap();
+        let next = kids[at + 1];
+        let key = s.window().key;
+        let moved = |s: &Screen, rev, cue| ServerMessage::Runtime {
+            seq: s.store().runtime_seq() + 1,
+            changes: vec![RuntimeChange::Playhead {
+                list,
+                cue: Some(cue),
+                rev,
+                active: false,
+                by: None,
+            }],
+        };
+        let undone = ServerMessage::ModelChanged {
+            revision: s.store().revision() + 1,
+            upserts: Vec::new(),
+            deletes: vec![Delete::Cue { id: made }],
+        };
+        let news = moved(&s, 9_000_000_000_000_000, made);
+        let app = s.h.state_mut();
+        app.window_mut(key).unwrap().playhead_asked.clear();
+        let doc = app.client.doc_mut(key).unwrap();
+        doc.receive(undone);
+        doc.receive(news);
+        s.frame();
+        assert_eq!(chosen(&s), [], "in a list window: {in_list_window}");
+        let news = moved(&s, 9_000_000_000_000_001, next);
+        let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+        doc.receive(news);
+        s.frame();
+        s.frame();
+        assert_eq!(s.store().playhead(list), Some(next));
+        assert_eq!(chosen(&s), [], "in a list window: {in_list_window}");
+        drop(paused);
+    }
+}
+
 /// Another list shown before the engine answers an add, a paste or a redo keeps its own cue chosen
 /// and standing by, and what was made is in the list it was asked for in.
 #[test]

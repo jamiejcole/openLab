@@ -446,7 +446,7 @@ impl Window {
             [store.playhead(self.list), self.followed.cue, asked],
         ) {
             self.head_removed = true;
-            self.followed.cue = Some(head);
+            self.followed.removed(head);
         }
         self.selection.keep_existing(store);
         let editing_gone = self
@@ -496,9 +496,9 @@ impl Window {
             self.followed = playhead;
         } else if !self.playhead_asked.contains_key(&self.list)
             && !held
-            && self.followed.is_left_for(playhead)
             // The playhead goes where the choice just made does, whatever it was asked before.
             && !chose
+            && self.followed.is_left_for(playhead)
         {
             if locked {
                 self.follow(doc, playhead);
@@ -588,7 +588,12 @@ impl Window {
     pub(super) fn head_now(&self, store: &Store, list: CueListId) -> HeadSeen {
         let (cue, rev) = store.head(list);
         let asks = self.head_asks.get(&list).copied().unwrap_or_default();
-        HeadSeen { cue, rev, asks }
+        HeadSeen {
+            cue,
+            rev,
+            asks,
+            gone: false,
+        }
     }
 
     fn follow(&mut self, doc: &Doc, playhead: HeadSeen) {
@@ -1050,13 +1055,25 @@ pub(super) struct HeadSeen {
     rev: u64,
     /// How often it had been asked to move here.
     asks: u64,
+    /// The cue was removed while it was selected.
+    gone: bool,
 }
 
 impl HeadSeen {
+    /// `cue`, the playhead's, was removed while it was selected.
+    pub fn removed(&mut self, cue: CueId) {
+        self.cue = Some(cue);
+        self.gone = true;
+    }
+
     /// Whether the playhead has moved since, to where it is `now`. One asked to move here that is on
     /// the same cue by a later change went and was brought back between two frames: the selection
-    /// that asked is elsewhere. With nothing asked here the selection was not taken from it.
+    /// that asked is elsewhere. With nothing asked here the selection was not taken from it. Off a
+    /// cue that was removed only another cue counts: the news of the move to it can come later.
     pub fn is_left_for(&mut self, now: Self) -> bool {
+        if self.gone {
+            return self.cue != now.cue;
+        }
         if self.cue == now.cue && self.asks == now.asks {
             self.rev = now.rev;
         }
