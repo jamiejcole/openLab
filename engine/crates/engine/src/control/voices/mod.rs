@@ -915,7 +915,7 @@ pub struct Voices {
     /// See [`Voices::hush_starts`].
     starts_hushed: bool,
     /// See [`Voices::hush_starts_of`].
-    starts_covered: VecDeque<(u64, Arc<hush::Cover>)>,
+    starts_covered: VecDeque<(hush::Until, Arc<hush::Cover>)>,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1116,7 +1116,7 @@ pub(super) use chains::{
     ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
 };
 pub(super) use end_time::{Planned, new_end};
-pub(super) use hush::{Cover, Hush};
+pub(super) use hush::{Cover, Hush, Until};
 pub(super) use replan::replanned;
 
 impl VoiceRec {

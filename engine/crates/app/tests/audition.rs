@@ -883,8 +883,7 @@ fn flow_16_audition_rows_of_the_keyboard_osc_and_midi_pages_audition_in_show_mod
     for show_mode in [false, true] {
         if show_mode {
             s.key(CTRL | Modifiers::SHIFT, Key::CloseBracket);
-            s.settle();
-            assert!(s.store().document.show_mode);
+            s.until("Show Mode", |s| s.store().document.show_mode);
         }
         for way in ["key", "preview key", "OSC", "OSC preview", "MIDI"] {
             click(&mut s, RADIO);

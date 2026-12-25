@@ -409,7 +409,12 @@ should ask again when it sees `__root__`.
 
 - **A repeat within 100 ms is ignored.** The same address with the same arguments from the same
   remote, less than a tenth of a second after the last, is dropped: a double-pressed GO fires
-  once. A remote polling one value faster than that sees some polls unanswered.
+  once. Messages with another between them are never taken for a repeat. A remote polling one value faster than that sees some polls unanswered.
+- **A stop of everything comes first.** A GO or a start that still waits for a busy engine when
+  everything is stopped (`/panic`, `/stop`, `/hardStop`, `/reset`, or Esc in openLab) is dropped, never
+  started later, and answered with an `error`.
+- **A stop of one cue keeps its place.** `/cue/5/start` then `/cue/5/stop` does both, in that order. The
+  cue's sound and picture do not wait: they go as the stop arrives, however busy openLab is.
 - **Late input is dropped.** A message that waited more than 2 seconds (for example while a
   workspace was opening) is thrown away rather than run late, and so is one that comes while too
   many wait. A stop, hard stop, panic or reset is not: it is carried out when its turn comes. (A

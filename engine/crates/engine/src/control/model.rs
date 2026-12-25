@@ -70,6 +70,12 @@ impl DocModel {
         self.engine.set_cart_room(room, auditions);
     }
 
+    /// [`CueEngine::set_call_work`].
+    #[cfg(feature = "test-support")]
+    pub(super) fn set_call_work(&mut self, work: usize) {
+        self.engine.set_call_work(work);
+    }
+
     /// [`CueEngine::set_guest`].
     pub(super) fn set_guest(&mut self, guest: bool) {
         self.engine.set_guest(guest);

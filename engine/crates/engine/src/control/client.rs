@@ -34,7 +34,9 @@ fn osc_result(
         }),
     }
 }
+use super::ahead::{CALLED_OFF, CalledOff};
 use super::inbox::reply;
+use super::voices::Until;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
 
@@ -56,6 +58,23 @@ impl Control {
                 let first = self.docs.first().map(|d| d.id);
                 return self.client(Addr::Doc(first), message, &to);
             }
+            Inbox::OscHere {
+                doc,
+                id,
+                here,
+                source,
+                reply: to,
+            } => match self.cx_of(doc) {
+                Some(mut cx) => {
+                    cx.eng.by_console = true;
+                    cx.osc_here(id, *here, source, &to);
+                    cx.eng.by_console = false;
+                }
+                None => fail(&to, id, ErrorCode::NoWorkspace, "it is not open"),
+            },
+            // Heard as it arrives (`line_up`).
+            Inbox::OscHush { .. } => {}
+            Inbox::OscHushOver { doc, id } => self.cover_ends(doc, Until::Osc(id)),
             Inbox::Override {
                 id,
                 switch,
@@ -753,6 +772,7 @@ impl Control {
                 let hotkey = openlab_core::Hotkey { key, modifiers };
                 let mark = |d: &super::Doc| (d.id, d.model.engine().head_rev());
                 let marks: Vec<_> = self.docs.iter().map(mark).collect();
+                let told = self.eng.called_off_told;
                 match phase {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
                     HotkeyPhase::Up => self.hotkey_released(&hotkey),
@@ -762,7 +782,11 @@ impl Control {
                         cx.hotkey_pressed(mark);
                     }
                 }
-                reply(to, self.acted(id));
+                if self.eng.called_off_told == told {
+                    reply(to, self.acted(id));
+                } else {
+                    fail(to, id, ErrorCode::CommandRefused, CALLED_OFF);
+                }
             }
             message => return Err(message),
         }
@@ -881,6 +905,13 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
+                if self.calls_off(&action) == Some(CalledOff::Refused) {
+                    if !self.eng.by_console {
+                        self.press_lost(who, &action);
+                    }
+                    fail(to, id, ErrorCode::CommandRefused, CALLED_OFF);
+                    return Flow::Continue;
+                }
                 let outcome = match self.press(who, action, now) {
                     Ok(()) => Outcome::Ok(OkBody {
                         revision: None,

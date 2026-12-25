@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::pattern::{CuePattern, PatternError, has_pattern_chars};
+use crate::control::ahead::CalledOff;
 
 /// Longest address accepted.
 pub const MAX_ADDRESS_BYTES: usize = 256;
@@ -46,6 +47,11 @@ pub trait OscShow {
     /// The cue list `/go` and `/playhead` act on: the one whose playhead was last moved (QLab:
     /// the list on display).
     fn active_list(&self) -> Option<CueListId>;
+    /// Whether the playheads and the active list are the engine's as they are. If not, what acts on them
+    /// is not worked out here: it goes on as [`OscInput::Here`].
+    fn knows_place(&self) -> bool {
+        true
+    }
     /// The cue with exactly this number, in any list, at any depth.
     fn cue_by_number(&self, number: &str) -> Option<CueId>;
     fn cue_exists(&self, id: CueId) -> bool;
@@ -324,6 +330,108 @@ pub enum OscInput {
         switch: OverrideSwitch,
         enabled: bool,
     },
+    /// Something for where the operator is: the control loop works it out in its turn.
+    Here(Box<Here>),
+}
+
+/// A message that acts on the active list, or on the cue at its playhead.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Here {
+    pub address: Address,
+    pub args: Vec<OscType>,
+}
+
+impl Here {
+    /// Whether what `address` does hangs on where a playhead is or which list is active. Reads do not
+    /// count: the copy answers them.
+    fn is(address: &Address, args: &[OscType]) -> bool {
+        use OscControlAction::{PanicAll, PauseAll, ResetAll, ResumeAll};
+        match address {
+            // With a string it names its cue.
+            Address::Go | Address::AuditionGo(None) => {
+                !matches!(args.first(), Some(OscType::String(_)))
+            }
+            Address::Cue {
+                cue: CueRef::Selected | CueRef::Playhead,
+                verb,
+            } => !matches!(verb, Verb::Field(_)) || !args.is_empty(),
+            Address::Playhead(target) | Address::Select(target) => {
+                matches!(target, PlayheadTarget::Next | PlayheadTarget::Previous)
+            }
+            Address::Control(action) => {
+                !matches!(action, PanicAll | PauseAll | ResumeAll | ResetAll)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether it stops the cue it is for.
+    pub fn stops_a_cue(&self) -> bool {
+        matches!(
+            self.address,
+            Address::Control(OscControlAction::PanicSelected)
+                | Address::Cue {
+                    verb: Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset,
+                    ..
+                }
+        )
+    }
+
+    /// Whether it names its cue by a number; `None`: it is for the cue at the playhead.
+    pub(crate) fn names_by_number(&self) -> Option<bool> {
+        match &self.address {
+            Address::Cue {
+                cue: CueRef::Id(_), ..
+            } => Some(false),
+            Address::Cue {
+                cue: CueRef::Number(_),
+                ..
+            } => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Whether it writes to the cue.
+    pub(crate) fn writes(&self) -> bool {
+        matches!(
+            self.address,
+            Address::Cue {
+                verb: Verb::Field(_),
+                ..
+            }
+        )
+    }
+
+    /// Whether it does nothing but stop or pause that cue.
+    pub fn only_stops(&self) -> bool {
+        match self.address {
+            Address::Cue { verb, .. } => {
+                verb == Verb::Pause || self.stops_a_cue() && verb != Verb::Reset
+            }
+            _ => self.stops_a_cue(),
+        }
+    }
+
+    /// What [`crate::control::ahead::called_off`] says of what it asks for.
+    pub(crate) fn called_off(&self, reset: bool) -> Option<CalledOff> {
+        use OscControlAction as C;
+        match &self.address {
+            Address::Cue {
+                verb: Verb::Field(_) | Verb::Reset,
+                ..
+            } => None,
+            Address::Playhead(_)
+            | Address::Select(_)
+            | Address::Control(
+                C::PlayheadNext
+                | C::PlayheadPrevious
+                | C::PlayheadNextSequence
+                | C::PlayheadPreviousSequence,
+            ) => reset.then_some(CalledOff::Done),
+            _ if self.only_stops() => Some(CalledOff::Done),
+            _ => Some(CalledOff::Refused),
+        }
+    }
 }
 
 impl OscInput {
@@ -337,7 +445,7 @@ impl OscInput {
                 coalesce: None,
             },
             Self::Request(request) => ClientMessage::Request { id, request },
-            Self::Override { .. } => return None,
+            Self::Override { .. } | Self::Here(_) => return None,
         })
     }
 }
@@ -884,6 +992,13 @@ impl Reply {
         Self::new(STATUS_ERROR, None)
     }
 
+    /// An error that says why.
+    pub fn error_for(why: &str) -> Self {
+        let mut reply = Self::error();
+        reply.extra.push(("warning", json!(why)));
+        reply
+    }
+
     pub fn denied() -> Self {
         Self::new(STATUS_DENIED, None)
     }
@@ -928,9 +1043,7 @@ impl Resolved {
 
     /// An error reply that says why, for what QLab 5 does and this cannot.
     fn refused(why: &str) -> Self {
-        let mut reply = Reply::error();
-        reply.extra.push(("warning", json!(why)));
-        Self::reply(reply)
+        Self::reply(Reply::error_for(why))
     }
 }
 
@@ -990,6 +1103,16 @@ pub fn resolve(
     budget: &mut u64,
 ) -> Resolved {
     let address = &parsed.address;
+    if !show.knows_place() && Here::is(address, args) {
+        let here = Here {
+            address: address.clone(),
+            args: args.to_vec(),
+        };
+        return Resolved {
+            inputs: vec![OscInput::Here(Box::new(here))],
+            ..Resolved::default()
+        };
+    }
     match address {
         Address::Connect
         | Address::Updates

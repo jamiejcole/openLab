@@ -74,6 +74,28 @@ pub enum Inbox {
         message: ClientMessage,
         reply: ReplyTx,
     },
+    /// A message over OSC for the active list of `doc` or the cue at its playhead, worked out in its
+    /// turn (`here`). Answered as a request is.
+    OscHere {
+        doc: super::DocId,
+        id: openlab_core::protocol::RequestId,
+        here: Box<crate::osc::Here>,
+        /// Who sent it, for the show log.
+        source: String,
+        reply: ReplyTx,
+    },
+    /// Stops of cues that wait at the OSC listener, for the sake of what sounds: heard as this arrives,
+    /// and nothing else. An [`Inbox::OscHushOver`] with this `id` follows them.
+    OscHush {
+        doc: super::DocId,
+        id: openlab_core::protocol::RequestId,
+        stops: Vec<crate::osc::Here>,
+    },
+    /// The messages of an [`Inbox::OscHush`] were sent on, or dropped.
+    OscHushOver {
+        doc: super::DocId,
+        id: openlab_core::protocol::RequestId,
+    },
     /// One Override Controls switch set over OSC (`/overrides/...`), answered on `reply` as a
     /// request is.
     Override {

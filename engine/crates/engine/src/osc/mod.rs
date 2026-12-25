@@ -13,6 +13,7 @@ pub mod fuzz;
 mod pattern;
 mod session;
 mod text;
+pub(crate) mod writes;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -27,9 +28,9 @@ pub use codec::{
     MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_UNAUTH_FRAME_BYTES, SlipDecoder, SlipEvent,
     decode_packet, encode_message, log_text, log_text_of, slip_encode,
 };
-pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS};
+pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS, Turn};
 pub use dispatch::{
-    Address, CUE_VERBS, CueField, CueRef, DocShow, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
+    Address, CUE_VERBS, CueField, CueRef, DocShow, Here, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
     MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
     OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED,
     STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_allowed,
@@ -156,6 +157,9 @@ pub struct Outcome {
     /// The doc each of `inputs` is for (the same length): an un-prefixed `/go` is one input per
     /// open doc.
     pub input_docs: Vec<DocId>,
+    /// The address each of `inputs` came with, as asked and without any prefix, for
+    /// [`Osc::refused`] (the same length).
+    pub input_asked: Vec<Asking>,
     /// Warnings for the show log (a workspace name that several docs share).
     pub warnings: Vec<String>,
     /// While [`Osc::set_log_received`] is on: the messages that arrived, address and arguments
@@ -173,6 +177,9 @@ pub struct Outcome {
     /// wait.
     pub captured: Vec<(DocId, u64, String)>,
 }
+
+/// The address of a message: as asked, and without any `/workspace/{id}` prefix.
+pub type Asking = (String, String);
 
 impl Outcome {
     /// Each input with the doc it is for.
@@ -207,19 +214,26 @@ pub fn named_workspaces(packet: &[u8]) -> Option<Vec<String>> {
 /// resets of the dictionary, or one of `custom`, the addresses workspaces gave theirs.
 pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
     let messages = decode_packet(packet).unwrap_or_default();
-    messages.iter().any(
-        |message| match parse_address(&message.addr).map(|parsed| parsed.address) {
-            Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
+    (messages.iter()).any(|message| {
+        match parse_address(&message.addr).map(|parsed| parsed.address) {
             Some(Address::Cue { verb, .. }) => {
                 matches!(
                     verb,
                     Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset
                 )
             }
-            Some(Address::Other(path)) => custom.contains(&path),
-            _ => false,
-        },
-    )
+            _ => stops_everything(message, |path| custom.iter().any(|c| c == path)),
+        }
+    })
+}
+
+/// Whether `message` stops everything in a show; `custom`: a workspace gave its address such an action.
+pub fn stops_everything(message: &OscMessage, custom: impl Fn(&str) -> bool) -> bool {
+    match parse_address(&message.addr).map(|parsed| parsed.address) {
+        Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
+        Some(Address::Other(path)) => custom(&path),
+        _ => false,
+    }
 }
 
 /// Most (peer, name) pairs remembered as warned about an ambiguous name.
@@ -411,6 +425,21 @@ impl Osc {
     /// ([`DUPLICATE_WINDOW`] by default; zero drops nothing).
     pub fn set_duplicate_window(&mut self, window: Duration) {
         self.dedupe.set_window(window);
+    }
+
+    /// How the messages handled from now on are handled ([`Dedupe::set_turn`]).
+    pub fn set_turn(&mut self, turn: Turn) {
+        self.dedupe.set_turn(turn);
+    }
+
+    /// `peer` sent `packet` at `arrived`, and it waits to be handled ([`Dedupe::sent`]).
+    /// `None`: it holds no message.
+    pub fn note_sent(&mut self, peer: Peer, arrived: Duration, packet: &[u8]) -> Option<u64> {
+        let messages = decode_packet(packet).unwrap_or_default();
+        let encoded = messages.iter().filter_map(|m| encode_message(m).ok());
+        encoded
+            .map(|bytes| self.dedupe.sent(peer, arrived, &bytes))
+            .last()
     }
 
     /// Whether the messages handled from now on are listed in [`Outcome::received`] for the
@@ -666,6 +695,79 @@ impl Osc {
             self.handle_packet(peer, now, arrived, &frame, docs, &mut out);
         }
         out
+    }
+
+    /// The answer to a message of `peer`'s for `doc` that the control loop refused; `why`: worth saying.
+    pub fn refused(
+        &mut self,
+        peer: Peer,
+        now: Duration,
+        doc: DocShow<'_>,
+        (asked, path): &Asking,
+        why: Option<&str>,
+    ) -> Vec<OscMessage> {
+        let mut out = Outcome::default();
+        self.call_reply_bytes = 0;
+        self.stats.rejected += 1;
+        let ask = self.doc_asked(peer, now, (doc.doc, doc.show), asked, path);
+        let reply = why.map_or_else(Reply::error, Reply::error_for);
+        self.push_reply(&ask, &reply, &mut out);
+        out.replies
+    }
+
+    /// Whether `peer` has the right in one of `docs` to do what `message` does.
+    pub fn may_do(&self, peer: Peer, message: &OscMessage, docs: &[DocShow<'_>]) -> bool {
+        let Some(address) = parse_address(&message.addr).map(|parsed| parsed.address) else {
+            return false;
+        };
+        docs.iter().any(|d| {
+            let action = match &address {
+                Address::Other(path) => d.show.osc_control(path).map(Address::Control),
+                _ => None,
+            };
+            let rights = self.rights_of(d.doc, peer, d.show);
+            d.show.enabled()
+                && is_allowed(rights, action.as_ref().unwrap_or(&address), &message.args)
+        })
+    }
+
+    /// What `message` asks to stop of cues it names by number or id, if `peer` may: in which docs, and
+    /// what. Not by a pattern, which takes a while to match.
+    pub fn stops_of_named(
+        &self,
+        peer: Peer,
+        message: &OscMessage,
+        docs: &[DocShow<'_>],
+    ) -> Vec<(DocId, Here)> {
+        let Some(parsed) = parse_address(&message.addr) else {
+            return Vec::new();
+        };
+        let named = matches!(
+            parsed.address,
+            Address::Cue {
+                cue: CueRef::Number(_) | CueRef::Id(_),
+                verb: Verb::Stop | Verb::HardStop | Verb::Panic,
+            }
+        );
+        if !named {
+            return Vec::new();
+        }
+        let only = match parsed.workspace.as_deref().map(|name| find_doc(docs, name)) {
+            None => None,
+            Some(Named::Doc(doc)) => Some(doc.doc),
+            Some(Named::None | Named::Ambiguous) => return Vec::new(),
+        };
+        (docs.iter())
+            .filter(|d| only.is_none_or(|doc| doc == d.doc) && d.show.enabled())
+            .filter(|d| {
+                let rights = self.rights_of(d.doc, peer, d.show);
+                is_allowed(rights, &parsed.address, &message.args)
+            })
+            .map(|d| {
+                let (address, args) = (parsed.address.clone(), message.args.clone());
+                (d.doc, Here { address, args })
+            })
+            .collect()
     }
 
     /// Whether `peer` may ask anything (has View) in one of `docs`: its TCP frames may then be
@@ -1112,6 +1214,8 @@ impl Osc {
             } else {
                 out.inputs.push(input);
                 out.input_docs.push(doc);
+                out.input_asked
+                    .push((ask.asked.to_owned(), ask.path.to_owned()));
             }
         }
         for reply in &resolved.replies {

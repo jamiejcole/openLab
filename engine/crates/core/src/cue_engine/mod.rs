@@ -217,6 +217,11 @@ pub struct CueEngine {
     stops_given: u64,
     stops_done: u64,
     stop_under_way: bool,
+    /// How many inputs that ask for something were given ([`CueEngine::asks`]), which of them the last moment
+    /// begun is of, and whether that is still under way or held.
+    asks_given: u64,
+    ask: Option<u64>,
+    ask_left: bool,
     stops_of_all: usize,
     /// How many of them are worked out and not handed out yet.
     stops_over: usize,
@@ -372,6 +377,9 @@ impl CueEngine {
             stops_given: 0,
             stops_done: 0,
             stop_under_way: false,
+            asks_given: 0,
+            ask: None,
+            ask_left: false,
             stops_of_all: 0,
             stops_over: 0,
             stops_all: false,

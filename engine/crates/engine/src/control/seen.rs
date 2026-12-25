@@ -5,9 +5,9 @@
 //! moved it too, before their screen could show it. That much is known here: what each person's
 //! own requests did to each playhead, whatever cues they went through.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
-use openlab_core::protocol::{ErrorBody, ErrorCode, TransportAction, TransportAction as T};
+use openlab_core::protocol::{ErrorBody, ErrorCode, Mover, TransportAction, TransportAction as T};
 use openlab_core::{CueId, CueListId, Editor, HeadSeen, SampleTime};
 
 use super::DocCx;
@@ -21,6 +21,9 @@ enum Own {
     Unsure,
 }
 
+/// Whose the inputs are that the cue engine was given after the first number, up to the second.
+pub(super) type Movers = VecDeque<(u64, u64, Option<Mover>)>;
+
 /// The requests of each person at the show computer's app or another computer.
 #[derive(Debug, Default)]
 pub(super) struct OwnMoves {
@@ -28,6 +31,17 @@ pub(super) struct OwnMoves {
     count: BTreeMap<Editor, u64>,
     /// The last that had to do with each playhead, by its number.
     last: BTreeMap<(Editor, CueListId), (u64, Own)>,
+    /// Requests the cue engine has not worked out yet, by their number there.
+    waiting: VecDeque<(u64, Asked)>,
+}
+
+/// A request that was carried out: whose, and which of theirs; what it was; and the last playhead change
+/// before it.
+#[derive(Debug)]
+struct Asked {
+    by: (Editor, u64),
+    action: Option<TransportAction>,
+    mark: u64,
 }
 
 impl OwnMoves {
@@ -35,6 +49,7 @@ impl OwnMoves {
     pub(super) fn leave(&mut self, who: Editor) {
         self.count.remove(&who);
         self.last.retain(|(of, _), _| *of != who);
+        self.waiting.retain(|(_, asked)| asked.by.0 != who);
     }
 
     /// Counts one more of `who`'s.
@@ -75,7 +90,11 @@ impl DocCx<'_> {
         };
         self.transport(action, now);
         if let Some(nr) = nr {
-            self.note_own((who, nr), Some(&as_sent), mark);
+            self.note_once_done(Asked {
+                by: (who, nr),
+                action: Some(as_sent),
+                mark,
+            });
         }
         Ok(())
     }
@@ -83,7 +102,67 @@ impl DocCx<'_> {
     /// A cue hotkey pressed at the show computer was carried out since change `mark`.
     pub(super) fn hotkey_pressed(&mut self, mark: u64) {
         let nr = self.doc.own_moves.next(None);
-        self.note_own((None, nr), None, mark);
+        self.note_once_done(Asked {
+            by: (None, nr),
+            action: None,
+            mark,
+        });
+    }
+
+    /// Keeps what `asked` did once the cue engine has worked out all that was given to it so far.
+    fn note_once_done(&mut self, asked: Asked) {
+        let (given, left) = self.doc.model.engine().asks();
+        if left.is_none() {
+            return self.note_own(asked.by, asked.action.as_ref(), asked.mark);
+        }
+        self.doc.own_moves.waiting.push_back((given, asked));
+    }
+
+    /// Notes that what `transport` was given has been fed: whoever asked for it is still the one who moves the
+    /// playheads when the cue engine comes to it.
+    pub(super) fn mover_waits(&mut self, before: u64) {
+        let mover = self.doc.mover.take();
+        let (given, left) = self.doc.model.engine().asks();
+        if left.is_some() && given > before {
+            self.doc.movers.push_back((before, given, mover));
+        }
+    }
+
+    /// `mover` acts now. Returns what [`Self::mover_waits`] is told once it is fed.
+    pub(super) fn moves(&mut self, mover: Option<Mover>) -> u64 {
+        self.doc.mover = mover;
+        self.doc.model.engine().asks().0
+    }
+
+    /// Who moves the playheads by what the cue engine has just told.
+    pub(super) fn mover(&self) -> Option<Mover> {
+        let of = self.doc.model.engine().ask_of_last();
+        let waited = of.and_then(|nr| {
+            let mut movers = self.doc.movers.iter();
+            movers.find(|(before, last, _)| (before + 1..=*last).contains(&nr))
+        });
+        waited.map_or(self.doc.mover, |(.., mover)| *mover)
+    }
+
+    /// Finishes what waited for the cue engine to work out what it was asked for.
+    pub(super) fn asks_over(&mut self) {
+        if self.doc.movers.is_empty() && self.doc.own_moves.waiting.is_empty() {
+            return;
+        }
+        let (_, left) = self.doc.model.engine().asks();
+        let over = |nr: u64| left.is_none_or(|left| nr < left);
+        while self.doc.movers.front().is_some_and(|(_, nr, _)| over(*nr)) {
+            self.doc.movers.pop_front();
+        }
+        while let Some((_, asked)) = (self.doc.own_moves.waiting).pop_front_if(|(nr, _)| over(*nr))
+        {
+            self.note_own(asked.by, asked.action.as_ref(), asked.mark);
+            // What it did is not done by those behind it.
+            let now = self.doc.model.engine().head_rev();
+            for (_, next) in &mut self.doc.own_moves.waiting {
+                next.mark = next.mark.max(now);
+            }
+        }
     }
 
     /// Keeps what request `by.1` of `by.0`'s, an action or a cue hotkey, did since change `mark`.

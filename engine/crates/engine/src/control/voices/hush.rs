@@ -5,6 +5,8 @@
 
 use std::collections::HashSet;
 
+use openlab_core::protocol::RequestId;
+
 use super::*;
 
 /// The cues a stop of some reaches, with what is in them: their previews, or all but those.
@@ -21,6 +23,17 @@ impl Cover {
         (run.0 >= openlab_core::PREVIEW_RUN_BASE) == self.previews
             && (self.every || self.cues.contains(&cue))
     }
+}
+
+/// How long the starts of a [`Cover`]'s cues are not heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Until {
+    /// The cue engine has handed out this stop of its own ([`Voices::covers_over`]).
+    Stop(u64),
+    /// This message in the control loop's line has had its turn.
+    Message(u64),
+    /// The OSC listener has sent on, or dropped, what waited there.
+    Osc(RequestId),
 }
 
 /// How a stop sounds.
@@ -109,23 +122,31 @@ impl Voices {
         self.starts_hushed = hushed;
     }
 
-    /// What starts of the cues of `cover` is not heard until the cue engine has handed out its stop
-    /// `number` ([`Self::covers_over`]).
-    pub fn hush_starts_of(&mut self, number: u64, cover: Arc<Cover>) {
-        self.starts_covered.push_back((number, cover));
+    /// What starts of the cues of `cover` is not heard `until` then.
+    pub fn hush_starts_of(&mut self, until: Until, cover: Arc<Cover>) {
+        self.starts_covered.push_back((until, cover));
     }
 
-    /// The cue engine has handed out its stops up to `done`. Whether one with a cover is still to come.
+    /// The covers `until` then end.
+    pub fn cover_ends(&mut self, until: Until) {
+        self.starts_covered.retain(|(u, _)| *u != until);
+    }
+
+    /// The cue engine has handed out its stops up to `done`. Whether any cover is left.
     pub fn covers_over(&mut self, done: u64) -> bool {
-        while self.starts_covered.front().is_some_and(|(n, _)| *n <= done) {
-            self.starts_covered.pop_front();
-        }
+        let over = |until: &Until| matches!(until, Until::Stop(n) if *n <= done);
+        self.starts_covered.retain(|(until, _)| !over(until));
         !self.starts_covered.is_empty()
     }
 
     pub fn is_hushed(&self, cue: CueId, run: RunId) -> bool {
         let covered = || self.starts_covered.iter().any(|(_, c)| c.holds(cue, run));
         self.starts_hushed || self.hushed.contains(&run) || covered()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn hushes_starts(&self) -> bool {
+        self.starts_hushed || !self.starts_covered.is_empty() || !self.hushed.is_empty()
     }
 
     /// The cues and runs whose voice was hushed and is not over.

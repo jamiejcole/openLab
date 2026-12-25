@@ -245,6 +245,7 @@ impl DocCx<'_> {
                 self.silence_with(silences, now);
             }
             self.stops_over(now);
+            self.asks_over();
         }
         if !rest.is_empty() {
             self.carry(rest);
@@ -301,6 +302,7 @@ impl DocCx<'_> {
         let (group, hold) = self.begin_sequence(actions, &pictures);
         {
             let floor = self.stop_floor();
+            let mover = self.mover();
             let mut env = Env {
                 doc: self.doc.id,
                 ws: self.doc.model.ws(),
@@ -322,7 +324,7 @@ impl DocCx<'_> {
                     RuntimeChange::from_action(action, self.doc.model.engine())
                 {
                     if let RuntimeChange::Playhead { active, by, .. } = &mut change {
-                        *by = self.doc.mover;
+                        *by = mover;
                         *active = follow_active(
                             &mut self.doc.active_list,
                             self.doc.model.engine(),

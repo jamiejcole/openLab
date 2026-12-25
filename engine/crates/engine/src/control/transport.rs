@@ -6,13 +6,14 @@
 use std::collections::HashSet;
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::{Mover, TransportAction};
+use openlab_core::protocol::{LogLevel, Mover, TransportAction};
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
+use super::ahead::{CALLED_OFF, CalledOff, called_off};
 use super::fire::Fired;
 use super::hush::stops_all;
 use super::voices::Effects;
-use super::{Control, DocCx, voices};
+use super::{Control, DocCx, Engine, voices};
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
@@ -25,6 +26,9 @@ enum Press {
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
     pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
+        if self.calls_off(&action).is_some() {
+            return;
+        }
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
         // does not accept (a nested batch among them); a batch from elsewhere is held to it too.
@@ -113,8 +117,9 @@ impl DocCx<'_> {
         }
         // The apps are told whose move of a playhead it is; a guest's own link says it is theirs.
         let guest = self.doc.guest_acts;
-        self.doc.mover = (press == Press::Operator)
+        let mover = (press == Press::Operator)
             .then(|| guest.map_or(Mover::You, |guest| Mover::Person(guest.0)));
+        let before = self.moves(mover);
         if let Some(input) = transport_input(action.clone()) {
             let input = match input {
                 Input::StartList { list, .. } => Input::StartList {
@@ -126,7 +131,7 @@ impl DocCx<'_> {
             };
             self.feed(input, now);
         }
-        self.doc.mover = None;
+        self.mover_waits(before);
         if whole {
             if self.doc.model.engine().stops_of_all() > 0 {
                 self.stop_waits(action, arrived, hushed);
@@ -234,6 +239,47 @@ impl DocCx<'_> {
     }
 }
 
+impl DocCx<'_> {
+    /// Whether everything here was stopped while the message under way waited.
+    pub(super) fn is_stopped_since(&self) -> bool {
+        (self.eng.stopped_since.iter()).any(|(doc, _)| *doc == self.doc.id)
+    }
+
+    /// Whether `action` is called off by a stop of everything that came while it waited; told to the
+    /// log if it would have started something.
+    pub(super) fn calls_off(&mut self, action: &TransportAction) -> Option<CalledOff> {
+        let id = self.doc.id;
+        let (_, reset) = *(self.eng.stopped_since.iter()).find(|(doc, _)| *doc == id)?;
+        let off = called_off(action, reset)?;
+        if off == CalledOff::Refused {
+            self.tell_called_off();
+        }
+        Some(off)
+    }
+
+    pub(super) fn tell_called_off(&mut self) {
+        self.eng.called_off_told += 1;
+        let now = self.eng.config.clock.now_ms();
+        if let Some(count) = self.eng.called_off.hit(now, 1) {
+            self.eng.say_called_off(count);
+        }
+    }
+}
+
+impl Engine {
+    /// The starts called off that the log has not been told of, once it is time.
+    pub(super) fn report_called_off(&mut self) {
+        if let Some(count) = self.called_off.due(self.config.clock.now_ms()) {
+            self.say_called_off(count);
+        }
+    }
+
+    fn say_called_off(&mut self, count: u64) {
+        let text = format!("{count} GOs or starts were dropped: {CALLED_OFF}");
+        self.log(LogLevel::Info, text);
+    }
+}
+
 impl Control {
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
@@ -255,7 +301,7 @@ impl Control {
             let ws = cx.doc.model.ws();
             let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
             // Whoever pressed it is here.
-            cx.doc.mover = Some(Mover::You);
+            let before = cx.moves(Some(Mover::You));
             cx.fire(
                 Fired {
                     lists,
@@ -264,7 +310,7 @@ impl Control {
                 },
                 now,
             );
-            cx.doc.mover = None;
+            cx.mover_waits(before);
         });
         self.eng.outputs.pump();
     }
@@ -277,7 +323,7 @@ impl Control {
             let ws = cx.doc.model.ws();
             let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
             // Whoever pressed it is here.
-            cx.doc.mover = Some(Mover::You);
+            let before = cx.moves(Some(Mover::You));
             cx.fire(
                 Fired {
                     released_lists: lists,
@@ -286,7 +332,7 @@ impl Control {
                 },
                 now,
             );
-            cx.doc.mover = None;
+            cx.mover_waits(before);
         });
         self.eng.outputs.pump();
     }

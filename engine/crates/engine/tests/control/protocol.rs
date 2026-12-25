@@ -512,9 +512,9 @@ fn progress_and_meters_stay_at_or_below_30_hz() {
     }
 }
 
-/// Every message is carried out in the order it came, however many there are, and every wake still
-/// ticks once it has handled messages for `MAX_WAIT`, so no doc's deadline waits for a flood to end.
-/// A panic stops what came before it and nothing that came after.
+/// Every message but a stop of everything is carried out in the order it came, however many there are,
+/// and every wake still ticks once it has handled messages for `MAX_WAIT`, so no doc's deadline waits for a flood to end.
+/// A panic calls off the starts that came before it and none that came after.
 #[test]
 fn a_flood_is_carried_out_in_order_and_never_holds_back_the_ticks() {
     const STARTS: u64 = 200;
@@ -562,12 +562,17 @@ fn a_flood_is_carried_out_in_order_and_never_holds_back_the_ticks() {
     };
     // What had been answered at each tick.
     let mut answered: Vec<u64> = Vec::new();
+    let mut refused: Vec<u64> = Vec::new();
     let mut per_tick: Vec<usize> = Vec::new();
     runner::run_clocked(control, &inbox, clock, |c, _| {
         let before = answered.len();
         while let Ok(m) = replies.try_recv() {
-            if let ServerMessage::Result { id, .. } = m {
+            if let ServerMessage::Result { id, outcome } = m {
                 answered.push(id.0);
+                if let Outcome::Error(why) = outcome {
+                    assert_eq!(why.code, ErrorCode::CommandRefused);
+                    refused.push(id.0);
+                }
             }
         }
         per_tick.push(answered.len() - before);
@@ -583,7 +588,14 @@ fn a_flood_is_carried_out_in_order_and_never_holds_back_the_ticks() {
     let most = per_tick.iter().max().copied();
     let limit = openlab_engine::control::MAX_WAIT.as_millis() as usize;
     assert!(most <= Some(limit), "{most:?} messages before a tick");
-    assert_eq!(answered, (0..sent).collect::<Vec<_>>());
+    // The panic comes first, and each start it calls off is answered so.
+    let panic = STARTS + 1;
+    let in_order = (0..sent).filter(|n| *n != panic);
+    assert_eq!(
+        answered,
+        [panic].into_iter().chain(in_order).collect::<Vec<_>>()
+    );
+    assert_eq!(refused, (0..STARTS).collect::<Vec<_>>());
 }
 
 #[test]

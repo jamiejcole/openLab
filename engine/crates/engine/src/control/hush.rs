@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A stop of the whole show (a Panic, Hard Stop, Stop All or Reset All) that waits its turn is heard
-//! and seen as it arrives: the voices and pictures it would reach then are hushed. Only their sound
-//! and picture change. No cue, playhead or reply does, so the messages before the stop find the show
-//! as they would have without it, and so does the stop, which is allowed or refused, and carried out,
-//! once, in its turn.
+//! A stop that waits its turn is heard and seen as it arrives: the voices and pictures it would reach
+//! then are hushed. Only their sound and picture change. No cue, playhead or reply does, so the messages
+//! before the stop find the show as they would have without it, and so does the stop, which is allowed
+//! or refused, and carried out, once, in its turn. Nothing brings back what was hushed: what a hush leaves
+//! playing is stopped once it is over ([`DocCx::cues_stopped`]).
 //!
-//! So only a stop nobody can refuse is hushed: one from the app on the show computer. Nothing could
-//! bring back what another had silenced, and whether it will be allowed cannot be told before its
-//! turn. Closing the show or the engine meanwhile stops everything itself.
+//! **A stop of the whole show** (a Panic, Hard Stop, Stop All or Reset All) is hushed as it arrives only if
+//! nobody can refuse it: one from the app on the show computer. It is the next message carried out in any
+//! case (`ahead`). Closing the show or the engine meanwhile stops everything itself.
+//!
+//! **A stop of cues**, from the app or over OSC, is hushed as it arrives behind others, with what is in
+//! those cues and what starts of them until its turn ([`Cover`]). Not if one of those others may change
+//! what it stops ([`Line::settles`](super::ahead::Line::settles)): it is then heard in its turn.
 //!
 //! One that is carried out in the middle of a moment the cue engine takes several calls for (a GO that
 //! starts a thousand cues) waits there too, until that moment is over, and then does what it would have
@@ -29,11 +33,25 @@ use openlab_core::{
     PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS, is_audition_run, seconds_to_samples,
 };
 
-use super::voices::{Cover, Hush, to_curve};
+use super::ahead::{Asked, Line};
+use super::voices::{Cover, Hush, Until, to_curve};
 use super::{Control, DocCx, DocId, Flow, Inbox};
+use crate::osc::Here;
 
-/// The docs whose stops in a message were hushed, once for each.
-pub(super) type Hushed = Vec<DocId>;
+/// What the stops in a message hushed.
+#[derive(Default)]
+pub(super) struct Hushed {
+    /// The docs it stops the whole show in, once for each.
+    shows: Vec<DocId>,
+    /// The covers of its stops of cues.
+    cues: Option<(DocId, Until)>,
+}
+
+impl Hushed {
+    pub(super) fn has_cues(&self) -> bool {
+        self.cues.is_some()
+    }
+}
 
 /// A doc's stops that were hushed and have not had their turn.
 #[derive(Default)]
@@ -63,7 +81,7 @@ enum Heard {
 
 /// Whether `action` stops the whole show, and is hushed before its turn. A Pause All is not: it would
 /// lose sound on the resume.
-pub(super) fn stops_all(action: &TransportAction) -> bool {
+pub(crate) fn stops_all(action: &TransportAction) -> bool {
     matches!(
         action,
         TransportAction::Panic
@@ -74,11 +92,63 @@ pub(super) fn stops_all(action: &TransportAction) -> bool {
 }
 
 impl Control {
-    /// Hushes what the stop of a whole show in `msg` would stop now, for [`Self::handle_hushed`].
-    pub(super) fn hush(&mut self, msg: &Inbox) -> Hushed {
+    /// Hushes what the stops in `msg`, which joins `line`, would stop now, for [`Self::handle_hushed`].
+    pub(super) fn hush(&mut self, msg: &Inbox, line: &Line) -> Hushed {
+        Hushed {
+            shows: self.hush_shows(msg),
+            cues: self.hush_cues_of(msg, line),
+        }
+    }
+
+    fn hush_cues_of(&mut self, msg: &Inbox, line: &Line) -> Option<(DocId, Until)> {
+        let here = |asked: &Here| match asked.names_by_number() {
+            Some(true) => Asked::Number,
+            Some(false) => Asked::Id,
+            None => Asked::Selected,
+        };
+        let waits = |doc: DocId| !line.is_empty() || self.is_asked(doc);
+        let (doc, until, stops, asked) = match msg {
+            Inbox::Conn {
+                doc: Some(doc),
+                message: ClientMessage::Transport { action, .. },
+                ..
+            }
+            | Inbox::Osc {
+                doc,
+                message: ClientMessage::Transport { action, .. },
+                ..
+            } if waits(*doc) => (*doc, line.new_cover()?, stops_of_cues(action), Asked::Id),
+            Inbox::OscHere { doc, here: of, .. } if waits(*doc) && of.stops_a_cue() => {
+                let stops = self.cx_of(*doc)?.osc_stops(of);
+                (*doc, line.new_cover()?, stops, here(of))
+            }
+            Inbox::OscHush { doc, id, stops: of } => {
+                let cx = self.cx_of(*doc)?;
+                let stops = of.iter().flat_map(|stop| cx.osc_stops(stop)).collect();
+                let number = of.iter().map(here).find(|asked| *asked == Asked::Number);
+                (*doc, Until::Osc(*id), stops, number.unwrap_or(Asked::Id))
+            }
+            _ => return None,
+        };
+        let moves = asked == Asked::Selected && self.is_asked(doc);
+        if stops.is_empty() || moves || self.eng.guests.waits_in(doc) {
+            return None;
+        }
+        let mut cx = self.cx_of(doc)?;
+        let covers = cx.covers_of(&stops);
+        if covers.is_empty() || !line.settles(&covers, asked) {
+            return None;
+        }
+        let now = cx.now();
+        cx.hush_covers(covers, until, true, now);
+        Some((doc, until))
+    }
+
+    /// Hushes what the stop of a whole show in `msg` would stop now.
+    fn hush_shows(&mut self, msg: &Inbox) -> Vec<DocId> {
         // Over OSC it is an [`Inbox::Osc`].
         let Inbox::Conn { doc, message, .. } = msg else {
-            return Hushed::new();
+            return Vec::new();
         };
         let (docs, action) = match (message, *doc) {
             (ClientMessage::Transport { action, .. }, Some(doc)) if stops_all(action) => {
@@ -93,7 +163,7 @@ impl Control {
                 },
                 None,
             ) => (self.doc_ids(), &TransportAction::Panic),
-            _ => return Hushed::new(),
+            _ => return Vec::new(),
         };
         let hushed = docs.into_iter().filter(|doc| {
             let cx = self.cx_of(*doc);
@@ -104,18 +174,72 @@ impl Control {
 
     /// Handles a message in its turn, in which the stops hushed for it are carried out.
     pub(super) fn handle_hushed(&mut self, msg: Inbox, hushed: Hushed) -> Flow {
-        for doc in &hushed {
+        for doc in &hushed.shows {
             if let Some(cx) = self.cx_of(*doc) {
                 cx.doc.hushes.due += 1;
             }
         }
         let flow = self.handle(msg);
-        for doc in hushed {
+        for doc in hushed.shows {
             if let Some(mut cx) = self.cx_of(doc) {
                 cx.hush_over();
             }
         }
+        if let Some((doc, until)) = hushed.cues {
+            self.cover_ends(doc, until);
+        }
         flow
+    }
+
+    /// The stops of cues whose covers last `until` now were carried out, or dropped.
+    pub(super) fn cover_ends(&mut self, doc: DocId, until: Until) {
+        if let Some(mut cx) = self.cx_of(doc) {
+            cx.doc.voices.cover_ends(until);
+            cx.doc.auditions.cover_ends(until);
+            let now = cx.now();
+            cx.cues_stopped(now);
+        }
+    }
+
+    /// How much one call of the cue engines does: with little, every input takes several.
+    #[cfg(feature = "test-support")]
+    pub fn set_call_work(&mut self, work: usize) {
+        for doc in self.docs.iter_mut() {
+            doc.model.set_call_work(work);
+        }
+    }
+
+    /// Whether any stop still keeps something silent that starts.
+    #[cfg(feature = "test-support")]
+    pub fn hushes_left(&mut self) -> bool {
+        self.doc_ids().into_iter().any(|doc| {
+            self.cx_of(doc).is_some_and(|cx| {
+                let hushes = &cx.doc.hushes;
+                hushes.waiting > 0
+                    || hushes.cues
+                    || cx.doc.voices.hushes_starts()
+                    || cx.doc.auditions.hushes_starts()
+            })
+        })
+    }
+}
+
+/// The stops of cues in `action`; none of a batch that does more than stop, as what it starts after them is
+/// to be heard.
+pub(super) fn stops_of_cues(action: &TransportAction) -> Vec<TransportAction> {
+    let stops = |action: &TransportAction| {
+        matches!(
+            action,
+            TransportAction::Stop { .. }
+                | TransportAction::HardStop { .. }
+                | TransportAction::PanicCue { .. }
+                | TransportAction::Reset { .. }
+        )
+    };
+    match action {
+        TransportAction::Batch { actions } if actions.iter().all(stops) => actions.clone(),
+        action if stops(action) => vec![action.clone()],
+        _ => Vec::new(),
     }
 }
 
@@ -259,6 +383,13 @@ impl DocCx<'_> {
         auditions: bool,
         now: SampleTime,
     ) {
+        let (given, _) = self.doc.model.engine().stops();
+        let covers = self.covers_of(stops);
+        self.hush_covers(covers, Until::Stop(given), auditions, now);
+    }
+
+    /// What `stops`, of some cues, stop, and how it sounds.
+    fn covers_of(&self, stops: &[TransportAction]) -> Vec<(Cover, Hush)> {
         let rate = self.eng.rate;
         let fade = |frames, curve| match frames {
             0 => Hush::Cut,
@@ -299,15 +430,25 @@ impl DocCx<'_> {
             (preview, previewed),
         ]);
         all.retain(|(cover, _)| cover.every || !cover.cues.is_empty());
-        if all.is_empty() {
+        all
+    }
+
+    /// Hushes what `covers` hold, and `until` then what starts of it.
+    fn hush_covers(
+        &mut self,
+        covers: Vec<(Cover, Hush)>,
+        until: Until,
+        auditions: bool,
+        now: SampleTime,
+    ) {
+        if covers.is_empty() {
             return;
         }
-        let (given, _) = self.doc.model.engine().stops();
-        for (cover, how) in all {
+        for (cover, how) in covers {
             self.silence(how, Some(&cover), auditions, now);
             let cover = Arc::new(cover);
-            (self.doc.auditions).hush_starts_of(given, Arc::clone(&cover));
-            self.doc.voices.hush_starts_of(given, cover);
+            (self.doc.auditions).hush_starts_of(until, Arc::clone(&cover));
+            self.doc.voices.hush_starts_of(until, cover);
         }
         self.doc.hushes.cues = true;
         self.eng.outputs.pump();
@@ -321,8 +462,9 @@ impl DocCx<'_> {
         cover.cues.insert(cue);
     }
 
-    /// Once the cue engine has made every stop of cues that was heard ahead, a cue that was hushed for one
-    /// and plays on (an edit took it out of the group that was stopped) is stopped: it cannot be heard again.
+    /// Once every stop of cues that was heard ahead was made, a cue that was hushed for one and plays on (an
+    /// edit took it out of the group that was stopped, or the stop was dropped) is stopped: it cannot be
+    /// heard again.
     fn cues_stopped(&mut self, now: SampleTime) {
         let (_, done) = self.doc.model.engine().stops();
         self.doc.auditions.covers_over(done);
@@ -349,6 +491,9 @@ impl DocCx<'_> {
         let left = voices.iter().flat_map(|v| v.hushed()).filter(plays);
         let inputs: Vec<_> = left.map(|(cue, _)| Input::HardStop { cue }).collect();
         if !inputs.is_empty() {
+            let count = inputs.len();
+            let text = format!("{count} cues that a stop had silenced went on playing: stopped");
+            self.log(LogLevel::Warn, text);
             self.feed(Input::Each { inputs }, now);
         }
     }

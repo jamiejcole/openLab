@@ -403,7 +403,7 @@ final class CollaborationPane: NSObject, SettingsPane {
             guard let self else { return }
             if case .failure(let e) = result {
                 clicks.removeAll { $0.id == click }
-                refused(e.detailText)
+                refused(RemoteText.guestUnchanged(e))
             } else {
                 refusalIsOver()
                 // What is there after it, unless a later click on the same asks for that. A right clicked is

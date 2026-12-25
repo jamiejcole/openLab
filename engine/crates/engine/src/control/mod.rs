@@ -19,7 +19,7 @@
 //! ([`offline::OfflineShow`], tests) advances it. Both call the same
 //! [`Control::handle`] for each inbox message and [`Control::tick`] on every wake.
 
-mod ahead;
+pub(crate) mod ahead;
 mod audition_pictures;
 mod auditions;
 mod chain_builder;
@@ -36,8 +36,9 @@ mod faults;
 mod fire;
 mod fonts;
 pub mod guests;
+mod here;
 pub mod hosts;
-mod hush;
+pub(crate) mod hush;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -100,6 +101,7 @@ use openlab_core::{
     MachineSettings, MediaStatus, SampleTime, Workspace,
 };
 
+pub use ahead::StopCounts;
 pub use copy_media::{COPY_PROGRESS_EVERY, CopyConfig};
 pub use docs::{
     DocAnswer, DocHook, DocSource, EpochClock, FinalWrites, Loaded, ManualClock, SaveHook,
@@ -630,6 +632,11 @@ struct Engine {
     pictures: pictures::Pictures,
     /// The pictures of auditions, and their stage host (PB-09).
     aside: audition_pictures::AuditionPictures,
+    /// What was stopped while the message under way waited (`ahead`), and how many starts that has
+    /// called off so far.
+    stopped_since: ahead::Stopped,
+    called_off_told: u64,
+    called_off: crate::diag::health::Throttle,
     /// The next doc's id; never reused.
     next_doc: u64,
     /// Docs open (log lines name their doc while there are several).
@@ -821,8 +828,10 @@ struct Doc {
     active_list: Option<openlab_core::CueListId>,
     /// The guest that sent what is being carried out.
     guest_acts: Option<openlab_core::GuestId>,
-    /// Whose action is being carried out, for the playheads it moves.
+    /// Whose action is being carried out, for the playheads it moves; and of those the cue engine has not
+    /// worked out yet, by their number there.
     mover: Option<openlab_core::protocol::Mover>,
+    movers: seen::Movers,
     /// What everybody's own last requests did to the playheads.
     own_moves: seen::OwnMoves,
     /// What the show computer's window has selected, and what the others were told (NET-06).
@@ -1077,6 +1086,9 @@ impl Control {
             fonts: fonts::FontChecks::default(),
             pictures: pictures::Pictures::default(),
             aside: audition_pictures::AuditionPictures::default(),
+            stopped_since: ahead::Stopped::new(),
+            called_off_told: 0,
+            called_off: Default::default(),
             next_doc: 0,
             open_docs: 0,
             primes: std::collections::BTreeMap::new(),
@@ -1638,6 +1650,7 @@ impl Doc {
             active_list: main_list,
             guest_acts: None,
             mover: None,
+            movers: seen::Movers::default(),
             own_moves: seen::OwnMoves::default(),
             selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),

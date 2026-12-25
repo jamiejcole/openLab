@@ -48,6 +48,15 @@ pub(crate) fn describe(message: &openlab_core::protocol::ClientMessage) -> Strin
     text
 }
 
+/// A transport action over OSC as the show log tells of it: what it is, and which workspace it was for.
+pub(crate) fn osc_trigger(
+    message: &openlab_core::protocol::ClientMessage,
+    workspace: &str,
+    doc: openlab_core::protocol::DocId,
+) -> String {
+    format!("{}, workspace {workspace:?} (doc {doc})", describe(message))
+}
+
 /// Why the server could not start.
 #[derive(Debug, thiserror::Error)]
 pub enum NetError {

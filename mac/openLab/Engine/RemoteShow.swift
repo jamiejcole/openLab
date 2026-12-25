@@ -221,6 +221,15 @@ enum RemoteText {
         }
     }
 
+    /// Why a computer's rights were not changed, or it was not forgotten.
+    static func guestUnchanged(_ error: EngineError) -> String {
+        switch error {
+        case .engine(.notFound, _): return loc("settings.collab.refused.forgotten")
+        case .engine(.badRequest, _): return loc("settings.collab.refused.needsView")
+        default: return error.detailText
+        }
+    }
+
     /// The rights in force, for the footer: what may be done here now.
     static func rights(_ state: RemoteShowState?, showMode: Bool) -> String {
         guard let state, state.link == .connected else { return loc("collab.rights.linkDown") }

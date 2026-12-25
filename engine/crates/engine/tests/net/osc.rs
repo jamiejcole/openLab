@@ -35,7 +35,10 @@ use openlab_engine::net::{
     HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
     OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
-use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
+use openlab_engine::osc::{
+    Address, PlayheadTarget, SlipDecoder, SlipEvent, Verb, decode_packet, encode_message,
+    slip_encode,
+};
 use openlab_engine::stage::StageHostConfig;
 use rosc::{OscMessage, OscType};
 use serde_json::{Value, json};
@@ -54,6 +57,8 @@ async fn guard<F: std::future::Future>(what: &str, f: F) -> F::Output {
 
 #[derive(Default)]
 struct Stand {
+    /// The hushes asked for, with how many stops, and their ends.
+    hushes: Mutex<Vec<(RequestId, Option<usize>)>>,
     workspace: Mutex<Option<Workspace>>,
     seen: Mutex<Vec<ClientMessage>>,
     logs: Mutex<Vec<String>>,
@@ -75,6 +80,8 @@ struct Stand {
     hold_second: std::sync::atomic::AtomicBool,
     /// A second open doc ([`DOC2`]), for the multi-doc tests; `None` while it is closed.
     second: Mutex<Option<Workspace>>,
+    /// The active list [`DOC`]'s snapshots tell.
+    active: Mutex<Option<openlab_core::CueListId>>,
     changed: Notify,
 }
 
@@ -299,12 +306,11 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                         request: Request::Snapshot,
                     } => {
                         let ws = c.workspace.lock().unwrap().clone().unwrap();
-                        let answer = vec![
-                            ServerMessage::Snapshot {
-                                snapshot: Box::new(snapshot(&ws, 0)),
-                            },
-                            ok(id),
-                        ];
+                        let snapshot = Box::new(Snapshot {
+                            active_list: *c.active.lock().unwrap(),
+                            ..snapshot(&ws, 0)
+                        });
+                        let answer = vec![ServerMessage::Snapshot { snapshot }, ok(id)];
                         c.answer_or_hold(&c.hold, reply, answer);
                     }
                     ClientMessage::Transport { id, .. } | ClientMessage::Command { id, .. }
@@ -316,6 +322,11 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 }
                 c.changed.notify_one();
             }
+            Inbox::OscHush { id, stops, .. } => {
+                c.hushes.lock().unwrap().push((id, Some(stops.len())));
+                c.changed.notify_one();
+            }
+            Inbox::OscHushOver { id, .. } => c.hushes.lock().unwrap().push((id, None)),
             Inbox::Log { message, .. } => {
                 c.logs.lock().unwrap().push(message);
                 c.changed.notify_one();
@@ -339,9 +350,59 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 }
                 c.changed.notify_one();
             }
+            // Its playhead stands on cue 1 of the active list, and never moves.
+            Inbox::OscHere {
+                doc,
+                id,
+                here,
+                source,
+                reply,
+            } => {
+                let list = c.active.lock().unwrap().unwrap_or(list_id());
+                let (name, action) = here_action(&here.address, list);
+                let ws = if doc == DOC { &c.workspace } else { &c.second };
+                let of = ws.lock().unwrap().as_ref().map(|ws| ws.name.clone());
+                let of = of.unwrap_or_default();
+                let detail = format!("transport {name}, workspace {of:?} (doc {doc})");
+                c.triggers.lock().unwrap().push((source, detail));
+                c.seen
+                    .lock()
+                    .unwrap()
+                    .push(ClientMessage::Transport { id, action });
+                if !c.mute.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = reply.send(ok(id));
+                }
+                c.changed.notify_one();
+            }
             Inbox::AppsGone | Inbox::AppConnected { .. } => {}
             _ => break,
         }
+    }
+}
+
+/// What the control loop makes of a message for the active list or its playhead, on cue 1.
+fn here_action(
+    address: &Address,
+    list: openlab_core::CueListId,
+) -> (&'static str, TransportAction) {
+    let cue = id(1);
+    match address {
+        Address::Go => {
+            let audition = false;
+            ("go", TransportAction::Go { list, audition })
+        }
+        Address::Playhead(PlayheadTarget::Next) | Address::Select(PlayheadTarget::Next) => {
+            ("playhead_next", TransportAction::PlayheadNext { list })
+        }
+        Address::Playhead(_) | Address::Select(_) => (
+            "playhead_previous",
+            TransportAction::PlayheadPrevious { list },
+        ),
+        Address::Cue {
+            verb: Verb::HardStop,
+            ..
+        } => ("hard_stop", TransportAction::HardStop { cue }),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -1939,6 +2000,17 @@ impl RealLoop {
         dir: Option<&std::path::Path>,
         stage: Option<StageHostConfig>,
     ) -> Self {
+        Self::start_with(ws, dir, stage, None).await
+    }
+
+    /// As [`RealLoop::start_on`]; with `news`, the runtime broadcasts wait as the number in that
+    /// file says.
+    async fn start_with(
+        ws: Workspace,
+        dir: Option<&std::path::Path>,
+        stage: Option<StageHostConfig>,
+        news: Option<std::path::PathBuf>,
+    ) -> Self {
         let (ctl, mixer) = Mixer::new(show::mixer_config()).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
@@ -1958,6 +2030,7 @@ impl RealLoop {
                     max_input_age: NEVER_TOO_OLD,
                     ..OscConfig::default()
                 }),
+                news_up_to: news,
                 ..ServerConfig::default()
             },
         )
@@ -4163,6 +4236,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
     };
     f.udp_subscribe().await;
     // The operator works in the second list: its playhead moves.
+    *f.control.active.lock().unwrap() = Some(second);
     f.out
         .send(ServerMessage::Runtime {
             seq: 1,
@@ -4892,8 +4966,8 @@ async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
 }
 
 /// A port flooded until its queue and all that is held are full: what comes then is dropped, but not a
-/// console's stop, whether it is the dictionary's or the address the workspace gave its panic. It waits its
-/// turn and comes after what came before it, however late that is.
+/// console's stop, whether it is the dictionary's or the address the workspace gave its panic. A
+/// stop of a cue waits its turn, however late that is.
 #[tokio::test]
 async fn a_stop_is_not_what_a_flooded_port_drops() {
     let mut ws = test_workspace();
@@ -4945,7 +5019,6 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
     .await;
     f.udp_send(&msg("/desk/panic", vec![])).await;
     f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
-    f.control.release();
     let stops = |seen: &[ClientMessage]| -> Vec<TransportAction> {
         seen.iter()
             .filter_map(|m| match m {
@@ -4955,6 +5028,11 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
             .filter(|a| !matches!(a, TransportAction::Start { .. }))
             .collect()
     };
+    // It waits for no copy, and calls off the starts before it: one just come would take the last room.
+    f.control
+        .wait_seen("the panic", |seen| stops(seen).len() == 1)
+        .await;
+    f.control.release();
     f.control
         .wait_seen("the stops", |seen| stops(seen).len() == 2)
         .await;
@@ -6177,6 +6255,503 @@ async fn wait_for_playhead(real: &RealLoop, next: u128, what: &str) {
     })
     .await;
     assert!(found.is_ok(), "{what}");
+}
+
+/// "Selected", the playhead and the active list are the engine's as each message comes, not those of
+/// the last news: after a click in the app or a message just before, in the same bundle too, while
+/// every news of a playhead is held up, a message acts on the cue and the list the operator sees.
+#[tokio::test]
+async fn osc_messages_act_on_the_playhead_as_it_is_while_its_news_is_late() {
+    let mut ws = test_workspace();
+    let main = ws.cue_lists[0].clone();
+    let list = |list: u128, cues: [u128; 3]| {
+        let mut new = main.clone();
+        new.id = openlab_core::CueListId(uuid::Uuid::from_u128(list));
+        new.cues = cues.map(|n| cue(n, CueKind::Memo)).to_vec();
+        for (cue, n) in new.cues.iter_mut().zip(cues) {
+            cue.number = Some(n.to_string());
+        }
+        new
+    };
+    ws.cue_lists = vec![list(901, [1, 2, 3]), list(902, [21, 22, 23])];
+    let [first, second] = [901, 902].map(|n| openlab_core::CueListId(uuid::Uuid::from_u128(n)));
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    std::fs::write(&news, "0").unwrap();
+    let real = RealLoop::start_with(ws, None, None, Some(news)).await;
+    let click = async |list, cue| {
+        real.call(ClientMessage::Transport {
+            id: RequestId(7),
+            action: TransportAction::SetPlayhead {
+                list,
+                cue: Some(id(cue)),
+            },
+        })
+        .await;
+    };
+    let named = async |cue: u128| {
+        real.send(msg("/version", vec![])).await;
+        real.recv_at("/reply/version").await;
+        let seen = real.snapshot().await;
+        let cue = seen.workspace.cues().find(|c| c.id == id(cue)).cloned();
+        cue.unwrap().name
+    };
+    let name = |to: &str| msg("/cue/selected/name", vec![text(to)]);
+
+    // The OSC side has its copy of the show before the first click.
+    assert_eq!(named(1).await, "cue 1");
+    click(first, 2).await;
+    real.send(name("after a click")).await;
+    assert_eq!(named(2).await, "after a click");
+
+    real.send(msg("/playhead/next", vec![])).await;
+    real.send(name("after a message")).await;
+    assert_eq!(named(3).await, "after a message");
+
+    let bundle = [
+        msg("/playhead/1", vec![]),
+        name("in a bundle"),
+        msg("/playhead/next", vec![]),
+        name("later in it"),
+    ];
+    let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+        timetag: (0, 1).into(),
+        content: bundle.map(rosc::OscPacket::Message).to_vec(),
+    });
+    let bytes = rosc::encoder::encode(&bundle).unwrap();
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    assert_eq!(named(1).await, "in a bundle");
+    assert_eq!(named(2).await, "later in it");
+
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let read: Vec<u8> = [msg("/playhead/next", vec![]), name("in one read")]
+        .iter()
+        .flat_map(|m| slip_encode(&encode_message(m).unwrap()))
+        .collect();
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &read)
+        .await
+        .unwrap();
+    guard("the read to be handled", async {
+        while named(3).await != "in one read" {}
+    })
+    .await;
+    click(first, 2).await;
+
+    // Made a moment ago, the OSC side has not heard of it: it is stopped, and written to.
+    let mut made = cue(4, CueKind::Wait { duration: 60.0 });
+    made.number = Some("4".into());
+    real.edit(Some(openlab_core::Command::AddCue {
+        cue: made,
+        auto_number: false,
+        at: openlab_core::Position {
+            list: first,
+            parent: None,
+            index: 3,
+        },
+    }))
+    .await;
+    real.call(ClientMessage::Transport {
+        id: RequestId(7),
+        action: TransportAction::Start {
+            cue: id(4),
+            audition: false,
+        },
+    })
+    .await;
+    click(first, 4).await;
+    real.send(msg("/cue/selected/hardStop", vec![])).await;
+    real.send(name("a new cue")).await;
+    assert_eq!(named(4).await, "a new cue");
+    let states = real.snapshot().await.cue_states;
+    assert!(states.iter().all(|s| s.cue != id(4)), "{states:?}");
+    click(first, 2).await;
+
+    click(second, 22).await;
+    real.send(msg("/go", vec![])).await;
+    named(1).await;
+    let playheads = real.snapshot().await.playheads;
+    let at = |list| playheads.iter().find(|p| p.list == list).unwrap().cue;
+    assert_eq!((at(first), at(second)), (Some(id(2)), Some(id(23))));
+    real.stop();
+}
+
+/// 500 moves of a cue that nothing but a stop of everything passes, as the app sends them.
+fn busy(real: &RealLoop) {
+    let (reply, _) = openlab_engine::control::reply_channel();
+    for n in 0..500 {
+        let command = openlab_core::Command::MoveCue {
+            id: id(100),
+            index: 5 + n % 2,
+        };
+        let message = ClientMessage::Command {
+            id: RequestId(8),
+            command: Box::new(command),
+            coalesce: None,
+        };
+        let (doc, reply) = (Some(DOC), reply.clone());
+        real.inbox
+            .send(Inbox::Conn {
+                doc,
+                message,
+                reply,
+            })
+            .unwrap();
+    }
+}
+
+/// Cues 1 to 9 that last, and 100 behind them.
+async fn nine_lasting() -> RealLoop {
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues = [1, 2, 3, 4, 5, 6, 7, 8, 9, 100]
+        .map(|n| {
+            let mut cue = cue(n, CueKind::Wait { duration: 600.0 });
+            cue.number = Some(n.to_string());
+            cue
+        })
+        .to_vec();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    real
+}
+
+/// The cues that run, and where the playhead is, once all that was sent before is done.
+async fn runs(real: &RealLoop) -> (Vec<openlab_core::CueId>, Option<openlab_core::CueId>) {
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    let seen = real.snapshot().await;
+    let runs = seen.cue_states.iter().map(|s| s.cue).collect();
+    (runs, seen.playheads[0].cue)
+}
+
+/// A stop of another cue takes nothing from the messages before it, however busy the engine: the
+/// playhead moves, the GO is of the cue it moved to, and a GO before the stop is made.
+#[tokio::test]
+async fn a_stop_of_another_cue_loses_no_message_before_it() {
+    let real = nine_lasting().await;
+    for n in 5..9 {
+        real.edit(Some(openlab_core::Command::RemoveCue { id: id(n) }))
+            .await;
+    }
+    busy(&real);
+    let bundle = ["/playhead/next", "/cue/9/stop", "/go"];
+    let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+        timetag: (0, 1).into(),
+        content: bundle
+            .map(|addr| rosc::OscPacket::Message(msg(addr, vec![])))
+            .to_vec(),
+    });
+    let bytes = rosc::encoder::encode(&bundle).unwrap();
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    assert_eq!(runs(&real).await, (vec![id(2)], Some(id(3))));
+    busy(&real);
+    real.send(msg("/go", vec![])).await;
+    real.send(msg("/cue/9/stop", vec![])).await;
+    assert_eq!(runs(&real).await, (vec![id(2), id(3)], Some(id(4))));
+    real.stop();
+}
+
+/// Of the messages of one bundle each has its turn: a cue that stops another does so though it is stopped
+/// right after, and a cue stopped between two starts of it runs.
+#[tokio::test]
+async fn a_bundle_that_starts_and_stops_a_cue_does_both() {
+    let mut ws = test_workspace();
+    let numbered = |n: u128, kind| {
+        let mut cue = cue(n, kind);
+        cue.number = Some(n.to_string());
+        cue
+    };
+    let stops_3 = CueKind::Stop {
+        target: Some(id(3)),
+    };
+    let lasts = CueKind::Wait { duration: 600.0 };
+    ws.cue_lists[0].cues = vec![numbered(3, lasts), numbered(5, stops_3)];
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/cue/3/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(3)]);
+    let bundle = async |addrs: &[&str]| {
+        let messages = addrs
+            .iter()
+            .map(|a| rosc::OscPacket::Message(msg(a, vec![])));
+        let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+            timetag: (0, 1).into(),
+            content: messages.collect(),
+        });
+        let bytes = rosc::encoder::encode(&bundle).unwrap();
+        real.client.send_to(&bytes, real.target).await.unwrap();
+    };
+    bundle(&["/cue/5/start", "/cue/5/stop"]).await;
+    assert_eq!(runs(&real).await.0, []);
+    bundle(&["/cue/3/start", "/cue/3/stop", "/cue/3/start"]).await;
+    assert_eq!(runs(&real).await.0, [id(3)]);
+    real.stop();
+}
+
+/// A GO waits behind edits, and a panic comes on a connection opened since: all is stopped, the GO is
+/// never made and its sender is told, and a GO after the panic plays.
+#[tokio::test]
+async fn a_panic_on_a_new_connection_calls_off_a_go_that_waits() {
+    let real = nine_lasting().await;
+    real.send(msg("/cue/9/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(9)]);
+    busy(&real);
+    real.send(msg("/go", vec![])).await;
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let to = (Ipv4Addr::LOCALHOST, port);
+    let mut stream = TcpStream::connect(to).await.unwrap();
+    let panic = slip_encode(&encode_message(&msg("/panic", vec![])).unwrap());
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &panic)
+        .await
+        .unwrap();
+    let told = real.recv_at("/reply/go").await;
+    assert_eq!(body(&told)["status"], "error");
+    // The second cuts what the first fades.
+    real.send(msg("/hardStop", vec![])).await;
+    assert_eq!(runs(&real).await, (vec![], Some(id(1))));
+    real.send(msg("/go", vec![])).await;
+    assert_eq!(runs(&real).await, (vec![id(1)], Some(id(2))));
+    real.stop();
+}
+
+/// A flood of writes to the selected cue and of GOs waits behind edits: the panic behind it stops all
+/// at once and calls the GOs off, with a line in the log now and then and not one for each.
+#[tokio::test]
+async fn a_panic_passes_a_flood_that_waits() {
+    let real = nine_lasting().await;
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let to = (Ipv4Addr::LOCALHOST, port);
+    let mut stream = TcpStream::connect(to).await.unwrap();
+    real.send(msg("/cue/9/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(9)]);
+    busy(&real);
+    let mut flood = Vec::new();
+    for n in 0..1000 {
+        for m in [
+            msg("/cue/selected/name", vec![text(&n.to_string())]),
+            msg("/go", vec![]),
+        ] {
+            flood.extend(slip_encode(&encode_message(&m).unwrap()));
+        }
+    }
+    flood.extend(slip_encode(
+        &encode_message(&msg("/hardStop", vec![])).unwrap(),
+    ));
+    let (_answers, mut stream) = stream.split();
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &flood)
+        .await
+        .unwrap();
+    // The stop is the last of it to be sent and the first to be done.
+    let stopped = guard("the stop", async {
+        loop {
+            let seen = real.snapshot().await;
+            if seen.cue_states.is_empty() {
+                return seen.playheads[0].cue;
+            }
+        }
+    })
+    .await;
+    assert_eq!(stopped, Some(id(1)));
+    assert_eq!(runs(&real).await.1, Some(id(1)), "no GO is made later");
+    real.stop();
+}
+
+/// While the show's state is being read anew, so that no other input is handled, a stop of everything
+/// is: it needs none of it. The GO before it is called off, the one after it plays; a stop of one cue
+/// waits, as which cue has the number is not known.
+#[tokio::test]
+async fn a_stop_of_everything_does_not_wait_for_a_workspaces_state_to_be_read() {
+    let f = fixture(test_workspace()).await;
+    let mut tcp = f.tcp().await;
+    f.udp_sync().await;
+    let hold = &f.control.hold;
+    hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    let asked = f.control.snapshot_requests();
+    f.out
+        .send(ServerMessage::ModelChanged {
+            revision: 9,
+            upserts: vec![],
+            deletes: vec![],
+        })
+        .await
+        .unwrap();
+    f.control
+        .wait_for("the resync", |c| c.snapshot_requests() > asked)
+        .await;
+    let actions = |f: &Fix| -> Vec<TransportAction> {
+        let action = |m: ClientMessage| match m {
+            ClientMessage::Transport { action, .. } => Some(action),
+            _ => None,
+        };
+        f.control.inputs().into_iter().filter_map(action).collect()
+    };
+    f.udp_send(&msg("/go", vec![])).await;
+    f.udp_send(&msg("/cue/2/stop", vec![])).await;
+    f.udp_send(&msg("/panic", vec![])).await;
+    f.control
+        .wait_for("the panic", |c| c.inputs().len() == 1)
+        .await;
+    // In one read of a stream too.
+    let read: Vec<u8> = ["/cue/1/start", "/hardStop", "/cue/2/start"]
+        .iter()
+        .flat_map(|addr| slip_encode(&encode_message(&msg(addr, vec![])).unwrap()))
+        .collect();
+    assert!(tcp.try_write_all(&read).await);
+    f.control
+        .wait_for("the hard stop", |c| c.inputs().len() == 2)
+        .await;
+    let stops = [TransportAction::Panic, TransportAction::HardStopAll];
+    assert_eq!(actions(&f), stops);
+    f.control
+        .hold
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    f.control.release();
+    assert_eq!(f.udp_recv().await.addr, "/reply/go");
+    let refused = tcp.recv().await.unwrap();
+    assert_eq!(refused.addr, "/reply/cue/1/start");
+    f.control
+        .wait_for("the start after the stops", |c| c.inputs().len() == 3)
+        .await;
+    let start = TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    };
+    assert_eq!(actions(&f).last(), Some(&start));
+}
+
+/// While the show's state is being read anew: a stop of a cue has its turn after the start before it, but
+/// what it is for is hushed at once, until it has been sent on. No message is lost as a repeat of one that
+/// others came between. A second panic directly after one is a repeat, as when nothing waits.
+#[tokio::test]
+async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_is_lost() {
+    let hour = Duration::from_secs(3600);
+    let f = fixture_with(test_workspace(), |c| c.duplicate_window = hour).await;
+    f.udp_sync().await;
+    let read_anew = async || {
+        let hold = &f.control.hold;
+        hold.store(true, std::sync::atomic::Ordering::SeqCst);
+        let asked = f.control.snapshot_requests();
+        let changed = ServerMessage::ModelChanged {
+            revision: 9,
+            upserts: vec![],
+            deletes: vec![],
+        };
+        f.out.send(changed).await.unwrap();
+        f.control
+            .wait_for("the resync", |c| c.snapshot_requests() > asked)
+            .await;
+    };
+    let done = || {
+        let hold = &f.control.hold;
+        hold.store(false, std::sync::atomic::Ordering::SeqCst);
+        f.control.release();
+    };
+    let actions = |from: usize| -> Vec<TransportAction> {
+        let action = |m: ClientMessage| match m {
+            ClientMessage::Transport { action, .. } => Some(action),
+            _ => None,
+        };
+        (f.control.inputs().into_iter().skip(from))
+            .filter_map(action)
+            .collect()
+    };
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+
+    read_anew().await;
+    for addr in ["/cue/1/start", "/cue/1/hardStop", "/cue/1/start"] {
+        f.udp_send(&msg(addr, vec![])).await;
+    }
+    f.control
+        .wait_for("the hush", |c| !c.hushes.lock().unwrap().is_empty())
+        .await;
+    let hush = f.control.hushes.lock().unwrap()[0];
+    assert_eq!((hush.1, actions(0)), (Some(1), vec![]));
+    done();
+    f.control
+        .wait_for("all three", |c| c.inputs().len() == 3)
+        .await;
+    let stop = TransportAction::HardStop { cue: id(1) };
+    assert_eq!(actions(0), [start(1), stop, start(1)]);
+    assert_eq!(f.control.hushes.lock().unwrap()[..], [hush, (hush.0, None)]);
+
+    read_anew().await;
+    for addr in [
+        "/cue/2/start",
+        "/panic",
+        "/panic",
+        "/cue/2/start",
+        "/cue/2/start",
+    ] {
+        f.udp_send(&msg(addr, vec![])).await;
+    }
+    f.control
+        .wait_for("the panic", |c| c.inputs().len() == 4)
+        .await;
+    done();
+    // The start before them is called off, and the last is a repeat.
+    assert_eq!(f.udp_recv().await.addr, "/reply/cue/2/start");
+    f.udp_sync().await;
+    f.control
+        .wait_for("the start after them", |c| c.inputs().len() == 5)
+        .await;
+    assert_eq!(actions(3), [TransportAction::Panic, start(2)]);
+}
+
+/// The same with the real control loop: the app's Esc comes while a GO over OSC waits behind edits.
+#[tokio::test]
+async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
+    let real = RealLoop::start(test_workspace()).await;
+    let transport = |action| ClientMessage::Transport {
+        id: RequestId(7),
+        action,
+    };
+    let (tx, _answers) = openlab_engine::control::reply_channel();
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    let doc = Some(DOC);
+    let move_cue = || ClientMessage::Command {
+        id: RequestId(8),
+        command: Box::new(openlab_core::Command::MoveCue {
+            id: id(2),
+            index: 0,
+        }),
+        coalesce: None,
+    };
+    let go = Inbox::Osc {
+        doc: DOC,
+        message: transport(TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        }),
+        reply: tx.clone(),
+    };
+    let line = (0..500).map(|_| Inbox::Conn {
+        doc,
+        message: move_cue(),
+        reply: tx.clone(),
+    });
+    for waits in line.chain([go]) {
+        real.inbox.send(waits).unwrap();
+    }
+    let (reply, mut answer) = openlab_engine::control::reply_channel();
+    let message = transport(TransportAction::Panic);
+    real.inbox
+        .send(Inbox::Conn {
+            doc,
+            message,
+            reply,
+        })
+        .unwrap();
+    guard("the panic", answer.recv()).await.unwrap();
+    let before = real.snapshot().await;
+    let stands = before.playheads[0].cue;
+    assert_eq!(stands, Some(id(1)), "the GO moved no playhead");
+    assert!(before.cue_states.is_empty(), "{:?}", before.cue_states);
 }
 
 /// A cart first in the list order (moved to the top, added at the top or imported so) is not

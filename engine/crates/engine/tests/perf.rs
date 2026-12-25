@@ -2609,7 +2609,7 @@ fn start_budget(gates: &mut Gates) {
     }
 }
 
-/// A Stop over OSC that comes behind 64 of the app's edits, each of 200 cues in a show of 2,110: it is
+/// A Stop All over OSC that comes behind 64 of the app's edits, each of 200 cues in a show of 2,110: it is
 /// carried out after the edit under way and not after them all, which stay in their order behind it.
 fn stop_behind_edits_budget(gates: &mut Gates) {
     use openlab_core::protocol::TransportAction;

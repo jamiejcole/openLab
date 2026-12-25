@@ -59,6 +59,8 @@ pub(super) struct Waiting {
     /// There is a stop in it; it is one of everything.
     stops: bool,
     all: bool,
+    /// Its number, if it asks for something.
+    ask: Option<u64>,
     /// It answers what was handed out last.
     answer: bool,
 }
@@ -163,6 +165,21 @@ fn stops(input: &Input) -> bool {
     }
 }
 
+/// Whether the input asks for something: it starts, loads, moves, stops or resets something, and is no word
+/// of what the binary did.
+fn asks(input: &Input) -> bool {
+    match input {
+        Input::InShow(input) => asks(input),
+        Input::Each { inputs } => inputs.iter().any(asks),
+        Input::EventBegins
+        | Input::EventEnds
+        | Input::ActionEnded { .. }
+        | Input::ActionFailed { .. }
+        | Input::DeviceLost => false,
+        input => matches!(kind(input), Kind::All | Kind::Stop | Kind::Turn),
+    }
+}
+
 /// Whether the input says that a sound is over.
 fn ends_a_sound(input: &Input) -> bool {
     matches!(
@@ -254,6 +271,20 @@ impl CueEngine {
         (self.stops_given, self.stops_done)
     }
 
+    /// The number of the last input that asked for something (they count from 1), and that of the first that is
+    /// not worked out and handed out yet. While there is one, nothing here is yet as whoever gave it will
+    /// find it.
+    pub fn asks(&self) -> (u64, Option<u64>) {
+        let under_way = self.ask.filter(|_| self.ask_left);
+        let left = under_way.or_else(|| self.waiting.iter().find_map(|w| w.ask));
+        (self.asks_given, left)
+    }
+
+    /// Which input the last call's actions come of, by that number; `None`: of none that asked.
+    pub fn ask_of_last(&self) -> Option<u64> {
+        self.ask
+    }
+
     /// Whether what the last call handed out was worked out late: it is dated on the sample it belongs
     /// to, before that call's `now`, and the binary carries out all of it together as soon as it can.
     pub fn is_late(&self) -> bool {
@@ -311,6 +342,7 @@ impl CueEngine {
             let next = Waiting {
                 stops,
                 all,
+                ask: self.new_ask(&input),
                 ..self.arrived(input)
             };
             self.begin_moment(next, now);
@@ -334,8 +366,16 @@ impl CueEngine {
             guest: self.guest_input,
             stops: false,
             all: false,
+            ask: None,
             answer: false,
         }
+    }
+
+    fn new_ask(&mut self, input: &Input) -> Option<u64> {
+        asks(input).then(|| {
+            self.asks_given += 1;
+            self.asks_given
+        })
     }
 
     /// Begins the moment of `next` on `at`.
@@ -350,6 +390,7 @@ impl CueEngine {
         // One that came earlier than it is worked out.
         self.pressed = self.behind.then_some(next.at);
         self.stops_all = next.all;
+        (self.ask, self.ask_left) = (next.ask, next.ask.is_some());
         self.stop_under_way |= next.stops;
         self.with_auditions = self.needs_auditions(&next.input);
         self.input = Some(next.input);
@@ -403,6 +444,7 @@ impl CueEngine {
 
     fn hand_out(&mut self, out: &mut Vec<Action>) {
         out.append(&mut self.held);
+        self.ask_left = false;
         self.stops_of_all -= std::mem::take(&mut self.stops_over).min(self.stops_of_all);
         self.stops_done += u64::from(std::mem::take(&mut self.stop_under_way));
         self.worked_out = true;
@@ -540,6 +582,7 @@ impl CueEngine {
         let arrived = Waiting {
             stops,
             all,
+            ask: self.new_ask(&input),
             ..self.arrived(input)
         };
         self.waiting.push_back(arrived);

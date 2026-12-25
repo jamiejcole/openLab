@@ -2591,6 +2591,8 @@
 "settings.collab.control.tip" = "Start, pause and stop cues and move the playhead.";
 "settings.collab.forget" = "Forget";
 "settings.collab.forget.tip" = "Lets the computer go. It needs a new code to come back.";
+"settings.collab.refused.forgotten" = "Not changed: that computer has been forgotten here. It can join again with a new code.";
+"settings.collab.refused.needsView" = "Not changed: View was taken away meanwhile, and Edit and Control need it. Click again to give both.";
 "settings.collab.portBusy" = "Nobody can join: another program on this Mac uses port %@. Quit that program; openLab then tries again by itself.";
 "settings.collab.portFailed" = "Nobody can join: port %1$@ cannot be used (%2$@). Restart this Mac if it stays so.";
 "settings.collab.problem" = "There is a problem with joining: %@";

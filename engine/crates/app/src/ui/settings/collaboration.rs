@@ -434,7 +434,7 @@ fn ask(view: &mut View<'_>, request: Request) {
                 return;
             };
             if let Err(why) = answer {
-                window.settings.refused(strings::failure(&why));
+                window.settings.refused(words::guest_unchanged(&why));
                 if let Some(click) = click {
                     window.settings.collab_asked.done(click);
                 }
