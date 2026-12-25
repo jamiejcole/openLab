@@ -115,6 +115,7 @@ impl CueEngine {
             let devamp = run.devamp.take();
             let rate = run.rate(at);
             let played = run.voice != Voice::None;
+            let ended = run.run;
             // An audio action ended on its known length: its voice is done with, and the
             // mixer's report that follows is stale.
             run.voice = Voice::None;
@@ -139,6 +140,9 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
+            if played {
+                self.slots.outlast(cue, ended);
+            }
             if played && devamp.is_none() && at > cx.now {
                 self.ended_ahead.insert(cue, (at, rate));
             }

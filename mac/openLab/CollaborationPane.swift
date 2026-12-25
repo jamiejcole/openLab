@@ -428,7 +428,10 @@ final class CollaborationPane: NSObject, SettingsPane {
     private func refusalIsOver() {
         let mine = refusals
         let left = RemoteStrip.leastShown - (now() - refusedAt)
-        guard !messageLabel.stringValue.isEmpty, left > 0 else { return messageLabel.stringValue = "" }
+        guard !messageLabel.stringValue.isEmpty, left > 0 else {
+            messageLabel.stringValue = ""
+            return
+        }
         scheduleClear(left) { [weak self] in
             // An earlier refusal's time never takes a later one away.
             if let self, refusals == mine { messageLabel.stringValue = "" }

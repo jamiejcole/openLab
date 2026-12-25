@@ -18,6 +18,7 @@ impl CueEngine {
         if self.preview_ended(cue, run_id, at, cx) {
             return;
         }
+        self.slots.take_outlasted(cue, run_id);
         let before = self.state(cue);
         // Whether the end of a paused run would start a sibling or a runless playlist's next
         // child (looked up before the run is borrowed).
@@ -176,9 +177,16 @@ impl CueEngine {
         if self.preview_failed(cue, run_id, reason, cx) {
             return;
         }
+        let tail = self.tails.contains_key(&run_id);
+        if tail {
+            self.silence_tails(|run, _| run == run_id, None, cx);
+        }
+        if reason != BrokenReason::DeviceLost && self.slots.take_outlasted(cue, run_id) {
+            return self.failed_after_its_end(cue, reason, unplayed, cx);
+        }
         // Of a run that had ended only the tail is lost.
-        if self.tails.contains_key(&run_id) {
-            return self.silence_tails(|run, _| run == run_id, None, cx);
+        if tail {
+            return;
         }
         let before = self.state(cue);
         // A group owns no voice, so no feedback can concern it.
@@ -320,6 +328,41 @@ impl CueEngine {
                 self.report(cue, before, cx.now, cx);
             }
         }
+    }
+
+    /// The voice of a run failed after the run's action had ended on its planned end: its stream ran
+    /// dry, the time ran out in silence, and only then did the read fail. The end stands with all
+    /// it started (the next cue came on time, the group went on), so nothing is started or halted
+    /// here; the cue shows broken, or nobody would hear that its file failed.
+    fn failed_after_its_end(
+        &mut self,
+        cue: CueId,
+        reason: BrokenReason,
+        unplayed: bool,
+        cx: &mut Ctx,
+    ) {
+        let is_cue =
+            (self.cue_in(cx.ws, cue)).is_some_and(|c| !matches!(c.kind, CueKind::Group { .. }));
+        if !is_cue {
+            return;
+        }
+        if self.side.is_some() {
+            cx.warn(EngineWarning::AuditionFailed { cue, reason });
+        }
+        let before = self.state(cue);
+        match self.slots.get_mut(&cue) {
+            // In its post-wait, which goes on: an auto-continue does not depend on success.
+            Some(Slot::Active(run)) => {
+                run.broken = Some(reason);
+                run.unplayed = unplayed;
+            }
+            // An audition that is over leaves no mark on its cue.
+            None if self.side.is_none() => {
+                self.slots.insert(cue, Slot::Broken(reason));
+            }
+            _ => return,
+        }
+        self.report(cue, before, cx.now, cx);
     }
 
     /// What a run whose device is lost on `now` shows (`Slot::Lost`): the timer that was
