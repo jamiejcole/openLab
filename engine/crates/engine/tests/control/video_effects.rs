@@ -28,8 +28,8 @@ use openlab_core::{
     BlendMode, Command, ContinueMode, Cue, CueKind, CueProperty, CueState, Effect, EffectId,
     Effects, Medium, PictureLook, PictureRamp, Stage, StageId, Workspace,
 };
-use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{ControlConfig, ManualClock};
 use openlab_engine::stage::{StageHostConfig, WriterGate};
 use serde_json::json;
 use uuid::Uuid;
@@ -53,6 +53,14 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// Has the stand-in of `dir` say `text` at the next test card. The file is replaced whole: the stand-in
+/// can still be reading the one before for its end, and would go on with the end of this one.
+pub(crate) fn next_words(dir: &Path, text: impl AsRef<[u8]>) {
+    let new = dir.join("say.new");
+    std::fs::write(&new, text).unwrap();
+    std::fs::rename(&new, dir.join("say")).unwrap();
+}
 
 pub(crate) struct Rig {
     pub(crate) s: OfflineShow,
@@ -239,9 +247,19 @@ impl Rig {
     }
 
     fn saying(cues: Vec<Cue>, draws: bool, more: &str) -> Self {
+        Self::with(cues, draws, more, |_| {})
+    }
+
+    fn with(
+        cues: Vec<Cue>,
+        draws: bool,
+        more: &str,
+        tweak: impl FnOnce(&mut ControlConfig),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (gate, clock) = (WriterGate::default(), HandClock::new());
-        let (ws, c) = staged(cues, dir.path(), draws, more, &gate, &clock);
+        let (ws, mut c) = staged(cues, dir.path(), draws, more, &gate, &clock);
+        tweak(&mut c);
         let mut rig = Self {
             s: show_with(ws, c),
             gate,
@@ -272,7 +290,7 @@ impl Rig {
                 main: true,
             }],
         });
-        std::fs::write(self.dir.path().join("say"), text.to_owned() + &after).unwrap();
+        next_words(self.dir.path(), text.to_owned() + &after);
         self.s.control().send_stage_picture(ToStage::TestCard {
             stage: stage_id(),
             frame: 1,
@@ -816,7 +834,11 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
         text_cue(2, some()),
         text_cue(3, PictureLook::default()),
     ];
-    let mut rig = Rig::new(cues, true);
+    // So many lines of what the stage host says are logged a second: here it is one second.
+    let built = status(None, EffectsState::Drawn, None);
+    let mut rig = Rig::with(cues, true, &built, |c| {
+        c.clock = ManualClock::new(1_700_000_000_000).clock();
+    });
     for n in 1..=3 {
         start(&mut rig.s, n);
         rig.s.run(BLOCK);
@@ -1237,7 +1259,7 @@ fn a_stage_host_that_floods_does_not_turn_effects_off() {
         rig.say("");
         let pid = rig.hellos();
         let flood = line(&FromStage::Pong { seq: u64::MAX }).repeat(3000);
-        std::fs::write(rig.dir.path().join("say"), flood).unwrap();
+        next_words(rig.dir.path(), flood);
         let (stage, frame) = (stage_id(), 1);
         rig.s
             .control()
