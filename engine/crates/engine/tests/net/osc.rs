@@ -28,14 +28,17 @@ use openlab_core::protocol::{
 use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
-    Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OscPlace, OutboundTx, Outgoing,
-    ReplyTx, StopCounts, outbound_channel, runner,
+    Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
+    outbound_channel, runner,
 };
 use openlab_engine::net::{
     HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
     OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
-use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
+use openlab_engine::osc::{
+    Address, PlayheadTarget, SlipDecoder, SlipEvent, Verb, decode_packet, encode_message,
+    slip_encode,
+};
 use openlab_engine::stage::StageHostConfig;
 use rosc::{OscMessage, OscType};
 use serde_json::{Value, json};
@@ -75,9 +78,6 @@ struct Stand {
     hold_second: std::sync::atomic::AtomicBool,
     /// A second open doc ([`DOC2`]), for the multi-doc tests; `None` while it is closed.
     second: Mutex<Option<Workspace>>,
-    /// The questions where the playheads are; `Some`: they are kept, not dropped.
-    places_asked: std::sync::atomic::AtomicUsize,
-    places: Mutex<Option<Vec<tokio::sync::oneshot::Sender<Vec<OscPlace>>>>>,
     /// The active list [`DOC`]'s snapshots tell.
     active: Mutex<Option<openlab_core::CueListId>>,
     changed: Notify,
@@ -342,18 +342,59 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 }
                 c.changed.notify_one();
             }
-            // It has no playheads: unanswered, the OSC side goes by the broadcasts alone.
-            Inbox::OscPlaces { reply, .. } => {
-                c.places_asked
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if let Some(held) = &mut *c.places.lock().unwrap() {
-                    held.push(reply);
+            // Its playhead stands on cue 1 of the active list, and never moves.
+            Inbox::OscHere {
+                doc,
+                id,
+                here,
+                source,
+                reply,
+            } => {
+                let list = c.active.lock().unwrap().unwrap_or(list_id());
+                let (name, action) = here_action(&here.address, list);
+                let ws = if doc == DOC { &c.workspace } else { &c.second };
+                let of = ws.lock().unwrap().as_ref().map(|ws| ws.name.clone());
+                let of = of.unwrap_or_default();
+                let detail = format!("transport {name}, workspace {of:?} (doc {doc})");
+                c.triggers.lock().unwrap().push((source, detail));
+                c.seen
+                    .lock()
+                    .unwrap()
+                    .push(ClientMessage::Transport { id, action });
+                if !c.mute.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = reply.send(ok(id));
                 }
                 c.changed.notify_one();
             }
             Inbox::AppsGone | Inbox::AppConnected { .. } => {}
             _ => break,
         }
+    }
+}
+
+/// What the control loop makes of a message for the active list or its playhead, on cue 1.
+fn here_action(
+    address: &Address,
+    list: openlab_core::CueListId,
+) -> (&'static str, TransportAction) {
+    let cue = id(1);
+    match address {
+        Address::Go => {
+            let audition = false;
+            ("go", TransportAction::Go { list, audition })
+        }
+        Address::Playhead(PlayheadTarget::Next) | Address::Select(PlayheadTarget::Next) => {
+            ("playhead_next", TransportAction::PlayheadNext { list })
+        }
+        Address::Playhead(_) | Address::Select(_) => (
+            "playhead_previous",
+            TransportAction::PlayheadPrevious { list },
+        ),
+        Address::Cue {
+            verb: Verb::HardStop,
+            ..
+        } => ("hard_stop", TransportAction::HardStop { cue }),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -6176,140 +6217,148 @@ async fn osc_messages_act_on_the_playhead_as_it_is_while_its_news_is_late() {
     real.stop();
 }
 
-/// Neither a read of the selected cue nor a message the peer has no right to asks the engine where
-/// the playhead is: they must not hold up what comes behind them.
-#[tokio::test]
-async fn a_read_or_a_refused_message_does_not_ask_where_the_playhead_is() {
-    let asked = |f: &Fix| {
-        let count = &f.control.places_asked;
-        count.load(std::sync::atomic::Ordering::SeqCst)
-    };
-    let f = fixture(with_passcode("sesame")).await;
-    f.udp_send(&msg("/go", vec![])).await;
-    f.udp_send(&msg("/cue/selected/hardStop", vec![])).await;
-    f.udp_sync_past_replies().await;
-    f.udp_send(&msg("/connect", vec![text("sesame")])).await;
-    f.udp_send(&msg("/cue/selected/name", vec![])).await;
-    f.udp_send(&msg("/playheadID", vec![])).await;
-    f.udp_sync_past_replies().await;
-    // One that may do it asks, and so its question would have come after theirs.
-    f.udp_send(&msg("/go", vec![])).await;
-    f.control
-        .wait_seen("the GO", |seen| seen.iter().any(is_input))
-        .await;
-    assert_eq!(asked(&f), 1);
-}
-
-/// The engine does not say where the playhead is: a stop goes ahead of the messages that wait for it.
-/// A GO before it is dropped and said, never fired behind it; a stop of the selected cue still waits,
-/// and stops the cue that is selected. A stranger's stop drops nothing.
-#[tokio::test]
-async fn a_stop_waits_for_no_message_that_waits_for_the_playhead() {
-    let f = fixture(with_passcode("sesame")).await;
-    *f.control.places.lock().unwrap() = Some(Vec::new());
-    f.udp_send(&msg("/connect", vec![text("sesame")])).await;
-    f.udp_send(&msg("/go", vec![])).await;
-    // Another peer, not connected: refused, and heard to be so only in its turn.
-    let stranger = f.tcp().await;
-    stranger.send(&msg("/panic", vec![])).await;
-    f.udp_send(&msg("/cue/selected/hardStop", vec![])).await;
-    f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
-    f.udp_send(&msg("/cue/2/hardStop", vec![])).await;
-    f.control
-        .wait_seen("the stops", |seen| {
-            seen.iter().filter(|m| is_input(m)).count() == 2
-        })
-        .await;
-    let transports = |f: &Fix| -> Vec<TransportAction> {
-        let action = |m: ClientMessage| match m {
-            ClientMessage::Transport { action, .. } => Some(action),
-            _ => None,
+/// 500 moves of a cue that nothing but a stop of everything passes, as the app sends them.
+fn busy(real: &RealLoop) {
+    let (reply, _) = openlab_engine::control::reply_channel();
+    for n in 0..500 {
+        let command = openlab_core::Command::MoveCue {
+            id: id(100),
+            index: 5 + n % 2,
         };
-        f.control.inputs().into_iter().filter_map(action).collect()
-    };
-    let known = vec![
-        TransportAction::HardStop { cue: id(1) },
-        TransportAction::HardStop { cue: id(2) },
-    ];
-    assert_eq!(transports(&f), known);
-    f.control
-        .wait_for("the line in the log", |c| {
-            let logs = c.logs.lock().unwrap();
-            logs.iter().any(|l| l.contains("dropped: a stop came"))
-        })
-        .await;
-    // The question of the stop itself is answered.
-    f.control
-        .wait_for("its question", |c| {
-            c.places_asked.load(std::sync::atomic::Ordering::SeqCst) == 2
-        })
-        .await;
-    let question = f.control.places.lock().unwrap().as_mut().unwrap().pop();
-    let place = OscPlace {
-        doc: DOC,
-        seq: 0,
-        active: Some(list_id()),
-        playheads: vec![(list_id(), Some(id(2)))],
-    };
-    question.unwrap().send(vec![place]).unwrap();
-    f.control
-        .wait_seen("the selected cue's stop", |seen| {
-            seen.iter().filter(|m| is_input(m)).count() == 3
-        })
-        .await;
-    let last = TransportAction::HardStop { cue: id(2) };
-    assert_eq!(transports(&f), [known, vec![last]].concat());
+        let message = ClientMessage::Command {
+            id: RequestId(8),
+            command: Box::new(command),
+            coalesce: None,
+        };
+        let (doc, reply) = (Some(DOC), reply.clone());
+        real.inbox
+            .send(Inbox::Conn {
+                doc,
+                message,
+                reply,
+            })
+            .unwrap();
+    }
 }
 
-/// Everything is stopped, by the app or whoever, while a GO over OSC waits for the answer where the
-/// playhead is: it is never carried out, its sender gets an error, and the log a line. What starts
-/// nothing is done all the same, and so is a GO sent after the stop.
+/// Cues 1 to 9 that last, and 100 behind them.
+async fn nine_lasting() -> RealLoop {
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues = [1, 2, 3, 4, 5, 6, 7, 8, 9, 100]
+        .map(|n| {
+            let mut cue = cue(n, CueKind::Wait { duration: 600.0 });
+            cue.number = Some(n.to_string());
+            cue
+        })
+        .to_vec();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    real
+}
+
+/// The cues that run, and where the playhead is, once all that was sent before is done.
+async fn runs(real: &RealLoop) -> (Vec<openlab_core::CueId>, Option<openlab_core::CueId>) {
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    let seen = real.snapshot().await;
+    let runs = seen.cue_states.iter().map(|s| s.cue).collect();
+    (runs, seen.playheads[0].cue)
+}
+
+/// A stop of another cue takes nothing from the messages before it, however busy the engine: the
+/// playhead moves, the GO is of the cue it moved to, and a GO before the stop is made.
 #[tokio::test]
-async fn a_go_that_waits_while_everything_is_stopped_is_called_off_and_its_sender_told() {
-    let stops = Arc::<StopCounts>::default();
-    let f = fixture_with(test_workspace(), |osc| osc.stops = Arc::clone(&stops)).await;
-    *f.control.places.lock().unwrap() = Some(Vec::new());
-    let answer = async |f: &Fix, stopped: bool| {
-        let waits = |c: &Stand| !c.places.lock().unwrap().as_ref().unwrap().is_empty();
-        f.control.wait_for("the question", waits).await;
-        let question = f.control.places.lock().unwrap().as_mut().unwrap().pop();
-        if stopped {
-            stops.add(DOC, false);
+async fn a_stop_of_another_cue_loses_no_message_before_it() {
+    let real = nine_lasting().await;
+    for n in 5..9 {
+        real.edit(Some(openlab_core::Command::RemoveCue { id: id(n) }))
+            .await;
+    }
+    busy(&real);
+    let bundle = ["/playhead/next", "/cue/9/stop", "/go"];
+    let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+        timetag: (0, 1).into(),
+        content: bundle
+            .map(|addr| rosc::OscPacket::Message(msg(addr, vec![])))
+            .to_vec(),
+    });
+    let bytes = rosc::encoder::encode(&bundle).unwrap();
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    assert_eq!(runs(&real).await, (vec![id(2)], Some(id(3))));
+    busy(&real);
+    real.send(msg("/go", vec![])).await;
+    real.send(msg("/cue/9/stop", vec![])).await;
+    assert_eq!(runs(&real).await, (vec![id(2), id(3)], Some(id(4))));
+    real.stop();
+}
+
+/// A GO waits behind edits, and a panic comes on a connection opened since: all is stopped, the GO is
+/// never made and its sender is told, and a GO after the panic plays.
+#[tokio::test]
+async fn a_panic_on_a_new_connection_calls_off_a_go_that_waits() {
+    let real = nine_lasting().await;
+    real.send(msg("/cue/9/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(9)]);
+    busy(&real);
+    real.send(msg("/go", vec![])).await;
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let to = (Ipv4Addr::LOCALHOST, port);
+    let mut stream = TcpStream::connect(to).await.unwrap();
+    let panic = slip_encode(&encode_message(&msg("/panic", vec![])).unwrap());
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &panic)
+        .await
+        .unwrap();
+    let told = real.recv_at("/reply/go").await;
+    assert_eq!(body(&told)["status"], "error");
+    // The second cuts what the first fades.
+    real.send(msg("/hardStop", vec![])).await;
+    assert_eq!(runs(&real).await, (vec![], Some(id(1))));
+    real.send(msg("/go", vec![])).await;
+    assert_eq!(runs(&real).await, (vec![id(1)], Some(id(2))));
+    real.stop();
+}
+
+/// A flood of writes to the selected cue and of GOs waits behind edits: the panic behind it stops all
+/// at once and calls the GOs off, with a line in the log now and then and not one for each.
+#[tokio::test]
+async fn a_panic_passes_a_flood_that_waits() {
+    let real = nine_lasting().await;
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let to = (Ipv4Addr::LOCALHOST, port);
+    let mut stream = TcpStream::connect(to).await.unwrap();
+    real.send(msg("/cue/9/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(9)]);
+    busy(&real);
+    let mut flood = Vec::new();
+    for n in 0..1000 {
+        for m in [
+            msg("/cue/selected/name", vec![text(&n.to_string())]),
+            msg("/go", vec![]),
+        ] {
+            flood.extend(slip_encode(&encode_message(&m).unwrap()));
         }
-        let place = OscPlace {
-            doc: DOC,
-            seq: 0,
-            active: Some(list_id()),
-            playheads: vec![(list_id(), Some(id(1)))],
-        };
-        question.unwrap().send(vec![place]).unwrap();
-    };
-    f.udp_send(&msg("/go", vec![])).await;
-    answer(&f, true).await;
-    let reply = f.udp_recv().await;
-    assert_eq!(reply.addr, "/reply/go");
-    assert_eq!(body(&reply)["status"], "error");
-    f.control
-        .wait_for("the line in the log", |c| {
-            let logs = c.logs.lock().unwrap();
-            logs.iter().any(|l| l.contains("dropped: a stop came"))
-        })
-        .await;
-    assert!(f.control.inputs().is_empty());
-    f.udp_send(&msg("/cue/selected/name", vec![text("kept")]))
-        .await;
-    answer(&f, true).await;
-    f.udp_send(&msg("/go", vec![])).await;
-    answer(&f, false).await;
-    f.control
-        .wait_seen("the name and the GO after the stop", |seen| {
-            let done = seen.iter().filter(|m| is_input(m)).count();
-            done == 2
-                && seen
-                    .iter()
-                    .any(|m| matches!(m, ClientMessage::Command { .. }))
-        })
-        .await;
+    }
+    flood.extend(slip_encode(
+        &encode_message(&msg("/hardStop", vec![])).unwrap(),
+    ));
+    let (_answers, mut stream) = stream.split();
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &flood)
+        .await
+        .unwrap();
+    // The stop is the last of it to be sent and the first to be done.
+    let stopped = guard("the stop", async {
+        loop {
+            let seen = real.snapshot().await;
+            if seen.cue_states.is_empty() {
+                return seen.playheads[0].cue;
+            }
+        }
+    })
+    .await;
+    assert_eq!(stopped, Some(id(1)));
+    assert_eq!(runs(&real).await.1, Some(id(1)), "no GO is made later");
+    real.stop();
 }
 
 /// While the show's state is being read anew, so that no other input is handled, a stop of everything

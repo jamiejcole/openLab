@@ -12,17 +12,13 @@
 //! **Any other stop, or a pause,** goes ahead of the edits right before it that cannot change what it
 //! stops ([`is_inert`]): of what a cue is called, looks like, sounds like and does at its next start. A
 //! cue put in a group or taken out of it, removed, added or numbered anew before a stop that names one
-//! is stopped by it or not; one given another length may end first and start the next. It passes no
-//! start, no other stop, no undo or redo (which can bring back a setting), no setting and no request
+//! is stopped by it or not; one given another length may end first and start the next. A start of the
+//! very cue it stops that waits there is called off with it. It passes no other start, no GO, no other stop, no undo or redo (which can bring back a setting), no setting and no request
 //! (which can decide whether the stop is allowed or what a MIDI message means).
 //!
 //! What may be passed is listed, and a new command, message or property is not passed until somebody has
 //! thought about it. What the engine's own threads report holds no stop up ([`is_report`]): what is stopped
 //! is the same on either side of it.
-//!
-//! Where the playheads are, which the OSC task asks before a message for the selected cue (it can be a
-//! stop), is told as early as such a stop would be carried out. A stop passes the question, which changes
-//! nothing.
 //!
 //! It is looked for as the next message is taken, in what has arrived by then, and what counts as a stop
 //! is judged then. Nothing is put in lines of its own.
@@ -31,7 +27,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use openlab_core::protocol::{ClientMessage, DocId, TransportAction};
-use openlab_core::{Command, CueProperty, OscControlAction};
+use openlab_core::{Command, CueId, CueProperty, OscControlAction};
 
 use super::guests::stops::may_start;
 use super::guests::{GuestMail, ShowStop};
@@ -40,7 +36,7 @@ use super::midi::MidiNews;
 use super::{Control, Flow, Inbox};
 
 /// What the sender of a start that is called off is told, and the log.
-pub(super) const CALLED_OFF: &str = "it was still waiting when everything was stopped";
+pub(crate) const CALLED_OFF: &str = "it was still waiting when it was stopped";
 
 /// The docs a stop of everything stopped, and whether it was a Reset All.
 pub(crate) type Stopped = Vec<(DocId, bool)>;
@@ -142,8 +138,8 @@ impl Control {
         });
     }
 
-    /// Takes the message to carry out next from `line`: a stop of everything, another stop or a question
-    /// that may go ahead, or the first.
+    /// Takes the message to carry out next from `line`: a stop of everything, another stop that may go
+    /// ahead, or the first.
     pub(super) fn take_next(&mut self, line: &mut Line) -> Option<Arrived> {
         let at = self.stop_all_ahead(line);
         let at = at.or_else(|| self.stop_ahead(line)).unwrap_or(0);
@@ -235,20 +231,58 @@ impl Control {
         }
     }
 
-    /// A stop of some cues, a pause or a question that may go ahead of the edits and reports before it.
-    fn stop_ahead(&self, line: &Line) -> Option<usize> {
+    /// A stop of some cues or a pause that may go ahead of what is before it. The starts among that are
+    /// called off.
+    fn stop_ahead(&self, line: &mut Line) -> Option<usize> {
         // Where the notes for the log begin that belong to what comes next: they go with it.
         let mut notes = None;
+        let mut starts = Vec::new();
+        let mut found = None;
         for (at, Arrived { msg, .. }) in line.waiting.iter().enumerate() {
             match msg {
                 Inbox::Trigger { .. } | Inbox::OscReceived { .. } => notes = notes.or(Some(at)),
-                Inbox::OscPlaces { .. } => return Some(at),
                 msg if is_report(msg) => {}
                 msg if command_of(msg).is_some_and(is_inert) => notes = None,
-                msg => return self.stops_some(msg).then_some(notes.unwrap_or(at)),
+                msg if starts_of(msg).is_some() => {
+                    starts.push(at);
+                    notes = None;
+                }
+                msg => {
+                    found = self.stops_some(msg).then_some((at, notes));
+                    break;
+                }
             }
         }
-        None
+        let (at, notes) = found?;
+        if starts.is_empty() || notes.is_some() {
+            // The notes are taken first, and then it is looked for again.
+            let all = self.are_stopped(line, &starts, at);
+            return (starts.is_empty() || all).then_some(notes.unwrap_or(at));
+        }
+        if !self.are_stopped(line, &starts, at) {
+            return None;
+        }
+        let (doc, _) = action_of(&line.waiting.get(at)?.msg)?;
+        for start in starts {
+            if let Some(start) = line.waiting.get_mut(start)
+                && !start.stopped.iter().any(|(d, _)| *d == doc)
+            {
+                start.stopped.push((doc, false));
+            }
+        }
+        Some(at)
+    }
+
+    /// Whether each of `starts` in `line` starts only what the message at `stop` stops.
+    fn are_stopped(&self, line: &Line, starts: &[usize], stop: usize) -> bool {
+        let stop = line.waiting.get(stop).and_then(|a| action_of(&a.msg));
+        let Some((doc, cues)) = stop.map(|(doc, action)| (doc, stopped_cues(action))) else {
+            return false;
+        };
+        (starts.iter()).all(|at| {
+            let start = line.waiting.get(*at).and_then(|a| starts_of(&a.msg));
+            start.is_some_and(|(d, started)| d == doc && started.iter().all(|c| cues.contains(c)))
+        })
     }
 
     /// Whether `msg` only stops cues it names, or pauses.
@@ -257,6 +291,7 @@ impl Control {
             Inbox::Conn { message, .. } | Inbox::Osc { message, .. } => {
                 matches!(message, ClientMessage::Transport { action, .. } if only_stops(action))
             }
+            Inbox::OscHere { here, .. } => here.only_stops(),
             // Whether it is allowed hangs on requests, which it does not pass.
             Inbox::Guest(GuestMail::ShowStop { stop, .. }) => *stop == ShowStop::PauseAll,
             // A cue that is added can have the same message for its trigger.
@@ -293,12 +328,54 @@ fn is_report(msg: &Inbox) -> bool {
         Inbox::Client { .. }
         | Inbox::Conn { .. }
         | Inbox::Osc { .. }
-        | Inbox::OscPlaces { .. }
+        | Inbox::OscHere { .. }
         | Inbox::Override { .. }
         | Inbox::Trigger { .. }
         | Inbox::OscReceived { .. }
         | Inbox::BesideRemote { .. }
         | Inbox::Shutdown => false,
+    }
+}
+
+/// The transport action of `msg`, and the doc it is for.
+fn action_of(msg: &Inbox) -> Option<(DocId, &TransportAction)> {
+    let (doc, message) = match msg {
+        Inbox::Conn {
+            doc: Some(doc),
+            message,
+            ..
+        }
+        | Inbox::Osc { doc, message, .. } => (*doc, message),
+        _ => return None,
+    };
+    match message {
+        ClientMessage::Transport { action, .. } => Some((doc, action)),
+        _ => None,
+    }
+}
+
+/// The cues `msg` starts, if that is all it does.
+fn starts_of(msg: &Inbox) -> Option<(DocId, Vec<CueId>)> {
+    let one = |action: &TransportAction| match action {
+        TransportAction::Start { cue, .. } => Some(*cue),
+        _ => None,
+    };
+    let (doc, action) = action_of(msg)?;
+    let cues = match action {
+        TransportAction::Batch { actions } => actions.iter().map(one).collect::<Option<_>>()?,
+        action => vec![one(action)?],
+    };
+    Some((doc, cues))
+}
+
+/// The cues `action` stops for good, by name.
+fn stopped_cues(action: &TransportAction) -> Vec<CueId> {
+    match action {
+        TransportAction::Stop { cue, .. }
+        | TransportAction::HardStop { cue }
+        | TransportAction::PanicCue { cue } => vec![*cue],
+        TransportAction::Batch { actions } => actions.iter().flat_map(stopped_cues).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -333,8 +410,7 @@ fn command_of(msg: &Inbox) -> Option<&Command> {
 }
 
 /// Whether `command` leaves every cue where it is, with its number, and what runs running as it does
-/// but for its sound: what a stop of some cues, a pause, or the question where the playheads are may
-/// pass.
+/// but for its sound: what a stop of some cues, or a pause, may pass.
 fn is_inert(command: &Command) -> bool {
     match command {
         Command::SetCueProperty { property, .. } | Command::BatchSet { property, .. } => {

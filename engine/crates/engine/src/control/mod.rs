@@ -36,6 +36,7 @@ mod faults;
 mod fire;
 mod fonts;
 pub mod guests;
+mod here;
 pub mod hosts;
 pub(crate) mod hush;
 mod inbox;
@@ -104,8 +105,8 @@ pub use docs::{
     DocAnswer, DocHook, DocSource, EpochClock, FinalWrites, Loaded, ManualClock, SaveHook,
 };
 pub use inbox::{
-    Inbox, OUTBOUND_CAPACITY, OscLogTicket, OscPlace, OutboundRx, OutboundTx, Outgoing,
-    ProbeAnswer, ReplyRx, ReplyTx, outbound_channel, reply_channel,
+    Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundRx, OutboundTx, Outgoing, ProbeAnswer, ReplyRx,
+    ReplyTx, outbound_channel, reply_channel,
 };
 pub use inspect::DocView;
 pub use media::{PROBE_WORKERS, ProbeClock};
@@ -621,6 +622,7 @@ struct Engine {
     /// called off so far.
     stopped_since: ahead::Stopped,
     called_off_told: u64,
+    called_off: crate::diag::health::Throttle,
     /// The next doc's id; never reused.
     next_doc: u64,
     /// Docs open (log lines name their doc while there are several).
@@ -1057,6 +1059,7 @@ impl Control {
             aside: audition_pictures::AuditionPictures::default(),
             stopped_since: ahead::Stopped::new(),
             called_off_told: 0,
+            called_off: Default::default(),
             next_doc: 0,
             open_docs: 0,
             primes: std::collections::BTreeMap::new(),

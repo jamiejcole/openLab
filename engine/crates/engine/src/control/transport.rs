@@ -13,7 +13,7 @@ use super::ahead::{CALLED_OFF, CalledOff, called_off};
 use super::fire::Fired;
 use super::hush::stops_all;
 use super::voices::Effects;
-use super::{Control, DocCx, voices};
+use super::{Control, DocCx, Engine, voices};
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
@@ -235,10 +235,24 @@ impl DocCx<'_> {
 
     pub(super) fn tell_called_off(&mut self) {
         self.eng.called_off_told += 1;
-        self.log(
-            LogLevel::Info,
-            format!("a GO or start was dropped: {CALLED_OFF}"),
-        );
+        let now = self.eng.config.clock.now_ms();
+        if let Some(count) = self.eng.called_off.hit(now, 1) {
+            self.eng.say_called_off(count);
+        }
+    }
+}
+
+impl Engine {
+    /// The starts called off that the log has not been told of, once it is time.
+    pub(super) fn report_called_off(&mut self) {
+        if let Some(count) = self.called_off.due(self.config.clock.now_ms()) {
+            self.say_called_off(count);
+        }
+    }
+
+    fn say_called_off(&mut self, count: u64) {
+        let text = format!("{count} GOs or starts were dropped: {CALLED_OFF}");
+        self.log(LogLevel::Info, text);
     }
 }
 

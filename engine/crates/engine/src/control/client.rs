@@ -57,23 +57,16 @@ impl Control {
                 let first = self.docs.first().map(|d| d.id);
                 return self.client(Addr::Doc(first), message, &to);
             }
-            Inbox::OscPlaces { docs, reply: to } => {
-                let places = docs.into_iter().filter_map(|doc| {
-                    let cx = self.cx_of(doc)?;
-                    let engine = cx.doc.model.engine();
-                    let lists = &cx.doc.model.ws().cue_lists;
-                    Some(super::OscPlace {
-                        doc,
-                        seq: cx.doc.runtime_seq,
-                        active: cx.active_list(),
-                        playheads: lists
-                            .iter()
-                            .map(|l| (l.id, engine.playhead(l.id)))
-                            .collect(),
-                    })
-                });
-                let _ = to.send(places.collect());
-            }
+            Inbox::OscHere {
+                doc,
+                id,
+                here,
+                source,
+                reply: to,
+            } => match self.cx_of(doc) {
+                Some(mut cx) => cx.osc_here(id, *here, source, &to),
+                None => fail(&to, id, ErrorCode::NoWorkspace, "it is not open"),
+            },
             Inbox::Override {
                 id,
                 switch,

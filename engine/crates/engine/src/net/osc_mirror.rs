@@ -12,7 +12,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use crate::control::OscPlace;
 use openlab_core::protocol::{
     Delete, DocumentState, RuntimeChange, Snapshot, StageEntry, Upsert, WireCueState,
 };
@@ -21,8 +20,8 @@ use openlab_core::{
     OscAccess, OscRights, StageId, TargetType, Workspace, WorkspaceId,
 };
 use serde_json::{Value, json};
-use uuid::Uuid;
 
+use crate::osc::writes::{self, is_running};
 use crate::osc::{CueField, OscShow, Target, upper};
 
 /// Most cues one change reports on one by one. Past it one `__root__` update ("ask again") is
@@ -82,9 +81,6 @@ pub struct Mirror {
     /// The list `/go` and `/playhead` act on: the one whose playhead moved last (QLab: the list
     /// on display, which selecting a cue in another list switches), as the engine last said.
     active: Option<CueListId>,
-    /// The playheads and the active list as asked for before a message that acts on them, until
-    /// newer ones come: the broadcasts can be behind.
-    place: Option<OscPlace>,
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
     lengths: HashMap<CueId, f64>,
@@ -109,7 +105,6 @@ impl Mirror {
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
         Self {
             active: snapshot.active_list,
-            place: None,
             playheads: snapshot.playheads.iter().map(|p| (p.list, p.cue)).collect(),
             states: snapshot
                 .cue_states
@@ -180,20 +175,6 @@ impl Mirror {
         }
         self.windows.clone_from(&old.windows);
         self.video = old.video;
-    }
-
-    /// Where the playheads are now, ahead of the broadcasts that will say the same: a
-    /// `/cue/selected/load` right after `/playhead/20` must load cue 20, and a `/go` act on its
-    /// list. `false`: the active list or its cue is not in this copy yet (an edit of a moment ago).
-    pub fn set_place(&mut self, place: OscPlace) -> bool {
-        let cue = place.active.and_then(|list| {
-            let at = place.playheads.iter().find(|(l, _)| *l == list);
-            at.and_then(|(_, cue)| *cue)
-        });
-        let known = place.active.is_none_or(|l| self.workspace.has_playhead(l))
-            && cue.is_none_or(|cue| locate(&self.workspace, cue).is_some());
-        self.place = Some(place);
-        known
     }
 
     /// What a replacement of this copy by `new` means for subscribers: the root changed if the
@@ -311,9 +292,6 @@ impl Mirror {
             return Applied::Resync;
         }
         self.runtime_seq = seq;
-        if self.place.as_ref().is_some_and(|p| p.seq < seq) {
-            self.place = None;
-        }
         let mut updates = Updates::default();
         let mut playheads = Vec::new();
         let mut states: Vec<CueId> = Vec::new();
@@ -442,20 +420,6 @@ fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
     if !items.contains(&item) {
         items.push(item);
     }
-}
-
-/// Running: waiting, playing, fading or stopping (not paused, loaded or broken).
-fn is_running(state: Option<WireCueState>) -> bool {
-    matches!(
-        state,
-        Some(
-            WireCueState::PreWaiting
-                | WireCueState::Running
-                | WireCueState::PostWaiting
-                | WireCueState::Fading
-                | WireCueState::Stopping
-        )
-    )
 }
 
 /// Running or paused.
@@ -682,13 +646,14 @@ impl OscShow for MirrorShow<'_> {
     /// The list whose playhead moved last, else the main list (the first that is not a cart).
     fn active_list(&self) -> Option<CueListId> {
         let ws = &self.0.workspace;
-        match &self.0.place {
-            // The engine's word, of a list made a moment ago too.
-            Some(place) => place.active,
-            None => (self.0.active)
-                .filter(|id| ws.has_playhead(*id))
-                .or_else(|| ws.main_list()),
-        }
+        (self.0.active)
+            .filter(|id| ws.has_playhead(*id))
+            .or_else(|| ws.main_list())
+    }
+
+    /// The broadcasts can be behind.
+    fn knows_place(&self) -> bool {
+        false
     }
 
     fn cue_by_number(&self, number: &str) -> Option<CueId> {
@@ -696,9 +661,7 @@ impl OscShow for MirrorShow<'_> {
     }
 
     fn cue_exists(&self, id: CueId) -> bool {
-        // At a playhead by the engine's word, it is there though the copy lacks it.
-        let mut standing = self.0.place.iter().flat_map(|p| &p.playheads);
-        self.0.workspace.find_cue(id).is_some() || standing.any(|(_, cue)| *cue == Some(id))
+        self.0.workspace.find_cue(id).is_some()
     }
 
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value> {
@@ -838,87 +801,23 @@ impl OscShow for MirrorShow<'_> {
     }
 
     fn new_target(&self, id: CueId, field: CueField, text: &str) -> Option<Option<CueId>> {
-        let ws = &self.0.workspace;
-        let cue = ws.find_cue(id).filter(|c| c.kind.has_target())?;
-        let by_id = field == CueField::CueTargetId;
-        if text.is_empty() || (by_id && text == "none") {
-            return Some(None);
-        }
-        let target = if by_id {
-            ws.target(CueId(Uuid::parse_str(text).ok()?))
-        } else {
-            ws.target_numbered(text)
-        }?;
-        (!openlab_core::target_refused(cue, target)).then_some(Some(target.id()))
+        writes::new_target(&self.0.workspace, id, field, text)
     }
 
     fn writable(&self, id: CueId, field: CueField) -> bool {
-        let Some(cue) = self.0.workspace.find_cue(id) else {
-            return false;
-        };
-        match field {
-            CueField::Duration => matches!(
-                cue.kind,
-                CueKind::Wait { .. } | CueKind::Fade { .. } | CueKind::Network { .. }
-            ),
-            CueField::Opacity
-            | CueField::Layer
-            | CueField::FillStage
-            | CueField::FillStyle
-            | CueField::Smooth
-            | CueField::PreserveAspectRatio
-            | CueField::CropTop
-            | CueField::CropBottom
-            | CueField::CropLeft
-            | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
-            CueField::PathSmooth => {
-                matches!(cue.kind, CueKind::Fade { .. } | CueKind::Network { .. })
-            }
-            // Every Network patch sends OSC, so every Network cue can fade (QLab: only a cue
-            // whose patch is an OSC message can).
-            CueField::FadeType
-            | CueField::FadeFrom
-            | CueField::FadeTo
-            | CueField::FadeNumberType
-            | CueField::Fps => matches!(cue.kind, CueKind::Network { .. }),
-            CueField::TargetMode | CueField::PatchTargetId => {
-                matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
-            }
-            CueField::Rate | CueField::PreservePitch => cue.kind.playback_rate().is_some(),
-            _ => true,
-        }
+        writes::writable(&self.0.workspace, id, field)
     }
 
     fn writes_take_effect(&self, id: CueId, field: CueField) -> bool {
-        let Some(CueKind::Network { send, .. }) = self.0.workspace.find_cue(id).map(|c| &c.kind)
-        else {
-            return true;
-        };
-        match field {
-            // The values of a 1D fade only; a 2D fade's belong to its path.
-            CueField::FadeFrom | CueField::FadeTo => send.fade_type == NetworkFadeType::Fade1d,
-            CueField::FadeNumberType => send.fade_type != NetworkFadeType::None,
-            _ => true,
-        }
+        writes::writes_take_effect(&self.0.workspace, id, field)
     }
 
     fn top_level_list(&self, cue: CueId) -> Option<CueListId> {
-        self.0
-            .workspace
-            .cue_lists
-            .iter()
-            .find(|l| l.cues.iter().any(|c| c.id == cue))
-            .map(|l| l.id)
+        writes::top_level_list(&self.0.workspace, cue)
     }
 
     fn playhead(&self, list: CueListId) -> Option<CueId> {
-        match &self.0.place {
-            Some(place) => {
-                let at = place.playheads.iter().find(|(l, _)| *l == list);
-                at.and_then(|(_, cue)| *cue)
-            }
-            None => self.0.playheads.get(&list).copied().flatten(),
-        }
+        self.0.playheads.get(&list).copied().flatten()
     }
 
     fn list_name(&self, list: CueListId) -> Option<String> {
@@ -1520,35 +1419,7 @@ mod tests {
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
-        // Asked for ahead of the broadcasts: it holds against older ones, and a newer one ends it.
-        let place = |seq, active, cue| OscPlace {
-            doc: openlab_core::protocol::DocId(0),
-            seq,
-            active: Some(active),
-            playheads: vec![(active, Some(cue_id(cue)))],
-        };
-        let head = |list, cue| RuntimeChange::Playhead {
-            list,
-            cue: Some(cue_id(cue)),
-            active: true,
-        };
-        assert!(m.set_place(place(3, list_id(), 2)));
-        for (seq, change, cue) in [
-            (2, head(second, 21), 2),
-            (3, head(list_id(), 2), 2),
-            (4, head(list_id(), 1), 1),
-        ] {
-            m.runtime(seq, &[change]);
-            let show = MirrorShow(&m);
-            assert_eq!(show.active_list(), Some(list_id()), "{seq}");
-            assert_eq!(show.playhead(list_id()), Some(cue_id(cue)), "{seq}");
-        }
-        // A cue or a list made a moment ago is not in the copy yet.
-        assert!(!m.set_place(place(5, list_id(), 99)));
-        assert!(!m.set_place(place(5, CueListId(Uuid::from_u128(5)), 1)));
         // A list that is deleted is no longer active.
-        m.runtime(5, &[]);
-        m.runtime(6, &[head(second, 20)]);
         m.model_changed(1, &[], &[Delete::CueList { id: second }]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
     }

@@ -27,6 +27,7 @@ impl Control {
         self.guests_tick();
         self.inputs_tick();
         self.report_lost_midi();
+        self.eng.report_called_off();
         self.open_outputs();
         self.route_mixer_events();
         self.route_effect_events();

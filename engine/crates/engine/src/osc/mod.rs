@@ -13,6 +13,7 @@ pub mod fuzz;
 mod pattern;
 mod session;
 mod text;
+pub(crate) mod writes;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
@@ -29,7 +30,7 @@ pub use codec::{
 };
 pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS};
 pub use dispatch::{
-    Address, CUE_VERBS, CueField, CueRef, DocShow, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
+    Address, CUE_VERBS, CueField, CueRef, DocShow, Here, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
     MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
     OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED,
     STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_allowed,
@@ -157,7 +158,7 @@ pub struct Outcome {
     /// open doc.
     pub input_docs: Vec<DocId>,
     /// The address each of `inputs` came with, as asked and without any prefix, for
-    /// [`Osc::called_off`] (the same length).
+    /// [`Osc::refused`] (the same length).
     pub input_asked: Vec<Asking>,
     /// Warnings for the show log (a workspace name that several docs share).
     pub warnings: Vec<String>,
@@ -209,49 +210,21 @@ pub fn named_workspaces(packet: &[u8]) -> Option<Vec<String>> {
     Some(named)
 }
 
-/// The messages of one packet in order, each with whether the playheads and the active list must be
-/// asked for before it, as it acts on one of them: a message before it may have moved it, or a click
-/// a moment ago. A read is answered from what the broadcasts have said: a console that polls must not
-/// hold up the input behind it. `custom` says whether a workspace gave an address an action that acts
-/// on them. `None`: no message does (or the packet does not decode).
-pub fn split_by_place(
-    packet: &[u8],
-    custom: impl Fn(&str) -> bool,
-) -> Option<Vec<(bool, OscMessage)>> {
-    let messages: Vec<_> = (decode_packet(packet).ok()?.into_iter())
-        .map(|message| {
-            let parsed = parse_address(&message.addr);
-            let ask = parsed.is_some_and(|p| on_place(&p.address, &message.args, &custom));
-            (ask, message)
-        })
-        .collect();
-    messages.iter().any(|(ask, _)| *ask).then_some(messages)
-}
-
-/// Whether what the message does hangs on where a playhead is or which list is active.
-fn on_place(address: &Address, args: &[rosc::OscType], custom: impl Fn(&str) -> bool) -> bool {
-    match address {
-        // With a string it names its cue.
-        Address::Go | Address::AuditionGo(None) => {
-            !matches!(args.first(), Some(rosc::OscType::String(_)))
-        }
-        Address::Cue {
-            cue: CueRef::Selected | CueRef::Playhead,
-            verb,
-        } => !matches!(verb, Verb::Field(_)) || !args.is_empty(),
-        Address::Playhead(target) | Address::Select(target) => {
-            matches!(target, PlayheadTarget::Next | PlayheadTarget::Previous)
-        }
-        Address::Other(path) => custom(path),
-        _ => false,
-    }
-}
-
 /// Whether a message of the packet stops cues, whoever sent it: the stops, hard stops, panics and
 /// resets of the dictionary, or one of `custom`, the addresses workspaces gave theirs.
 pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
     let messages = decode_packet(packet).unwrap_or_default();
-    messages.iter().any(|message| is_a_stop(message, custom))
+    (messages.iter()).any(|message| {
+        match parse_address(&message.addr).map(|parsed| parsed.address) {
+            Some(Address::Cue { verb, .. }) => {
+                matches!(
+                    verb,
+                    Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset
+                )
+            }
+            _ => stops_everything(message, |path| custom.iter().any(|c| c == path)),
+        }
+    })
 }
 
 /// Whether `message` stops everything in a show; `custom`: a workspace gave its address such an action.
@@ -259,21 +232,6 @@ pub fn stops_everything(message: &OscMessage, custom: impl Fn(&str) -> bool) -> 
     match parse_address(&message.addr).map(|parsed| parsed.address) {
         Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
         Some(Address::Other(path)) => custom(&path),
-        _ => false,
-    }
-}
-
-/// As [`holds_a_stop`], of one message.
-pub fn is_a_stop(message: &OscMessage, custom: &[String]) -> bool {
-    match parse_address(&message.addr).map(|parsed| parsed.address) {
-        Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
-        Some(Address::Cue { verb, .. }) => {
-            matches!(
-                verb,
-                Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset
-            )
-        }
-        Some(Address::Other(path)) => custom.contains(&path),
         _ => false,
     }
 }
@@ -724,20 +682,21 @@ impl Osc {
         out
     }
 
-    /// The answer to a message of `peer`'s for `doc` that was not carried out, as everything was
-    /// stopped while it waited.
-    pub fn called_off(
+    /// The answer to a message of `peer`'s for `doc` that the control loop refused; `why`: worth saying.
+    pub fn refused(
         &mut self,
         peer: Peer,
         now: Duration,
         doc: DocShow<'_>,
         (asked, path): &Asking,
+        why: Option<&str>,
     ) -> Vec<OscMessage> {
         let mut out = Outcome::default();
         self.call_reply_bytes = 0;
+        self.stats.rejected += 1;
         let ask = self.doc_asked(peer, now, (doc.doc, doc.show), asked, path);
-        let why = "not done: everything was stopped first";
-        self.push_reply(&ask, &Reply::error_for(why), &mut out);
+        let reply = why.map_or_else(Reply::error, Reply::error_for);
+        self.push_reply(&ask, &reply, &mut out);
         out.replies
     }
 

@@ -9,7 +9,7 @@
     clippy::indexing_slicing
 )]
 
-use crate::common::{rights, text, udp};
+use crate::common::{rights, udp};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::ops::ControlFlow;
@@ -30,7 +30,7 @@ use openlab_engine::osc::{
     MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES,
     Osc, OscInput, OscShow, Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder,
     SlipEvent, Target, UDP_IDLE, WORDS, decode_packet, encode_message, parse_address,
-    reply_message, slip_encode, split_by_place, upper,
+    reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -78,6 +78,8 @@ struct Show {
     controls: OscControls,
     capture: Option<u64>,
     enabled: bool,
+    /// It cannot say where the playheads are now, as the OSC side's copy of a show.
+    behind: bool,
     /// How often the whole show was written out for a `/cueLists`.
     built: std::cell::Cell<usize>,
 }
@@ -101,6 +103,7 @@ impl Show {
             controls: OscControls::default(),
             capture: None,
             enabled: true,
+            behind: false,
             built: std::cell::Cell::new(0),
         }
     }
@@ -147,6 +150,9 @@ impl OscShow for Show {
     }
     fn active_list(&self) -> Option<CueListId> {
         self.list
+    }
+    fn knows_place(&self) -> bool {
+        !self.behind
     }
     fn cue_by_number(&self, number: &str) -> Option<CueId> {
         tree().into_iter().find_map(|(t, n)| match t {
@@ -5508,13 +5514,19 @@ fn the_custom_address_rules_know_every_dictionary_address() {
     }
 }
 
-/// What acts on a playhead or the active list has them asked for first; a read of the selected cue,
-/// which a console may poll, and what names its cue do not.
+/// What acts on a playhead or the active list goes on as it was asked, for the control loop to work out;
+/// a read of the selected cue is answered, and what names its cue is worked out here.
 #[test]
-fn only_what_acts_on_a_playhead_asks_where_it_is() {
-    let asks = |addr: &str, args: Vec<OscType>| {
-        let packet = encode_message(&msg(addr, args)).unwrap();
-        split_by_place(&packet, |path| path == "/btn").is_some()
+fn only_what_acts_on_a_playhead_is_left_to_the_control_loop() {
+    let mut show = Show::open();
+    show.behind = true;
+    *show.controls.slot_mut(OscControlAction::LoadSelected) = Some("/btn".into());
+    let mut osc = Osc::new();
+    let mut left = |addr: &str, args: Vec<OscType>| {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        let left = matches!(out.inputs[..], [OscInput::Here(_)]);
+        assert!(!left || out.replies.is_empty(), "{out:?}");
+        left
     };
     for addr in [
         "/go",
@@ -5522,21 +5534,21 @@ fn only_what_acts_on_a_playhead_asks_where_it_is() {
         "/playhead/next",
         "/select/previous",
         "/cue/selected/load",
-        "/workspace/x/cue/playhead/start",
+        "/cue/playhead/start",
         "/btn",
     ] {
-        assert!(asks(addr, vec![]), "{addr}");
+        assert!(left(addr, vec![]), "{addr}");
     }
-    assert!(asks("/cue/selected/name", vec![text("a")]));
-    assert!(!asks("/go", vec![text("5")]));
+    let text = |s: &str| vec![OscType::String(s.to_owned())];
+    assert!(left("/cue/selected/name", text("a")));
+    assert!(!left("/go", text("1")));
     for addr in [
         "/cue/selected/name",
         "/playheadID",
-        "/cue/5/start",
-        "/playhead/5",
+        "/cue/1/start",
         "/panic",
         "/other",
     ] {
-        assert!(!asks(addr, vec![]), "{addr}");
+        assert!(!left(addr, vec![]), "{addr}");
     }
 }

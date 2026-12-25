@@ -526,7 +526,82 @@ fn in_turns(script: &[Msg]) -> Vec<Msg> {
         let last = behind.clone().next().is_some();
         !stops_all(msg) && !(last && is_called_off(msg, behind.any(reset)))
     });
-    stops.chain(rest.map(|(_, msg)| msg)).cloned().collect()
+    let mut line: Vec<Msg> = rest.map(|(_, msg)| msg.clone()).collect();
+    let mut turns: Vec<Msg> = stops.cloned().collect();
+    // A stop of cues goes ahead of inert edits, and calls off the starts of just those cues among them.
+    while !line.is_empty() {
+        let mut starts = Vec::new();
+        let mut next = 0;
+        for (at, msg) in line.iter().enumerate() {
+            match action_of(msg) {
+                None if is_inert(msg) => {}
+                Some(TransportAction::Start { cue, .. }) => starts.push(*cue),
+                Some(action)
+                    if starts.is_empty() || starts.iter().all(|c| stopped(action).contains(c)) =>
+                {
+                    if only_stops(action) {
+                        next = at;
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+        turns.push(line.remove(next));
+        if next > 0 {
+            let mut ahead = next;
+            line.retain(|msg| {
+                let among = ahead > 0;
+                ahead = ahead.saturating_sub(1);
+                !(among && matches!(action_of(msg), Some(TransportAction::Start { .. })))
+            });
+        }
+    }
+    turns
+}
+
+/// The cues `action` stops for good, by name.
+fn stopped(action: &TransportAction) -> Vec<CueId> {
+    match action {
+        TransportAction::Stop { cue, .. }
+        | TransportAction::HardStop { cue }
+        | TransportAction::PanicCue { cue } => vec![*cue],
+        TransportAction::Batch { actions } => actions.iter().flat_map(stopped).collect(),
+        _ => vec![],
+    }
+}
+
+fn only_stops(action: &TransportAction) -> bool {
+    match action {
+        TransportAction::Batch { actions } => actions.iter().all(only_stops),
+        TransportAction::Pause { .. } | TransportAction::PauseAll => true,
+        action => !stopped(action).is_empty(),
+    }
+}
+
+/// Of what [`edits`] makes, what no stop of a cue waits for.
+fn is_inert(msg: &Msg) -> bool {
+    fn inert(command: &Command) -> bool {
+        match command {
+            Command::Transaction { commands } => commands.iter().all(inert),
+            Command::SetCueProperty { property, .. } | Command::BatchSet { property, .. } => {
+                !matches!(
+                    property,
+                    CueProperty::PostWait { .. }
+                        | CueProperty::Duration { .. }
+                        | CueProperty::Kind { .. }
+                        | CueProperty::GroupMode { .. }
+                        | CueProperty::ContinueMode { .. }
+                )
+            }
+            _ => false,
+        }
+    }
+    match msg {
+        Rename(_) | OscRename(_) => true,
+        Edit(command) => inert(command),
+        _ => false,
+    }
 }
 
 #[track_caller]
@@ -775,7 +850,13 @@ fn a_stop_goes_ahead_of_edits_that_do_not_change_what_it_stops() {
     assert!(levels[0] > 0.4, "it sounds: {levels:?}");
     let at = levels.iter().position(|x| *x < 0.4).unwrap();
     assert!(at < 10, "auditioned: {at}");
-    for before in [next(), Undo, resume(4), start(4)] {
+    // The start of the cue itself is called off, and only that: a GO or another start has its turn.
+    let again = [edits(Rename(4)), vec![start(1)], edits(Rename(4))].concat();
+    let script = [again, vec![osc_stop.clone(), start(4)]].concat();
+    let (left, levels) = heard(&[start(1)], &script);
+    assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
+    assert!(left.0.contains(&(id(4), CueState::Running)), "{left:?}");
+    for before in [next(), Undo, resume(4), start(4), go()] {
         let last = before.clone();
         let at = behind([edits(Rename(4)), vec![before]].concat(), &osc_stop);
         assert!((90..115).contains(&at), "{last:?} {at}");
@@ -827,65 +908,6 @@ fn a_stop_goes_ahead_of_edits_that_do_not_change_what_it_stops() {
     .concat();
     let (_, levels) = heard(&[start(1)], &fade);
     assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
-}
-
-/// Where the playheads are is told ahead of the edits that move none, as a stop of the selected cue
-/// waits for it, and not of one that can.
-#[test]
-fn where_the_playheads_are_is_told_ahead_of_edits_that_move_none() {
-    const EDITS: u64 = 500;
-    let rename = Command::SetCueProperty {
-        id: id(2),
-        property: CueProperty::Name { value: "x".into() },
-    };
-    let remove = Command::RemoveCue { id: id(2) };
-    for (last, passes) in [(&rename, true), (&remove, false)] {
-        let ws = workspace(vec![cue(1, CueKind::Memo), cue(2, CueKind::Memo)]);
-        let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
-        let (tx, inbox) = crossbeam_channel::unbounded();
-        let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
-        let config = config(&ws);
-        let offline = Backend::Offline;
-        let control = Control::new(ws, ctl, offline, config, tx.clone(), out_tx).unwrap();
-        let doc = control.doc_ids()[0];
-        let (reply, mut replies) = reply_channel();
-        for n in 1..=EDITS {
-            let command = if n == EDITS { last } else { &rename };
-            let edit = Inbox::Conn {
-                doc: Some(doc),
-                message: ClientMessage::Command {
-                    id: RequestId(n),
-                    command: Box::new(command.clone()),
-                    coalesce: None,
-                },
-                reply: reply.clone(),
-            };
-            tx.send(edit).unwrap();
-        }
-        let (ask, mut places) = tokio::sync::oneshot::channel();
-        let docs = vec![doc];
-        tx.send(Inbox::OscPlaces { docs, reply: ask }).unwrap();
-        // Five messages a wake.
-        let mut ms = 0;
-        let clock = || {
-            ms += 1;
-            Duration::from_millis(ms)
-        };
-        let (mut edited, mut told) = (0, None);
-        runner::run_clocked(control, &inbox, clock, |_, _| {
-            while let Ok(m) = replies.try_recv() {
-                edited += u64::from(matches!(m, ServerMessage::Result { .. }));
-            }
-            if told.is_none() && places.try_recv().is_ok() {
-                told = Some(edited);
-            }
-            if edited == EDITS && told.is_some() {
-                let _ = tx.send(Inbox::Shutdown);
-            }
-        });
-        assert_eq!(told.unwrap() < 10, passes, "{told:?}");
-        assert!(passes || told == Some(EDITS), "{told:?}");
-    }
 }
 
 fn stop_of(kind: u8, cue: CueId) -> TransportAction {
