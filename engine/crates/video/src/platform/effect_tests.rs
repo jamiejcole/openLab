@@ -1878,10 +1878,14 @@ fn drawn(gpu: &mut Gpu, size: (u32, u32), cues: &[Cue]) -> Vec<Px> {
 /// The two pictures differ by at most `by` in any channel.
 fn assert_near(got: &[Px], want: &[Px], by: u8, what: &str) {
     assert_eq!(got.len(), want.len());
-    for (i, (g, w)) in got.iter().zip(want).enumerate() {
-        assert!(
-            g.iter().zip(w).all(|(g, w)| g.abs_diff(*w) <= by),
-            "{what}: point {i} is {g:?}, not {w:?}"
+    let off = |g: &Px, w: &Px| g.iter().zip(w).map(|(g, w)| g.abs_diff(*w)).max();
+    let far = (got.iter().zip(want).enumerate())
+        .filter(|(_, (g, w))| off(g, w) > Some(by))
+        .collect::<Vec<_>>();
+    if let Some((i, (g, w))) = far.iter().max_by_key(|(_, (g, w))| off(g, w)) {
+        panic!(
+            "{what}: {} points more than {by} off, most of all point {i}: {g:?}, not {w:?}",
+            far.len()
         );
     }
 }

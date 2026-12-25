@@ -357,7 +357,14 @@ fn every_effect_of_a_pixels_surroundings_is_drawn_as_the_maths_has_it() {
         let cue = Cue::new(picture.0, picture.1.clone(), look).at(own_size());
         let got = drawn(&mut gpu, size, &[Cue::solid(below, plain()), cue]);
         let want = expected(size, below, &picture, &look, (48, 36));
-        assert_near(&got, &want, 2, &format!("{effects:?}"));
+        // A sampler may leave a blur 2 off, and Sharpen adds its blur's difference `amount` times.
+        let by = (effects.iter())
+            .map(|e| match e {
+                Effect::Sharpen { amount, .. } => (2.0 * amount.max(1.0)).ceil() as u8,
+                _ => 2,
+            })
+            .max();
+        assert_near(&got, &want, by.unwrap(), &format!("{effects:?}"));
     }
 }
 
