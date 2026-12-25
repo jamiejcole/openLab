@@ -7,7 +7,7 @@
 //! ([`MAX_FIELDS`], [`MAX_ITEMS`]) and charged to the import's budget.
 
 use super::QlabError;
-use super::plist::{Budget, Plist, Refs, Value, is_ascii, text};
+use super::plist::{Budget, Plist, Refs, Share, Value, is_ascii, text};
 
 /// Most keyed archives (the file and those nested in it as data) one import opens.
 pub(super) const MAX_ARCHIVES: u32 = 4;
@@ -119,6 +119,11 @@ impl<'a> Archive<'a> {
             return Err(QlabError::Damaged("reference"));
         }
         Ok(object)
+    }
+
+    /// Does `work` charged to `share` of the import's budget.
+    pub(super) fn charged_to<T>(&self, share: Share, work: impl FnOnce() -> T) -> T {
+        self.plist.charged_to(share, work)
     }
 
     /// Charges `bytes` kept by the converted workspace to the import's budget.

@@ -195,7 +195,8 @@ QLab draws a custom curve as a smooth curve near its points, not through them (a
 
 ## Effects and blend modes
 Known: where a cue's and a patch's effects stand (`effects`, `videoEffects.effectEntries`, a patch's two lists of objects with `effects`), and that `blendMode.index` 0 is Normal. **Not known:** what one entry looks like (its name, switch and parameter fields, their units), which mode each index is, where a Fade keeps its effect values, how a pair of patch outputs is marked. No fixture has any of it, and QLab documents only its scripting names.
-So nothing of them is converted: every effect is named in a note with its cue or patch, in order, by the first two short texts found in its entry, else its class (`effect_name` in `convert.rs`; built-in test `checklist_18_*`). A Text cue is a placeholder as a whole.
+A bare number for `blendMode` is read as its index, a bare list for `videoEffects` as its entries; anything else there is noted as unread.
+So nothing of them is converted: every effect is named in a note with its cue or patch, in order, by the first two short texts found in its entry, else its class, without control, invisible and direction characters (`effect_name` in `convert.rs`; built-in test `checklist_18_*`). A Text cue is a placeholder as a whole.
 
 To finish it (waiting for a licensed QLab: an unlicensed one saves no effects, so none of this has been looked at), save these in QLab 5 with a video licence and an audio one (off-default, all different numbers, so each can be told apart in the file), then run the script below:
 1. Blend mode: 24 Video cues, one for each mode in menu order, the mode's name as the cue's name.
