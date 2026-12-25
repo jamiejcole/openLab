@@ -210,8 +210,6 @@ pub(super) struct UndoState {
 #[derive(Debug, Default)]
 pub(super) struct Shared {
     in_flight: Mutex<VecDeque<(RequestId, Lane)>>,
-    /// The stops of the whole show the guest asked for and the control thread has not taken.
-    pub(super) show_stops: Mutex<ShowStops>,
     /// Cues the stops handed in name.
     pub(super) cue_stops: AtomicUsize,
     /// Messages sent: each has its place among the guest's by this.
@@ -223,7 +221,7 @@ pub(super) struct Shared {
 
 /// A stop of everything that plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ShowStop {
+pub enum ShowStop {
     PauseAll,
     StopAll,
     HardStopAll,
@@ -261,19 +259,6 @@ impl ShowStop {
     pub(crate) fn most(self) -> usize {
         if self == Self::Panic { 2 } else { 1 }
     }
-}
-
-/// The stops of the whole show one guest asked for since the control thread last looked. They
-/// wait in no queue, so nothing it sent, and no number of them, keeps one out: a kind asked for
-/// more often than does anything is done as often as does.
-#[derive(Debug, Default)]
-pub(super) struct ShowStops {
-    /// Each kind asked for and how often, in the order first asked for.
-    pub(super) asked: Vec<(ShowStop, usize)>,
-    /// Who is to be answered.
-    pub(super) ids: Vec<(ShowStop, RequestId)>,
-    /// The place of the last among the guest's messages: starts sent before it are called off.
-    pub(super) seq: u64,
 }
 
 /// How many cues a stop names.
@@ -393,19 +378,13 @@ impl GuestLine {
             answered
         };
         if let Some(stop) = ShowStop::of(&message) {
-            let mut stops = crate::lock(&self.shared.show_stops);
-            let first = stops.asked.is_empty();
-            match stops.asked.iter_mut().find(|(kind, _)| *kind == stop) {
-                Some((_, times)) => *times = (*times + 1).min(stop.most()),
-                None => stops.asked.push((stop, 1)),
-            }
-            if answered {
-                stops.ids.push((stop, id));
-            }
-            stops.seq = seq;
-            if first {
-                let _ = self.inbox.send(Inbox::Guest(GuestMail::ShowStop));
-            }
+            // Each has its own place among the messages of everybody.
+            let _ = self.inbox.send(Inbox::Guest(GuestMail::ShowStop {
+                guest: self.id,
+                stop,
+                seq,
+                answer: answered.then_some(id),
+            }));
             return Ok(());
         }
         let _ = self.inbox.send(Inbox::Guest(GuestMail::Message {

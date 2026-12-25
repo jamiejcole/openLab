@@ -172,14 +172,13 @@ enum InspectorEdit {
         case .target:
             guard let id = cue.raw["kind"]?["target"]?.stringValue else { return "" }
             // A target that is gone shows an empty field; the note beside it says why.
-            guard let target = model.cue(ModelID(id)) else { return "" }
             // The number only; the name shows beside the field (QLab 5, manual p. 127).
-            return target.number ?? ""
+            return model.targetCue(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
         case .newTarget:
             // Set by its number (QLab 5, manual p. 686); one that is gone or lost its number shows
             // empty, and the cue's problem says why.
             guard cue.kindType == "target", let id = cue.raw["kind"]?["new_target"]?.stringValue else { return "" }
-            return model.cue(ModelID(id))?.number ?? ""
+            return model.targetCue(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
         case .fadeOthersTime: return shown(fadeOthers(cue).duration)
         case .duckDb: return OthersLevel.format(duckOthers(cue).db)
         case .duckTime: return shown(duckOthers(cue).duration)
@@ -257,7 +256,7 @@ enum InspectorEdit {
             guard targetKinds.contains(cue.kindType) else { return .failure(.notApplicable) }
             let n = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if n.isEmpty { return .success(.setProperty(cue.id, .target(nil))) }
-            guard let target = model.cue(number: n) else { return .failure(.unknownTarget) }
+            guard let target = model.targetCue(number: n) else { return .failure(.unknownTarget) }
             if let rejection = targetRejection(of: cue, target: target) { return .failure(rejection) }
             return .success(.setProperty(cue.id, .target(target.id)))
         }
@@ -268,12 +267,13 @@ extension InspectorEdit {
     /// Whether `cue` names a target that is no longer in the show.
     static func hasMissingTarget(_ cue: Cue, model: WorkspaceModel) -> Bool {
         guard let id = cue.raw["kind"]?["target"]?.stringValue else { return false }
-        return model.cue(ModelID(id)) == nil
+        return model.targetCue(ModelID(id)) == nil
     }
 
     /// Why `cue` cannot act on `target`, nil when it can: the one check for every way of setting a
     /// cue target by hand (the inspector's field, the Target column, a drag). The kinds are core's
-    /// `can_target`: Fade takes Audio, Video and Group, Devamp takes Audio, Video and a playlist Group.
+    /// `can_target`: Fade takes Audio, Video, Group and a cue list or cart (`target` its stand-in), Devamp
+    /// takes Audio, Video and a playlist Group.
     static func targetRejection(of cue: Cue, target: Cue) -> Rejection? {
         if target.id == cue.id { return .selfTarget }
         return targetRejection(ofKind: cue.kindType, target: target)
@@ -287,7 +287,8 @@ extension InspectorEdit {
         case "target":
             return targetKinds.contains(target.kindType) && target.kindType != "fade" ? nil : .wrongTargetKind
         case "fade":
-            return ["audio", "mic", "video", "text", "group"].contains(target.kindType) ? nil : .wrongTargetKind
+            return ["audio", "mic", "video", "text", "group"].contains(target.kindType) || ListAsCue.isList(target)
+                ? nil : .wrongTargetKind
         case "devamp":
             let playlist = target.kindType == "group" && target.raw["kind"]?["mode"]?["type"]?.stringValue == "playlist"
             return ["audio", "video"].contains(target.kindType) || playlist ? nil : .wrongTargetKind
@@ -296,7 +297,7 @@ extension InspectorEdit {
     }
 
     /// A Target cue's new target from a typed cue number (QLab 5, manual p. 686), or why not: a number
-    /// no cue has, the cue it retargets, or a cue that cue cannot act on (core's `retarget_problem`).
+    /// nothing has, the cue it retargets, or a cue or cue list that cue cannot act on (core's `retarget_problem`).
     /// Empty clears it. Judged against its target only while that is set and is a cue it can retarget.
     static func newTargetCommand(text: String, cue: Cue, model: WorkspaceModel) -> Result<Command?, Rejection> {
         guard cue.kindType == "target" else { return .failure(.noNewTarget) }
@@ -305,7 +306,7 @@ extension InspectorEdit {
         if n.isEmpty {
             return .success(had == nil ? nil : .setProperty(cue.id, .kindFields(["new_target": .null])))
         }
-        guard let new = model.cue(number: n) else { return .failure(.unknownTarget) }
+        guard let new = model.targetCue(number: n) else { return .failure(.unknownTarget) }
         if let id = cue.raw["kind"]?["target"]?.stringValue, let target = model.cue(ModelID(id)),
             targetRejection(of: cue, target: target) == nil
         {

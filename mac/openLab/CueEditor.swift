@@ -414,9 +414,10 @@ final class CueEditor {
     }
 
     /// A drop on a Target cell (already validated; checked again here, as the commit before it may have
-    /// changed the model): `cues` now target `target`, as one undo step. Cues already on it send nothing.
+    /// changed the model): `cues` now target `target` (a cue, cue list or cart), as one undo step. Cues already
+    /// on it send nothing.
     func setTarget(of cues: [ModelID], to target: ModelID) async {
-        guard await begin(), let model = store.model, let targetCue = model.cue(target) else { return }
+        guard await begin(), let model = store.model, let targetCue = model.targetCue(target) else { return }
         let commands = cues.compactMap { model.cue($0) }.filter { cue in
             InspectorEdit.targetRejection(of: cue, target: targetCue) == nil
                 && cue.raw["kind"]?["target"]?.stringValue != target.raw

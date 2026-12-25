@@ -22,6 +22,8 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - An auditioned control or Fade cue aimed at one, or at a group holding one, does nothing to it and says so (`AuditionInShow { by }`).
 - A cue started in the show, by anything and also when its run is over at once (`started`), ends its audition (`yield_to_show`): 50 ms fade, or at once if it does not sound. Its Audition Preview goes on.
 - A child auditioned on its own while its playlist plays in the show ends alone.
+- What an auditioned cue wants of the show's playheads waits in `Side::asks` until the auditions' part of the call is done (`handle_both`): a GoTo's move, and a Start's GO or a Load on a list, whose cue then begins in a further run of the auditions' engine in the same call. Panic, Stop All, Reset All and a lost device drop the waiting starts and loads (`drop_waiting_starts`), Reset All the moves too.
+- An auditioned Start of a list is an audition's GO on it if it is armed: none of the list's options, which act on the show (Q1905).
 - Arm, Disarm, Target and GoTo act on the show as usual; an auditioned GoTo and an audition's GO also say who moved the playhead (`playhead_move`), so GO goes to that list as after the show's.
 
 ## Outputs
@@ -37,6 +39,7 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - `AuditionChanged` marks a cue that runs or is previewed as an audition, a preview that a panic is fading out too, until it is silent. `audition_runs` lists the auditions' runs with their outputs.
 - A cue an auditioned Load cue has loaded shows nothing and stays loaded until it is auditioned, reset, stopped by Stop All or a panic, or started in the show.
 - A binary that does not start or load a run says so with `AuditionRefused { why }` (no window for its picture, or as many auditions as there may be): the cue is skipped as for `StartFailed`. The notice is `AuditionRefused`.
+- With `AuditionLimit::Card` (the graphics card cannot keep up) it ends a run or preview under way, or its pre-wait, as a lost device does: no continue, follow or next child comes of it. A Fade under way on it, and on nothing else that plays, ends too (`end_fades_of`).
 - `audition_output_problems` tells the rows whose chosen patch cannot play, before anything is auditioned there; the binary warns of them while always audition is on.
 - A failed audition ends (`AuditionFailed`), is not shown broken or left paused by a lost device, and can be tried again. No played colour, playlist mark or problem is reported for one.
 - Live fade preview acts on the show's runs only.

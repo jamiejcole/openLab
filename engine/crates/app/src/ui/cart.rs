@@ -13,16 +13,16 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{TransportAction, WireCueState};
-use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, RowSize};
+use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueId, CueListId, RowSize};
 
 use super::actions::Action;
-use super::carry;
-use super::cue_list::{
-    cue_mark, duration_shown, held_back, kind_icon, progress_colour, row_said, state_detail,
-};
+use super::carry::{self, Cargo};
+use super::cue_list::{cue_mark, duration_shown, kind_icon, progress_colour, state_detail};
 use super::icons::{self, Icon};
+use super::spoken;
 use super::theme::{self, Look};
 use super::window::{Do, SIDEWAYS_BAR, View};
+use crate::strings::spoken as words;
 use crate::{cues, strings, times};
 
 /// The room round the grid and between its tiles.
@@ -169,7 +169,29 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, grid: CartGrid) {
             let needed = grid_size(grid, tile_size).max(viewport.size());
             let (whole, _) = ui.allocate_exact_size(needed, Sense::hover());
             let seen = ui.clip_rect();
-            for tile in grid.tiles() {
+            let store = &view.doc.store;
+            let listens = spoken::listens(ui);
+            let count = usize::from(grid.rows) * usize::from(grid.columns);
+            spoken::items(ui, count, || {
+                words::tiles_of(store.list(list).map_or("", |l| l.name.as_str()))
+            });
+            // The tile chosen last: a cue's, or an empty one; looked for only for a screen reader.
+            let lead = view.win.selection.lead();
+            let mut tiles = grid.tiles().filter(|_| listens);
+            let lead = tiles.find_map(|tile| {
+                let cue = cues::cart_cue(store, list, tile).map(|c| c.id);
+                let on = if cue.is_some() {
+                    cue == lead
+                } else {
+                    view.win.chosen_tile == Some(tile)
+                };
+                on.then(|| tile_id(ui, list, tile, cue))
+            });
+            let moved = spoken::moved(ui, lead);
+            if view.win.lists_speak(ui.ctx()) {
+                spoken::here(ui, lead);
+            }
+            for (place, tile) in grid.tiles().enumerate() {
                 let rect = tile_rect(whole.min, tile, tile_size);
                 if pointer.is_some_and(|p| rect.contains(p) && seen.contains(p)) {
                     view.win.tile_under = Some(tile);
@@ -177,7 +199,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, grid: CartGrid) {
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let at = draw_tile(ui, view, list, tile, rect, size, editable);
+                let at = draw_tile(ui, view, (list, tile, place, moved), rect, size, editable);
                 drop_on = drop_on.or(at);
             }
         });
@@ -185,12 +207,17 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, grid: CartGrid) {
     view.win.rows.update(&view.doc.store, list);
 }
 
+fn tile_id(ui: &Ui, list: CueListId, tile: CartPosition, cue: Option<CueId>) -> Id {
+    let on = cue.map(|c| c.0);
+    ui.scope_id()
+        .with(("cart-tile", list.0, tile.row, tile.column, on))
+}
+
 /// Draws one tile and takes what is done to it. The tile a drag over it would land on.
 fn draw_tile(
     ui: &mut Ui,
     view: &mut View<'_>,
-    list: CueListId,
-    tile: CartPosition,
+    (list, tile, place, moved): (CueListId, CartPosition, usize, bool),
     rect: Rect,
     size: RowSize,
     editable: bool,
@@ -199,15 +226,13 @@ fn draw_tile(
     // Of this window's grid: a cart shown in two windows draws a tile in each.
     // And of its cue: a press on a cue is not another's that takes its tile.
     let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
-    let on = cue.as_ref().map(|c| c.id.0);
-    let id = ui
-        .scope_id()
-        .with(("cart-tile", list.0, tile.row, tile.column, on));
+    let id = tile_id(ui, list, tile, cue.as_ref().map(|c| c.id));
     let response = ui.interact(rect, id, Sense::click_and_drag());
+    spoken::hold(&response, moved);
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
-        || view.win.new_drag.is_some())
+        || matches!(view.win.new_drag, Some(Cargo::Kind(_))))
         && cue.is_none()
         && editable
         && carry::drag_at(ui, view.win)
@@ -218,8 +243,9 @@ fn draw_tile(
         && ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
     let Some(cue) = cue else {
         let chosen = view.win.chosen_tile == Some(tile);
-        let label = strings::empty_tile(tile.row, tile.column);
-        response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, chosen, &label));
+        spoken::item(&response, chosen, place, None, || {
+            strings::empty_tile(tile.row, tile.column)
+        });
         painter.rect_filled(body, 5.0, ink(&look, 0.05));
         if chosen || dragged_here || files_here {
             painter.rect_stroke(
@@ -236,9 +262,13 @@ fn draw_tile(
     let selected = view.win.selection.contains(cue.id);
     let run = store.state(cue.id);
     let title = cues::title(store, &cue);
-    let held = held_back(store, &cue);
-    let said = row_said(store, &cue, &title, false, held);
-    response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &said));
+    let as_tile = spoken::Place {
+        tile: true,
+        ..spoken::Place::default()
+    };
+    spoken::item(&response, selected, place, None, || {
+        spoken::row(store, &cue, &as_tile)
+    });
 
     painter.rect_filled(body, 5.0, ink(&look, if selected { 0.24 } else { 0.13 }));
     let colour = if store.played.contains(&cue.id) && cue.second_color != CueColor::None {
@@ -393,10 +423,12 @@ fn start_button(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, title: &str, rect: 
     if down && ui.input(|i| i.pointer.primary_pressed()) {
         view.out.push(Do::Transport(vec![start]));
         view.win.tile_held = Some(cue.id);
-    } else if response.clicked() && !ui.input(|i| i.pointer.any_released()) {
-        // A screen reader's press has no pointer: a start and its release at once.
+    } else if spoken::pressed(ui, &response) {
+        // A screen reader's press has no pointer: a start and its release, one after the other as a
+        // button's (no batch may carry a release).
         let up = TransportAction::TriggerReleased { cue: cue.id };
-        view.out.push(Do::Transport(vec![start, up]));
+        view.out.push(Do::Transport(vec![start]));
+        view.out.push(Do::Transport(vec![up]));
     }
 }
 
@@ -412,6 +444,15 @@ fn tile_press(
     button: Option<Rect>,
     editable: bool,
 ) {
+    if spoken::pressed(ui, response) {
+        view.win.chosen_tile = None;
+        view.win.selection.set(cue.id);
+        if !view.win.in_list_window {
+            view.win.leave_list();
+        }
+        view.out.push(Do::Choose);
+        return;
+    }
     let (primary, secondary, modifiers, at) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
@@ -463,7 +504,11 @@ fn empty_press(
             i.modifiers,
         )
     });
-    if response.is_pointer_button_down_on() && pressed {
+    let spoken = spoken::pressed(ui, response);
+    if spoken && !view.win.in_list_window {
+        view.win.leave_list();
+    }
+    if response.is_pointer_button_down_on() && pressed || spoken {
         if !modifiers.shift && !modifiers.command {
             view.win.selection.clear();
         }
@@ -495,8 +540,11 @@ fn empty_press(
 /// A tile carried over the grid: let go on an empty tile, its cue moves there (the engine
 /// refuses a tile another cue holds); anywhere else nothing moves.
 fn drag(ui: &Ui, view: &mut View<'_>, onto: Option<CartPosition>) {
-    if let Some((kind, released)) = super::toolbar::carried(ui, view, onto.is_some()) {
-        if released && onto.is_some() {
+    if let Some((what, released)) = super::toolbar::carried(ui, view, onto.is_some()) {
+        if released
+            && onto.is_some()
+            && let Cargo::Kind(kind) = what
+        {
             view.out.push(Do::AddAt {
                 kind,
                 at: None,

@@ -32,8 +32,8 @@ pub use dispatch::{
     Address, CUE_VERBS, CueField, CueRef, DocShow, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
     MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
     OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED,
-    STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_heavy_query,
-    override_message, parse_address, reply_message, required_right, resolve, upper,
+    STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_allowed,
+    is_heavy_query, override_message, parse_address, reply_message, resolve, upper,
 };
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,
@@ -201,6 +201,25 @@ pub fn named_workspaces(packet: &[u8]) -> Option<Vec<String>> {
         named.push(parsed.workspace?);
     }
     Some(named)
+}
+
+/// Whether a message of the packet stops cues, whoever sent it: the stops, hard stops, panics and
+/// resets of the dictionary, or one of `custom`, the addresses workspaces gave theirs.
+pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
+    let messages = decode_packet(packet).unwrap_or_default();
+    messages.iter().any(
+        |message| match parse_address(&message.addr).map(|parsed| parsed.address) {
+            Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
+            Some(Address::Cue { verb, .. }) => {
+                matches!(
+                    verb,
+                    Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset
+                )
+            }
+            Some(Address::Other(path)) => custom.contains(&path),
+            _ => false,
+        },
+    )
 }
 
 /// Most (peer, name) pairs remembered as warned about an ambiguous name.
@@ -1050,7 +1069,7 @@ impl Osc {
             }
             None => (parsed, &message.args[..]),
         };
-        if required_right(&parsed.address, args).is_some_and(|r| !rights.allows(r)) {
+        if !is_allowed(rights, &parsed.address, args) {
             self.stats.denied += 1;
             self.push_reply(&ask, &Reply::denied(), out);
             return false;

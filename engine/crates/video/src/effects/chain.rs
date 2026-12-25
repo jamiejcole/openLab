@@ -3,9 +3,13 @@
 //! The video effects, their ranges, and a cue's chain of them packed for the shader.
 //!
 //! Every effect becomes one of four operations: an affine map of the colour (colour, exposure,
-//! tint, invert, temperature), a power (gamma), a key or a shutter. An effect at its neutral
-//! values becomes none, so it leaves the picture bit for bit.
+//! tint, invert, temperature), a power (gamma), a key or a shutter, or one of the effects that
+//! read a pixel's surroundings (`area`). An effect at its neutral values becomes none, so it
+//! leaves the picture bit for bit.
 
+use crate::load::Shed;
+
+use super::area::{Area, Areas, BlurShape};
 use super::blend::{BlendMode, unit};
 
 /// Most effects of one picture: the shader's `MAX_OPS`.
@@ -71,6 +75,18 @@ pub mod ranges {
     pub const SHUTTER_SIDE: Range = Range::new(0.0, 1.0, 0.0);
     /// The soft edge's width, in picture widths or heights.
     pub const SHUTTER_SOFTNESS: Range = Range::new(0.0, 1.0, 0.0);
+    /// Pixels of the picture; a Gaussian's is its standard deviation, here and below.
+    pub const BLUR_RADIUS: Range = Range::new(0.0, 400.0, 0.0);
+    pub const SHARPEN_AMOUNT: Range = Range::new(0.0, 2.0, 0.0);
+    pub const SHARPEN_RADIUS: Range = Range::new(0.0, 100.0, 0.0);
+    pub const BLOOM_INTENSITY: Range = Range::new(0.0, 1.0, 0.0);
+    pub const BLOOM_RADIUS: Range = Range::new(0.0, 100.0, 0.0);
+    /// Pixels of the picture.
+    pub const SHADOW_DISTANCE: Range = Range::new(0.0, 400.0, 0.0);
+    /// Degrees from the right, anticlockwise.
+    pub const SHADOW_ANGLE: Range = Range::new(-360.0, 360.0, 0.0);
+    pub const SHADOW_BLUR: Range = Range::new(0.0, 400.0, 0.0);
+    pub const SHADOW_OPACITY: Range = Range::new(0.0, 1.0, 0.0);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +151,26 @@ pub enum Effect {
         bottom: f64,
         softness: f64,
     },
+    Blur {
+        shape: BlurShape,
+        radius: f64,
+    },
+    /// Of the brightness alone.
+    Sharpen {
+        amount: f64,
+        radius: f64,
+    },
+    Bloom {
+        intensity: f64,
+        radius: f64,
+    },
+    /// A black one behind the picture.
+    Shadow {
+        distance: f64,
+        angle: f64,
+        blur: f64,
+        opacity: f64,
+    },
 }
 
 pub(super) const AFFINE: f32 = 1.0;
@@ -164,18 +200,33 @@ impl ChainBytes {
             .flatten()
             .chain([self.count, self.mode])
             .chain(self.origin)
+            .chain(self.place)
             .all(f32::is_finite)
     }
 }
 
 /// The bytes of the shader's `Effects`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChainBytes {
     pub(super) count: f32,
     pub(super) mode: f32,
     pub(super) origin: [f32; 2],
+    /// Where the picture is in its texture: x, y, width and height, in fractions of it.
+    pub(super) place: [f32; 4],
     pub(super) ops: [OpBytes; MAX_EFFECTS],
+}
+
+impl Default for ChainBytes {
+    fn default() -> Self {
+        Self {
+            count: 0.0,
+            mode: 0.0,
+            origin: [0.0; 2],
+            place: [0.0, 0.0, 1.0, 1.0],
+            ops: Default::default(),
+        }
+    }
 }
 
 type Matrix = [[f64; 3]; 3];
@@ -269,8 +320,8 @@ fn white(kelvin: f64) -> [f64; 3] {
 }
 
 impl Effect {
-    /// The operation the effect is, its values fitted to their ranges (the one place they
-    /// are); `None` at its neutral values.
+    /// The operation the effect is, its values fitted to their ranges (here and in
+    /// [`Effect::area`] alone); `None` at its neutral values.
     fn op(self) -> Option<OpBytes> {
         use ranges as r;
         match self {
@@ -393,57 +444,232 @@ impl Effect {
                     ..OpBytes::default()
                 })
             }
+            Self::Blur { .. } | Self::Sharpen { .. } | Self::Bloom { .. } | Self::Shadow { .. } => {
+                None
+            }
+        }
+    }
+
+    /// The effect of a pixel's surroundings it is, fitted; `None` at its neutral values.
+    fn area(self) -> Option<Area> {
+        use ranges as r;
+        match self {
+            Self::Blur { shape, radius } => {
+                let radius = r::BLUR_RADIUS.fit(radius);
+                (radius > 0.0).then_some(Area::Blur { shape, radius })
+            }
+            Self::Sharpen { amount, radius } => {
+                let (amount, radius) =
+                    (r::SHARPEN_AMOUNT.fit(amount), r::SHARPEN_RADIUS.fit(radius));
+                (amount > 0.0 && radius > 0.0).then_some(Area::Sharpen { amount, radius })
+            }
+            Self::Bloom { intensity, radius } => {
+                let intensity = r::BLOOM_INTENSITY.fit(intensity);
+                let radius = r::BLOOM_RADIUS.fit(radius);
+                (intensity > 0.0).then_some(Area::Bloom { intensity, radius })
+            }
+            Self::Shadow {
+                distance,
+                angle,
+                blur,
+                opacity,
+            } => {
+                let distance = r::SHADOW_DISTANCE.fit(distance);
+                let (sin, cos) = r::SHADOW_ANGLE.fit(angle).to_radians().sin_cos();
+                let opacity = r::SHADOW_OPACITY.fit(opacity);
+                (opacity > 0.0).then_some(Area::Shadow {
+                    offset: [distance * cos, -distance * sin],
+                    blur: r::SHADOW_BLUR.fit(blur),
+                    opacity,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The pixels of the picture it may want free for what it spills, on two opposite sides
+    /// together, whatever its values; `None` for an effect of single pixels. A wide blur is as
+    /// good on a picture halved, which takes less.
+    fn room(self) -> Option<f32> {
+        use ranges as r;
+        match self {
+            Self::Blur { .. } => Some(256.0),
+            Self::Sharpen { .. } => Some(0.0),
+            Self::Bloom { .. } => Some((r::BLOOM_RADIUS.max * 6.0) as f32 + 8.0),
+            Self::Shadow { .. } => Some((r::SHADOW_BLUR.max * 6.0) as f32 + 8.0),
+            _ => None,
         }
     }
 }
 
 /// A picture's effects and blend mode, packed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Chain(ChainBytes);
+pub struct Chain {
+    bytes: ChainBytes,
+    /// The effects of a pixel's surroundings in order, each with how many operations come before.
+    areas: Areas,
+    /// The room its effects of a pixel's surroundings keep free ([`Effect::room`]), those at
+    /// their neutral values too; `None` without any.
+    room: Option<f32>,
+    /// One of them shows the picture itself, not only a blur of it.
+    keeps: bool,
+    sharpens: bool,
+}
 
 impl Chain {
     /// The first [`MAX_EFFECTS`] of `effects` (those switched on, in list order) with `mode`.
     pub fn new(effects: &[Effect], mode: BlendMode) -> Self {
-        let mut bytes = ChainBytes {
-            mode: f32::from(mode as u8),
-            ..ChainBytes::default()
-        };
-        let ops = (effects.iter().take(MAX_EFFECTS)).filter_map(|e| e.op());
+        let mut out = Self::default();
+        out.bytes.mode = f32::from(mode as u8);
+        let (mut ops, mut areas) = (out.bytes.ops.iter_mut(), out.areas.iter_mut());
         let mut count = 0u8;
-        for (slot, op) in bytes.ops.iter_mut().zip(ops) {
-            *slot = op;
-            count += 1;
+        for effect in effects.iter().take(MAX_EFFECTS) {
+            if let Some(room) = effect.room() {
+                out.room = Some(out.room.unwrap_or(0.0) + room);
+                out.keeps |= !matches!(effect, Effect::Blur { .. });
+                out.sharpens |= matches!(effect, Effect::Sharpen { .. });
+            }
+            if let Some(op) = effect.op()
+                && let Some(slot) = ops.next()
+            {
+                *slot = op;
+                count += 1;
+            }
+            if let Some(area) = effect.area()
+                && let Some(slot) = areas.next()
+            {
+                *slot = Some((count, area));
+            }
         }
-        bytes.count = f32::from(count);
-        Self(bytes)
+        out.bytes.count = f32::from(count);
+        out
     }
 
     /// Whether it changes nothing: the plain draw is to be used.
     pub fn is_plain(&self) -> bool {
-        self.0.count == 0.0 && self.0.mode == 0.0
+        self.bytes.count == 0.0 && self.bytes.mode == 0.0 && !self.has_areas()
+    }
+
+    /// Whether an effect of it reads a pixel's surroundings, with its values as they are.
+    pub fn has_areas(&self) -> bool {
+        self.areas.first().is_some_and(Option::is_some)
+    }
+
+    /// Whether it has such an effect whatever its values: textures are kept for its passes.
+    pub fn needs_room(&self) -> bool {
+        self.room.is_some()
+    }
+
+    /// The same without those effects.
+    pub fn without_areas(self) -> Self {
+        Self {
+            bytes: self.bytes,
+            ..Self::default()
+        }
+    }
+
+    /// The same without what `shed` leaves out ([`Shed`] has the rule).
+    pub fn shed(self, shed: Shed) -> Self {
+        match shed {
+            Shed::Nothing => self,
+            Shed::Areas => self.without_areas(),
+            Shed::Blend if self.costs(Shed::Blend) => self.without_areas().unblended(),
+            Shed::Blend => self.without_areas(),
+        }
+    }
+
+    /// Whether it has, with its values as they are, what `kind` alone leaves out.
+    pub fn costs(&self, kind: Shed) -> bool {
+        match kind {
+            Shed::Nothing => false,
+            Shed::Areas => self.has_areas(),
+            Shed::Blend => (BlendMode::ALL.iter())
+                .any(|mode| mode.only_brightens() && self.bytes.mode == f32::from(*mode as u8)),
+        }
+    }
+
+    pub(super) fn areas(&self) -> Vec<(usize, Area)> {
+        let all = self.areas.iter().flatten();
+        all.map(|(before, area)| (usize::from(*before), *area))
+            .collect()
+    }
+
+    pub(super) fn spill(&self) -> f32 {
+        self.room.unwrap_or(0.0)
+    }
+
+    pub(super) fn keeps_its_picture(&self) -> bool {
+        self.keeps
+    }
+
+    pub(super) fn sharpens(&self) -> bool {
+        self.sharpens
+    }
+
+    /// Its operations from number `from` up to `to`, blended as Normal.
+    pub(super) fn ops(&self, from: usize, to: usize) -> ChainBytes {
+        let mut out = ChainBytes::default();
+        let ops = self.bytes.ops.get(from..to).unwrap_or(&[]);
+        for (slot, op) in out.ops.iter_mut().zip(ops) {
+            *slot = *op;
+        }
+        out.count = ops.len() as f32;
+        out
+    }
+
+    /// What is left of it after its first `done` operations and all that reads a pixel's
+    /// surroundings, for a picture at `place` in its texture.
+    pub(super) fn after(&self, done: usize, place: [f32; 4]) -> Self {
+        let bytes = ChainBytes {
+            mode: self.bytes.mode,
+            place,
+            ..self.ops(done, self.bytes.count as usize)
+        };
+        Self {
+            bytes,
+            ..Self::default()
+        }
+    }
+
+    /// The same for a picture that fills its texture.
+    #[cfg(test)]
+    pub fn as_if_whole(mut self) -> Self {
+        self.bytes.place = ChainBytes::default().place;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn packed(bytes: ChainBytes) -> Self {
+        Self {
+            bytes,
+            ..Self::default()
+        }
     }
 
     /// Whether it blends with what is below other than by the usual "over".
     pub fn blends(&self) -> bool {
-        self.0.mode != 0.0
+        self.bytes.mode != 0.0
     }
 
     /// The same effects, blended as Normal.
     pub fn unblended(mut self) -> Self {
-        self.0.mode = 0.0;
+        self.bytes.mode = 0.0;
         self
     }
 
     /// The bytes for the shader, with the copy of what is below beginning at `origin` (target
     /// pixels from the top left).
     pub fn bytes(&self, origin: [f32; 2]) -> ChainBytes {
-        ChainBytes { origin, ..self.0 }
+        ChainBytes {
+            origin,
+            ..self.bytes
+        }
     }
 
     /// What the effects make of `pixel` (premultiplied RGBA) at `uv` (fractions of the whole
     /// picture from its top left). With no operation, the pixel itself.
     pub fn apply(&self, pixel: [f32; 4], uv: [f32; 2]) -> [f32; 4] {
-        if self.0.count == 0.0 {
+        if self.bytes.count == 0.0 {
             return pixel;
         }
         let [r, g, b, a] = pixel;
@@ -452,11 +678,20 @@ impl Chain {
         } else {
             [0.0; 4]
         };
-        for op in self.0.ops.iter().take(self.0.count as usize) {
+        for op in self.bytes.ops.iter().take(self.bytes.count as usize) {
             c = op.apply(c, uv);
         }
         let [r, g, b, a] = c;
         [r * a, g * a, b * a, a]
+    }
+}
+
+#[cfg(test)]
+impl ChainBytes {
+    /// The place `uv` of a texture as fractions of the picture in it.
+    pub(super) fn whole(&self, [u, v]: [f32; 2]) -> [f32; 2] {
+        let [x, y, w, h] = self.place;
+        [(u - x) / w, (v - y) / h]
     }
 }
 
@@ -741,6 +976,95 @@ mod tests {
         });
         assert_eq!(blue.apply([0.0, 0.0, 1.0, 1.0], MID), [0.0; 4]);
         assert_eq!(blue.apply([0.0, 1.0, 0.0, 1.0], MID), [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// Of effects of single pixels and blend modes, nothing goes that leaves a colour brighter than it
+    /// was, over whatever is below.
+    #[test]
+    fn what_is_shed_never_makes_a_picture_brighter() {
+        let dark = Effect::Colour {
+            brightness: -1.0,
+            contrast: 1.0,
+            hue: 0.0,
+            saturation: 1.0,
+        };
+        let lists = [
+            vec![dark],
+            vec![Effect::Exposure { stops: -10.0 }],
+            vec![Effect::Gamma { power: 9.0 }],
+            vec![Effect::Invert { min: 1.0, max: 0.0 }],
+            vec![
+                Effect::Exposure { stops: 2.0 },
+                Effect::Invert { min: 1.0, max: 0.0 },
+            ],
+            vec![Effect::Tint {
+                mode: TintMode::Colour,
+                rgb: [0.0; 3],
+                amount: 1.0,
+            }],
+        ];
+        let steps = [0.0f32, 0.3, 0.8, 1.0];
+        let colours: Vec<[f32; 3]> = (steps.iter())
+            .flat_map(|r| steps.iter().flat_map(move |g| steps.map(|b| [*r, *g, b])))
+            .collect();
+        for mode in BlendMode::ALL {
+            for list in &lists {
+                let whole = Chain::new(list, mode);
+                let shed = whole.shed(Shed::Blend);
+                let left = if shed.blends() {
+                    mode
+                } else {
+                    BlendMode::Normal
+                };
+                for [r, g, b] in &colours {
+                    let pixel = [*r, *g, *b, 1.0];
+                    let (was, now) = (whole.apply(pixel, MID), shed.apply(pixel, MID));
+                    for below in &colours {
+                        let was = mode.composite(*below, was, 1.0);
+                        let now = left.composite(*below, now, 1.0);
+                        let brighter = now.iter().zip(was).any(|(n, w)| *n > w + 1e-4);
+                        assert!(!brighter, "{mode:?} {list:?}: {was:?}, then {now:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every effect of single pixels stays, whatever it is and wherever it is in the list.
+    #[test]
+    fn what_is_shed_leaves_every_effect_of_single_pixels() {
+        let key = Effect::Key {
+            screen: Screen::Green,
+            threshold: 0.2,
+            softness: 0.1,
+            spill: 1.0,
+        };
+        let shutter = Effect::Shutter {
+            shape: Shape::Rectangle,
+            left: 0.5,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+            softness: 0.0,
+        };
+        let lift = Effect::Gamma { power: 0.5 };
+        let blur = Effect::Blur {
+            shape: BlurShape::Box,
+            radius: 5.0,
+        };
+        for (mode, left) in [
+            (BlendMode::Add, BlendMode::Normal),
+            (BlendMode::Multiply, BlendMode::Multiply),
+        ] {
+            let whole = Chain::new(&[lift, blur, key, blur, shutter], mode);
+            assert_eq!(whole.shed(Shed::Nothing), whole);
+            let areas = whole.shed(Shed::Areas);
+            assert_eq!(areas, Chain::new(&[lift, key, shutter], mode));
+            assert!(!areas.costs(Shed::Areas) && !areas.needs_room());
+            let all = whole.shed(Shed::Blend);
+            assert_eq!(all, Chain::new(&[lift, key, shutter], left));
+            assert!(!all.costs(Shed::Blend));
+        }
     }
 
     #[test]

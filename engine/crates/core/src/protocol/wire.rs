@@ -683,8 +683,15 @@ impl WireWarning {
                 Some(*cue),
             ),
             EngineWarning::AuditionRefused { cue, why } => Self::notice(
-                "audition_failed",
                 match why {
+                    AuditionLimit::Card => "audition_overloaded",
+                    AuditionLimit::Window | AuditionLimit::Room => "audition_failed",
+                },
+                match why {
+                    AuditionLimit::Card => {
+                        "its audition was ended: the graphics card cannot keep up with the show \
+                         and its picture beside it"
+                    }
                     AuditionLimit::Window => {
                         "not auditioned: its window cannot be opened, as the video output for \
                          auditions is not running"
@@ -997,6 +1004,7 @@ impl RuntimeChange {
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }
+            | Action::SetListArmed { .. }
             | Action::PreviewStart { .. }
             | Action::PreviewStop { .. }
             | Action::Audition { .. }

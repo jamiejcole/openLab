@@ -236,6 +236,19 @@ impl Workspace {
         self.cues().find(|cue| cue.id == id)
     }
 
+    /// What the target id `id` names: a cue, else the cue list or cart whose id it is (QLab 5 manual
+    /// p. 134: a cue may target a cue list), else nothing. The one place that says so.
+    pub fn target(&self, id: CueId) -> Option<Target<'_>> {
+        Target::named(id, |id| self.find_cue(id), &self.cue_lists)
+    }
+
+    /// What a typed target number names: the first cue with it, else the list or cart with it.
+    pub fn target_numbered(&self, number: &str) -> Option<Target<'_>> {
+        let cue = self.cues().find(|c| c.number.as_deref() == Some(number));
+        let list = || (self.cue_lists.iter()).find(|l| l.number.as_deref() == Some(number));
+        cue.map(Target::Cue).or_else(|| list().map(Target::List))
+    }
+
     /// [`Workspace::find_cue`], for changing the cue.
     pub fn find_cue_mut(&mut self, id: CueId) -> Option<&mut Cue> {
         let path = crate::tree::find_path(self, id)?;
@@ -268,6 +281,65 @@ impl Workspace {
                 .map(|cue| cue.id),
         );
         out
+    }
+}
+
+/// What a cue's target is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target<'w> {
+    Cue(&'w Cue),
+    /// A cue list or cart.
+    List(&'w CueList),
+}
+
+impl<'w> Target<'w> {
+    /// What `id` names, `cue_of` finding a cue: the cue, else the list or cart.
+    pub(crate) fn named(
+        id: CueId,
+        cue_of: impl FnOnce(CueId) -> Option<&'w Cue>,
+        lists: &'w [CueList],
+    ) -> Option<Self> {
+        let list = || lists.iter().find(|l| l.id.as_target() == id);
+        cue_of(id).map(Self::Cue).or_else(|| list().map(Self::List))
+    }
+
+    /// The id a cue's target holds for it.
+    pub fn id(self) -> CueId {
+        match self {
+            Self::Cue(cue) => cue.id,
+            Self::List(list) => list.id.as_target(),
+        }
+    }
+
+    pub fn number(self) -> Option<&'w str> {
+        match self {
+            Self::Cue(cue) => cue.number.as_deref(),
+            Self::List(list) => list.number.as_deref(),
+        }
+    }
+
+    /// The cue; `None` for a list or cart.
+    pub fn cue(self) -> Option<&'w Cue> {
+        match self {
+            Self::Cue(cue) => Some(cue),
+            Self::List(_) => None,
+        }
+    }
+
+    /// Whether a Fade of it is one of the cues inside it: relative, and of their sound alone (a
+    /// list is faded as a Group is).
+    pub fn holds_cues(self) -> bool {
+        match self {
+            Self::Cue(cue) => matches!(cue.kind, crate::cue::CueKind::Group { .. }),
+            Self::List(_) => true,
+        }
+    }
+}
+
+impl CueListId {
+    /// The list as a cue's target holds it: targets are ids of cues, and one may be a list's.
+    pub fn as_target(self) -> CueId {
+        CueId(self.0)
     }
 }
 

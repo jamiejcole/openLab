@@ -233,10 +233,10 @@ impl Outbox {
         let Some(message) = with_id(message, RequestId(ticket)) else {
             return Err((asked, GuestRefusal::HostOnly.into()));
         };
-        // Written again it would no longer show, and the show computer would take the rest of
-        // the effects for all there is.
+        // Written again, damaged effects would no longer show, and the show computer would take the
+        // rest of them for all there is; no number that is not finite is sent.
         if let ClientMessage::Command { command, .. } = &message
-            && let Some(e) = command.damaged_effects()
+            && let Some(e) = command.damaged_values()
         {
             let error = ErrorBody::new(ErrorCode::CommandRefused, e.to_string());
             return Err((asked, error));

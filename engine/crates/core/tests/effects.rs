@@ -201,6 +201,16 @@ fn the_catalogue_lists_every_kind_with_its_ranges_and_defaults() {
             "shutter top 0.0..1.0 none 0.0",
             "shutter bottom 0.0..1.0 none 0.0",
             "shutter softness 0.0..1.0 none 0.0",
+            "blur shape [0.0,1.0,2.0] none 2.0",
+            "blur radius 0.0..400.0 none 10.0",
+            "sharpen amount 0.0..2.0 none 0.4",
+            "sharpen radius 0.0..100.0 none 2.5",
+            "bloom intensity 0.0..1.0 none 0.5",
+            "bloom radius 0.0..100.0 none 10.0",
+            "shadow distance 0.0..400.0 none 10.0",
+            "shadow angle -360.0..360.0 degrees -45.0",
+            "shadow blur 0.0..400.0 none 10.0",
+            "shadow opacity 0.0..1.0 none 0.5",
         ]
         .map(str::to_owned),
     );
@@ -665,7 +675,7 @@ fn damaged_effects_are_known_before_a_command_is_passed_on() {
     };
     let bad = commands(&damaged);
     for command in commands(&Effects::default) {
-        assert_eq!(command.damaged_effects(), None, "{command:?}");
+        assert_eq!(command.damaged_values(), None, "{command:?}");
     }
     for command in bad {
         let batch = Command::Transaction {
@@ -675,7 +685,7 @@ fn damaged_effects_are_known_before_a_command_is_passed_on() {
             ],
         };
         for command in [command, batch] {
-            let said = command.damaged_effects().expect("known").to_string();
+            let said = command.damaged_values().expect("known").to_string();
             assert!(said.contains("its effects are not valid"), "{said}");
             let refusal = ws.clone().apply(command.clone()).unwrap_err().to_string();
             assert_eq!(said, refusal, "{command:?}");
@@ -706,7 +716,7 @@ fn damaged_effects_are_known_before_a_command_is_passed_on() {
             property: property(),
         },
     ] {
-        assert!(command.damaged_effects().is_some_and(|e| refused(&e)));
+        assert!(command.damaged_values().is_some_and(|e| refused(&e)));
     }
 }
 

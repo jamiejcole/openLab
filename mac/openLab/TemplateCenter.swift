@@ -121,7 +121,10 @@ final class TemplateCenter {
         window.center()
         window.makeKeyAndOrderFront(nil)
     }
-    var presentSheet: @MainActor (NSWindow, NSWindow) -> Void = { StandBack.beginSheet($0, on: $1) }
+    /// Puts a sheet on a window; the last is told when it goes, or never comes up, with that window.
+    var presentSheet: @MainActor (NSWindow, NSWindow, @escaping @MainActor () -> Void) -> Void = {
+        StandBack.beginSheet($0, on: $1, cancelled: $2)
+    }
     var presentAlert:
         @MainActor (NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void =
             { StandBack.beginSheet($0, for: $1, completion: $2) }
@@ -251,7 +254,11 @@ final class TemplateCenter {
         controller.onSave = { [weak self] name in Task { await self?.save(name, replace: false) } }
         controller.onCancel = { [weak self] in self?.closeSaver() }
         controller.show(listing, available: available, busy: busy)
-        if let sheet = controller.window { presentSheet(sheet, parent) }
+        if let sheet = controller.window {
+            presentSheet(sheet, parent) { [weak self, weak controller] in
+                if let self, saver === controller { closeSaver() }
+            }
+        }
         Task { await self.refresh() }
     }
 

@@ -129,6 +129,7 @@ The Start column is for option `Nothing`; other options replace `TriggerIgnored`
 - Order: the second trigger, if not `Nothing` and a cue of the list is active and not paused (then only `HardStopAndRestart` goes on); it ends effects as a group's does: a stop lets them ring, a hard stop or panic also silences what cues of the list that have ended still sound, and only ringing is not running; a disarmed list stops here; double-GO (`list_double_go`: GOs on and starts of this list only, `Playhead::last_go`);
   a cart loads and ends here; fade and stop others (the other lists; only when `go_plays`: some cue of the GO's sequence is armed, unbroken and starts); the GO; duck others (as fade and stop; `list_ducks`, every other list, until no cue of the list is active, looked at at the end of each call).
 - `Input::ListTriggerReleased`: the option on the list's active cues, paused ones too, when `second_trigger_on_release` is on.
+- A Start cue aimed at the list goes the same way (`list_go` with the cue): `kinds.md`, "Aimed at a cue list or cart".
 - One event does one thing to a cue (`event.rs`): between `EventBegins` and `EventEnds` the engine notes each cue started, or stopped by a list's second trigger, and the binary passes over those (`event_touched`), lists before cues. Fade and stop others of a list spares them too.
 - `playhead_move(list)` says who moved a playhead in the last call: the operator, a GoTo cue (of which list), or nobody (a list's own start, Reset All, an edit, a first report). The binary's active list goes by it.
 
@@ -171,6 +172,7 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 - `CuePassLengths { lengths }`: one pass of each Audio or Video cue's trimmed range (every slice once), sent like `CueLengths`. Only a Load cue's negative time uses it, for a target that loops forever (one pass is its end, QLab 5.6.5 measured).
 
 ## Contract the binary must meet
+- `SetListArmed { list, armed }` is applied as `SetArmed` is.
 - `SetArmed { cue, armed }` is applied to the model (runtime change, not an undo step) before the next `handle`; the engine honours its override only for the call that made it.
 - Signal every workspace change with `model_changed()` / `model_changed_cues(&footprint)` before the next `handle` (`broken-and-edits.md`).
 - A voice paused by stop-and-restart must restart with the Fade levels the engine reports (`fade_ramps(cue, at)` on the resume sample): start with each `value`, then `Ramp { gain: to, frames: end - at, curve }` for each still moving.

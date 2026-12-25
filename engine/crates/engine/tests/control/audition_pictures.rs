@@ -23,7 +23,8 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::stage_link::{
-    EffectsState, FileId, FromStage, LINK_VERSION, ToStage, decode_to_stage, encode,
+    Crowd, EffectsState, FileId, FromStage, LINK_VERSION, LinkLevel, ToStage, decode_to_stage,
+    encode,
 };
 use openlab_core::{
     AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue,
@@ -31,7 +32,7 @@ use openlab_core::{
     Workspace, WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{Control, ControlConfig, DocSource};
+use openlab_engine::control::{Control, ControlConfig, DocSource, Inbox, reply_channel};
 use openlab_engine::stage::{StageHostConfig, WriterGate};
 use serde_json::json;
 use uuid::Uuid;
@@ -50,12 +51,18 @@ struct Host {
 
 impl Host {
     fn new() -> Self {
+        Self::with_memory(Some(8 << 30))
+    }
+
+    /// One that may use so much graphics memory.
+    fn with_memory(memory: Option<u64>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let hello = line(&FromStage::Hello {
             version: LINK_VERSION,
             pid: 7,
             video: true,
             effects: true,
+            memory,
         });
         // It has built what draws effects.
         let built = line(&FromStage::EffectsStatus {
@@ -63,7 +70,7 @@ impl Host {
             state: EffectsState::Drawn,
             reason: None,
         });
-        std::fs::write(dir.path().join("hello_of_7"), hello + &built).unwrap();
+        std::fs::write(dir.path().join("hello"), hello + &built).unwrap();
         std::fs::write(dir.path().join("say"), "").unwrap();
         Self {
             gate: WriterGate::default(),
@@ -74,13 +81,9 @@ impl Host {
     }
 
     fn config(&self) -> StageHostConfig {
-        // Each says its own pid, so a test sees that another is up. On Windows `$$` is the
-        // shell's own count, not the system's pid, which stands under it in `/proc`.
-        let me = r#"me=$$; [ -r "/proc/$$/winpid" ] && read -r me < "/proc/$$/winpid""#;
-        let own = r#"sed "s/\"pid\":7/\"pid\":$me/" "$1/hello_of_7" > "$1/hello""#;
         // While `holds` is there, it says of no picture that it is open.
         let host = HOST.replacen("printf", "[ -e \"$1/holds\" ] || printf", 1);
-        let script = format!("{me}\necho \"$me\" >> \"$1/pids\"\n{own}\n{host}");
+        let script = host.replacen("while", "echo \"$me\" >> \"$1/pids\"\nwhile", 1);
         let mut host = StageHostConfig::new(shell());
         host.args = ["-c", &script, "sh", self.dir.path().to_str().unwrap()]
             .map(str::to_owned)
@@ -108,6 +111,7 @@ impl Host {
                         | ToStage::Ping { .. }
                         | ToStage::Clock { .. }
                         | ToStage::App { .. }
+                        | ToStage::Auditions { .. }
                         | ToStage::TestCard { .. }
                 ) && !matches!(m, ToStage::Unload { picture } if *picture >= MARKER)
             })
@@ -243,7 +247,10 @@ impl Rig {
 
     /// With `trial` for the auditions.
     fn beside(cues: Vec<Cue>, video: AuditionVideo, trial: Host) -> Self {
-        let show = Host::new();
+        Self::on(cues, video, Host::new(), trial)
+    }
+
+    fn on(cues: Vec<Cue>, video: AuditionVideo, show: Host, trial: Host) -> Self {
         let shown = |c: &&Cue| match &c.kind {
             CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => stage.is_some(),
             _ => false,
@@ -331,9 +338,47 @@ impl Rig {
     }
 
     fn windows(&mut self, open: bool) -> Outcome {
+        self.windows_of(open, false)
+    }
+
+    fn windows_of(&mut self, open: bool, every: bool) -> Outcome {
         let id = self.s.request_id();
-        let request = Request::SetAuditionWindows { open };
+        let request = Request::SetAuditionWindows { open, every };
         result(&self.s.send(ClientMessage::Request { id, request }))
+    }
+
+    fn always(&mut self, on: bool) {
+        let id = self.s.request_id();
+        let request = Request::SetAlwaysAudition { on };
+        let done = result(&self.s.send(ClientMessage::Request { id, request }));
+        assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+    }
+
+    fn audition_go(&mut self) {
+        let (list, audition) = (list_id(), true);
+        self.act(TransportAction::Go { list, audition });
+    }
+
+    /// Waits until the picture of one cue stands by for an audition, and says which file it is.
+    fn standing_by(&mut self) -> String {
+        assert!(self.s.wait_for(|c| c.audition_pictures_primed() == (1, 1)));
+        self.written();
+        let sent = self.trial.sent();
+        let is_up = |id: &u64| {
+            !(sent.iter()).any(|m| matches!(m, ToStage::Unload { picture } if picture == id))
+        };
+        (sent.iter().rev())
+            .find_map(|m| match m {
+                ToStage::Load { picture, file, .. } if is_up(picture) => Some(file.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// Some wakes later still no picture stands by for an audition.
+    fn none_stands_by(&mut self) {
+        self.s.run(8 * BLOCK);
+        assert_eq!(self.s.control().audition_pictures_primed(), (0, 0));
     }
 
     /// The stage host of the auditions says `text`.
@@ -378,6 +423,13 @@ impl Rig {
         self.s.control_mut().hang_stage_host();
         let next = |c: &Control| c.stage_host_pid().is_some_and(|pid| Some(pid) != was);
         assert!(self.s.wait_for(next));
+    }
+
+    /// The show's stage host answers again (the next one: what `holds` kept back is not said).
+    fn lose_show_quietly(&mut self, holds: &Path) {
+        std::fs::remove_file(holds).unwrap();
+        self.lose_show();
+        self.quiet();
     }
 
     /// Runs until nothing is opening ahead for the show, or left to.
@@ -622,6 +674,10 @@ fn a_closed_window_stops_nothing_and_opens_again() {
         rig.trial.sent().iter().any(raised),
         "one open comes forward"
     );
+    // As OSC asks for them: those of every stage, though one alone was auditioned on.
+    assert!(matches!(rig.windows_of(true, true), Outcome::Ok(_)));
+    rig.written();
+    assert_eq!(rig.trial.windows(), ["Front", "Back"]);
     let gone = |m: &ToStage| matches!(m, ToStage::Unload { .. } | ToStage::Stop { .. });
     assert!(!rig.trial.sent().iter().any(gone));
 }
@@ -836,6 +892,61 @@ fn panic_stop_all_and_pause_all_reach_the_pictures_of_auditions() {
     }
 }
 
+/// A stop of everything takes the pictures there are from sight as it arrives, in the show and in
+/// auditions, over a panic's fade or at once; they go in its turn, with the one started before it. A
+/// second Escape behind the first cuts.
+#[test]
+fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
+    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    for (stops, fades) in [
+        (vec![Panic], vec![800]),
+        (vec![Panic, Panic], vec![800, 0]),
+        (vec![StopAll], vec![0]),
+        (vec![HardStopAll], vec![0]),
+        (vec![ResetAll, Panic], vec![0]),
+    ] {
+        let mut rig = Rig::window(vec![text(1), text(2), text(3)]);
+        start(&mut rig.s, 1);
+        rig.audition_in_window(2);
+        let begin = TransportAction::Start {
+            cue: id(3),
+            audition: false,
+        };
+        let doc = Some(rig.s.control().doc_ids()[0]);
+        rig.s.arrive_together(
+            std::iter::once(&begin)
+                .chain(&stops)
+                .map(|action| Inbox::Conn {
+                    doc,
+                    message: ClientMessage::Transport {
+                        id: openlab_core::protocol::RequestId(0),
+                        action: action.clone(),
+                    },
+                    reply: reply_channel().0,
+                })
+                .collect(),
+        );
+        rig.s.run(BLOCK);
+        rig.written();
+        for host in [&rig.show, &rig.trial] {
+            let first = host.plays()[0].0;
+            let sent = host.sent();
+            let hushes: Vec<_> = (sent.iter())
+                .filter_map(|m| match m {
+                    ToStage::Hush { picture, fade, .. } => Some((*picture, *fade)),
+                    _ => None,
+                })
+                .collect();
+            let want: Vec<_> = fades.iter().map(|fade| (first, *fade)).collect();
+            assert_eq!(hushes, want, "{stops:?}");
+            let last = |f: &dyn Fn(&ToStage) -> bool| sent.iter().rposition(f).unwrap();
+            let hush = last(&|m| matches!(m, ToStage::Hush { .. }));
+            let stop = last(&|m| matches!(m, ToStage::Stop { picture, .. } if *picture == first));
+            assert!(hush < stop, "{stops:?}: {sent:?}");
+        }
+    }
+}
+
 /// The stage host of the auditions ends with the engine, with the last workspace that auditioned
 /// on it, and when it was not used for long; none is left behind.
 #[test]
@@ -957,7 +1068,10 @@ fn without_a_stage_host_program_an_audition_in_a_window_says_so() {
         assert!(first_nonzero(&s.channel(PHONES)).is_some(), "{missing}");
         assert!(first_nonzero(&s.channel(HOUSE)).is_none());
         let sent = s.request_id();
-        let request = Request::SetAuditionWindows { open: true };
+        let request = Request::SetAuditionWindows {
+            open: true,
+            every: false,
+        };
         let answer = result(&s.send(ClientMessage::Request { id: sent, request }));
         if missing {
             let Outcome::Error(e) = answer else {
@@ -1284,8 +1398,9 @@ fn an_audition_host_with_no_video_refuses_auditions() {
         pid: 7,
         video: false,
         effects: false,
+        memory: Some(8 << 30),
     });
-    std::fs::write(trial.dir.path().join("hello_of_7"), hello).unwrap();
+    std::fs::write(trial.dir.path().join("hello"), hello).unwrap();
     let mut rig = Rig::beside(vec![text(1), text(2)], AuditionVideo::Window, trial);
     rig.s.wait_for_pictures(false);
     let late = movie();
@@ -1366,7 +1481,7 @@ fn effects_reports_of_auditions_have_their_own_words_and_budget() {
             reason: None,
         })
     };
-    let (out, drawn) = (EffectsState::Overloaded, EffectsState::Drawn);
+    let (out, drawn) = (EffectsState::Unavailable, EffectsState::Drawn);
     let closed = line(&FromStage::MonitorClosed { stage: stage_id() });
     rig.trial_says(format!("{}{closed}", (say(out) + &say(drawn)).repeat(20)));
     assert!(rig.s.wait_for(|c| !c.audition_window_open(stage_id())));
@@ -1380,7 +1495,7 @@ fn effects_reports_of_auditions_have_their_own_words_and_budget() {
             .filter(|m| m.contains("video effects"))
             .collect()
     };
-    let shows = |l: &String| l.starts_with("a display skips frames");
+    let shows = |l: &String| l.starts_with("blend modes and video effects cannot");
     assert!(
         rig.s.wait_for(|c| lines(c).iter().any(shows)),
         "{:?}",
@@ -1414,9 +1529,18 @@ fn an_auditioned_movie_replaced_as_it_opens_is_opened_again() {
     let unload = encode(&ToStage::Unload { picture }).unwrap();
     let dropped = |_: &Control| gate.written().iter().any(|l| l.trim() == unload.trim());
     assert!(rig.s.wait_for(dropped), "its sound is of another file");
-    std::fs::remove_file(&holds).unwrap();
     rig.s.settle_media();
     rig.s.run(2 * BLOCK);
+    // The second open is answered here too, once asked for: the stand-in may have read it already, and
+    // what it holds back it never says.
+    let (gate, load) = (rig.trial.gate.clone(), "\"type\":\"load\"");
+    let twice = |_: &Control| gate.written().iter().filter(|l| l.contains(load)).count() == 2;
+    assert!(rig.s.wait_for(twice), "it is opened again");
+    let (picture, _) = rig.trial.loads()[1];
+    rig.trial_says(line(&FromStage::PictureOpened {
+        picture,
+        file: None,
+    }));
     assert!(rig.auditioning(1));
     rig.act(TransportAction::Resume { cue: id(1) });
     assert!(rig.s.wait_for(|c| c.pictures_waiting() == 0));
@@ -1671,4 +1795,580 @@ fn a_stop_or_pause_as_an_auditioned_movies_sound_changes_voice_reaches_it() {
             }
         }
     }
+}
+
+fn path_of(cue: &Cue) -> String {
+    match &cue.kind {
+        CueKind::Video { media: Some(m), .. } => m.as_str().to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// With always audition on, the picture of the next cue is open before its Audition GO, which shows
+/// its first frame at once though that stage host opens nothing more; the one after it stands by
+/// next. No window opens for one standing by, and the show's stage host hears nothing of it.
+#[test]
+fn with_always_audition_the_next_picture_is_open_before_its_audition_go() {
+    let cues = vec![film(1), film(2), film(3)];
+    let files: Vec<String> = cues.iter().map(path_of).collect();
+    let mut rig = Rig::window(cues);
+    rig.none_stands_by();
+    assert!(rig.trial.pids().is_empty(), "started while it is off");
+    rig.written();
+    let before = rig.show.sent();
+    rig.always(true);
+    assert_eq!(rig.standing_by(), files[0]);
+    assert!(rig.trial.plays().is_empty() && rig.trial.windows().is_empty());
+    assert_eq!(rig.show.sent(), before);
+
+    let holds = rig.trial.dir.path().join("holds");
+    std::fs::write(&holds, "").unwrap();
+    rig.audition_go();
+    rig.s.run(2 * BLOCK);
+    assert!(rig.auditioning(1));
+    rig.written();
+    let (first, _) = rig.trial.loads()[0];
+    assert_eq!(rig.trial.plays().len(), 1, "it waited for its picture");
+    assert_eq!(rig.trial.plays()[0].0, first);
+    assert_eq!(rig.trial.windows(), ["Front"]);
+    std::fs::remove_file(holds).unwrap();
+    let mut rig = Rig::window(vec![film(1), film(2)]);
+    rig.always(true);
+    let first = rig.standing_by();
+    rig.audition_go();
+    rig.s.run(2 * BLOCK);
+    assert_ne!(rig.standing_by(), first, "the next stands by");
+}
+
+/// What stands by for an audition is let go when always audition is turned off, its cue deleted, the
+/// playhead moved, or pictures are auditioned elsewhere; the cue it is for then stands by instead.
+#[test]
+fn a_picture_standing_by_for_an_audition_is_let_go_when_it_is_not_the_next() {
+    let cues = vec![film(1), film(2), film(3)];
+    let files: Vec<String> = cues.iter().map(path_of).collect();
+    let mut rig = Rig::window(cues);
+    rig.always(true);
+    assert_eq!(rig.standing_by(), files[0]);
+    rig.act(TransportAction::PlayheadNext { list: list_id() });
+    rig.s.run(2 * BLOCK);
+    assert_eq!(rig.standing_by(), files[1]);
+    rig.command(Command::RemoveCue { id: id(2) });
+    rig.s.run(2 * BLOCK);
+    assert_eq!(rig.standing_by(), files[2]);
+    rig.set_video(AuditionVideo::Unchanged);
+    rig.none_stands_by();
+    rig.set_video(AuditionVideo::Window);
+    assert_eq!(rig.standing_by(), files[2]);
+    rig.always(false);
+    rig.none_stands_by();
+    rig.written();
+    let sent = rig.trial.sent();
+    let unloads = sent.iter().filter(|m| matches!(m, ToStage::Unload { .. }));
+    assert_eq!(unloads.count(), rig.trial.loads().len());
+}
+
+/// The show's pictures come first: while one of them opens, none stands by for an audition, and one
+/// that did is let go at once; it is opened again when the show has all it wants.
+#[test]
+fn a_picture_standing_by_for_an_audition_gives_way_to_the_shows() {
+    let mut rig = Rig::window(vec![film(1), film(2)]);
+    let holds = rig.show.dir.path().join("holds");
+    std::fs::write(&holds, "").unwrap();
+    let add = |n, index| Command::AddCue {
+        at: openlab_core::Position {
+            list: list_id(),
+            parent: None,
+            index,
+        },
+        cue: film(n),
+        auto_number: false,
+    };
+    rig.command(add(3, 2));
+    rig.s.settle_media();
+    let opening = |c: &Control| c.pictures_primed() == (3, 2);
+    assert!(rig.s.wait_for(opening));
+    rig.always(true);
+    rig.none_stands_by();
+    assert!(rig.trial.pids().is_empty());
+    // It is answered: the show rests.
+    rig.lose_show_quietly(&holds);
+    rig.standing_by();
+
+    std::fs::write(&holds, "").unwrap();
+    rig.command(add(4, 3));
+    rig.s.settle_media();
+    let opening = |c: &Control| c.pictures_primed() == (4, 3);
+    assert!(rig.s.wait_for(opening));
+    rig.none_stands_by();
+    rig.lose_show_quietly(&holds);
+    rig.standing_by();
+}
+
+/// With little graphics memory, or none that anyone can tell of, no picture stands by for an
+/// audition; one is auditioned all the same.
+#[test]
+fn with_little_graphics_memory_no_picture_stands_by_for_an_audition() {
+    for memory in [None, Some(32 << 20)] {
+        let (show, trial) = (Host::with_memory(memory), Host::new());
+        let mut rig = Rig::on(vec![text(1), text(2)], AuditionVideo::Window, show, trial);
+        rig.always(true);
+        rig.none_stands_by();
+        assert!(rig.trial.pids().is_empty(), "{memory:?}");
+        rig.audition_in_window(1);
+        assert_eq!(rig.trial.plays().len(), 1);
+    }
+    // Room for the small movies, until a text of the show is up: what stands by goes.
+    let show = Host::with_memory(Some(60 << 20));
+    let cues = vec![film(1), text(2), film(3)];
+    let mut rig = Rig::on(cues, AuditionVideo::Window, show, Host::new());
+    rig.none_stands_by();
+    rig.always(true);
+    rig.none_stands_by();
+    rig.command(Command::RemoveCue { id: id(2) });
+    rig.standing_by();
+    let list = list_id();
+    let (index, parent, auto_number) = (2, None, false);
+    let at = openlab_core::Position {
+        list,
+        parent,
+        index,
+    };
+    rig.command(Command::AddCue {
+        at,
+        cue: text(4),
+        auto_number,
+    });
+    rig.quiet();
+    rig.none_stands_by();
+}
+
+/// A crash of the auditions' stage host with a picture standing by there costs the show nothing: it
+/// is told nothing, and the picture is opened on the next one. One that was opening is not opened
+/// ahead again, and the next cue's stands by no more than it would.
+#[test]
+fn a_crash_with_a_picture_standing_by_for_an_audition_costs_the_show_nothing() {
+    let cues = vec![film(1), film(2)];
+    let files: Vec<String> = cues.iter().map(path_of).collect();
+    let mut rig = Rig::window(cues);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    rig.quiet();
+    rig.always(true);
+    assert_eq!(rig.standing_by(), files[1]);
+    let before = rig.show.sent();
+    rig.lose_trial(false);
+    assert_eq!(rig.standing_by(), files[1]);
+    let holds = rig.trial.dir.path().join("holds");
+    std::fs::write(&holds, "").unwrap();
+    rig.always(false);
+    rig.none_stands_by();
+    rig.always(true);
+    assert!(rig.s.wait_for(|c| c.audition_pictures_primed() == (1, 0)));
+    rig.lose_trial(false);
+    rig.none_stands_by();
+    rig.written();
+    assert_eq!(rig.show.sent(), before);
+    assert_eq!(rig.show.pids().len(), 1);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.s.control().picture_trials(), 0);
+    assert!(rig.s.control().engine().broken_cues().is_empty());
+}
+
+/// Text cue `n`, seen with an effect that a graphics card that cannot keep up costs it.
+fn blurred_text(n: u128) -> Cue {
+    let list = json!([{ "id": Uuid::from_u128(n), "kind": "blur", "on": true }]);
+    let picture_effects = serde_json::from_value(list).unwrap();
+    let look = PictureLook {
+        picture_effects,
+        ..PictureLook::default()
+    };
+    text_cue(n, look)
+}
+
+impl Rig {
+    /// The app's `stop` arrives behind another message, and both have their turn.
+    fn hush_behind_another(&mut self, stop: TransportAction) {
+        let doc = Some(self.s.control().doc_ids()[0]);
+        let list = list_id();
+        let messages = [
+            TransportAction::PlayheadNext { list },
+            TransportAction::PlayheadPrevious { list },
+            stop,
+        ];
+        let arrive = messages.map(|action| Inbox::Conn {
+            doc,
+            message: ClientMessage::Transport {
+                id: openlab_core::protocol::RequestId(0),
+                action,
+            },
+            reply: reply_channel().0,
+        });
+        self.s.arrive_together(arrive.into());
+        self.s.run(BLOCK);
+        self.written();
+    }
+
+    /// The stage host of the auditions, or the show's, says that the graphics card cannot keep up
+    /// with the last picture it was played; waits until the operator is told of `cues` in all.
+    fn overload(&mut self, audition: bool, cues: usize) {
+        self.written();
+        let host = if audition { &self.trial } else { &self.show };
+        let (picture, _) = *host.plays().last().unwrap();
+        let text = line(&FromStage::EffectsStatus {
+            picture: Some(picture),
+            state: EffectsState::Overloaded,
+            reason: None,
+        });
+        if audition {
+            self.trial_says(text);
+        } else {
+            std::fs::write(self.show.dir.path().join("say"), text).unwrap();
+            let (stage, frame) = (stage_id(), 1);
+            let say = ToStage::TestCard { stage, frame };
+            self.s.control().send_stage_picture(say);
+        }
+        let told = |c: &Control| {
+            let log = c.show_log().tail(200);
+            let of = |m: &str| m.contains("the graphics card cannot keep up");
+            log.iter().filter(|e| of(&e.message)).count() == cues
+        };
+        assert!(self.s.wait_for(told));
+    }
+}
+
+impl Rig {
+    /// The show's stage host says that the graphics card cannot keep up with auditions drawn; what
+    /// the engine has either stage host do for it.
+    fn crowd(&mut self, crowd: Crowd) {
+        self.markers += 1;
+        let message = format!("said {}", self.markers);
+        let level = LinkLevel::Info;
+        let said = FromStage::Log {
+            level,
+            message: message.clone(),
+        };
+        let text = line(&FromStage::Crowded { crowd }) + &line(&said);
+        std::fs::write(self.show.dir.path().join("say"), text).unwrap();
+        let (stage, frame) = (stage_id(), 1);
+        let say = ToStage::TestCard { stage, frame };
+        self.s.control().send_stage_picture(say);
+        let heard = |c: &Control| {
+            let log = c.show_log().tail(200);
+            log.iter().any(|e| e.message.ends_with(&message))
+        };
+        assert!(self.s.wait_for(heard));
+        self.s.run(2 * BLOCK);
+        self.written();
+    }
+
+    /// What the show's stage host was last told of auditions beside it.
+    fn told_beside(&self) -> Option<bool> {
+        let of = |l: &String| match decode_to_stage(l.as_bytes()).unwrap() {
+            ToStage::Auditions { beside } => Some(beside),
+            _ => None,
+        };
+        self.show.gate.written().iter().rev().find_map(of)
+    }
+}
+
+/// How a stage host was told to draw auditions at less cost, in order: a picture without its costly
+/// effects, or the windows slower or as ever.
+fn eased(host: &Host) -> Vec<String> {
+    (host.sent().iter())
+        .filter_map(|m| match m {
+            ToStage::ShedEffects { picture } => Some(format!("picture {picture}")),
+            ToStage::MonitorRate { slow } => Some(format!("slow {slow}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Too much for the graphics card, an audition in a window gives way step by step: its blur, how
+/// often its window is drawn, and only if that goes on the audition itself, with a notice that
+/// names it. Nothing it would have started comes later, one that only sounds and the show go on,
+/// and what the show's stage host has of the show stays as it was. The next Audition GO is taken
+/// and goes through the same.
+#[test]
+fn an_audition_in_a_window_gives_way_to_the_show_step_by_step() {
+    let tone = wav(&[0.5; 90_000]);
+    let mut waits = text(4);
+    waits.pre_wait = 0.5;
+    waits.continue_mode = ContinueMode::AutoContinue;
+    let mut first = blurred_text(2);
+    first.continue_mode = ContinueMode::AutoContinue;
+    let cues = vec![blurred_text(1), first, waits, text(5), audio(6, &tone, 0)];
+    let mut rig = Rig::window(cues);
+    start(&mut rig.s, 1);
+    rig.s.run(2 * BLOCK);
+    rig.quiet();
+    rig.audition(6);
+    rig.s.run(2 * BLOCK);
+    assert_ne!(rig.told_beside(), Some(true));
+    rig.written();
+    let before = rig.show.sent();
+    for round in 1..=2 {
+        rig.audition_in_window(2);
+        assert_eq!(rig.told_beside(), Some(true));
+        assert!(rig.auditioning(4), "it waits");
+        rig.notices();
+        let (picture, _) = *rig.trial.plays().last().unwrap();
+        let steps = [format!("picture {picture}"), "slow true".to_owned()];
+        let was = eased(&rig.trial);
+        let new = |rig: &Rig| eased(&rig.trial)[was.len()..].to_vec();
+        rig.crowd(Crowd::Short);
+        assert_eq!(new(&rig), steps[..1]);
+        assert_eq!(rig.notices(), ["video_effects_overloaded"]);
+        rig.crowd(Crowd::Short);
+        assert_eq!(new(&rig), steps);
+        rig.crowd(Crowd::Short);
+        assert_eq!(new(&rig), steps, "nothing left but to end");
+        assert!(rig.auditioning(2) && rig.auditioning(4));
+
+        rig.crowd(Crowd::Long);
+        let told: Vec<_> = warnings(&rig.s.take_outbound())
+            .into_iter()
+            .filter_map(|w| match w {
+                WireWarning::Notice { code, cue, .. } => Some((code, cue)),
+                _ => None,
+            })
+            .collect();
+        let of = |n| ("audition_overloaded".to_owned(), Some(id(n)));
+        assert_eq!(told, [of(2), of(4)], "round {round}");
+        assert_eq!(new(&rig).last().unwrap(), "slow false");
+        assert_eq!(rig.told_beside(), Some(false));
+        assert_eq!(rig.s.control().audition_pictures(), 0);
+        let plays = rig.trial.plays().len();
+        rig.s.run(9000);
+        rig.written();
+        assert_eq!(rig.trial.plays().len(), plays, "started later");
+        assert!(!rig.auditioning(2) && !rig.auditioning(4) && !rig.auditioning(5));
+    }
+    assert!(rig.auditioning(6), "it is only heard");
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.show.sent(), before);
+    // Said once more, late: nothing is left to give way.
+    rig.crowd(Crowd::Long);
+    assert_eq!(rig.notices(), Vec::<String>::new());
+}
+
+/// The same on the show's own stage, and at once for a display that shows nothing new. A cue of
+/// the show there keeps all it has.
+#[test]
+fn an_audition_on_the_shows_stage_gives_way_to_the_show() {
+    for starved in [false, true] {
+        let mut rig = Rig::new(
+            vec![blurred_text(1), blurred_text(2)],
+            AuditionVideo::Unchanged,
+        );
+        start(&mut rig.s, 1);
+        rig.s.run(2 * BLOCK);
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        rig.notices();
+        let [(show, _), (tried, _)] = rig.show.plays()[..] else {
+            panic!("{:?}", rig.show.plays());
+        };
+        if starved {
+            rig.crowd(Crowd::Starved);
+        } else {
+            rig.crowd(Crowd::Long);
+            assert_eq!(eased(&rig.show), [format!("picture {tried}")]);
+            assert_eq!(rig.notices(), ["video_effects_overloaded"]);
+            assert!(rig.auditioning(2));
+            rig.crowd(Crowd::Long);
+        }
+        assert_eq!(rig.notices(), ["audition_overloaded"]);
+        assert!(!rig.auditioning(2));
+        assert_eq!(rig.state(1), CueState::Running);
+        let gone = |m: &ToStage, p| matches!(m, ToStage::Stop { picture, .. } | ToStage::Unload { picture } if *picture == p);
+        let sent = rig.show.sent();
+        assert!(sent.iter().any(|m| gone(m, tried)));
+        assert!(!sent.iter().any(|m| gone(m, show)));
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        assert!(rig.auditioning(2), "it is taken again");
+    }
+}
+
+/// An auditioned cue edited to have no stage is drawn where it was, so it gives way as ever.
+#[test]
+fn an_audition_whose_cue_lost_its_stage_gives_way_to_the_show() {
+    for (video, crowd) in [
+        (AuditionVideo::Window, Crowd::Long),
+        (AuditionVideo::Unchanged, Crowd::Starved),
+    ] {
+        let mut rig = Rig::new(vec![text(1), text(2)], video);
+        start(&mut rig.s, 1);
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        let property = CueProperty::Stage { value: None };
+        rig.command(Command::SetCueProperty {
+            id: id(2),
+            property,
+        });
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        assert!(rig.auditioning(2));
+        rig.notices();
+        for _ in 0..2 {
+            rig.crowd(crowd);
+        }
+        assert!(!rig.auditioning(2), "{video:?}");
+        assert_eq!(rig.notices(), ["audition_overloaded"]);
+        assert_ne!(rig.told_beside(), Some(true));
+        assert_eq!(rig.state(1), CueState::Running);
+    }
+}
+
+/// An audition whose window the operator closed is not drawn: it is no reason, and plays on.
+#[test]
+fn an_audition_nobody_sees_does_not_give_way() {
+    let mut rig = Rig::window(vec![blurred_text(1), blurred_text(2)]);
+    start(&mut rig.s, 1);
+    rig.audition_in_window(2);
+    rig.close_window(stage_id());
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.told_beside(), Some(false));
+    rig.crowd(Crowd::Starved);
+    assert!(rig.auditioning(2));
+    assert_eq!(eased(&rig.trial), Vec::<String>::new());
+}
+
+/// A stage host of the show that starts while an audition is in a window is told so.
+#[test]
+fn the_shows_next_stage_host_knows_of_the_auditions_beside_it() {
+    let mut rig = Rig::window(vec![text(1), text(2)]);
+    start(&mut rig.s, 1);
+    rig.audition_in_window(2);
+    let told = |rig: &Rig| {
+        let written = rig.show.gate.written();
+        written
+            .iter()
+            .filter(|l| l.contains("\"beside\":true"))
+            .count()
+    };
+    assert_eq!(told(&rig), 1);
+    rig.lose_show();
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(told(&rig), 2);
+}
+
+/// Of each picture loaded, whether it was to go without what a card that cannot keep up costs it.
+fn sheds(host: &Host) -> Vec<bool> {
+    (host.sent().iter())
+        .filter_map(|m| match m {
+            ToStage::Load { shed, .. } => Some(*shed),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A graphics card that cannot keep up costs the cue it is said of its effects, in the show or
+/// auditioned, and no other: the picture standing by for the next audition stays, has its effects
+/// when its GO comes, and the other side's stage host hears nothing of it.
+#[test]
+fn an_overload_costs_nothing_on_the_other_side_nor_to_what_stands_by() {
+    let mut rig = Rig::window((1..=3).map(blurred_text).collect());
+    start(&mut rig.s, 3);
+    rig.s.run(2 * BLOCK);
+    rig.quiet();
+    rig.always(true);
+    rig.standing_by();
+    let before = rig.trial.sent();
+    rig.overload(false, 1);
+    rig.standing_by();
+    assert_eq!(rig.trial.sent(), before);
+
+    rig.audition_go();
+    rig.s.run(2 * BLOCK);
+    assert!(rig.auditioning(1));
+    rig.standing_by();
+    rig.quiet();
+    rig.written();
+    let show = rig.show.sent();
+    rig.overload(true, 2);
+    rig.audition_go();
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.trial.plays().len(), 2);
+    assert_eq!(sheds(&rig.trial), [false; 2]);
+    // The cue standing by for the show may be another now; what plays there is as it was.
+    let (playing, _) = rig.show.plays()[0];
+    let of_it = |m: &&ToStage| format!("{m:?}").contains(&format!("picture: {playing},"));
+    let sent = rig.show.sent();
+    assert_eq!(
+        sent.iter().filter(of_it).count(),
+        show.iter().filter(of_it).count()
+    );
+    assert_eq!(rig.state(3), CueState::Running);
+}
+
+/// A stop of everything heard as it arrives takes the auditioned picture from sight and leaves the
+/// one standing by, which is seen at the next Audition GO.
+#[test]
+fn a_hushed_stop_leaves_the_picture_standing_by_for_an_audition() {
+    let mut rig = Rig::window(vec![film(1), film(2)]);
+    rig.always(true);
+    rig.standing_by();
+    rig.audition_go();
+    rig.s.run(2 * BLOCK);
+    let next = rig.standing_by();
+    rig.hush_behind_another(TransportAction::StopAll);
+    let (first, _) = rig.trial.plays()[0];
+    let hushed = |rig: &Rig| -> Vec<u64> {
+        let of = |m: &ToStage| match m {
+            ToStage::Hush { picture, .. } => Some(*picture),
+            _ => None,
+        };
+        rig.trial.sent().iter().filter_map(of).collect()
+    };
+    assert_eq!(hushed(&rig), [first]);
+    assert!(!rig.auditioning(1));
+    assert_eq!(rig.standing_by(), next);
+
+    let loads = rig.trial.loads().len();
+    rig.audition_go();
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert!(rig.auditioning(2));
+    assert_eq!(rig.trial.plays().len(), 2);
+    assert_eq!(rig.trial.loads().len(), loads, "it was open already");
+    assert_eq!(hushed(&rig), [first]);
+}
+
+/// A stage host started while a panic takes a picture out whose effects were left out gets it
+/// without them, and out of sight before anything could show it anew.
+#[test]
+fn a_new_stage_host_gets_a_hushed_picture_without_the_effects_it_lost() {
+    let mut rig = Rig::window(vec![blurred_text(1)]);
+    let setting = WorkspaceSetting::PanicDuration { value: 60.0 };
+    rig.command(Command::SetWorkspaceSetting { setting });
+    start(&mut rig.s, 1);
+    rig.s.run(2 * BLOCK);
+    rig.overload(false, 1);
+    rig.hush_behind_another(TransportAction::Panic);
+    let before = rig.show.sent().len();
+    rig.lose_show();
+    rig.quiet();
+    rig.written();
+    let sent = rig.show.sent().split_off(before);
+    let (picture, _) = rig.show.plays()[0];
+    let of_it: Vec<&str> = (sent.iter())
+        .filter_map(|m| match m {
+            ToStage::Load {
+                picture: p, shed, ..
+            } if *p == picture => {
+                assert!(*shed, "with its effects");
+                Some("load")
+            }
+            ToStage::Play { picture: p, .. } if *p == picture => Some("play"),
+            ToStage::Hush { picture: p, .. } if *p == picture => Some("hush"),
+            ToStage::Stop { picture: p, .. } if *p == picture => Some("stop"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(of_it, ["load", "play", "hush", "stop"]);
 }

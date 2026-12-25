@@ -624,6 +624,7 @@ fn a_slow_walk_holds_up_no_open_or_scan_and_applies_when_it_returns() {
         Request::Open {
             path: nowhere,
             recovery: None,
+            standby: None,
         },
     );
     match tick_until_answer(&mut r, &mut open) {

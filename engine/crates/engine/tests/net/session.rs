@@ -209,6 +209,7 @@ impl Show {
                     reply_port,
                     // The sessions repeat the same read as a barrier.
                     duplicate_window: Duration::ZERO,
+                    max_input_age: crate::osc::NEVER_TOO_OLD,
                     ..OscConfig::default()
                 }),
                 ..ServerConfig::default()
@@ -749,6 +750,7 @@ async fn a_full_show_session_over_the_websocket() {
     let open = Request::Open {
         path: saved.clone(),
         recovery: None,
+        standby: None,
     };
     match app
         .call(
@@ -1243,6 +1245,7 @@ pub(crate) async fn open_show(app: &mut App, id: u64, show: &std::path::Path) ->
                 Request::Open {
                     path: show.to_string_lossy().into_owned(),
                     recovery: None,
+                    standby: None,
                 },
             ),
         )

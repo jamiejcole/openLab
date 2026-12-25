@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DocId, MAX_CLIENT_FRAME_BYTES, MAX_HELLO_FRAME_BYTES, ProtocolError, RequestId, decode, encode,
-    encode_pretty, non_negative,
+    DocId, MAX_CLIENT_FRAME_BYTES, MAX_HELLO_FRAME_BYTES, PlayheadEntry, ProtocolError, RequestId,
+    decode, encode, encode_pretty, non_negative,
 };
 use crate::command::Command;
 use crate::cue::{FadeSpec, Modifiers};
@@ -411,6 +411,9 @@ pub enum Request {
         /// the `result` carries a `recovery_offer`; send the request again with a choice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recovery: Option<RecoveryChoice>,
+        /// Where its lists stood by in an engine that is gone. Absent: each at its first cue.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standby: Option<Box<Standby>>,
     },
     /// Open an autosave listed by `scan_recovery`, unsaved: bound to its show file when the
     /// autosave names one and that file still holds this workspace (as `open` with `restore`),
@@ -425,6 +428,9 @@ pub enum Request {
         /// Absent: the newest.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         modified_ms: Option<i64>,
+        /// As in `open`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        standby: Option<Box<Standby>>,
     },
     /// List the autosave files, for a show that cannot be opened.
     ScanRecovery,
@@ -592,6 +598,10 @@ pub enum Request {
     /// open them where there is no video output. Workspace-bound.
     SetAuditionWindows {
         open: bool,
+        /// Opens those of every stage, auditioned on or not (OSC's `/auditionMonitors`). Absent:
+        /// `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        every: bool,
     },
     /// Starts (`on`) or ends a wait for the next OSC message that reaches the connection's
     /// workspace (Workspace Settings, Controls, OSC, Capture): its address goes to the
@@ -952,6 +962,26 @@ pub enum HotkeyPhase {
     Up,
 }
 
+/// Where a workspace's lists stood by, for the engine that opens it after the one it was open in is gone:
+/// they stand there from the start, before any GO. What the workspace no longer has is passed over: a
+/// list whose cue is gone stands at its first cue, as in any show just opened.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Standby {
+    /// At most [`MAX_STANDBY_LISTS`]; a list not named stands at its first cue.
+    pub playheads: Vec<PlayheadEntry>,
+    /// The list a console's GO acts on, whatever became of its cue. Absent: the main list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_list: Option<CueListId>,
+    /// When the engine that is gone was last heard from (UTC, ms since 1970): cues whose time of day
+    /// came since did not start, and the operator is told. Absent: nobody is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_heard_ms: Option<i64>,
+}
+
+/// Most lists a [`Standby`] names: far above any real show, and well inside
+/// [`MAX_CLIENT_FRAME_BYTES`].
+pub const MAX_STANDBY_LISTS: usize = 4096;
+
 /// The operator's answer to a recovery offer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -997,6 +1027,20 @@ impl ClientMessage {
                 ..
             } if path.is_empty() => Err(ProtocolError::OutOfRange {
                 field: "request.path",
+            }),
+            Self::Request {
+                request:
+                    Request::Open {
+                        standby: Some(standby),
+                        ..
+                    }
+                    | Request::OpenRecovery {
+                        standby: Some(standby),
+                        ..
+                    },
+                ..
+            } if standby.playheads.len() > MAX_STANDBY_LISTS => Err(ProtocolError::OutOfRange {
+                field: "request.standby.playheads",
             }),
             Self::Request {
                 request: Request::Relink { folder, .. },

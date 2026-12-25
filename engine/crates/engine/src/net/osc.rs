@@ -23,7 +23,7 @@ use openlab_core::protocol::{
     ClientMessage, DocId, LogLevel, Outcome, Request, RequestId, ServerMessage, TransportAction,
     WorkspaceInfo,
 };
-use openlab_core::{OscAccess, WorkspaceId};
+use openlab_core::{OscAccess, WorkspaceId, may_only_stop};
 use rosc::{OscMessage, OscType};
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -37,7 +37,7 @@ use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_chan
 use crate::osc::{
     DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow,
     OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, encode_message,
-    named_workspaces, parse_text, slip_encode, upper,
+    holds_a_stop, named_workspaces, parse_text, slip_encode, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -273,6 +273,8 @@ struct Shared {
     tcp_refused: AtomicU64,
     /// Bytes queued for every TCP connection and not yet written.
     pending_total: Arc<AtomicUsize>,
+    /// The addresses the open workspaces gave their panics and resets (Controls, OSC).
+    custom_stops: Mutex<Vec<String>>,
 }
 
 /// The running OSC server, as seen from outside.
@@ -495,7 +497,13 @@ pub fn start(
     ));
     let mut idle = Vec::new();
     if let Some(text) = text {
-        runtime.spawn(text_loop(text, udp_tx.clone(), inbox.clone(), log_interval));
+        runtime.spawn(text_loop(
+            text,
+            udp_tx.clone(),
+            inbox.clone(),
+            log_interval,
+            shared.clone(),
+        ));
     }
     if let Some(udp) = udp {
         runtime.spawn(udp_loop(udp, udp_tx, shared.clone()));
@@ -536,6 +544,7 @@ async fn text_loop(
     events: mpsc::Sender<Event>,
     inbox: Sender<Inbox>,
     interval: Duration,
+    shared: Arc<Shared>,
 ) {
     let mut buf = vec![0u8; MAX_PACKET_BYTES + 1];
     let mut ignored = IgnoredLog::new(interval);
@@ -562,13 +571,11 @@ async fn text_loop(
                             at: Instant::now(),
                             text: true,
                         };
-                        match events.try_send(event) {
-                            Ok(()) => {}
+                        match queue_datagram(&events, event, &shared).await {
+                            Ok(true) => {}
                             // The actor is behind: dropped as an OSC datagram would be.
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                ignored.ignored("the OSC queue was full", &inbox);
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => return,
+                            Ok(false) => ignored.ignored("the OSC queue was full", &inbox),
+                            Err(_) => return,
                         }
                     }
                     Err(why) => ignored.ignored(why, &inbox),
@@ -696,6 +703,27 @@ async fn next_input(
     }
 }
 
+/// Puts a datagram on the actor's queue. With the queue full it is dropped (`false`), unless a message
+/// of it stops cues: that one waits its turn, whatever floods the port, behind what came before it. The
+/// socket is not read meanwhile, so the system's buffer is what can still lose one.
+async fn queue_datagram(
+    events: &mpsc::Sender<Event>,
+    event: Event,
+    shared: &Shared,
+) -> Result<bool, mpsc::error::SendError<Event>> {
+    let event = match events.try_send(event) {
+        Ok(()) => return Ok(true),
+        Err(mpsc::error::TrySendError::Closed(event)) => return Err(mpsc::error::SendError(event)),
+        Err(mpsc::error::TrySendError::Full(event)) => event,
+    };
+    let stops = matches!(&event, Event::Datagram { bytes, .. }
+        if holds_a_stop(bytes, &crate::lock(&shared.custom_stops)));
+    if !stops {
+        return Ok(false);
+    }
+    events.send(event).await.map(|()| true)
+}
+
 async fn udp_loop(socket: Arc<UdpSocket>, events: mpsc::Sender<Event>, shared: Arc<Shared>) {
     let mut buf = vec![0u8; MAX_PACKET_BYTES + 1];
     loop {
@@ -708,12 +736,12 @@ async fn udp_loop(socket: Arc<UdpSocket>, events: mpsc::Sender<Event>, shared: A
                     at: Instant::now(),
                     text: false,
                 };
-                match events.try_send(event) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
+                match queue_datagram(&events, event, &shared).await {
+                    Ok(true) => {}
+                    Ok(false) => {
                         shared.udp_dropped.fetch_add(1, Ordering::Relaxed);
                     }
-                    Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    Err(_) => return,
                 }
             }
             // Windows reports an ICMP "port unreachable" for an earlier reply as a receive
@@ -1094,9 +1122,10 @@ async fn tcp_writer(
             break;
         }
     }
-    // What is still queued will never be written.
+    // What is still queued will never be written. One that has its place but is not in the queue
+    // yet is waited for; the actor's sender living on holds nothing up.
     queue.close();
-    while let Ok(rest) = queue.try_recv() {
+    while let Some(rest) = queue.recv().await {
         release(rest.len());
     }
 }
@@ -1228,6 +1257,29 @@ impl Reach {
             (Reach::All, Reach::All) => true,
         }
     }
+}
+
+/// Whether the input stops cues, one or all.
+fn stops_cues(input: &OscInput) -> bool {
+    matches!(
+        input,
+        OscInput::Transport(
+            TransportAction::StopAll
+                | TransportAction::HardStopAll
+                | TransportAction::Panic
+                | TransportAction::ResetAll
+                | TransportAction::Stop { .. }
+                | TransportAction::HardStop { .. }
+                | TransportAction::PanicCue { .. }
+                | TransportAction::Reset { .. }
+        )
+    )
+}
+
+/// Whether the input has as much room again among those unanswered, so that no flood of anything else
+/// takes its place: what stops cues, and the pauses and releases, which age and a full queue drop.
+fn has_room_kept(input: &OscInput) -> bool {
+    stops_cues(input) || matches!(input, OscInput::Transport(action) if may_only_stop(action))
 }
 
 /// What a held frame is charged: its bytes and [`HELD_FRAME_COST`].
@@ -1414,9 +1466,9 @@ impl Actor {
         self.start.elapsed()
     }
 
-    /// Sends to the control loop, in the line of the OSC listeners. `Err`: it is gone.
+    /// Sends to the control loop. `Err`: it is gone.
     fn post(&self, msg: Inbox) -> Result<(), ()> {
-        self.inbox.send(Inbox::Osc(Box::new(msg))).map_err(drop)
+        self.inbox.send(msg).map_err(drop)
     }
 
     fn next_id(&mut self) -> RequestId {
@@ -1567,6 +1619,7 @@ impl Actor {
     fn drop_doc(&mut self, doc: DocId) {
         self.docs.retain(|d| d.doc != doc);
         self.osc.close_doc(doc);
+        self.note_custom_stops();
     }
 
     fn copy_mut(&mut self, doc: DocId) -> Option<&mut DocCopy> {
@@ -1584,7 +1637,7 @@ impl Actor {
         // The active list is the operator's place, not part of the workspace: a replacement of
         // the copy (save as, a resync, a snapshot broadcast) keeps it while its list exists.
         if let Some(old) = &copy.mirror {
-            new.inherit_active(old);
+            new.inherit(old);
         }
         let (updates, reset, end) = match &copy.mirror {
             Some(old) => (
@@ -1601,6 +1654,19 @@ impl Actor {
             self.osc.end_doc_sessions(doc);
         }
         self.fan_out(doc, &updates);
+        self.note_custom_stops();
+    }
+
+    /// Tells the sockets the addresses the workspaces gave what stops cues ([`queue_datagram`]).
+    fn note_custom_stops(&self) {
+        use openlab_core::OscControlAction::{PanicAll, PanicSelected, ResetAll};
+        let mirrors = self.docs.iter().filter_map(|d| d.mirror.as_ref());
+        let stops = mirrors.flat_map(|m| {
+            [PanicAll, PanicSelected, ResetAll]
+                .into_iter()
+                .filter_map(|action| m.custom_address(action))
+        });
+        *crate::lock(&self.shared.custom_stops) = stops.collect();
     }
 
     /// `false`: the control loop is gone.
@@ -1662,6 +1728,9 @@ impl Actor {
             } => mirror.model_changed(*revision, upserts, deletes),
             ServerMessage::Runtime { seq, changes } => mirror.runtime(*seq, changes),
             ServerMessage::Document { document } => mirror.document(document),
+            ServerMessage::VideoOutputs { video, stages, .. } => {
+                mirror.video_outputs(*video, stages)
+            }
             _ => return true,
         };
         // A settings edit that changed the passcode table ends the doc's sessions, as a snapshot
@@ -1669,6 +1738,9 @@ impl Actor {
         // may have applied its settings first.
         if access_changed(&access, mirror.access()) {
             self.osc.end_doc_sessions(doc);
+        }
+        if matches!(message, ServerMessage::ModelChanged { .. }) {
+            self.note_custom_stops();
         }
         match applied {
             Applied::Stale => true,
@@ -2233,7 +2305,9 @@ impl Actor {
             }
         }
         for (doc, input) in input_docs.into_iter().zip(inputs) {
-            if stale {
+            // What stops cues is wanted however late it is: whatever held it up (the control loop
+            // behind) held the show's other input up too.
+            if stale && !stops_cues(&input) {
                 self.listener.inputs_dropped += 1;
             } else {
                 self.note_active_list(doc, &input);
@@ -2287,7 +2361,9 @@ impl Actor {
     }
 
     fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput) {
-        if self.inflight.len() >= self.config.max_inflight {
+        let room =
+            (self.config.max_inflight).saturating_mul(1 + usize::from(has_room_kept(&input)));
+        if self.inflight.len() >= room {
             self.listener.inputs_dropped += 1;
             return;
         }
@@ -2335,9 +2411,9 @@ impl Actor {
                 ),
             });
         }
-        // To the doc it is for, as a connection bound to it would send it.
-        let sent = self.post(Inbox::Conn {
-            doc: Some(doc),
+        // To the doc it is for, as on a connection bound to it.
+        let sent = self.post(Inbox::Osc {
+            doc,
             message,
             reply: self.reply_tx.clone(),
         });
@@ -2493,6 +2569,14 @@ fn update_message(workspace: &str, update: &Update) -> OscMessage {
         },
         Update::LiveFadePreview => OscMessage {
             addr: format!("{base}/liveFadePreview"),
+            args: Vec::new(),
+        },
+        Update::AlwaysAudition => OscMessage {
+            addr: format!("{base}/alwaysAudition"),
+            args: Vec::new(),
+        },
+        Update::AuditionMonitors => OscMessage {
+            addr: format!("{base}/auditionMonitors"),
             args: Vec::new(),
         },
     }
@@ -3060,6 +3144,34 @@ mod tests {
         assert!(!socket2::SockRef::from(&stream).keepalive().unwrap());
         keep_alive(&stream);
         assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
+    }
+
+    /// Bytes on their way into the queue as the connection is given up on are counted off too:
+    /// they would else count against every connection for good.
+    #[tokio::test]
+    async fn a_writer_that_gives_up_counts_off_what_was_still_being_queued() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let no_more = std::net::Shutdown::Write;
+        socket2::SockRef::from(&stream).shutdown(no_more).unwrap();
+        let (dead, pending) = (Arc::new(Notify::new()), Arc::new(AtomicUsize::new(10)));
+        let (out, queue) = mpsc::channel(4);
+        out.try_send(vec![0; 4]).unwrap();
+        let on_its_way = out.reserve().await.unwrap();
+        let writer = tokio::spawn(tcp_writer(
+            Arc::new(stream),
+            queue,
+            Duration::from_secs(60),
+            dead.clone(),
+            [pending.clone(), Arc::new(AtomicUsize::new(10))],
+        ));
+        dead.notified().await;
+        on_its_way.send(vec![0; 6]);
+        // `out` is still there: only what is on its way is waited for.
+        writer.await.unwrap();
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
     }
 
     #[test]

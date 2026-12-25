@@ -72,6 +72,9 @@ struct Show {
     paused: Vec<CueId>,
     playheads: HashMap<CueListId, CueId>,
     preview: bool,
+    /// Always audition, and whether every audition window is open (`None`: no video output).
+    auditions: bool,
+    windows: Option<bool>,
     controls: OscControls,
     capture: Option<u64>,
     enabled: bool,
@@ -93,6 +96,8 @@ impl Show {
             paused: Vec::new(),
             playheads: HashMap::new(),
             preview: false,
+            auditions: false,
+            windows: Some(false),
             controls: OscControls::default(),
             capture: None,
             enabled: true,
@@ -168,6 +173,15 @@ impl OscShow for Show {
     }
     fn live_fade_preview(&self) -> bool {
         self.preview
+    }
+    fn always_audition(&self) -> bool {
+        self.auditions
+    }
+    fn audition_windows(&self) -> Option<bool> {
+        self.windows
+    }
+    fn list_by_number(&self, number: &str) -> Option<CueListId> {
+        (number == "Second").then_some(LIST_B)
     }
     fn osc_control(&self, path: &str) -> Option<OscControlAction> {
         self.controls.action_of(path)
@@ -4813,6 +4827,33 @@ fn every_address_osc_answers_is_in_the_user_reference() {
             "/overrides/timecodeInputEnabled",
         ),
         (
+            ("auditionGo", 2),
+            &["/auditionGo/{number}"],
+            "/auditionGo/5",
+        ),
+        (
+            ("alwaysAudition", 2),
+            &["/alwaysAudition/toggle"],
+            "/alwaysAudition/toggle",
+        ),
+        (
+            ("auditionMonitors", 2),
+            &["/auditionMonitors/toggle"],
+            "/auditionMonitors/toggle",
+        ),
+        (("listen", 2), &["/listen/auditionGo"], "/listen/auditionGo"),
+        (
+            ("listen", 3),
+            &["/listen/auditionGo/{form}"],
+            "/listen/auditionGo/number",
+        ),
+        (("ignore", 2), &["/ignore/auditionGo"], "/ignore/auditionGo"),
+        (
+            ("ignore", 3),
+            &["/ignore/auditionGo/{form}"],
+            "/ignore/auditionGo/uniqueID",
+        ),
+        (
             ("cue_id", 3),
             &["/cue_id/{id}/..."],
             "/cue_id/00000000-0000-0000-0000-000000000001/name",
@@ -4981,6 +5022,188 @@ fn setting_live_fade_preview_needs_control_and_a_read_needs_view() {
         ("/toggleLiveFadePreview", vec![]),
     ] {
         let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(was_denied(&out) && out.inputs.is_empty(), "{addr}");
+    }
+}
+
+// ---- auditions (PB-09; QLab 5's OSC dictionary)
+
+/// Each audition address sends what its show address does, on the audition outputs; a GO of one cue
+/// takes the playhead to it, unless none can rest there. The show addresses stay in the show,
+/// always audition or not.
+#[test]
+fn the_audition_addresses_audition_and_the_show_addresses_never_do() {
+    let mut show = Show::open();
+    show.playheads.insert(LIST, CUE_1);
+    let mut osc = quiet_osc();
+    let go = |list, audition| transport(TransportAction::Go { list, audition });
+    let go_from = |list, cue, audition| {
+        transport(TransportAction::GoFrom {
+            list,
+            cue,
+            audition,
+        })
+    };
+    let start = |cue, audition| transport(TransportAction::Start { cue, audition });
+    let preview = |cue, audition| transport(TransportAction::Preview { cue, audition });
+    for auditions in [false, true] {
+        show.auditions = auditions;
+        for (addr, args, expected) in [
+            ("/auditionGo", vec![], go(LIST, true)),
+            // As `/go`, which takes no notice of an argument that is no string.
+            ("/auditionGo", vec![OscType::Int(20)], go(LIST, true)),
+            ("/auditionGo", vec![s("20")], go_from(LIST_B, CUE_20, true)),
+            ("/auditionGo/20", vec![], go_from(LIST_B, CUE_20, true)),
+            ("/auditionGo", vec![s("Second")], go(LIST_B, true)),
+            ("/auditionGo/Second", vec![], go(LIST_B, true)),
+            ("/cue/1/auditionGo", vec![], go_from(LIST, CUE_1, true)),
+            ("/cue/11/auditionGo", vec![], start(CHILD, true)),
+            ("/cue/Second/auditionGo", vec![], go(LIST_B, true)),
+            ("/cue/1/auditionPreview", vec![], preview(CUE_1, true)),
+            (
+                "/cue/selected/auditionPreview",
+                vec![],
+                preview(CUE_1, true),
+            ),
+            ("/go", vec![], go(LIST, false)),
+            ("/go", vec![s("20")], go_from(LIST_B, CUE_20, false)),
+            ("/cue/1/start", vec![], start(CUE_1, false)),
+            ("/cue/1/preview", vec![], preview(CUE_1, false)),
+        ] {
+            assert_eq!(one_input(&mut osc, &show, addr, args), expected, "{addr}");
+        }
+    }
+    // No such cue or list, one in a group for a GO of the workspace, an argument to a cue's.
+    for (addr, args) in [
+        ("/auditionGo", vec![s("99")]),
+        ("/auditionGo/99", vec![]),
+        ("/auditionGo/11", vec![]),
+        ("/cue/99/auditionGo", vec![]),
+        ("/cue/1/auditionGo", vec![OscType::Int(1)]),
+        ("/cue/1/auditionPreview", vec![OscType::Int(1)]),
+        ("/cue/Second/auditionPreview", vec![]),
+        ("/cue/1/isAuditioning", vec![OscType::Int(1)]),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+        assert_eq!(reply_json(&out.replies[0])["status"], "error", "{addr}");
+    }
+}
+
+/// The two switches: read with no argument, set with a flag, flipped with `toggle`. A set is sent
+/// whatever the copy says, so on and off sent in one breath end off.
+#[test]
+fn always_audition_and_the_audition_windows_are_read_set_and_flipped() {
+    let mut show = Show::open();
+    let mut osc = quiet_osc();
+    let always = |on| OscInput::Request(Request::SetAlwaysAudition { on });
+    // Shown: those of every stage.
+    let windows = |open| OscInput::Request(Request::SetAuditionWindows { open, every: open });
+    for now in [false, true] {
+        (show.auditions, show.windows) = (now, Some(now));
+        for (addr, input) in [
+            ("/alwaysAudition", &always as &dyn Fn(bool) -> OscInput),
+            ("/auditionMonitors", &windows),
+        ] {
+            let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
+            assert!(out.inputs.is_empty(), "{out:?}");
+            assert_eq!(reply_json(&out.replies[0])["data"], now, "{addr}");
+            for (arg, on) in [
+                (OscType::Int(0), false),
+                (OscType::Int(1), true),
+                (OscType::Bool(true), true),
+                (s("toggle"), !now),
+            ] {
+                let sent = one_input(&mut osc, &show, addr, vec![arg.clone()]);
+                assert_eq!(sent, input(on), "{addr} {arg:?}, {now} before");
+            }
+            let flip = one_input(&mut osc, &show, &format!("{addr}/toggle"), vec![]);
+            assert_eq!(flip, input(!now), "{addr}/toggle");
+            for (addr, args) in [
+                (addr.to_owned(), vec![OscType::Float(0.5)]),
+                (addr.to_owned(), vec![OscType::Int(1), OscType::Int(1)]),
+                (format!("{addr}/toggle"), vec![OscType::Int(1)]),
+            ] {
+                let out = send(&mut osc, &show, udp(), T0, &msg(&addr, args));
+                assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+                assert_eq!(reply_json(&out.replies[0])["status"], "error", "{addr}");
+            }
+        }
+        let flip = one_input(&mut osc, &show, "/toggleAuditionMonitors", vec![]);
+        assert_eq!(flip, windows(!now));
+    }
+}
+
+/// What QLab 5 does and openLab cannot is refused with the reason, and does nothing.
+#[test]
+fn an_audition_address_openlab_cannot_carry_out_says_why() {
+    let mut show = Show::open();
+    show.windows = None;
+    let mut osc = quiet_osc();
+    for (addr, args) in [
+        ("/auditionMonitors", vec![OscType::Int(1)]),
+        ("/auditionMonitors/toggle", vec![]),
+        ("/toggleAuditionMonitors", vec![]),
+        ("/listen/auditionGo", vec![]),
+        ("/listen/auditionGo/number", vec![]),
+        ("/listen/auditionGo/name", vec![]),
+        ("/listen/auditionGo/uniqueID", vec![]),
+        ("/ignore/auditionGo", vec![]),
+        ("/ignore/auditionGo/name", vec![]),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+        let reply = reply_json(&out.replies[0]);
+        assert_eq!(reply["status"], "error", "{addr}");
+        assert!(
+            reply["warning"].as_str().is_some_and(|w| w.len() > 20),
+            "{addr}: {reply}"
+        );
+    }
+    let out = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg("/auditionMonitors", vec![]),
+    );
+    assert_eq!(reply_json(&out.replies[0])["data"], false);
+}
+
+/// The rights of QLab 5's table: Control auditions, Edit turns always audition on and off and flips
+/// the windows, Edit or Control shows and hides them, View reads.
+#[test]
+fn the_audition_addresses_need_the_rights_qlab_gives_them() {
+    let show = Show::with_access(table(OscRights::NONE));
+    let one = || vec![OscType::Int(1)];
+    for (addr, args, view, edit, control) in [
+        ("/auditionGo", vec![], false, false, true),
+        ("/auditionGo/1", vec![], false, false, true),
+        ("/cue/1/auditionGo", vec![], false, false, true),
+        ("/cue/1/auditionPreview", vec![], false, false, true),
+        ("/alwaysAudition", vec![], true, true, true),
+        ("/alwaysAudition", one(), false, true, false),
+        ("/alwaysAudition/toggle", vec![], false, true, false),
+        ("/auditionMonitors", vec![], true, true, true),
+        ("/auditionMonitors", one(), false, true, true),
+        ("/auditionMonitors/toggle", vec![], false, true, true),
+        ("/toggleAuditionMonitors", vec![], false, true, false),
+        ("/cue/1/isAuditioning", vec![], true, true, true),
+        ("/cue/10/isChildAuditioning", vec![], true, true, true),
+        ("/listen/auditionGo", vec![], true, true, true),
+    ] {
+        for (code, may) in [
+            (VIEW_ONLY, view),
+            (VIEW_EDIT, edit),
+            (VIEW_CONTROL, control),
+            (EVERYTHING, true),
+        ] {
+            let mut osc = quiet_osc();
+            connect_status(&mut osc, &show, udp(), T0, code);
+            let m = msg(addr, args.clone());
+            assert_eq!(allowed(&mut osc, &show, udp(), &m), may, "{code} {addr}");
+        }
+        let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(addr, args));
         assert!(was_denied(&out) && out.inputs.is_empty(), "{addr}");
     }
 }

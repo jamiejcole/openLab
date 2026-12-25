@@ -88,6 +88,14 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 frames: if id % 2 == 0 { 3 } else { -3 },
             },
         );
+        ctl.send(
+            1_500 + id,
+            CommandKind::HushVoice {
+                voice: VoiceId(id),
+                fade: Fade::new(300, Curve::Linear),
+                ring: id % 2 == 0,
+            },
+        );
         // An end moved: ignored without a table to cut, a glide with one.
         let entry = if id % 6 == 1 { 1 } else { 0 };
         ctl.send(

@@ -12,6 +12,9 @@ enum ListAsCue {
     static let listKind = "cue_list"
     static let cartKind = "cart"
 
+    /// Whether `cue` is such a stand-in.
+    static func isList(_ cue: Cue) -> Bool { cue.kindType == listKind || cue.kindType == cartKind }
+
     /// What a list has while it was never set: a new cue's values, the hotkey trigger off.
     private static let defaults: [String: JSONValue] = [
         "armed": .bool(true),

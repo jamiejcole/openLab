@@ -27,7 +27,9 @@ use openlab_app::processes::EngineLaunch;
 use openlab_app::recent_check::Reach;
 use openlab_app::session::{Session, Waker};
 use openlab_app::store::Store;
+use openlab_app::strings;
 use openlab_app::supervisor::Link;
+use openlab_app::ui::actions::Action;
 use openlab_app::ui::files::{Picker, Wanted};
 use openlab_app::ui::window::Window;
 use openlab_app::ui::{self, App, Setup};
@@ -439,6 +441,25 @@ impl Screen {
         }
     }
 
+    /// As [`Screen::until`], while the engine moves device time: `done` is also told whether the
+    /// last wait passed with no message. What the engine says meanwhile is that it gets on, the
+    /// more of it the slower the machine, and it ends with the frames asked for: so only waits
+    /// with no message count.
+    fn until_stepped(&mut self, what: &str, mut done: impl FnMut(&mut Self, bool) -> bool) {
+        let (mut waited, mut quiet) = (0, false);
+        loop {
+            self.frame();
+            if done(self, quiet) {
+                self.frame();
+                self.frame();
+                return;
+            }
+            assert!(waited < WAITS, "never came: {what}");
+            quiet = self.woken.recv_timeout(WAIT).is_err();
+            waited += u32::from(quiet);
+        }
+    }
+
     /// Waits a moment for a message; false when none came.
     pub fn wait(&mut self) -> bool {
         if self.woken.recv_timeout(WAIT).is_ok() {
@@ -606,7 +627,7 @@ impl Screen {
         let client = &mut self.h.state_mut().client;
         let call = client.app_request(Request::Advance { frames });
         let mut timed_out = false;
-        self.until("device time moves", |_| match call.take() {
+        self.until_stepped("device time moves", |_, _| match call.take() {
             Some(Err(Failure::Timeout)) => {
                 timed_out = true;
                 true
@@ -666,25 +687,21 @@ impl Screen {
     /// fault. The engine refuses a second advance until the first is done, so a zero advance it
     /// accepts means the first has finished. `engine` is the one that was asked.
     fn slow_advance_done(&mut self, engine: Option<u32>) {
-        let mut done = false;
         let mut call: Option<Call> = None;
-        self.until("the slow advance finishes", |s| {
-            if let Some(c) = &call {
-                match c.take() {
-                    None => return false,
-                    Some(Ok(_)) => done = true,
-                    Some(Err(_)) => {}
-                }
+        self.until_stepped("the slow advance finishes", |s, quiet| {
+            match call.as_ref().and_then(Call::take) {
+                Some(Ok(_)) => return true,
+                Some(Err(_)) => call = None,
+                None => {}
             }
-            if !done {
+            // Only once no message has come for a wait: asked on every frame, the refusals would
+            // be messages themselves, and keep an engine busy that is slow as it is.
+            if quiet && call.is_none() {
                 let frames = 0;
-                call = Some(
-                    s.h.state_mut()
-                        .client
-                        .app_request(Request::Advance { frames }),
-                );
+                let client = &mut s.h.state_mut().client;
+                call = Some(client.app_request(Request::Advance { frames }));
             }
-            done
+            false
         });
         let now = self.engine_pid();
         assert!(
@@ -806,22 +823,39 @@ impl Screen {
 
     /// Where something is drawn, by its whole name.
     pub fn at(&self, name: &str) -> egui::Rect {
+        if name == strings::action(Action::Go) {
+            return self.go_button().rect();
+        }
         self.h.get_by_label(name).rect()
     }
 
-    /// Where a cue's row is drawn: its name is the title, then its state.
-    pub fn row(&self, title: &str) -> egui::Rect {
-        let state = format!("{title}, ");
+    /// The GO button: its name goes on with the cue it fires.
+    pub fn go_button(&self) -> egui_kittest::Node<'_> {
+        let go = strings::spoken::go(strings::action(Action::Go), "");
+        let mut all = self.h.query_all_by_role(egui::Role::Button);
+        let named = |n: &egui_kittest::Node<'_>| {
+            let label = n.accesskit_node().label();
+            label.is_some_and(|l| l.starts_with(&go))
+        };
+        all.find(named).expect("the GO button")
+    }
+
+    /// Where a cue's row or tile is drawn, if it is: its name is the title, then its state and what
+    /// it is.
+    pub fn row_drawn(&self, title: &str) -> Option<egui::Rect> {
         let mut rows = self.h.query_all_by_label_contains(title).filter(|n| {
             let node = n.accesskit_node();
-            let named = node
-                .label()
-                .is_some_and(|l| l == title || l.starts_with(&state));
+            let label = node.label().unwrap_or_default();
+            let rest = label.strip_prefix(title);
+            let named = rest.is_some_and(|r| r.is_empty() || r.starts_with([',', ';']));
             named && node.role() == egui::Role::ListItem
         });
-        let row = rows.next();
-        row.unwrap_or_else(|| panic!("no row is drawn for {title}"))
-            .rect()
+        rows.next().map(|n| n.rect())
+    }
+
+    pub fn row(&self, title: &str) -> egui::Rect {
+        self.row_drawn(title)
+            .unwrap_or_else(|| panic!("no row is drawn for {title}"))
     }
 
     pub fn click(&mut self, name: &str) {
@@ -1032,6 +1066,45 @@ impl Screen {
         let key = self.window().key;
         self.h.state_mut().client.edit(key, command, None);
         self.settle();
+    }
+
+    /// A port of its own the workspace listens on for OSC, by the engine's word.
+    pub fn osc_port(&mut self) -> u16 {
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        self.osc_port_from(port)
+    }
+
+    /// [`Screen::osc_port`], `port` the first tried. A port found free can be another program's, or
+    /// a test's beside this one, before the engine has it: then another is tried, well away from it,
+    /// as Windows hands ports out in a row and reserves them in blocks.
+    pub fn osc_port_from(&mut self, mut port: u16) -> u16 {
+        let mut said = None;
+        for _ in 0..50 {
+            self.edit(Command::SetWorkspaceSetting {
+                setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+            });
+            let key = self.window().key;
+            let call = (self.h.state_mut().client).request(key, Request::OscState);
+            let mut answer = None;
+            self.until("where the workspace listens", |_| {
+                answer = call.take();
+                answer.is_some()
+            });
+            match answer.unwrap().unwrap().data {
+                // A change that failed keeps the port before it, open, and says why.
+                Some(ResultData::Osc {
+                    port: on,
+                    open: true,
+                    error: None,
+                    ..
+                }) if on == port => return port,
+                other => said = other,
+            }
+            port = port.checked_add(101).unwrap_or(1024);
+        }
+        panic!("no port to listen on for OSC: {said:?}");
     }
 
     /// Adds Wait cues `lengths` seconds long after the list's last cue.
@@ -1258,6 +1331,20 @@ fn picker(picks: Rc<RefCell<VecDeque<PathBuf>>>) -> Picker {
         }
         receive
     })
+}
+
+/// Every place a name is drawn, top to bottom, the rows of a cue at rest among them: after a semicolon
+/// a row says what the cue is.
+pub fn all_at(s: &Screen, name: &str) -> Vec<egui::Rect> {
+    let at_rest = format!("{name};");
+    let rows = s.h.query_all_by_label_contains(&at_rest).filter(|n| {
+        let label = n.accesskit_node().label();
+        label.is_some_and(|l| l.starts_with(&at_rest))
+    });
+    let named = s.h.query_all_by_label(name);
+    let mut found: Vec<_> = named.chain(rows).map(|n| n.rect()).collect();
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    found
 }
 
 pub fn cue_id(n: u128) -> CueId {

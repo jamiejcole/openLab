@@ -8,12 +8,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
-use openlab_core::Command;
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorBody, ErrorCode, MAX_BATCH_ACTIONS, OkBody, Outcome, RecoveryChoice,
-    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, TransportAction,
+    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, Standby, TransportAction,
     WaveformChannel, WorkspaceInfo,
 };
+use openlab_core::{Command, CueListId};
 
 use crate::applog;
 use crate::press::Presses;
@@ -112,6 +112,13 @@ impl Call {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DocKey(pub u64);
 
+/// Where a workspace was when its engine went.
+struct LeftAt {
+    lists: Standby,
+    /// The list this app's GO fires.
+    go_list: Option<CueListId>,
+}
+
 /// An open workspace.
 pub struct Doc {
     pub key: DocKey,
@@ -122,18 +129,25 @@ pub struct Doc {
     pub notice_count: u64,
     /// How many edits the engine refused or never answered, those a caller looks after left out.
     pub edits_refused: u64,
+    /// As `edits_refused`, for the settings' edits a caller looks after.
+    pub settings_refused: u64,
     pub(crate) id: DocId,
     pub(crate) conn: ConnId,
     /// The engine it was open in is gone and it is not open in the new one yet.
     pub(crate) detached: bool,
     /// It was in Show Mode when its engine went: the new one is told.
     pub(crate) restore_show_mode: bool,
+    /// Where its lists stood by when its engine went, until it is linked to another that opened it with
+    /// them: engines can go one after the other.
+    restore_standby: Option<LeftAt>,
     /// Autosaves (by their time) the operator chose not to open.
     pub(crate) turned_down: HashSet<i64>,
     /// Copied from a template and never saved, or not listed yet: it may hold cues that are in no
     /// file although nothing is unsaved.
     pub(crate) maybe_template: bool,
     snapshot_asked: bool,
+    /// When its engine last said anything about it (UTC ms).
+    heard_ms: Option<i64>,
     /// Another computer's show: why the last thing asked of it was not done, and how many such
     /// there have been. The window says it on its strip.
     pub refused: Option<String>,
@@ -146,6 +160,12 @@ pub struct Doc {
 
 const MAX_NOTICES: usize = 100;
 
+/// The time now as the engine dates things: UTC, ms since 1970.
+fn now_ms() -> Option<i64> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(since.ok()?.as_millis()).ok()
+}
+
 #[cfg(test)]
 impl Doc {
     /// A workspace open in no engine, for the unit tests of what reads one.
@@ -156,13 +176,16 @@ impl Doc {
             notices: VecDeque::new(),
             notice_count: 0,
             edits_refused: 0,
+            settings_refused: 0,
             id: DocId(1),
             conn: ConnId(1),
             detached: false,
             restore_show_mode: false,
+            restore_standby: None,
             turned_down: HashSet::new(),
             maybe_template: false,
             snapshot_asked: false,
+            heard_ms: None,
             refused: None,
             refused_for: None,
             refused_count: 0,
@@ -175,6 +198,7 @@ impl Doc {
     /// Takes in what the engine says of the workspace. In another computer's show a change of what
     /// is allowed, or of the link, ends a refusal it makes untrue.
     pub fn receive(&mut self, message: ServerMessage) -> Applied {
+        self.heard_ms = now_ms();
         let before = self.is_remote().then(|| self.standing());
         let applied = self.store.apply(message);
         if before.is_some_and(|b| b != self.standing()) {
@@ -205,6 +229,12 @@ impl Doc {
 
     pub fn show_mode(&self) -> bool {
         self.store.document.show_mode
+    }
+
+    /// Where its lists stood by in the engine that is gone, while it waits for another.
+    pub(crate) fn left_at(&self) -> Option<Standby> {
+        let left = self.restore_standby.as_ref().filter(|_| self.detached)?;
+        Some(left.lists.clone())
     }
 
     /// The name in titles: another computer's show names that computer.
@@ -259,6 +289,8 @@ pub(crate) enum Report {
     Log,
     /// The footer, and [`Doc::edits_refused`] counts it.
     Edit,
+    /// Somebody looks at the [`Call`], and [`Doc::settings_refused`] counts it.
+    Setting,
 }
 
 /// What a message kept back brings with it: the [`Call`] its caller has, and its number in the
@@ -428,6 +460,24 @@ impl Client {
         })
     }
 
+    /// The number of the last message asked for so far, for [`Self::edits_out`].
+    pub fn last_asked(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Whether an edit of `doc` (with `settings`, one of its settings too) sent up to message
+    /// `last` is not answered yet. Ones sent after it
+    /// do not count, so a wait for them ends; on a connection to this computer's engine each
+    /// fails at its deadline or with the connection.
+    pub fn edits_out(&self, doc: DocKey, last: u64, settings: bool) -> bool {
+        self.doc(doc).is_some_and(|d| {
+            self.pending.iter().any(|((conn, id), p)| {
+                let counts = p.report == Report::Edit || settings && p.report == Report::Setting;
+                *conn == d.conn && id.0 <= last && counts
+            })
+        })
+    }
+
     /// What the app has to act on since the last call.
     pub fn take_events(&mut self) -> Vec<ClientEvent> {
         std::mem::take(&mut self.events)
@@ -440,11 +490,16 @@ impl Client {
         self.document_request(Request::New {})
     }
 
-    /// Opens a show file; `recovery` answers an offer this made before for the same path.
+    /// Opens a show file; `recovery` answers an offer this made before for the same path. One whose
+    /// window waits for a new engine opens with its lists where they stood.
     pub fn open(&mut self, path: &str, recovery: Option<RecoveryChoice>) -> Call {
         self.document_request(Request::Open {
             path: path.to_owned(),
             recovery,
+            standby: (self.docs.iter())
+                .filter(|d| d.store.document.path.as_deref() == Some(path))
+                .find_map(Doc::left_at)
+                .map(Box::new),
         })
     }
 
@@ -511,7 +566,7 @@ impl Client {
         command: Command,
         coalesce: Option<String>,
     ) -> Call {
-        self.ask_doc(doc, Report::No, |id| ClientMessage::Command {
+        self.ask_doc(doc, Report::Setting, |id| ClientMessage::Command {
             id,
             command: Box::new(command),
             coalesce,
@@ -781,7 +836,12 @@ impl Client {
     }
 
     pub(crate) fn report(&mut self, conn: ConnId, report: Report, failure: &Failure) {
-        if report == Report::No {
+        if report == Report::Setting
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            doc.settings_refused += 1;
+        }
+        if matches!(report, Report::No | Report::Setting) {
             return;
         }
         let text = crate::strings::edit_failure(failure);
@@ -907,6 +967,10 @@ impl Client {
                 .find(|d| d.conn == conn && !d.is_remote())
         {
             let key = doc.key;
+            // Its first state is in: the engine has the lists where they stood.
+            if let Some(list) = doc.restore_standby.take().and_then(|left| left.go_list) {
+                doc.store.go_to(list);
+            }
             if std::mem::take(&mut doc.restore_show_mode) {
                 doc.store.document.show_mode = true;
                 self.tell(key, Request::SetShowMode { on: true });
@@ -963,6 +1027,15 @@ impl Client {
             if !doc.detached {
                 doc.detached = true;
                 doc.restore_show_mode |= doc.store.document.show_mode && !doc.is_remote();
+                if doc.restore_standby.is_none() && !doc.is_remote() {
+                    doc.restore_standby = Some(LeftAt {
+                        lists: Standby {
+                            last_heard_ms: doc.heard_ms,
+                            ..doc.store.standby()
+                        },
+                        go_list: doc.store.go_list.now(),
+                    });
+                }
                 doc.store.clear_runtime();
                 // Nothing is allowed in another computer's show until it is joined again.
                 if let Some(remote) = &mut doc.store.remote {
@@ -1063,13 +1136,16 @@ impl Client {
                     notices: VecDeque::new(),
                     notice_count: 0,
                     edits_refused: 0,
+                    settings_refused: 0,
                     id,
                     conn,
                     detached: false,
                     restore_show_mode: false,
+                    restore_standby: None,
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
                     maybe_template: self.maybe_template(id),
                     snapshot_asked: false,
+                    heard_ms: now_ms(),
                     refused: None,
                     refused_for: None,
                     refused_count: 0,
@@ -1354,7 +1430,7 @@ impl Client {
     /// Remembers which autosave the operator turned down, so a window's later edits are not taken
     /// for that autosave's if the engine goes.
     fn note_offer(&mut self, request: &Request, answer: &Answer) {
-        let (Request::Open { path, recovery }, Ok(body)) = (request, answer) else {
+        let (Request::Open { path, recovery, .. }, Ok(body)) = (request, answer) else {
             return;
         };
         match &body.data {
@@ -1452,6 +1528,43 @@ mod tests {
         let body = serde_json::json!({ "data": { "type": "opened", "doc": 7 } });
         client.answer(conn, id, Ok(serde_json::from_value(body).unwrap()));
         client.advance_queue();
+    }
+
+    /// The next engine is told when the one that is gone was last heard from, so that it can say which
+    /// times of day came since.
+    #[test]
+    fn a_window_whose_engine_went_says_when_it_was_last_heard_from() {
+        // Its session looks for an engine to start.
+        let _starts = crate::processes::tests::no_starts();
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        run(&mut client, "one", Vec::new());
+        let id = |n| uuid::Uuid::from_u128(n);
+        let workspace = openlab_core::Workspace::new_empty(
+            openlab_core::WorkspaceId(id(1)),
+            CueListId(id(2)),
+            openlab_core::PatchId(id(3)),
+            openlab_core::NetworkPatchId(id(4)),
+        );
+        let snapshot = serde_json::json!({
+            "revision": 1, "runtime_seq": 0,
+            "document": openlab_core::protocol::DocumentState::default(),
+            "workspace": workspace, "cue_states": [], "problems": [], "playheads": [],
+            "warnings": [], "group_warnings": [], "previewing": [], "previews_fading": [],
+            "played": [], "playlist_next": [], "media_durations": [], "auditioning": []
+        });
+        let snapshot = serde_json::from_value(snapshot).unwrap();
+        let mut doc = Doc::unattached(Store::new(snapshot));
+        let before = now_ms();
+        doc.receive(ServerMessage::Warnings {
+            warnings: Vec::new(),
+        });
+        let after = now_ms();
+        client.docs.push(doc);
+        run(&mut client, "two", Vec::new());
+        let heard = client.docs[0].left_at().unwrap().last_heard_ms;
+        assert!(before <= heard && heard <= after, "{heard:?}");
+        client.end(false);
     }
 
     /// An engine that dies between saying that a copy is open and listing it leaves nothing to

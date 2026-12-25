@@ -170,6 +170,30 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(sc.minLimitField.stringValue, "-60")
     }
 
+    /// At the least window size a name of a few words reads whole in the patch table; one emptied says
+    /// the patch is untitled, in the field and wherever a warning names it.
+    func testAPatchNameReadsWholeAtTheLeastSizeAndAnEmptyOneSaysItIsUntitled() async throws {
+        let (rig, sc) = try await open()
+        let window = try XCTUnwrap(sc.window)
+        window.setContentSize(window.contentMinSize)
+        try type("Main Left and Right", into: sc.patchNameFields[0])
+        await assertEventually { rig.store.model?.patches.first?.raw["name"]?.stringValue == "Main Left and Right" }
+        await sc.edits.answered()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let field = sc.patchNameFields[0]
+        let needed = try XCTUnwrap(field.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100))
+        XCTAssertLessThanOrEqual(needed.width, field.frame.width, "the name is cut")
+
+        try type("", into: field)
+        await assertEventually { rig.store.model?.patches.first?.raw["name"]?.stringValue == "" }
+        await sc.edits.answered()
+        XCTAssertEqual(sc.patchNameFields[0].placeholderString, loc("settings.audio.untitledPatch"))
+        let id = try XCTUnwrap(rig.store.model?.patches.first?.id)
+        XCTAssertEqual(WarningRows.labeler(rig.store.model)(id), loc("settings.audio.untitledPatch"))
+        let editor = sc.openPatchEditor(id)
+        XCTAssertEqual(editor.nameField.placeholderString, loc("settings.audio.untitledPatch"))
+    }
+
     /// A patch name holds the caret, so the table is not redrawn when an undo brings a patch back
     /// above the drawn ones: a device chosen in the row drawn "Patch 3" is Patch 3's, not that of
     /// the patch now at its place in the list.
@@ -2576,7 +2600,13 @@ final class WorkspaceSettingsTests: XCTestCase {
         let (_, sc) = try await open()
         let window = try XCTUnwrap(sc.window)
         window.contentView?.layoutSubtreeIfNeeded()
-        func fits(_ popup: NSPopUpButton) -> Bool { popup.cell!.cellSize.width <= popup.bounds.width + 0.5 }
+        /// The pop-up's own size is that of its longest item, not of the one it shows.
+        func fits(_ popup: NSPopUpButton) -> Bool {
+            let shown = NSPopUpButton(frame: .zero, pullsDown: false)
+            shown.addItem(withTitle: popup.titleOfSelectedItem ?? "")
+            return shown.cell!.cellSize.width <= popup.bounds.width + 0.5
+        }
+        XCTAssertFalse(sc.patchDevicePopups[0].titleOfSelectedItem?.isEmpty ?? true)
         XCTAssertTrue(fits(sc.patchDevicePopups[0]), "the whole device name shows at the default width")
         let narrow = sc.patchDevicePopups[0].bounds.width
         let editX = sc.patchEditButtons[0].convert(sc.patchEditButtons[0].bounds, to: nil).minX

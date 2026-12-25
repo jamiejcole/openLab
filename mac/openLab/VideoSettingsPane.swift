@@ -244,6 +244,10 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     nonisolated static let guidesWidth: CGFloat = 78
     nonisolated static let leastDisplayWidth: CGFloat = 120
     static let mostDisplayWidth: CGFloat = 260
+    /// The name column takes what is over `comfortDisplay`, up to this, before the display column grows on.
+    static let comfortName: CGFloat = 90
+    /// A virtual display's name with its size, whole.
+    static let comfortDisplay: CGFloat = 168
     static let columnSpacing: CGFloat = 5
     /// Between the table's edge and its rows.
     static let inset: CGFloat = 6
@@ -394,9 +398,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// display beside it, so a display's name reads whole at the window's least size.
     private var leastName: CGFloat { section == .routing ? 74 : Col.name.width }
 
-    /// Shares what the table's width leaves after the fixed columns: the display column first
-    /// (so a display's name and "not connected" read whole), then the name, in the titles and the
-    /// rows alike.
+    /// Shares what the table's width leaves after the fixed columns, in the titles and the rows alike:
+    /// the display column up to `comfortDisplay`, the name up to `comfortName`, then the display column (so a display's name and "not connected"
+    /// read whole) up to its most, then the name again.
     func fitColumns() {
         let wide = wideIndex
         let nameIndex = nameIndex
@@ -408,7 +412,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         let display: CGFloat
         let name: CGFloat
         if wide != nil {
-            display = min(Self.mostDisplayWidth, max(Self.leastDisplayWidth, spare - leastName))
+            let kept = max(leastName, min(Self.comfortName, spare - Self.comfortDisplay))
+            display = min(Self.mostDisplayWidth, max(Self.leastDisplayWidth, spare - kept))
             // The name takes all the rest, so a wide window shows a long name whole.
             name = max(leastName, spare - display)
         } else {
@@ -1409,7 +1414,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// Shows `alert` and answers what was pressed: the settings window's sheet; tests and the
     /// scenario runner answer it themselves.
     lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
-        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        guard let window = self?.view.window else { return .cancel }
         return await withCheckedContinuation {
             (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
             StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }

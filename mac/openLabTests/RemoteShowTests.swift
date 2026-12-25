@@ -454,6 +454,28 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
     }
 
+    /// A list of another computer's show: with View only it is not picked up, with Edit its new place is in both.
+    func testARemoteShowsListsArePutInOrderOnlyWithEdit() async throws {
+        let (host, remote) = try await joined()
+        let second = ModelID(UUID().uuidString.lowercased())
+        guard case .success = await host.store.send(command: .addCueList(id: second, name: "Second", index: 1)) else {
+            return XCTFail("add list")
+        }
+        let side = remote.sidebar
+        remote.setVisible(.sidebar, true)
+        remote.window?.layoutIfNeeded()
+        await assertEventually { side.listTable.numberOfRows == 2 }
+        XCTAssertNil(side.tableView(side.listTable, pasteboardWriterForRow: 1))
+        try await give(host, edit: true, control: false, seenBy: remote)
+        await assertEventually { !side.listEditLocked }
+        let item = side.tableView(side.listTable, pasteboardWriterForRow: 1) as? NSPasteboardItem
+        let drag = ToolbarDrag(
+            try XCTUnwrap(item), from: side.listTable, at: side.listTable.convert(NSPoint(x: 40, y: 2), to: nil))
+        XCTAssertTrue(side.tableView(side.listTable, acceptDrop: drag, row: 0, dropOperation: .above))
+        await assertEventually { host.store.model?.cueLists.first?.id == second }
+        await assertEventually { side.lists.first?.id == second }
+    }
+
     func testWithControlSpaceStartsTheCueOnTheHostAndEscapeStopsIt() async throws {
         let (host, remote) = try await joined(control: true)
         XCTAssertTrue(remote.masthead.goButton.isEnabled)
@@ -812,6 +834,30 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertTrue(laptop.app.allWindows.isEmpty)
         XCTAssertEqual(host.store.cueStates[intro]?.state, .running)
         XCTAssertEqual(booth.app.allWindows.count, 1)
+    }
+
+    /// The answer to an edit is on its way as the operator closes the window: the edit fails with the
+    /// link, after the window has gone. Nobody is asked anything, and the stage stays where it is.
+    func testAnEditThatFailsAfterItsRemoteWindowClosedAsksNothingAndLeavesTheStage() async throws {
+        let (_, remote) = try await joined(edit: true)
+        let window = try XCTUnwrap(remote.window)
+        laptop.wire.holdResults = true
+        let edit = Task { await remote.sidebar.rename(list: list, to: "Late") }
+        await assertEventually("its answer is held back") {
+            self.laptop.wire.heldResults { if case .command = $0 { return true } else { return false } } == 1
+        }
+        laptop.wire.holdResults = false  // what the close asks is answered
+        laptop.wire.forgetSent()
+        let left = await laptop.app.closeWorkspace(remote.store)
+        XCTAssertTrue(left)
+        await edit.value
+        laptop.wire.releaseResults()
+        XCTAssertEqual(StandBack.shared.questions, 0)
+        XCTAssertEqual(laptop.wire.requestCount { $0 == .setStandBack(on: true) }, 0, "the stage never stood back")
+        XCTAssertFalse(laptop.app.backstop.asking)
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(laptop.app.allWindows.isEmpty)
     }
 
     // MARK: Files

@@ -31,7 +31,7 @@ const LIST_INSET: f32 = 8.0;
 const ROW_GAP: f32 = 6.0;
 const COLUMN_GAP: f32 = 8.0;
 const GRIP: f32 = 14.0;
-const NAME: f32 = 60.0;
+const NAME: f32 = 130.0;
 const EDIT: f32 = 56.0;
 const REMOVE: f32 = 22.0;
 const SCROLLER: f32 = 17.0;
@@ -169,7 +169,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
                 let field = Rect::from_min_size(pos2(x_name, rect.top()), vec2(NAME, row_h));
                 let mut cell = super::part(ui, field, ui.clip_rect());
                 let state = &mut view.win.settings;
-                if let Some(value) = super::text(&mut cell, state, &name, &patch.name, NAME) {
+                if let Some(value) = super::patch_name(&mut cell, state, &name, &patch.name, NAME) {
                     let property = PatchProperty::Name { value };
                     set(
                         view,
@@ -185,7 +185,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
                 let edit = Rect::from_min_size(pos2(x_edit, rect.top()), vec2(EDIT, row_h));
                 let mut cell = super::part(ui, edit, ui.clip_rect());
                 let edit = Button::new(words::PATCH_EDIT).width(EDIT).show(&mut cell);
-                let said = words::patch_edit_for(&patch.name);
+                let said = words::patch_edit_for(words::shown_patch(&patch.name));
                 edit.widget_info(|| {
                     eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, true, &said)
                 });

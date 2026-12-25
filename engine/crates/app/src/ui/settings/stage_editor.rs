@@ -450,11 +450,7 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
         editor.drawing.get_or_insert(stage.regions.is_empty());
         draw(ui, view, editor, &stage, whole);
         if editor.resize.is_some() {
-            let behind = ui.interact(
-                whole,
-                ui.make_persistent_id("resize blocker"),
-                Sense::click_and_drag(),
-            );
+            let behind = crate::ui::spoken::blocker(ui, "resize blocker", whole);
             if behind.is_pointer_button_down_on() {
                 resize_stage::to_front(ui.ctx(), view, editor.stage);
             }

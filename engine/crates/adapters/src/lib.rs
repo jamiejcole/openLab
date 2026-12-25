@@ -4,7 +4,8 @@
 //! engine sends by them and the Windows app lists them, so both read the same list. Choosing
 //! is pure, and works on every system; only reading the list and pinning a socket are
 //! Windows'. Both talk to the system and may wait on it: neither is for a thread that draws,
-//! runs the show or renders audio.
+//! runs the show or renders audio. [`time_awake`], the one other thing the engine asks of
+//! Windows alone, never waits.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -12,7 +13,7 @@ use std::net::{IpAddr, Ipv4Addr};
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
-pub use win32::send_by;
+pub use win32::{send_by, time_awake};
 
 /// One IPv4 address of an adapter, with the length of its subnet's prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

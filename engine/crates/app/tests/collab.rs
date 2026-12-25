@@ -30,7 +30,7 @@ use openlab_core::protocol::{
     ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, ServerMessage, SharedShow,
     WireCueState,
 };
-use openlab_core::{CollabRights, Command, CueProperty, MediaRef};
+use openlab_core::{CollabRights, Command, CueListId, CueProperty, MediaRef};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -452,10 +452,10 @@ fn the_menu_of_several_shows_appears_without_moving_or_narrowing_the_fields() {
 fn a_computer_that_does_not_answer_is_named_with_what_to_check() {
     let mut laptop = computer("Laptop");
     laptop.click_button(words::CONNECT_TITLE);
-    // Nothing listens there: the port was free a moment ago.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = free.local_addr().unwrap().to_string();
-    drop(free);
+    // Nothing listens there: the port is held, so that no other test's engine can.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = held.local_addr().unwrap().to_string();
     laptop.type_in(words::ADDRESS, &address);
     laptop.type_in(words::CODE, "00000-00000");
     laptop.click_button(words::CONNECT);
@@ -607,7 +607,7 @@ fn renaming_space_and_esc_with_view_only_are_refused_with_the_reason_and_a_flag_
     pair.laptop.key(NONE, Key::N);
     assert_eq!(pair.laptop.strip(), refused(ErrorCode::NeedsEdit));
     assert!(pair.laptop.window().editing.is_none());
-    assert!(!pair.laptop.enabled(Role::Button, "GO"));
+    assert!(pair.laptop.go_button().accesskit_node().is_disabled());
     for key in [Key::Space, Key::Escape] {
         let count = pair.laptop.doc().refused_count;
         pair.laptop.key(NONE, key);
@@ -643,7 +643,7 @@ fn with_edit_a_change_shows_in_both_windows_and_space_is_still_refused() {
 #[test]
 fn with_control_space_starts_the_cue_on_the_host_and_esc_stops_it() {
     let mut pair = Pair::joined(false, true);
-    assert!(pair.laptop.enabled(Role::Button, "GO"));
+    assert!(!pair.laptop.go_button().accesskit_node().is_disabled());
     pair.laptop.key(NONE, Key::Space);
     pair.until("GO on the host", |b, _| {
         b.state_of(1) == WireCueState::Running
@@ -1002,6 +1002,45 @@ fn a_remote_lists_own_triggers_are_read_with_view_only_edited_with_edit_and_its_
     assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
 }
 
+/// A list dragged in the sidebar of another computer's show: with View only it is not picked up,
+/// with Edit it is in its new place on both.
+#[test]
+fn a_remote_shows_lists_are_put_in_order_only_with_edit() {
+    let mut pair = Pair::joined(false, false);
+    let first = pair.booth.window().list;
+    let second = CueListId(uuid::Uuid::from_u128(900));
+    pair.booth.edit(Command::AddCueList {
+        index: 1,
+        id: second,
+        name: "Effects".into(),
+    });
+    let order = |s: &Screen| -> Vec<_> {
+        let lists = &s.store().workspace().cue_lists;
+        lists.iter().map(|l| l.id).collect()
+    };
+    pair.until("the list in both", |_, l| order(l) == [first, second]);
+    pair.laptop.key(CTRL, Key::L);
+    pair.laptop.settle();
+    let name = pair.laptop.store().list(first).unwrap().name.clone();
+    let from = pair.laptop.by_role(Role::ListItem, "Effects").unwrap();
+    let to = pair.laptop.by_role(Role::ListItem, &name).unwrap() - egui::vec2(0.0, 8.0);
+    pair.laptop.drag(from, to);
+    pair.booth.settle();
+    assert_eq!(order(&pair.laptop), [first, second]);
+    assert_eq!(order(&pair.booth), [first, second]);
+
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+    let edit = words::of_computer(words::EDIT, "Laptop");
+    let at = pair.booth.by_role(Role::CheckBox, &edit).unwrap();
+    pair.booth.click_at(at, NONE);
+    pair.until("Edit", |_, l| l.doc().edit_refusal().is_none());
+    pair.laptop.drag(from, to);
+    pair.until("the new order in both", |b, l| {
+        order(l) == [second, first] && order(b) == [second, first]
+    });
+}
+
 /// With the link down the sidebar's pointer on the list GO is on is an outline, as the cue list's.
 #[test]
 fn the_sidebars_pointer_on_gos_list_is_an_outline_while_the_link_is_down() {
@@ -1110,7 +1149,7 @@ fn a_lost_connection_greys_the_remote_window_says_so_and_nothing_pressed_meanwhi
     });
     assert!(pair.laptop.shows("No connection to Booth"));
     assert!(pair.laptop.shows("Not connected"));
-    assert!(!pair.laptop.enabled(Role::Button, "GO"));
+    assert!(pair.laptop.go_button().accesskit_node().is_disabled());
     assert!(pair.laptop.doc().edit_locked() && pair.laptop.doc().notes_locked());
     let waiting = pair.laptop.h.state().client.waiting();
     pair.laptop.key_unanswered(NONE, Key::Space);
@@ -1413,6 +1452,52 @@ fn closing_the_remote_window_asks_nothing_and_the_hosts_show_plays_on() {
     pair.until("the edit", |b, _| b.name_of(2) == "Finale");
     assert_eq!(pair.booth.state_of(1), WireCueState::Running);
     assert_eq!(pair.booth.h.state().windows().len(), 1);
+}
+
+/// What is typed in a remote window is sent as it closes, and nothing waits for more than that: a
+/// value its host refuses, or this app does, holds back no Close and no Quit.
+#[test]
+fn a_value_refused_in_a_remote_window_holds_back_no_close_and_no_quit() {
+    let long = "n".repeat(openlab_core::MAX_CUE_NAME_BYTES + 1);
+    for (field, text, quit) in [
+        (strings::NAME, long.as_str(), false),
+        (strings::NAME, long.as_str(), true),
+        (strings::PRE_WAIT, "soon", false),
+    ] {
+        let mut pair = Pair::joined(true, false);
+        let row = pair.laptop.row(ONE).center();
+        pair.laptop.click_at(row, NONE);
+        pair.laptop.type_in(field, text);
+        let key = if quit { Key::Q } else { Key::W };
+        pair.laptop.key_unanswered(CTRL, key);
+        pair.until("it closes at the first press", |_, l| {
+            l.h.state().windows().is_empty() || l.h.state().has_ended()
+        });
+        assert_eq!(pair.booth.name_of(1), "cue 1");
+    }
+}
+
+/// A host that says nothing is given three seconds in all, not three for the typing and three more
+/// for the window: counted in the harness's waits of 20 ms each in which nothing came, of which
+/// three seconds hold 150 at the most.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_silent_host_holds_a_close_and_a_quit_up_for_three_seconds_at_most() {
+    for key in [Key::W, Key::Q] {
+        let mut pair = Pair::joined(true, false);
+        let row = pair.laptop.row(ONE).center();
+        pair.laptop.click_at(row, NONE);
+        let paused = pair.booth.pause_engine();
+        pair.laptop.type_in(strings::NAME, "Overture");
+        let mut quiet = 0;
+        pair.laptop.key_unanswered(CTRL, key);
+        while !pair.laptop.h.state().windows().is_empty() && !pair.laptop.h.state().has_ended() {
+            pair.laptop.frame();
+            quiet += u32::from(!pair.laptop.wait());
+            assert!(quiet <= 160, "{key:?} still waits");
+        }
+        drop(paused);
+    }
 }
 
 #[test]

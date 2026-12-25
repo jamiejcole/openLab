@@ -13,7 +13,7 @@ use openlab_core::{
 
 use super::geometry::within;
 use super::{
-    Chosen, Entry, change, entry, network_fade, notes_keys, pick, pick_sized, popup_width, set,
+    Chosen, Entry, change, entry, network_fade, notes_keys, pick, pick_ruled, popup_width, set,
     typed_in,
 };
 use crate::cues::{self, Field};
@@ -267,21 +267,29 @@ fn destination_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, row: Re
         lead(ui, strings::DESTINATION);
         let none = NetworkPatchId(uuid::Uuid::nil());
         let patches = store.workspace().network_patches.iter();
-        let items: Vec<_> = patches
-            .map(|p| (p.id, p.name.clone()))
-            .chain([(none, strings::DESTINATION_NONE.to_owned())])
-            .collect();
+        let mut items: Vec<_> = patches.map(|p| (p.id, p.name.clone())).collect();
+        let mut rules = Vec::new();
+        if !items.is_empty() {
+            rules.push(items.len());
+        }
+        items.push((none, strings::DESTINATION_NONE.to_owned()));
         let now = chosen.same(|c| match c.kind {
             CueKind::Network { destination, .. } => destination,
             _ => none,
         });
-        if let Some(value) = pick_sized(
+        // One the workspace no longer has is the last item, and chosen: it stands for itself.
+        if let Some(id) = now.filter(|id| !items.iter().any(|(item, _)| item == id)) {
+            rules.push(items.len());
+            items.push((id, strings::DESTINATION_GONE.to_owned()));
+        }
+        if let Some(value) = pick_ruled(
             ui,
             strings::DESTINATION,
             destination_w,
             Size::Regular,
             now.as_ref(),
             &items,
+            &rules,
         ) {
             set(view, chosen, |_| CueProperty::Destination { value });
         }

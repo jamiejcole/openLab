@@ -28,6 +28,10 @@ pub enum EffectKind {
     Temperature,
     Key,
     Shutter,
+    Blur,
+    Sharpen,
+    Bloom,
+    Shadow,
 }
 
 /// What an effect works on, and so which of a cue's lists of effects it belongs in.
@@ -152,7 +156,7 @@ impl Default for EffectCatalogue {
 
 impl EffectKind {
     /// Every kind, in menu order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 16] = [
         Self::Eq,
         Self::Compressor,
         Self::Delay,
@@ -165,6 +169,10 @@ impl EffectKind {
         Self::Temperature,
         Self::Key,
         Self::Shutter,
+        Self::Blur,
+        Self::Sharpen,
+        Self::Bloom,
+        Self::Shadow,
     ];
 
     /// Its `kind` in a file and on the wire.
@@ -182,6 +190,10 @@ impl EffectKind {
             Self::Temperature => "temperature",
             Self::Key => "key",
             Self::Shutter => "shutter",
+            Self::Blur => "blur",
+            Self::Sharpen => "sharpen",
+            Self::Bloom => "bloom",
+            Self::Shadow => "shadow",
         }
     }
 
@@ -199,8 +211,20 @@ impl EffectKind {
             | Self::Invert
             | Self::Temperature
             | Self::Key
-            | Self::Shutter => Medium::Picture,
+            | Self::Shutter
+            | Self::Blur
+            | Self::Sharpen
+            | Self::Bloom
+            | Self::Shadow => Medium::Picture,
         }
+    }
+
+    /// Whether it reads a pixel's surroundings: by far the costliest for the graphics card.
+    pub fn reads_around(self) -> bool {
+        matches!(
+            self,
+            Self::Blur | Self::Sharpen | Self::Bloom | Self::Shadow
+        )
     }
 
     /// Its parameters, in the order they are stored and shown.
@@ -218,6 +242,10 @@ impl EffectKind {
             Self::Temperature => TEMPERATURE,
             Self::Key => KEY,
             Self::Shutter => SHUTTER,
+            Self::Blur => BLUR,
+            Self::Sharpen => SHARPEN,
+            Self::Bloom => BLOOM,
+            Self::Shadow => SHADOW,
         }
     }
 }
@@ -452,4 +480,37 @@ static SHUTTER: &[ParamSpec] = &[
     plain("top", 0.0, 1.0, 0.0),
     plain("bottom", 0.0, 1.0, 0.0),
     plain("softness", 0.0, 1.0, 0.0),
+];
+
+/// `shape` 0 is a box, 1 a disc, 2 a Gaussian. Lengths, here and below, are the picture's own
+/// pixels, before it is scaled.
+static BLUR: &[ParamSpec] = &[
+    ParamSpec {
+        key: Cow::Borrowed("shape"),
+        group: None,
+        range: ParamRange::Choice {
+            values: Cow::Borrowed(&[0.0, 1.0, 2.0]),
+            default: 2.0,
+            unit: Unit::None,
+        },
+    },
+    plain("radius", 0.0, 400.0, 10.0),
+];
+
+static SHARPEN: &[ParamSpec] = &[
+    plain("amount", 0.0, 2.0, 0.4),
+    plain("radius", 0.0, 100.0, 2.5),
+];
+
+static BLOOM: &[ParamSpec] = &[
+    plain("intensity", 0.0, 1.0, 0.5),
+    plain("radius", 0.0, 100.0, 10.0),
+];
+
+/// `angle` is where the shadow falls: 0 to the right, 90 up.
+static SHADOW: &[ParamSpec] = &[
+    plain("distance", 0.0, 400.0, 10.0),
+    number("angle", -360.0, 360.0, -45.0, Unit::Degrees),
+    plain("blur", 0.0, 400.0, 10.0),
+    plain("opacity", 0.0, 1.0, 0.5),
 ];

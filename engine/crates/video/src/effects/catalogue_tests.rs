@@ -5,7 +5,7 @@
 
 use openlab_core::{EffectKind, Medium, ParamRange};
 
-use super::{BlendMode, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
+use super::{BlendMode, BlurShape, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
 
 /// The range of each number of `kind`, in the catalogue's order.
 fn numbers(kind: EffectKind) -> Vec<(&'static str, Range)> {
@@ -38,6 +38,18 @@ fn numbers(kind: EffectKind) -> Vec<(&'static str, Range)> {
             ("bottom", r::SHUTTER_SIDE),
             ("softness", r::SHUTTER_SOFTNESS),
         ],
+        EffectKind::Blur => vec![("radius", r::BLUR_RADIUS)],
+        EffectKind::Sharpen => vec![("amount", r::SHARPEN_AMOUNT), ("radius", r::SHARPEN_RADIUS)],
+        EffectKind::Bloom => vec![
+            ("intensity", r::BLOOM_INTENSITY),
+            ("radius", r::BLOOM_RADIUS),
+        ],
+        EffectKind::Shadow => vec![
+            ("distance", r::SHADOW_DISTANCE),
+            ("angle", r::SHADOW_ANGLE),
+            ("blur", r::SHADOW_BLUR),
+            ("opacity", r::SHADOW_OPACITY),
+        ],
         EffectKind::Eq | EffectKind::Compressor | EffectKind::Delay | EffectKind::Reverb => {
             panic!("{kind:?} is no picture's")
         }
@@ -69,7 +81,11 @@ fn the_catalogue_and_the_maths_agree_in_names_order_and_ranges() {
             "invert",
             "temperature",
             "key",
-            "shutter"
+            "shutter",
+            "blur",
+            "sharpen",
+            "bloom",
+            "shadow"
         ]
     );
     for kind in kinds {
@@ -86,10 +102,14 @@ fn the_catalogue_and_the_maths_agree_in_names_order_and_ranges() {
         let maths: Vec<(&str, f64, f64)> =
             numbers.iter().map(|(n, r)| (*n, r.min, r.max)).collect();
         assert_eq!(catalogue, maths, "{kind:?}");
-        // As added, these change nothing; tint, invert and key are seen at once.
-        let changes = matches!(
+        // As added, these change nothing; the others are seen at once.
+        let changes = !matches!(
             kind,
-            EffectKind::Tint | EffectKind::Invert | EffectKind::Key
+            EffectKind::Colour
+                | EffectKind::Exposure
+                | EffectKind::Gamma
+                | EffectKind::Temperature
+                | EffectKind::Shutter
         );
         assert_eq!(
             Chain::new(&[effect], BlendMode::Normal).is_plain(),
@@ -159,6 +179,7 @@ fn every_stored_choice_is_drawn_as_itself_alone() {
         (EffectKind::Tint, "mode", two.clone()),
         (EffectKind::Key, "screen", two.clone()),
         (EffectKind::Shutter, "shape", two.clone()),
+        (EffectKind::Blur, "shape", vec![0.0, 1.0, 2.0]),
     ];
     assert_eq!(choices, want);
     for value in two {
@@ -175,6 +196,14 @@ fn every_stored_choice_is_drawn_as_itself_alone() {
         let back = match Shape::of(value) {
             Shape::Rectangle => 0.0,
             Shape::Ellipse => 1.0,
+        };
+        assert_eq!(back, value);
+    }
+    for value in [0.0, 1.0, 2.0] {
+        let back = match BlurShape::of(value) {
+            BlurShape::Box => 0.0,
+            BlurShape::Disc => 1.0,
+            BlurShape::Gaussian => 2.0,
         };
         assert_eq!(back, value);
     }
@@ -210,7 +239,14 @@ fn a_cues_effects_and_mode_reach_the_maths_by_name() {
         for (choice, second) in [
             ("mode", "mode: Colour"),
             ("screen", "screen: Blue"),
-            ("shape", "shape: Ellipse"),
+            (
+                "shape",
+                if kind == EffectKind::Blur {
+                    "shape: Disc"
+                } else {
+                    "shape: Ellipse"
+                },
+            ),
         ] {
             if kind.params().iter().any(|s| s.key == choice) {
                 let other = Effect::of(&stored(kind, &[(choice, 1.0)])).unwrap();

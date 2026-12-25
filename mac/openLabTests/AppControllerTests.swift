@@ -540,12 +540,14 @@ final class AppControllerTests: XCTestCase {
             engine.holdResults = true
             let wc = try XCTUnwrap(app.windows[doc])
             wc.masthead.onCommitNotes?(fade, "pending")
+            // Its failure comes once the window has closed: no sheet may hold the window then.
+            Task { await wc.sidebar.rename(list: list, to: "Late") }
             _ = wc.showWorkspaceStatus()
-            // The edit waits on its answer. Others may be held beside it: a read the owned windows started
+            // The edits wait on their answers. Others may be held beside them: a read the owned windows started
             // before the hold (the patch editor's mappings, sent once its device list came back) can be
             // answered after it on a slow machine.
             await assertEventually {
-                self.engine.heldResults { if case .command = $0 { return true } else { return false } } == 1
+                self.engine.heldResults { if case .command = $0 { return true } else { return false } } == 2
             }
             engine.holdResults = false
             alerts.saveChoices = [.dontSave]
@@ -556,6 +558,7 @@ final class AppControllerTests: XCTestCase {
             engine.releaseResults()
         }
         XCTAssertEqual(stillHeld(released), [])
+        XCTAssertEqual(StandBack.shared.questions, 0)
         drained { [self] in
             try await advance()
             XCTAssertEqual(app.windows["1"]?.window?.isVisible, true, "the other workspace goes on")
@@ -5369,7 +5372,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(app.windows["0"]?.store.model?.name, "Demo")
         XCTAssertEqual(app.windows["1"]?.store.model?.name, "A")
         let reopened = engine.sentOn.compactMap { m -> String? in
-            if case .request(_, .open(let path, _)) = m.message { return path }
+            if case .request(_, .open(let path, _, _)) = m.message { return path }
             return nil
         }
         XCTAssertEqual(reopened, [a.path, demoPath, a.path], "\(alerts.log) \(alerts.errors)")

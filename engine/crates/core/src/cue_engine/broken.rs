@@ -14,7 +14,8 @@
 //!
 //! Dependencies between cues: a cue's problems come from its
 //! own content, from the existence and kind of its target (a fade, stop, devamp, ... names
-//! another cue; `can_target` reads the target's kind and a group's mode), and from the patch
+//! another cue; `can_target` reads the target's kind and a group's mode; it may be a list, and an
+//! edit of the lists rebuilds everything), and from the patch
 //! and the network patches (id, host and port: cue facts depend on them). So an edit refreshes, besides the cues it touched and the cues it
 //! added (with a group's descendants), every cue that targets a touched, added or removed cue
 //! (`by_target`); an edit that changes the patches or network patches (any difference) rebuilds everything. Group warnings
@@ -34,7 +35,7 @@ use crate::mic::InputResolution;
 use crate::midi::MidiPatch;
 use crate::model::{
     CueId, EffectId, InputPatchId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId,
-    Workspace,
+    Target, Workspace,
 };
 use crate::network::{HostKind, check_endpoint};
 use crate::settings::PatchResolution;
@@ -633,7 +634,7 @@ impl CueEngine {
             .and_then(|c| {
                 facts_of(
                     c,
-                    |t| ws.find_cue(t),
+                    |t| ws.target(t),
                     |p| {
                         ws.patches
                             .iter()
@@ -861,7 +862,7 @@ impl CueEngine {
             };
             let facts = facts_of(
                 cue,
-                |t| model.tree.locate(ws, t),
+                |t| Target::named(t, |t| model.tree.locate(ws, t), &ws.cue_lists),
                 |p| {
                     ws.patches
                         .iter()
@@ -1599,7 +1600,7 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
     for cue in order {
         let facts = facts_of(
             cue,
-            |t| by_id.get(&t).copied(),
+            |t| Target::named(t, |t| by_id.get(&t).copied(), &ws.cue_lists),
             |p| patches.get(&p).copied(),
             |n| network.get(&n).copied(),
             |m| ws.midi_patches.iter().find(|x| x.id == m),
@@ -1778,11 +1779,11 @@ fn own_refs(cue: &Cue) -> Refs {
     [target, cue.kind.new_target()]
 }
 
-/// What the model says about `cue`, or `None` for a kind that cannot have problems. `cue_of`
-/// gives another cue (`None`: not in the workspace).
+/// What the model says about `cue`, or `None` for a kind that cannot have problems. `target_of`
+/// gives another cue, or a list (`None`: not in the workspace).
 fn facts_of<'w>(
     cue: &Cue,
-    cue_of: impl Fn(CueId) -> Option<&'w Cue>,
+    target_of: impl Fn(CueId) -> Option<Target<'w>>,
     patch_outputs: impl Fn(PatchId) -> Option<usize>,
     network_patch: impl Fn(NetworkPatchId) -> Option<&'w NetworkPatch>,
     midi_patch: impl Fn(MidiPatchId) -> Option<&'w MidiPatch>,
@@ -1810,9 +1811,9 @@ fn facts_of<'w>(
         match cue.kind.target() {
             None => Some(CueProblem::NoTarget),
             Some(target) if target == cue.id => Some(CueProblem::TargetSelf),
-            Some(target) => match cue_of(target).map(|t| &t.kind) {
+            Some(target) => match target_of(target) {
                 None => Some(CueProblem::TargetMissing { target }),
-                Some(kind) if !can_target(&cue.kind, kind) => {
+                Some(named) if !can_target(&cue.kind, named) => {
                     Some(CueProblem::TargetWrongKind { target })
                 }
                 Some(_) => None,
@@ -1826,12 +1827,14 @@ fn facts_of<'w>(
     let new_target = match &cue.kind {
         CueKind::Target { target, new_target } => match new_target {
             None => Some(CueProblem::NoNewTarget),
-            Some(new) => match cue_of(*new) {
+            Some(new) => match target_of(*new) {
                 None => Some(CueProblem::NewTargetMissing { target: *new }),
                 Some(n) => {
-                    let problem = match target.and_then(&cue_of) {
-                        Some(t) if can_target(&cue.kind, &t.kind) => retarget_problem(t, n),
-                        _ => n.number.is_none().then_some(Retarget::Unnumbered),
+                    let problem = match target.and_then(&target_of) {
+                        Some(Target::Cue(t)) if can_target(&cue.kind, Target::Cue(t)) => {
+                            retarget_problem(t, n)
+                        }
+                        _ => n.number().is_none().then_some(Retarget::Unnumbered),
                     };
                     problem.map(|p| match p {
                         Retarget::WrongKind => CueProblem::NewTargetWrongKind { target: *new },
@@ -1972,35 +1975,38 @@ fn facts_of<'w>(
     // A ticked picture value is something to fade (QLab 5 manual p. 247: a level or a
     // parameter) only for a target that has a picture: a Video cue, or a target not set or not
     // there yet (its own problem shows). An Audio or Group target is moved by levels alone.
-    let pictured = |target: &Option<CueId>| match target.and_then(&cue_of) {
-        Some(t) => matches!(t.kind, CueKind::Video { .. } | CueKind::Text { .. }),
-        None => true,
+    let of_kind = |target: &Option<CueId>, is: fn(&CueKind) -> bool| {
+        (target.and_then(&target_of)).is_none_or(|t| t.cue().is_some_and(|c| is(&c.kind)))
+    };
+    let pictured = |target: &Option<CueId>| {
+        of_kind(target, |k| {
+            matches!(k, CueKind::Video { .. } | CueKind::Text { .. })
+        })
     };
     // A path to follow is something to fade too; in Path mode one with fewer than two points
     // cannot be followed (QLab 5 shows such a Fade broken).
-    // An input level is something to fade unless the target is a Group, whose Fade moves no
-    // input of the cues inside it.
-    let inputs_moved = |target: &Option<CueId>| {
-        !target
-            .and_then(&cue_of)
-            .is_some_and(|t| matches!(t.kind, CueKind::Group { .. }))
-    };
+    // An input level is something to fade unless the target is a Group or a list, whose Fade moves
+    // no input of the cues inside it.
+    let inputs_moved =
+        |target: &Option<CueId>| !(target.and_then(&target_of)).is_some_and(Target::holds_cues);
     // So is a rate of an Audio or Video target: a Fade cue moves no other's.
     let has_rate = |target: &Option<CueId>| {
-        (target.and_then(&cue_of))
-            .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
+        of_kind(target, |k| {
+            matches!(k, CueKind::Audio { .. } | CueKind::Video { .. })
+        })
     };
     // The ticked effects of its target's sound and picture, but for a target that can have none
-    // of that sort (a Group; a Text cue's sound), whose Fade passes over them as it does over
+    // of that sort (a Group or a list; a Text cue's sound), whose Fade passes over them as it does over
     // picture values. One openLab does not have moves nothing.
     let fade_target = match &cue.kind {
-        CueKind::Fade { target, .. } if !aimed_at_patch => Some(target.and_then(&cue_of)),
+        CueKind::Fade { target, .. } if !aimed_at_patch => Some(target.and_then(&target_of)),
         _ => None,
     };
+    let has_effects =
+        |t: Target<'_>, list| (t.cue()).is_some_and(|c| c.kind.own_effects(list).is_some());
     let ticked = || {
         Medium::ALL.into_iter().flat_map(move |list| {
-            let counts =
-                fade_target.is_some_and(|t| t.is_none_or(|t| t.kind.own_effects(list).is_some()));
+            let counts = fade_target.is_some_and(|t| t.is_none_or(|t| has_effects(t, list)));
             let own = counts.then(|| cue.kind.effects_in(list)).flatten();
             (own.into_iter().flat_map(|e| e.iter()))
                 .filter(move |e| match list {
@@ -2010,7 +2016,7 @@ fn facts_of<'w>(
                 .map(move |e| (list, e))
         })
     };
-    let effect_missing = fade_target.flatten().and_then(|t| {
+    let effect_missing = fade_target.flatten().and_then(Target::cue).and_then(|t| {
         ticked()
             .find(|(list, e)| {
                 (t.kind.own_effects(*list).and_then(|held| held.get(e.id)))

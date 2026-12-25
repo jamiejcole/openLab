@@ -6,12 +6,13 @@
 use std::collections::HashSet;
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::{ClientMessage, TransportAction};
+use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
+use super::hush::stops_all;
 use super::voices::Effects;
-use super::{Control, DocCx, DocId, Inbox, voices};
+use super::{Control, DocCx, voices};
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
@@ -104,6 +105,9 @@ impl DocCx<'_> {
             TransportAction::HardStopAll | TransportAction::ResetAll
         );
         self.observe_transport(&action);
+        if press == Press::Operator && stops_all(&action) {
+            self.stopped_all();
+        }
         let started = match &action {
             TransportAction::StartList { list } => Some(*list),
             _ => None,
@@ -207,68 +211,7 @@ impl DocCx<'_> {
     }
 }
 
-/// What a message stops everything in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Stopped {
-    /// Every open doc (Esc).
-    All,
-    Doc(DocId),
-}
-
-impl Stopped {
-    pub(super) fn covers(self, doc: DocId) -> bool {
-        self == Self::All || self == Self::Doc(doc)
-    }
-}
-
-/// Whether an action stops everything in its doc.
-pub(super) fn stops_all(action: &TransportAction) -> bool {
-    matches!(
-        action,
-        TransportAction::Panic
-            | TransportAction::StopAll
-            | TransportAction::HardStopAll
-            | TransportAction::ResetAll
-    )
-}
-
-/// Whether a transport action that waited in a line of its own (OSC, MIDI) as everything was
-/// stopped is still carried out after: only one that does no more than move a playhead. Any
-/// other was sent before the stop, and would play, or act on, a show that is stopped.
-pub(super) fn outlives_a_stop(action: &TransportAction) -> bool {
-    matches!(
-        action,
-        TransportAction::SetPlayhead { .. }
-            | TransportAction::SetPlayheadByNumber { .. }
-            | TransportAction::PlayheadNext { .. }
-            | TransportAction::PlayheadPrevious { .. }
-            | TransportAction::PlayheadNextSequence { .. }
-            | TransportAction::PlayheadPreviousSequence { .. }
-    )
-}
-
 impl Control {
-    /// What `msg` stops everything in, if it does (a panic, Stop All, Reset All).
-    pub(super) fn stops(&self, msg: &Inbox) -> Option<Stopped> {
-        let (doc, message) = match msg {
-            Inbox::Osc(msg) => return self.stops(msg),
-            Inbox::BesideRemote {
-                message: ClientMessage::Panic { .. },
-                ..
-            } => return Some(Stopped::All),
-            Inbox::Conn { doc, message, .. } => (*doc, message),
-            Inbox::Client { message, .. } => (self.docs.first().map(|d| d.id), message),
-            _ => return None,
-        };
-        match message {
-            ClientMessage::Panic { .. } => Some(Stopped::All),
-            ClientMessage::Transport { action, .. } if stops_all(action) => {
-                Some(doc.map_or(Stopped::All, Stopped::Doc))
-            }
-            _ => None,
-        }
-    }
-
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
     pub fn panic_all(&mut self) {

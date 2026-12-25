@@ -9,8 +9,10 @@ use std::collections::HashSet;
 use crate::cue::{Cue, FadeCurve};
 use crate::model::{CueId, Workspace};
 
+use super::list_target::Ask;
 use super::operations::StopHow;
 use super::run::{Phase, Run, Slot, Voice};
+use super::tails::Tail;
 use super::time::{SampleTime, seconds_to_samples};
 use super::types::{Action, StopFade};
 use super::{Ctx, CueEngine};
@@ -19,6 +21,14 @@ use super::{Ctx, CueEngine};
 pub const PANIC_CURVE: FadeCurve = FadeCurve::Linear;
 
 impl CueEngine {
+    /// Everything is stopped: the lists that auditioned cues of this call were to start or load,
+    /// and which wait for its end, are not. (The show's start at once.)
+    fn drop_waiting_starts(&mut self) {
+        if let Some(side) = &mut self.side {
+            side.asks.retain(|ask| matches!(ask, Ask::GoTo { .. }));
+        }
+    }
+
     /// Every cue of every list, by top-level cue: each top-level cue's tree depth-first (a group
     /// before its children), each id once. Walks the model itself, so even a group whose id is
     /// duplicated (an invalid workspace) has its children reached.
@@ -40,7 +50,7 @@ impl CueEngine {
     }
 
     /// The workspace's panic time in samples (0: a panic stops at once).
-    pub(super) fn panic_frames(&self, ws: &Workspace) -> SampleTime {
+    pub fn panic_frames(&self, ws: &Workspace) -> SampleTime {
         seconds_to_samples(ws.settings.panic_duration, self.config.sample_rate())
     }
 
@@ -49,6 +59,7 @@ impl CueEngine {
     /// or a `panic_duration` of 0, stops everything at once. Children go before their groups
     /// (as in Stop), so a group sees which of its children are still fading out.
     pub(super) fn panic(&mut self, cx: &mut Ctx) {
+        self.drop_waiting_starts();
         self.ended_ahead.clear();
         let frames = self.panic_frames(cx.ws);
         let second = self.panic.is_some_and(|(_, end)| cx.now < end);
@@ -85,11 +96,15 @@ impl CueEngine {
     /// the previews. No fade, no panic window (an earlier panic's is over). `how` (`Ring` or
     /// `Cut`): whether effects ring on; what a panic is fading out is cut either way.
     pub(super) fn stop_all(&mut self, how: StopHow, cx: &mut Ctx) {
+        self.drop_waiting_starts();
         self.ended_ahead.clear();
         // Also the voices of previews still fading out in a panic.
         self.panic_previews(None, cx);
         self.panic = None;
         self.silence_tails(|_, t| t.fading || how == StopHow::Cut, None, cx);
+        if self.slots.is_empty() {
+            return;
+        }
         self.with_ducks_held(cx, |e, cx| {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
@@ -108,6 +123,10 @@ impl CueEngine {
     /// now standing by is the binary's job, as after any playhead move.
     pub(super) fn reset_all(&mut self, cx: &mut Ctx) {
         self.stop_all(StopHow::Cut, cx);
+        // Every playhead goes back to its first cue, a GoTo's of this call too.
+        if let Some(side) = &mut self.side {
+            side.asks.clear();
+        }
         if !self.slots.is_empty() {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
@@ -142,6 +161,7 @@ impl CueEngine {
     /// nothing scheduled before the loss starts by itself after the device returns. Loaded cues
     /// and settled broken cues stay as they are.
     pub(super) fn device_lost(&mut self, cx: &mut Ctx) {
+        self.drop_waiting_starts();
         self.silence_tails(|_, _| true, None, cx);
         // The previews a panic was fading out are silent now.
         self.cut_panicked_previews(|_| true, 0, cx);
@@ -254,14 +274,14 @@ impl CueEngine {
         let calm: Vec<CueId> = (tree.into_iter())
             .filter(|id| match self.slots.get(id) {
                 Some(Slot::Active(r)) => !r.panicked,
-                _ => self.tails.values().any(|t| t.cue == *id && !t.fading),
+                _ => (self.panic_tails(|cue| cue == *id).iter()).any(|t| !t.fading),
             })
             .collect();
         self.panic_tree(cue, cx);
         for id in calm {
             let fades = match self.slots.get(&id) {
                 Some(Slot::Active(r)) => r.panicked,
-                _ => self.tails.values().any(|t| t.cue == id && t.fading),
+                _ => (self.panic_tails(|cue| cue == id).iter()).any(|t| t.fading),
             };
             if fades {
                 self.batch_panicked.insert(id);
@@ -287,11 +307,19 @@ impl CueEngine {
             return !below.is_empty() && below.iter().all(|p| *p);
         }
         // Nothing of it runs: what it still sounds of ended runs, all fading out.
-        let mut tails = (self.tails.values())
-            .filter(|t| t.cue == cue || inside.contains(&t.cue))
-            .map(|t| t.fading && !self.batch_panicked.contains(&t.cue))
-            .peekable();
-        tails.peek().is_some() && tails.all(|fades| fades)
+        let tails = self.panic_tails(|c| c == cue || inside.contains(&c));
+        let fades = |t: &&Tail| t.fading && !self.batch_panicked.contains(&t.cue);
+        !tails.is_empty() && tails.iter().all(fades)
+    }
+
+    /// What the cues `of` still sound of runs that have ended, as a press of a cue's panic is judged
+    /// by it: the show's, and only with none of it a preview's, which must not change what the press
+    /// does to the show.
+    fn panic_tails(&self, of: impl Fn(CueId) -> bool) -> Vec<&Tail> {
+        let (previews, show): (Vec<_>, Vec<_>) = (self.tails.values())
+            .filter(|t| of(t.cue))
+            .partition(|t| t.preview);
+        if show.is_empty() { previews } else { show }
     }
 
     /// One cue's own panic (its second-trigger option): the cue and everything in it as in a
@@ -318,8 +346,12 @@ impl CueEngine {
     /// Pause All: pauses every active cue, groups before their children (as Pause does), and
     /// every preview (QLab check V4).
     pub(super) fn pause_all(&mut self, cx: &mut Ctx) {
-        for cue in Self::trees(cx).into_iter().flatten() {
-            self.pause_one(cue, cx);
+        // With nothing left to pause (asked for again) the walk of every cue is skipped.
+        let plays = |slot: &Slot| matches!(slot, Slot::Active(run) if run.paused_at.is_none());
+        if self.slots.values().any(plays) {
+            for cue in Self::trees(cx).into_iter().flatten() {
+                self.pause_one(cue, cx);
+            }
         }
         self.pause_previews(cx);
     }

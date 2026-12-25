@@ -181,7 +181,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         var blendsOff: Bool
     }
 
-    static let minSize = NSSize(width: 700, height: 480)
+    /// Wide enough that a region's route menu shows a short route and its display whole.
+    static let minSize = NSSize(width: 800, height: 480)
     /// The selected region's box: its labels, two number fields and the lock between them, then
     /// its four blend widths in a cross with the Auto box under them.
     static let regionBoxWidth: CGFloat = 420
@@ -1619,8 +1620,9 @@ final class MiddleCutPopUpCell: NSPopUpButtonCell {
 
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
         drawnTitle = title.string
-        // With room to spare the frame is only as wide as the title: a title that fits is drawn as it is.
-        guard title.length > 0, title.size().width > frame.width + 1 else {
+        // The frame is as wide as what AppKit will draw: at least the title when that is whole, narrower,
+        // if only by a fraction of a point, when AppKit would cut its end.
+        guard title.length > 0, title.size().width > frame.width else {
             return super.drawTitle(title, withFrame: frame, in: controlView)
         }
         let attributes = title.attributes(at: 0, effectiveRange: nil)

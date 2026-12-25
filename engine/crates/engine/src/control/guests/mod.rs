@@ -119,8 +119,15 @@ pub enum GuestMail {
         /// Every file is in the show folder.
         inside: bool,
     },
-    /// A guest stops the whole show: the loop looks for itself what it asked for.
-    ShowStop,
+    /// A guest stops the whole show.
+    ShowStop {
+        guest: GuestId,
+        stop: ShowStop,
+        /// Its place among the guest's messages: starts sent before it are called off.
+        seq: u64,
+        /// Under which id it is told how it went, if it is.
+        answer: Option<RequestId>,
+    },
     /// The guest left, or its link dropped.
     Left(GuestId),
     Remember(Remember),
@@ -207,10 +214,10 @@ pub(super) struct Guests {
     turn: Option<GuestId>,
     /// No guest's work before this.
     rest_until: Option<Instant>,
+    /// When the first stop of the whole show since the last wake's work was begun.
+    stopped_from: Option<Instant>,
     /// Who may join, or is joined, changed since the docs' clients were told.
     changed: bool,
-    /// Docs a guest stopped everything in since the loop last looked (`runner`).
-    pub(super) stopped: Vec<DocId>,
 }
 
 impl Guests {
@@ -235,8 +242,8 @@ impl Guests {
             work_next: false,
             turn: None,
             rest_until: None,
+            stopped_from: None,
             changed: false,
-            stopped: Vec::new(),
         }
     }
 
@@ -289,7 +296,8 @@ impl Guests {
                     checking.inside = Some(inside);
                 }
             }
-            GuestMail::ShowStop => {}
+            // Carried out as it comes (`Control::guest_mail`).
+            GuestMail::ShowStop { .. } => {}
             GuestMail::Left(guest) => self.left.push(guest),
             // Dropped, and so refused, by an engine that takes no guests.
             GuestMail::Remember(new) if self.enabled() => self.remembers.push_back(new),
@@ -377,9 +385,7 @@ impl Control {
             return;
         };
         self.review_guests();
-        let mut wake = Wake::new(&clock);
-        // Before it leaves: a guest's last word may be a panic.
-        self.guest_show_stops(&mut wake);
+        let mut wake = Wake::new(&clock, self.eng.guests.stopped_from.take());
         let work_first = std::mem::take(&mut self.eng.guests.work_next);
         if work_first {
             self.guest_work(&mut wake);

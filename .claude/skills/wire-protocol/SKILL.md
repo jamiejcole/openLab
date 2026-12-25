@@ -24,7 +24,9 @@ Core `collab.rs` decides what a guest, another computer that joined the show, ma
 
 ## Version rule
 - Error codes are for the client to act on, not to show: the app words each one itself (skill `mac-app`, `FailureText`). `show_file_too_new` is `open`/`open_recovery` of a file from a newer openLab; any other unloadable file is `bad_show_file`.
-- Unknown fields are ignored; unknown message types and nested variants are errors.
+- Unknown fields are ignored; unknown message types and nested variants are errors, but in the apps.
+- An app leaves out only the value it does not know, told once in its log, so that the rows and times beside it do not stand still: `decode_server_known` (`protocol/known.rs`; the Windows app), `Known` in `ServerProtocol.swift`.
+  - A list of a new message whose items have a closed enum in them goes there, in both. A cue of an unknown kind keeps its row (Rust: as a memo, or a group with its cues); a problem of one still reads broken.
 - Removing, renaming or re-typing a field, or changing its meaning, bumps `PROTOCOL_VERSION` (`protocol/mod.rs`). An added optional field does not.
 - Bumping: update the constant and the line `PROTOCOL_VERSION is **N**` in `docs/protocol.md`. `scripts/check-repo.sh` (check `versions`) fails unless that exact line matches the constant, and fails on any `PROTOCOL_VERSION is/stays N` or `(now **N**` with another number. Write "stayed N" for past versions, never "stays N".
 - Keep the section numbers (2, 3, 4) and the titles "Transport actions", "Opening and closing workspaces", "Pre-show check", "Show log entries and status", "Snapshot", "Test support": code comments and tests quote them.

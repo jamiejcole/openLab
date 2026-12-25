@@ -10,7 +10,7 @@ use crate::cue_index::CueContainer;
 use crate::model::{CueId, Workspace};
 
 use super::playhead::{self, Playhead};
-use super::run::{Exit, Phase, Slot};
+use super::run::{Exit, Phase, Run, Slot};
 use super::types::Action;
 use super::{Ctx, CueEngine, collect_ids, release};
 
@@ -95,34 +95,34 @@ impl CueEngine {
         let ws = cx.ws;
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in &mut self.slots {
-            let Slot::Active(run) = slot else { continue };
-            let (
-                Some(old),
-                Phase::Action {
-                    start,
-                    end: Some(_),
-                },
-            ) = (run.duration, run.phase)
-            else {
-                continue;
+        // The new duration, and whether the cue is a Wait.
+        let edited = |id: CueId, run: &Run| {
+            let (Some(old), Phase::Action { end: Some(_), .. }) = (run.duration, run.phase) else {
+                return None;
             };
             if run.is_broken() || run.stop_end.is_some() {
-                continue;
+                return None;
             }
             let cue = if duplicates {
-                ws.find_cue(*id)
+                ws.find_cue(id)
             } else {
-                tree.locate(ws, *id)
+                tree.locate(ws, id)
             };
             let (duration, wait) = match cue.map(|c| &c.kind) {
                 Some(CueKind::Wait { duration }) => (cx.secs(*duration, &self.config), true),
                 Some(CueKind::Fade { duration, .. }) => (cx.secs(*duration, &self.config), false),
-                _ => continue,
+                _ => return None,
             };
-            if duration == old {
+            (duration != old).then_some((duration, wait))
+        };
+        let mut walk = self.slots.walk(|id, run| edited(id, run).is_some());
+        while let Some((id, slot)) = walk.next() {
+            let Slot::Active(run) = slot else { continue };
+            let (Some((duration, wait)), Phase::Action { start, .. }) =
+                (edited(id, run), run.phase)
+            else {
                 continue;
-            }
+            };
             run.duration = Some(duration);
             // Not before now: a paused cue is frozen on its pause sample, and the resume moves
             // its end on by the pause.

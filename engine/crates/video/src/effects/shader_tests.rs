@@ -9,33 +9,58 @@ use naga::{Module, ResourceBinding};
 
 use std::mem::offset_of;
 
+use super::area::{BLOOM, DISC, HALVE, LINE, RAISE, SHADOW, SHARPEN};
 use super::blend::GREY;
 use super::chain::{AFFINE, KEY, POWER, SHUTTER};
-use super::{BlendMode, ChainBytes, HLSL, MAX_EFFECTS, METAL, OpBytes};
+use super::{
+    AREA_HLSL, AREA_METAL, AreaBytes, BlendMode, ChainBytes, HLSL, MAX_EFFECTS, METAL, OpBytes,
+};
 
-const SOURCE: &str = include_str!("../../shaders/effects.wgsl");
+/// A source text, its name, its entry points and how many buffers come before its textures.
+struct Source {
+    text: &'static str,
+    name: &'static str,
+    entries: [&'static str; 2],
+    buffers: u32,
+    generated: [&'static str; 2],
+}
 
-/// The first lines of a generated text.
-const HEADER: &str = "// SPDX-License-Identifier: GPL-3.0-or-later\n\
-// Generated from shaders/effects.wgsl by naga; do not edit.\n\n";
+const EFFECTS: Source = Source {
+    text: include_str!("../../shaders/effects.wgsl"),
+    name: "effects",
+    entries: ["effects_vertex", "effects_fragment"],
+    buffers: 2,
+    generated: [METAL, HLSL],
+};
 
-/// The registers (and buffer and texture slots) of the source's four bindings: two constant
-/// buffers, then two textures.
-const SLOTS: [(u32, u8); 4] = [(0, 0), (1, 1), (2, 0), (3, 1)];
+const AREA: Source = Source {
+    text: include_str!("../../shaders/area.wgsl"),
+    name: "area",
+    entries: ["area_vertex", "area_fragment"],
+    buffers: 1,
+    generated: [AREA_METAL, AREA_HLSL],
+};
 
-fn module() -> (Module, naga::valid::ModuleInfo) {
-    let module = naga::front::wgsl::parse_str(SOURCE).expect("the WGSL parses");
+/// Each binding's register (or buffer or texture slot): the buffers, then two textures, both
+/// counted from 0.
+fn slots(source: &Source) -> impl Iterator<Item = (u32, u8)> {
+    let buffers = source.buffers;
+    (0..buffers + 2).map(move |b| (b, if b < buffers { b } else { b - buffers } as u8))
+}
+
+fn module(source: &Source) -> (Module, naga::valid::ModuleInfo) {
+    let module = naga::front::wgsl::parse_str(source.text).expect("the WGSL parses");
     let info = Validator::new(ValidationFlags::all(), Capabilities::empty())
         .validate(&module)
         .expect("the WGSL is valid");
     (module, info)
 }
 
-fn metal(module: &Module, info: &naga::valid::ModuleInfo) -> String {
+fn metal(source: &Source, module: &Module, info: &naga::valid::ModuleInfo) -> String {
     let mut resources = msl::EntryPointResources::default();
-    for (binding, slot) in SLOTS {
+    for (binding, slot) in slots(source) {
         let mut target = msl::BindTarget::default();
-        if binding < 2 {
+        if binding < source.buffers {
             target.buffer = Some(slot);
         } else {
             target.texture = Some(slot);
@@ -57,13 +82,13 @@ fn metal(module: &Module, info: &naga::valid::ModuleInfo) -> String {
     text
 }
 
-fn direct3d(module: &Module, info: &naga::valid::ModuleInfo) -> String {
+fn direct3d(source: &Source, module: &Module, info: &naga::valid::ModuleInfo) -> String {
     let mut options = hlsl::Options {
         shader_model: hlsl::ShaderModel::V5_0,
         fake_missing_bindings: false,
         ..hlsl::Options::default()
     };
-    for (binding, register) in SLOTS {
+    for (binding, register) in slots(source) {
         let target = hlsl::BindTarget {
             register: register.into(),
             ..hlsl::BindTarget::default()
@@ -80,27 +105,36 @@ fn direct3d(module: &Module, info: &naga::valid::ModuleInfo) -> String {
     let names: Vec<String> = (reflection.entry_point_names.into_iter())
         .map(|n| n.expect("an entry point"))
         .collect();
-    assert_eq!(names, ["effects_vertex", "effects_fragment"]);
+    assert_eq!(names, source.entries);
     text
 }
 
 #[test]
 fn the_generated_texts_are_current() {
-    let (module, info) = module();
-    for (name, checked_in, made) in [
-        ("effects.metal", METAL, metal(&module, &info)),
-        ("effects.hlsl", HLSL, direct3d(&module, &info)),
-    ] {
-        let made = format!("{HEADER}{made}");
-        if std::env::var_os("OPENLAB_WRITE_SHADERS").is_some() {
-            let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/generated/");
-            std::fs::write(format!("{dir}{name}"), made).expect("written");
-        } else {
-            // Line by line: a checkout may have changed the line ends.
-            assert!(
-                checked_in.lines().eq(made.lines()),
-                "shaders/generated/{name} is out of date: run this test with OPENLAB_WRITE_SHADERS=1"
+    for source in [EFFECTS, AREA] {
+        let (module, info) = module(&source);
+        let made = [
+            metal(&source, &module, &info),
+            direct3d(&source, &module, &info),
+        ];
+        for ((kind, checked_in), made) in ["metal", "hlsl"].iter().zip(source.generated).zip(made) {
+            let name = format!("{}.{kind}", source.name);
+            let made = format!(
+                "// SPDX-License-Identifier: GPL-3.0-or-later\n\
+                 // Generated from shaders/{}.wgsl by naga; do not edit.\n\n{made}",
+                source.name
             );
+            if std::env::var_os("OPENLAB_WRITE_SHADERS").is_some() {
+                let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/shaders/generated/");
+                std::fs::write(format!("{dir}{name}"), made).expect("written");
+            } else {
+                // Line by line: a checkout may have changed the line ends.
+                assert!(
+                    checked_in.lines().eq(made.lines()),
+                    "shaders/generated/{name} is out of date: run this test with \
+                     OPENLAB_WRITE_SHADERS=1"
+                );
+            }
         }
     }
 }
@@ -117,9 +151,59 @@ fn constant(module: &Module, name: &str) -> i64 {
     }
 }
 
+/// A struct's size and its members' offsets: two members of one type swapped keep the size.
+fn layout<'a>(module: &'a Module, name: &str) -> (usize, Vec<(&'a str, usize)>) {
+    let (_, ty) = (module.types.iter())
+        .find(|(_, t)| t.name.as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no struct {name}"));
+    let naga::TypeInner::Struct { span, members } = &ty.inner else {
+        panic!("{name} is no struct")
+    };
+    let members = members.iter();
+    let members = members.map(|m| (m.name.as_deref().unwrap_or(""), m.offset as usize));
+    (*span as usize, members.collect())
+}
+
+#[test]
+fn the_passes_shader_numbers_its_passes_and_lays_its_bytes_out_as_rust_does() {
+    let (module, _) = module(&AREA);
+    for (name, code) in [
+        ("OP_HALVE", HALVE),
+        ("OP_LINE", LINE),
+        ("OP_DISC", DISC),
+        ("OP_RAISE", RAISE),
+        ("OP_SHARPEN", SHARPEN),
+        ("OP_BLOOM", BLOOM),
+        ("OP_SHADOW", SHADOW),
+    ] {
+        assert_eq!(constant(&module, name) as f32, code, "{name}");
+    }
+    assert_eq!(
+        constant(&module, "MAX_REACH"),
+        i64::from(super::area::MAX_REACH)
+    );
+    assert_eq!(
+        layout(&module, "Area"),
+        (
+            size_of::<AreaBytes>(),
+            vec![
+                ("op", offset_of!(AreaBytes, op)),
+                ("gaussian", offset_of!(AreaBytes, gaussian)),
+                ("radius", offset_of!(AreaBytes, radius)),
+                ("reach", offset_of!(AreaBytes, reach)),
+                ("step", offset_of!(AreaBytes, step)),
+                ("shift", offset_of!(AreaBytes, shift)),
+                ("scale", offset_of!(AreaBytes, scale)),
+                ("amount", offset_of!(AreaBytes, amount)),
+                ("pad", offset_of!(AreaBytes, pad)),
+            ]
+        )
+    );
+}
+
 #[test]
 fn the_shader_numbers_its_modes_and_lays_its_bytes_out_as_rust_does() {
-    let (module, _) = module();
+    let (module, _) = module(&EFFECTS);
     for mode in BlendMode::ALL {
         // `ColorBurn` is `MODE_COLOR_BURN`.
         let mut name = String::from("MODE");
@@ -147,23 +231,8 @@ fn the_shader_numbers_its_modes_and_lays_its_bytes_out_as_rust_does() {
     ] {
         assert_eq!(constant(&module, name) as f32, code, "{name}");
     }
-    // A struct's size and its members' offsets: two members of one type swapped keep the size.
-    let layout = |name: &str| {
-        let (_, ty) = (module.types.iter())
-            .find(|(_, t)| t.name.as_deref() == Some(name))
-            .unwrap_or_else(|| panic!("no struct {name}"));
-        match &ty.inner {
-            naga::TypeInner::Struct { span, members } => {
-                let members: Vec<(&str, usize)> = (members.iter())
-                    .map(|m| (m.name.as_deref().unwrap_or(""), m.offset as usize))
-                    .collect();
-                (*span as usize, members)
-            }
-            _ => panic!("{name} is no struct"),
-        }
-    };
     assert_eq!(
-        layout("Op"),
+        layout(&module, "Op"),
         (
             size_of::<OpBytes>(),
             vec![
@@ -175,20 +244,21 @@ fn the_shader_numbers_its_modes_and_lays_its_bytes_out_as_rust_does() {
         )
     );
     assert_eq!(
-        layout("Effects"),
+        layout(&module, "Effects"),
         (
             size_of::<ChainBytes>(),
             vec![
                 ("count", offset_of!(ChainBytes, count)),
                 ("mode", offset_of!(ChainBytes, mode)),
                 ("origin", offset_of!(ChainBytes, origin)),
+                ("place", offset_of!(ChainBytes, place)),
                 ("ops", offset_of!(ChainBytes, ops)),
             ]
         )
     );
     // The plain draw's quad (112 bytes), then `covers` and `edge`.
     assert_eq!(
-        layout("Quad"),
+        layout(&module, "Quad"),
         (
             128,
             vec![

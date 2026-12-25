@@ -855,6 +855,185 @@ final class SidebarTests: XCTestCase {
         XCTAssertTrue(visible(30), "and scrolled into view")
     }
 
+    // MARK: Lists put in another order by dragging them
+
+    /// The drag of the sidebar row of `list`, held at `y` points down the lists' table.
+    private func listDrag(_ r: ListMenuRig, _ list: ModelID, atY y: CGFloat) throws -> ToolbarDrag {
+        let at = try XCTUnwrap(r.side.lists.firstIndex { $0.id == list })
+        let row = try XCTUnwrap(r.side.listRows.firstIndex(of: .list(at)))
+        let table = r.side.listTable
+        let item = try XCTUnwrap(r.side.tableView(table, pasteboardWriterForRow: row) as? NSPasteboardItem)
+        return ToolbarDrag(item, from: table, at: table.convert(NSPoint(x: 40, y: y), to: nil))
+    }
+
+    /// The table's answer to `drag` as AppKit asks for it, and whether it then took the drop.
+    @discardableResult
+    private func drop(_ r: ListMenuRig, _ drag: ToolbarDrag) -> (shown: NSDragOperation, taken: Bool) {
+        let table = r.side.listTable
+        let shown = r.side.tableView(table, validateDrop: drag, proposedRow: 0, proposedDropOperation: .on)
+        return (shown, r.side.tableView(table, acceptDrop: drag, row: 0, dropOperation: .above))
+    }
+
+    /// `listMenuRig` with the empty cart "Spots" after its lists, its sidebar shown and laid out.
+    private func threeLists() async throws -> (r: ListMenuRig, spots: ModelID) {
+        let r = try await listMenuRig()
+        let spots = ModelID(UUID().uuidString.lowercased())
+        let sent = await r.wired.store.send(
+            command: .addCart(id: spots, name: "Spots", index: 2, grid: CartGrid(rows: 4, columns: 4)))
+        guard case .success = sent else { throw TestEngineError.refused("add cart") }
+        let window = try XCTUnwrap(r.wc.window)
+        window.setFrame(NSRect(x: 0, y: 0, width: 1100, height: 700), display: false)
+        r.wc.setVisible(.sidebar, true)
+        window.layoutIfNeeded()
+        await assertEventually { r.side.lists.count == 3 && r.side.listTable.numberOfRows == 3 }
+        return (r, spots)
+    }
+
+    private func order(_ r: ListMenuRig) -> [ModelID] { r.wired.store.model?.cueLists.map(\.id) ?? [] }
+
+    /// The top of the row of the list at `at`.
+    private func top(_ r: ListMenuRig, _ at: Int) throws -> CGFloat {
+        r.side.listTable.rect(ofRow: try XCTUnwrap(r.side.listRows.firstIndex(of: .list(at)))).minY
+    }
+
+    /// A list or cart is dragged up or down to where the line shows, the ends too: one undo step. The list
+    /// on screen, its highlight, the playheads, GO's list and what plays stay.
+    func testAListIsDraggedToAnotherPlaceInTheSidebar() async throws {
+        let (r, spots) = try await threeLists()
+        let store = r.wired.store
+        let cue = try XCTUnwrap(store.model?.cueLists.first?.cues.first).id
+        guard case .success = await store.transport(.start(cue: cue)) else { return XCTFail("start") }
+        try await r.wired.advance(0.2)
+        await assertEventually { store.cueStates[cue]?.state.isActive == true }
+        let (heads, go, shown) = (store.engineHeads, store.goList, r.wc.cueList.listID)
+        func kept(line: UInt = #line) {
+            XCTAssertEqual(store.engineHeads, heads, line: line)
+            XCTAssertEqual(store.goList, go, line: line)
+            XCTAssertEqual(r.wc.cueList.listID, shown, line: line)
+            XCTAssertEqual(store.cueStates[cue]?.state.isActive, true, line: line)
+        }
+        // Up to the top, above the first row's middle.
+        let up = try listDrag(r, spots, atY: 2)
+        XCTAssertEqual(r.side.listPlace(atY: 2)?.row, 0, "the line is above the first row")
+        let first = drop(r, up)
+        XCTAssertEqual(first.shown, .move)
+        XCTAssertTrue(first.taken)
+        await assertEventually { self.order(r) == [spots, r.main, r.second] }
+        await assertEventually { r.side.lists.map(\.id) == [spots, r.main, r.second] }
+        let selected = r.side.listTable.selectedRow
+        XCTAssertEqual(r.side.listRows[selected], .list(1), "the list on screen is highlighted in its new row")
+        kept()
+        // Down one, then to the end, in the empty room under the last row.
+        XCTAssertTrue(drop(r, try listDrag(r, spots, atY: try top(r, 2) + 2)).taken)
+        await assertEventually { r.side.lists.map(\.id) == [r.main, spots, r.second] }
+        XCTAssertTrue(drop(r, try listDrag(r, r.main, atY: try top(r, 2) + 60)).taken)
+        await assertEventually { r.side.lists.map(\.id) == [spots, r.second, r.main] }
+        kept()
+        // Each was one step.
+        await r.wc.editor.undo()
+        await assertEventually { self.order(r) == [r.main, spots, r.second] }
+        await r.wc.editor.undo()
+        await assertEventually { self.order(r) == [spots, r.main, r.second] }
+        await r.wc.editor.undo()
+        await assertEventually { self.order(r) == [r.main, r.second, spots] }
+        kept()
+    }
+
+    /// Dropped where it stands a list is no edit; nor is the drag of another table or of anything but a list
+    /// taken, nor one held as Show Mode comes on, in which none begins.
+    func testACarriedListThatLandsNowhereChangesNothing() async throws {
+        let (r, spots) = try await threeLists()
+        let (before, revision) = (order(r), r.wired.store.revision)
+        let row = try top(r, 1)
+        for y in [row + 2, row + 18] {
+            XCTAssertFalse(drop(r, try listDrag(r, r.second, atY: y)).taken, "where it stands")
+        }
+        let item = NSPasteboardItem()
+        item.setString(spots.raw, forType: SidebarViewController.listDragType)
+        let foreign = drop(r, ToolbarDrag(item, from: NSTableView(), at: r.side.listTable.convert(.zero, to: nil)))
+        XCTAssertEqual(foreign.shown, [], "another workspace's list can have the same id")
+        XCTAssertFalse(foreign.taken)
+        XCTAssertEqual(
+            r.side.listTable.registeredDraggedTypes, [SidebarViewController.listDragType],
+            "neither a cue nor a file is taken")
+        let held = try listDrag(r, spots, atY: 2)
+        r.wc.setShowMode(true)
+        await assertEventually { r.side.listEditLocked }
+        let late = drop(r, held)
+        XCTAssertEqual(late.shown, [])
+        XCTAssertFalse(late.taken)
+        XCTAssertNil(r.side.tableView(r.side.listTable, pasteboardWriterForRow: 0), "none begins in Show Mode")
+        try await r.wired.advance(0.1)
+        XCTAssertEqual(order(r), before)
+        XCTAssertEqual(r.wired.store.revision, revision)
+    }
+
+    /// An open list goes with the cues shown under it: a place is above it or below its last cue, never
+    /// between them.
+    func testAListIsPutAboveOrBelowAnOpenListNeverInIt() async throws {
+        let (r, spots) = try await threeLists()
+        r.side.setOpen(true, list: r.main)
+        let rows = r.side.listRows.count - 3
+        XCTAssertGreaterThan(rows, 2, "the first list's cues are shown")
+        let last = try top(r, 1)
+        for (y, row) in [(CGFloat(22), 0), (last - 6, rows + 1)] {
+            XCTAssertEqual(r.side.listPlace(atY: y)?.row, row)
+        }
+        XCTAssertTrue(drop(r, try listDrag(r, spots, atY: last - 6)).taken)
+        await assertEventually { r.side.lists.map(\.id) == [r.main, spots, r.second] }
+        XCTAssertTrue(drop(r, try listDrag(r, r.main, atY: try top(r, 2) + 60)).taken)
+        await assertEventually { r.side.lists.map(\.id) == [spots, r.second, r.main] }
+        XCTAssertTrue(r.side.openLists.contains(r.main), "it stays open")
+    }
+
+    /// Another person's edits while a list is carried: it goes where it is held among the lists there are
+    /// now, and one deleted meanwhile goes nowhere.
+    func testTheListsChangeWhileOneIsCarried() async throws {
+        let (r, spots) = try await threeLists()
+        let drag = try listDrag(r, spots, atY: try top(r, 1))
+        let preset = ModelID(UUID().uuidString.lowercased())
+        guard case .success = await r.wired.store.send(command: .addCueList(id: preset, name: "Preset", index: 0))
+        else { return XCTFail("add list") }
+        await assertEventually { r.side.listTable.numberOfRows == 4 }
+        XCTAssertTrue(drop(r, drag).taken)
+        await assertEventually { r.side.lists.map(\.id) == [preset, spots, r.main, r.second] }
+        let gone = try listDrag(r, spots, atY: 2)
+        guard case .success = await r.wired.store.send(command: .removeCueList(id: spots)) else {
+            return XCTFail("remove")
+        }
+        await assertEventually { r.side.lists.count == 3 }
+        let result = drop(r, gone)
+        XCTAssertEqual(result.shown, [])
+        XCTAssertFalse(result.taken)
+    }
+
+    /// More lists than fit in the least window: a list dropped at the end stays in view there, the tab does
+    /// not go back to the list on screen, and a place out of view takes nothing.
+    func testAListDroppedAtTheEndOfALongTabLeavesTheTabWhereItIs() async throws {
+        let (r, spots) = try await threeLists()
+        for i in 0..<30 {
+            let id = ModelID(UUID().uuidString.lowercased())
+            guard case .success = await r.wired.store.send(command: .addCueList(id: id, name: "More \(i)", index: 3))
+            else { return XCTFail("add list \(i)") }
+        }
+        let window = try XCTUnwrap(r.wc.window)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+        window.layoutIfNeeded()
+        let table = r.side.listTable
+        await assertEventually { table.numberOfRows == 33 }
+        table.scrollRowToVisible(0)
+        XCTAssertNil(r.side.listPlace(atY: try top(r, 32) + 20), "the end is out of view")
+        table.scrollRowToVisible(32)
+        let end = try listDrag(r, spots, atY: try top(r, 32) + 19)
+        // The window may draw the new order before the sidebar has heard of it: nobody says who is told first.
+        let drawers = (0..<30).map { _ in r.wired.store.changes.sink { _ in r.side.syncSelection() } }
+        defer { for drawer in drawers { drawer.cancel() } }
+        XCTAssertTrue(drop(r, end).taken)
+        await assertEventually { r.side.lists.last?.id == spots }
+        XCTAssertTrue(table.rows(in: table.visibleRect).contains(32), "the dropped list is still in view")
+        XCTAssertEqual(r.side.listRows[table.selectedRow], .list(0), "the list on screen is highlighted")
+    }
+
     // MARK: Delete a list (the list menu) and the rest of the list menu
 
     /// The demo show's one list plus an empty "Second", on the real engine, and the window's sidebar

@@ -11,7 +11,8 @@
 //! sequences against a simulated mixer, checked against the cue engine's rules.
 //!
 //! **Generator.** Lists with nested groups of every mode, control and Fade cues with random
-//! targets (so Start/GoTo cycles, self-targets and missing targets), duplicate ids (more
+//! targets (so Start/GoTo cycles, self-targets and missing targets, and the list itself; several
+//! lists aimed at each other have a property of their own), duplicate ids (more
 //! cycles), and random input sequences: every operation, model edits (deletes, moves out of
 //! groups, reorders, mode and timing changes), Arm/Disarm changes applied to the model as the
 //! binary does, Panic, Stop All, a cue's own panic (alone and as a batch's later item), Reset
@@ -81,6 +82,9 @@
 //!   loops until stopped, or a group around one — never stuck pre-waiting, post-waiting,
 //!   stopping or running on nothing (Timing and continue modes; Devamp). And stopping every cue
 //!   ends everything, resetting every cue clears everything but static problems.
+//! - What the engine keeps of its runs together (their deadlines in order, the runs of each group)
+//!   is what a look at each of them gives, after every call; `the_deadlines_kept_in_order_are_those_of_a_plain_look`
+//!   holds it on shows edited, undone and redone while they run.
 //! - Previews are invisible to the show: the same run without them gives the same show actions
 //!   (Preview), and a preview and its mixer voice exist together.
 //! - Determinism: the same case twice gives identical actions (Shape).
@@ -304,9 +308,13 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
             // The cue just before: [sound, Devamp / Fade / Stop] with a continue between.
             _ => (i > 0).then_some(i as u128),
         };
-        let target = Some(cue_id(
-            picked.unwrap_or(u128::from(s.target) % (specs.len() as u128 + 2) + 1),
-        ));
+        let named = picked.unwrap_or(u128::from(s.target) % (specs.len() as u128 + 2) + 1);
+        // One past the end is missing, the next is the list itself.
+        let target = Some(if named == specs.len() as u128 + 2 {
+            list_id(1).as_target()
+        } else {
+            cue_id(named)
+        });
         let kind = match s.kind {
             0 => CueKind::Memo,
             1 => CueKind::Wait {
@@ -1910,6 +1918,10 @@ impl Run {
             _ => None,
         };
         let actions = handle_as_binary(&mut self.engine, &self.ws, &mut self.last, input, now);
+        prop_assert!(
+            self.engine.runs_match(),
+            "what is kept of the runs is stale"
+        );
         // Reset All: the workspace as just opened (only static problems remain).
         if is_reset_all {
             prop_assert!(self.engine.next_deadline().is_none());
@@ -1941,7 +1953,7 @@ impl Run {
         );
 
         let mut starts = 0usize;
-        let mut arm = Vec::new();
+        let (mut arm, mut list_arm) = (Vec::new(), Vec::new());
         let ph_before = self.ph;
         let mut moves = 0usize;
         // Groups reported active in this call.
@@ -2070,6 +2082,7 @@ impl Run {
                     );
                 }
                 Action::SetArmed { cue, armed } => arm.push((*cue, *armed)),
+                Action::SetListArmed { armed, .. } => list_arm.push(*armed),
                 _ => {}
             }
             // Commands for one voice never go backwards in time (committed ones cannot be
@@ -2340,6 +2353,9 @@ impl Run {
             if let Some(c) = find_mut(&mut self.ws.cue_lists[0].cues, cue) {
                 c.armed = armed;
             }
+        }
+        for armed in list_arm {
+            self.ws.cue_lists[0].settings.armed = armed;
         }
 
         // A cue that broke at run time never auto-follows (rule 2): in a list where only a cue's
@@ -2846,7 +2862,10 @@ impl Run {
                 )
             });
             let mut previewed = self.engine.previewing();
-            let fading = previewed.any(|cue| !self.engine.is_previewing(cue));
+            // A cue previewed afresh since counts as previewing: that one's fade shows by its voice.
+            let mut voices = self.sim.voices.values();
+            let fading = previewed.any(|cue| !self.engine.is_previewing(cue))
+                || voices.any(|v| v.preview && (v.has_pending_stop() || v.stop_end.is_some()));
             prop_assert!(
                 owner || fading || self.lets_ring(false) || self.lets_ring(true),
                 "a deadline with no cue to own it"
@@ -4279,12 +4298,404 @@ effects: Default::default(),
     }
 
     #[test]
+    fn lists_aimed_at_each_other_are_bounded_and_stop(
+        cues in prop::collection::vec((any::<u8>(), 0u8..12, 0u8..6, any::<u8>(), prop::bool::weighted(0.2)), 4..40),
+        inputs in prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>()), 1..20),
+    ) {
+        lists_aimed_at_each_other(&cues, &inputs)?;
+    }
+
+    #[test]
+    fn the_deadlines_kept_in_order_are_those_of_a_plain_look(
+        case in case(),
+        edits in prop::collection::vec((0u8..14, any::<u8>(), any::<u8>()), 40),
+    ) {
+        deadlines_in_order(&case, &edits)?;
+    }
+
+    #[test]
     fn engine_invariants(case in case()) {
         invariants(&case)?;
     }
 }
 
-/// Arm, Disarm, GoTo and Target cues act on the show when auditioned too: Memos instead.
+/// Between the starts, stops and pauses of `case`: waits changed, cues deleted, moved and put in
+/// groups, with undo and redo, through the commands an operator's edits are.
+fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
+    // No duplicate ids, which commands refuse.
+    let mut specs = case.specs.clone();
+    specs.iter_mut().for_each(|s| s.dup = false);
+    let mut ws = workspace(build(&specs));
+    ws.settings.panic_duration = f64::from(case.panic) * 0.3;
+    let config = EngineConfig::new(1000, case.lookahead, 1).unwrap();
+    let (mut engine, mut last) = (CueEngine::new(config), None);
+    let mut history = History::new();
+    let mut now = 0;
+    for (step, (edit, a, b)) in case.steps.iter().zip(edits) {
+        now += step.dt;
+        let all = all_ids(&ws);
+        let Some(cue) = all.get(usize::from(*a) % all.len().max(1)).copied() else {
+            // No cue left: a delete is taken back. Told as any undo is, for the next edit names only
+            // its own cues.
+            if let Some(undone) = history.peek_undo().map(|c| c.footprint()) {
+                history.undo(&mut ws).unwrap();
+                engine.model_changed_cues(&undone);
+                last = Some(ws.clone());
+            }
+            continue;
+        };
+        let seconds = f64::from(*b % 40) * 0.05;
+        let set = |property| Some(Command::SetCueProperty { id: cue, property });
+        let command = match edit {
+            0 | 1 => set(CueProperty::PreWait { value: seconds }),
+            // A Wait cue's duration.
+            2..=4 => set(CueProperty::PostWait { value: seconds }),
+            5 => Some(Command::RemoveCue { id: cue }),
+            6 => Some(Command::MoveCue { id: cue, index: 0 }),
+            7 => Some(Command::ReparentCue {
+                id: cue,
+                to: Position {
+                    list: list_id(1),
+                    parent: all.get(usize::from(*b) % all.len()).copied(),
+                    index: 0,
+                },
+            }),
+            _ => None,
+        };
+        let touched = match (command, edit) {
+            (Some(command), _) => {
+                let before = command.footprint();
+                let done = history.execute(&mut ws, command) == Ok(true);
+                done.then_some(before)
+            }
+            (None, 8 | 9) => {
+                let undone = history.peek_undo().map(|c| c.footprint());
+                history.undo(&mut ws).unwrap();
+                undone
+            }
+            (None, 10) => {
+                let redone = history.peek_redo().map(|c| c.footprint());
+                history.redo(&mut ws).unwrap();
+                redone
+            }
+            (None, _) => None,
+        };
+        if let Some(touched) = touched {
+            engine.model_changed_cues(&touched);
+            last = Some(ws.clone());
+        }
+        let input = match step.op % 12 {
+            0..=3 => Input::Start { cue },
+            4 => Input::Go { list: list_id(1) },
+            5 | 6 => Input::Pause { cue },
+            7 => Input::Resume { cue },
+            8 => Input::Stop {
+                cue,
+                fade_out: (step.a % 2 == 0).then(|| fade_of(seconds)),
+            },
+            9 => Input::PauseAll,
+            10 => Input::ResumeAll,
+            _ if step.a < 40 => Input::Panic,
+            _ => Input::Tick,
+        };
+        for input in [Input::Tick, input] {
+            let actions = handle_as_binary(&mut engine, &ws, &mut last, input.clone(), now);
+            prop_assert!(engine.runs_match(), "after {:?}: {:?}", input, actions);
+            prop_assert!(!engine.is_due(now), "left due after {:?}", input);
+        }
+    }
+    Ok(())
+}
+
+/// The last cue deleted, the delete undone, and one of the cues it brought back deleted, with no call
+/// of the engine between the last two: it follows both edits.
+#[test]
+fn an_undo_of_the_last_delete_is_told_before_the_next_edit() {
+    let spec = |kind, level| Spec {
+        kind,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let step = Step {
+        dt: 0,
+        op: 1,
+        a: 0,
+        b: 0,
+    };
+    // A Group with a memo in it.
+    let case = Case {
+        specs: vec![spec(4, 0), spec(0, 1)],
+        steps: vec![step; 3],
+        lookahead: 0,
+        min_go: 0,
+        panic: 0,
+    };
+    // Delete the Group; nothing is left, so undo; delete the memo.
+    deadlines_in_order(&case, &[(5, 0, 0), (0, 0, 0), (5, 1, 0)]).unwrap();
+}
+
+fn fade_of(duration: f64) -> FadeSpec {
+    FadeSpec {
+        duration,
+        curve: FadeCurve::Linear,
+    }
+}
+
+/// A cue of a show whose lists are aimed at each other: its kind, what it is aimed at, its pre-wait
+/// and continue, and whether it sits in a Group.
+type Aimed = (u8, u8, u8, u8, bool);
+
+/// Three cue lists and a cart of cues of every kind that takes a target, aimed at the lists, the cart
+/// and one another.
+fn aimed_lists(cues: &[Aimed]) -> Workspace {
+    let mut ws = workspace(vec![]);
+    for n in 2..=4 {
+        let mut list = ws.cue_lists[0].clone();
+        list.id = list_id(n);
+        ws.cue_lists.push(list);
+    }
+    ws.cue_lists[3].cart = Some(CartGrid::default());
+    ws.settings.panic_duration = 0.1;
+    let count = cues.len() as u128;
+    for (i, &(kind, at, pre, mode_of, grouped)) in cues.iter().enumerate() {
+        let n = i as u128 + 1;
+        // Mostly a list.
+        let target = Some(match u128::from(at) {
+            at @ 0..=7 => list_id(at % 4 + 1).as_target(),
+            at => cue_id(at % count + 1),
+        });
+        let faded = |stop| match fade(1) {
+            CueKind::Fade {
+                curve,
+                levels,
+                mode,
+                geometry,
+                path,
+                patch_levels,
+                rate,
+                effects,
+                picture_effects,
+                ..
+            } => CueKind::Fade {
+                target,
+                stop_target_when_done: stop,
+                duration: f64::from(pre) * 0.02,
+                target_patch: None,
+                target_type: Default::default(),
+                curve,
+                levels,
+                mode,
+                geometry,
+                path,
+                patch_levels,
+                rate,
+                effects,
+                picture_effects,
+            },
+            other => other,
+        };
+        let kind = match kind % 14 {
+            0..=3 => CueKind::Start { target },
+            4 => CueKind::Stop { target },
+            5 => CueKind::Pause { target },
+            6 => CueKind::Load {
+                target,
+                load_to_time: f64::from(at) * 0.01,
+            },
+            7 => CueKind::Reset {
+                target,
+                target_patch: None,
+                target_type: Default::default(),
+            },
+            8 | 9 => CueKind::GoTo { target },
+            10 if at % 2 == 0 => CueKind::Arm { target },
+            10 => CueKind::Disarm { target },
+            11 => faded(at % 2 == 0),
+            12 => CueKind::Wait { duration: 0.05 },
+            _ => audio(),
+        };
+        let mut c = cue(n, kind);
+        c.pre_wait = f64::from(pre % 3) * 0.01;
+        c.continue_mode = mode(mode_of);
+        let in_list = usize::from(mode_of / 3 % 4);
+        let list = &mut ws.cue_lists[in_list].cues;
+        if in_list == 3 {
+            c.continue_mode = ContinueMode::DoNotContinue;
+            let tile = list.len() as u16;
+            c.cart_position = Some(CartPosition {
+                row: tile / 4 + 1,
+                column: tile % 4 + 1,
+            });
+            if list.len() < 16 {
+                list.push(c);
+            }
+        } else if grouped {
+            let around = CueKind::Group {
+                mode: group_mode(at),
+                children: vec![c],
+            };
+            list.push(cue(1000 + n, around));
+        } else {
+            list.push(c);
+        }
+    }
+    let options = [
+        SecondTrigger::Nothing,
+        SecondTrigger::Stop,
+        SecondTrigger::HardStopAndRestart,
+        SecondTrigger::Panic,
+    ];
+    for (list, &(kind, at, ..)) in ws.cue_lists.iter_mut().zip(cues) {
+        let s = &mut list.settings;
+        s.second_trigger = options[usize::from(kind) % 4];
+        s.fade_and_stop_others.enabled = at % 3 == 0;
+        s.duck_others.enabled = at % 4 == 0;
+    }
+    ws
+}
+
+/// Lists aimed at each other every way: no sample starts more lists, or cues, than it may; a panic
+/// and the like leave nothing that starts by itself, in the show or auditioned; a cart keeps its
+/// room; an audition plays nothing in the show; and the same inputs give the same actions.
+fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
+    const ROOM: usize = 5;
+    let first = aimed_lists(cues);
+    let run = |engine: &mut CueEngine, ws: &mut Workspace| -> Result<Vec<Action>, TestCaseError> {
+        let mut all = Vec::new();
+        let mut now = 0;
+        for &(what, which, dt) in inputs {
+            now += SampleTime::from(dt % 30);
+            let list = list_id(u128::from(which % 3) + 1);
+            let cue = pick(ws, which);
+            let cue = ws.cue_lists[usize::from(which % 4)]
+                .cues
+                .first()
+                .map_or(cue, |c| c.id);
+            let input = match what % 12 {
+                0..=2 => Input::Go { list },
+                3 => Input::AuditionGo { list },
+                4 => Input::Start { cue },
+                5 => Input::AuditionStart { cue },
+                6 => Input::Panic,
+                7 => Input::StopAll,
+                8 => Input::ResetAll,
+                9 => Input::PauseAll,
+                10 => Input::ResumeAll,
+                _ => Input::Tick,
+            };
+            let stops = match input {
+                Input::StopAll | Input::ResetAll => Some(now),
+                Input::Panic => Some(now + 200),
+                _ => None,
+            };
+            let auditions = matches!(
+                input,
+                Input::AuditionGo { .. } | Input::AuditionStart { .. }
+            );
+            if auditions {
+                // What is due in the show is not the audition's doing.
+                engine.set_cart_room(ROOM, ROOM);
+                all.extend(engine.handle(ws, Input::Tick, now));
+                follow_arms(engine, ws, &all);
+            }
+            engine.set_cart_room(ROOM, ROOM);
+            let loaded = engine.loaded_count();
+            let out = engine.handle(ws, input.clone(), now);
+            prop_assert!(engine.runs_match(), "after {:?}", input);
+            let limit = CueEngine::chain_limit(ws);
+            prop_assert!(engine.list_acts().len() <= 2 * (ws.cue_lists.len() + CHAIN_MARGIN));
+            let started = out.iter().filter(|a| {
+                matches!(
+                    a,
+                    Action::StateChanged {
+                        state: CueState::PreWaiting,
+                        ..
+                    }
+                )
+            });
+            prop_assert!(started.count() <= limit, "{input:?}");
+            prop_assert!(out.len() < 5000, "{} actions", out.len());
+            prop_assert_eq!(engine.unsignalled_model_changes(), 0);
+            let carts = engine
+                .list_acts()
+                .iter()
+                .any(|a| matches!(a.came, ListActCame::CartLoaded { .. }));
+            let by_load_cue = ws.cues().any(|c| matches!(c.kind, CueKind::Load { .. }));
+            if carts && !by_load_cue {
+                prop_assert!(engine.loaded_count() <= loaded + ROOM);
+            }
+            if auditions {
+                let show = out
+                    .iter()
+                    .find(|a| matches!(a, Action::StartVoice { .. } | Action::StateChanged { .. }));
+                prop_assert!(show.is_none(), "{input:?} did {show:?}");
+            }
+            follow_arms(engine, ws, &out);
+            all.extend(out);
+            if let Some(over) = stops {
+                now = over;
+                let after = engine.handle(ws, Input::Tick, now);
+                let begun = after.iter().find(|a| {
+                    matches!(
+                        a,
+                        Action::StartVoice { .. }
+                            | Action::StateChanged {
+                                state: CueState::PreWaiting,
+                                ..
+                            }
+                            | Action::AuditionStateChanged {
+                                state: CueState::PreWaiting,
+                                ..
+                            }
+                    )
+                });
+                prop_assert!(begun.is_none(), "{begun:?} after {input:?}");
+                prop_assert!(!engine.has_active_cues(), "after {input:?}");
+                prop_assert_eq!(engine.next_deadline(), None);
+            }
+        }
+        Ok(all)
+    };
+    let config = EngineConfig::new(1000, 8, 7).unwrap();
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        both.push(run(&mut CueEngine::new(config), &mut first.clone())?);
+    }
+    prop_assert!(both[0] == both[1], "two runs of the same case differ");
+    Ok(())
+}
+
+/// Applies what Arm and Disarm cues did to the model, as the binary does.
+fn follow_arms(engine: &mut CueEngine, ws: &mut Workspace, actions: &[Action]) {
+    for action in actions {
+        match action {
+            Action::SetArmed { cue, armed } => {
+                if let Some(c) = ws.find_cue_mut(*cue) {
+                    c.armed = *armed;
+                }
+            }
+            Action::SetListArmed { list, armed } => {
+                if let Some(l) = ws.cue_lists.iter_mut().find(|l| l.id == *list) {
+                    l.settings.armed = *armed;
+                }
+            }
+            _ => continue,
+        }
+        engine.model_changed();
+    }
+}
+
+/// Arm, Disarm, GoTo and Target cues act on the show when auditioned too, and a Start aimed at a
+/// list moves its playhead: Memos instead.
 fn quieten(cues: &mut [Cue]) {
     for c in cues {
         match &mut c.kind {
@@ -4292,6 +4703,9 @@ fn quieten(cues: &mut [Cue]) {
             | CueKind::Disarm { .. }
             | CueKind::GoTo { .. }
             | CueKind::Target { .. } => c.kind = CueKind::Memo,
+            CueKind::Start { target } if *target == Some(list_id(1).as_target()) => {
+                c.kind = CueKind::Memo;
+            }
             CueKind::Group { children, .. } => quieten(children),
             _ => {}
         }
@@ -5990,4 +6404,72 @@ fn a_playlist_loaded_again_before_its_span_marks_its_child() {
     if let Err(e) = invariants(&case) {
         panic!("{e}");
     }
+}
+/// The operator previews a cue, panics, and previews the cue again while its first preview fades out:
+/// the end of that fade is a deadline of the engine's though the cue counts as previewing.
+#[test]
+fn a_cue_previewed_again_while_a_panic_fades_its_first_preview_out() {
+    let step = |op, a| Step { dt: 0, op, a, b: 0 };
+    let sound = Spec {
+        kind: 27,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    invariants(&Case {
+        specs: vec![sound],
+        steps: vec![step(25, 84), step(20, 0), step(25, 0)],
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    })
+    .unwrap();
+}
+
+/// A cue with effects is previewed twice and played, and stopped with a fade: its panic is pressed as
+/// the show's sound of it dies away in that fade and a preview's still rings. The press is a second one
+/// for the show's, which it cuts, as with no preview.
+#[test]
+fn what_a_preview_still_sounds_does_not_change_what_a_cues_panic_does_to_the_show() {
+    let step = |dt, op, b| Step { dt, op, a: 0, b };
+    let sound = Spec {
+        kind: 14,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: true,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let steps = [
+        (0, 25, 0),
+        (50, 1, 0),
+        (250, 1, 0),
+        (34, 25, 0),
+        (16, 2, 0),
+        (0, 3, 179),
+        (700, 0, 0),
+        (0, 35, 0),
+    ];
+    invariants(&Case {
+        specs: vec![sound],
+        steps: steps.map(|(dt, op, b)| step(dt, op, b)).to_vec(),
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    })
+    .unwrap();
 }

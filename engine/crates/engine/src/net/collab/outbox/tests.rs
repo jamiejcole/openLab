@@ -339,6 +339,31 @@ fn an_edit_with_damaged_effects_never_leaves() {
     assert_eq!(value["effects"][0]["params"], 3, "as it was written");
 }
 
+/// An OSC argument past what an `f32` holds would reach the show computer as `null`: refused here,
+/// and the link goes on. The largest one that fits goes through as it is.
+#[test]
+fn an_edit_with_a_number_that_is_not_finite_never_leaves() {
+    let mut r = rig();
+    let edit = |value: String| {
+        let text = format!(
+            r#"{{"type":"command","id":1,"command":{{"type":"set_cue_property","id":"{}","property":{{"type":"args","value":[{{"type":"float","value":{value}}}]}}}}}}"#,
+            id(1).0
+        );
+        decode_client(&text).unwrap()
+    };
+    let largest = edit(f32::MAX.to_string());
+    r.ask(1, |_| edit("1e39".into()));
+    r.ask(2, |_| largest.clone());
+    assert_eq!(r.told(), [(1, Err(ErrorCode::CommandRefused))]);
+    let sent = r.arrives();
+    let ([ClientMessage::Command { command, .. }], ClientMessage::Command { command: asked, .. }) =
+        (&sent[..], &largest)
+    else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(command, asked);
+}
+
 /// When the link ends, everyone is told once, and what nobody can know is told apart from what
 /// was never sent. Nothing of it goes out on the next link.
 #[test]

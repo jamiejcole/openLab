@@ -25,10 +25,10 @@ use crate::cue::{
     SILENCE_DB, SliceMarker,
 };
 use crate::effects::{EffectIssue, Effects, EffectsOf, Medium, repair_pairs};
-use crate::limits::{fade_holds_levels, group_ids};
+use crate::limits::{fade_holds_levels, relative_targets};
 use crate::model::{
     CueId, CueList, CueListId, NetworkPatchId, OutputPatch, PatchCrosspoint, PatchId, PatchOutput,
-    RegionId, RouteId, StageId, Workspace, WorkspaceSettings, hotkey_field,
+    RegionId, RouteId, StageId, Target, Workspace, WorkspaceSettings, hotkey_field,
 };
 use crate::network::MAX_HOST_BYTES;
 use crate::osc_access::{
@@ -1294,14 +1294,11 @@ impl Checker {
         }
     }
 
-    /// A Fade aimed at anything but a Group holds levels, which obey the limits like any other
-    /// (aimed at a Group, `fade_levels` kept them as changes in dB). Runs once every cue is in
+    /// A Fade aimed at anything but a Group or a list holds levels, which obey the limits like any
+    /// other (aimed at one of those, `fade_levels` kept them as changes in dB). Runs once every cue is in
     /// shape, since a Fade's target may come later in the file.
     fn fades_within_limits(&mut self, lists: &mut [CueList]) {
-        let mut groups = HashSet::new();
-        for list in lists.iter() {
-            group_ids(crate::tree::descendants(&list.cues), &mut groups);
-        }
+        let groups = relative_targets(lists, &[]);
         let limits = self.limits;
         let no_floor = LevelLimits {
             max_db: limits.max_db,
@@ -2273,11 +2270,8 @@ impl Checker {
                     .unwrap_or(0);
                 self.too_large(id, "args.value", longest, MAX_NETWORK_STRING_BYTES);
                 for arg in args {
-                    // An f32 read from a larger JSON number becomes infinite.
-                    if let OscArg::Float { value } = arg
-                        && !value.is_finite()
-                    {
-                        *value = 0.0;
+                    if arg.is_damaged() {
+                        *arg = OscArg::Float { value: 0.0 };
                         self.warn(
                             id,
                             IssueKind::InvalidValue {
@@ -2751,6 +2745,7 @@ impl Checker {
                 by_id.entry(cue.id).or_insert(cue);
             });
         }
+        let named = |id| Target::named(id, |id| by_id.get(&id).copied(), &workspace.cue_lists);
         let cycles = TriggerGraph::new(workspace);
         let patches: HashSet<PatchId> = workspace.patches.iter().map(|p| p.id).collect();
         let network_patches: HashSet<NetworkPatchId> =
@@ -2774,10 +2769,10 @@ impl Checker {
                     self.warn(id, IssueKind::PatchMissing { patch });
                 }
                 if let Some(target) = cue.kind.target() {
-                    match by_id.get(&target) {
+                    match named(target) {
                         _ if target == cue.id => self.warn(id, IssueKind::TargetSelf),
                         None => self.warn(id, IssueKind::TargetMissing { target }),
-                        Some(t) if !can_target(&cue.kind, &t.kind) => {
+                        Some(t) if !can_target(&cue.kind, t) => {
                             self.warn(id, IssueKind::TargetWrongKind { target });
                         }
                         Some(_) => {}
@@ -2788,11 +2783,11 @@ impl Checker {
                     new_target: Some(new),
                 } = &cue.kind
                 {
-                    match by_id.get(new) {
+                    match named(*new) {
                         None => self.warn(id, IssueKind::TargetMissing { target: *new }),
                         Some(n) => {
-                            if let Some(t) = target.and_then(|t| by_id.get(&t))
-                                && can_target(&cue.kind, &t.kind)
+                            if let Some(t) = target.and_then(|t| by_id.get(&t).copied())
+                                && can_target(&cue.kind, Target::Cue(t))
                                 && retarget_problem(t, n) == Some(Retarget::WrongKind)
                             {
                                 self.warn(id, IssueKind::TargetWrongKind { target: *new });
@@ -2864,7 +2859,8 @@ fn starts(kind: &CueKind) -> Option<CueId> {
     }
 }
 
-/// What starts what: Start cues start their target, and a group may start any of
+/// What starts what: Start cues start their target (one aimed at a cue list starts whatever stands
+/// by there, which no file says, so it counts for nothing), and a group may start any of
 /// its children (whatever the mode, to stay on the safe side). A triggering cue is in a cycle
 /// exactly when it shares a strongly connected component with its target.
 struct TriggerGraph {
@@ -2965,10 +2961,23 @@ fn strongly_connected(successors: &[Vec<usize>]) -> Option<Vec<usize>> {
     Some(component)
 }
 
+/// Whether `source` may not be aimed at `new`: at itself, or at what it cannot act on.
+pub fn target_refused(source: &Cue, new: Target<'_>) -> bool {
+    new.id() == source.id || !can_target(&source.kind, new)
+}
+
 /// Fades act on audio levels (a Group fades its children); Devamp needs slices (an Audio or
 /// Video cue's) or a playlist (which it lets finish its current child); a Target cue needs a
-/// cue that acts on a cue, other than a Fade. Other control cues accept any target.
-pub(crate) fn can_target(source: &CueKind, target: &CueKind) -> bool {
+/// cue that acts on a cue, other than a Fade. Other control cues accept any target, and so a cue
+/// list or cart, which a Fade fades as a Group (QLab 5 manual pp. 93-94, 134, 682, 686).
+pub(crate) fn can_target(source: &CueKind, target: Target<'_>) -> bool {
+    let target = match target {
+        Target::Cue(cue) => &cue.kind,
+        Target::List(_) => {
+            return source.has_target()
+                && !matches!(source, CueKind::Devamp { .. } | CueKind::Target { .. });
+        }
+    };
     match source {
         CueKind::Fade { .. } => matches!(
             target,
@@ -3009,10 +3018,10 @@ pub enum Retarget {
 }
 
 /// [`Retarget`] for `target` and `new`, or `None` when `new` may be its temporary target.
-pub fn retarget_problem(target: &Cue, new: &Cue) -> Option<Retarget> {
-    if new.id == target.id || !can_target(&target.kind, &new.kind) {
+pub fn retarget_problem(target: &Cue, new: Target<'_>) -> Option<Retarget> {
+    if new.id() == target.id || !can_target(&target.kind, new) {
         Some(Retarget::WrongKind)
-    } else if new.number.is_none() {
+    } else if new.number().is_none() {
         Some(Retarget::Unnumbered)
     } else {
         None

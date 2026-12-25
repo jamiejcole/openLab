@@ -256,8 +256,7 @@ impl Mixer {
                 } else if v.paused.is_some() {
                     v.stop_paused(t, block, &mut scratch.vgain, outbox);
                 } else {
-                    v.release.ramp_to(0.0, fade.frames, fade.curve);
-                    v.release_end = Some(t.saturating_add(fade.frames));
+                    v.release_out(t, fade);
                 }
             }
             EffectCommand::Replace { voice, effects } => {
@@ -329,7 +328,7 @@ impl Mixer {
             let Some(v) = oldest.min_by_key(|v| v.ringing) else {
                 return;
             };
-            v.hush(t, fade);
+            v.fade_out(t, fade);
             total = total.saturating_sub(v.fx.cost());
             free += 1;
         }
@@ -345,6 +344,12 @@ impl Mixer {
         match cmd {
             CommandKind::StartVoice(s) => self.start_voice(s, t),
             CommandKind::StopVoice { voice, fade } => self.stop_voice(voice, fade, t),
+            CommandKind::HushVoice { voice, fade, ring } => {
+                let dezip = self.dezip;
+                if let Some(v) = self.voice_mut(voice) {
+                    v.hush(fade, ring, dezip);
+                }
+            }
             CommandKind::StopShow { show, guest } => self.stop_show(show, guest, t),
             CommandKind::Ramp {
                 voice,

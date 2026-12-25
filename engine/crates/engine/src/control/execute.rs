@@ -191,7 +191,10 @@ impl DocCx<'_> {
             }
             *count += 1;
             let silences = output_chains::silences(&input);
+            let (room, auditions) = (self.eng.cart_room(), self.eng.audition_cart_room());
+            self.doc.model.set_cart_room(room, auditions);
             let actions = self.doc.model.handle(input, now);
+            self.observe_list_acts();
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
                 self.doc.seen_unsignalled = unsignalled;
@@ -250,11 +253,15 @@ impl DocCx<'_> {
     /// model, voice actions to the mixer and streams. Returns feedback to hand back at once.
     pub(super) fn execute(&mut self, actions: &[Action], now: SampleTime) -> Vec<Input> {
         let mut changes = Vec::new();
-        let mut armed = Vec::new();
+        let mut armed = Footprint::default();
         let mut fx = Effects::default();
         // The active list may be gone since: GO is on the main list then, and stays there.
         self.doc.active_list = self.active_list();
         self.log_playback(actions);
+        for action in actions {
+            self.doc.voices.follow_hush(action);
+            self.note_start(action);
+        }
         // A Video cue's picture is a voice of the stage host's, not the mixer's.
         let pictures: Vec<bool> = actions.iter().map(|a| self.is_picture_action(a)).collect();
         // Sound starts of a call that starts a picture wait with it (one GO's sequence).
@@ -328,7 +335,16 @@ impl DocCx<'_> {
                     let applied = set_armed(&mut edit, *cue, *value);
                     edit.touched(&Footprint::edited([*cue]));
                     if applied {
-                        armed.push(*cue);
+                        armed.edited.insert(*cue);
+                    }
+                }
+                Action::SetListArmed { list, armed: value } => {
+                    // The guard tells the engine: the lists changed.
+                    let mut edit = self.doc.model.edit();
+                    let found = edit.cue_lists.iter_mut().find(|l| l.id == *list);
+                    if let Some(found) = found.filter(|l| l.settings.armed != *value) {
+                        found.settings.armed = *value;
+                        armed.lists.changed.insert(*list);
                     }
                 }
                 Action::SendOsc {
@@ -354,7 +370,7 @@ impl DocCx<'_> {
         }
         let mut feedback = self.after(fx);
         if !armed.is_empty() {
-            feedback.extend(self.model_changed(&Footprint::edited(armed)));
+            feedback.extend(self.model_changed(&armed));
             self.document();
         }
         // After the show's, in batches of their own: its commands go out as without them.
@@ -428,6 +444,7 @@ impl DocCx<'_> {
             reprobe,
             warnings,
             late,
+            began,
             pictured,
             hand_overs,
         } = fx;
@@ -448,6 +465,9 @@ impl DocCx<'_> {
         }
         for (run, at, frames) in late {
             self.at_run(run, |cx| cx.picture_late(run, at, frames, &mut feedback));
+        }
+        for (run, at, own) in began {
+            self.at_run(run, |cx| cx.picture_began(run, at, own, &mut feedback));
         }
         // After the late ones: a picture takes its hand-over from where those leave it.
         for (run, news) in hand_overs {

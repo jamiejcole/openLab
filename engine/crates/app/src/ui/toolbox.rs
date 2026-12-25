@@ -10,6 +10,7 @@ use eframe::egui::{
 use openlab_core::{Command, WorkspaceSetting};
 
 use super::actions::{self, Action};
+use super::carry::Cargo;
 use super::icons::{self, Icon};
 use super::window::{Do, View};
 use crate::strings;
@@ -121,7 +122,7 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
             state.dragging = Some(row);
             // Carried out of the Toolbox it makes a cue where it is let go.
             if !view.doc.edit_locked() {
-                view.win.new_drag = Some(kind);
+                view.win.new_drag = Some(Cargo::Kind(kind));
             }
         }
         if response.drag_stopped() {

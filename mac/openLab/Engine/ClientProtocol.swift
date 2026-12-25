@@ -227,6 +227,25 @@ struct PatchMapping: Hashable, Sendable, Codable {
 
 enum RecoveryChoice: String, Hashable, Sendable, Codable { case restore, ignore }
 
+/// Where a workspace's lists stood by, for the engine that opens it after the one it was open in is gone:
+/// they stand there from the start, before any GO. What the workspace no longer has is passed over.
+struct Standby: Hashable, Sendable, Codable {
+    /// The most lists one may name (Rust: `MAX_STANDBY_LISTS`); more and the show is not opened.
+    static let maxLists = 4096
+
+    var playheads: [PlayheadEntry]
+    /// The list a console's GO acts on.
+    var activeList: ModelID?
+    /// When the engine that is gone was last heard from (UTC, ms since 1970): the operator is told which
+    /// cues' time of day came since.
+    var lastHeardMs: Int64?
+    enum CodingKeys: String, CodingKey {
+        case playheads
+        case activeList = "active_list"
+        case lastHeardMs = "last_heard_ms"
+    }
+}
+
 /// What becomes of one unsupported QLab cue in `importQlab`; Rust: `QlabCueAction`.
 enum QlabCueAction: String, Hashable, Sendable, Codable { case delete, placeholder }
 
@@ -266,8 +285,9 @@ struct QlabOutputChoice: Hashable, Sendable, Codable {
 /// result carries `opened { doc }` and a connection bound to that doc gets its snapshot.
 enum Request: Hashable, Sendable, Codable {
     case new
-    case open(path: String, recovery: RecoveryChoice? = nil)
-    case openRecovery(workspaceId: ModelID, pathHash: String? = nil, modifiedMs: Int64? = nil)
+    case open(path: String, recovery: RecoveryChoice? = nil, standby: Standby? = nil)
+    case openRecovery(
+        workspaceId: ModelID, pathHash: String? = nil, modifiedMs: Int64? = nil, standby: Standby? = nil)
     case scanRecovery
     /// The workspace templates on this machine (`ResultData.templates`).
     case listTemplates
@@ -337,7 +357,8 @@ enum Request: Hashable, Sendable, Codable {
     /// PB-09: the workspace's always audition; reported in `DocumentState.alwaysAudition`, not saved.
     case setAlwaysAudition(on: Bool)
     /// PB-09: opens or closes the workspace's audition windows, one per stage auditioned in a window.
-    case setAuditionWindows(open: Bool)
+    /// `every`: those of all its stages.
+    case setAuditionWindows(open: Bool, every: Bool = false)
     /// Starts or ends a wait for the next OSC message to the workspace (Controls, OSC, Capture).
     case setOscCapture(on: Bool)
     /// WS-07: sets, or with nil clears, where the workspace's patch plays on this machine. Kept in
@@ -446,14 +467,16 @@ enum Request: Hashable, Sendable, Codable {
         var f: Fields = []
         switch self {
         case .new: return ("new", [])
-        case .open(let p, let r):
+        case .open(let p, let r, let s):
             f.append(("path", p))
             opt(&f, "recovery", r)
+            opt(&f, "standby", s)
             return ("open", f)
-        case .openRecovery(let w, let h, let m):
+        case .openRecovery(let w, let h, let m, let s):
             f.append(("workspace_id", w))
             opt(&f, "path_hash", h)
             opt(&f, "modified_ms", m)
+            opt(&f, "standby", s)
             return ("open_recovery", f)
         case .scanRecovery: return ("scan_recovery", [])
         case .listTemplates: return ("list_templates", [])
@@ -518,7 +541,10 @@ enum Request: Hashable, Sendable, Codable {
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setOscCapture(let on): return ("set_osc_capture", [("on", on)])
         case .setAlwaysAudition(let on): return ("set_always_audition", [("on", on)])
-        case .setAuditionWindows(let open): return ("set_audition_windows", [("open", open)])
+        case .setAuditionWindows(let open, let every):
+            f = [("open", open)]
+            if every { f.append(("every", true)) }
+            return ("set_audition_windows", f)
         case .setPatchMapping(let patch, let mapping):
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
         case .storePatchMapping(let patch, let mapping):
@@ -600,12 +626,14 @@ enum Request: Hashable, Sendable, Codable {
         case "open":
             self = .open(
                 path: try c.decode(String.self, forKey: "path"),
-                recovery: try c.decodeIfPresent(RecoveryChoice.self, forKey: "recovery"))
+                recovery: try c.decodeIfPresent(RecoveryChoice.self, forKey: "recovery"),
+                standby: try c.decodeIfPresent(Standby.self, forKey: "standby"))
         case "open_recovery":
             self = .openRecovery(
                 workspaceId: try c.decode(ModelID.self, forKey: "workspace_id"),
                 pathHash: try c.decodeIfPresent(String.self, forKey: "path_hash"),
-                modifiedMs: try c.decodeIfPresent(Int64.self, forKey: "modified_ms"))
+                modifiedMs: try c.decodeIfPresent(Int64.self, forKey: "modified_ms"),
+                standby: try c.decodeIfPresent(Standby.self, forKey: "standby"))
         case "scan_recovery": self = .scanRecovery
         case "list_templates": self = .listTemplates
         case "save_template":
@@ -673,7 +701,10 @@ enum Request: Hashable, Sendable, Codable {
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
         case "set_osc_capture": self = .setOscCapture(on: try c.decode(Bool.self, forKey: "on"))
         case "set_always_audition": self = .setAlwaysAudition(on: try c.decode(Bool.self, forKey: "on"))
-        case "set_audition_windows": self = .setAuditionWindows(open: try c.decode(Bool.self, forKey: "open"))
+        case "set_audition_windows":
+            self = .setAuditionWindows(
+                open: try c.decode(Bool.self, forKey: "open"),
+                every: try c.decodeIfPresent(Bool.self, forKey: "every") ?? false)
         case "set_patch_mapping":
             self = .setPatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),

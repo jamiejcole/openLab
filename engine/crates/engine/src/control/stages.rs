@@ -124,6 +124,8 @@ pub(super) struct Link {
     pub(super) pid: Option<u32>,
     /// What its `hello` said; `None` before the first.
     pub(super) video: Option<bool>,
+    /// How much graphics memory it may use, as its `hello` said.
+    pub(super) memory: Option<u64>,
     /// What becomes of blend modes and effects on it.
     pub(super) effects: super::pictures::StageEffects,
 }
@@ -893,8 +895,10 @@ impl Control {
                 pid,
                 video,
                 effects,
+                memory,
             } => {
                 let s = &mut self.eng.stages;
+                s.link.memory = memory;
                 s.link.up = true;
                 s.link.pid = Some(pid);
                 s.link.video = Some(video);
@@ -915,6 +919,7 @@ impl Control {
                 // sent the pictures opened ahead again, and stands back if the app asks.
                 self.eng.resend_pictures();
                 self.eng.turned(Place::Outputs).resend_pictures();
+                self.eng.show_host_started();
                 self.fonts_host_started();
                 if self.eng.stages.stand_back {
                     self.eng.set_stand_back(true, None);
@@ -922,6 +927,7 @@ impl Control {
                 self.eng.primes_host_started();
                 self.reprime();
             }
+            StageEvent::Crowded(crowd) => self.auditions_give_way(crowd),
             StageEvent::Displays(displays) => {
                 let unplaced = if std::mem::replace(&mut self.eng.stages.listed, true) {
                     Vec::new()

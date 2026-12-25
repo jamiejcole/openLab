@@ -35,19 +35,20 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, never, select};
 use openlab_core::stage_link::{
-    Display, EffectsState, FileId, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput,
+    Crowd, Display, EffectsState, FileId, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput,
     RouteState, StageOutput, ToStage, decode_from_stage, encode, read_line,
 };
 use openlab_core::{PictureLook, StageId};
 
 /// Where the supervisor reads the time for its deadlines and restart counts: the system's
-/// monotonic clock, or a test's.
+/// monotonic clock, which stands while the computer sleeps (a ping out as it falls asleep is not
+/// late when it wakes), or a test's.
 #[derive(Clone)]
 pub struct StageClock(Arc<dyn Fn() -> Instant + Send + Sync>);
 
 impl StageClock {
     pub fn system() -> Self {
-        Self(Arc::new(Instant::now))
+        Self(crate::control::devices::system_clock())
     }
 
     /// A clock read by `now` (tests).
@@ -221,11 +222,13 @@ impl StageHostConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StageEvent {
     /// A stage host answered `hello`. `video` is false where it has no video output.
-    /// `effects`: it draws blend modes and effects, and is sent them.
+    /// `effects`: it draws blend modes and effects, and is sent them. `memory`: the bytes of
+    /// graphics memory it may use, where it could tell.
     Started {
         pid: u32,
         video: bool,
         effects: bool,
+        memory: Option<u64>,
     },
     /// Whether blend modes and effects are drawn now: of every picture (`picture` `None`), or
     /// of one.
@@ -234,6 +237,8 @@ pub enum StageEvent {
         state: EffectsState,
         reason: Option<String>,
     },
+    /// The graphics card cannot keep up while auditions are drawn: they are to give way.
+    Crowded(Crowd),
     Displays(Vec<Display>),
     Status {
         route: openlab_core::RouteId,
@@ -1016,6 +1021,7 @@ impl Supervisor {
                 pid,
                 video,
                 effects,
+                memory,
             } => {
                 if version != LINK_VERSION {
                     self.incompatible = true;
@@ -1030,6 +1036,7 @@ impl Supervisor {
                     pid,
                     video,
                     effects,
+                    memory,
                 });
                 if let Some(app) = self.app.clone() {
                     self.write(&app);
@@ -1063,6 +1070,7 @@ impl Supervisor {
                     reason,
                 }
             }
+            FromStage::Crowded { crowd } => StageEvent::Crowded(crowd),
             FromStage::Displays { displays } => StageEvent::Displays(displays),
             // Only the routes it was given: an id it made up is dropped, so what it sends cannot
             // grow the engine's memory.

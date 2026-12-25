@@ -531,7 +531,93 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard listRows.indices.contains(row), case .list(let i) = listRows[row], lists.indices.contains(i) else {
             return
         }
-        onChooseList?(lists[i].id)
+        let id = lists[i].id
+        if shownList != id { onSelectList?(id) }
+        onChooseList?(id)
+    }
+
+    // MARK: Dragging a list: onto a cue's Target cell (QLab 5, manual pp. 94, 134), or among the lists
+
+    static let listDragType = NSPasteboard.PasteboardType("dev.openlab.cue-list-id")
+
+    /// A list's row can be dragged onto a cue's Target cell in the cue list, and up or down the lists; a
+    /// cue's row cannot, nor any in Show Mode.
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard tableView === listTable, !listEditLocked, let list = list(atRow: row) else { return nil }
+        let item = NSPasteboardItem()
+        item.setString(list.id.raw, forType: Self.listDragType)
+        return item
+    }
+
+    /// The press that began the drag may have moved the highlight: it goes back to the list on screen, and
+    /// the tab stays scrolled where the drag left it.
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        syncSelection(scrolling: false)
+    }
+
+    /// The place among the lists nearest `y` (in the table): how many lists stand above it, and its row. A
+    /// list goes with the cues shown under it, so no place is between those. Nil where that place is out of
+    /// view: no line could show it.
+    func listPlace(atY y: CGFloat) -> (gap: Int, row: Int)? {
+        var tops = listRows.indices.filter { if case .list = listRows[$0] { return true } else { return false } }
+        tops.append(listRows.count)
+        func edge(_ row: Int) -> CGFloat {
+            row < listTable.numberOfRows ? listTable.rect(ofRow: row).minY : listTable.rect(ofRow: row - 1).maxY
+        }
+        let places = tops.enumerated().map { (gap: $0.offset, row: $0.element, y: edge($0.element)) }
+        guard let near = places.min(by: { abs($0.y - y) < abs($1.y - y) }) else { return nil }
+        let seen = listTable.visibleRect
+        guard near.y >= seen.minY - 0.5, near.y <= seen.maxY + 0.5 else { return nil }
+        return (near.gap, near.row)
+    }
+
+    /// The list a drag from this very table carries, while the lists can be edited and it is still there
+    /// (another person may have deleted it); nil for any other drag, another workspace's lists included.
+    private func reorderedList(_ info: NSDraggingInfo) -> ModelID? {
+        guard !listEditLocked, (info.draggingSource as? NSTableView) === listTable,
+            let raw = info.draggingPasteboard.string(forType: Self.listDragType)
+        else { return nil }
+        return lists.first { $0.id.raw == raw }?.id
+    }
+
+    private func dropPlace(_ info: NSDraggingInfo) -> (gap: Int, row: Int)? {
+        listPlace(atY: listTable.convert(info.draggingLocation, from: nil).y)
+    }
+
+    func tableView(
+        _ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
+        proposedDropOperation operation: NSTableView.DropOperation
+    ) -> NSDragOperation {
+        guard tableView === listTable, reorderedList(info) != nil, let place = dropPlace(info) else { return [] }
+        // The table draws its line where the drop is set.
+        tableView.setDropRow(place.row, dropOperation: .above)
+        return .move
+    }
+
+    /// The place is worked out again from the lists there are now: they may have changed since it was shown.
+    func tableView(
+        _ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int,
+        dropOperation operation: NSTableView.DropOperation
+    ) -> Bool {
+        guard tableView === listTable, let id = reorderedList(info), let place = dropPlace(info),
+            let index = Self.index(movingTo: place.gap, from: lists.firstIndex { $0.id == id })
+        else { return false }
+        Task { [weak self] in
+            guard let self else { return }
+            report(await store.send(command: .moveCueList(id: id, index: index)))
+        }
+        return true
+    }
+
+    /// The index the list at `from` has once put at the place `gap` lists down; nil where it stands already,
+    /// which is no edit.
+    static func index(movingTo gap: Int, from: Int?) -> Int? {
+        guard let from else { return nil }
+        let to = gap > from ? gap - 1 : gap
+        return to == from ? nil : to
     }
 
     private func configure(_ table: NSTableView, id: String, label: String, scroll: NSScrollView) {
@@ -546,6 +632,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             // A click on the list already highlighted changes no selection: it still chooses the list.
             table.target = self
             table.action = #selector(listClicked)
+            table.setDraggingSourceOperationMask(.move, forLocal: true)
+            table.registerForDraggedTypes([Self.listDragType])
         }
         table.setAX(id, label: label)
         // A choice in the tree moves the playhead, so a typed letter or digit must not jump it there.
@@ -564,8 +652,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// Adds an empty list after the last one and shows it. The id is the client's; the engine
     /// may refuse; then nothing changes and no list is selected.
-    @objc private func newListClicked() { addList() }
-    @objc private func newCartClicked() { addCart() }
+    @objc private func newListClicked() { if !view.isUnderQuestion { addNew(false) } }
+    @objc private func newCartClicked() { if !view.isUnderQuestion { addNew(true) } }
+    /// What New List and New Cart (`true`) do when pressed; a test counts them.
+    lazy var addNew: (_ isCart: Bool) -> Void = { [weak self] isCart in
+        if isCart { self?.addCart() } else { self?.addList() }
+    }
 
     /// The button opens the list the window shows, which is the one picked here.
     @objc private func openInWindowClicked() {
@@ -708,7 +800,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     var onWarnings: (() -> Void)?
     /// Shows `alert` and answers what was pressed. The window's sheet; tests answer it themselves.
     lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
-        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        guard let window = self?.view.window else { return .cancel }
         return await withCheckedContinuation {
             (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
             StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
@@ -947,7 +1039,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// Redraws the selection from `shownProvider`; the window calls this after the cue list has
     /// switched (a click here, a deleted list, a new snapshot).
-    func syncSelection() {
+    func syncSelection(scrolling: Bool = true) {
         guard isViewLoaded else { return }
         // This may run before the sidebar's own store subscription has: draw from the store's lists.
         // Only ids and names are compared: a cue edit must not deep-compare every cue tree.
@@ -957,6 +1049,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             rebuildListRows()
             listTable.reloadData()
         }
+        drawSelection(scrolling: scrolling)
+    }
+
+    /// The list or cue highlighted last.
+    private var highlighted: ModelID?
+
+    /// Highlights the row of what the window shows, and with `scrolling` brings it into view when it is
+    /// another list or cue than before. Its row number says nothing of that: lists put in another order move
+    /// it, and the tab then stays scrolled where it is, at the list just dropped.
+    private func drawSelection(scrolling: Bool) {
         settingSelection = true
         defer { settingSelection = false }
         // The cue list falls back to the first cue list (not a cart) when the shown one is gone; so does the
@@ -972,31 +1074,35 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 return false
             })
         {
-            if listTable.selectedRow != row {
-                listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                listTable.scrollRowToVisible(row)
-            }
+            highlight(row, chosen[0], scrolling: scrolling)
             return
         }
-        if let row = shown.flatMap({ listRows.firstIndex(of: .list($0)) }) {
-            if listTable.selectedRow != row {
-                listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                // A list just made (New List) may be below the rows in view.
-                listTable.scrollRowToVisible(row)
-            }
+        if let shown, let row = listRows.firstIndex(of: .list(shown)) {
+            // A list just made (New List) may be below the rows in view.
+            highlight(row, lists[shown].id, scrolling: scrolling)
         } else {
+            highlighted = nil
             listTable.deselectAll(nil)
         }
     }
 
+    private func highlight(_ row: Int, _ id: ModelID, scrolling: Bool) {
+        if listTable.selectedRow != row {
+            listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        if scrolling, id != highlighted { listTable.scrollRowToVisible(row) }
+        highlighted = id
+    }
+
     private func reloadLists() {
-        lists = store.model?.cueLists ?? []
+        let current = store.model?.cueLists ?? []
+        lists = current
         openLists.formIntersection(lists.map(\.id))
         rebuildListRows()
         if isViewLoaded {
             listTable.reloadData()
             markLists()
-            syncSelection()
+            drawSelection(scrolling: true)
         }
     }
 
@@ -1074,7 +1180,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let removed = IndexSet(
             activeCues.indices.filter { i in
                 let id = activeCues[i]
-                return store.cueStates[id]?.state.isActive != true || store.model?.cue(id) == nil
+                return store.cueStates[id]?.state.isActive != true || store.cueByID(id) == nil
             })
         if !removed.isEmpty {
             for i in removed.reversed() { activeCues.remove(at: i) }
@@ -1082,7 +1188,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
         let known = Set(activeCues)
         let added = changed.filter {
-            !known.contains($0) && store.cueStates[$0]?.state.isActive == true && store.model?.cue($0) != nil
+            !known.contains($0) && store.cueStates[$0]?.state.isActive == true && store.cueByID($0) != nil
         }
         if !added.isEmpty {
             // Cues that start together go in list order, so the order is the same every time.
@@ -1144,11 +1250,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let row = listTable.selectedRow
         guard listRows.indices.contains(row) else { return }
         switch listRows[row] {
-        case .list(let i):
-            if lists.indices.contains(i) {
-                onSelectList?(lists[i].id)
-                onChooseList?(lists[i].id)
-            }
+        case .list:
+            // A press may be the start of a drag of the list, which must leave the list on screen as it is:
+            // the list is chosen as the button comes up in place (`listClicked`).
+            if let press = NSApp.currentEvent?.type, press == .leftMouseDown || press == .leftMouseDragged { return }
+            chooseList(atRow: row)
         case .cue(let i, let id, _):
             // A cue of a list: that list is shown and the cue chosen in it, as a click on it there.
             guard lists.indices.contains(i) else { return }
@@ -1224,7 +1330,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.name.alphaValue = 1
                 cell.indent = CGFloat(depth) * 12
                 cell.disclosure.isHidden = true
-                let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.cue($0) }) } ?? ""
+                let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.targetCue($0) }) } ?? ""
                 let label = shown.isEmpty ? CueKindStyle.kindLabel(cue?.kindType ?? "") : shown
                 cell.name.stringValue = [cue?.number ?? "", label].filter { !$0.isEmpty }.joined(separator: "  ")
                 cell.name.textColor = shown.isEmpty ? .secondaryLabelColor : .labelColor
@@ -1249,9 +1355,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// state (waiting cues have no progress). A paused or stopping cue keeps its frozen times but
     /// leads with the state name, so a held cue never reads like a running one (QLab marks it paused).
     func fill(_ cell: ActiveCueCell, _ id: ModelID) {
-        let cue = store.model?.cue(id)
+        let cue = store.cueByID(id)
         let state = store.cueStates[id]?.state ?? .idle
-        let name = cue.flatMap { store.model?.listName($0) } ?? ""
+        let name = cue?.listName(lookup: { [store] in store.targetByID($0) }) ?? ""
         cell.title.stringValue = [cue?.number, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
         let paused = state == .paused
         // An audition leads with the word, as a paused cue does: it is not heard in the house.
@@ -1295,7 +1401,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     @objc private func pauseResumeClicked(_ sender: ActiveCueButton) {
-        guard let cue = sender.actionCue else { return }
+        guard !sender.isUnderQuestion, let cue = sender.actionCue else { return }
         onCueAction?(store.cueStates[cue]?.state == .paused ? .resume(cue: cue) : .pause(cue: cue))
     }
 

@@ -36,7 +36,8 @@ impl CueEngine {
         let frames = level::edit_frames(self.config.sample_rate().get());
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in &mut self.slots {
+        let mut walk = self.slots.walk(|_, run| run.has_voice());
+        while let Some((id, slot)) = walk.next() {
             let Slot::Active(run) = slot else { continue };
             let Voice::Started {
                 at: started, first, ..
@@ -51,9 +52,9 @@ impl CueEngine {
                 continue;
             }
             let cue = if duplicates {
-                ws.find_cue(*id)
+                ws.find_cue(id)
             } else {
-                tree.locate(ws, *id)
+                tree.locate(ws, id)
             };
             let Some(levels) = cue.and_then(|c| c.kind.levels()) else {
                 continue;
@@ -92,7 +93,7 @@ impl CueEngine {
                 }
                 let at = run.commit(cx.now.max(started));
                 cx.out.push(Action::Ramp {
-                    cue: *id,
+                    cue: id,
                     run: run.run,
                     at,
                     param,
@@ -119,16 +120,17 @@ impl CueEngine {
         let frames = level::edit_frames(self.config.sample_rate().get());
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in &mut self.slots {
+        let mut walk = self.slots.walk(|_, run| run.geometry.is_some());
+        while let Some((id, slot)) = walk.next() {
             let Slot::Active(run) = slot else { continue };
             let Some(was) = run.geometry else { continue };
             let Voice::Started { at: started, .. } = run.voice else {
                 continue;
             };
             let cue = if duplicates {
-                ws.find_cue(*id)
+                ws.find_cue(id)
             } else {
-                tree.locate(ws, *id)
+                tree.locate(ws, id)
             };
             let Some(CueKind::Video { geometry: now, .. } | CueKind::Text { geometry: now, .. }) =
                 cue.map(|c| &c.kind)
@@ -153,7 +155,7 @@ impl CueEngine {
                     ended.extend(was.owner);
                 }
                 cx.out.push(Action::Picture {
-                    cue: *id,
+                    cue: id,
                     run: run.run,
                     at,
                     param: PictureParam::Rotation,
@@ -189,7 +191,7 @@ impl CueEngine {
                     };
                 }
                 cx.out.push(Action::Ramp {
-                    cue: *id,
+                    cue: id,
                     run: run.run,
                     at,
                     param,
@@ -215,7 +217,10 @@ impl CueEngine {
         }
         let edit = level::edit_frames(self.config.sample_rate().get());
         let max = level::db_to_gain(limits.max_db);
-        for (id, slot) in &mut self.slots {
+        let mut walk = self
+            .slots
+            .walk(|_, run| run.has_voice() || run.fade.is_some());
+        while let Some((id, slot)) = walk.next() {
             let Slot::Active(run) = slot else { continue };
             // A paused Fade's resume, and a re-timed one's end, go no further than the limits.
             if let Some(fade) = run.fade.as_mut() {
@@ -249,7 +254,7 @@ impl CueEngine {
                 let curve_left = held.curve.clone();
                 let mut ramp = |at: SampleTime, gain: f32, frames: SampleTime, curve: RampCurve| {
                     cx.out.push(Action::Ramp {
-                        cue: *id,
+                        cue: id,
                         run: voice,
                         at,
                         param: *param,

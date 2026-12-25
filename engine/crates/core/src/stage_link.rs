@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 29;
+pub const LINK_VERSION: u32 = 33;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -137,6 +137,11 @@ pub enum ToStage {
         /// among them. Absent: normal and none.
         #[serde(default, skip_serializing_if = "PictureLook::is_plain")]
         look: PictureLook,
+        /// A stage host said of this run that the graphics card could not keep up with its look
+        /// (`effects_status`, `overloaded`): one started since leaves out from the first frame
+        /// what goes first of it, and does not say so again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shed: bool,
     },
     /// Which of these fonts (PostScript names) this machine does not have, answered by `fonts`
     /// with the same names. Asked for the fonts Text cues name.
@@ -216,6 +221,20 @@ pub enum ToStage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut: Option<u64>,
     },
+    /// The picture is no longer seen from `fade` samples after sample `at` on (0: from `at`), having
+    /// faded until then, for good: nothing sent for it later shows it again, but it plays on, and
+    /// follows its stop, as if it were seen. One sent before that is over sooner stands.
+    Hush { picture: u64, at: u64, fade: u64 },
+    /// The picture, an audition's, goes without what reads a pixel's surroundings (its blur,
+    /// sharpen, bloom and shadow) to the end of its run, for the show's sake. Not answered by
+    /// `effects_status`: the engine knows.
+    ShedEffects { picture: u64 },
+    /// `beside`: auditions are drawn in windows by another stage host, on the same graphics card.
+    /// While they are, or a `guest` is on show here, a card that cannot keep up is said as
+    /// `crowded` and costs the show's pictures nothing.
+    Auditions { beside: bool },
+    /// Monitor windows are drawn ten times a second at most while `slow`, else at each frame.
+    MonitorRate { slow: bool },
     /// The picture goes now.
     Unload { picture: u64 },
     /// Test support: draw the test card for `frame` on `stage` (a 16-bit frame-number barcode
@@ -625,6 +644,11 @@ pub enum FromStage {
         /// Absent: no; it is then sent none.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         effects: bool,
+        /// How many bytes of graphics memory the system lets it use without a loss of speed.
+        /// Absent: it cannot tell, or it draws without a graphics card. The engine then opens no
+        /// picture ahead for auditions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<u64>,
     },
     /// The connected displays, sent right after `hello` (an empty list too) and again on every
     /// change.
@@ -661,7 +685,8 @@ pub enum FromStage {
     /// Whether pictures can be drawn with their blend modes and effects (VID-10): of the whole
     /// stage host (no `picture`), or of one picture. A stage host whose `hello` has `effects`
     /// says `drawn` or `unavailable` of itself once it has built what draws them, and a crash
-    /// before that counts as the building's; after that, sent when it changes.
+    /// before that counts as the building's; after that, sent when it changes. `overloaded` is
+    /// always of one picture, once for each.
     EffectsStatus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         picture: Option<u64>,
@@ -669,6 +694,12 @@ pub enum FromStage {
         /// Why, for the log and the operator.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+    },
+    /// The graphics card cannot keep up while auditions are drawn, here or beside
+    /// (`auditions`): the engine has them give way by one step, and this is said again if that
+    /// was not enough.
+    Crowded {
+        crowd: Crowd,
     },
     /// The answer to `check_fonts`: of the names asked, the ones this machine does not have.
     Fonts {
@@ -870,6 +901,19 @@ pub struct Display {
     pub main: bool,
 }
 
+/// How badly the graphics card fails to keep up while auditions are drawn (`crowded`), and so how
+/// far they give way for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Crowd {
+    /// For a moment so far: they are drawn at less cost, if they can be.
+    Short,
+    /// For as long as costs a cue of the show its effects: they end, if they cannot be.
+    Long,
+    /// A display has shown nothing new for a second: they end at once.
+    Starved,
+}
+
 /// How blend modes and effects are drawn (`effects_status`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -878,7 +922,8 @@ pub enum EffectsState {
     Drawn,
     /// They cannot be built or held here: pictures are drawn plain.
     Unavailable,
-    /// Left out while a display skips frames: pictures are drawn plain until `drawn`.
+    /// The graphics card cannot keep up: some or all of the picture's are left out until it goes.
+    /// Its effects of single pixels (colour, key, shutter) never are.
     Overloaded,
 }
 
@@ -1314,6 +1359,11 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
             _ => Ok(()),
         },
         FromStage::EffectsStatus {
+            picture: None,
+            state: EffectsState::Overloaded,
+            ..
+        } => Err(LinkError::Invalid("an overload of no picture")),
+        FromStage::EffectsStatus {
             reason: Some(why), ..
         } if !message_ok(why) => Err(LinkError::Invalid("bad effects reason")),
         FromStage::Log { message, .. } if !message_ok(message) => {
@@ -1435,6 +1485,7 @@ mod tests {
             geometry: VideoGeometry::default(),
             text: Some(Box::new(text)),
             guest: false,
+            shed: false,
         };
         assert!(decode_to_stage(encode(&load(good.clone(), "")).unwrap().as_bytes()).is_ok());
         let bad = [
@@ -1538,6 +1589,7 @@ mod tests {
             geometry: VideoGeometry::default(),
             text: Some(Box::new(text)),
             guest: false,
+            shed: false,
         };
         let line = encode(&load(good.clone())).unwrap();
         assert_eq!(
@@ -1753,6 +1805,7 @@ mod tests {
                 geometry: VideoGeometry::default(),
                 text: None,
                 guest: true,
+                shed: true,
             },
             ToStage::Load {
                 look: Default::default(),
@@ -1764,6 +1817,7 @@ mod tests {
                 geometry: VideoGeometry::default(),
                 text: Some(Box::new(TextPicture::of(&TextStyle::default()).unwrap())),
                 guest: false,
+                shed: false,
             },
             ToStage::CheckFonts {
                 fonts: vec!["Helvetica-Bold".into(), "Zapfino".into()],
@@ -1792,6 +1846,14 @@ mod tests {
                 fade: 50,
                 cut: Some(120),
             },
+            ToStage::Hush {
+                picture: 4,
+                at: 100,
+                fade: 50,
+            },
+            ToStage::ShedEffects { picture: 4 },
+            ToStage::Auditions { beside: true },
+            ToStage::MonitorRate { slow: true },
         ];
         for m in to {
             let line = encode(&m).unwrap();
@@ -1811,6 +1873,7 @@ mod tests {
                 pid: 42,
                 video: true,
                 effects: true,
+                memory: Some(4 << 30),
             },
             FromStage::Displays {
                 displays: vec![Display {
@@ -1843,6 +1906,13 @@ mod tests {
                 missing: vec!["Zapfino".into()],
             },
             FromStage::MonitorClosed { stage: stage(1) },
+            FromStage::Crowded {
+                crowd: Crowd::Short,
+            },
+            FromStage::Crowded { crowd: Crowd::Long },
+            FromStage::Crowded {
+                crowd: Crowd::Starved,
+            },
             FromStage::PictureFailed {
                 picture: 3,
                 reason: "the file is damaged".into(),
@@ -2925,6 +2995,14 @@ mod tests {
         assert_eq!(decode_from_stage(line.as_bytes()).unwrap(), status);
         let long = line.replace("no memory", &"x".repeat(MAX_TEXT_BYTES + 1));
         assert!(decode_from_stage(long.as_bytes()).is_err());
+        let overload = |picture| FromStage::EffectsStatus {
+            picture,
+            state: EffectsState::Overloaded,
+            reason: None,
+        };
+        let read = |m: &FromStage| decode_from_stage(encode(m).unwrap().as_bytes());
+        assert_eq!(read(&overload(Some(1))).unwrap(), overload(Some(1)));
+        assert!(read(&overload(None)).is_err(), "always of one picture");
     }
 
     /// `hello` has blend modes and effects on unless it says otherwise, and says nothing when on.

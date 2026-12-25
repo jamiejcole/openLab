@@ -7,6 +7,7 @@
 use openlab_core::protocol::{RuntimeChange, TransportAction};
 use openlab_core::{CueId, CueListId, Input, MAX_CART_LOADS, OscControlAction, SampleTime};
 
+use super::auditions::MAX_AUDITIONS;
 use super::{DocCx, Engine, notice};
 
 /// Everything in the workspace one event matches.
@@ -18,6 +19,16 @@ pub(super) struct Fired {
     pub cues: Vec<CueId>,
     pub released_lists: Vec<CueListId>,
     pub released: Vec<CueId>,
+}
+
+impl Fired {
+    pub fn is_nothing(&self) -> bool {
+        self.controls.is_empty()
+            && self.lists.is_empty()
+            && self.cues.is_empty()
+            && self.released_lists.is_empty()
+            && self.released.is_empty()
+    }
 }
 
 impl DocCx<'_> {
@@ -109,5 +120,10 @@ impl Engine {
         MAX_CART_LOADS
             .saturating_sub(loaded)
             .min(streams.saturating_sub(open))
+    }
+
+    /// The most cues a cart may load as auditions now.
+    pub(super) fn audition_cart_room(&self) -> usize {
+        MAX_AUDITIONS.saturating_sub(self.auditions.values().sum())
     }
 }

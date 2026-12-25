@@ -10,7 +10,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 ## Must not break
 - A second trigger on an active cue starts nothing twice; a paused cue resumes.
 - A paused show starts nothing. Every end or failure that would start a cue while paused is held until the resume.
-- A zero-wait cycle can never hang a call or re-fire on later ticks at one sample (chain bound).
+- A zero-wait cycle can never hang a call or re-fire on later ticks at one sample (chain bound), nor cost more than its starts are worth: whole lists have a bound of their own (`references/kinds.md`).
 - A caught fault never reaches other cues: a cue breaks, its group goes on (rule 2).
 - Commands for one voice never go back in time; committed deadlines cannot be withdrawn.
 - A level edit or a nudged fader never cuts sound (takeover completes a Fade but does not stop its target).
@@ -27,6 +27,9 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Whole-workspace work (stop deleted cues, move playheads, recount chain limit, rebuild problems) happens only on the first call after `model_changed()` (see `references/broken-and-edits.md`).
 - One engine per open workspace. A new engine needs one `handle(ws, Tick, now)` so the playheads are reported.
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
+- `Slots` (`slots.rs`) holds the runtimes with an index of them (`slot_index.rs`): deadlines in order, the runs of each group, groups with a run, how many are loaded. No call looks at every running cue for these.
+  - A runtime is changed only through `Slots`' methods, which note the one touched; `CueEngine::runs_match` compares the index with a look at every run, and the property tests ask it after every call. A new fact of a run that each call needs goes into `SlotFacts`, not into a scan.
+  - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the call while no duck, limit or place has.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger
@@ -53,7 +56,8 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Matching rules and the end-vs-pause tie: `references/timing.md` "Feedback".
 
 ## Chain bound (single home)
-- Every `handle` call looks at each cue that runs, so many triggers at one moment that need no call of their own go in one input (`Input::Each`). A cue is found with `cue_in` (the index), not `ws.find_cue`, on any path taken once per cue.
+- A start, an end and a report cost what they touch, not the number of cues that run or are in the show: a GO on thousands of cues is one call, and each of its Audio cues is answered in a call of its own (`start_budget` in `tests/perf.rs`).
+  - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`. Triggers at one moment that need no call of their own go in one input (`Input::Each`).
 - Zero-wait chains run inside one call (an auto-continue chain of zero waits starts every cue on one sample). Trigger cycles are possible (edits create them; commands do not check references).
 - The calls at one `now` start at most `chain_limit(ws)` = cue count in the workspace (all depths) + 64 cues between them. A call at another `now` has the whole limit.
 - Every start that creates or resumes a runtime counts: children started by their group, Start cues, Devamp's start-next-cue, second-trigger restarts and playlist next/previous, follow-through children.
@@ -67,12 +71,13 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 
 ## Wall-clock triggers (single home)
 - `WallClockWatch::advance(ws, WallTime { utc, local })` (`wall_clock.rs`) takes whole seconds of real (UTC) and local time (UTC plus the zone's offset) and returns the lists (`start_lists`) and the cues to start (workspace order, children included), the cues passed over (`missed`) and any step where local time did not move with real time (`jump`). The binary starts them with `Input::Start`, so rule 1 and the playhead rules of a hotkey apply.
-- The first look only notes the time. Real time decides whether a step counts: 0 to `MAX_GAP_SECS` (2) real seconds; longer or back fires nothing and reports what local time passed (sleep, a held-up loop, the clock set by hand).
+- The first look only notes the time. Real time decides whether a step counts: 0 to `MAX_GAP_SECS` (2) real seconds; longer or back fires nothing and reports what local time passed (sleep, a held-up loop, the clock set by hand), with when each was due. `take_over` is the first look in a workspace another engine had open until a given second: whatever fell due since is missed, however short the gap (Q2009).
 - Local time decides what fires in a counting step: only its last `real` local seconds (daylight saving starting or a zone change fires the first second after the skip and reports the skipped times missed); local time going back fires nothing. A cue never fires twice for one local instant (`fired`), so the hour daylight saving repeats fires once.
 - A trigger whose time is out of range or with no day never fires; validation switches it off and commands refuse it.
 
 ## Reviewer checklist
 - Does a new start path charge the chain budget and respect rule 1?
+- Does a new path a cue in a cycle can take cost by what runs, not by the show? Does a start that waits inside a call die with Panic, Stop All and Reset All?
 - Does a new "ends" path respect rule 2 and the paused hold?
 - Does a new path that matches on `Slot` treat `Slot::Lost` as owning nothing (no voice, no deadline, cleared by resume, stop and reset)?
 - Is every new command for a voice dated no earlier than the run's last committed command?
@@ -86,7 +91,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 ## References (read when)
 - `references/timing.md`: deadlines, lookahead, late starts, a list or cart started itself, per-voice monotonic commands, states, run ids, timer progress, timing equations, load-to-time, the operation and event tables, second-trigger options, feedback matching. Read for any timing, state or trigger change.
 - `references/groups-playhead.md`: group action, modes, playlist, halted playlist, random, child started on its own, group operations, GO, double-GO, playhead, stepping. Read for group, GO or playhead work.
-- `references/kinds.md`: control cues, GoTo, Target, Arm/Disarm, Devamp, Wait/Memo, Network cue semantics, `display_name`. Read when touching a cue kind's action.
+- `references/kinds.md`: control cues, cues aimed at a cue list or cart, GoTo, Target, Arm/Disarm, Devamp, Wait/Memo, Network cue semantics, `display_name`. Read when touching a cue kind's action.
 - `references/fade-levels.md`: Fade cues and live level edits on playing cues, volume limits, edit takeover, duck or boost others. Read for Fade, duck or level code.
 - `references/effects.md`: tails (what effects sound after their cue), Stop against Hard Stop, Fades of effects, edits of a playing cue's effects. Read for any path that stops a voice, or that touches effects.
 - `references/panic-transport.md`: Panic, Stop All, a cue's own panic, Reset All, Pause/Resume All, fade and stop others, played (second colour), previews. Read for any stop-everything, stop-others or preview change.
