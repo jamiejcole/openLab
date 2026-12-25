@@ -21,6 +21,21 @@ pub(super) const MAX_STRING_BYTES: usize = 1024 * 1024;
 /// workspaces need about 1,000 to 4,000 a cue (a Fade 15,000).
 pub(super) const MAX_WORK: u64 = 256 * 1024 * 1024;
 
+/// The work an import may do besides [`MAX_WORK`] on effects, which it only names in notes: to
+/// find a cue's or a patch's, and to look for their names. Apart, so that no file is refused for
+/// what is said of it.
+pub(super) const MAX_EFFECT_LIST_WORK: u64 = 32 * 1024 * 1024;
+pub(super) const MAX_EFFECT_NAME_WORK: u64 = 64 * 1024 * 1024;
+
+/// What a piece of work is charged to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Share {
+    /// The conversion: spent, the file is refused.
+    Import,
+    EffectLists,
+    EffectNames,
+}
+
 /// What one import's converted workspace may keep, in bytes: its strings and lists. A workspace
 /// holding more could not be saved ([`MAX_SHOW_FILE_BYTES`](crate::show_file::MAX_SHOW_FILE_BYTES),
 /// which its JSON is at least as large as), so this refuses nothing a save would take.
@@ -29,6 +44,10 @@ pub(super) const MAX_KEPT: u64 = crate::show_file::MAX_SHOW_FILE_BYTES as u64;
 /// The work and memory budget shared by every [`Plist`] of one import.
 pub(super) struct Budget {
     work: Cell<u64>,
+    effect_lists: Cell<u64>,
+    effect_names: Cell<u64>,
+    /// Whose work is being done now.
+    share: Cell<Share>,
     kept: Cell<u64>,
 }
 
@@ -36,19 +55,35 @@ impl Budget {
     pub(super) fn new(work: u64, kept: u64) -> Self {
         Self {
             work: Cell::new(work),
+            effect_lists: Cell::new(MAX_EFFECT_LIST_WORK),
+            effect_names: Cell::new(MAX_EFFECT_NAME_WORK),
+            share: Cell::new(Share::Import),
             kept: Cell::new(kept),
         }
     }
 
-    /// Spends `units` of work; [`QlabError::TooComplex`] once the budget is used up.
+    /// Spends `units` of work; [`QlabError::TooComplex`] once the share in use is used up.
     fn spend(&self, units: u64) -> Result<(), QlabError> {
-        let left = self.work.get();
+        let work = match self.share.get() {
+            Share::Import => &self.work,
+            Share::EffectLists => &self.effect_lists,
+            Share::EffectNames => &self.effect_names,
+        };
+        let left = work.get();
         if units > left {
-            self.work.set(0);
+            work.set(0);
             return Err(QlabError::TooComplex);
         }
-        self.work.set(left - units);
+        work.set(left - units);
         Ok(())
+    }
+
+    /// Does `work` charged to `share`.
+    fn charged_to<T>(&self, share: Share, work: impl FnOnce() -> T) -> T {
+        let before = self.share.replace(share);
+        let done = work();
+        self.share.set(before);
+        done
     }
 
     /// Records `bytes` more kept by the converted workspace; [`QlabError::TooLarge`] once it
@@ -180,6 +215,11 @@ impl<'a> Plist<'a> {
     /// Charges `units` of work to the import's budget.
     pub(super) fn charge(&self, units: usize) -> Result<(), QlabError> {
         self.budget.spend(units as u64)
+    }
+
+    /// Does `work` charged to `share` of the budget.
+    pub(super) fn charged_to<T>(&self, share: Share, work: impl FnOnce() -> T) -> T {
+        self.budget.charged_to(share, work)
     }
 
     /// Charges `bytes` kept by the converted workspace to the import's budget.

@@ -104,10 +104,18 @@ pub fn read_qlab(
     if bytes.len() > MAX_QLAB_FILE_BYTES {
         return Err(QlabError::TooLarge("file"));
     }
-    let import = convert::convert(bytes, ids, media)?;
+    let mut import = convert::convert(bytes, ids, media)?;
     // Every placeholder is still in the workspace: whatever the operator deletes only makes it
     // smaller.
     let frame = crate::protocol::MAX_SERVER_FRAME_BYTES - ENVELOPE;
+    if !fits(&import.report, frame) {
+        // A file is not refused for what is said of effects and blend modes that are not kept.
+        let report = &mut import.report;
+        let all = report.notes.len();
+        (report.notes).retain(|n| !matches!(n.kind, QlabNoteKind::Effects | QlabNoteKind::Video));
+        let left_out = u32::try_from(all - report.notes.len()).unwrap_or(u32::MAX);
+        report.notes_omitted = report.notes_omitted.saturating_add(left_out);
+    }
     if !fits(&import.report, frame) {
         return Err(QlabError::TooLarge("report"));
     }

@@ -2311,3 +2311,423 @@ fn cues_aimed_at_a_cue_list_or_a_cart_arrive_with_that_target_and_no_note() {
     assert_eq!(kinds[3].target(), Some(ws.cue_lists[0].cues[0].id));
     assert_eq!(kinds[3].new_target(), list(1));
 }
+
+/// The fuzz target's seed with effects and blend modes: the file `effects_file` builds.
+const EFFECTS_SEED: &[u8] = include_bytes!("../../../fuzz/qlab-seeds/effects.bin");
+
+/// Cues and a patch with effects. QLab's form of one effect is not known, so what is inside each
+/// here is made up; what holds them (`effects`, `videoEffects`, `blendMode`) is as QLab has it.
+fn effects_file() -> Vec<u8> {
+    let mut top = Archive::new();
+    let bus = |a: &mut Archive, name: &str| {
+        let name = a.string(name);
+        let effect = a.object("MadeUp", &[("x", name)]);
+        let effects = a.array(&[effect]);
+        let bus = a.object("MadeUpBus", &[("effects", effects)]);
+        a.array(&[bus])
+    };
+    let (cue_side, patch_side) = (bus(&mut top, "Reverb A"), bus(&mut top, "Reverb B"));
+    let (id, name) = (top.string("P"), top.string("Main"));
+    let patch = top.object(
+        "AudioOutputPatch",
+        &[
+            ("uniqueID", id),
+            ("name", name),
+            ("cueOutputEffects", cue_side),
+            ("patchOutputEffects", patch_side),
+        ],
+    );
+    let patches = top.array(&[patch]);
+    let audio = top.dict_str(&[("audioOutputPatches", patches)]);
+    let settings = top.dict_str(&[("Audio", audio)]);
+
+    let mut a = Archive::new();
+    let a = &mut a;
+    // Named at its top, named only deeper (an id is no name), and by its class alone.
+    let (soft, unit) = (a.string("Soft Look"), a.string("unit"));
+    let first = a.object("MadeUp", &[("x", soft), ("y", V::Real(0.5)), ("z", unit)]);
+    let (uid, deep) = (
+        a.string("6F9619FF-8B86-D011-B42D-00CF4FC964FF"),
+        a.string("Deep Look"),
+    );
+    let inner = a.dict_str(&[("x", deep)]);
+    let second = a.object("MadeUp", &[("x", uid), ("y", inner)]);
+    let third = a.object("MadeUpGlow", &[("x", V::Bool(false))]);
+    let entries = a.array(&[first, second, third, Archive::dangling()]);
+    let pictures = a.object("MadeUpList", &[("effectEntries", entries)]);
+    let echo = a.string("Echo");
+    let echo = a.object("MadeUp", &[("x", echo)]);
+    let sounds = a.array(&[echo]);
+    let none = a.array(&[]);
+    let mode = |a: &mut Archive, n| a.object("MadeUpMode", &[("index", V::Int(n))]);
+    let (seven, normal) = (mode(a, 7), mode(a, 0));
+    let unread = a.object("MadeUpMode", &[]);
+    let sound = a.object("AudioCue", &[("effects", sounds)]);
+    let full = [
+        ("blendMode", seven),
+        ("videoEffects", pictures),
+        ("audioCue", sound),
+    ];
+    let cues = [
+        qcue(a, "VideoCue", "video", &full),
+        qcue(a, "VideoCue", "plain", &[("blendMode", normal)]),
+        qcue(a, "VideoCue", "odd", &[("blendMode", unread)]),
+        qcue(a, "AudioCue", "audio", &[("effects", sounds)]),
+        qcue(a, "MicCue", "mic", &[("effects", sounds)]),
+        qcue(
+            a,
+            "FadeCue",
+            "fade",
+            &[
+                ("videoEffects", pictures),
+                ("madeUpEffectValues", sounds),
+                ("emptyEffects", none),
+                ("anyEffects", V::Bool(true)),
+            ],
+        ),
+        qcue(a, "FadeCue", "bare", &[("effects", none)]),
+    ];
+    let cues_archive = std::mem::take(a);
+    let lists = vec![("Main", cues.to_vec())];
+    qlab_file("effects", top, Some(settings), cues_archive, lists)
+}
+
+#[test]
+fn checklist_18_effects_and_blend_modes_not_kept_are_named_with_their_cue() {
+    let file = effects_file();
+    assert_eq!(
+        file, EFFECTS_SEED,
+        "the qlab fuzz seed effects.bin is this file"
+    );
+    let import = read(&file).unwrap();
+    assert!(import.report.unsupported.is_empty());
+    let notes: Vec<(&str, &str)> = (import.report.notes.iter())
+        .filter(|n| matches!(n.kind, QlabNoteKind::Effects | QlabNoteKind::Video))
+        .inspect(|n| assert_eq!(n.severity, QlabNoteSeverity::Error))
+        .map(|n| (n.qlab_id.as_deref().unwrap_or(""), n.detail.as_str()))
+        .collect();
+    let pictures = "Its video effects were not kept: “Soft Look / unit”, “Deep Look”, \
+                    “MadeUpGlow”, one without a readable name.";
+    let echo = "Its audio effects were not kept: “Echo”.";
+    let cue_side =
+        "The effects on the cue outputs of audio patch “Main” were not kept: “Reverb A”.";
+    let patch_side =
+        "The effects on the patch outputs of audio patch “Main” were not kept: “Reverb B”.";
+    let mode = "Its blend mode (number 7 in QLab's file) was not kept, so it is Normal.";
+    let unread = "Its blend mode could not be read, so it is Normal.";
+    let fade = "It may fade effects (“madeUpEffectValues” in QLab's file); that was not kept.";
+    assert_eq!(
+        notes,
+        [
+            ("", cue_side),
+            ("", patch_side),
+            ("video", mode),
+            ("video", pictures),
+            ("video", echo),
+            ("odd", unread),
+            ("audio", echo),
+            ("mic", echo),
+            ("fade", pictures),
+            ("fade", fade),
+        ]
+    );
+    for cue in import.workspace.cues() {
+        if let CueKind::Video { picture, .. } = &cue.kind {
+            assert!(picture.is_plain());
+        }
+    }
+    let ws = &import.workspace;
+    assert_eq!(&load_show(&save_show(ws).unwrap()).unwrap().workspace, ws);
+}
+
+#[test]
+fn hostile_effects_are_bounded_and_never_a_panic() {
+    // The most effects a list may have, one more, and a few with long texts on many cues.
+    let file = |members: usize, cues: usize| {
+        one_list(|a| {
+            let loud = a.string(&"x".repeat(10_000));
+            let inner = a.array(&vec![loud; 1000]);
+            let effect = a.object("MadeUp", &[("x", inner)]);
+            let list = a.array(&vec![effect; members]);
+            let all = a.object("MadeUpList", &[("effectEntries", list)]);
+            (0..cues)
+                .map(|i| qcue(a, "VideoCue", &format!("v{i}"), &[("videoEffects", all)]))
+                .collect()
+        })
+    };
+    let one = file(65_536, 1);
+    let (import, peak) = peak_mib(|| read(&one).unwrap());
+    assert!(peak < 32, "{peak} MiB");
+    let note = (import.report.notes.iter())
+        .find(|n| n.kind == QlabNoteKind::Effects)
+        .unwrap();
+    assert!(
+        note.detail.ends_with("and 65528 not named here."),
+        "{}",
+        note.detail
+    );
+    // One more than is read: said, with nothing lost but the names.
+    let import = read(&file(65_537, 1)).unwrap();
+    let unread = "Its video effects could not all be read; those were not kept.";
+    assert!(import.report.notes.iter().any(|n| n.detail == unread));
+    // Damage anywhere in a file with effects.
+    let places: Vec<_> = (0..EFFECTS_SEED.len()).step_by(3).collect();
+    on_every_processor(&places, |&at| {
+        assert!(read(&EFFECTS_SEED[..at]).is_err(), "truncated at {at}");
+        let mut bad = EFFECTS_SEED.to_vec();
+        bad[at] ^= if at % 2 == 0 { 0x01 } else { 0xff };
+        if let Ok(import) = read(&bad) {
+            let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+            load_show(&save_show(&ws).unwrap()).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_note_on_effects_stays_short_whatever_the_file_calls_them() {
+    let huge = "n".repeat(1024 * 1024);
+    let file = one_list(|a| {
+        // A name far down, past what is looked through.
+        let mut deep = a.string("Far Down");
+        for _ in 0..10_000 {
+            deep = a.object("MadeUpDeep", &[("x", deep)]);
+        }
+        // A megabyte for a name, as it is and as a string object; another for a class.
+        let text = a.string(&huge);
+        let boxed = a.object("NSString", &[("NS.string", text)]);
+        let long = a.object("MadeUpLong", &[("x", text), ("y", boxed)]);
+        let class = a.object(&huge, &[]);
+        // What is no text, and texts that are no names.
+        let bytes = a.data(vec![0xff; 64]);
+        let (blank, control) = (a.string("  "), a.string("a\u{7}b"));
+        let odd = a.dict_str(&[
+            ("a", bytes),
+            ("b", V::Real(f64::NAN)),
+            ("c", blank),
+            ("d", control),
+        ]);
+        let mut all = vec![deep, long, class, odd, bytes, V::Int(-1), Archive::null()];
+        all.resize(1000, long);
+        let effects = a.array(&all);
+        let entries = a.object("MadeUpList", &[("effectEntries", effects)]);
+        let field = format!("effect\u{7}{}", &huge[..huge.len() / 2]);
+        let fields = [
+            ("videoEffects", entries),
+            ("effects", effects),
+            (field.as_str(), effects),
+        ];
+        vec![
+            qcue(a, "VideoCue", "video", &fields[..1]),
+            qcue(a, "FadeCue", "fade", &fields),
+        ]
+    });
+    let (import, peak) = peak_mib(|| read(&file).unwrap());
+    assert!(peak < 32, "{peak} MiB");
+    let details = |cue: &str| -> Vec<&str> {
+        (import.report.notes.iter())
+            .filter(|n| n.kind == QlabNoteKind::Effects && n.qlab_id.as_deref() == Some(cue))
+            .map(|n| n.detail.as_str())
+            .collect()
+    };
+    let cut = "n".repeat(48);
+    let none = "one without a readable name";
+    let named = format!(
+        "“MadeUpDeep”, “MadeUpLong”, “{cut}”, “ab”, {none}, {none}, {none}, “MadeUpLong” \
+         and 992 not named here."
+    );
+    let pictures = format!("Its video effects were not kept: {named}");
+    let sounds = format!("Its audio effects were not kept: {named}");
+    let field = format!(
+        "It may fade effects (“effect{}” in QLab's file); that was not kept.",
+        "n".repeat(42)
+    );
+    assert_eq!(details("video"), [pictures.as_str()]);
+    assert_eq!(details("fade"), [&sounds, &pictures, &field]);
+}
+
+/// The details of `cue`'s notes on effects and on its picture.
+fn effect_details<'a>(import: &'a QlabImport, cue: &str) -> Vec<&'a str> {
+    (import.report.notes.iter())
+        .filter(|n| matches!(n.kind, QlabNoteKind::Effects | QlabNoteKind::Video))
+        .filter(|n| n.qlab_id.as_deref() == Some(cue))
+        .map(|n| n.detail.as_str())
+        .collect()
+}
+
+#[test]
+fn a_cue_whose_effects_are_damaged_is_kept_and_its_note_says_so() {
+    let file = one_list(|a| {
+        let gone = Archive::dangling();
+        let entries = a.object("MadeUpList", &[("effectEntries", gone)]);
+        let fields = [
+            ("effects", gone),
+            ("videoEffects", entries),
+            ("moreEffects", gone),
+            ("duration", V::Real(3.0)),
+        ];
+        vec![
+            qcue(a, "FadeCue", "fade", &fields),
+            qcue(a, "VideoCue", "video", &fields[1..2]),
+            qcue(a, "AudioCue", "audio", &fields[..1]),
+        ]
+    });
+    let import = read(&file).unwrap();
+    assert!(import.report.unsupported.is_empty());
+    let cues = &import.workspace.cue_lists[0].cues;
+    assert!(matches!(cues[0].kind, CueKind::Fade { duration: 3.0, .. }));
+    let sound = "Its audio effects could not all be read; those were not kept.";
+    let picture = "Its video effects could not all be read; those were not kept.";
+    let more = "It may fade effects (“moreEffects” in QLab's file); that was not kept.";
+    assert_eq!(effect_details(&import, "fade"), [sound, picture, more]);
+    assert_eq!(effect_details(&import, "video"), [picture]);
+    assert_eq!(effect_details(&import, "audio"), [sound]);
+}
+
+#[test]
+fn naming_effects_never_refuses_a_file() {
+    // 2,000 cues with 8 effects each, every one with texts of 2 kB before its name.
+    let file = one_list(|a| {
+        let long = a.string(&"t".repeat(2000));
+        let look = a.string("Look");
+        let texts = a.array(&[long; 40]);
+        let effect = a.object("MadeUp", &[("x", texts), ("y", look)]);
+        let buried = a.array(&[long, long, look]);
+        let last = a.object("MadeUp", &[("x", texts), ("y", texts), ("z", buried)]);
+        let list = a.array(&[effect, last, last, last, last, last, last, last]);
+        let entries = a.object("MadeUpList", &[("effectEntries", list)]);
+        (0..2000)
+            .map(|i| {
+                let fields = [("videoEffects", entries)];
+                qcue(a, "VideoCue", &format!("v{i}"), &fields)
+            })
+            .collect()
+    });
+    let import = read(&file).unwrap();
+    assert_eq!(import.workspace.cues().count(), 2000);
+    let first = effect_details(&import, "v0");
+    assert!(first[0].contains("“Look”"), "{first:?}");
+    assert_eq!(
+        effect_details(&import, "v1998"),
+        ["Its video effects were not kept: 8, not named here."]
+    );
+    // Notes on effects that would make the report too long to send are left out and counted.
+    let file = one_list(|a| {
+        let name = a.string(&"\u{1}".repeat(1024));
+        let effects = a.array(&[V::Int(1)]);
+        let mut cues: Vec<V> = (0..3500)
+            .map(|i| qcue(a, "LightCue", &format!("l{i}"), &[("name", name)]))
+            .collect();
+        cues.extend((0..500).map(|i| {
+            let fields = [
+                ("name", name),
+                ("effects", effects),
+                ("videoEffects", effects),
+                ("effectA", effects),
+                ("effectB", effects),
+            ];
+            qcue(a, "FadeCue", &format!("f{i}"), &fields)
+        }));
+        cues
+    });
+    let report = read(&file).unwrap().report;
+    assert_eq!(report.notes_omitted, 2000);
+    assert!(report.notes.iter().all(|n| n.kind != QlabNoteKind::Effects));
+}
+
+#[test]
+fn effects_and_blend_modes_in_another_form_are_noted() {
+    let file = one_list(|a| {
+        let look = a.string("Look");
+        let list = a.array(&[look]);
+        let (word, empty) = (a.string("Multiply"), a.object("MadeUpList", &[]));
+        let none = a.array(&[]);
+        let cue = |a: &mut Archive, id: &str, mode: V, effects: V| {
+            let fields = [("blendMode", mode), ("videoEffects", effects)];
+            qcue(a, "VideoCue", id, &fields)
+        };
+        vec![
+            cue(a, "bare", V::Int(5), list),
+            cue(a, "odd", word, V::Int(3)),
+            cue(a, "object", V::Real(0.5), empty),
+            cue(a, "nothing", V::Int(0), none),
+            cue(a, "null", Archive::null(), Archive::null()),
+        ]
+    });
+    let import = read(&file).unwrap();
+    let mode = "Its blend mode could not be read, so it is Normal.";
+    let effects = "Its video effects could not all be read; those were not kept.";
+    assert_eq!(
+        effect_details(&import, "bare"),
+        [
+            "Its blend mode (number 5 in QLab's file) was not kept, so it is Normal.",
+            "Its video effects were not kept: “Look”.",
+        ]
+    );
+    assert_eq!(effect_details(&import, "odd"), [mode, effects]);
+    assert_eq!(effect_details(&import, "object"), [mode, effects]);
+    assert!(effect_details(&import, "nothing").is_empty());
+    assert!(effect_details(&import, "null").is_empty());
+}
+
+#[test]
+fn names_in_notes_on_effects_have_no_characters_that_hide_or_turn_text() {
+    let mut top = Archive::new();
+    let name = top.string("De\u{202e}sk");
+    let effect = top.string("Re\u{2066}verb\u{200b}");
+    let effects = top.array(&[effect]);
+    let bus = top.object("MadeUpBus", &[("effects", effects)]);
+    let buses = top.array(&[bus]);
+    let fields = [("name", name), ("cueOutputEffects", buses)];
+    let patch = top.object("AudioOutputPatch", &fields);
+    let patches = top.array(&[patch]);
+    let audio = top.dict_str(&[("audioOutputPatches", patches)]);
+    let settings = top.dict_str(&[("Audio", audio)]);
+    let mut cues = Archive::new();
+    let look = cues.string("\u{202e}Lo\u{7}ok");
+    let class = cues.object("Made\u{202e}Up", &[]);
+    let effects = cues.array(&[look, class]);
+    let cue = qcue(&mut cues, "AudioCue", "a", &[("effects", effects)]);
+    let lists = vec![("Main", vec![cue])];
+    let import = read(&qlab_file("names", top, Some(settings), cues, lists)).unwrap();
+    let details: Vec<&str> = (import.report.notes.iter())
+        .filter(|n| n.kind == QlabNoteKind::Effects)
+        .map(|n| n.detail.as_str())
+        .collect();
+    assert_eq!(
+        details,
+        [
+            "The effects on the cue outputs of audio patch “Desk” were not kept: “Reverb”.",
+            "Its audio effects were not kept: “Look”, “MadeUp”.",
+        ]
+    );
+}
+
+#[test]
+fn effects_of_many_buses_that_share_a_list_are_all_counted() {
+    let mut top = Archive::new();
+    let name = top.string("Echo");
+    let effect = top.object("MadeUp", &[("x", name)]);
+    let effects = top.array(&vec![effect; 100]);
+    let bus = top.object("MadeUpBus", &[("effects", effects)]);
+    let buses = top.array(&vec![bus; 50]);
+    let (id, name) = (top.string("P"), top.string("Main"));
+    let fields = [
+        ("uniqueID", id),
+        ("name", name),
+        ("cueOutputEffects", buses),
+    ];
+    let patch = top.object("AudioOutputPatch", &fields);
+    let patches = top.array(&[patch]);
+    let audio = top.dict_str(&[("audioOutputPatches", patches)]);
+    let settings = top.dict_str(&[("Audio", audio)]);
+    let mut a = Archive::new();
+    let cues = vec![qcue(&mut a, "AudioCue", "audio", &[])];
+    let lists = vec![("Main", cues)];
+    let file = qlab_file("buses", top, Some(settings), a, lists);
+    let import = read(&file).unwrap();
+    let notes = &import.report.notes;
+    assert!(
+        (notes.iter()).any(|n| n.detail.ends_with("“Echo” and 4992 not named here.")),
+        "{notes:?}"
+    );
+}
