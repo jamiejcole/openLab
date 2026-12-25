@@ -405,3 +405,63 @@ fn a_lost_report_neither_holds_the_show_nor_leaves_a_cue_ringing() {
     assert_eq!(r.state(1), CueState::Idle);
     assert!(!r.engine.lets_ring(run));
 }
+
+fn fail(r: &mut Rig, now: SampleTime, run: RunId) -> Vec<Action> {
+    let (cue, reason) = (cue_id(1), BrokenReason::StreamFailed);
+    r.at(now, Input::ActionFailed { cue, run, reason })
+}
+
+/// A failure that comes after the planned end breaks the cue and moves nothing, but not once the
+/// cue was started again, loaded or reset.
+#[test]
+fn a_failure_after_the_planned_end_breaks_the_cue_unless_it_has_begun_again() {
+    let again = [
+        None,
+        Some(Input::Start { cue: cue_id(1) }),
+        Some(Input::Load {
+            cue: cue_id(1),
+            time: 0.0,
+        }),
+        Some(Input::Reset { cue: cue_id(1) }),
+        Some(Input::ResetAll),
+    ];
+    for again in again {
+        let mut r = Rig::with_lookahead(vec![sound(1, AF), sound(2, DNC)], 0);
+        r.at(0, Input::Go { list: list_id(1) });
+        let run = r.run(1);
+        r.length(0, 1, 500);
+        assert_eq!(starts(&r.at(500, Input::Tick)), vec![(cue_id(2), 500)]);
+        if let Some(input) = again.clone() {
+            r.at(600, input);
+        }
+        let before = r.engine.state(cue_id(1));
+        assert!(starts(&fail(&mut r, 700, run)).is_empty(), "{again:?}");
+        let expected = if again.is_some() {
+            before
+        } else {
+            CueState::Broken
+        };
+        assert_eq!(r.engine.state(cue_id(1)), expected, "{again:?}");
+        // Told twice, a reset between: it is a cue like any other again.
+        r.at(800, Input::Reset { cue: cue_id(1) });
+        fail(&mut r, 900, run);
+        assert_eq!(r.engine.state(cue_id(1)), CueState::Idle, "{again:?}");
+    }
+}
+
+/// In its post-wait the cue shows broken at once and its auto-continue still comes on time.
+#[test]
+fn a_failure_in_the_post_wait_after_the_planned_end_keeps_the_continue() {
+    let mut first = sound(1, ContinueMode::AutoContinue);
+    first.post_wait = 2.0;
+    let mut r = Rig::with_lookahead(vec![first, sound(2, DNC)], 0);
+    r.at(0, Input::Go { list: list_id(1) });
+    let run = r.run(1);
+    r.length(0, 1, 500);
+    r.at(500, Input::Tick);
+    assert_eq!(r.engine.state(cue_id(1)), CueState::PostWaiting);
+    assert!(starts(&fail(&mut r, 700, run)).is_empty());
+    assert_eq!(r.engine.state(cue_id(1)), CueState::Broken);
+    assert_eq!(starts(&r.at(2000, Input::Tick)), vec![(cue_id(2), 2000)]);
+    assert_eq!(r.engine.state(cue_id(1)), CueState::Broken);
+}

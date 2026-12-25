@@ -4,7 +4,7 @@ Mixer events, stream state and probe answers become cue-engine inputs. `StartFai
 
 | From | Input |
 |---|---|
-| `VoiceFinished` (current id) | `ActionEnded { cue, run, at }`; a failure instead if its stream failed (`StartFailed` if no frame was written, else `ActionFailed`) |
+| `VoiceFinished` (current id) | `ActionEnded { cue, run, at }`; a failure instead if its stream failed (`StartFailed` if no frame was written, else `ActionFailed`), also when the engine ended the cue on its planned end long before: the cue then shows broken (skill `cue-engine`, `references/timing.md` Feedback) |
 | `VoiceFinished { Faulted }` (dropped after repeated render panics or a panic applying a command) | failure with `stream_failed` (also after a pending pause) plus an `audio_fault` notice; `health` logs `faulted_voices` at `error` |
 | `VoiceFinished` dated after a pending pause | forwarded (the engine ignores it while paused); record kept; the resume that follows reports `ActionEnded` with the **fresh** run on the resume sample (the mixer ignores a resume of a voice it no longer has). Only while the cue engine still holds that run (below) |
 | `VoiceFinished` dated on the pause sample | nothing left to pause: handled as an end |

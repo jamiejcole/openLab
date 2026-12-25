@@ -520,6 +520,7 @@ impl CueEngine {
         let before = self.state(cue);
         self.continued.remove(&cue);
         self.ended_ahead.remove(&cue);
+        self.slots.forget_outlasted(Some(cue));
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
             release(cue, &slot, false, cx);
         }

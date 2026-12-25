@@ -12,6 +12,7 @@ use crate::model::CueId;
 use super::run::{Run, Slot};
 use super::slot_index::{SlotFacts, SlotIndex};
 use super::time::SampleTime;
+use super::types::RunId;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Slots {
@@ -25,6 +26,10 @@ pub(super) struct Slots {
     /// The cues that may have changed since [`Self::take_news`] and had or have a voice, or had
     /// failed or have ([`SlotFacts::is_news`]).
     news: BTreeSet<CueId>,
+    /// The runs whose action ended on its planned end with their voice not reported over yet, by
+    /// cue: a stream that ran dry goes on past it, and may fail only then. Forgotten with the
+    /// cue's next runtime, whose failure it would not be. At most one a cue.
+    outlasted: BTreeMap<CueId, RunId>,
 }
 
 impl Deref for Slots {
@@ -58,7 +63,33 @@ impl Slots {
 
     pub fn insert(&mut self, id: CueId, slot: Slot) -> Option<Slot> {
         self.touch(id);
+        self.outlasted.remove(&id);
         self.all.insert(id, slot)
+    }
+
+    /// The action of `run` ended on its planned end; its voice may still be out.
+    pub fn outlast(&mut self, id: CueId, run: RunId) {
+        self.outlasted.insert(id, run);
+    }
+
+    /// Whether [`Self::outlast`] was told of `run` and nothing has begun, reset or reported it
+    /// over since; it is forgotten.
+    pub fn take_outlasted(&mut self, id: CueId, run: RunId) -> bool {
+        let is = self.outlasted.get(&id) == Some(&run);
+        if is {
+            self.outlasted.remove(&id);
+        }
+        is
+    }
+
+    /// `id` was reset (`None`: every cue): no failure of what ended before concerns it any more.
+    pub fn forget_outlasted(&mut self, id: Option<CueId>) {
+        match id {
+            Some(id) => {
+                self.outlasted.remove(&id);
+            }
+            None => self.outlasted.clear(),
+        }
     }
 
     pub fn remove(&mut self, id: &CueId) -> Option<Slot> {

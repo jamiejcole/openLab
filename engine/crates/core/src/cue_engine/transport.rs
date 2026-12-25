@@ -137,6 +137,7 @@ impl CueEngine {
                 }
             }
         }
+        self.slots.forget_outlasted(None);
         // Every output patch's saved levels again (QLab 5 manual pp. 97-98).
         self.reset_patches(cx);
         self.continued.clear();
