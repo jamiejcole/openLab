@@ -7,6 +7,8 @@
 //! reason, damaged media plays with a notice, previews play on the cue's patch, and the control
 //! loop never waits for the disk.
 
+use std::sync::{Condvar, Mutex, PoisonError};
+
 use crate::show::*;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, LogLevel, Outcome, Request, ResultData, WaveformData,
@@ -532,9 +534,10 @@ fn a_stream_failure_is_never_missed_by_the_voice_that_ends_with_it() {
     s.settle_media();
     std::fs::write(&path, std::fs::read(wav(&dc(1500, 0.5))).unwrap()).unwrap();
     go(&mut s);
-    // Not `run`: that waits for the worker to feed the voice, and so for the failure.
+    // Not `run`: that waits for the worker to feed the voice, and so for the failure. To the voice's
+    // end, not the cue's: on a busy machine the cue's planned end may come before the worker's.
     let mut blocks = 0;
-    while s.control().engine().state(id(1)) == CueState::Running && blocks < 4000 {
+    while s.control().live_voices() > 0 && blocks < 4000 {
         s.run_unsettled(BLOCK);
         s.wait_step();
         blocks += 1;
@@ -551,6 +554,53 @@ fn a_stream_failure_is_never_missed_by_the_voice_that_ends_with_it() {
         2,
         "probed again"
     );
+}
+
+/// Closed: the disk worker is held between publishing a stream's failure and letting go of its ring.
+static HELD_FAILURE: Gate = (Mutex::new(false), Condvar::new());
+type Gate = (Mutex<bool>, Condvar);
+
+fn hold_until_let_go() {
+    let (open, turned) = &HELD_FAILURE;
+    let shut = open.lock().unwrap_or_else(PoisonError::into_inner);
+    drop(turned.wait_while(shut, |open| !*open));
+}
+
+/// The disk stops answering, the cue's time runs out in silence, and only then does the read fail:
+/// the cue has ended on its planned sample, what follows it on time, and is still shown broken.
+#[test]
+fn a_stream_that_fails_after_its_cues_planned_end_still_breaks_the_cue() {
+    let path = wav(&dc(2000, 0.5));
+    let mut first = audio(1, &path, 0);
+    first.continue_mode = ContinueMode::AutoFollow;
+    let ws = workspace(vec![first, cue(2, CueKind::Wait { duration: 60.0 })]);
+    let mut c = config(&ws);
+    c.prime_cues = 0;
+    c.probe = gated_probe;
+    c.streamer.after_failure = hold_until_let_go;
+    let mut s = openlab_engine::control::offline::OfflineShow::new(ws, mixer_config(), c).unwrap();
+    s.settle_media();
+    std::fs::write(&path, std::fs::read(wav(&dc(1500, 0.5))).unwrap()).unwrap();
+    go(&mut s);
+    s.run_unsettled(2000 + 2 * BLOCK);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Running);
+    *HELD_FAILURE.0.lock().unwrap() = true;
+    HELD_FAILURE.1.notify_all();
+    let mut blocks = 0;
+    while s.control().live_voices() > 0 {
+        assert!(blocks < 4000, "the voice ends once its stream lets go");
+        s.run_unsettled(BLOCK);
+        s.wait_step();
+        blocks += 1;
+    }
+    s.settle_media();
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    assert_eq!(
+        states(&s.take_outbound(), id(1)).last(),
+        Some(&(WireCueState::Broken, Some(WireBrokenReason::StreamFailed)))
+    );
+    assert_eq!(s.control().engine().state(id(2)), CueState::Running);
 }
 
 #[test]
