@@ -13,7 +13,8 @@ use std::borrow::Cow;
 
 use openlab_core::{
     Command, Cue, CueId, CueKind, CueListId, CueProperty, CurveShape, FadePath, MidiControls,
-    NetworkPath, OutputPatch, PatchProperty, TimecodeSync, WorkspaceSetting,
+    NetworkPath, OscAccess, OscPasscode, OscRightsTarget, OutputPatch, PatchProperty, TimecodeSync,
+    WorkspaceSetting,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -23,19 +24,19 @@ use super::window::Do;
 use crate::client::Call;
 use crate::effects;
 
-/// A window's whole-value edits not answered yet, oldest first. Each call is held here alone, so
-/// no one else takes its answer.
+/// A window's edits of whole values, and those a whole value is made from (an OSC passcode's rights, a
+/// cue template, a patch), not answered yet, oldest first.
 #[derive(Debug, Default)]
 pub struct Sent(Vec<(Command, Call)>);
 
 impl Sent {
-    /// Holds `command` until `call` is answered, if it sends a whole value.
+    /// Holds `command` until `call` is answered, if a later edit is to be built on it.
     pub fn hold(&mut self, command: Command, call: Call) {
         // An edit of the same parts of a path stands in for the one before it, so a drag of many
         // points on a slow engine holds one list and not one a frame.
         self.0
-            .retain(|(before, call)| !call.is_answered() && !replaces(&command, before));
-        if whole(&command) && !call.is_answered() {
+            .retain(|(before, call)| !call.has_ended() && !replaces(&command, before));
+        if held(&command) && !call.has_ended() {
             self.0.push((command, call));
         }
     }
@@ -48,10 +49,7 @@ impl Sent {
 
     /// How many are held.
     pub fn len(&self) -> usize {
-        self.0
-            .iter()
-            .filter(|(_, call)| !call.is_answered())
-            .count()
+        self.0.iter().filter(|(_, call)| !call.has_ended()).count()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -63,7 +61,7 @@ impl Sent {
         let held = self
             .0
             .iter()
-            .filter(|(_, call)| !call.is_answered())
+            .filter(|(_, call)| !call.has_ended())
             .map(|(command, _)| command);
         let made = out.iter().filter_map(|one| match one {
             Do::Edit(command, _) | Do::Notes(command, ..) | Do::Settings(command) => Some(command),
@@ -81,7 +79,7 @@ impl Sent {
         sent
     }
 
-    /// The patch as the edits sent and made leave its outputs' effects and pairs.
+    /// The patch as the edits sent and made leave it.
     pub fn patch<'p>(&self, out: &[Do], patch: &'p OutputPatch) -> Cow<'p, OutputPatch> {
         let mut sent = Cow::Borrowed(patch);
         for command in self.commands(out) {
@@ -104,6 +102,25 @@ impl Sent {
 }
 
 impl Sent {
+    /// The OSC passcodes and their rights as the edits sent and made leave them.
+    pub fn osc_access(&self, out: &[Do], stored: &OscAccess) -> OscAccess {
+        let mut access = stored.clone();
+        for command in self.commands(out) {
+            apply_access(command, &mut access);
+        }
+        access
+    }
+
+    /// The template of `kind` as the edits sent and made leave it (its whole values, and whether
+    /// there is one).
+    pub fn template(&self, out: &[Do], kind: &str, stored: Option<&Cue>) -> Option<Cue> {
+        let mut template = stored.cloned();
+        for command in self.commands(out) {
+            apply_template(command, kind, &mut template);
+        }
+        template
+    }
+
     /// The list's timecode settings as the last edit sent or made leaves them, if there is one.
     pub fn list_timecode<'a>(&'a self, out: &'a [Do], list: CueListId) -> Option<&'a TimecodeSync> {
         self.commands(out)
@@ -140,6 +157,79 @@ pub fn whole(command: &Command) -> bool {
     }
 }
 
+/// Whether an edit made before `command` is answered is built on it.
+pub fn held(command: &Command) -> bool {
+    match command {
+        Command::SetOscRights { .. }
+        | Command::AddOscPasscode { .. }
+        | Command::RemoveOscPasscode { .. }
+        | Command::SetCueTemplate { .. }
+        | Command::SetCueTemplateProperty { .. }
+        | Command::SetPatchProperty { .. } => true,
+        Command::Transaction { commands } => commands.iter().any(held),
+        _ => whole(command),
+    }
+}
+
+fn apply_access(command: &Command, access: &mut OscAccess) {
+    match command {
+        Command::SetOscRights { target, rights } => match target {
+            OscRightsTarget::NoPasscode => access.no_passcode = *rights,
+            OscRightsTarget::Passcode { passcode } => {
+                let mut rows = access.passcodes.iter_mut();
+                if let Some(row) = rows.find(|r| r.passcode == *passcode) {
+                    row.rights = *rights;
+                }
+            }
+        },
+        Command::AddOscPasscode {
+            index,
+            passcode,
+            rights,
+        } if access.entry(passcode).is_none() => {
+            let row = OscPasscode {
+                passcode: passcode.clone(),
+                rights: *rights,
+            };
+            let at = (*index).min(access.passcodes.len());
+            access.passcodes.insert(at, row);
+        }
+        Command::RemoveOscPasscode { passcode } => {
+            access.passcodes.retain(|r| r.passcode != *passcode);
+        }
+        Command::Transaction { commands } => {
+            for command in commands {
+                apply_access(command, access);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_template(command: &Command, of: &str, template: &mut Option<Cue>) {
+    match command {
+        Command::SetCueTemplate {
+            kind,
+            template: new,
+        } if kind == of => *template = new.as_deref().cloned(),
+        Command::SetCueTemplateProperty { kind, property } if kind == of => {
+            if let Some(cue) = template {
+                let mut edited = Cow::Borrowed(&*cue);
+                apply_property(property, &mut edited);
+                if let Cow::Owned(edited) = edited {
+                    *cue = edited;
+                }
+            }
+        }
+        Command::Transaction { commands } => {
+            for command in commands {
+                apply_template(command, of, template);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn of_output_effects(property: &PatchProperty) -> bool {
     matches!(
         property,
@@ -155,6 +245,13 @@ fn apply_patch(command: &Command, patch: &mut Cow<'_, OutputPatch>) {
             if *id == patch.id && of_output_effects(property) =>
         {
             effects::edit_patch(patch.to_mut(), property);
+        }
+        // One the engine refuses changes nothing here either.
+        Command::SetPatchProperty { id, property } if *id == patch.id => {
+            let mut new = patch.as_ref().clone();
+            if property.write(&mut new).is_ok() {
+                *patch = Cow::Owned(new);
+            }
         }
         Command::Transaction { commands } => {
             for command in commands {
@@ -260,21 +357,25 @@ fn apply_kind(value: &Map<String, Value>, cue: &mut Cow<'_, Cue>) {
     }
 }
 
+fn apply_property(property: &CueProperty, cue: &mut Cow<'_, Cue>) {
+    match property {
+        CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
+        CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
+        CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
+        CueProperty::Effects { list, value } => {
+            effects::edit_kind(&mut cue.to_mut().kind, *list, Err(value));
+        }
+        CueProperty::EditEffects { list, edit } => {
+            effects::edit_kind(&mut cue.to_mut().kind, *list, Ok(edit));
+        }
+        CueProperty::KindFields { value } => apply_kind(value, cue),
+        _ => {}
+    }
+}
+
 fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
     match command {
-        Command::SetCueProperty { id, property } if *id == cue.id => match property {
-            CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
-            CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
-            CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
-            CueProperty::Effects { list, value } => {
-                effects::edit_kind(&mut cue.to_mut().kind, *list, Err(value));
-            }
-            CueProperty::EditEffects { list, edit } => {
-                effects::edit_kind(&mut cue.to_mut().kind, *list, Ok(edit));
-            }
-            CueProperty::KindFields { value } => apply_kind(value, cue),
-            _ => {}
-        },
+        Command::SetCueProperty { id, property } if *id == cue.id => apply_property(property, cue),
         Command::Transaction { commands } => {
             for command in commands {
                 apply(command, cue);

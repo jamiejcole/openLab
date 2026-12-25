@@ -45,7 +45,7 @@ impl Control {
         }
     }
 
-    /// `list_hosts` and `forget_host`; `false`: another request, or this engine joins no shows.
+    /// `list_hosts`, `forget_host` and `find_shows`; `false`: another request, or this engine joins no shows.
     pub(super) fn hosts_request(&mut self, id: RequestId, request: &Request, to: &ReplyTx) -> bool {
         if !self.eng.config.joins_shows {
             return false;
@@ -56,6 +56,18 @@ impl Control {
                 let outcome = Outcome::Ok(OkBody {
                     revision: None,
                     data: Some(ResultData::Hosts { hosts }),
+                });
+                reply(to, ServerMessage::Result { id, outcome });
+            }
+            Request::FindShows => {
+                let Some(finder) = &self.eng.config.finder else {
+                    return false;
+                };
+                let hosts = self.eng.config.machine.collaboration.hosts.iter();
+                let (shows, state) = finder.look(hosts.map(|h| h.key.clone()).collect());
+                let outcome = Outcome::Ok(OkBody {
+                    revision: None,
+                    data: Some(ResultData::FoundShows { shows, state }),
                 });
                 reply(to, ServerMessage::Result { id, outcome });
             }

@@ -444,7 +444,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Put the default template back, or choose another in File > Saved Templates > Organize Templates."
         }
         "undo_left_out" => {
-            "Part of that undo or redo was left out, as somebody else has changed the same cues since."
+            "Part of that undo or redo was left out, as somebody else has changed or used the same things since."
         }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,
@@ -697,13 +697,13 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             match reason {
                 WirePreviewIgnored::AlreadyPreviewing => format!("{c} is already being previewed."),
                 WirePreviewIgnored::NotAudio => {
-                    format!("{c} is not an audio cue or a group, so it cannot be previewed.")
+                    format!("{c} is not an audio, video or text cue or a group, so it cannot be previewed.")
                 }
                 WirePreviewIgnored::Disarmed => {
                     format!("{c} is disarmed, so it cannot be previewed. Arm it to preview it.")
                 }
                 WirePreviewIgnored::NothingToPreview => {
-                    format!("{c} has no armed audio cue to preview.")
+                    format!("{c} has no armed audio, video or text cue to preview.")
                 }
             }
         }
@@ -849,7 +849,7 @@ pub fn mask_title(name: &str) -> String {
     format!("Mask of stage {name}")
 }
 
-pub const STAGE_NO_DISPLAY: &str = "No display on this computer";
+pub const STAGE_NO_DISPLAY: &str = "Shown on no display";
 pub const STAGE_DISPLAY_MISSING: &str = "Its display is not connected";
 pub const STAGE_FAILED: &str = "Cannot be shown";
 

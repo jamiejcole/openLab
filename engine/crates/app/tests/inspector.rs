@@ -755,10 +755,14 @@ fn a_fades_preview_button_switches_the_live_preview_and_runs_nothing() {
         s.settle();
         s.advance(0.2);
         assert_eq!(s.store().state(fade).state, WireCueState::Idle, "{tab}");
-        assert_eq!(s.store().document.live_fade_preview, on, "{tab}");
+        s.until("the live preview switched", |s| {
+            s.store().document.live_fade_preview == on
+        });
     }
     s.menu(strings::menu::TOOLS, strings::menu::LIVE_FADE_PREVIEW);
-    assert!(!s.store().document.live_fade_preview);
+    s.until("the live preview switched", |s| {
+        !s.store().document.live_fade_preview
+    });
 }
 
 /// With the inspector dragged to its least, the Curve tab's left column scrolls to its last control,
@@ -813,7 +817,9 @@ fn a_fades_curve_column_scrolls_to_preview_in_the_least_inspector() {
     );
     s.click_at(button(&s).center(), PLAIN);
     s.settle();
-    assert!(s.store().document.live_fade_preview);
+    s.until("the live preview switched", |s| {
+        s.store().document.live_fade_preview
+    });
 }
 
 fn fade_curve(s: &Screen) -> openlab_core::FadeCueCurve {
@@ -961,22 +967,6 @@ fn a_cue_keeps_its_play_count_through_an_infinite_loop() {
     assert_eq!((last(&s, 0), last(&s, 1)), (times(3), times(2)));
 }
 
-/// How many columns of a waveform are drawn inside `wave`: upright lines of any height.
-fn wave_columns(s: &Screen, wave: Rect) -> usize {
-    fn walk(shape: &eframe::egui::Shape, wave: Rect) -> usize {
-        match shape {
-            eframe::egui::Shape::Vec(all) => all.iter().map(|s| walk(s, wave)).sum(),
-            eframe::egui::Shape::LineSegment { points: [a, b], .. } => {
-                let inside = wave.shrink(8.0).contains(*a) && wave.shrink(8.0).contains(*b);
-                usize::from(a.x == b.x && inside)
-            }
-            _ => 0,
-        }
-    }
-    let shapes = &s.h.output().shapes;
-    shapes.iter().map(|c| walk(&c.shape, wave)).sum()
-}
-
 /// A Video cue whose movie has sound shows that sound's waveform, as an Audio cue does.
 #[test]
 fn a_video_cue_with_sound_shows_its_waveform() {
@@ -993,7 +983,9 @@ fn a_video_cue_with_sound_shows_its_waveform() {
     select(&mut s, &[0]);
     press(&mut s, Role::Tab, "Timing & Loops");
     let wave = widget(&s, Role::Image, "Waveform");
-    s.until("the sound's waveform", |s| wave_columns(s, wave) > 200);
+    s.until("the sound's waveform", |s| {
+        common::wave_columns(s, wave) > 200
+    });
 }
 
 /// Two Video cues' I/O tab: the picture and sound formats they share are said, those that differ
@@ -4066,7 +4058,9 @@ fn a_level_board_pressed_takes_the_arrows_return_and_delete_and_leaves_space_to_
     let at = widget(&s, Role::SpinButton, "Output 1 level").center();
     s.click_at(at, PLAIN);
     s.key(PLAIN, Key::Space);
-    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(audio).state == WireCueState::Running
+    });
 }
 
 #[test]
@@ -4194,7 +4188,7 @@ fn return_ends_the_typing_of_a_sysex_message_and_space_is_go() {
     s.key(PLAIN, Key::Enter);
     s.settle();
     s.key(PLAIN, Key::Space);
-    s.settle();
+    s.until("GO, not a space typed", |s| s.standby() != first);
     let sent = match &row(&s, 0).kind {
         CueKind::Midi { message, .. } => message.sysex.clone(),
         _ => panic!("a MIDI cue"),
@@ -4301,7 +4295,7 @@ fn last_waveform_comes(n: usize) -> bool {
     let wave = widget(&s, Role::Image, "Waveform");
     for _ in 0..100 {
         s.settle();
-        if wave_columns(&s, wave) > 200 {
+        if common::wave_columns(&s, wave) > 200 {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -4340,7 +4334,7 @@ fn show_mode_reads_no_waveform() {
         s.settle();
         s.advance(0.05);
     }
-    let columns = wave_columns(&s, wave);
+    let columns = common::wave_columns(&s, wave);
     assert!(
         columns < 50,
         "{columns} columns of a file read in Show Mode"
@@ -4432,7 +4426,9 @@ fn return_at_a_question_over_the_level_board_opens_no_box_and_space_is_go() {
     s.key(PLAIN, Key::ArrowDown);
     assert_eq!(s.standby(), row, "the board has its keys again");
     s.key(PLAIN, Key::Space);
-    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(audio).state == WireCueState::Running
+    });
 }
 
 /// Delete at a question over a fade's chosen point leaves the point, on every graph.
@@ -4473,7 +4469,10 @@ fn numbered(id: CueListId, number: Option<&str>) -> Command {
 /// A workspace with the cues `add` names, the list "Effects" (number E) and the cart "Spots"
 /// (number S), its sidebar shown.
 fn with_lists(add: &[&str]) -> Screen {
-    let mut s = Screen::workspace();
+    lists_in(Screen::workspace(), add)
+}
+
+fn lists_in(mut s: Screen, add: &[&str]) -> Screen {
     for add in add {
         press(&mut s, Role::Button, add);
         // A new cue is aimed at the one selected where it can be.
@@ -4903,7 +4902,7 @@ fn a_carried_list_that_lands_nowhere_changes_nothing() {
     s.settle();
     same(&s, "in Show Mode");
     s.click(strings::action(Action::EditMode));
-    s.settle();
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
     carry_list(&mut s, "Effects", up);
     assert_eq!(list_order(&s)[2], "Effects", "and in Edit Mode it moves");
 }
@@ -5060,18 +5059,70 @@ fn t8_the_cell_and_the_name_follow_the_lists_name_and_number() {
     assert!(target_cell(&s, 0).starts_with("St"));
 }
 
+/// A list put above Main while its cue plays: the target reads as before, the sound goes on, and every
+/// playhead stays.
+#[test]
+fn t9_lists_put_in_another_order_while_one_plays() {
+    let show = Lists::new();
+    let own = show.main();
+    let main = vec![
+        acting(1, "Storm", "start", EFFECTS.as_target()),
+        wait_of(2, "After", 60.0),
+    ];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    go(&mut s);
+    let begun = s.store().started(cue_id(RAIN));
+    s.edit(Command::MoveCueList {
+        id: EFFECTS,
+        index: 0,
+    });
+    assert_eq!(s.store().workspace().cue_lists[0].id, EFFECTS);
+    assert!(list_order(&s).starts_with(&["Effects".to_owned()]));
+    assert_eq!(s.cell_words("Storm", Field::Target), "E");
+    assert_eq!(s.window().list, own);
+    let stands = [
+        ("Rain", "playing"),
+        ("Thunder", "standing by"),
+        ("After", "standing by"),
+    ];
+    rows_say(&s, &stands);
+    sounds_at(&mut s, RAIN, 0.0);
+    assert_eq!(s.store().started(cue_id(RAIN)), begun, "not started again");
+    go(&mut s);
+    rows_say(&s, &[("After", "playing")]);
+}
+
+/// The list goes while its cue plays: the sound stops, a Start and a Fade aimed at it are broken, for a
+/// target that is gone, in their rows and in Warnings; Undo mends both.
 #[test]
 fn t10_the_list_deleted_and_brought_back() {
-    let mut s = with_lists(&["Start"]);
-    type_target(&mut s, 0, Some("E"));
-    select(&mut s, &[0]);
+    let show = Lists::new();
+    let main = vec![
+        acting(1, "Storm", "start", EFFECTS.as_target()),
+        show.fade(2, EFFECTS, -20.0, false),
+    ];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    go(&mut s);
+    rows_say(&s, &[("Rain", "playing")]);
     s.edit(Command::RemoveCueList { id: EFFECTS });
-    assert_eq!(target_cell(&s, 0), strings::NO_TARGET);
-    assert!(is_broken(&s, 0));
+    s.advance(0.1);
+    assert!(!s.store().is_playing());
+    for title in ["Storm", "Fade"] {
+        assert_eq!(s.cell_words(title, Field::Target), strings::NO_TARGET);
+        assert!(says(&s, title).starts_with("broken"), "{title}");
+        assert!(warned(&mut s, title) > 0, "{title}");
+        click_row(&mut s, title);
+        assert!(s.shows(strings::TARGET_GONE), "{title}");
+    }
     undo(&mut s);
     s.settle();
-    assert_eq!(target_cell(&s, 0), "E");
-    assert!(!is_broken(&s, 0));
+    for title in ["Storm", "Fade"] {
+        assert_eq!(s.cell_words(title, Field::Target), "E");
+        assert!(!says(&s, title).starts_with("broken"), "{title}");
+        assert_eq!(warned(&mut s, title), 0, "{title}");
+    }
 }
 
 #[test]
@@ -5122,7 +5173,7 @@ fn t12_a_long_list_name_is_cut_at_the_least_window() {
         "{cell}"
     );
     let title = title_of(&s, 0);
-    let column = openlab_app::ui::cue_list::column(s.row(&title), Field::Target);
+    let column = openlab_app::ui::cue_list::column(s.row(&title), Field::Target, false);
     let beside = widget(&s, Role::TextInput, "Target");
     let clear = widget(&s, Role::Button, strings::CLEAR_TARGET);
     let drawn = s.drawn();
@@ -5230,7 +5281,7 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     type_target(&mut s, 0, Some("E"));
     select(&mut s, &[0]);
     s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
-    assert!(s.h.state().client.docs()[0].show_mode());
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
     let cell = cell_at(&s, 0, Field::Target);
     assert!(!carry_list(&mut s, "Spots", cell));
     s.double_click_at(cell);
@@ -5240,12 +5291,1350 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     let main = s.window().list;
     s.key(PLAIN, Key::Space);
     s.advance(0.5);
-    assert_eq!(s.store().state(rain_id).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(rain_id).state == WireCueState::Running
+    });
     assert_eq!(s.window().list, main);
     select(&mut s, &[0]);
     s.menu(strings::menu::TOOLS, strings::menu::JUMP_TO_TARGETS);
     s.settle();
     assert_eq!(s.window().list, EFFECTS);
+}
+
+// What the operator does with cues aimed at a list and then sees: Main in the workspace window, and
+// Effects in a list window over it, so the rows of both are read.
+
+const MUSIC: u128 = 1;
+const RAIN: u128 = 11;
+const THUNDER: u128 = 12;
+const WIND: u128 = 13;
+/// The level of the sounds' file.
+const TONE: f32 = 8000.0 / 32768.0;
+
+fn named(n: u128, name: &str, kind: CueKind) -> Cue {
+    Cue {
+        name: name.to_owned(),
+        ..common::cue(n, kind)
+    }
+}
+
+fn wait_of(n: u128, name: &str, duration: f64) -> Cue {
+    named(n, name, CueKind::Wait { duration })
+}
+
+/// A control cue aimed at `target`.
+fn acting(n: u128, name: &str, kind: &str, target: openlab_core::CueId) -> Cue {
+    let mut fields = serde_json::json!({ "type": kind, "target": target });
+    if kind == "load" {
+        fields["load_to_time"] = 5.0.into();
+    }
+    named(n, name, serde_json::from_value(fields).unwrap())
+}
+
+fn then(mut cue: Cue, mode: openlab_core::ContinueMode) -> Cue {
+    cue.continue_mode = mode;
+    cue
+}
+
+/// The show of the flows, still without its cues, and what a new Audio and Fade cue hold in it.
+struct Lists {
+    s: Screen,
+    audio: CueKind,
+    fade: CueKind,
+}
+
+impl Lists {
+    fn new() -> Self {
+        Self::on(Screen::workspace())
+    }
+
+    fn on(s: Screen) -> Self {
+        let mut s = lists_in(s, &["Audio", "Fade"]);
+        s.h.set_size(egui::vec2(1500.0, 1100.0));
+        s.frame();
+        let (audio, fade) = (row(&s, 0).kind.clone(), row(&s, 1).kind.clone());
+        let ids = [0, 1].map(|at| row(&s, at).id);
+        for id in ids {
+            s.edit(Command::RemoveCue { id });
+        }
+        common::wav(&s.dir.path().join("tone.wav"), 60.0);
+        Self { s, audio, fade }
+    }
+
+    /// A minute of a steady tone, `db` down.
+    fn sound(&self, n: u128, name: &str, db: f64) -> Cue {
+        let mut kind = self.audio.clone();
+        if let CueKind::Audio { media, levels, .. } = &mut kind {
+            let file = self.s.dir.path().join("tone.wav");
+            *media = Some(openlab_core::MediaRef::new(file.to_str().unwrap()));
+            levels.master_db = db;
+        }
+        named(n, name, kind)
+    }
+
+    /// Effects' three sounds.
+    fn three(&self) -> Vec<Cue> {
+        [(RAIN, "Rain"), (THUNDER, "Thunder"), (WIND, "Wind")]
+            .map(|(n, name)| self.sound(n, name, 0.0))
+            .to_vec()
+    }
+
+    /// A Fade of a list's sound by `db` over two seconds.
+    fn fade(&self, n: u128, list: CueListId, db: f64, stops: bool) -> Cue {
+        let mut kind = self.fade.clone();
+        if let CueKind::Fade {
+            target,
+            duration,
+            levels,
+            stop_target_when_done,
+            ..
+        } = &mut kind
+        {
+            (*target, *duration) = (Some(list.as_target()), 2.0);
+            (levels.master_db, *stop_target_when_done) = (Some(db), stops);
+        }
+        named(n, "Fade", kind)
+    }
+
+    fn main(&self) -> CueListId {
+        self.s.store().workspace().cue_lists[0].id
+    }
+
+    /// The cues put in, Effects shown in a window of its own, and Main's first cue standing by.
+    fn with(self, main: Vec<Cue>, effects: Vec<Cue>) -> Screen {
+        let own = self.main();
+        let mut s = self.s;
+        let first = main[0].name.clone();
+        let mut commands = Vec::new();
+        for (list, cues) in [(own, main), (EFFECTS, effects)] {
+            for (index, cue) in cues.into_iter().enumerate() {
+                let (parent, auto_number) = (None, false);
+                let at = Position {
+                    list,
+                    parent,
+                    index,
+                };
+                commands.push(Command::AddCue {
+                    at,
+                    cue,
+                    auto_number,
+                });
+            }
+        }
+        s.edit(Command::Transaction { commands });
+        show_list(&mut s, EFFECTS);
+        s.click(strings::OPEN_IN_WINDOW);
+        s.settle();
+        show_list(&mut s, own);
+        click_row(&mut s, &first);
+        s.until("the sounds are read", |s| {
+            let mut cues = s.store().workspace().cues();
+            cues.all(|c| s.store().problems(c.id).is_empty())
+        });
+        s.settle();
+        s
+    }
+}
+
+/// Clicks a list's row in the sidebar.
+fn show_list(s: &mut Screen, list: CueListId) {
+    let name = s.store().list(list).unwrap().name.clone();
+    let at = list_row(s, &name);
+    s.click_at(at, PLAIN);
+    s.settle();
+    assert_eq!(s.window().list, list);
+}
+
+/// Clicks a row of the workspace window, clear of the window over it: it is chosen and stands by.
+fn click_row(s: &mut Screen, title: &str) {
+    let row = s.row(title);
+    s.click_at(egui::pos2(row.left() + 100.0, row.center().y), PLAIN);
+    s.settle();
+    assert_eq!(s.selected(), [title]);
+}
+
+/// Space, and a moment for what it starts.
+fn go(s: &mut Screen) {
+    s.key(PLAIN, Key::Space);
+    s.advance(0.2);
+}
+
+/// What a cue's row or tile says of it after its title: its state and marks.
+fn says(s: &Screen, title: &str) -> String {
+    let rows = s.h.query_all_by_role(Role::ListItem);
+    let labels = rows.filter_map(|n| n.accesskit_node().label());
+    let mut own = labels.filter_map(|label| {
+        let (state, _) = label.strip_prefix(title)?.split_once(';')?;
+        let own = state.is_empty() || state.starts_with(", ");
+        own.then(|| state.trim_start_matches(", ").to_owned())
+    });
+    own.next().unwrap_or_else(|| panic!("no row for {title}"))
+}
+
+#[track_caller]
+fn rows_say(s: &Screen, wanted: &[(&str, &str)]) {
+    for (title, words) in wanted {
+        assert_eq!(says(s, title), *words, "{title}");
+    }
+}
+
+/// Moves device time on until the row says so.
+fn until_says(s: &mut Screen, title: &str, words: &str) {
+    let what = format!("{title}: {words}");
+    let mut left = 200;
+    s.until(&what, |s| {
+        if says(s, title) == words {
+            return true;
+        }
+        assert!(left > 0, "{what}, not {}", says(s, title));
+        left -= 1;
+        s.advance(0.05);
+        false
+    });
+}
+
+/// How loud a cue is on its first output, by its meter: none while it does not sound.
+fn loud(s: &mut Screen, n: u128) -> f32 {
+    s.advance(0.3);
+    let meters = &s.store().meters.cues;
+    let own = meters.iter().find(|m| m.cue == cue_id(n));
+    own.and_then(|m| m.peaks.first()).copied().unwrap_or(0.0)
+}
+
+#[track_caller]
+fn sounds_at(s: &mut Screen, n: u128, db: f32) {
+    let (got, want) = (loud(s, n), TONE * 10.0_f32.powf(db / 20.0));
+    assert!((got - want).abs() < want * 0.05, "{got}, not {want}");
+}
+
+/// The line that says what GO fires.
+fn standing_by(s: &Screen, words: &str) -> bool {
+    let labels = s.h.query_all_by_role(Role::Label);
+    labels
+        .filter_map(|n| n.accesskit_node().value())
+        .any(|l| l == words)
+}
+
+/// How many records the Logs page lists when it is searched for `words`; the page is then put away.
+fn logged(s: &mut Screen, words: &str) -> usize {
+    s.menu(strings::menu::WINDOW, strings::menu::STATUS);
+    s.until("the status window", |s| s.window().warnings_open);
+    s.click(strings::STATUS_LOGS);
+    s.settle();
+    s.click(strings::LOG_SEARCH);
+    s.type_text(words);
+    s.settle();
+    let rows = s.h.query_all_by_role(Role::Row);
+    let labels = rows.filter_map(|n| n.accesskit_node().label());
+    let found = labels.filter(|l| l.contains(words)).count();
+    s.click(strings::SEARCH_CLEAR);
+    s.click(strings::STATUS_WARNINGS);
+    close_status(s);
+    found
+}
+
+/// The rows of the Warnings page that name `title`, as the page shows them.
+fn warned(s: &mut Screen, title: &str) -> usize {
+    s.key(CONTROL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let rows = openlab_app::ui::warnings::rows(s.store());
+    let own = rows.iter().filter(|r| r.title.contains(title));
+    let shown = own.filter(|r| s.shows(&r.title)).count();
+    close_status(s);
+    shown
+}
+
+fn close_status(s: &mut Screen) {
+    let key = s.window().key;
+    s.h.state_mut().window_mut(key).unwrap().warnings_open = false;
+    s.settle();
+}
+
+#[test]
+fn s1_start_is_a_go_on_the_list_and_go_stays_on_main() {
+    let show = Lists::new();
+    let music = show.sound(MUSIC, "Music", 0.0);
+    let main = vec![acting(2, "Storm", "start", EFFECTS.as_target()), music];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    let own = s.window().list;
+    rows_say(&s, &[("Rain", "standing by"), ("Storm", "standing by")]);
+    go(&mut s);
+    rows_say(
+        &s,
+        &[
+            ("Rain", "playing"),
+            ("Thunder", "standing by"),
+            ("Music", "standing by"),
+        ],
+    );
+    sounds_at(&mut s, RAIN, 0.0);
+    assert_eq!(s.window().list, own, "Main stays on screen");
+    assert!(standing_by(&s, "Music"), "and GO on Main");
+    go(&mut s);
+    rows_say(&s, &[("Music", "playing"), ("Thunder", "standing by")]);
+}
+
+/// A second Start plays the next cue beside the first; a sequence in the list is followed, and passed
+/// by its playhead.
+#[test]
+fn s2_and_s3_a_start_again_and_a_sequence_in_the_list() {
+    let show = Lists::new();
+    let start = |n, name| acting(n, name, "start", EFFECTS.as_target());
+    let mut effects = show.three();
+    effects[1].continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let mut s = show.with(vec![start(1, "Once"), start(2, "Again")], effects);
+    go(&mut s);
+    rows_say(&s, &[("Rain", "playing"), ("Thunder", "standing by")]);
+    go(&mut s);
+    let all = ["Rain", "Thunder", "Wind"].map(|name| (name, "playing"));
+    rows_say(&s, &all);
+    assert_eq!(s.store().playhead(EFFECTS), None, "past the sequence");
+}
+
+/// The list has played its last: a Start of it plays nothing, its own continue still runs, the log
+/// says why, and nothing is broken.
+#[test]
+fn s4_nothing_standing_by() {
+    let show = Lists::new();
+    let start = |n, name| acting(n, name, "start", EFFECTS.as_target());
+    let main = vec![
+        start(1, "Once"),
+        then(start(2, "Again"), openlab_core::ContinueMode::AutoContinue),
+        wait_of(3, "After", 60.0),
+    ];
+    let mut s = show.with(main, vec![wait_of(RAIN, "Rain", 0.1)]);
+    go(&mut s);
+    until_says(&mut s, "Rain", "");
+    go(&mut s);
+    rows_say(&s, &[("Rain", ""), ("Again", ""), ("After", "playing")]);
+    assert_eq!(
+        logged(&mut s, "nothing stands by in cue list \"Effects\""),
+        1
+    );
+    assert_eq!(warned(&mut s, "Again"), 0);
+}
+
+/// The double-GO protection guards the hand on GO: two Starts on one GO both act, and one fired by its
+/// hotkey does not hold up a GO by hand right after it.
+#[test]
+fn s5_two_starts_close_together() {
+    let show = Lists::new();
+    let start = |n, name| acting(n, name, "start", EFFECTS.as_target());
+    let mut by_key = start(3, "By key");
+    by_key.triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f6".into(),
+        modifiers: Default::default(),
+    });
+    let main = vec![
+        then(start(1, "Once"), openlab_core::ContinueMode::AutoContinue),
+        start(2, "Again"),
+        by_key,
+    ];
+    let mut effects = show.three();
+    effects.push(wait_of(21, "Hail", 60.0));
+    let mut s = show.with(main, effects);
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::MinGoInterval { value: 1.0 },
+    });
+    go(&mut s);
+    rows_say(
+        &s,
+        &[
+            ("Rain", "playing"),
+            ("Thunder", "playing"),
+            ("Wind", "standing by"),
+        ],
+    );
+    s.advance(1.5);
+    show_list(&mut s, EFFECTS);
+    s.key(PLAIN, Key::F6);
+    s.key(PLAIN, Key::Space);
+    s.advance(0.2);
+    rows_say(&s, &[("Wind", "playing"), ("Hail", "playing")]);
+}
+
+/// A second trigger that stops acts in place of the second GO; a disarmed list does not start, and the
+/// log says so.
+#[test]
+fn s6_the_lists_own_options() {
+    let show = Lists::new();
+    let start = |n, name| acting(n, name, "start", EFFECTS.as_target());
+    let main = vec![start(1, "Once"), start(2, "Again"), start(3, "Disarmed")];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    s.edit(Command::SetCueListProperty {
+        id: EFFECTS,
+        property: CueProperty::SecondTrigger {
+            value: openlab_core::SecondTrigger::Stop,
+        },
+    });
+    go(&mut s);
+    rows_say(&s, &[("Rain", "playing"), ("Thunder", "standing by")]);
+    go(&mut s);
+    rows_say(&s, &[("Rain", ""), ("Thunder", "standing by")]);
+    s.edit(Command::SetCueListProperty {
+        id: EFFECTS,
+        property: CueProperty::Armed { value: false },
+    });
+    go(&mut s);
+    rows_say(&s, &[("Rain", ""), ("Thunder", "standing by")]);
+    assert!(!s.store().is_playing());
+    assert_eq!(logged(&mut s, "is disarmed; it does not start"), 1);
+}
+
+/// The GO that runs it has passed it: the cue after it starts, at once or once its pre-wait is over.
+#[test]
+fn s7_a_start_aimed_at_its_own_list() {
+    for pre_wait in [0.0, 1.0] {
+        let show = Lists::new();
+        let mut own = acting(3, "Own", "start", show.main().as_target());
+        own.pre_wait = pre_wait;
+        let sounds = [(1, "Music"), (2, "Song")].map(|(n, name)| show.sound(n, name, 0.0));
+        let main = [&[own][..], &sounds].concat();
+        let mut s = show.with(main, vec![]);
+        go(&mut s);
+        if pre_wait > 0.0 {
+            rows_say(&s, &[("Own", "in its pre-wait"), ("Music", "standing by")]);
+            until_says(&mut s, "Music", "playing");
+        }
+        rows_say(&s, &[("Music", "playing"), ("Song", "standing by")]);
+    }
+}
+
+/// The rounds of two lists that start each other: with no waits it is cut and the log says so, with waits it
+/// goes on. Either way the app answers, a cue of a third list plays on, Panic ends it, and then a GO
+/// works.
+#[test]
+fn s8_and_s9_two_lists_that_start_each_other() {
+    use openlab_core::ContinueMode::AutoContinue;
+    for pre_wait in [0.0, 0.5] {
+        let show = Lists::new();
+        let own = show.main();
+        let round = |n: u128, names: [&str; 2], other: CueListId| {
+            let mut start = acting(n + 1, names[1], "start", other.as_target());
+            start.pre_wait = pre_wait;
+            let back = if other == EFFECTS { RAIN } else { 1 };
+            let back = acting(n, names[0], "go_to", cue_id(back));
+            vec![then(back, AutoContinue), start]
+        };
+        let mut main = round(1, ["Back", "Over"], EFFECTS);
+        main.push(wait_of(3, "After", 60.0));
+        let mut s = show.with(main, round(RAIN, ["Return", "Under"], own));
+        let third = CueListId(uuid::Uuid::from_u128(0x7));
+        s.edit(Command::AddCueList {
+            index: 3,
+            id: third,
+            name: "Third".into(),
+        });
+        let at = Position {
+            list: third,
+            parent: None,
+            index: 0,
+        };
+        s.edit(Command::AddCue {
+            at,
+            cue: wait_of(31, "Bed", 60.0),
+            auto_number: false,
+        });
+        show_list(&mut s, third);
+        go(&mut s);
+        show_list(&mut s, own);
+        click_row(&mut s, "Back");
+        let bed = s.store().started(cue_id(31));
+        go(&mut s);
+        let laps = |s: &mut Screen| logged(s, "GO on cue list \"Effects\"");
+        if pre_wait > 0.0 {
+            let before = laps(&mut s);
+            s.advance(3.0);
+            let gone = laps(&mut s) - before;
+            assert!((2..=4).contains(&gone), "a lap a second: {gone}");
+        } else {
+            assert!(logged(&mut s, "Check whether cues start each other") > 0);
+        }
+        let still = s.store().started(cue_id(31));
+        assert_eq!(still, bed, "the third list plays on");
+        assert!(state_is(&s, 31, WireCueState::Running));
+        s.key(PLAIN, Key::Escape);
+        s.advance(12.0);
+        assert!(!s.store().is_playing(), "the panic ended it all");
+        let ended = laps(&mut s);
+        s.advance(2.0);
+        assert_eq!(laps(&mut s), ended, "nothing starts after it");
+        click_row(&mut s, "After");
+        go(&mut s);
+        rows_say(&s, &[("After", "playing")]);
+    }
+}
+
+/// The four sounds of the cart, on its first row.
+fn on_tiles(s: &mut Screen, cues: Vec<Cue>) {
+    let mut commands = Vec::new();
+    for (index, mut cue) in cues.into_iter().enumerate() {
+        let (row, column) = (1 + index as u16 / 15, 1 + index as u16 % 15);
+        cue.cart_position = Some(openlab_core::CartPosition { row, column });
+        let (parent, auto_number) = (None, false);
+        let at = Position {
+            list: SPOTS,
+            parent,
+            index,
+        };
+        commands.push(Command::AddCue {
+            at,
+            cue,
+            auto_number,
+        });
+    }
+    s.edit(Command::Transaction { commands });
+}
+
+/// A Start aimed at a cart loads its cues and starts none; one that plays plays on. With more than can
+/// be loaded the rest stay as they are and the log says how many.
+#[test]
+fn s10_a_start_aimed_at_a_cart() {
+    let show = Lists::new();
+    let main = vec![acting(1, "Ready", "start", SPOTS.as_target())];
+    let mut s = show.with(main, vec![]);
+    let own = s.window().list;
+    let tiles = [(41, "Bell"), (42, "Horn"), (43, "Drum"), (44, "Gong")];
+    on_tiles(
+        &mut s,
+        tiles.map(|(n, name)| wait_of(n, name, 60.0)).to_vec(),
+    );
+    show_list(&mut s, SPOTS);
+    press(&mut s, Role::Button, &strings::start_tile("Horn"));
+    s.advance(0.1);
+    show_list(&mut s, own);
+    click_row(&mut s, "Ready");
+    go(&mut s);
+    show_list(&mut s, SPOTS);
+    let loaded = [("Bell", "loaded"), ("Drum", "loaded"), ("Gong", "loaded")];
+    rows_say(&s, &loaded);
+    rows_say(&s, &[("Horn", "playing")]);
+
+    let show = Lists::new();
+    let main = vec![acting(1, "Ready", "start", SPOTS.as_target())];
+    let mut s = show.with(main, vec![]);
+    s.edit(Command::SetCartGrid {
+        id: SPOTS,
+        grid: openlab_core::CartGrid {
+            rows: 15,
+            columns: 15,
+        },
+    });
+    let many = (0..70).map(|n| wait_of(100 + n, &format!("Tile {n}"), 60.0));
+    on_tiles(&mut s, many.collect());
+    go(&mut s);
+    assert_eq!(logged(&mut s, "6 of its cues were not loaded"), 1);
+    show_list(&mut s, SPOTS);
+    rows_say(&s, &[("Tile 0", "loaded")]);
+    let loaded = (100..170).filter(|n| state_is(&s, *n, WireCueState::Loaded));
+    let loaded = loaded.count();
+    assert_eq!(loaded, openlab_core::MAX_CART_LOADS);
+}
+
+/// A Start on a tile, pressed, and one inside a Group, by GO: each is one GO on the list.
+#[test]
+fn s11_a_start_on_a_tile_and_one_in_a_group() {
+    let show = Lists::new();
+    let start = |n, name| acting(n, name, "start", EFFECTS.as_target());
+    let kind = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![start(2, "Inside")],
+    };
+    let effects = show.three();
+    let mut s = show.with(vec![named(1, "Both", kind)], effects);
+    let own = s.window().list;
+    on_tiles(&mut s, vec![start(41, "Tile")]);
+    show_list(&mut s, SPOTS);
+    press(&mut s, Role::Button, &strings::start_tile("Tile"));
+    s.advance(0.2);
+    rows_say(&s, &[("Rain", "playing"), ("Thunder", "standing by")]);
+    show_list(&mut s, own);
+    click_row(&mut s, "Both");
+    go(&mut s);
+    rows_say(&s, &[("Thunder", "playing"), ("Wind", "standing by")]);
+}
+
+/// A paused cue of the list stays paused: the Start plays the one standing by.
+#[test]
+fn s12_paused_cues_in_the_list() {
+    let show = Lists::new();
+    let main = vec![acting(1, "Next", "start", EFFECTS.as_target())];
+    let own = show.main();
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    show_list(&mut s, EFFECTS);
+    go(&mut s);
+    press_active(&mut s, strings::PAUSE, "Rain");
+    rows_say(&s, &[("Rain", "paused"), ("Thunder", "standing by")]);
+    show_list(&mut s, own);
+    click_row(&mut s, "Next");
+    go(&mut s);
+    rows_say(&s, &[("Rain", "paused"), ("Thunder", "playing")]);
+}
+
+/// Presses a button of a cue's row in the Active Cues list, and goes back to the lists.
+fn press_active(s: &mut Screen, button: &str, title: &str) {
+    s.key(CONTROL | Modifiers::SHIFT, Key::L);
+    s.settle();
+    press(s, Role::Button, &format!("{button}: {title}"));
+    s.advance(0.1);
+    s.key(CONTROL | Modifiers::SHIFT, Key::L);
+    s.settle();
+}
+
+/// All that runs in the list goes idle at once, in a pre-wait or paused too, and none of it goes on
+/// later; a loaded cue, the other list and the playhead stay. So does a cue the list started in Main.
+#[test]
+fn p1_and_p2_a_stop_aimed_at_a_list() {
+    use openlab_core::ContinueMode::{AutoContinue, AutoFollow};
+    let show = Lists::new();
+    let own = show.main();
+    let main = vec![
+        show.sound(MUSIC, "Music", 0.0),
+        acting(2, "Quiet", "stop", EFFECTS.as_target()),
+    ];
+    let kind = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![wait_of(16, "Drops", 60.0)],
+    };
+    let mut storm = then(named(15, "Storm", kind), AutoContinue);
+    storm.pre_wait = 2.0;
+    let mut effects = show.three();
+    effects[0].continue_mode = AutoFollow;
+    let wind = effects.pop().unwrap();
+    effects.push(storm);
+    effects.push(wind);
+    effects.push(acting(17, "Band", "start", cue_id(MUSIC)));
+    effects.push(wait_of(18, "Last", 60.0));
+    let mut s = show.with(main, effects);
+    show_list(&mut s, EFFECTS);
+    for cue in ["Rain", "Thunder", "Storm", "Band"] {
+        click_row(&mut s, cue);
+        go(&mut s);
+    }
+    press_active(&mut s, strings::PAUSE, "Thunder");
+    click_row(&mut s, "Wind");
+    s.key(PLAIN, Key::L);
+    s.advance(0.2);
+    click_row(&mut s, "Last");
+    let head = s.store().playhead(EFFECTS);
+    show_list(&mut s, own);
+    rows_say(
+        &s,
+        &[
+            ("Rain", "playing"),
+            ("Thunder", "paused"),
+            ("Storm", "in its pre-wait"),
+            ("Wind", "loaded"),
+            ("Music", "playing, standing by"),
+        ],
+    );
+    click_row(&mut s, "Quiet");
+    go(&mut s);
+    let after = [
+        ("Rain", ""),
+        ("Thunder", ""),
+        ("Storm", ""),
+        ("Wind", "loaded"),
+        ("Music", "playing"),
+    ];
+    rows_say(&s, &after);
+    sounds_at(&mut s, MUSIC, 0.0);
+    s.advance(3.0);
+    rows_say(&s, &after);
+    assert_eq!(s.store().playhead(EFFECTS), head);
+}
+
+/// A Stop aimed at its own list spares itself, so the cue after it starts.
+#[test]
+fn p3_a_stop_aimed_at_its_own_list() {
+    let show = Lists::new();
+    let stop = acting(3, "Clear", "stop", show.main().as_target());
+    let main = vec![
+        show.sound(1, "Music", 0.0),
+        show.sound(2, "Song", 0.0),
+        then(stop, openlab_core::ContinueMode::AutoContinue),
+        wait_of(4, "After", 60.0),
+    ];
+    let mut s = show.with(main, vec![]);
+    go(&mut s);
+    go(&mut s);
+    rows_say(&s, &[("Music", "playing"), ("Song", "playing")]);
+    go(&mut s);
+    rows_say(&s, &[("Music", ""), ("Song", ""), ("After", "playing")]);
+}
+
+/// Times stand while the list is paused, a loop's and a pre-wait's, and go on from there; the other list
+/// plays on.
+#[test]
+fn p4_pause_then_resume() {
+    let show = Lists::new();
+    let own = show.main();
+    let main = vec![
+        show.sound(MUSIC, "Music", 0.0),
+        acting(2, "Hold", "pause", EFFECTS.as_target()),
+    ];
+    let mut effects = show.three();
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut effects[0].kind
+    {
+        *last_slice_play_count = openlab_core::PlayCount::Endless;
+    }
+    effects[1].pre_wait = 4.0;
+    let mut s = show.with(main, effects);
+    show_list(&mut s, EFFECTS);
+    go(&mut s);
+    go(&mut s);
+    show_list(&mut s, own);
+    click_row(&mut s, "Music");
+    go(&mut s);
+    s.advance(1.0);
+    go(&mut s);
+    let held = [
+        ("Rain", "paused"),
+        ("Thunder", "paused"),
+        ("Music", "playing"),
+    ];
+    rows_say(&s, &held);
+    let times = |s: &Screen| {
+        let rain = s.cell_words("Rain", Field::Duration);
+        (rain, s.cell_words("Thunder", Field::PreWait))
+    };
+    let stood = times(&s);
+    s.advance(3.0);
+    assert_eq!(times(&s), stood);
+    sounds_at(&mut s, MUSIC, 0.0);
+    assert_eq!(loud(&mut s, RAIN), 0.0);
+    s.key(PLAIN, Key::CloseBracket);
+    s.advance(0.5);
+    rows_say(&s, &[("Rain", "playing"), ("Thunder", "in its pre-wait")]);
+    assert_ne!(times(&s), stood);
+    sounds_at(&mut s, RAIN, 0.0);
+    s.advance(3.0);
+    rows_say(&s, &[("Thunder", "playing")]);
+}
+
+/// Everything in the list is idle and unloaded, its rows in their first colour, and starts again at its
+/// own level and target; the playhead stays.
+#[test]
+fn p5_reset() {
+    let show = Lists::new();
+    let own = show.main();
+    let main = vec![
+        show.fade(1, EFFECTS, -20.0, false),
+        named(
+            2,
+            "Retarget",
+            CueKind::Target {
+                target: Some(cue_id(THUNDER)),
+                new_target: Some(cue_id(5)),
+            },
+        ),
+        acting(3, "Fresh", "reset", EFFECTS.as_target()),
+        wait_of(4, "Own", 60.0),
+        Cue {
+            number: Some("5".into()),
+            ..wait_of(5, "Other", 60.0)
+        },
+    ];
+    let mut rain = show.sound(RAIN, "Rain", 0.0);
+    rain.color = openlab_core::CueColor::Red;
+    rain.second_color = openlab_core::CueColor::Green;
+    let effects = vec![
+        rain,
+        acting(THUNDER, "Thunder", "start", cue_id(4)),
+        wait_of(WIND, "Wind", 60.0),
+        wait_of(18, "Last", 60.0),
+    ];
+    let mut s = show.with(main, effects);
+    let green = |s: &Screen| s.store().played.contains(&cue_id(RAIN));
+    show_list(&mut s, EFFECTS);
+    go(&mut s);
+    click_row(&mut s, "Wind");
+    s.key(PLAIN, Key::L);
+    s.advance(0.1);
+    click_row(&mut s, "Last");
+    show_list(&mut s, own);
+    click_row(&mut s, "Fade");
+    go(&mut s);
+    go(&mut s);
+    s.advance(2.5);
+    sounds_at(&mut s, RAIN, -20.0);
+    rows_say(&s, &[("Rain", "playing"), ("Wind", "loaded")]);
+    assert!(green(&s));
+    go(&mut s);
+    rows_say(&s, &[("Rain", ""), ("Wind", ""), ("Last", "standing by")]);
+    assert!(!green(&s));
+    show_list(&mut s, EFFECTS);
+    click_row(&mut s, "Rain");
+    go(&mut s);
+    go(&mut s);
+    sounds_at(&mut s, RAIN, 0.0);
+    show_list(&mut s, own);
+    assert!(says(&s, "Own").starts_with("playing"), "its own target");
+    assert_eq!(says(&s, "5 \u{b7} Other"), "");
+}
+
+/// A Load aimed at a list loads what stands by there, to its time, and GO there plays it from it; aimed at
+/// a cart, its idle cues.
+#[test]
+fn p6_load() {
+    let show = Lists::new();
+    let own = show.main();
+    let main = vec![
+        acting(1, "Ready", "load", EFFECTS.as_target()),
+        acting(2, "Tiles", "load", SPOTS.as_target()),
+    ];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    on_tiles(
+        &mut s,
+        vec![wait_of(41, "Bell", 60.0), wait_of(42, "Horn", 60.0)],
+    );
+    go(&mut s);
+    let loaded = [
+        ("Rain", "loaded, standing by"),
+        ("Thunder", ""),
+        ("Wind", ""),
+    ];
+    rows_say(&s, &loaded);
+    assert_eq!(s.cell_words("Rain", Field::Duration), "00:05.00");
+    show_list(&mut s, EFFECTS);
+    go(&mut s);
+    rows_say(&s, &[("Rain", "playing"), ("Thunder", "standing by")]);
+    let at = s
+        .store()
+        .progress
+        .get(&cue_id(RAIN))
+        .and_then(|p| p.position);
+    assert!(at.is_some_and(|at| (5.0..6.0).contains(&at)), "{at:?}");
+    show_list(&mut s, own);
+    click_row(&mut s, "Tiles");
+    go(&mut s);
+    show_list(&mut s, SPOTS);
+    rows_say(&s, &[("Bell", "loaded"), ("Horn", "loaded")]);
+}
+
+/// A GoTo aimed at a list takes GO there: Main stays on screen, the GO area names the list and its cue,
+/// and the next GO starts it. Aimed at a cart it moves nothing.
+#[test]
+fn p7_go_to_a_list() {
+    let show = Lists::new();
+    let main = vec![
+        acting(1, "Cart", "go_to", SPOTS.as_target()),
+        acting(2, "Over", "go_to", EFFECTS.as_target()),
+        wait_of(3, "After", 60.0),
+    ];
+    let own = show.main();
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    show_list(&mut s, EFFECTS);
+    click_row(&mut s, "Thunder");
+    show_list(&mut s, own);
+    click_row(&mut s, "Cart");
+    go(&mut s);
+    assert!(standing_by(&s, "Over"), "GO stays on Main");
+    go(&mut s);
+    assert!(!s.store().is_playing());
+    assert_eq!(s.window().list, own);
+    let line = strings::standby_elsewhere("Effects", "Thunder");
+    assert!(standing_by(&s, &line), "{line}");
+    go(&mut s);
+    rows_say(&s, &[("Thunder", "playing"), ("After", "standing by")]);
+}
+
+/// Disarm clears the list's own box: its hotkey and a Start do nothing, the log says why, a GO there by
+/// hand still works, and what plays plays on. Arm puts it back.
+#[test]
+fn p8_disarm_and_arm() {
+    let show = Lists::new();
+    let own = show.main();
+    let act = |n, name, kind| acting(n, name, kind, EFFECTS.as_target());
+    let main = vec![
+        act(1, "Safe", "disarm"),
+        act(2, "Next", "start"),
+        act(3, "Live", "arm"),
+    ];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    let mut triggers = s.store().list(EFFECTS).unwrap().settings.triggers.clone();
+    triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f6".into(),
+        modifiers: Default::default(),
+    });
+    triggers.hotkey_enabled = true;
+    s.edit(Command::SetCueListProperty {
+        id: EFFECTS,
+        property: CueProperty::Triggers { value: triggers },
+    });
+    let armed = |s: &mut Screen| {
+        show_list(s, EFFECTS);
+        ticked(s, Role::CheckBox, strings::ARMED)
+    };
+    assert!(armed(&mut s));
+    go(&mut s);
+    show_list(&mut s, own);
+    click_row(&mut s, "Safe");
+    go(&mut s);
+    go(&mut s);
+    s.key(PLAIN, Key::F6);
+    s.advance(0.2);
+    rows_say(&s, &[("Rain", "playing"), ("Thunder", "standing by")]);
+    assert_eq!(logged(&mut s, "is disarmed; it does not start"), 2);
+    assert!(!armed(&mut s));
+    go(&mut s);
+    rows_say(&s, &[("Rain", "playing"), ("Thunder", "playing")]);
+    show_list(&mut s, own);
+    click_row(&mut s, "Live");
+    go(&mut s);
+    s.key(PLAIN, Key::F6);
+    s.advance(0.2);
+    rows_say(&s, &[("Wind", "playing")]);
+    assert!(armed(&mut s));
+}
+
+/// Rain at 0 dB, Thunder at -6 dB in a Group, both playing, with Wind standing by, and Music in Main.
+fn fading(show: Lists, mut acts: Vec<Cue>) -> Screen {
+    let own = show.main();
+    let kind = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![show.sound(THUNDER, "Thunder", -6.0)],
+    };
+    let effects = vec![
+        show.sound(RAIN, "Rain", 0.0),
+        named(15, "Storm", kind),
+        show.sound(WIND, "Wind", 0.0),
+    ];
+    acts.insert(0, show.sound(MUSIC, "Music", 0.0));
+    let first = acts[1].name.clone();
+    let mut s = show.with(acts, effects);
+    go(&mut s);
+    show_list(&mut s, EFFECTS);
+    go(&mut s);
+    go(&mut s);
+    show_list(&mut s, own);
+    click_row(&mut s, &first);
+    s
+}
+
+fn state_is(s: &Screen, n: u128, state: WireCueState) -> bool {
+    s.store().state(cue_id(n)).state == state
+}
+
+/// A Fade moves each sound of the list by its dB, whatever it was at; other lists stay, and so does a cue
+/// that starts meanwhile.
+#[test]
+fn d1_and_d2_a_fade_of_a_list_and_a_cue_started_later() {
+    let show = Lists::new();
+    let down = show.fade(2, EFFECTS, -20.0, false);
+    let mut s = fading(show, vec![down]);
+    go(&mut s);
+    s.advance(0.8);
+    for n in [RAIN, THUNDER] {
+        assert!(state_is(&s, n, WireCueState::Fading));
+    }
+    show_list(&mut s, EFFECTS);
+    go(&mut s);
+    s.advance(1.5);
+    for (n, db) in [(RAIN, -20.0), (THUNDER, -26.0), (WIND, 0.0), (MUSIC, 0.0)] {
+        assert!(state_is(&s, n, WireCueState::Running));
+        sounds_at(&mut s, n, db);
+    }
+}
+
+/// As the Fade that stops ends, all that runs in the list stops, a paused cue and one started meanwhile,
+/// at its own level till then, too; the playhead stays and the cue after the Fade starts.
+#[test]
+fn d3_and_d4_a_fade_that_stops_the_list() {
+    let show = Lists::new();
+    let down = show.fade(2, EFFECTS, openlab_core::SILENCE_DB, true);
+    let down = then(down, openlab_core::ContinueMode::AutoFollow);
+    let mut s = fading(show, vec![down, wait_of(3, "After", 60.0)]);
+    press_active(&mut s, strings::PAUSE, "Rain");
+    click_row(&mut s, "Fade");
+    go(&mut s);
+    s.advance(0.6);
+    show_list(&mut s, EFFECTS);
+    go(&mut s);
+    sounds_at(&mut s, WIND, 0.0);
+    let playing = [
+        ("Rain", "paused"),
+        ("Storm", "playing"),
+        ("Wind", "playing"),
+    ];
+    rows_say(&s, &playing);
+    let own = s.store().workspace().cue_lists[0].id;
+    show_list(&mut s, own);
+    rows_say(&s, &[("After", "")]);
+    s.advance(1.0);
+    rows_say(&s, &[("Rain", ""), ("Storm", ""), ("Wind", "")]);
+    rows_say(&s, &[("After", "playing"), ("Music", "playing")]);
+    assert_eq!(s.store().playhead(EFFECTS), None);
+}
+
+/// A Fade aimed at its own list spares itself: its follow starts as the rest stops.
+#[test]
+fn d5_a_fade_aimed_at_its_own_list() {
+    let show = Lists::new();
+    let down = show.fade(3, show.main(), -60.0, true);
+    let main = vec![
+        show.sound(1, "Music", 0.0),
+        show.sound(2, "Song", 0.0),
+        then(down, openlab_core::ContinueMode::AutoFollow),
+        wait_of(4, "After", 60.0),
+    ];
+    let mut s = show.with(main, vec![]);
+    for _ in 0..3 {
+        go(&mut s);
+    }
+    s.advance(1.0);
+    rows_say(
+        &s,
+        &[("Music", "playing"), ("Song", "playing"), ("After", "")],
+    );
+    s.advance(1.0);
+    rows_say(&s, &[("Music", ""), ("Song", ""), ("After", "playing")]);
+}
+
+/// Paused, the Fade holds the levels and goes on from them; stopped, they stay and nothing stops; and
+/// Revert Fade Changes, in Show Mode too, puts them back.
+#[test]
+fn d6_a_fade_paused_stopped_and_reverted() {
+    let show = Lists::new();
+    let down = show.fade(2, EFFECTS, -20.0, true);
+    let mut s = fading(show, vec![down]);
+    go(&mut s);
+    s.advance(0.8);
+    press_active(&mut s, strings::PAUSE, "Fade");
+    let held = loud(&mut s, RAIN);
+    assert!(held < TONE * 0.9 && held > TONE * 0.11, "{held}");
+    s.advance(3.0);
+    assert!((loud(&mut s, RAIN) - held).abs() < 0.002, "it holds");
+    press_active(&mut s, strings::RESUME, "Fade");
+    s.advance(0.3);
+    // A Fade's own panic is its stop.
+    press_active(&mut s, strings::PANIC_CUE, "Fade");
+    let stopped = loud(&mut s, RAIN);
+    assert!(stopped < held, "it went on: {stopped} from {held}");
+    s.advance(3.0);
+    assert!((loud(&mut s, RAIN) - stopped).abs() < 0.002);
+    rows_say(&s, &[("Rain", "playing"), ("Storm", "playing")]);
+    click_row(&mut s, "Fade");
+    s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
+    s.settle();
+    s.menu(strings::menu::TOOLS, strings::menu::REVERT_FADE);
+    s.advance(0.5);
+    sounds_at(&mut s, RAIN, 0.0);
+    sounds_at(&mut s, THUNDER, -6.0);
+}
+
+/// Two Fades selected are both reverted; one selected with another cue is, and that cue plays on.
+#[test]
+fn d6_two_fades_and_a_mixed_selection_reverted() {
+    let show = Lists::new();
+    let down = show.fade(2, EFFECTS, -20.0, false);
+    let mut softer = show.fade(3, EFFECTS, -20.0, false);
+    softer.name = "Softer".into();
+    if let CueKind::Fade { target, .. } = &mut softer.kind {
+        *target = Some(cue_id(MUSIC));
+    }
+    let mut s = fading(show, vec![down, softer]);
+    for others in [["Fade", "Softer"], ["Music", "Softer"]] {
+        click_row(&mut s, "Fade");
+        go(&mut s);
+        go(&mut s);
+        s.advance(2.5);
+        sounds_at(&mut s, RAIN, -20.0);
+        sounds_at(&mut s, MUSIC, -20.0);
+        let rows = others.map(|n| s.row_names().iter().position(|r| r == n).unwrap());
+        select(&mut s, &rows);
+        s.menu(strings::menu::TOOLS, strings::menu::REVERT_FADE);
+        s.advance(0.5);
+        sounds_at(&mut s, MUSIC, 0.0);
+        rows_say(&s, &[("Music", "playing")]);
+        let both = others[0] == "Fade";
+        sounds_at(&mut s, RAIN, if both { 0.0 } else { -20.0 });
+    }
+}
+
+/// With nothing playing in the list the Fade runs its time, warns of nothing, and the cue after it
+/// starts.
+#[test]
+fn d7_a_fade_of_an_idle_list() {
+    let show = Lists::new();
+    let down = show.fade(1, EFFECTS, -20.0, false);
+    let main = vec![
+        then(down, openlab_core::ContinueMode::AutoFollow),
+        wait_of(2, "After", 60.0),
+    ];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    go(&mut s);
+    s.advance(1.0);
+    rows_say(&s, &[("Fade", "playing"), ("After", "")]);
+    s.advance(1.5);
+    rows_say(&s, &[("Fade", ""), ("After", "playing")]);
+    assert_eq!(warned(&mut s, "Fade"), 0);
+}
+
+/// Copied and pasted in its show, a Start keeps the list; in another show it has no target and is broken,
+/// though a list there has that number.
+#[test]
+fn x2_a_cue_aimed_at_a_list_copied_and_pasted() {
+    let mut s = with_lists(&["Start"]);
+    type_target(&mut s, 0, Some("E"));
+    select(&mut s, &[0]);
+    s.copy();
+    s.paste();
+    s.until("the copy", |s| s.row_names().len() == 2);
+    assert_eq!(target_cell(&s, 1), "E");
+    assert!(!is_broken(&s, 1));
+    let first = s.dir.path().join("first.openlab");
+    s.picks.borrow_mut().push_back(first);
+    s.key(CONTROL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    s.key(CONTROL, Key::W);
+    s.until("it is closed", |s| s.h.state().windows().is_empty());
+
+    s.click(strings::LAUNCH_NEW);
+    s.until("another show", |s| !s.h.state().windows().is_empty());
+    let id = CueListId(uuid::Uuid::from_u128(0xE2));
+    s.edit(Command::AddCueList {
+        index: 1,
+        id,
+        name: "Effects".into(),
+    });
+    s.edit(numbered(id, Some("E")));
+    s.paste();
+    s.until("the copy", |s| s.row_names().len() == 1);
+    s.settle();
+    assert_eq!(aimed_at(&s, 0), None);
+    assert_eq!(target_cell(&s, 0), strings::NO_TARGET);
+    assert!(is_broken(&s, 0));
+}
+
+/// Every kind that can be aimed at a list and at a cart, saved, closed and opened: as they were, with
+/// nothing broken and nothing to warn of.
+#[test]
+fn x3_saved_closed_and_opened() {
+    let show = Lists::new();
+    let kinds = [
+        "start", "stop", "pause", "load", "reset", "go_to", "arm", "disarm",
+    ];
+    let mut main = Vec::new();
+    for (from, list, number) in [(100, EFFECTS, "E"), (200, SPOTS, "S")] {
+        for (n, kind) in (from..).zip(kinds) {
+            main.push(acting(
+                n,
+                &format!("{kind} {number}"),
+                kind,
+                list.as_target(),
+            ));
+        }
+        let mut fade = show.fade(from + 50, list, -20.0, false);
+        fade.name = format!("fade {number}");
+        main.push(fade);
+    }
+    let names: Vec<_> = main.iter().map(|c| c.name.clone()).collect();
+    let mut s = show.with(main, vec![]);
+    let file = s.dir.path().join("Pairs.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CONTROL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    let before = s.store().workspace().clone();
+    s.key(CONTROL, Key::W);
+    s.until("it is closed", |s| s.h.state().windows().is_empty());
+    s.open_recent("Pairs");
+    s.until("it is open again", |s| !s.h.state().windows().is_empty());
+    s.settle();
+    // Room for every row.
+    s.h.set_size(egui::vec2(1500.0, 1600.0));
+    s.frame();
+    assert_eq!(*s.store().workspace(), before);
+    for name in &names {
+        let number = &name[name.len() - 1..];
+        assert_eq!(s.cell_words(name, Field::Target), number, "{name}");
+        assert!(!says(&s, name).starts_with("broken"), "{name}");
+        assert_eq!(warned(&mut s, name), 0, "{name}");
+    }
+}
+
+/// A Target cue run: the Start it changed is a GO on the list, while its cell still shows the target it is
+/// saved with; reset, it starts that again.
+#[test]
+fn x4_a_target_cue_aims_a_start_at_a_list_until_it_is_reset() {
+    let show = Lists::new();
+    let numbered = |number: &str, cue: Cue| Cue {
+        number: Some(number.into()),
+        ..cue
+    };
+    let main = vec![
+        named(
+            1,
+            "Turn",
+            CueKind::Target {
+                target: Some(cue_id(2)),
+                new_target: Some(EFFECTS.as_target()),
+            },
+        ),
+        acting(2, "Storm", "start", cue_id(4)),
+        acting(3, "Fresh", "reset", cue_id(2)),
+        numbered("4", wait_of(4, "Own", 60.0)),
+    ];
+    let effects = show.three();
+    let mut s = show.with(main, effects);
+    go(&mut s);
+    go(&mut s);
+    rows_say(&s, &[("Rain", "playing"), ("4 \u{b7} Own", "")]);
+    assert_eq!(s.cell_words("Storm", Field::Target), "4");
+    go(&mut s);
+    click_row(&mut s, "Storm");
+    go(&mut s);
+    rows_say(
+        &s,
+        &[("4 \u{b7} Own", "playing"), ("Thunder", "standing by")],
+    );
+}
+
+/// An OSC message with one argument, a text.
+fn osc(address: &str, text: Option<&str>) -> Vec<u8> {
+    let word = |packet: &mut Vec<u8>, text: &str| {
+        packet.extend_from_slice(text.as_bytes());
+        packet.resize((packet.len() / 4 + 1) * 4, 0);
+    };
+    let mut packet = Vec::new();
+    word(&mut packet, address);
+    word(&mut packet, if text.is_some() { ",s" } else { "," });
+    if let Some(text) = text {
+        word(&mut packet, text);
+    }
+    packet
+}
+
+/// A console sets and reads a cue's target by number and by id: the cell shows it at once. What cannot be
+/// is answered with an error and changes nothing, and so is a change without the right to edit.
+#[test]
+fn x5_a_consoles_target_shows_in_the_cell() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    let mut s = lists_in(s, &["Start", "Devamp"]);
+    let port = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+    });
+    let mut console = None;
+    s.until("the show listens", |_| {
+        console = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+        console.is_some()
+    });
+    let mut console = console.unwrap();
+    let limit = std::time::Duration::from_secs(20);
+    console.set_read_timeout(Some(limit)).unwrap();
+    // Each packet between two C0 bytes, both ways. What is taken gets no answer.
+    let mut told = console.try_clone().unwrap();
+    let mut tell = |address: &str, text: Option<&str>| {
+        use std::io::Write as _;
+        let packet = [&[0xC0], &osc(address, text)[..], &[0xC0]].concat();
+        told.write_all(&packet).unwrap();
+    };
+    let mut answer = || {
+        use std::io::Read as _;
+        let (mut answer, mut byte) = (Vec::new(), [0]);
+        while answer.len() < 2 || answer.last() != Some(&0xC0) {
+            console.read_exact(&mut byte).expect("an answer");
+            answer.push(byte[0]);
+        }
+        String::from_utf8_lossy(&answer).into_owned()
+    };
+    let rights = |s: &mut Screen, edit: bool| {
+        s.edit(Command::SetOscRights {
+            target: openlab_core::OscRightsTarget::NoPasscode,
+            rights: openlab_core::OscRights {
+                edit,
+                ..openlab_core::OscRights::ALL
+            },
+        });
+    };
+    let number = "/cue/1/cueTargetNumber";
+    rights(&mut s, false);
+    tell(number, Some("E"));
+    let refused = answer();
+    assert!(refused.contains(r#""status":"denied""#), "{refused}");
+    s.settle();
+    assert_eq!(target_cell(&s, 0), strings::NO_TARGET);
+    rights(&mut s, true);
+    tell("/connect", None);
+    let connected = answer();
+    assert!(connected.contains("edit"), "{connected}");
+    let effects = EFFECTS.0.to_string();
+    let id = "/cue/1/cueTargetID";
+    for (address, set, shown) in [
+        (number, "E", "E"),
+        (id, "none", strings::NO_TARGET),
+        (id, effects.as_str(), "E"),
+    ] {
+        tell(address, Some(set));
+        s.until("the cell shows it", |s| target_cell(s, 0) == shown);
+    }
+    tell(number, None);
+    let read = answer();
+    assert!(read.contains(r#""data":"E""#), "{read}");
+    tell(id, None);
+    let read = answer().to_lowercase();
+    assert!(read.contains(&effects), "{read}");
+    for (address, set) in [(number, "nobody"), ("/cue/2/cueTargetNumber", "E")] {
+        tell(address, Some(set));
+        let refused = answer();
+        assert!(refused.contains(r#""status":"error""#), "{refused}");
+    }
+    s.settle();
+    assert_eq!(target_cell(&s, 0), "E");
+    assert_eq!(target_cell(&s, 1), strings::NO_TARGET);
+}
+
+/// A workspace of QLab whose Start, Fade and Target cues name a list and a cart: they arrive so aimed,
+/// and the notes say nothing of it.
+#[test]
+fn x6_a_qlab_workspace_whose_cues_name_a_list_and_a_cart() {
+    use strings::settings as words;
+    let mut s = Screen::new();
+    let file = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/qlab-synthetic/list-targets.qlab5");
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the choices", |s| s.shows(words::QLAB_CREATE));
+    s.click(words::QLAB_CREATE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.until("the notes", |s| s.shows(words::QLAB_NOTES_DONE));
+    let saved = s.dir.path().join("notes.txt");
+    s.picks.borrow_mut().push_back(saved.clone());
+    s.click(words::QLAB_NOTES_SAVE);
+    s.until("the notes are written", |_| saved.exists());
+    let notes = std::fs::read_to_string(&saved).unwrap();
+    let notes = notes.replace("list-targets", "");
+    assert!(!notes.contains("target"), "{notes}");
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+    let lists = &s.store().workspace().cue_lists;
+    let [effects, spots] = [1, 2].map(|at| Some(lists[at].id.as_target()));
+    assert_eq!([0, 1].map(|at| aimed_at(&s, at)), [effects, spots]);
+    assert_eq!(row(&s, 2).kind.new_target(), effects);
+    assert_eq!(target_cell(&s, 0), "E");
+    assert_eq!(target_cell(&s, 1), "S");
+    for at in [0, 2] {
+        assert!(!is_broken(&s, at), "row {at}");
+    }
 }
 
 /// A Target cue's new target that is a list reads in its field by the list's number, typed there
@@ -5271,4 +6660,110 @@ fn a_target_cues_new_target_that_is_a_list_shows_the_lists_number() {
     fill(&mut s, strings::NEW_TARGET, "S");
     assert!(s.shows(strings::WRONG_TARGET));
     assert_eq!(field(&s, strings::NEW_TARGET), "20");
+}
+
+/// A Target cell opened and left as it was changes nothing, whatever others (a collaborator, OSC)
+/// did to the numbers while it was open: the target is never swapped for a cue or cleared. Nor is
+/// a name changed elsewhere put back.
+#[test]
+fn a_cell_left_as_it_was_changes_nothing_when_numbers_change_meanwhile() {
+    let mut s = with_lists(&["Memo", "Start"]);
+    let memo = row(&s, 0).id;
+    let start = row(&s, 1).id;
+    let cue_number = |number: &str| Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: memo,
+            number: Some(number.to_owned()),
+        }],
+    };
+    let name = Command::SetCueProperty {
+        id: start,
+        property: CueProperty::Name {
+            value: "Elsewhere".into(),
+        },
+    };
+    let list = |number| numbered(EFFECTS, number);
+    let cases = [
+        (
+            Field::Target,
+            "a cue takes its number",
+            Some("E"),
+            "1",
+            cue_number("E"),
+        ),
+        (
+            Field::Target,
+            "the cue gives it up",
+            Some("E"),
+            "E",
+            cue_number("1"),
+        ),
+        (
+            Field::Target,
+            "the list gets one",
+            None,
+            "1",
+            list(Some("20")),
+        ),
+        (Field::Name, "renamed", Some("E"), "1", name),
+    ];
+    for (field, what, of_list, of_cue, meanwhile) in cases {
+        s.edit(cue_number(of_cue));
+        s.edit(list(of_list));
+        s.edit(Command::SetCueProperty {
+            id: start,
+            property: CueProperty::Target {
+                value: Some(EFFECTS.as_target()),
+            },
+        });
+        for _ in 0..60 {
+            s.frame();
+        }
+        let cell = cell_at(&s, 1, field);
+        s.double_click_at(cell);
+        assert!(s.window().editing.is_some(), "{what}");
+        s.edit(meanwhile);
+        assert!(s.window().editing.is_some(), "{what}");
+        s.key(PLAIN, Key::Enter);
+        s.settle();
+        assert!(s.window().editing.is_none(), "{what}");
+        assert_eq!(aimed_at(&s, 1), Some(EFFECTS.as_target()), "{what}");
+    }
+    assert_eq!(row(&s, 1).name, "Elsewhere");
+}
+
+/// A Target emptied, in its cell or in the inspector, is cleared, also when a cue has come to have
+/// the list's number meanwhile and the target reads empty by then.
+#[test]
+fn a_target_emptied_is_cleared_though_it_reads_empty_by_then() {
+    let mut s = with_lists(&["Memo", "Start"]);
+    let memo = row(&s, 0).id;
+    let cue_number = |number: &str| Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: memo,
+            number: Some(number.to_owned()),
+        }],
+    };
+    for in_cell in [true, false] {
+        s.edit(cue_number("1"));
+        type_target(&mut s, 1, Some("E"));
+        assert_eq!(aimed_at(&s, 1), Some(EFFECTS.as_target()));
+        for _ in 0..60 {
+            s.frame();
+        }
+        if in_cell {
+            let cell = cell_at(&s, 1, Field::Target);
+            s.double_click_at(cell);
+        } else {
+            select(&mut s, &[1]);
+            let at = widget(&s, Role::TextInput, "Target").center();
+            s.click_at(at, PLAIN);
+        }
+        s.key(CONTROL, Key::A);
+        s.key(PLAIN, Key::Backspace);
+        s.edit(cue_number("E"));
+        s.key(PLAIN, Key::Enter);
+        s.settle();
+        assert_eq!(aimed_at(&s, 1), None, "in the cell: {in_cell}");
+    }
 }

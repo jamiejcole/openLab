@@ -1077,21 +1077,24 @@ impl Engine {
         }
     }
 
-    /// The pictures of `doc` that have started go from sight over `fade` samples from `now`, for good,
+    /// The pictures of `doc` that have started and `covers` names go from sight over `fade` samples from `now`, for good,
     /// and play on ([`ToStage::Hush`]); one that is not up yet never comes up. Returns the runs
     /// that have started.
     pub(super) fn hush_pictures(
         &mut self,
         doc: DocId,
+        covers: impl Fn(CueId, RunId) -> bool,
         now: SampleTime,
         fade: SampleTime,
     ) -> Vec<RunId> {
         let started = (self.pictures.live.iter())
-            .filter(|(_, l)| l.doc == doc && (l.first.is_some() || l.wait.is_some()))
+            .filter(|(_, l)| l.doc == doc && covers(l.cue, l.run))
+            .filter(|(_, l)| l.first.is_some() || l.wait.is_some())
             .map(|(id, l)| (*id, l.run, if l.first.is_some() { fade } else { 0 }));
         let started: Vec<_> = started.collect();
         let held = (self.pictures.held.iter())
-            .filter(|h| h.doc == doc && (h.start.is_some() || h.paused))
+            .filter(|h| h.doc == doc && covers(h.cue, h.run))
+            .filter(|h| h.start.is_some() || h.paused)
             .map(|h| h.run);
         let runs = held.chain(started.iter().map(|s| s.1)).collect();
         for (picture, _, fade) in started {
@@ -2132,16 +2135,19 @@ impl DocCx<'_> {
                     self.start_if_open(id, fx);
                     return;
                 }
-                // Not before its pause, which may still be ahead, as its sound: it is that much
-                // later then.
-                let (mut on, mut into) = (at, offset);
-                if let Some(l) = self.eng.pictures.live.get_mut(&id)
-                    && let Some(ToStage::Pause { at: held, .. }) = l.now
-                    && held > at
-                {
-                    l.add_late(signed(held, at));
-                    (on, into) = (held, offset.saturating_add(held - at));
+                // As its sound: not before its pause, which may still be ahead, nor in the past, as
+                // what was worked out late is. It is that much later then.
+                let mut on = match self.stop_floor() {
+                    None => at.max(now),
+                    Some(_) => at,
+                };
+                if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+                    if let Some(ToStage::Pause { at: held, .. }) = l.now {
+                        on = on.max(held);
+                    }
+                    l.add_late(signed(on, at));
                 }
+                let into = offset.saturating_add(on - at);
                 // Without sound there is no stream to read: at the fade's rate to the sample.
                 if !self.run_has_sound(cue, run) {
                     self.take_up_glide(run, on, 0.001, fx);
@@ -2985,7 +2991,7 @@ impl DocCx<'_> {
             }
             _ => self.eng.picture(load),
         }
-        if self.doc.voices.is_hushed(run) {
+        if self.doc.voices.is_hushed(cue, run) {
             let now = self.now();
             self.eng.hush_picture(id, now, 0);
         }

@@ -20,23 +20,28 @@ use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{
-    ClientMessage, DocId, ErrorBody, ErrorCode, LogLevel, OkBody, Outcome, PROTOCOL_VERSION,
-    RemoteEnd, RemoteLink, RemoteShowState, Request, RequestId, ResultData, ServerMessage,
-    SharedShow, Snapshot, WorkspaceInfo, encode_client,
+    ClientMessage, DocId, ErrorBody, ErrorCode, LogLevel, MAX_SHOWN_SELECTION, OkBody, Outcome,
+    PROTOCOL_VERSION, PersonSelection, RemoteEnd, RemoteLink, RemoteShowState, Request, RequestId,
+    ResultData, ServerMessage, SharedShow, Snapshot, WorkspaceInfo, encode_client,
 };
 use openlab_core::{
     CollabAddress, CollabCode, CollabHost, CollabKey, CollabRights, GuestClass, GuestRefusal,
-    NEW_GUEST_RIGHTS, WorkspaceId, guest_message, message_class, workspace_shown_name,
+    GuestRights, NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, guest_message, message_class,
+    workspace_shown_name,
 };
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::copy::{Applied, Copy, Unusable};
+use super::find::{is_of, tag_of};
 use super::keys::{Identity, KeyFile};
 use super::link::{Credential, Ended, HostInfo, JoinError, LinkError, connect};
 use super::outbox::{Asked, NOT_SENT, Outbox};
 use super::peer::{Peer, Said};
-use super::wire::{Bye, End, FromGuest, Hello, Refusal, Stream, WireError, fit};
+use super::wire::{
+    Bye, End, FromGuest, Hello, Refusal, Stream, WireError, fit, shown_computer_name,
+};
+use crate::control::guests::{ASK_WAIT, MAX_GUESTS};
 use crate::control::hosts::HostMail;
 use crate::control::{Inbox, Outgoing, ReplyTx, reply};
 use crate::lock;
@@ -68,11 +73,15 @@ pub struct RelayConfig {
     pub connect_timeout: Duration,
     /// From there to having the whole show.
     pub join_timeout: Duration,
+    /// How long to wait more once its operator is asked whether to let this computer in: longer
+    /// than the show computer does.
+    pub ask_timeout: Duration,
     /// A show computer that is not heard for this long is gone. It pings every 10 s.
     pub silence: Duration,
     /// Writing that makes no progress for this long ends the link.
     pub write_timeout: Duration,
-    /// Before each new try after a link dropped; the last one is for all that follow.
+    /// Before each new try after a link dropped; the last one is for all that follow. A joining
+    /// that is told to wait tries after each of them once.
     pub retry_after: Vec<Duration>,
     /// Tries until the show is given up.
     pub tries: usize,
@@ -89,6 +98,7 @@ impl RelayConfig {
             name,
             connect_timeout: Duration::from_secs(15),
             join_timeout: Duration::from_secs(120),
+            ask_timeout: ASK_WAIT + Duration::from_secs(60),
             silence: Duration::from_secs(30),
             write_timeout: Duration::from_secs(10),
             // A show computer takes the same one again after a second at the soonest.
@@ -126,6 +136,8 @@ struct Shared {
     threads: Mutex<Threads>,
     shows: Mutex<BTreeMap<DocId, Entry>>,
     joins: Arc<Semaphore>,
+    /// The joins under way, to be given up.
+    joining: Mutex<Vec<(Asked, Arc<Notify>)>>,
 }
 
 /// Every show on another computer. Dropping it leaves them.
@@ -179,6 +191,16 @@ impl FromApp {
     }
 }
 
+/// What `join_show` asks for.
+pub(in crate::net) struct Wanted {
+    pub address: String,
+    pub code: Option<CollabCode>,
+    pub workspace: Option<WorkspaceId>,
+    /// The announcement it was chosen by. It is not believed: it says which key to ask for, and
+    /// which of several shows is meant.
+    pub found: Option<ShowTag>,
+}
+
 impl Relay {
     /// Starts nothing: the first join does.
     pub(in crate::net) fn new(config: RelayConfig, hub: Arc<Hub>, inbox: Sender<Inbox>) -> Self {
@@ -189,6 +211,7 @@ impl Relay {
             threads: Mutex::new(Threads::NotStarted),
             shows: Mutex::default(),
             joins: Arc::new(Semaphore::new(MAX_JOINS)),
+            joining: Mutex::default(),
         }))
     }
 
@@ -198,14 +221,7 @@ impl Relay {
     }
 
     /// `join_show`, answered on `to`.
-    pub(in crate::net) fn join(
-        &self,
-        id: RequestId,
-        address: String,
-        code: Option<CollabCode>,
-        workspace: Option<WorkspaceId>,
-        to: &ReplyTx,
-    ) {
+    pub(in crate::net) fn join(&self, id: RequestId, wanted: Wanted, to: &ReplyTx) {
         let asked = Asked { id, to: to.clone() };
         let Ok(place) = self.0.joins.clone().try_acquire_owned() else {
             let why = "this computer is joining other shows";
@@ -216,12 +232,21 @@ impl Relay {
             Err(why) => return asked.refuse(ErrorCode::Internal, &why),
         };
         let shared = Arc::clone(&self.0);
+        let under_way = UnderWay::new(&self.0, &asked);
         handle.spawn(async move {
+            let waiting = |host: &str| {
+                let host = host.to_owned();
+                reply(&asked.to, ServerMessage::JoinWaiting { join: id, host });
+            };
             let joined = tokio::select! {
                 // Nobody waits for the show any more.
                 () = asked.to.closed() => return,
-                joined = shared.join(&address, code, workspace) => joined,
+                () = under_way.given_up.notified() => {
+                    return asked.refuse(ErrorCode::Cancelled, "joining was given up");
+                }
+                joined = shared.join(wanted, &waiting) => joined,
             };
+            drop(under_way);
             drop(place);
             let ok = |data| {
                 let (revision, data) = (None, Some(data));
@@ -240,6 +265,16 @@ impl Relay {
         });
     }
 
+    /// `cancel_join`: gives up the join asked for as `join` on the connection of `to`.
+    pub(in crate::net) fn cancel(&self, id: RequestId, join: RequestId, to: &ReplyTx) {
+        for (asked, given_up) in lock(&self.0.joining).iter() {
+            if asked.id == join && asked.to.same_channel(to) {
+                given_up.notify_one();
+            }
+        }
+        Asked { id, to: to.clone() }.answer(Outcome::Ok(OkBody::default()));
+    }
+
     pub(in crate::net) fn stop(&self) {
         let before = std::mem::replace(&mut *lock(&self.0.threads), Threads::Stopped);
         if let Threads::Running(runtime) = before {
@@ -254,6 +289,34 @@ impl Drop for Relay {
         self.stop();
     }
 }
+
+/// A join's place among those that can be given up.
+struct UnderWay {
+    shared: Arc<Shared>,
+    given_up: Arc<Notify>,
+}
+
+impl UnderWay {
+    fn new(shared: &Arc<Shared>, asked: &Asked) -> Self {
+        let given_up = Arc::new(Notify::new());
+        let (id, to) = (asked.id, asked.to.clone());
+        lock(&shared.joining).push((Asked { id, to }, Arc::clone(&given_up)));
+        Self {
+            shared: Arc::clone(shared),
+            given_up,
+        }
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let mut joining = lock(&self.shared.joining);
+        joining.retain(|(_, given_up)| !Arc::ptr_eq(given_up, &self.given_up));
+    }
+}
+
+/// Told the name of a show computer whose operator is asked whether to let this one in.
+type Waiting<'a> = &'a (dyn Fn(&str) + Send + Sync);
 
 enum Joined {
     Show(Box<Show>, Box<Peer>),
@@ -305,17 +368,24 @@ impl Shared {
 
     async fn join(
         self: &Arc<Self>,
-        typed: &str,
-        code: Option<CollabCode>,
-        workspace: Option<WorkspaceId>,
+        wanted: Wanted,
+        waiting: Waiting<'_>,
     ) -> Result<Joined, ErrorBody> {
+        let Wanted {
+            address: typed,
+            code,
+            workspace,
+            found,
+        } = wanted;
+        let typed = typed.trim();
         let error = |code, why: &str| ErrorBody::new(code, why);
         let Some(address) = CollabAddress::parse(typed) else {
             return Err(error(ErrorCode::BadRequest, "not an address"));
         };
         let no_answer = || error(ErrorCode::Internal, "the engine did not answer");
         // A code is only ever used because it was typed. Without one the computer that was at
-        // this address must be there again: its key says so.
+        // this address must be there again: its key says so. A show found on the network may be
+        // one of a computer that had another address then.
         let credential = match code {
             Some(code) => Credential::Code(code),
             None => {
@@ -325,7 +395,13 @@ impl Shared {
                         known.port == address.port && known.host.eq_ignore_ascii_case(&address.host)
                     })
                 };
-                match known.into_iter().find(same) {
+                let claimed =
+                    |host: &&CollabHost| found.as_ref().is_some_and(|f| is_of(f, &host.key));
+                let host = known
+                    .iter()
+                    .find(claimed)
+                    .or_else(|| known.iter().find(|h| same(h)));
+                match host.cloned() {
                     Some(host) => Credential::Known(host.key),
                     None => {
                         let why = "a join code is needed the first time";
@@ -340,7 +416,10 @@ impl Shared {
                 && let Some((doc, show)) = shows.iter().find(|(_, show)| show.host == *key)
             {
                 // It takes one link of each computer: a second would end the first.
-                if workspace.is_none_or(|wanted| wanted == show.info.workspace_id) {
+                let there = show.info.workspace_id;
+                if workspace.is_none_or(|wanted| wanted == there)
+                    && found.as_ref().is_none_or(|f| tag_of(key, there) == *f)
+                {
                     return Ok(Joined::Already(*doc));
                 }
                 let why = "another show on that computer is joined: leave it first";
@@ -356,17 +435,46 @@ impl Shared {
             address,
             credential,
             workspace,
-            typed: Some(typed.trim().to_owned()),
+            typed: Some(typed.to_owned()),
         };
         let mut waited = 0;
         let up = loop {
-            match self.link_up(&way).await {
-                Ok(Found::Show(up)) => break up,
-                Ok(Found::Choose(shows)) => return Ok(Joined::Choose(shows)),
-                // It joined a moment ago, to choose a show say.
-                Err(NoLink { busy: true, .. }) if waited < 2 => {
+            match self.link_up(&way, waiting).await {
+                Ok(Found::Show(up)) => {
+                    let (host, there) = (&up.host.key, &up.snapshot.workspace);
+                    // The show that was chosen has gone meanwhile: another is not opened unasked.
+                    if way.workspace.is_none()
+                        && found.as_ref().is_some_and(|f| tag_of(host, there.id) != *f)
+                    {
+                        return Ok(Joined::Choose(vec![SharedShow {
+                            workspace_id: there.id,
+                            name: there.name.clone(),
+                        }]));
+                    }
+                    break up;
+                }
+                Ok(Found::Choose(host, shows)) => {
+                    let chosen = |show: &&SharedShow| {
+                        found
+                            .as_ref()
+                            .is_some_and(|f| tag_of(&host, show.workspace_id) == *f)
+                    };
+                    match shows
+                        .iter()
+                        .find(chosen)
+                        .filter(|_| way.workspace.is_none())
+                    {
+                        Some(show) => way.workspace = Some(show.workspace_id),
+                        None => return Ok(Joined::Choose(shows)),
+                    }
+                    // The code is used up: this computer is known there now.
+                    way.credential = Credential::Known(host);
+                }
+                // It joined a moment ago, to choose a show say, or before its engine was started
+                // again: an app closes the window of a show that cannot be joined again.
+                Err(NoLink { busy: true, .. }) if waited < self.config.retry_after.len() => {
+                    sleep(self.config.retry_after(waited)).await;
                     waited += 1;
-                    sleep(self.config.retry_after(0)).await;
                 }
                 Err(no) => return Err(no.error),
             }
@@ -383,7 +491,7 @@ impl Shared {
                 doc,
                 host: up.host.name,
             },
-            address: typed.trim().to_owned(),
+            address: typed.to_owned(),
             way,
             copy,
             rights: up.rights,
@@ -391,6 +499,7 @@ impl Shared {
             outbox: Outbox::default(),
             from_app,
             tried: 0,
+            selections: Vec::new(),
             snapshot_asked: false,
             list_at: None,
         };
@@ -431,7 +540,7 @@ impl Shared {
     }
 
     /// One try: to the show computer, a place at the show, and the whole of it.
-    async fn link_up(&self, way: &Way) -> Result<Found, NoLink> {
+    async fn link_up(&self, way: &Way, waiting: Waiting<'_>) -> Result<Found, NoLink> {
         let me = Hello {
             protocol: PROTOCOL_VERSION,
             version: env!("CARGO_PKG_VERSION").into(),
@@ -441,20 +550,34 @@ impl Shared {
         let (host, port) = (way.address.host.as_str(), way.address.port);
         let limit = self.config.connect_timeout;
         let joined = connect(host, port, &way.identity, &way.credential, &me, limit).await?;
-        // At once: a code is used up by now.
-        if let Some(address) = &way.typed {
-            let _ = self.inbox.send(Inbox::Hosts(HostMail::Joined(CollabHost {
-                key: joined.host.key.clone(),
-                name: joined.host.name.clone(),
-                address: address.clone(),
-            })));
-        }
+        let host = CollabHost {
+            key: joined.host.key.clone(),
+            name: joined.host.name.clone(),
+            address: way.typed.clone().unwrap_or_default(),
+        };
         let wires = joined.link.into_wires(self.config.write_timeout);
         let peer = Peer::new(wires, self.config.silence);
-        let seated = take_place(peer, way.workspace, joined.host);
-        timeout(self.config.join_timeout, seated)
-            .await
-            .unwrap_or_else(|_| Err(NoLink::lost()))
+        let mut asked = false;
+        let (at_once, let_in) = (self.config.join_timeout, self.config.ask_timeout);
+        let seated = take_place(
+            peer,
+            way.workspace,
+            joined.host,
+            (at_once, let_in),
+            |name| {
+                asked = name.is_some();
+                if let Some(name) = name {
+                    waiting(name);
+                }
+            },
+        )
+        .await;
+        // Also when it failed: the code is used up, and this computer is known there now. Not if
+        // it was never let in.
+        if way.typed.is_some() && !asked {
+            let _ = self.inbox.send(Inbox::Hosts(HostMail::Joined(host)));
+        }
+        seated
     }
 }
 
@@ -478,13 +601,14 @@ struct Way {
 struct Up {
     peer: Peer,
     host: HostInfo,
-    rights: CollabRights,
+    rights: GuestRights,
     snapshot: Snapshot,
 }
 
 enum Found {
     Show(Box<Up>),
-    Choose(Vec<SharedShow>),
+    /// With the key of the computer that has them.
+    Choose(CollabKey, Vec<SharedShow>),
 }
 
 /// Why a try failed.
@@ -568,23 +692,37 @@ fn end_of(bye: Bye) -> RemoteEnd {
     }
 }
 
-/// Asks for a place at `workspace` and for the whole show.
+/// Asks for a place at `workspace` and for the whole show, for as long as `limits` says: to be
+/// answered or sent the show, and to be let in. `letting_in` is told the show computer's name
+/// when its operator is asked, and `None` when they said yes.
 async fn take_place(
     mut peer: Peer,
     workspace: Option<WorkspaceId>,
     host: HostInfo,
+    limits: (Duration, Duration),
+    mut letting_in: impl FnMut(Option<&str>),
 ) -> Result<Found, NoLink> {
     peer.put(&FromGuest::Join { workspace });
-    let (mut placed, mut asked) = (false, false);
+    let (mut placed, mut asked, mut waits) = (false, false, false);
+    let mut until = Instant::now() + limits.0;
     // Until it says more.
-    let mut rights = NEW_GUEST_RIGHTS;
+    let mut rights = GuestRights::new(NEW_GUEST_RIGHTS, false);
     loop {
         if placed && !asked && peer.room() {
             asked = true;
             peer.put(&snapshot_request());
         }
-        let message = match peer.next().await {
+        let said = tokio::time::timeout_at(until, peer.next());
+        let message = match said.await.map_err(|_| NoLink::lost())? {
             Ok(Said::Room) => continue,
+            // Once: another would put off the end.
+            Ok(Said::Asked) if !placed && !waits => {
+                waits = true;
+                until = Instant::now() + limits.1;
+                letting_in(Some(&host.name));
+                continue;
+            }
+            Ok(Said::Asked) => continue,
             Ok(Said::Rights(now)) => {
                 rights = now;
                 continue;
@@ -606,19 +744,24 @@ async fn take_place(
                 }),
         } = message
         {
+            letting_in(None);
             let shown = shows.into_iter().take(MAX_SHOWS_LISTED);
             let shown = shown.map(|show| SharedShow {
                 name: fit(&show.name, MAX_SHOWN_NAME),
                 ..show
             });
-            return Ok(Found::Choose(shown.collect()));
+            return Ok(Found::Choose(host.key, shown.collect()));
         }
         match guest_message(message) {
             Some(ServerMessage::Result {
                 id: LINK_ID,
                 outcome,
             }) if !placed => match outcome {
-                Outcome::Ok(_) => placed = true,
+                Outcome::Ok(_) => {
+                    placed = true;
+                    until = Instant::now() + limits.0;
+                    letting_in(None);
+                }
                 Outcome::Error(e) => {
                     return Err(match e.code {
                         ErrorCode::NoAccess => {
@@ -626,6 +769,9 @@ async fn take_place(
                         }
                         ErrorCode::CodeNeeded => {
                             NoLink::over(e.code, e.message, RemoteEnd::Forgotten)
+                        }
+                        code @ (ErrorCode::NotLetIn | ErrorCode::NobodyAnswered) => {
+                            NoLink::over(code, e.message, RemoteEnd::Refused)
                         }
                         _ => NoLink::over(ErrorCode::CommandRefused, e.message, RemoteEnd::Refused),
                     });
@@ -705,13 +851,15 @@ struct Show {
     way: Way,
     copy: Copy,
     /// What the show computer said last.
-    rights: CollabRights,
+    rights: GuestRights,
     /// The link is up.
     up: bool,
     outbox: Outbox,
     from_app: mpsc::UnboundedReceiver<FromApp>,
     /// Tries since a link last held.
     tried: usize,
+    /// What the others there have selected.
+    selections: Vec<PersonSelection>,
     /// The copy is behind until the snapshot asked for is there.
     snapshot_asked: bool,
     /// When the changed entry of the list is told.
@@ -743,6 +891,9 @@ impl Show {
             self.snapshot_asked = false;
             self.outbox.fail();
             self.tell();
+            // Who is at what there is not known any more.
+            self.selections.clear();
+            self.tell_selections();
             // No warning: nothing of this computer's shows is wrong. The show's window says it.
             self.log(format!("the link to {} dropped: {ended}", self.listed.host));
             peer = match self.link_again().await {
@@ -776,7 +927,8 @@ impl Show {
                     }
                 }
                 said = peer.next() => match said {
-                    Ok(Said::Room) => {}
+                    // Asked: it has let this computer in long ago.
+                    Ok(Said::Room | Said::Asked) => {}
                     Ok(Said::Rights(rights)) => {
                         if self.rights != rights {
                             self.rights = rights;
@@ -808,7 +960,7 @@ impl Show {
             let (shared, way) = (Arc::clone(&shared), self.way.clone());
             let attempt = async move {
                 sleep(wait).await;
-                shared.link_up(&way).await
+                shared.link_up(&way, &|_| {}).await
             };
             tokio::pin!(attempt);
             let found = loop {
@@ -826,7 +978,7 @@ impl Show {
             let up = match found {
                 Ok(Found::Show(up)) => *up,
                 // It named the show.
-                Ok(Found::Choose(_)) => return Err(Over::Ended(RemoteEnd::AccessEnded)),
+                Ok(Found::Choose(..)) => return Err(Over::Ended(RemoteEnd::AccessEnded)),
                 Err(NoLink { end: Some(end), .. }) => return Err(Over::Ended(end)),
                 Err(NoLink { end: None, .. }) => continue,
             };
@@ -890,6 +1042,10 @@ impl Show {
         let snapshot = Box::new(self.copy.snapshot());
         reply(&asked.to, ServerMessage::Snapshot { snapshot });
         reply(&asked.to, self.state_message());
+        if !self.selections.is_empty() {
+            let people = self.selections.clone();
+            reply(&asked.to, ServerMessage::Selections { people });
+        }
         asked.answer(Outcome::Ok(OkBody::default()));
         if let Some(message) = self.copy.timecode_again() {
             self.listed.deliver(message);
@@ -928,6 +1084,10 @@ impl Show {
                 self.copy.grew(length)?;
                 self.listed.deliver(ServerMessage::Document { document });
                 self.list_later();
+            }
+            ServerMessage::Selections { people } => {
+                self.selections = shown_people(people);
+                self.tell_selections();
             }
             ServerMessage::Warnings { warnings } => {
                 self.copy.warnings.clone_from(&warnings);
@@ -1005,9 +1165,9 @@ impl Show {
 
     fn state(&self, link: RemoteLink) -> ServerMessage {
         let rights = match link {
-            RemoteLink::Connected => self.rights,
+            RemoteLink::Connected => self.rights.now,
             _ => CollabRights {
-                view: self.rights.view,
+                view: self.rights.now.view,
                 ..CollabRights::NONE
             },
         };
@@ -1016,6 +1176,8 @@ impl Show {
                 host: self.listed.host.clone(),
                 address: self.address.clone(),
                 rights,
+                given: (link == RemoteLink::Connected && self.rights.given != rights)
+                    .then_some(self.rights.given),
                 link,
             }),
         }
@@ -1023,6 +1185,11 @@ impl Show {
 
     fn state_message(&self) -> ServerMessage {
         self.state(self.link())
+    }
+
+    fn tell_selections(&self) {
+        let people = self.selections.clone();
+        self.listed.deliver(ServerMessage::Selections { people });
     }
 
     fn tell(&self) {
@@ -1105,6 +1272,16 @@ async fn turn_away(from_app: &mut mpsc::UnboundedReceiver<FromApp>) {
     while let Some(message) = from_app.recv().await {
         message.too_late();
     }
+}
+
+/// What a show computer says others have selected, held to what an engine sends.
+fn shown_people(mut people: Vec<PersonSelection>) -> Vec<PersonSelection> {
+    people.truncate(MAX_GUESTS);
+    for person in &mut people {
+        person.cues.truncate(MAX_SHOWN_SELECTION);
+        person.name = (person.name.take()).map(|name| shown_computer_name(&name));
+    }
+    people
 }
 
 /// Resolves at `at`; never, if there is none.

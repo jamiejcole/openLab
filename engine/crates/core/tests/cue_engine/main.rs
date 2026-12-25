@@ -4,9 +4,12 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/heap.rs"]
+mod heap;
 
 mod basics;
 mod basics_triggers;
+mod behind;
 mod broken;
 mod cleanups;
 mod control;

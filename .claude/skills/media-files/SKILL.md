@@ -27,7 +27,7 @@ A Video cue's file goes through the same catalog, workers, watch and relink as a
   It is one file to the watch (one key, one watch id): an event reaches both entries. Jobs of the two kinds never stand for each other in the queues (`JobKind`). The cue engine gets one report for the file, `MediaStatus::ByKind` when the two differ; a kind that starts to use a file the other had already is reported `Unknown` until its own answer.
 
 ## Probe order and stuck workers
-- Probes go out in workspace order on a low-priority queue. Every priming pass (playhead move, edit, probe answer) puts the files of the cues it wants primed on the high-priority queue, which workers always empty first. After a restart mid-show the cue at the playhead is not behind a hundred others.
+- Probes go out in workspace order on a low-priority queue, those of a doc opened or saved into another folder `PROBES_PER_WAKE` a wake (`MediaCatalog::send_probes`). Every priming pass (playhead move, edit, probe answer) puts the files of the cues it wants primed on the high-priority queue, which workers always empty first. After a restart mid-show the cue at the playhead is not behind a hundred others.
 - A copy of a job a worker already took (the urgent copy priming sends) is dropped, keyed by (doc, kind of job, file), so probes of the two kinds and a preload of one file never shadow each other.
 - A worker busy on one file longer than `PROBE_TIMEOUT` (wall clock; the only wall-clock rule in the loop) is abandoned and replaced, at most `MAX_ABANDONED_WORKERS` times. At the limit one `error` is logged and further stuck probes just wait; their starts fail after the hold limit.
 - A replacement that cannot start (out of threads) is logged once as an error and retried every tick until the pool is whole again (then `info`).
@@ -44,6 +44,8 @@ A volume is the mount a path is on (`bucket_of`, same names as the watch: `/Volu
 - `/` (it mixes the local disk with automounts and cloud folders, so a verdict there is meaningless, and most media live there);
 - on Windows the system drive (`%SystemDrive%`, `C:` if unset, compared without regard to case);
 - the volume holding the open doc's show file (found from the show file's own path, so a show at a volume's root counts), only while ONE doc is open. With several the workers are shared, so that volume is held back once two of its probes are stuck past the watchdog, never on the media watch's word alone. Held-back jobs release urgent first.
+
+**Asked too by** a guest's list of the show folder's files (skill `engine-control`, "Guests"): a stalled volume is not read for it.
 
 **When a volume is stalled** (only other volumes can be):
 - Stalled only when corroborated: the media watch reports it (`MediaWatch::stalled_volumes`, fed to the catalog every tick; its `media_volume_not_responding` is the only notice), or two different files' probes are stuck on it. Preloads never count. A probe-side verdict is an `info` log only, in different words from the watch's notice.

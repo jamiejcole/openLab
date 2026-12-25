@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 108,
+  "id": 112,
   "request": {
     "type": "set_always_audition",
     "on": true

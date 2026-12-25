@@ -283,11 +283,16 @@ pub const PATCH_EDIT: &str = "Edit";
 pub fn patch_edit_for(patch: &str) -> String {
     format!("{PATCH_EDIT} {patch}")
 }
-pub const PATCHES_NOTE: &str = "Each patch sends cues to an audio device on this computer.";
+pub const PATCHES_NOTE: &str = "Each patch sends cues to an audio device on the show's computer.";
 pub const PATCH_NAME: &str = "Patch";
 pub const NEW_PATCH: &str = "New Patch";
 pub const NO_DEVICE: &str = "No device";
 pub const SYSTEM_OUTPUT: &str = "The system's output";
+
+/// The same on another computer, with the device it is there now.
+pub fn system_output_now(device: &str) -> String {
+    format!("{SYSTEM_OUTPUT} ({device})")
+}
 
 pub fn resolution(resolution: &WireResolution) -> String {
     match resolution {
@@ -417,7 +422,7 @@ pub fn template_field(name: &str) -> String {
 pub const VIDEO_NOTE_OUTPUTS: &str =
     "A stage is a picture Video cues are drawn on; its regions go to output routes.";
 pub const VIDEO_NOTE_ROUTING: &str = "Output routes take the regions of stages to displays.";
-pub const VIDEO_NOTE_DEVICES: &str = "The displays connected to this computer.";
+pub const VIDEO_NOTE_DEVICES: &str = "The displays connected to the show's computer.";
 pub const NO_STAGES: &str = "No stages.";
 pub const NO_ROUTES: &str = "No output routes.";
 pub const NO_DISPLAYS_ROW: &str = "No displays.";
@@ -444,9 +449,9 @@ pub const LAYOUT_TIP: &str =
 pub const LAYOUT_FULL: &str = "Full";
 pub const LAYOUT_HORIZONTAL: &str = "Horizontal";
 pub const LAYOUT_VERTICAL: &str = "Vertical";
-/// Under a stage whose every region goes to a route with no display here.
+/// Under a stage whose every region goes to a route with no display.
 pub const STAGE_SHOWN_NOWHERE: &str =
-    "Shown on no display: none of its regions goes to a route with a display on this computer.";
+    "Shown on no display: none of its regions goes to a route that has one.";
 pub const ROUTE_DISPLAY_MISSING: &str =
     "Its display is not connected: this output is not shown until it is.";
 
@@ -1186,8 +1191,7 @@ pub fn input_patch_in_use(patch: &str, cue: &str) -> String {
 }
 
 // MIDI Outputs and the MIDI controls
-pub const MIDI_NOTE: &str =
-    "Each patch is a name MIDI cues send to, and the output device it reaches on this computer.";
+pub const MIDI_NOTE: &str = "Each patch is a name MIDI cues send to, and the output device it reaches on the show's computer.";
 pub const MIDI_GRIP: &str = "Drag to move; hold Alt as you let go to make a copy there";
 /// A row grip's name, and its tooltip.
 pub const GRIP: &str = "Drag to move";

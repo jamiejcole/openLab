@@ -606,7 +606,7 @@ pub fn commit_now(view: &mut View<'_>) {
     let cells = view.win.list_windows.iter_mut();
     let cells: Vec<_> = cells.filter_map(|w| w.take_editing()).collect();
     for cell in view.win.editing.take().into_iter().chain(cells) {
-        view.commit(cell.cue, cell.field, &cell.text);
+        view.commit(&cell);
     }
 }
 
@@ -1873,7 +1873,9 @@ mod window_tests {
             let changes = vec![RuntimeChange::Playhead {
                 list,
                 cue: Some(cue),
+                rev: seq,
                 active: true,
+                by: None,
             }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };

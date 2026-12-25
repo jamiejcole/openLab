@@ -34,7 +34,9 @@ fn osc_result(
         }),
     }
 }
+use super::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED};
 use super::inbox::reply;
+use super::voices::Until;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
 
@@ -56,6 +58,23 @@ impl Control {
                 let first = self.docs.first().map(|d| d.id);
                 return self.client(Addr::Doc(first), message, &to);
             }
+            Inbox::OscHere {
+                doc,
+                id,
+                here,
+                source,
+                reply: to,
+            } => match self.cx_of(doc) {
+                Some(mut cx) => {
+                    cx.eng.by_console = true;
+                    cx.osc_here(id, *here, source, &to);
+                    cx.eng.by_console = false;
+                }
+                None => fail(&to, id, ErrorCode::NoWorkspace, "it is not open"),
+            },
+            // Heard as it arrives (`line_up`).
+            Inbox::OscHush { .. } => {}
+            Inbox::OscHushOver { doc, id } => self.cover_ends(doc, Until::Osc(id)),
             Inbox::Override {
                 id,
                 switch,
@@ -67,11 +86,6 @@ impl Control {
             }
             Inbox::Conn {
                 doc: Some(doc),
-                message,
-                reply: to,
-            }
-            | Inbox::Osc {
-                doc,
                 message,
                 reply: to,
             } => return self.client(Addr::Doc(Some(doc)), message, &to),
@@ -165,6 +179,23 @@ impl Control {
             Inbox::Hosts(mail) => self.host_mail(mail),
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
+            }
+            Inbox::Osc {
+                doc,
+                message,
+                judged,
+                reply: to,
+            } => {
+                if let ClientMessage::Transport { id, .. } = &message
+                    && !self.osc_may_stop(doc, judged.as_deref())
+                {
+                    fail(&to, *id, ErrorCode::CommandRefused, NOT_ALLOWED);
+                    return Flow::Continue;
+                }
+                self.eng.by_console = true;
+                let flow = self.client(Addr::Doc(Some(doc)), message, &to);
+                self.eng.by_console = false;
+                return flow;
             }
             Inbox::Shutdown => return Flow::Shutdown,
         }
@@ -385,6 +416,7 @@ impl Control {
                         None => no_doc(message, to),
                     };
                     self.push_doc_video_outputs(doc);
+                    self.selections_again(doc);
                     flow
                 }
                 message => match self.cx_of(doc) {
@@ -635,7 +667,10 @@ impl Control {
                 request @ (Request::Collaboration
                 | Request::SetSharing { .. }
                 | Request::SetGuestRights { .. }
-                | Request::ForgetGuest { .. }) => {
+                | Request::ForgetGuest { .. }
+                | Request::SetAskFirst { .. }
+                | Request::SetSelection { .. }
+                | Request::AnswerGuest { .. }) => {
                     let doc = match from {
                         Addr::Doc(doc) => doc,
                         Addr::App => None,
@@ -645,10 +680,12 @@ impl Control {
                     }
                     fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                 }
-                // The network layer takes `join_show` if this engine joins shows.
+                // The network layer takes `join_show` and `cancel_join` if this engine joins shows.
                 request @ (Request::JoinShow { .. }
+                | Request::CancelJoin { .. }
                 | Request::ListHosts
-                | Request::ForgetHost { .. }) => {
+                | Request::ForgetHost { .. }
+                | Request::FindShows) => {
                     if !self.hosts_request(id, &request, to) {
                         fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                     }
@@ -740,11 +777,23 @@ impl Control {
                 phase,
             } => {
                 let hotkey = openlab_core::Hotkey { key, modifiers };
+                let mark = |d: &super::Doc| (d.id, d.model.engine().head_rev());
+                let marks: Vec<_> = self.docs.iter().map(mark).collect();
+                let told = self.eng.called_off_told;
                 match phase {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
                     HotkeyPhase::Up => self.hotkey_released(&hotkey),
                 }
-                reply(to, self.acted(id));
+                for (doc, mark) in marks {
+                    if let Some(mut cx) = self.cx_of(doc) {
+                        cx.hotkey_pressed(mark);
+                    }
+                }
+                if self.eng.called_off_told == told {
+                    reply(to, self.acted(id));
+                } else {
+                    fail(to, id, ErrorCode::CommandRefused, CALLED_OFF);
+                }
             }
             message => return Err(message),
         }
@@ -863,19 +912,23 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
-                self.transport(action, now);
-                reply(
-                    to,
-                    ServerMessage::Result {
-                        id,
-                        outcome: Outcome::Ok(OkBody {
-                            revision: None,
-                            data: Some(ResultData::Transport {
-                                seq: self.doc.runtime_seq,
-                            }),
+                if self.calls_off(&action) == Some(CalledOff::Refused) {
+                    if !self.eng.by_console {
+                        self.press_lost(who, &action);
+                    }
+                    fail(to, id, ErrorCode::CommandRefused, CALLED_OFF);
+                    return Flow::Continue;
+                }
+                let outcome = match self.press(who, action, now) {
+                    Ok(()) => Outcome::Ok(OkBody {
+                        revision: None,
+                        data: Some(ResultData::Transport {
+                            seq: self.doc.runtime_seq,
                         }),
-                    },
-                );
+                    }),
+                    Err(refused) => Outcome::Error(refused),
+                };
+                reply(to, ServerMessage::Result { id, outcome });
             }
             ClientMessage::Command {
                 id,
@@ -945,6 +998,10 @@ impl DocCx<'_> {
                 // A step that removes a stage in use is refused as the command would be; it
                 // stays on the stack for once the cue is done.
                 if let Some(e) = step.and_then(|c| self.stage_removal_refused(c)) {
+                    // Beside others nobody waits behind it.
+                    if self.doc.history.give_up(who, undo) {
+                        self.document();
+                    }
                     reply(to, refused(id, &e));
                     return Flow::Continue;
                 }
@@ -964,6 +1021,10 @@ impl DocCx<'_> {
                         } else if done.stepped {
                             // Nothing of the step fitted: it is done with all the same.
                             self.document();
+                        }
+                        if let Some(e) = &done.refused {
+                            reply(to, refused(id, e));
+                            return Flow::Continue;
                         }
                         self.tell_left_out(undo, &done);
                         let revision = done.changed.then_some(self.doc.revision);
@@ -1121,6 +1182,16 @@ impl DocCx<'_> {
                     end,
                     buckets,
                 } => self.waveform(id, cue, (start, end, buckets), to),
+                // For guests, whose requests `Control::do_read` carries out.
+                Request::ListShowFiles { .. } => {
+                    let why = "files are chosen on this computer with its own dialog";
+                    fail(to, id, ErrorCode::Unsupported, why);
+                }
+                // Nor does it need a small picture of a file it can open.
+                Request::CueStill { .. } => {
+                    let why = "the file is on this computer";
+                    fail(to, id, ErrorCode::Unsupported, why);
+                }
                 // Saves come through [`Control::save`], which knows the other docs.
                 request => self.doc_request(id, request, to, Default::default()),
             },

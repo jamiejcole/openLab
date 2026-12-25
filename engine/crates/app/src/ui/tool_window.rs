@@ -36,6 +36,8 @@ pub enum Tool {
     Status,
     Preferences,
     MissingFiles,
+    /// Choosing a file of another computer's show.
+    ShowFiles,
     Overrides,
     About,
     Inspector,
@@ -114,7 +116,7 @@ impl Tool {
             },
             // The macOS window grows from 500 by 330 until its General form fits.
             Self::Preferences => Spec::sized(509.0, 446.0, 509.0, 446.0),
-            Self::MissingFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
+            Self::MissingFiles | Self::ShowFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
             Self::Overrides => Spec::fixed(320.0, 240.0),
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
@@ -1456,6 +1458,7 @@ pub(crate) mod tests {
                 w.editing = Some(CellEdit {
                     cue: list.cues[0].id,
                     field: crate::cues::Field::Name,
+                    shown: String::new(),
                     text: String::new(),
                     new: true,
                 });

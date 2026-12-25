@@ -70,7 +70,15 @@ pub enum Event {
         epoch: u64,
         link: Link,
     },
-    /// A message from the engine (`welcome` included, right before the `Connected` link).
+    /// A connection is up, with the `welcome` it began with. One event: that welcome makes a
+    /// workspace's window, which must not be drawn with its connection not up yet.
+    Welcomed {
+        conn: ConnId,
+        epoch: u64,
+        info: EngineInfo,
+        welcome: Box<ServerMessage>,
+    },
+    /// A later message from the engine.
     Message {
         conn: ConnId,
         message: Box<ServerMessage>,
@@ -387,11 +395,15 @@ impl Connection {
             Err(failure) => return End::Failed(failure),
         };
         self.epoch += 1;
-        self.outbox.send(Event::Message {
+        if let Some(links) = &self.links {
+            let _ = links.send(Link::Connected(info.clone()));
+        }
+        self.outbox.send(Event::Welcomed {
             conn: self.id,
-            message: Box::new(welcome),
+            epoch: self.epoch,
+            info,
+            welcome: Box::new(welcome),
         });
-        self.link(Link::Connected(info));
         self.converse(&mut socket).await
     }
 

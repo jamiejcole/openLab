@@ -78,6 +78,8 @@ struct Show {
     controls: OscControls,
     capture: Option<u64>,
     enabled: bool,
+    /// It cannot say where the playheads are now, as the OSC side's copy of a show.
+    behind: bool,
     /// How often the whole show was written out for a `/cueLists`.
     built: std::cell::Cell<usize>,
 }
@@ -101,6 +103,7 @@ impl Show {
             controls: OscControls::default(),
             capture: None,
             enabled: true,
+            behind: false,
             built: std::cell::Cell::new(0),
         }
     }
@@ -147,6 +150,9 @@ impl OscShow for Show {
     }
     fn active_list(&self) -> Option<CueListId> {
         self.list
+    }
+    fn knows_place(&self) -> bool {
+        !self.behind
     }
     fn cue_by_number(&self, number: &str) -> Option<CueId> {
         tree().into_iter().find_map(|(t, n)| match t {
@@ -5506,4 +5512,102 @@ fn the_custom_address_rules_know_every_dictionary_address() {
     for word in WORDS.iter().map(|(word, _)| format!("/{word}")) {
         assert!(openlab_core::osc_address_problem(&word).is_some(), "{word}");
     }
+}
+
+/// What acts on a playhead or the active list goes on as it was asked, for the control loop to work out;
+/// a read of the selected cue is answered, and what names its cue is worked out here.
+#[test]
+fn only_what_acts_on_a_playhead_is_left_to_the_control_loop() {
+    let mut show = Show::open();
+    show.behind = true;
+    *show.controls.slot_mut(OscControlAction::LoadSelected) = Some("/btn".into());
+    let mut osc = Osc::new();
+    let mut left = |addr: &str, args: Vec<OscType>| {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        let left = matches!(out.inputs[..], [OscInput::Here(_)]);
+        assert!(!left || out.replies.is_empty(), "{out:?}");
+        left
+    };
+    for addr in [
+        "/go",
+        "/auditionGo",
+        "/playhead/next",
+        "/select/previous",
+        "/cue/selected/load",
+        "/cue/playhead/start",
+        "/btn",
+    ] {
+        assert!(left(addr, vec![]), "{addr}");
+    }
+    let text = |s: &str| vec![OscType::String(s.to_owned())];
+    assert!(left("/cue/selected/name", text("a")));
+    assert!(!left("/go", text("1")));
+    for addr in [
+        "/cue/selected/name",
+        "/playheadID",
+        "/cue/1/start",
+        "/panic",
+        "/other",
+    ] {
+        assert!(!left(addr, vec![]), "{addr}");
+    }
+}
+
+proptest! {
+    /// Several senders, repeats and passing messages (0, a stop of everything): handled with the
+    /// engine behind, the same are dropped as when each is handled as it arrives.
+    #[test]
+    fn the_same_repeats_are_dropped_when_passing_messages_go_first(
+        sent in prop::collection::vec((0..3usize, 0..3u8, 0..150u64, 0..3usize), 1..60),
+    ) {
+        use openlab_engine::osc::{Dedupe, Turn};
+        let (mut at_once, mut behind) = (Dedupe::default(), Dedupe::default());
+        let mut waiting = std::collections::VecDeque::new();
+        let (mut expected, mut dropped) = (Vec::new(), Vec::new());
+        let mut now = Duration::ZERO;
+        for (i, (sender, message, gap, handled)) in sent.into_iter().enumerate() {
+            let (peer, bytes) = (Peer::Udp(ip_n(sender)), [message]);
+            now += Duration::from_millis(gap);
+            expected.push(at_once.is_duplicate(peer, now, &bytes));
+            dropped.push(false);
+            let waits = waiting.iter().any(|w: &(usize, Peer, Duration, [u8; 1], u64)| w.1 == peer);
+            if message == 0 && !waiting.is_empty() {
+                behind.set_turn(Turn::Passing);
+                dropped[i] = behind.is_duplicate(peer, now, &bytes);
+            } else if !waits && handled == 0 {
+                behind.set_turn(Turn::Arriving);
+                dropped[i] = behind.is_duplicate(peer, now, &bytes);
+            } else {
+                let run = behind.sent(peer, now, &bytes);
+                waiting.push_back((i, peer, now, bytes, run));
+            }
+            for _ in 0..handled.min(waiting.len()) {
+                if let Some((i, peer, at, bytes, run)) = waiting.pop_front() {
+                    behind.set_turn(Turn::Waited(run));
+                    dropped[i] = behind.is_duplicate(peer, at, &bytes);
+                }
+            }
+        }
+        for (i, peer, at, bytes, run) in waiting {
+            behind.set_turn(Turn::Waited(run));
+            dropped[i] = behind.is_duplicate(peer, at, &bytes);
+        }
+        prop_assert_eq!(dropped, expected);
+    }
+}
+
+/// A stop of everything that was heard of as it arrived and passes later (its sender was let in
+/// only then) is not dropped as a repeat of itself; one sent again just after it is.
+#[test]
+fn a_stop_noted_as_it_arrived_is_no_repeat_of_itself() {
+    use openlab_engine::osc::{Dedupe, Turn};
+    let (peer, panic) = (Peer::Udp(ip_n(1)), [0]);
+    let at = Duration::from_millis;
+    let mut dedupe = Dedupe::default();
+    dedupe.sent(peer, at(10), &[1]);
+    dedupe.sent(peer, at(20), &panic);
+    dedupe.set_turn(Turn::Passing);
+    assert!(!dedupe.is_duplicate(peer, at(20), &panic));
+    assert!(dedupe.is_duplicate(peer, at(60), &panic));
+    assert!(!dedupe.is_duplicate(peer, at(130), &panic));
 }

@@ -28,6 +28,8 @@ final class AuditionPane: NSObject, SettingsPane {
     private(set) var refusals = 0
     func answered() async { await waitForLast { pending } }
     private var subs: [AnyCancellable] = []
+    /// Greys what another computer's show does not allow.
+    private let remoteLock = RemoteLock()
 
     /// An item of a row's pop-up: a choice, or with no value a heading over the workspace's own.
     struct Item: Equatable {
@@ -49,6 +51,7 @@ final class AuditionPane: NSObject, SettingsPane {
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
         // A stage's item says where it goes, which moves with the displays.
         subs.append(store.$videoOutputs.sink { [weak self] _ in self?.renderSoon() })
+        subs.append(store.rightsChanged.sink { [weak self] _ in self?.renderSoon() })
         render()
     }
 
@@ -143,6 +146,12 @@ final class AuditionPane: NSObject, SettingsPane {
     func value(_ row: AuditionRow) -> AuditionValue { store.model?.audition[row] ?? row.fallback }
 
     func render() {
+        remoteLock.lift(store)
+        // The windows would open on the show computer; the editors can be looked at.
+        defer {
+            let editors: [NSControl] = editButtons.values.map { $0 }
+            remoteLock.put(store, over: view, theirs: [windowsButton], open: editors)
+        }
         let loaded = store.model != nil
         windowsButton.isEnabled = loaded && store.videoOutputs.video != false
         for (row, popup) in popups {

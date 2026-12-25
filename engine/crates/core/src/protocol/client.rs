@@ -7,8 +7,8 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DocId, MAX_CLIENT_FRAME_BYTES, MAX_HELLO_FRAME_BYTES, PlayheadEntry, ProtocolError, RequestId,
-    decode, encode, encode_pretty, non_negative,
+    DocId, MAX_CLIENT_FRAME_BYTES, MAX_HELLO_FRAME_BYTES, ProtocolError, RequestId, decode, encode,
+    encode_pretty, non_negative,
 };
 use crate::command::Command;
 use crate::cue::{FadeSpec, Modifiers};
@@ -145,11 +145,29 @@ pub enum TransportAction {
         #[serde(default, skip_serializing_if = "is_false")]
         audition: bool,
     },
+    /// An operator's GO on what they saw standing by, which other people may have changed since:
+    /// that cue starts wherever the playhead is by now, and nothing does if a GO was for it since
+    /// (`already_started`) or nobody can say what was meant (`go_outdated`).
+    GoSeen {
+        list: CueListId,
+        /// The cue their screen showed; `null`: none.
+        cue: Option<CueId>,
+        /// The number of the playhead change that put it there.
+        rev: u64,
+        /// How many of the transport actions and cue hotkeys they sent this workspace just before
+        /// are not answered yet, or not on their screen: the GO is for what those left standing
+        /// by. Absent: 0.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        pending: u32,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
+    },
     /// Stops every cue and preview at once (`Input::StopAll`).
     StopAll,
-    /// The same as `stop_all` today: there are no stop fade-outs yet, so a stop is already at
-    /// once (as `hard_stop` is to `stop` for one cue). Kept apart so clients can say which they
-    /// mean once stops can fade.
+    /// As `stop_all`, and what the cues' effects still sound is cut too, also of cues that ended
+    /// before (`Input::HardStopAll`); after `stop_all` it dies away. `hard_stop` is the same to
+    /// `stop` for one cue.
     HardStopAll,
     /// The cue's own panic: it and what is in it fade out over the workspace's `panic_duration`
     /// (0: at once), as a cue's `panic` second trigger. Not a workspace panic.
@@ -287,6 +305,7 @@ impl TransportAction {
             Self::Go { .. }
             | Self::Panic
             | Self::GoFrom { .. }
+            | Self::GoSeen { .. }
             | Self::StopAll
             | Self::HardStopAll
             | Self::PauseAll
@@ -313,6 +332,7 @@ impl TransportAction {
         match self {
             Self::Go { audition, .. }
             | Self::GoFrom { audition, .. }
+            | Self::GoSeen { audition, .. }
             | Self::Start { audition, .. }
             | Self::Preview { audition, .. } => *audition,
             // A batch in a batch is refused by `validate`, so this goes one deep.
@@ -735,6 +755,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<u32>,
     },
+    /// The media files in the show's folder and its subfolders that a cue of `kind` plays, for a
+    /// guest (NET-06) to choose one from: answers `show_files`. Its own app is refused
+    /// (`unsupported`): it opens the system's file dialog. Workspace-bound.
+    ListShowFiles {
+        kind: crate::ShowFileKind,
+    },
+    /// The small picture of a Video cue's file, for a guest (NET-06), which has no such file: a
+    /// still, or a movie's first frame. Answers `cue_still` with the piece of its pixels that
+    /// begins at byte `from`; the next is asked for once that is there. Its own app is refused
+    /// (`unsupported`): it reads the file. Workspace-bound.
+    CueStill {
+        cue: CueId,
+        /// The still the asker has: if it is the cue's, the answer says so without pixels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        have: Option<String>,
+        /// A multiple of [`crate::STILL_PIECE_BYTES`].
+        from: u32,
+    },
     /// Send the full state again (after a `revision` or `seq` gap).
     Snapshot,
     /// The waveform of an Audio cue's file (AUD-14): min/max peaks of each file channel over file
@@ -891,28 +929,63 @@ pub enum Request {
     SetSharing {
         on: bool,
     },
-    /// What the computer `key` may do in the shows shared here, at once also when it is joined.
-    /// Edit and Control need View (else `bad_request`); without View it is let go and cannot
-    /// join, but stays known. Answers `ok`, `not_found` (no such computer) or `io`. App-scope.
+    /// Changes what the computer `key` may do in the shows shared here, at once also when it is
+    /// joined: only the rights named, which is one at least. Edit and Control need View, named or had
+    /// (else `bad_request` and nothing changes); without View it is let go and cannot join, but stays
+    /// known. Answers `ok`, `not_found` (no such computer) or `io`. App-scope.
     SetGuestRights {
         key: crate::CollabKey,
-        rights: crate::CollabRights,
+        rights: crate::RightsChange,
     },
     /// Forgets the computer `key`: it is let go and needs a new code to join again. Answers
     /// `ok`, `not_found` or `io`. App-scope.
     ForgetGuest {
         key: crate::CollabKey,
     },
+    /// The cues selected in the connection's window, for the other computers on the show to see
+    /// (`selections`); each replaces the last, and none is `[]`. At most
+    /// [`MAX_SHOWN_SELECTION`](super::MAX_SHOWN_SELECTION), none twice (else `bad_request`). It
+    /// is no part of the show: not saved, no undo step, forgotten with the connection. Answers
+    /// `ok`. Workspace-bound.
+    SetSelection {
+        cues: Vec<CueId>,
+    },
+    /// Whether a computer that is new here and gave the right code still waits until it is let in
+    /// (`answer_guest`), or is let in at once to watch. On until switched off. Those that wait
+    /// already go on waiting. Kept on this machine, for every show shared here. Answers `ok` or
+    /// `io`. App-scope.
+    SetAskFirst {
+        on: bool,
+    },
+    /// Lets the computer `key` in, one of `collaboration`'s `asking`, with `rights`; `null`:
+    /// turns it away, and nothing of it is kept. It needs View (else `bad_request`). Answers
+    /// `ok`, `not_found` (it is not waiting any more), `io` or `command_refused` (it could not
+    /// be kept; it still waits). App-scope.
+    AnswerGuest {
+        key: crate::CollabKey,
+        #[serde(default)]
+        rights: Option<crate::CollabRights>,
+    },
     /// Joins a show shared by the computer at `address` ([`crate::CollabAddress`]). `code`: that
     /// computer's join code, needed the first time only. `workspace`: which of its shows, when
-    /// it shares several. Answers `opened { doc }`, or `shared_shows` when `workspace` has to
-    /// say which. App-scope.
+    /// it shares several. `found`: the entry of `find_shows` it was chosen by, which says both
+    /// which show and which computer is meant: one joined before is known by its key, wherever
+    /// it is now. Answers `opened { doc }`, or `shared_shows` when `workspace` has to say which.
+    /// While the show computer's operator is asked, `join_waiting` says so; the answer comes
+    /// once they have answered. App-scope.
     JoinShow {
         address: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<crate::CollabCode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<WorkspaceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        found: Option<crate::ShowTag>,
+    },
+    /// Gives up the `join_show` with the id `join`, asked on this connection: it is answered
+    /// `cancelled`, unless its show was opened already. Answers `ok` in any case. App-scope.
+    CancelJoin {
+        join: RequestId,
     },
     /// The computers whose shows this one has joined, the latest first: answers `hosts`.
     /// App-scope.
@@ -921,6 +994,10 @@ pub enum Request {
     ForgetHost {
         key: crate::CollabKey,
     },
+    /// The shows other computers announce on the local network: answers `found_shows` at once
+    /// with what is known by now. The engine looks for them for as long as this keeps being
+    /// asked, every second or so, and stops a few seconds after the last time. App-scope.
+    FindShows,
 }
 
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.
@@ -949,6 +1026,10 @@ pub const MAX_DROP_OUTS: u32 = 10_000;
 /// Most buckets one `waveform` request may ask for: more than any screen is wide.
 pub const MAX_WAVEFORM_BUCKETS: u32 = 8192;
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -968,7 +1049,7 @@ pub enum HotkeyPhase {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Standby {
     /// At most [`MAX_STANDBY_LISTS`]; a list not named stands at its first cue.
-    pub playheads: Vec<PlayheadEntry>,
+    pub playheads: Vec<StandbyHead>,
     /// The list a console's GO acts on, whatever became of its cue. Absent: the main list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_list: Option<CueListId>,
@@ -976,6 +1057,13 @@ pub struct Standby {
     /// came since did not start, and the operator is told. Absent: nobody is told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_heard_ms: Option<i64>,
+}
+
+/// Where a list stood ([`Standby`]). `cue` `None`: past the end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandbyHead {
+    pub list: CueListId,
+    pub cue: Option<CueId>,
 }
 
 /// Most lists a [`Standby`] names: far above any real show, and well inside
@@ -1101,6 +1189,27 @@ impl ClientMessage {
                 })
             }
             Self::Request {
+                request: Request::SetSelection { cues },
+                ..
+            } if cues.len() > super::MAX_SHOWN_SELECTION
+                || cues.iter().collect::<std::collections::HashSet<_>>().len() != cues.len() =>
+            {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.cues",
+                })
+            }
+            Self::Request {
+                request: Request::CueStill { have, from, .. },
+                ..
+            } if have.as_deref().is_some_and(|id| !crate::is_still_id(id))
+                || *from as usize >= crate::MAX_STILL_BYTES
+                || !(*from as usize).is_multiple_of(crate::STILL_PIECE_BYTES) =>
+            {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.from",
+                })
+            }
+            Self::Request {
                 request: Request::JoinShow { address, .. },
                 ..
             } if crate::CollabAddress::parse(address).is_none() => Err(ProtocolError::OutOfRange {
@@ -1109,7 +1218,17 @@ impl ClientMessage {
             Self::Request {
                 request: Request::SetGuestRights { rights, .. },
                 ..
-            } if !rights.is_consistent() => Err(ProtocolError::OutOfRange {
+            } if !rights.is_possible() => Err(ProtocolError::OutOfRange {
+                field: "request.rights",
+            }),
+            Self::Request {
+                request:
+                    Request::AnswerGuest {
+                        rights: Some(rights),
+                        ..
+                    },
+                ..
+            } if !rights.view => Err(ProtocolError::OutOfRange {
                 field: "request.rights",
             }),
             #[cfg(feature = "test-support")]

@@ -29,6 +29,7 @@ use crate::client::{Doc, DocKey};
 use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Button};
 use crate::ui::files::{self, Wanted};
+use crate::ui::stand_back::Asks;
 use crate::ui::window::{Do, View};
 use crate::ui::{App, Purpose};
 
@@ -60,7 +61,14 @@ pub enum Job {
 }
 
 pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
-    let import = Button::new(words::IMPORT).show(ui);
+    // A settings file holds devices, displays and passcodes: in another computer's show it is
+    // for that computer.
+    let ours = !view.doc.is_remote();
+    let button = |ui: &mut Ui, title| {
+        ui.add_enabled_ui(ours, |ui| Button::new(title).show(ui))
+            .inner
+    };
+    let import = button(ui, words::IMPORT);
     if view.doc.show_mode() {
         if import.clicked() {
             view.win.settings.say(words::IMPORT_SHOW_MODE.to_owned());
@@ -72,7 +80,7 @@ pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
         });
     }
     import.on_hover_text(words::IMPORT_TIP);
-    let export = Button::new(words::EXPORT).show(ui);
+    let export = button(ui, words::EXPORT);
     if export.clicked() {
         // Allowed in Show Mode: it changes nothing.
         view.out.push(Do::With(Box::new(export_from)));
@@ -496,7 +504,7 @@ fn said(ui: &Ui, rect: Rect, text: &str) {
 /// ticked at first. While it is up the window behind it takes no clicks.
 pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     // Under the sheet: a click anywhere else in the window does nothing.
-    crate::ui::spoken::blocker(ui, "import sheet blocker", whole);
+    crate::ui::spoken::blocker(ui, Asks::Import, whole);
     let look = view.look;
     let Some(mut import) = view.win.settings.import.take() else {
         return;

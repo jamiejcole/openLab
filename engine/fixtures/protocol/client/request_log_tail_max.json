@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 63,
+  "id": 64,
   "request": {
     "type": "log_tail",
     "max": 50

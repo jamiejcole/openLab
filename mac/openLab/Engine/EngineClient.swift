@@ -94,6 +94,8 @@ final class EngineClient: ObservableObject {
     @Published private(set) var state: ConnectionState = .idle
     /// `error` messages and non-result refusals, for the UI to show. Never fatal.
     let engineErrors = PassthroughSubject<ErrorBody, Never>()
+    /// A `joinShow` sent here waits until the operator of `host` answers.
+    let joinWaits = PassthroughSubject<(join: UInt64, host: String), Never>()
     weak var delegate: EngineClientDelegate?
 
     private let transport: EngineTransport
@@ -491,6 +493,7 @@ final class EngineClient: ObservableObject {
         case .waveformPartial(let p):
             // Only for a request still waiting; one that came after its result is dropped.
             partials[p.id]?(p)
+        case .joinWaiting(let join, let host): joinWaits.send((join: join, host: host))
         case .unknown(let type):
             engineLog.notice("ignoring unknown server message type \(type, privacy: .public)")
         case .closed(let doc):
@@ -535,6 +538,10 @@ extension ClientMessage {
                 return false
             // The engine reaches for another computer, and says itself when that takes too long.
             case .joinShow: return false
+            // The show computer reads a folder, and says itself when its disk does not answer.
+            case .listShowFiles: return false
+            // It may have to make the picture first, others' before it.
+            case .cueStill: return false
             case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
@@ -546,7 +553,8 @@ extension ClientMessage {
                 .setRouteDisplay,
                 .setStageMonitor, .setRouteGuides, .setRegionGrids, .setGridShade, .setGridBlends, .sequenceSpan,
                 .snapshot, .copyMedia,
-                .collaboration, .setSharing, .setGuestRights, .forgetGuest, .listHosts, .forgetHost:
+                .collaboration, .setSharing, .setGuestRights, .forgetGuest, .listHosts, .forgetHost,
+                .findShows, .setAskFirst, .answerGuest, .cancelJoin, .setSelection:
                 return true
             #if DEBUG
                 // A stepped engine waits for its background work (up to 30 s) before it answers these.

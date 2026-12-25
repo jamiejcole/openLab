@@ -395,18 +395,30 @@ fn a_preview_leaves_out_a_cue_edited_during_the_walk() {
     );
     entered.recv_timeout(HANG).unwrap();
     let cid = r.s.request_id();
-    r.s.send(ClientMessage::Command {
-        id: cid,
-        command: Box::new(Command::SetCueProperty {
-            id: id(2),
-            property: CueProperty::Media {
-                value: Some(openlab_core::MediaRef::new(
-                    r.lib.join("other.wav").to_string_lossy().into_owned(),
-                )),
-            },
-        }),
-        coalesce: None,
+    let (tx, mut edit) = reply_channel();
+    // Not `send`: it waits for the document worker, which is held here.
+    r.s.deliver(Inbox::Client {
+        message: ClientMessage::Command {
+            id: cid,
+            command: Box::new(Command::SetCueProperty {
+                id: id(2),
+                property: CueProperty::Media {
+                    value: Some(openlab_core::MediaRef::new(
+                        r.lib.join("other.wav").to_string_lossy().into_owned(),
+                    )),
+                },
+            }),
+            coalesce: None,
+        },
+        reply: tx,
     });
+    assert!(matches!(
+        edit.try_recv().unwrap(),
+        ServerMessage::Result {
+            outcome: Outcome::Ok(_),
+            ..
+        }
+    ));
     release.send(()).unwrap();
     let answer = tick_until_answer(&mut r, &mut rx);
     let listed = matches(std::slice::from_ref(&answer));
@@ -765,7 +777,10 @@ fn a_relinked_cue_gets_its_new_files_lengths() {
         audio_track: None,
     };
     assert_eq!(told, vec![expected.clone()]);
-    assert_eq!(r.s.control().snapshot().media_durations, vec![expected]);
+    assert_eq!(
+        r.s.control().snapshot().media_durations,
+        vec![expected.into()]
+    );
 }
 
 #[test]

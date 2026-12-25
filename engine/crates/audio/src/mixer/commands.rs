@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use rtrb::{Producer, PushError};
 
 use crate::gain::{Curve, Fade, sanitize_gain};
+use crate::guests::GUEST_VOICES;
 use crate::plan::{MAX_SLICES, Plays};
 
 use super::inserts::free_slots;
@@ -263,8 +264,8 @@ impl Mixer {
                 let Mixer { voices, outbox, .. } = self;
                 match voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
                     Some(v) if v.ringing.is_none() || effects.is_none() => {
+                        self.crowded |= effects.is_some();
                         v.take_effects(effects, t, dezip, outbox);
-                        self.crowded = true;
                     }
                     _ => {
                         if let Some(fx) = effects {
@@ -295,11 +296,17 @@ impl Mixer {
     /// are free for the next starts. The guests' tails make way for guests alone, and nobody else's.
     pub(super) fn make_way(&mut self, t: SampleTime) {
         for guest in [false, true] {
-            self.make_way_in(guest, t);
+            let part = if guest {
+                GUEST_VOICES
+            } else {
+                self.show_voices
+            };
+            self.make_way_in(guest, free_slots(part), t);
         }
     }
 
-    fn make_way_in(&mut self, guest: bool, t: SampleTime) {
+    /// [`Self::make_way`] in one part of the pool, until `wanted` of its slots are free.
+    pub(super) fn make_way_in(&mut self, guest: bool, wanted: usize, t: SampleTime) {
         let budget = self.outbox.shared.effects.budget(guest);
         // Those on outputs stay: they make way for none.
         let outputs = if guest { 0 } else { self.outputs_cost() };
@@ -322,7 +329,7 @@ impl Mixer {
             }
         }
         let fade = Fade::new(self.dezip, Curve::Linear);
-        while tails && (total > budget || free < free_slots(voices.len())) {
+        while tails && (total > budget || free < wanted) {
             let lasting = |v: &&mut Voice| v.ringing.is_some() && !v.gone_by(by);
             let oldest = voices.iter_mut().filter(lasting);
             let Some(v) = oldest.min_by_key(|v| v.ringing) else {

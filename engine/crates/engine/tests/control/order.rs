@@ -8,16 +8,19 @@
 
 //! Messages that arrive together leave the show as the same messages do one at a time, each with its
 //! ticks before the next, at the same time: through the device loop, from the app, OSC and MIDI, with
-//! edits and undo among them. A stop of everything is besides heard as it arrives, which changes
-//! nothing of what each tick finds; and a stop goes ahead of others' edits of cues that cannot change
-//! what it stops, so the cues' states and the playhead end the same.
+//! edits and undo among them. But a stop of everything has its turn first ([`in_turns`]), and what waits
+//! to start something is called off. Any other stop keeps its turn and calls nothing off: what it is for
+//! is silenced as it arrives, so the cues' states and the playhead end the same.
 
 use std::time::Duration;
 
 use crate::common::env;
 use crate::show::*;
 use crate::video_effects::{stage_id, text_cue};
-use openlab_core::protocol::{ClientMessage, Request, RequestId, ServerMessage, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, ErrorCode, Mover, Outcome, Request, RequestId, RuntimeChange, ServerMessage,
+    TransportAction,
+};
 use openlab_core::{
     ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueListId,
     CueProperty, CueState, FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand,
@@ -54,13 +57,13 @@ enum Msg {
     /// The guest's.
     Guest(TransportAction),
     Osc(TransportAction),
-    /// What follows arrives three ticks later.
-    Later,
+    /// A GO by who saw what stood by before the script, and made so many requests since: a guest, or the app.
+    Named(bool, u32),
     Undo,
     Redo,
 }
 use Msg::{
-    Delete, Do, Edit, Guest, Later, MayRun, Note, NoteOff, Osc, OscRename, Redo, Rename, ShowMode,
+    Delete, Do, Edit, Guest, MayRun, Named, Note, NoteOff, Osc, OscRename, Redo, Rename, ShowMode,
     Undo, Unmap,
 };
 
@@ -238,11 +241,13 @@ fn stands(ws: &Workspace, cue: CueId) -> Stands {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sent {
     Together,
+    /// Together, and one call of the cue engine does next to nothing: whatever is asked of it waits there.
+    Behind,
     /// Together, a stop of everything being heard in its turn alone.
     Unhushed,
     OneByOne,
 }
-use Sent::{OneByOne, Together, Unhushed};
+use Sent::{Behind, OneByOne, Together, Unhushed};
 
 /// The show after `script`, all together or each message once those before it have had two ticks.
 /// The mixer stands still, so time does.
@@ -270,6 +275,24 @@ fn perceived(
     how: Sent,
     moves: bool,
 ) -> (Left, Vec<Seen>, Vec<Block>) {
+    let ran = run(first, script, how, moves);
+    (ran.left, ran.seen, ran.blocks)
+}
+
+/// How a request was answered.
+type Answer = Result<(), ErrorCode>;
+
+struct Ran {
+    left: Left,
+    seen: Vec<Seen>,
+    blocks: Vec<Block>,
+    /// The app's and OSC's answers, and the guest's.
+    answers: (Vec<Answer>, Vec<Answer>),
+    /// Who moved the list's playhead, move by move.
+    movers: Vec<Option<Mover>>,
+}
+
+fn run(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> Ran {
     let ahead = first.len();
     let script = &[first, script].concat();
     let file = wav(&dc(48_000, 0.5));
@@ -297,7 +320,7 @@ fn perceived(
     let (ctl, mut mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
     let mut block = vec![0.0; BLOCK as usize * 2];
     let (inbox_tx, inbox) = crossbeam_channel::unbounded();
-    let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+    let (out_tx, mut out) = outbound_channel(OUTBOUND_CAPACITY);
     let offline = Backend::Offline;
     let control = Control::new(ws, ctl, offline, config, inbox_tx.clone(), out_tx).unwrap();
     let doc = control.doc_ids()[0];
@@ -328,7 +351,7 @@ fn perceived(
         workspace: None,
     });
     let mut desk: Option<(GuestLine, GuestFeed)> = None;
-    let send = |from: &Msg, desk: &Option<(GuestLine, GuestFeed)>| {
+    let send = |from: &Msg, desk: &Option<(GuestLine, GuestFeed)>, (cue, rev): Sight| {
         let id = RequestId(1);
         let request = |request| ClientMessage::Request { id, request };
         let rename = |n: u128| ClientMessage::Command {
@@ -344,6 +367,7 @@ fn perceived(
         let over_osc = |message| {
             let reply = reply.clone();
             let osc = Inbox::Osc {
+                judged: None,
                 doc,
                 message,
                 reply,
@@ -351,6 +375,20 @@ fn perceived(
             inbox_tx.send(osc).unwrap();
         };
         let message = match from {
+            Named(guest, pending) => {
+                let action = TransportAction::GoSeen {
+                    list: list_id(),
+                    cue,
+                    rev,
+                    pending: *pending,
+                    audition: false,
+                };
+                let message = ClientMessage::Transport { id, action };
+                if *guest {
+                    return desk.as_ref().unwrap().0.send(message, Some(0)).unwrap();
+                }
+                message
+            }
             Guest(action) => {
                 let (line, _) = desk.as_ref().unwrap();
                 let action = action.clone();
@@ -374,7 +412,7 @@ fn perceived(
             ShowMode(on) => request(Request::SetShowMode { on: *on }),
             MayRun(may) => request(Request::SetGuestRights {
                 key: guest(),
-                rights: rights(*may),
+                rights: rights(*may).into(),
             }),
             Note(note) => return assert!(midi.receive("Keys", &[0x90, *note, 127])),
             NoteOff(note) => return assert!(midi.receive("Keys", &[0x80, *note, 0])),
@@ -396,7 +434,6 @@ fn perceived(
                 }),
                 coalesce: None,
             },
-            Later => return,
             Undo => ClientMessage::Undo { id },
             Redo => ClientMessage::Redo { id },
         };
@@ -408,14 +445,17 @@ fn perceived(
             })
             .unwrap();
     };
-    let unanswered = |msg: &&Msg| matches!(msg, Note(_) | NoteOff(_) | Later);
+    let unanswered = |msg: &&Msg| matches!(msg, Note(_) | NoteOff(_));
     // Five messages a wake.
     let mut ms = 0;
     let clock = || {
         ms += 1;
         Duration::from_millis(ms)
     };
-    let (mut sent, mut answered, mut quiet, mut since) = (None, 0, 0, 0);
+    let (mut sent, mut quiet) = (None, 0);
+    let mut answers = (Vec::new(), Vec::new());
+    let mut movers = Vec::new();
+    let mut sight = None;
     let mut left = None;
     let mut seen = Vec::new();
     let mut blocks_seen = Vec::new();
@@ -423,14 +463,20 @@ fn perceived(
     let mut blocks = 0;
     runner::run_clocked(control, &inbox, clock, |c, _| {
         while let Ok(m) = replies.try_recv() {
-            answered += usize::from(matches!(m, ServerMessage::Result { .. }));
+            answers.0.extend(answer(&m));
         }
-        if let Ok(JoinAnswer::Joined(line, feed)) = joins.try_recv() {
+        while let Ok(news) = out.try_recv() {
+            movers.extend(moves_of(&news.message));
+        }
+        if how == Behind {
+            c.set_call_work(1);
+        }
+        if let Ok(JoinAnswer::Joined(line, feed)) = joins.answer.try_recv() {
             desk = Some((line, feed));
         }
         while let Some(out) = desk.as_mut().and_then(|(_, feed)| feed.try_next()) {
             if let GuestOutput::Message(m) = out {
-                answered += usize::from(matches!(*m, ServerMessage::Result { .. }));
+                answers.1.extend(answer(&m));
             }
         }
         let ready = desk.is_some()
@@ -438,6 +484,7 @@ fn perceived(
             && c.midi_listed().is_some()
             && c.probes_pending() == 0
             && c.preloads_pending() == 0;
+        let hushes_left = c.hushes_left();
         let ws = c.workspace();
         let there = |n: &u128| ws.find_cue(id(*n)).is_some();
         let state = |n: u128| (id(n), c.engine().state(id(n)));
@@ -466,44 +513,159 @@ fn perceived(
             return;
         };
         let due = script[..done].iter().filter(|m| !unanswered(m)).count();
-        let idle = answered == due && !c.midi_input_waiting();
+        let idle = answers.0.len() + answers.1.len() == due && !c.midi_input_waiting();
         quiet = if idle { quiet + 1 } else { 0 };
         // A panic's fade is over at the end.
         let rests = if done == script.len() && moves { 30 } else { 2 };
-        since += 1;
-        let more = done > ahead && done < script.len() && how != OneByOne && since >= 3;
-        if (quiet < rests && !more) || left.is_some() {
+        if quiet < rests || left.is_some() {
             return;
         }
-        (quiet, since) = (0, 0);
+        quiet = 0;
         if done == script.len() {
             let playhead = c.engine().playhead(list_id());
             left = Some((cues, playhead.map(|cue| stands(ws, cue))));
+            assert!(!hushes_left, "a stop still silences: {script:?}");
             inbox_tx.send(Inbox::Shutdown).unwrap();
             return;
         }
         let end = match how {
-            Together | Unhushed if done >= ahead => {
-                let later = script[done..].iter().position(|m| matches!(m, Later));
-                later.map_or(script.len(), |k| done + k + 1)
-            }
+            Together | Behind | Unhushed if done >= ahead => script.len(),
             _ => done + 1,
         };
-        script[done..end].iter().for_each(|m| send(m, &desk));
+        let seen = *sight.get_or_insert_with(|| c.engine().head(list_id()).unwrap());
+        script[done..end].iter().for_each(|m| send(m, &desk, seen));
         sent = Some(end);
     });
-    (left.unwrap(), seen, blocks_seen)
+    Ran {
+        left: left.unwrap(),
+        seen,
+        blocks: blocks_seen,
+        answers,
+        movers,
+    }
+}
+
+/// What a screen shows standing by, and the change that put it there.
+type Sight = (Option<CueId>, u64);
+
+fn answer(message: &ServerMessage) -> Option<Answer> {
+    match message {
+        ServerMessage::Result { outcome, .. } => Some(match outcome {
+            Outcome::Ok(_) => Ok(()),
+            Outcome::Error(why) => Err(why.code),
+        }),
+        _ => None,
+    }
+}
+
+fn moves_of(message: &ServerMessage) -> Vec<Option<Mover>> {
+    let ServerMessage::Runtime { changes, .. } = message else {
+        return vec![];
+    };
+    let by = |change: &RuntimeChange| match change {
+        RuntimeChange::Playhead { by, .. } => Some(*by),
+        _ => None,
+    };
+    changes.iter().filter_map(by).collect()
+}
+
+/// A GO says what its operator saw, and is judged once all before it was done, however far the engine is
+/// behind: it starts that cue or none. So is every step, and a delete takes no cue from a GO before it.
+#[test]
+fn a_named_go_behind_others_starts_its_cue_or_none() {
+    let host = |pending| Named(false, pending);
+    let cases = [
+        vec![go(), Named(true, 0)],
+        vec![go(), host(0)],
+        vec![playhead(3), Named(true, 0)],
+        vec![next(), Named(true, 0)],
+        vec![host(0), Delete(1)],
+        vec![host(0), Osc(go_action())],
+        vec![Osc(go_action()), Osc(go_action()), next()],
+        // Two quick ones of one operator: the second starts what the first left standing by.
+        vec![host(0), host(1)],
+        vec![host(0), host(1), host(2)],
+        vec![next(), host(1), playhead(5), host(3)],
+    ];
+    for script in cases {
+        let [idle, behind, together] =
+            [OneByOne, Behind, Together].map(|how| run(&[], &script, how, false));
+        for ran in [behind, together] {
+            assert_eq!(ran.left, idle.left, "{script:?}");
+            assert_eq!(ran.answers, idle.answers, "{script:?}");
+            // Who moved the playhead is told as when nothing waits.
+            assert_eq!(ran.movers, idle.movers, "{script:?}");
+        }
+        assert!(
+            idle.movers.contains(&Some(Mover::You)),
+            "{script:?} {:?}",
+            idle.movers
+        );
+    }
+    let two = run(&[], &[host(0), host(1)], Behind, false);
+    assert_eq!(two.answers.0, [Ok(()), Ok(())]);
+    let refused = run(&[], &[go(), Named(true, 0)], Behind, false);
+    assert_eq!(refused.answers.1, [Err(ErrorCode::AlreadyStarted)]);
+}
+
+fn go_action() -> TransportAction {
+    TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    }
+}
+
+/// The action of a message that is one.
+fn action_of(msg: &Msg) -> Option<&TransportAction> {
+    match msg {
+        Do(action) | Osc(action) | Guest(action) => Some(action),
+        _ => None,
+    }
+}
+
+/// Whether `msg` stops everything in the show as it is before any of the script.
+fn stops_all(msg: &Msg) -> bool {
+    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    let stops = |action| matches!(action, &(Panic | StopAll | HardStopAll | ResetAll));
+    matches!(msg, Note(PANIC)) || action_of(msg).is_some_and(stops)
+}
+
+/// Whether nothing is left to do of `msg` once everything was stopped, reset or not.
+fn is_called_off(msg: &Msg, reset: bool) -> bool {
+    use TransportAction::{PlayheadNext, Reset, SetPlayhead};
+    match msg {
+        Note(NEXT) => reset,
+        Note(_) | NoteOff(_) => true,
+        msg => action_of(msg).is_some_and(|action| match action {
+            PlayheadNext { .. } | SetPlayhead { .. } => reset,
+            Reset { .. } => false,
+            _ => true,
+        }),
+    }
+}
+
+/// `script` in the order in which its messages have their turn when they come together: the stops of
+/// everything, then the rest without what those behind it call off.
+fn in_turns(script: &[Msg]) -> Vec<Msg> {
+    let reset = |m: &Msg| matches!(action_of(m), Some(TransportAction::ResetAll));
+    let stops = script.iter().filter(|m| stops_all(m));
+    let rest = (script.iter().enumerate()).filter(|(at, msg)| {
+        let mut behind = script[*at..].iter().filter(|m| stops_all(m));
+        let last = behind.clone().next().is_some();
+        !stops_all(msg) && !(last && is_called_off(msg, behind.any(reset)))
+    });
+    let rest = rest.map(|(_, msg)| msg);
+    stops.chain(rest).cloned().collect()
 }
 
 #[track_caller]
 fn assert_same(script: &[Msg]) -> Left {
     let left = after(script, Together);
-    assert_eq!(left, after(script, OneByOne), "{script:?}");
+    assert_eq!(left, after(&in_turns(script), OneByOne), "{script:?}");
     left
 }
 
-/// A stop never makes what came before it not to have been: the cases a design that let stops go ahead
-/// got wrong, each as one after another leaves them.
+/// Each case as one after another leaves it, but for what a stop of everything calls off.
 #[test]
 fn what_comes_together_is_done_one_after_another() {
     let state = |left: &Left, n: u128| left.0.iter().find(|(cue, _)| *cue == id(n)).map(|c| c.1);
@@ -521,8 +683,10 @@ fn what_comes_together_is_done_one_after_another() {
     let left = assert_same(&[go(), stop(1)]);
     assert_eq!((state(&left, 1), state(&left, 2)), (idle, runs));
     for (end, script) in [
-        (3, vec![go(), Note(PANIC)]),
-        (4, vec![go(), go(), stop_all()]),
+        (1, vec![go(), Note(PANIC)]),
+        (1, vec![go(), go(), stop_all()]),
+        (3, vec![stop_all(), go()]),
+        (2, vec![next(), go(), stop_all()]),
         (3, vec![next(), Note(NEXT), reset(), go()]),
     ] {
         assert_eq!(
@@ -550,25 +714,53 @@ fn what_comes_together_is_done_one_after_another() {
     assert_eq!((state(&left, 51), state(&left, 52)), (idle, idle));
 }
 
-/// What a stop of everything takes the sound of is there for the messages before it: the list's second
-/// trigger stops the cue that runs, and the GO that ends an entered group goes on past it.
+/// A stop of everything, wherever it comes from, is carried out in the next turn of the loop, whatever
+/// waits before it: a GO or a start behind edits never sounds and moves no playhead, and a GO sent
+/// after the stop plays.
 #[test]
-fn the_messages_before_a_stop_find_what_it_will_stop() {
-    let stop_all = Do(TransportAction::StopAll);
-    for (first, script, stands_by) in [
-        (start(4), vec![start_list(), stop_all.clone()], 1),
-        (start(20), vec![playhead(22), go(), stop_all.clone()], 31),
-    ] {
-        for how in [OneByOne, Unhushed, Together] {
-            let ((cues, playhead), _) = play(std::slice::from_ref(&first), &script, how, true);
-            assert_eq!(
-                playhead,
-                Some(Stands::On(id(stands_by))),
-                "{script:?} {how:?}"
-            );
-            assert!(cues.iter().all(|c| c.1 == CueState::Idle), "{cues:?}");
-        }
+fn a_stop_of_everything_passes_all_that_waits_and_calls_off_the_starts() {
+    let actions = [
+        TransportAction::Panic,
+        TransportAction::StopAll,
+        TransportAction::HardStopAll,
+        TransportAction::ResetAll,
+    ];
+    let mut stops: Vec<Msg> = actions.iter().cloned().map(Do).collect();
+    stops.extend(actions.iter().cloned().map(Osc));
+    stops.extend(actions[..3].iter().cloned().map(Guest));
+    stops.push(Note(PANIC));
+    let edits = vec![Rename(5); 500];
+    // From another list, so that a sound that was not called off would be heard.
+    let before = [
+        go(),
+        start(41),
+        start_list(),
+        Note(1),
+        Undo,
+        Edit(Box::new(move_of(31))),
+    ];
+    for stop in stops {
+        let fades = matches!(stop, Note(_)) || action_of(&stop) == Some(&actions[0]);
+        let waiting = [&edits[..], &before, std::slice::from_ref(&stop)].concat();
+        let (left, levels) = heard(&[start(1), start(51)], &waiting);
+        assert!(levels[0] > 0.9, "{stop:?} {levels:?}");
+        let quieter = levels.windows(2).position(|w| w[1] < w[0]).unwrap();
+        assert!(quieter < 3, "{stop:?} {quieter}");
+        let rises = levels.windows(2).position(|w| w[1] > w[0] + 1e-6);
+        assert_eq!(rises, None, "{stop:?} {levels:?}");
+        assert!(fades || levels[4..].iter().all(|x| *x == 0.0), "{stop:?}");
+        assert!(left.0.iter().all(|c| c.1 == CueState::Idle), "{left:?}");
+        assert_eq!(left.1, Some(Stands::On(id(1))), "{stop:?}");
+        let (left, levels) = heard(&[start(51)], &[&waiting[..], &[go()]].concat());
+        assert!(*levels.last().unwrap() > 0.4, "{stop:?} {levels:?}");
+        assert!(left.0.contains(&(id(1), CueState::Running)), "{stop:?}");
     }
+}
+
+/// Moves cue `n` to the end of its list: no stop but one of everything passes it.
+fn move_of(n: u128) -> Command {
+    let id = id(n);
+    Command::MoveCue { id, index: 8 }
 }
 
 fn heard(first: &[Msg], script: &[Msg]) -> (Left, Vec<f32>) {
@@ -627,11 +819,11 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
             assert_eq!(rises, None, "{stop_all:?} {touch:?} {levels:?}");
             assert!(left.0.iter().all(|c| c.1 != CueState::Running));
         }
-        // Started anew: it is another run.
+        // Started anew: called off.
         let touch = [stop(1), start(1)];
         let (_, levels) = heard(&first, &script(&touch, stop_all));
-        let again = levels.iter().rposition(|x| *x > 0.4).unwrap();
-        assert!((190..=205).contains(&again), "{stop_all:?} {again}");
+        let rises = levels.windows(2).position(|w| w[1] > w[0] + 1e-6);
+        assert_eq!(rises, None, "{stop_all:?} {levels:?}");
     }
     // An audition's too.
     let audition = Do(TransportAction::Start {
@@ -649,160 +841,162 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
     assert!(levels[4..].iter().all(|x| *x == 0.0), "{levels:?}");
 }
 
-/// A stop is allowed or refused in its turn. One that a message before it has refused stops nothing,
-/// and is not heard either.
+/// A stop goes by what is allowed as it is carried out: what waits before it and would refuse it has not
+/// happened yet, and one refused already stops nothing and calls nothing off.
 #[test]
-fn a_stop_refused_in_its_turn_is_never_heard() {
+fn a_stop_of_everything_is_allowed_by_the_show_as_it_is() {
     let first = [start(1), start(4)];
     let stop_all = || Guest(TransportAction::StopAll);
-    for script in [
-        [Unmap, Note(PANIC)],
-        [ShowMode(true), stop_all()],
-        [MayRun(false), stop_all()],
+    for (refusal, stop) in [
+        (Unmap, Note(PANIC)),
+        (ShowMode(true), stop_all()),
+        (MayRun(false), stop_all()),
     ] {
-        let (left, levels) = heard(&first, &script);
-        for n in [1, 4] {
-            assert!(left.0.contains(&(id(n), CueState::Running)), "{script:?}");
+        let (left, _) = heard(&first, &[refusal.clone(), stop.clone()]);
+        assert!(left.0.iter().all(|c| c.1 == CueState::Idle), "{refusal:?}");
+        let first = [&first[..], std::slice::from_ref(&refusal)].concat();
+        let (left, levels) = heard(&first, &[start(5), stop]);
+        for n in [1, 4, 5] {
+            assert!(left.0.contains(&(id(n), CueState::Running)), "{refusal:?}");
         }
-        assert!(levels.iter().all(|x| *x == 0.5), "{script:?} {levels:?}");
-    }
-    // Whoever may yet be refused is heard in its turn.
-    for stop in [Note(PANIC), stop_all(), Osc(TransportAction::StopAll)] {
-        let script = [&vec![next(); 1000][..], std::slice::from_ref(&stop)].concat();
-        let (_, levels) = heard(&first, &script);
-        assert!(
-            levels[..190].iter().all(|x| *x == 0.5),
-            "{stop:?} {levels:?}"
-        );
-        assert!(
-            levels[210..].iter().all(|x| *x < 0.5),
-            "{stop:?} {levels:?}"
-        );
+        assert!(levels.iter().all(|x| *x == 0.5), "{refusal:?} {levels:?}");
     }
 }
 
-/// A second stop that comes while the first waits is heard at once too, by what has started since.
+/// A stop of cues has its turn as every message has: what was sent before it happens, a start of the very
+/// cue it stops too, and one sent after it stays. But what of them sounds as it arrives, from the app or
+/// over OSC, is silent at once, whatever waits before it.
 #[test]
-fn a_second_stop_silences_what_started_since_the_first() {
-    let stop_all = Do(TransportAction::StopAll);
-    let backlog = vec![next(); 1000];
-    let script = [
-        &[start(1)],
-        &backlog[..],
-        &[stop_all.clone(), Later, stop_all],
-    ]
-    .concat();
-    let (_, levels) = heard(&[start(4)], &script);
-    assert!(levels[..3].contains(&0.5), "{levels:?}");
-    assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
-}
+fn a_stop_of_a_cue_is_heard_as_it_arrives_and_calls_nothing_off() {
+    let state = |left: &Left, n: u128| left.0.iter().find(|(cue, _)| *cue == id(n)).map(|c| c.1);
+    let (runs, idle) = (Some(CueState::Running), Some(CueState::Idle));
+    // Cue 42 stops what 41 started, though it is stopped itself right after.
+    let left = assert_same(&[start(41), start(42), Osc(stop_of(0, id(42)))]);
+    assert_eq!((state(&left, 51), state(&left, 52)), (idle, idle));
+    let left = assert_same(&[start(4), Osc(stop_of(0, id(4))), start(4)]);
+    assert_eq!(state(&left, 4), runs);
 
-/// A stop from OSC, MIDI or a guest does not wait for the edits of cues of another sender; it waits
-/// for anything else, and for its own sender's.
-#[test]
-fn a_stop_goes_ahead_of_others_edits() {
-    let osc_stop = Osc(TransportAction::Stop {
-        cue: id(1),
-        fade_out: None,
-    });
-    let osc = |action| Osc(action);
-    let edits = |edit: Msg| vec![edit; 500];
-    let silent_from = |script: Vec<Msg>| {
-        let (_, levels) = heard(&[start(1)], &script);
-        levels.iter().position(|x| *x < 0.4).unwrap()
-    };
-    let behind = |mut before: Vec<Msg>, stop: &Msg| {
-        before.push(stop.clone());
-        silent_from(before)
-    };
-    let others = [
-        osc_stop.clone(),
-        osc(TransportAction::StopAll),
-        osc(TransportAction::HardStopAll),
-        osc(TransportAction::Panic),
-        osc(TransportAction::PauseAll),
-        Guest(TransportAction::StopAll),
-        Guest(TransportAction::Panic),
-        Note(PANIC),
-    ];
     // Five messages a wake, so in its turn it comes some 100 blocks on.
-    for stop in &others {
-        let at = behind(edits(Rename(4)), stop);
-        assert!(at < 10, "{stop:?} {at}");
+    let edits = vec![Edit(Box::new(move_of(31))); 500];
+    let plain = |fade_out| TransportAction::Stop {
+        cue: id(1),
+        fade_out,
+    };
+    let fade = plain(Some(openlab_core::FadeSpec {
+        duration: 0.1,
+        curve: openlab_core::FadeCurve::Linear,
+    }));
+    let batch = TransportAction::Batch {
+        actions: vec![stop_of(0, id(4)), plain(None)],
+    };
+    for action in [
+        plain(None),
+        stop_of(0, id(1)),
+        stop_of(3, id(1)),
+        batch,
+        fade,
+    ] {
+        for stop in [Do(action.clone()), Osc(action)] {
+            let script = [&[go()], &edits[..], std::slice::from_ref(&stop)].concat();
+            let (left, levels) = heard(&[start(1)], &script);
+            assert!(levels[0] > 0.4, "{stop:?} {levels:?}");
+            let quieter = levels.windows(2).position(|w| w[1] < w[0]).unwrap();
+            assert!(quieter < 10, "{stop:?} {quieter}");
+            let rises = levels.windows(2).position(|w| w[1] > w[0] + 1e-6);
+            assert_eq!(rises, None, "{stop:?} {levels:?}");
+            assert_eq!(state(&left, 1), idle, "{stop:?}");
+        }
     }
-    // So does one of a sound that an auditioned Start aimed at a list started there.
+    // An auditioned one too.
     let audition = Do(TransportAction::Start {
         cue: id(41),
         audition: true,
     });
-    let stop = osc(TransportAction::HardStop { cue: id(51) });
-    let (_, levels) = heard(&[audition], &[edits(Rename(4)), vec![stop]].concat());
+    let stop = Osc(TransportAction::HardStop { cue: id(51) });
+    let (_, levels) = heard(&[audition], &[&edits[..], &[stop]].concat());
     assert!(levels[0] > 0.4, "it sounds: {levels:?}");
     let at = levels.iter().position(|x| *x < 0.4).unwrap();
     assert!(at < 10, "auditioned: {at}");
-    let pause_all = Do(TransportAction::PauseAll);
-    let at = behind(edits(OscRename(4)), &pause_all);
-    assert!(at < 10, "{at}");
-    for (before, stop) in [
-        (edits(Rename(4)), &pause_all),
-        (edits(OscRename(4)), &osc_stop),
-        ([edits(Rename(4)), vec![OscRename(4)]].concat(), &osc_stop),
-        (edits(Rename(4)), &osc(TransportAction::ResetAll)),
-        ([edits(Rename(4)), vec![next()]].concat(), &osc_stop),
-        ([edits(Rename(4)), vec![Undo]].concat(), &osc_stop),
-        ([edits(Rename(4)), vec![resume(4)]].concat(), &Note(PANIC)),
-    ] {
-        let last = before.last().cloned();
-        let at = behind(before, stop);
-        assert!((90..115).contains(&at), "{last:?} {stop:?} {at}");
-    }
-    // Moved into a group, or out of it, before the group is stopped: the stop reaches it, or not.
-    let to = |parent| Position {
-        list: list_id(),
-        parent,
-        index: 0,
-    };
-    let moves = |parent| {
+}
+
+/// A stop behind an edit that may change what it stops is heard in its turn: a cue it does not reach by
+/// then plays on as loud as it was, one that is still there is stopped, and one it reaches only then too.
+#[test]
+fn a_cue_a_stop_may_not_reach_in_its_turn_is_not_silenced_before_it() {
+    let moved = |n, parent| {
         Edit(Box::new(Command::ReparentCue {
-            id: id(1),
-            to: to(parent),
+            id: id(n),
+            to: Position {
+                list: list_id(),
+                parent,
+                index: 0,
+            },
         }))
     };
-    for stop in [
-        TransportAction::HardStop { cue: id(10) },
-        TransportAction::Stop {
-            cue: id(10),
-            fade_out: None,
-        },
-        TransportAction::Pause { cue: id(10) },
-    ] {
-        let script = [moves(Some(id(10))), Osc(stop.clone())];
-        let (left, _) = heard(&[start(1)], &script);
+    let to = |parent| moved(1, parent);
+    let edits = vec![Edit(Box::new(move_of(31))); 500];
+    let fade = TransportAction::Stop {
+        cue: id(10),
+        fade_out: Some(openlab_core::FadeSpec {
+            duration: 0.05,
+            curve: openlab_core::FadeCurve::Linear,
+        }),
+    };
+    for action in [stop_of(0, id(10)), stop_of(4, id(10)), fade] {
+        let stop = Osc(action);
+        let first = [to(Some(id(10))), start(1)];
+        let out = [&edits[..], &[to(None), stop.clone()]].concat();
+        let (left, levels) = heard(&first, &out);
+        assert!(levels.iter().all(|x| *x == levels[0]), "{levels:?}");
+        assert!(left.0.contains(&(id(1), CueState::Running)), "{left:?}");
+        // An undo that turns out to be of something else.
+        let undo = [&edits[..], &[Rename(5), Undo, stop.clone()]].concat();
+        let (left, levels) = heard(&first, &undo);
+        assert!(levels[80] > 0.4, "{stop:?} {levels:?}");
         assert!(!left.0.contains(&(id(1), CueState::Running)), "{stop:?}");
-        assert_same(&[start(1), moves(Some(id(10))), Osc(stop.clone())]);
-        let out = [
-            start(1),
-            moves(Some(id(10))),
-            moves(None),
-            Osc(stop.clone()),
-        ];
-        let left = assert_same(&out);
-        assert!(left.0.contains(&(id(1), CueState::Running)), "{stop:?}");
-        // All else is passed by a stop of everything alone.
-        let before = [edits(Rename(4)), vec![moves(Some(id(10)))]].concat();
-        let at = behind(before.clone(), &Osc(TransportAction::StopAll));
-        assert!(at < 10, "{at}");
-        let at = behind(before, &Osc(stop));
-        assert!((90..115).contains(&at), "{at}");
+        let into = [&edits[..], &[to(Some(id(10))), stop.clone()]].concat();
+        let (left, levels) = heard(&[start(1)], &into);
+        assert!(levels[80] > 0.4, "{stop:?} {levels:?}");
+        assert!(!left.0.contains(&(id(1), CueState::Running)), "{stop:?}");
     }
-    // It passes no stop: the second Escape cuts what the first fades, and each has one answer.
-    let fade = [
-        edits(Rename(4)),
-        vec![Note(PANIC), osc(TransportAction::Panic)],
+    // A picture too.
+    let first = [moved(40, Some(id(10))), start(40)];
+    let script = [&edits[..], &[moved(40, None), Osc(stop_of(0, id(10)))]].concat();
+    let (_, _, blocks) = perceived(&first, &script, Together, true);
+    assert!(blocks[50..].iter().all(|b| b.1.contains(&id(40))));
+}
+
+/// Of a cue that is started again and again before its stop nothing is heard once the stop has arrived, and
+/// of one in the same breath with its start both are done.
+#[test]
+fn a_cue_started_behind_the_arrival_of_its_stop_stays_silent() {
+    let edits = vec![Rename(5); 250];
+    let hard = stop_of(0, id(1));
+    let waiting = [
+        &edits[..],
+        &[start(1)],
+        &edits,
+        &[start(1), Osc(hard.clone())],
     ]
     .concat();
-    let (_, levels) = heard(&[start(1)], &fade);
-    assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
+    for first in [vec![], vec![start(1)]] {
+        let (left, levels) = heard(&first, &waiting);
+        assert!(levels[5..].iter().all(|x| *x == 0.0), "{levels:?}");
+        assert!(left.0.contains(&(id(1), CueState::Idle)));
+    }
+    // What a batch starts after its stop is heard.
+    let again = TransportAction::Batch {
+        actions: vec![
+            hard,
+            TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            },
+        ],
+    };
+    let (left, levels) = heard(&[start(1)], &[&edits[..], &[Osc(again)]].concat());
+    assert!(*levels.last().unwrap() > 0.4, "{levels:?}");
+    assert!(left.0.contains(&(id(1), CueState::Running)));
 }
 
 fn stop_of(kind: u8, cue: CueId) -> TransportAction {
@@ -816,7 +1010,7 @@ fn stop_of(kind: u8, cue: CueId) -> TransportAction {
     }
 }
 
-/// Every stop that may go ahead of the app's edits.
+/// The stops of others than the app.
 fn others_stop() -> impl Strategy<Value = Msg> {
     let all = || {
         prop::sample::select(vec![
@@ -994,7 +1188,6 @@ fn messages() -> impl Strategy<Value = Msg> {
         2 => Just(Undo),
         1 => Just(Redo),
         1 => Just(Unmap),
-        2 => Just(Later),
         1 => any::<bool>().prop_map(ShowMode),
         1 => any::<bool>().prop_map(MayRun),
         2 => prop::sample::select(vec![TransportAction::Panic, TransportAction::StopAll]).prop_map(Guest),
@@ -1017,7 +1210,56 @@ proptest! {
     /// Cues run, the app edits cues and somebody else stops: what is stopped is what would be with each
     /// message in its turn.
     #[test]
-    fn a_stop_that_goes_ahead_stops_what_it_would_in_its_turn(
+    fn named_gos_behind_each_other_do_as_one_at_a_time(
+        kinds in prop::collection::vec((0..8u8, messages()), 1..15)
+    ) {
+        // The app's requests before each GO.
+        let mut asked = 0;
+        let script: Vec<Msg> = (kinds.into_iter())
+            .filter_map(|(kind, other)| {
+                let msg = if kind < 4 { Named(false, asked) } else { other };
+                let guests = matches!(msg, Guest(_) | MayRun(_) | ShowMode(_));
+                asked += u32::from(matches!(msg, Do(_) | Named(..)));
+                (!stops_all(&msg) && !guests).then_some(msg)
+            })
+            .collect();
+        let of = |how| {
+            let ran = run(&[], &script, how, false);
+            (ran.left, ran.answers)
+        };
+        let idle = of(OneByOne);
+        prop_assert_eq!(&of(Together), &idle);
+        prop_assert_eq!(&of(Behind), &idle);
+    }
+
+    /// The app and a guest each press GO for the cue both see, then the app moves, steps, edits and deletes:
+    /// it is that cue that starts, or none.
+    #[test]
+    fn gos_of_two_people_start_no_cue_they_did_not_see(
+        mut script in prop::collection::vec(prop_oneof![
+            Just(next()),
+            prop::sample::select(&CUES[..]).prop_map(playhead),
+            prop::sample::select(&CUES[2..]).prop_map(Delete),
+            prop::sample::select(&CUES[..]).prop_map(Rename),
+        ], 0..8),
+        place in any::<prop::sample::Index>(),
+    ) {
+        script.insert(0, Named(false, 0));
+        script.insert(place.index(script.len() + 1), Named(true, 0));
+        let alone = run(&[], &[go()], OneByOne, false).left.0;
+        let runs = |left: &Left| -> Vec<_> {
+            let active = left.0.iter().filter(|c| c.1 != CueState::Idle && c.1 != CueState::Broken);
+            active.map(|c| c.0).collect()
+        };
+        let most: Vec<_> = runs(&(alone, None));
+        for how in [Together, Behind] {
+            let ran = run(&[], &script, how, false);
+            prop_assert!(runs(&ran.left).iter().all(|c| most.contains(c)), "{:?} {:?}", script, ran.left);
+        }
+    }
+
+    #[test]
+    fn a_stop_behind_edits_stops_what_it_would_in_its_turn(
         first in prop::collection::vec(prop::sample::select(&CUES[..]).prop_map(start), 1..5),
         blocks in prop::collection::vec(
             (prop::collection::vec(edits(), 1..4), others_stop()),
@@ -1030,15 +1272,15 @@ proptest! {
                 edits.chain([stop]).collect::<Vec<_>>()
             })
             .collect();
-        let left = |how| play(&first, &script, how, false).0;
-        prop_assert_eq!(left(Together), left(OneByOne));
+        let left = |script: &[Msg], how| play(&first, script, how, false).0;
+        prop_assert_eq!(left(&script, Together), left(&in_turns(&script), OneByOne));
     }
 
     #[test]
     fn messages_together_leave_the_show_as_one_at_a_time(
         script in prop::collection::vec(messages(), 1..25)
     ) {
-        prop_assert_eq!(after(&script, Together), after(&script, OneByOne));
+        prop_assert_eq!(after(&script, Together), after(&in_turns(&script), OneByOne));
         // Each tick finds the show as it would without a hush. Nothing is louder or longer in sight for
         // it, and once the stops are over all is as loud and in sight as without.
         let first = [start(1), start(40)];

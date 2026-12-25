@@ -203,6 +203,48 @@ fn a_second_preview_of_a_previewing_cue_is_ignored() {
     assert_eq!(rig.engine.preview_run(id(1)), run, "never restarted");
 }
 
+/// A group's preview plays all of it that plays by itself, at once and whatever its mode: its Text
+/// cues' pictures with the sounds, each once, and it lasts until the last is stopped. A message is
+/// only sent from its own cue.
+#[test]
+fn a_group_preview_plays_its_text_cues_too_whatever_its_mode_and_sends_no_message() {
+    let playlist = GroupMode::Playlist {
+        shuffle: false,
+        loop_: false,
+    };
+    for mode in [
+        GroupMode::Timeline,
+        GroupMode::StartFirstAndEnter,
+        GroupMode::StartFirstAndGoToNext,
+        playlist,
+        GroupMode::StartRandom,
+    ] {
+        let mut off = cue(4, text());
+        off.armed = false;
+        let inner = cue(5, group(vec![cue(6, text())]));
+        let children = vec![
+            sound(1),
+            timed(cue(2, text()), 3.0, 0.0, AF),
+            crate::network::network(3),
+            off,
+            inner,
+        ];
+        let mut ws = workspace(vec![cue(10, CueKind::Group { mode, children }), sound(20)]);
+        ws.stages = vec![Stage::new(stage_id(1), "Stage", 1920, 1080)];
+        let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
+        let p = rig.preview(500, 10);
+        let started = [1, 2, 6].map(|n| (id(n), true, 500));
+        assert_eq!(changed(&p)[..3], started, "{mode:?}");
+        assert_eq!(changed(&p)[3..], [(id(10), true, 500)], "{mode:?}");
+        assert!(show_actions(&p).is_empty(), "{mode:?}: {p:?}");
+        assert!(warnings(&p).is_empty(), "{mode:?}: {p:?}");
+        assert_eq!(rig.tick(60_000), vec![], "{mode:?}: a text stays");
+        let stopped = rig.at(60_000, Input::StopPreview { cue: Some(id(10)) });
+        assert_eq!(stops(&stopped).len(), 3, "{mode:?}");
+        assert_eq!(rig.engine.previewing().count(), 0, "{mode:?}");
+    }
+}
+
 #[test]
 fn only_playable_audio_cues_are_previewed() {
     let mut rig = Rig::new(vec![memo(1), sound(2), cue(3, group(vec![memo(4)]))]);
@@ -1396,9 +1438,8 @@ fn an_auditioned_disarm_and_goto_act_as_usual() {
         armed: false
     }));
     let goto = rig.audition(10, 2);
-    assert!(goto.contains(&Action::PlayheadChanged {
-        list: list(),
-        cue: target
+    assert!(goto.iter().any(|a| {
+        matches!(a, Action::PlayheadChanged { list: of, cue, .. } if (*of, *cue) == (list(), target))
     }));
     assert_eq!(rig.playhead(), target);
 }

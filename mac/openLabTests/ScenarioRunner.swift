@@ -157,6 +157,9 @@ final class ScenarioRunner {
         /// to the window's store: what another computer's link brings (`remote_show`, `collaboration`), which a
         /// run on one engine cannot.
         case receive(String)
+        /// `{"find_state": "nothing_found"}`: Connect to Show finds no show any more, and its search is in that
+        /// state (`looking`, `nothing_found`, `no_network`, `unavailable`).
+        case findState(ShowFindState)
     }
 
     enum DeviceChange: String {
@@ -235,6 +238,7 @@ final class ScenarioRunner {
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
         "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
+        "find_state",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -560,6 +564,12 @@ final class ScenarioRunner {
             }
             let data = try JSONSerialization.data(withJSONObject: message, options: .sortedKeys)
             return .receive(String(decoding: data, as: UTF8.self))
+        case "find_state":
+            guard let state = ShowFindState(rawValue: try string("find_state")) else {
+                throw Failure(
+                    "\"find_state\" must be \"looking\", \"nothing_found\", \"no_network\" or \"unavailable\"")
+            }
+            return .findState(state)
         case "set_media": return .setMedia(try string("set_media"), file: try string("file"))
         case "choose": return .choose(id: try string("choose"), item: try string("item"))
         case "find_missing_files":
@@ -821,6 +831,22 @@ final class ScenarioRunner {
             address: "rehearsal-room.local:53100"),
     ]
 
+    /// What it finds on the network.
+    private var findAnswer = FoundShows(shows: ScenarioRunner.foundShows)
+    private static let foundShows = [
+        FoundShow(
+            tag: "1", name: "Hamlet", computer: "Booth", address: "192.168.1.20", known: true, otherVersion: false),
+        FoundShow(
+            tag: "2", name: "Hamlet (2)", computer: "Booth", address: "192.168.1.20", known: true, otherVersion: false),
+        FoundShow(
+            tag: "3", name: "Midsummer Night's Dream, second cast",
+            computer: "The rehearsal room's old computer beside the piano", address: "192.168.1.31", known: false,
+            otherVersion: true),
+        FoundShow(
+            tag: "4", name: "Winter Concert", computer: "Stage left", address: "192.168.1.44", known: false,
+            otherVersion: false),
+    ]
+
     private static func joinAnswer(address: String, code: String?) -> Result<JoinAnswer, EngineError> {
         switch address {
         case "several": return .success(.choose([SharedShow(workspaceId: "1", name: "Hamlet")]))
@@ -888,6 +914,10 @@ final class ScenarioRunner {
         // The sheet is never put on screen, and copies stay off the user's pasteboard and settings.
         wc.presentSheet = { _ in }
         wc.settingsWindow.presentsEditors = false
+        // A question's buttons are on in the next shot, not some time after it.
+        for strip in [wc.askStrip, wc.settingsWindow.collaborationPane.askStrip] {
+            strip.scheduleSettled = { _, work in work() }
+        }
         wc.inspector.effectWindows.presents = false
         let board = NSPasteboard.withUniqueName()
         wc.cuePasteboard = board
@@ -1636,12 +1666,14 @@ final class ScenarioRunner {
                 let connect =
                     connectWindow
                     ?? ConnectWindowController(
-                        join: { address, code, _ in Self.joinAnswer(address: address, code: code) },
+                        join: { address, code, _, _ in Self.joinAnswer(address: address, code: code) },
+                        findShows: { [unowned self] in .success(findAnswer) },
                         listHosts: { [hosts = Self.hosts] in .success(hosts) }, forgetHost: { _ in .success(()) })
                 connectWindow = connect
                 let w = try XCTUnwrap(connect.window)
                 w.appearance = wc.window?.appearance
                 await connect.readHosts()
+                await connect.lookOnce()
                 focused = w
             } else if which == "remote-ended" {
                 // The alert saying why another computer's show closed here, drawn off screen.
@@ -1736,6 +1768,11 @@ final class ScenarioRunner {
             do { message = try ServerMessage.decode(text) } catch { throw Failure("not a message: \(error)") }
             guard rig.store.receive(message) == .applied else { throw Failure("the store did not take the message") }
             note("receive \(text)")
+        case .findState(let state):
+            guard let connect = connectWindow else { throw Failure("Connect to Show is not up: focus it first") }
+            findAnswer = FoundShows(shows: [], state: state)
+            await connect.lookOnce()
+            note("find_state \(state.rawValue)")
         case .setMedia(let what, let file):
             let node = try cue(what)
             guard case .success = await rig.store.send(command: .setProperty(node.id, .media(file))) else {
@@ -2591,6 +2628,7 @@ final class ScenarioRunner {
         case .choose(let id, let item): return "choose \(id) \(item)"
         case .findMissingFiles(let files, _): return "find_missing_files \(files.count) file(s)"
         case .receive(let text): return "receive \(text.prefix(60))"
+        case .findState(let state): return "find_state \(state.rawValue)"
         }
     }
 

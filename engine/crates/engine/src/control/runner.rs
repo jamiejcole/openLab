@@ -7,16 +7,13 @@
 //! every open doc ([`Control::tick`]) and the next wait is the shortest any doc asks for
 //! ([`Control::wait_hint`]), so a doc with a deadline near is never held up by an idle one.
 //!
-//! Messages are carried out in the order they came, whoever sent them, and none is left out for one
-//! that came after it; only a stop goes ahead of others' edits of cues right before it that cannot
-//! change what it stops (`ahead`). What has arrived is handled before the tick, so a burst costs one
-//! tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of
-//! any doc. The rest waits for the next wake, which comes at once.
+//! Messages are carried out in the order they came, whoever sent them; only a stop of everything goes
+//! ahead (`ahead`). What has arrived is handled before the tick, so a burst costs one tick, but for no
+//! longer than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of any doc. The rest
+//! waits for the next wake, which comes at once.
 //!
-//! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
-//! sounding: what sounds and shows then is hushed ([`Control::hush`]), once for each show however many
-//! stops wait, which changes nothing of what the messages before it find. Only one from the app on this
-//! computer is, as nobody can refuse it.
+//! A stop is besides heard as it arrives, so that no backlog keeps the show, or a cue, sounding
+//! ([`Control::hush`]): that changes nothing of what the messages before it find.
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -25,7 +22,6 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
 use super::ahead::Line;
-use super::hush::Hushed;
 use super::{Control, Flow, Inbox, MAX_WAIT};
 
 impl Control {
@@ -36,8 +32,8 @@ impl Control {
         false
     }
 
-    /// Whether a stop of the whole show is heard before its turn.
-    fn hushes(&self) -> bool {
+    /// Whether a stop is heard before its turn.
+    pub(super) fn hushes(&self) -> bool {
         #[cfg(feature = "test-support")]
         return self.eng.config.hushes && !self.reads_the_inbox();
         #[cfg(not(feature = "test-support"))]
@@ -83,7 +79,7 @@ pub fn run_clocked(
     mut clock: impl FnMut() -> Duration,
     mut observe: impl FnMut(&mut Control, Wake),
 ) {
-    let mut line = Line::new();
+    let mut line = Line::default();
     loop {
         // Not at all if messages are left from the last wake.
         let wanted = if line.is_empty() {
@@ -94,7 +90,7 @@ pub fn run_clocked(
         let began = Instant::now();
         if line.is_empty() {
             match inbox.recv_timeout(wanted) {
-                Ok(msg) => queue(&mut line, &mut control, msg),
+                Ok(msg) => control.line_up(&mut line, msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -124,8 +120,8 @@ fn handle_arrived(
 ) -> Flow {
     let began = clock();
     take_in(line, control, inbox);
-    while let Some((msg, hushed)) = control.take_next(line) {
-        if control.handle_hushed(msg, hushed) == Flow::Shutdown {
+    while let Some(next) = control.take_next(line) {
+        if control.handle_arrived(next) == Flow::Shutdown {
             return Flow::Shutdown;
         }
         take_in(line, control, inbox);
@@ -136,8 +132,7 @@ fn handle_arrived(
     Flow::Continue
 }
 
-/// Puts what is in the inbox now in line, and hushes at once what the stops of the whole show in it
-/// will stop.
+/// Puts what is in the inbox now in line, and hushes at once what the stops in it will stop.
 fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
     // A stepped virtual device reads the inbox itself while it waits for a worker's answer: what
     // it finds there must not have older messages in line behind it.
@@ -147,15 +142,6 @@ fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
         inbox.len()
     };
     for msg in inbox.try_iter().take(most) {
-        queue(line, control, msg);
+        control.line_up(line, msg);
     }
-}
-
-fn queue(line: &mut Line, control: &mut Control, msg: Inbox) {
-    let hushed = if control.hushes() {
-        control.hush(&msg)
-    } else {
-        Hushed::new()
-    };
-    line.push_back((msg, hushed));
 }

@@ -34,8 +34,8 @@ use crossbeam_channel::Sender;
 use openlab_audio::{CommandKind, Fade};
 use openlab_core::protocol::{
     AmbiguousMatch, ErrorBody, ErrorCode, LogKind, LogLevel, MAX_FOLDER_BYTES,
-    MAX_RELINK_LIST_BYTES, OkBody, Outcome, PlayheadEntry, RecoveryChoice, RecoveryEntryInfo,
-    RelinkMatch, RelinkReport, Request, RequestId, ResultData, ServerMessage, Standby, WireWarning,
+    MAX_RELINK_LIST_BYTES, OkBody, Outcome, RecoveryChoice, RecoveryEntryInfo, RelinkMatch,
+    RelinkReport, Request, RequestId, ResultData, ServerMessage, Standby, StandbyHead, WireWarning,
 };
 use openlab_core::{
     Action, CueEngine, CueListId, EngineConfig, Input, LoadError, LoadedShow, MAX_SHOW_FILE_BYTES,
@@ -315,7 +315,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig, standby: Option<Standby>) -
 
 /// Puts the lists on the cues they stood by on in an engine that is gone. A list or a cue the workspace
 /// has no more is passed over, and the list stands as in any show just opened.
-fn stand_by(model: &mut DocModel, heads: &[PlayheadEntry]) -> Vec<Action> {
+fn stand_by(model: &mut DocModel, heads: &[StandbyHead]) -> Vec<Action> {
     if heads.is_empty() {
         return Vec::new();
     }
@@ -679,6 +679,10 @@ pub(super) struct Docs {
     clears: Vec<ClearRx>,
     /// Saves of docs closed while they were being written: answered when they finish.
     orphans: Vec<PendingSave>,
+    /// What this wake let go of ([`Self::discard`]).
+    discarded: Vec<Box<dyn Send>>,
+    /// Times the worker was handed any (a cost measure for tests).
+    discards_handed: u64,
     /// [`ControlConfig::fail_relink_spawn`].
     #[cfg(any(test, feature = "test-support"))]
     fail_relink_spawn: bool,
@@ -834,6 +838,8 @@ impl Docs {
             relink: None,
             clears: Vec::new(),
             orphans: Vec::new(),
+            discarded: Vec::new(),
+            discards_handed: 0,
             #[cfg(any(test, feature = "test-support"))]
             fail_relink_spawn: config.fail_relink_spawn,
         };
@@ -919,13 +925,27 @@ impl Docs {
             .map(|_| ())
     }
 
-    /// Hands a closed doc to the worker to be dropped there; dropped here if it is gone.
-    pub(super) fn discard(&self, doc: Box<dyn Send>) {
-        if let Err(crossbeam_channel::SendError(DocJob::Discard(doc))) =
-            self.jobs.send(DocJob::Discard(doc))
-        {
-            drop(doc);
+    /// Has the worker drop `gone` (a closed doc, a replaced workspace), from the end of this wake on
+    /// ([`Self::hand_over_discarded`]).
+    pub(super) fn discard(&mut self, gone: Box<dyn Send>) {
+        self.discarded.push(gone);
+    }
+
+    /// See [`Control::discards_handed`].
+    pub(super) fn discards_handed(&self) -> u64 {
+        self.discards_handed
+    }
+
+    /// Hands what the wake let go of to the worker, all at once as the wake ends: freed while the
+    /// wake still runs, thousands of strings hold the allocator against it. Dropped here if the
+    /// worker is gone.
+    pub(super) fn hand_over_discarded(&mut self) {
+        if self.discarded.is_empty() {
+            return;
         }
+        self.discards_handed += 1;
+        let gone = std::mem::take(&mut self.discarded);
+        drop(self.jobs.send(DocJob::Discard(Box::new(gone))));
     }
 }
 
@@ -1611,7 +1631,7 @@ fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Option<Com
             return (!is_absolute(new.as_str()) && new != *media).then_some(new);
         }
         let file = media_path(media, old_dir)?;
-        let new: MediaRef = portable_ref(file.to_str()?, Some(new_dir), PathStyle::host());
+        let new = openlab_core::rebased_ref(file.to_str()?, Some(new_dir), PathStyle::host());
         let changed = new != *media;
         respelled |= changed;
         changed.then_some(new)
@@ -2697,7 +2717,8 @@ impl Engine {
     }
 
     /// The cue engine settings for doc `doc`: the loop's rate and block, and a seed of its own
-    /// (the first doc's is the configured seed, so a one-doc run is as before).
+    /// (the first doc's is the configured seed, so a one-doc run is as before). Its playhead
+    /// changes are numbered from the time now in milliseconds, which no engine before it reached.
     pub(super) fn engine_config(
         &self,
         doc: DocId,
@@ -2707,6 +2728,7 @@ impl Engine {
             self.block,
             self.config.seed.wrapping_add(doc.0),
         )
+        .map(|c| c.with_heads_from(u64::try_from(self.config.clock.now_ms()).unwrap_or(0)))
     }
 
     /// A new workspace (WS-02) with fresh ids and a passcode from the OS (from the clock, with a

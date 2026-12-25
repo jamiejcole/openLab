@@ -125,11 +125,15 @@ enum EngineMode: Equatable {
         /// The name this test engine shares and joins shows under, on the loopback at a port the system
         /// picks; nil: it does neither.
         var collaboration: String?
+        /// The UDP port on the loopback by which the test engines that share it find each other's shows; nil: this
+        /// one finds none and announces none.
+        var finder: UInt16?
 
         var engineArguments: [String] {
             ["--virtual-device", clock.rawValue, "--app-support", appSupport.path, "--watch-stdin"]
                 + (displays.map { ["--virtual-displays", $0] } ?? []) + (osc ? ["--virtual-osc"] : [])
                 + (collaboration.map { ["--collaboration", $0, "--collaboration-port", "0"] } ?? [])
+                + (finder.map { ["--collaboration-finder", "\($0)"] } ?? [])
         }
 
         var openArguments: [String] { open.flatMap { ["--open", $0] } }

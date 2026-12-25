@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The per-cue operations: start, stop, pause, resume, load and reset, and the chain budget a
-//! start spends.
+//! The per-cue operations: start, stop, pause, resume, load and reset.
 
 use crate::cue::{Cue, CueKind, FadeSpec, SecondTrigger};
 use crate::model::{CueId, CueListId};
@@ -26,29 +25,6 @@ pub(super) enum StopHow {
 impl CueEngine {
     // ----- operations (CUE-05) -----
 
-    /// Whether the call may start another cue. When the budget is spent, the limit is recounted
-    /// once per call (calls skip the count when nothing was signalled, see `model_changed`): if
-    /// cues were added without the signal the limit was too low, and the budget is raised to the
-    /// real one instead of dropping a legitimate start. A genuine cycle (the recount agrees) costs
-    /// one recount per call.
-    pub(super) fn budget_left(&mut self, cx: &mut Ctx) -> bool {
-        if cx.budget > 0 {
-            return true;
-        }
-        if !cx.limit_verified {
-            cx.limit_verified = true;
-            let fresh = Self::chain_limit(cx.ws);
-            if fresh > cx.limit {
-                cx.budget = fresh - cx.limit;
-                cx.limit = fresh;
-                self.limit = fresh;
-                self.note_unsignalled();
-                return true;
-            }
-        }
-        false
-    }
-
     /// Starts `cue` at sample `at`. On a cue that is already active its second-trigger option
     /// applies (`second.rs`); with `nothing` the trigger is ignored, or a paused cue resumes.
     /// `route` says whether it plays in the show or as an audition, and is asked of every caller:
@@ -65,24 +41,16 @@ impl CueEngine {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
         let panicked = matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.panicked);
-        // Triggers that start nothing cost no budget: the budget is shared by every call at one
-        // `now`, so ignored triggers (a stuck controller key) must not use it up for a GO. A
-        // cycle still ends, since each of its laps creates or resumes a runtime, which is charged
-        // below (a second trigger that restarts or moves a playlist on is charged for its
-        // start), and a trigger back to an active cue starts nothing else.
         match self.start_path(model) {
             StartPath::Refused => return cx.warn(EngineWarning::CueBroken { cue }),
             StartPath::Skipped => return,
             StartPath::Trigger(option) => return self.second_trigger(cue, option, at, cx),
             StartPath::Resume | StartPath::Fresh => {}
         }
-        if !self.budget_left(cx) {
-            return cx.warn(EngineWarning::ChainLimit {
-                cue,
-                limit: cx.limit,
-            });
+        if self.is_cut(model, cx) {
+            return;
         }
-        cx.budget -= 1;
+        self.repeats.count_turn(cue);
         if panicked {
             self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }
@@ -148,7 +116,7 @@ impl CueEngine {
             self.warn_refused(cue, route, cx);
             new.static_broken = true;
         }
-        self.slots.insert(cue, Slot::Active(new));
+        self.slots.insert(cue, Slot::Active(Box::new(new)));
         self.started.push(cue);
         self.report(cue, before, at, cx);
         if self.played.insert(cue) {
@@ -251,8 +219,9 @@ impl CueEngine {
             // A group whose children are fading out ends when the last of them has stopped.
             // Only during its action: a group that has not reached it (pre-wait) stops at once,
             // so its pending action can never start children after the stop.
-            Some(Slot::Active(run @ Run { group: Some(_), .. }))
-                if frames > 0
+            Some(Slot::Active(run))
+                if run.group.is_some()
+                    && frames > 0
                     && busy_children
                     && run.paused_at.is_none()
                     && matches!(run.phase, Phase::Action { .. }) =>
@@ -316,14 +285,15 @@ impl CueEngine {
     }
 
     pub(super) fn pause_one(&mut self, cue: CueId, cx: &mut Ctx) {
+        // Looked at first, so a cue paused already does not count as changed (`repeats.rs`).
+        if !self.slots.get(&cue).is_some_and(Slot::can_be_paused) {
+            return;
+        }
         let before = self.state(cue);
         let now = cx.now;
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
-        if run.paused_at.is_some() || run.stop_end.is_some() || run.is_group_stopping() {
-            return;
-        }
         // Not before a command already committed for the voice in the lookahead window (a ramp,
         // a devamp): the pause comes after it, and the timers freeze there.
         let now = now.max(run.committed);
@@ -519,6 +489,7 @@ impl CueEngine {
         let before = self.state(cue);
         self.continued.remove(&cue);
         self.ended_ahead.remove(&cue);
+        self.slots.forget_outlasted(Some(cue));
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
             release(cue, &slot, false, cx);
         }

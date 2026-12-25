@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 106,
+  "request": {
+    "type": "set_ask_first",
+    "on": false
+  }
+}

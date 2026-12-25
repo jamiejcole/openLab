@@ -18,10 +18,10 @@ fn start_cue(n: u128, target: u128) -> Cue {
     )
 }
 
-// ----- a GO the chain budget cannot start -----
+// ----- a GO on a cue of a cycle that is cut -----
 
-/// A wait that, when it ends at 1 s, starts a cycle of two Start cues with no time in it: the
-/// whole chain budget goes in that deadline pass.
+/// A wait that, when it ends at 1 s, starts a cycle of two Start cues with no time in it,
+/// which is cut on that sample.
 fn cycle_after_a_wait() -> Rig {
     let w = timed(cue(1, CueKind::Wait { duration: 1.0 }), 0.0, 0.0, AF);
     let mut rig = Rig::new(vec![w, start_cue(2, 3), start_cue(3, 2), memo(4)]);

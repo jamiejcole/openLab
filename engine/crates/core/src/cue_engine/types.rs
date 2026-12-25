@@ -27,6 +27,7 @@ pub struct EngineConfig {
     pub(super) sample_rate: NonZeroU32,
     pub(super) lookahead: SampleTime,
     pub(super) seed: u64,
+    pub(super) heads_from: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -70,7 +71,18 @@ impl EngineConfig {
             sample_rate: rate,
             lookahead,
             seed,
+            heads_from: 0,
         })
+    }
+
+    /// Changes of playheads are numbered from above `rev` on. An engine made later is given a
+    /// higher one than any before it came to, so that what somebody saw of an earlier one says
+    /// nothing to it.
+    pub fn with_heads_from(self, rev: u64) -> Self {
+        Self {
+            heads_from: rev,
+            ..self
+        }
     }
 
     pub fn sample_rate(&self) -> NonZeroU32 {
@@ -898,7 +910,8 @@ pub enum Action {
         at: SampleTime,
         position: SampleTime,
     },
-    /// Release a loaded run that never started.
+    /// Release a loaded run that never started. A stop of everything that takes back a start not
+    /// yet given out sends it whether the run was loaded or not: one never heard of is ignored.
     UnloadVoice {
         cue: CueId,
         run: RunId,
@@ -952,10 +965,12 @@ pub enum Action {
         tailing: bool,
         at: SampleTime,
     },
-    /// The list's standing-by cue (CL-06) changed; `None` = past the end or an empty list.
+    /// The list's standing-by cue (CL-06) changed, or a GO was made that left it; `None` = past
+    /// the end or an empty list. `rev` counts these, over all lists of the workspace.
     PlayheadChanged {
         list: CueListId,
         cue: Option<CueId>,
+        rev: u64,
     },
     GoIgnored {
         list: CueListId,
@@ -1153,6 +1168,30 @@ pub enum Action {
     Warning(EngineWarning),
 }
 
+/// A playhead that was put somewhere (`CueEngine::heads_put_since`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadPut {
+    pub list: CueListId,
+    pub cue: Option<CueId>,
+    /// The number of its last change.
+    pub rev: u64,
+    /// A GO was made on it.
+    pub went: bool,
+}
+
+/// What becomes of a GO by somebody who says what they saw stand by (`CueEngine::head_seen`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadSeen {
+    /// It stands by, or nothing does and they saw that: a plain GO.
+    StandsBy,
+    /// Somebody moved the playhead: a GO from that cue.
+    Elsewhere(CueId),
+    /// A GO was for that cue since: nothing starts.
+    Started,
+    /// It cannot be gone to, or too much came since: nothing starts.
+    Outdated,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoIgnoredReason {
     /// Within `min_go_interval` of the previous accepted GO (PB-02).
@@ -1160,22 +1199,22 @@ pub enum GoIgnoredReason {
     /// The playhead is past the end of the list, or the list is empty.
     NoCue,
     UnknownList,
-    /// The sample's chain budget was already spent (a trigger cycle earlier in the call, or in
-    /// an earlier call at the same `now`), so the cue could not be started: nothing happened (no
-    /// start, no playhead move, no double-GO interval) and the operator can press GO again.
+    /// The cue is one of a trigger cycle that is being cut at this moment, so it could not be
+    /// started: nothing happened (no start, no playhead move, no double-GO interval) and the
+    /// operator can press GO again.
     ChainLimit,
 }
 
 /// Why a preview did not start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewIgnoredReason {
-    /// Only audio cues can be previewed.
+    /// Only Audio, Video and Text cues and groups can be previewed.
     NotAudio,
     /// The cue is being previewed already.
     AlreadyPreviewing,
     /// The cue is disarmed: a disarmed cue cannot be previewed (QLab check V2).
     Disarmed,
-    /// A group with no audio cue that can be previewed (armed, without problems, not being
+    /// A group with no such cue that can be previewed (armed, without problems, not being
     /// previewed already) inside it.
     NothingToPreview,
 }
@@ -1258,7 +1297,8 @@ pub enum EngineWarning {
         cue: CueId,
         late_by: SampleTime,
     },
-    /// More than `limit` cue starts at one `now` (a trigger cycle): this start was dropped.
+    /// A trigger cycle with no waits is cut: `cue` had started `limit` times at one moment, and this
+    /// start and its later ones are dropped. Told once for each cue.
     ChainLimit {
         cue: CueId,
         limit: usize,

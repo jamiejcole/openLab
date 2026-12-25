@@ -28,8 +28,9 @@ use openlab_core::{
     TimecodeKind, TimecodeRate, TimecodeStart, TimecodeStop, TimecodeSync, TimecodeTrigger,
     TriggerTimeFormat,
 };
-use openlab_engine::control::DocSource;
+use openlab_engine::control::guests::GuestConfig;
 use openlab_engine::control::midi::{MidiConfig, VirtualMidi};
+use openlab_engine::control::{DocSource, ProbeClock};
 
 const SR: u32 = 48_000;
 const BL: u64 = 480;
@@ -1228,6 +1229,38 @@ fn a_lists_own_timecode_trigger_is_a_go_on_it() {
     run_secs(&mut r, 2.0);
     assert_eq!(r.state(1), CueState::Running);
     assert_eq!(r.state(2), CueState::Idle);
+}
+
+/// The code reaches the list's trigger right after another computer moved the playhead: the list
+/// starts where it stands.
+#[test]
+fn a_list_started_by_timecode_after_a_guests_move_starts_what_stands_by() {
+    let long = |n| cue(n, CueKind::Wait { duration: 60.0 });
+    let env = crate::common::env();
+    let guests = GuestConfig::new(ProbeClock::system());
+    let mut r = Rig::at_with(
+        SR,
+        BL,
+        vec![long(1), long(2), long(3)],
+        |ws, _| {
+            ws.cue_lists[0].timecode = ltc_sync(TimecodeFormat::Fps25);
+            ws.cue_lists[0].settings.triggers.timecode = trigger("1:00:00:00");
+        },
+        |c| {
+            c.guests = Some(guests.clone());
+            c.app_dirs = Some(env.dirs.clone());
+            c.show_path = Some(env.show_path());
+        },
+    );
+    r.signal = Signal::Wave {
+        channel: CODE_CHANNEL,
+        wave: Arc::new(ltc(TimecodeRate::Fps25, "0:59:58:00", 4.0)),
+    };
+    run_secs(&mut r, 1.9);
+    crate::guests::a_guest_moves_the_playhead(&mut r.s, &guests, 3);
+    run_secs(&mut r, 1.0);
+    let runs = [1, 2, 3].map(|n| r.state(n) == CueState::Running);
+    assert_eq!(runs, [false, false, true]);
 }
 
 /// Code joined after a Stop cue's frame and its target's: the target starts from where it would be.

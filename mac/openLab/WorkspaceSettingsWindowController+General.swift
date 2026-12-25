@@ -189,7 +189,7 @@ extension WorkspaceSettingsWindowController {
     /// The reveal button and the size of the backups folder beside it; nothing to reveal until the
     /// workspace has been saved once.
     func renderBackups() {
-        revealBackupsButton.isEnabled = model.showFileURL != nil
+        revealBackupsButton.isEnabled = model.showFileURL != nil && !model.store.isRemote
         backupsSizeLabel.stringValue = String(format: loc("settings.general.backupsSize"), model.backupsSizeText)
         backupsSizeLabel.isHidden = model.showFileURL == nil
     }

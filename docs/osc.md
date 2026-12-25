@@ -186,7 +186,7 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 |---|---|---|---|
 | `/go` | none, or a cue number string | Control | GO on the active list. With a number: moves the playhead to that cue, then GO |
 | `/stop` | none | Control | stops every cue at once |
-| `/hardStop` | none | Control | the same as `/stop` |
+| `/hardStop` | none | Control | as `/stop`, and what the cues' effects still sound (an echo, a reverb) is cut too; after `/stop` it dies away |
 | `/panic` | none | Control | fades every cue out over the workspace's panic time; a second panic stops at once |
 | `/pause` | none | Control | pauses every running cue |
 | `/resume` | none | Control | resumes every paused cue |
@@ -278,7 +278,7 @@ All need Control and take no argument unless shown.
 |---|---|
 | `/cue/{number}/start` | starts the cue (a paused cue resumes) |
 | `/cue/{number}/stop` | stops it at once |
-| `/cue/{number}/hardStop` | the same |
+| `/cue/{number}/hardStop` | stops it at once and cuts what its effects still sound, which after `stop` dies away |
 | `/cue/{number}/panic` | fades the cue (and a group's cues) out over the panic time |
 | `/cue/{number}/pause` | pauses it |
 | `/cue/{number}/resume` | resumes it |
@@ -409,7 +409,12 @@ should ask again when it sees `__root__`.
 
 - **A repeat within 100 ms is ignored.** The same address with the same arguments from the same
   remote, less than a tenth of a second after the last, is dropped: a double-pressed GO fires
-  once. A remote polling one value faster than that sees some polls unanswered.
+  once. Messages with another between them are never taken for a repeat. A remote polling one value faster than that sees some polls unanswered.
+- **A stop of everything comes first.** A GO or a start that still waits for a busy engine when
+  everything is stopped (`/panic`, `/stop`, `/hardStop`, `/reset`, or Esc in openLab) is dropped, never
+  started later, and answered with an `error`.
+- **A stop of one cue keeps its place.** `/cue/5/start` then `/cue/5/stop` does both, in that order. The
+  cue's sound and picture do not wait: they go as the stop arrives, however busy openLab is.
 - **Late input is dropped.** A message that waited more than 2 seconds (for example while a
   workspace was opening) is thrown away rather than run late, and so is one that comes while too
   many wait. A stop, hard stop, panic or reset is not: it is carried out when its turn comes. (A

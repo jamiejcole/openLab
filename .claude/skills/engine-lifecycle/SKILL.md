@@ -23,7 +23,7 @@ The app is `platform::relaunch::valid_app`: a bundle id on macOS, a whole progra
 
 ## OSC port and backups (machine settings)
 - OSC always listens on port 53000 (UDP and TCP) and plain text on UDP 53535, and a workspace may also have ports of its own (its `osc_port` and `osc_text_port` settings; skill `osc`).
-  The host starts the app-wide listener before `WsServer::start`, with the machine's `duplicate_osc_ms` window; a test engine on the virtual device runs OSC only with `--virtual-osc` (then on the loopback and a port the system picks, with no app-wide plain-text port).
+  The host starts the app-wide listener before `WsServer::start`, with the machine's `duplicate_osc_ms` window; a test engine on the virtual device runs OSC only with `--virtual-osc` (then on the loopback: the app-wide one on a port the system picks with no plain-text port, a workspace's own ports at their numbers).
   `preferences` and `set_preferences` read and write `autosave_interval`, `log_level` and `duplicate_osc_ms` in machine settings and refuse (`io`) when the settings file cannot be kept (`require_saveable`); nothing changes on a refusal.
 
 ## Start order

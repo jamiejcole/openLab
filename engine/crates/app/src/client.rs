@@ -13,14 +13,14 @@ use openlab_core::protocol::{
     RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, Standby, TransportAction,
     WaveformChannel, WorkspaceInfo,
 };
-use openlab_core::{Command, CueListId};
+use openlab_core::{Command, CueId, CueListId};
 
 use crate::applog;
 use crate::press::Presses;
 use crate::processes::EngineInfo;
 use crate::reattach::{Reattach, Reattached, Rejoin};
 use crate::session::{APP, ConnId, Event, Session, request_id};
-use crate::store::{Applied, Store};
+use crate::store::{Applied, Press, Store};
 use crate::strings;
 use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
 
@@ -70,13 +70,47 @@ pub struct PartialWaveform {
     pub channels: Vec<WaveformChannel>,
 }
 
+/// An answer that came before the news it tells of: the store is still behind what it names, and
+/// who asked would take the state from before for what they made of it (a playhead's old move for
+/// a new one, the cues that stood where cues were pasted).
+struct Early {
+    conn: ConnId,
+    id: RequestId,
+    call: Call,
+    answer: Answer,
+    upto: UpTo,
+    /// When it is waited for no longer, however far the store is.
+    until: f64,
+}
+
+/// The runtime `seq` and the revision an answer names.
+#[derive(Clone, Copy, Default)]
+struct UpTo {
+    seq: Option<u64>,
+    revision: Option<u64>,
+}
+
+impl UpTo {
+    fn is_in(self, store: &Store) -> bool {
+        self.seq.is_none_or(|s| store.runtime_seq() >= s)
+            && self.revision.is_none_or(|r| store.revision() >= r)
+    }
+}
+
 #[derive(Debug, Default)]
 struct CallState {
     answer: Option<Answer>,
+    ended: bool,
     partial: Option<PartialWaveform>,
+    /// The id it was sent with.
+    id: Option<RequestId>,
+    /// The show computer whose operator is asked (`join_show`).
+    waits_for: Option<String>,
 }
 
-/// A request's answer to come. Cloning gives another handle on the same answer.
+/// A request's answer to come, given once what it did is in the store as well: the answer to an edit
+/// or a playhead move that overtakes its news waits for it, [`REQUEST_WAIT`] at most. Cloning gives
+/// another handle on the same answer.
 #[derive(Clone, Debug, Default)]
 pub struct Call(Rc<RefCell<CallState>>);
 
@@ -88,7 +122,9 @@ impl Call {
     }
 
     pub(crate) fn answer(&self, answer: Answer) {
-        self.0.borrow_mut().answer = Some(answer);
+        let mut state = self.0.borrow_mut();
+        state.answer = Some(answer);
+        state.ended = true;
     }
 
     /// Whether the answer has come and was not taken yet.
@@ -96,9 +132,24 @@ impl Call {
         self.0.borrow().answer.is_some()
     }
 
+    /// Whether the answer has come, taken since or not.
+    pub fn has_ended(&self) -> bool {
+        self.0.borrow().ended
+    }
+
     /// The answer, once it has come; only the first caller gets it.
     pub fn take(&self) -> Option<Answer> {
         self.0.borrow_mut().answer.take()
+    }
+
+    /// The request's id, once it was sent.
+    pub fn id(&self) -> Option<RequestId> {
+        self.0.borrow().id
+    }
+
+    /// Of a `join_show`: the show computer whose operator is asked whether to let this one in.
+    pub fn waits_for(&self) -> Option<String> {
+        self.0.borrow().waits_for.clone()
     }
 
     /// The newest part of a waveform still being read.
@@ -140,6 +191,9 @@ pub struct Doc {
     /// Where its lists stood by when its engine went, until it is linked to another that opened it with
     /// them: engines can go one after the other.
     restore_standby: Option<LeftAt>,
+    /// Where the operator last sent a list's playhead, by the message that did, until the store has
+    /// it: an engine that goes first has the next one stand there, not on the cue before.
+    heads_sent: HashMap<CueListId, (RequestId, Option<CueId>)>,
     /// Autosaves (by their time) the operator chose not to open.
     pub(crate) turned_down: HashSet<i64>,
     /// Copied from a template and never saved, or not listed yet: it may hold cues that are in no
@@ -151,9 +205,14 @@ pub struct Doc {
     /// Another computer's show: why the last thing asked of it was not done, and how many such
     /// there have been. The window says it on its strip.
     pub refused: Option<String>,
-    /// What that refusal rests on: it goes once that is over (`Doc::drop_untrue_refusal`).
+    /// What that refusal rests on (`Doc::note_untrue_refusal`).
     pub(crate) refused_for: Option<ErrorCode>,
+    /// That is over: the refusal goes once it could be read.
+    pub(crate) refusal_over: bool,
     pub refused_count: u64,
+    /// Another computer's show: the playhead follows what is selected here, and it the playhead,
+    /// while Control allows it. Of this window alone, never kept.
+    pub follows_here: bool,
     /// This app asked for it to be closed: its end is no news.
     closing: bool,
 }
@@ -182,13 +241,16 @@ impl Doc {
             detached: false,
             restore_show_mode: false,
             restore_standby: None,
+            heads_sent: HashMap::new(),
             turned_down: HashSet::new(),
             maybe_template: false,
             snapshot_asked: false,
             heard_ms: None,
             refused: None,
             refused_for: None,
+            refusal_over: false,
             refused_count: 0,
+            follows_here: false,
             closing: false,
         }
     }
@@ -202,7 +264,8 @@ impl Doc {
         let before = self.is_remote().then(|| self.standing());
         let applied = self.store.apply(message);
         if before.is_some_and(|b| b != self.standing()) {
-            self.drop_untrue_refusal();
+            self.note_untrue_refusal();
+            self.end_following();
         }
         applied
     }
@@ -214,7 +277,19 @@ impl Doc {
         applog::log(&text);
         self.refused = Some(text);
         self.refused_for = code;
+        self.refusal_over = false;
         self.refused_count += 1;
+    }
+
+    /// Says that something was not done, as nobody knew what it was for: a press of the
+    /// operator's own before it is on its way.
+    pub(crate) fn not_known(&mut self) {
+        let text = crate::strings::collab::NOT_KNOWN;
+        if self.is_remote() {
+            self.refuse(text, None);
+        } else {
+            self.notice(text);
+        }
     }
 
     pub fn notice(&mut self, text: impl Into<String>) {
@@ -229,6 +304,25 @@ impl Doc {
 
     pub fn show_mode(&self) -> bool {
         self.store.document.show_mode
+    }
+
+    /// The playhead move `id` of a list is in the store, or was not made.
+    fn head_settled(&mut self, id: RequestId) {
+        self.heads_sent.retain(|_, (sent, _)| *sent != id);
+    }
+
+    /// Where the lists stand by, a move the engine has not told of yet counted as made.
+    fn standby(&self) -> Standby {
+        let mut standby = self.store.standby();
+        for head in &mut standby.playheads {
+            if let Some((_, cue)) = self.heads_sent.get(&head.list)
+                && cue.is_none_or(|c| self.store.cue(c).is_some())
+            {
+                head.cue = *cue;
+            }
+        }
+        standby.last_heard_ms = self.heard_ms;
+        standby
     }
 
     /// Where its lists stood by in the engine that is gone, while it waits for another.
@@ -293,12 +387,14 @@ pub(crate) enum Report {
     Setting,
 }
 
-/// What a message kept back brings with it: the [`Call`] its caller has, and its number in the
-/// workspace's [`crate::lists::GoList`], counted as it was asked for.
+/// What a message kept back brings with it: the [`Call`] its caller has, and its number, counted as
+/// it was asked for: a transport message's in the workspace's [`crate::lists::GoList`], a cue
+/// hotkey's among those.
 #[derive(Default)]
 pub(crate) struct Given {
     pub call: Call,
     pub sent: Option<u64>,
+    pub hotkey: Option<u64>,
 }
 
 struct Pending {
@@ -308,8 +404,12 @@ struct Pending {
     prompt: bool,
     report: Report,
     snapshot: bool,
+    /// A playhead move.
+    moves: bool,
     /// A transport message, by its number in the workspace's [`crate::lists::GoList`].
     transport: Option<u64>,
+    /// A cue hotkey, by its number in every workspace's store.
+    hotkey: Option<u64>,
 }
 
 #[derive(Default)]
@@ -339,6 +439,8 @@ pub struct Client {
     pub(crate) lost: Vec<(String, String)>,
     conns: HashMap<ConnId, ConnState>,
     pending: HashMap<(ConnId, RequestId), Pending>,
+    /// Answers that came ahead of their news, oldest first.
+    early: Vec<Early>,
     events: Vec<ClientEvent>,
     link: Link,
     run: Option<EngineInfo>,
@@ -372,6 +474,7 @@ impl Client {
             lost: Vec::new(),
             conns: HashMap::new(),
             pending: HashMap::new(),
+            early: Vec::new(),
             events: Vec::new(),
             link: Link::Connecting,
             run: None,
@@ -402,6 +505,11 @@ impl Client {
         self.docs.iter().find(|d| d.key == key)
     }
 
+    /// The shows open on this computer.
+    pub(crate) fn own_docs_mut(&mut self) -> impl Iterator<Item = &mut Doc> {
+        self.docs.iter_mut().filter(|d| !d.is_remote())
+    }
+
     pub fn doc_mut(&mut self, key: DocKey) -> Option<&mut Doc> {
         self.docs.iter_mut().find(|d| d.key == key)
     }
@@ -428,6 +536,14 @@ impl Client {
 
     pub fn is_connected(&self) -> bool {
         matches!(self.link, Link::Connected(_))
+    }
+
+    /// Which of the app's own connections, one after the other, is up.
+    pub(crate) fn app_link(&self) -> Option<u64> {
+        self.conns
+            .get(&APP)
+            .filter(|c| c.connected)
+            .map(|c| c.epoch)
     }
 
     /// Whether windows on shows of this computer wait to be bound to a new engine run. Another
@@ -519,6 +635,12 @@ impl Client {
     /// An app-wide request (`list_devices`, `preferences`, ...).
     pub fn app_request(&mut self, request: Request) -> Call {
         self.ask(APP, Report::No, |id| ClientMessage::Request { id, request })
+    }
+
+    /// The stages stand back under the app's windows, or cover again. This computer's alone: it goes
+    /// over the app's own connection, whichever show's window asks something.
+    pub(crate) fn set_stand_back(&mut self, on: bool) -> Call {
+        self.app_request(Request::SetStandBack { on })
     }
 
     /// A model edit: one undo step, joined with the one before that has the same `coalesce` key.
@@ -622,10 +744,16 @@ impl Client {
         })
     }
 
-    /// Per-cue actions carried out at one moment, so cues started together start on one sample.
-    pub fn transport_all(&mut self, doc: DocKey, mut actions: Vec<TransportAction>) {
+    /// Per-cue actions carried out at one moment, so cues started together start on one sample. What a
+    /// batch may not carry (`RevertFade`) goes in messages of its own.
+    pub fn transport_all(&mut self, doc: DocKey, actions: Vec<TransportAction>) {
+        let (mut actions, single): (Vec<_>, Vec<_>) =
+            (actions.into_iter()).partition(|a| a.batch_cue().is_some());
+        for action in single {
+            self.transport(doc, action);
+        }
         let mut seen = HashSet::new();
-        actions.retain(|a| a.batch_cue().is_none_or(|cue| seen.insert(cue)));
+        actions.retain(|a| a.batch_cue().is_some_and(|cue| seen.insert(cue)));
         if actions.len() == 1 {
             if let Some(only) = actions.pop() {
                 self.transport(doc, only);
@@ -760,6 +888,17 @@ impl Client {
         call
     }
 
+    /// As [`Client::ask`], for one that was counted as it was pressed.
+    pub(crate) fn ask_given(
+        &mut self,
+        conn: ConnId,
+        report: Report,
+        given: Given,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+    ) {
+        self.ask_if(conn, report, given, message, |_, _| true);
+    }
+
     /// As [`Client::ask`], unless `may` (given the connection's workspace and the message) says
     /// no: then nothing is sent, and `false`. Otherwise `given`'s call gets the answer.
     fn ask_if(
@@ -792,21 +931,35 @@ impl Client {
                 self.report(conn, report, &failure);
                 let doc = self.docs.iter_mut().find(|d| d.conn == conn);
                 if let (Some(sent), Some(doc)) = (given.sent, doc) {
-                    doc.store.go_list.answered(sent, None);
+                    doc.store.transport_answered(sent, None);
                 }
+                self.hotkey_answered(given.hotkey, &Err(failure.clone()));
                 given.call.answer(Err(failure));
                 return true;
             }
         };
         let prompt = has_deadline(&message);
+        let head = match &message {
+            ClientMessage::Transport {
+                action: TransportAction::SetPlayhead { list, cue },
+                ..
+            } => Some((*list, *cue)),
+            _ => None,
+        };
+        if let Some((list, cue)) = head
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            doc.heads_sent.insert(list, (id, cue));
+        }
         let transport = if given.sent.is_some() {
             given.sent
-        } else if matches!(message, ClientMessage::Transport { .. }) {
+        } else if let ClientMessage::Transport { action, .. } = &message {
             let doc = self.docs.iter_mut().find(|d| d.conn == conn);
-            doc.map(|d| d.store.go_list.sent())
+            doc.map(|d| d.store.transport_sent(action))
         } else {
             None
         };
+        given.call.0.borrow_mut().id = Some(id);
         self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(
             (conn, id),
@@ -818,7 +971,9 @@ impl Client {
                 prompt,
                 report,
                 snapshot,
+                moves: head.is_some(),
                 transport,
+                hotkey: given.hotkey,
             },
         );
         // A message built without the id it was given could never be matched to its answer, and
@@ -877,6 +1032,7 @@ impl Client {
             self.take_in(event);
         }
         self.expire();
+        self.give_early();
         self.advance_panics();
         self.advance_queue();
         self.advance_reattach();
@@ -891,6 +1047,7 @@ impl Client {
             (!self.queue.is_empty() && self.queue_call.is_none()).then_some(self.queue_wait_until);
         deadline
             .chain(retry)
+            .chain(self.early.iter().map(|e| e.until))
             .map(|at| (at - self.now).max(0.0))
             .reduce(f64::min)
     }
@@ -911,6 +1068,15 @@ impl Client {
                 self.events.push(ClientEvent::Ready { offer_recovery });
             }
             Event::Link { conn, epoch, link } => self.linked(conn, epoch, link),
+            Event::Welcomed {
+                conn,
+                epoch,
+                info,
+                welcome,
+            } => {
+                self.received(conn, *welcome);
+                self.linked(conn, epoch, Link::Connected(info));
+            }
             Event::Message { conn, message } => self.received(conn, *message),
             Event::Failed { conn, id, why } => {
                 self.press_unreadable((conn, id));
@@ -967,6 +1133,7 @@ impl Client {
                 .find(|d| d.conn == conn && !d.is_remote())
         {
             let key = doc.key;
+            doc.heads_sent.clear();
             // Its first state is in: the engine has the lists where they stood.
             if let Some(list) = doc.restore_standby.take().and_then(|left| left.go_list) {
                 doc.store.go_to(list);
@@ -1029,10 +1196,7 @@ impl Client {
                 doc.restore_show_mode |= doc.store.document.show_mode && !doc.is_remote();
                 if doc.restore_standby.is_none() && !doc.is_remote() {
                     doc.restore_standby = Some(LeftAt {
-                        lists: Standby {
-                            last_heard_ms: doc.heard_ms,
-                            ..doc.store.standby()
-                        },
+                        lists: doc.standby(),
                         go_list: doc.store.go_list.now(),
                     });
                 }
@@ -1083,6 +1247,11 @@ impl Client {
                         buckets,
                         channels,
                     });
+                }
+            }
+            ServerMessage::JoinWaiting { join, host } => {
+                if let Some(pending) = self.pending.get(&(conn, join)) {
+                    pending.call.0.borrow_mut().waits_for = Some(host);
                 }
             }
             ServerMessage::Error { code, message, .. } => {
@@ -1142,13 +1311,16 @@ impl Client {
                     detached: false,
                     restore_show_mode: false,
                     restore_standby: None,
+                    heads_sent: HashMap::new(),
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
                     maybe_template: self.maybe_template(id),
                     snapshot_asked: false,
                     heard_ms: now_ms(),
                     refused: None,
                     refused_for: None,
+                    refusal_over: false,
                     refused_count: 0,
+                    follows_here: false,
                     closing: false,
                 });
             }
@@ -1315,16 +1487,26 @@ impl Client {
                 }) => Some(*seq),
                 _ => None,
             };
-            doc.store.go_list.answered(sent, seq);
+            doc.store.transport_answered(sent, seq);
         }
+        self.hotkey_answered(pending.hotkey, &answer);
+        let mut upto = UpTo::default();
         match &answer {
             Ok(body) => {
+                upto.revision = body.revision;
+                // Only a playhead move is looked at in the store. No other action waits: what was
+                // pressed after an Esc goes out as soon as that is answered.
+                if pending.moves
+                    && let Some(ResultData::Transport { seq }) = body.data
+                {
+                    upto.seq = Some(seq);
+                }
                 if let Some(ResultData::Collaboration(state)) = &body.data
                     && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
                 {
                     doc.store.set_collaboration((**state).clone());
                 }
-                // A change always comes before the answer that names its revision.
+                // A change comes before the answer that names its revision, or was missed.
                 let behind = body.revision.is_some_and(|r| {
                     self.docs
                         .iter()
@@ -1336,7 +1518,63 @@ impl Client {
             }
             Err(failure) => self.report(conn, pending.report, failure),
         }
-        pending.call.answer(answer);
+        let mut doc = self.docs.iter_mut().find(|d| d.conn == conn);
+        if doc.as_ref().is_none_or(|d| upto.is_in(&d.store)) {
+            if pending.moves
+                && answer != Err(Failure::Disconnected)
+                && let Some(doc) = &mut doc
+            {
+                doc.head_settled(id);
+            }
+            pending.call.answer(answer);
+        } else {
+            self.early.push(Early {
+                conn,
+                id,
+                call: pending.call,
+                answer,
+                upto,
+                until: self.now + REQUEST_WAIT,
+            });
+        }
+    }
+
+    /// Gives the answers whose news is in. One that has waited long enough is a failure for who asked,
+    /// as none that came would be: what it names cannot be read from the store.
+    fn give_early(&mut self) {
+        for early in std::mem::take(&mut self.early) {
+            let Some(doc) = self.docs.iter_mut().find(|d| d.conn == early.conn) else {
+                early.call.answer(Err(Failure::Disconnected));
+                continue;
+            };
+            if early.upto.is_in(&doc.store) {
+                doc.head_settled(early.id);
+                early.call.answer(early.answer);
+            } else if early.until <= self.now {
+                applog::log("an answer's news never came");
+                doc.head_settled(early.id);
+                early.call.answer(Err(Failure::Timeout));
+            } else {
+                self.early.push(early);
+            }
+        }
+    }
+
+    /// A cue hotkey was answered: what it did in each workspace here is in that one's runtime
+    /// message of the number told.
+    pub(crate) fn hotkey_answered(&mut self, hotkey: Option<u64>, answer: &Answer) {
+        let Some(nr) = hotkey else { return };
+        let acted = match answer {
+            Ok(OkBody {
+                data: Some(ResultData::Acted { docs }),
+                ..
+            }) => docs.as_slice(),
+            _ => &[],
+        };
+        for doc in &mut self.docs {
+            let own = acted.iter().find(|a| a.doc == doc.id);
+            (doc.store).head_answered(Press::Hotkey(nr), own.map(|a| a.seq));
+        }
     }
 
     fn fail_all(&mut self, conn: ConnId) {
@@ -1349,6 +1587,13 @@ impl Client {
             .collect();
         for id in ids {
             self.answer(conn, id, Err(Failure::Disconnected));
+        }
+        // Nor does the news of what was answered come on this connection any more.
+        let (lost, early) =
+            (std::mem::take(&mut self.early).into_iter()).partition(|e| e.conn == conn);
+        self.early = early;
+        for one in lost {
+            one.call.answer(Err(Failure::Disconnected));
         }
     }
 
@@ -1481,6 +1726,8 @@ fn has_deadline(message: &ClientMessage) -> bool {
                 | Request::Waveform { .. }
                 | Request::InspectQlab { .. }
                 | Request::ImportQlab { .. }
+                | Request::ListShowFiles { .. }
+                | Request::CueStill { .. }
                 // Another computer is asked; the engine bounds it.
                 | Request::JoinShow { .. }
         ),
@@ -1530,15 +1777,7 @@ mod tests {
         client.advance_queue();
     }
 
-    /// The next engine is told when the one that is gone was last heard from, so that it can say which
-    /// times of day came since.
-    #[test]
-    fn a_window_whose_engine_went_says_when_it_was_last_heard_from() {
-        // Its session looks for an engine to start.
-        let _starts = crate::processes::tests::no_starts();
-        let dir = tempfile::tempdir().unwrap();
-        let mut client = client(dir.path());
-        run(&mut client, "one", Vec::new());
+    fn empty_show() -> openlab_core::protocol::Snapshot {
         let id = |n| uuid::Uuid::from_u128(n);
         let workspace = openlab_core::Workspace::new_empty(
             openlab_core::WorkspaceId(id(1)),
@@ -1553,8 +1792,19 @@ mod tests {
             "warnings": [], "group_warnings": [], "previewing": [], "previews_fading": [],
             "played": [], "playlist_next": [], "media_durations": [], "auditioning": []
         });
-        let snapshot = serde_json::from_value(snapshot).unwrap();
-        let mut doc = Doc::unattached(Store::new(snapshot));
+        serde_json::from_value(snapshot).unwrap()
+    }
+
+    /// The next engine is told when the one that is gone was last heard from, so that it can say which
+    /// times of day came since.
+    #[test]
+    fn a_window_whose_engine_went_says_when_it_was_last_heard_from() {
+        // Its session looks for an engine to start.
+        let _starts = crate::processes::tests::no_starts();
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        run(&mut client, "one", Vec::new());
+        let mut doc = Doc::unattached(Store::new(empty_show()));
         let before = now_ms();
         doc.receive(ServerMessage::Warnings {
             warnings: Vec::new(),
@@ -1564,6 +1814,90 @@ mod tests {
         run(&mut client, "two", Vec::new());
         let heard = client.docs[0].left_at().unwrap().last_heard_ms;
         assert!(before <= heard && heard <= after, "{heard:?}");
+        client.end(false);
+    }
+
+    /// The answer to a playhead move or an edit is given once its news is in the store, and is let go
+    /// when that never comes: the wait is over, the link is lost or the workspace is gone. A refusal
+    /// and the answer to an Esc, which what was pressed after it waits for, are given at once.
+    #[test]
+    fn an_answer_ahead_of_its_news_is_given_with_it_or_given_up() {
+        // Its session looks for an engine to start.
+        let _starts = crate::processes::tests::no_starts();
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        client.docs.push(Doc::unattached(Store::new(empty_show())));
+        let key = client.docs[0].key;
+        let conn = client.docs[0].conn;
+        client.conns.insert(
+            conn,
+            ConnState {
+                connected: true,
+                ..ConnState::default()
+            },
+        );
+        let list = client.docs[0].store.workspace().cue_lists[0].id;
+        let to_top = TransportAction::SetPlayhead { list, cue: None };
+        let ask = |client: &mut Client, action, outcome: serde_json::Value| {
+            let call = client.transport(key, action);
+            let id = RequestId(client.next_id);
+            let outcome = serde_json::from_value(outcome).unwrap();
+            client.received(conn, ServerMessage::Result { id, outcome });
+            call
+        };
+        let upto =
+            |seq| serde_json::json!({ "ok": { "data": { "type": "transport", "seq": seq } } });
+        let news = |client: &mut Client, seq| {
+            let changes = Vec::new();
+            client.received(conn, ServerMessage::Runtime { seq, changes });
+        };
+
+        let first = ask(&mut client, to_top.clone(), upto(1));
+        let second = ask(&mut client, to_top.clone(), upto(2));
+        let esc = ask(&mut client, TransportAction::Panic, upto(2));
+        assert!(esc.is_answered());
+        client.pump(1.0);
+        assert!(!first.is_answered() && !second.is_answered());
+        news(&mut client, 1);
+        client.pump(1.0);
+        assert!(matches!(first.take(), Some(Ok(_))) && !second.is_answered());
+        news(&mut client, 2);
+        client.pump(1.0);
+        assert!(matches!(second.take(), Some(Ok(_))));
+
+        let refused = serde_json::json!({ "error": { "code": "not_found", "message": "" } });
+        let refused = ask(&mut client, to_top.clone(), refused);
+        assert!(matches!(refused.take(), Some(Err(Failure::Engine(_)))));
+
+        let edit = ask(
+            &mut client,
+            to_top.clone(),
+            serde_json::json!({ "ok": { "revision": 2 } }),
+        );
+        client.pump(1.0);
+        assert!(!edit.is_answered());
+        client.received(
+            conn,
+            ServerMessage::ModelChanged {
+                revision: 2,
+                upserts: Vec::new(),
+                deletes: Vec::new(),
+            },
+        );
+        client.pump(1.0);
+        assert!(matches!(edit.take(), Some(Ok(_))));
+
+        let never = ask(&mut client, to_top.clone(), upto(9));
+        assert_eq!(client.next_wake(), Some(REQUEST_WAIT));
+        client.pump(1.0 + REQUEST_WAIT);
+        assert_eq!(never.take(), Some(Err(Failure::Timeout)));
+        let cut_off = ask(&mut client, to_top.clone(), upto(9));
+        client.fail_all(conn);
+        assert_eq!(cut_off.take(), Some(Err(Failure::Disconnected)));
+        let gone = ask(&mut client, to_top, upto(9));
+        client.drop_doc(key);
+        client.pump(1.0 + REQUEST_WAIT);
+        assert_eq!(gone.take(), Some(Err(Failure::Disconnected)));
         client.end(false);
     }
 

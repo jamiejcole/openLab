@@ -172,7 +172,7 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, width: f32) {
         form.y += (field_h - small) / 2.0;
         let mut cell = form.cell(ui, capture_x, capture_w, small);
         let pressed = cell
-            .add_enabled_ui(!show_mode, |ui| {
+            .add_enabled_ui(!show_mode && !view.doc.is_remote(), |ui| {
                 capture_button(shown_title, waiting)
                     .width(capture_w)
                     .show(ui)

@@ -33,7 +33,7 @@ impl DocCx<'_> {
             let some = if done.changed { "part of it" } else { "it" };
             told.push((
                 format!(
-                    "{what}: {some} was left out, as the cues have been changed or removed since"
+                    "{what}: {some} was left out, as what it is about was changed, removed or put to use since"
                 ),
                 None,
             ));

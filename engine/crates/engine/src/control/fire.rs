@@ -45,6 +45,15 @@ impl DocCx<'_> {
         mut on_list: impl FnMut(&mut Self, CueListId),
         mut on_cue: impl FnMut(&mut Self, CueId),
     ) {
+        let mut event = event;
+        if self.is_stopped_since() {
+            // What it lets go of is stopped as well.
+            (event.released_lists, event.released) = Default::default();
+            if !(event.lists.is_empty() && event.cues.is_empty()) {
+                (event.lists, event.cues) = Default::default();
+                self.tell_called_off();
+            }
+        }
         self.feed(Input::EventBegins, now);
         let controlled = !event.controls.is_empty();
         for control in event.controls {

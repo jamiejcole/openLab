@@ -3,18 +3,19 @@
 //! QLab 5 workspace to openLab workspace. Field names are QLab's as stored; levels in the file
 //! are linear gains (1.0 is 0 dB) and become dB here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use uuid::Uuid;
 
 use super::archive::{Archive, Fields};
-use super::plist::{Budget, MAX_KEPT, MAX_WORK, Value};
+use super::plist::{Budget, MAX_KEPT, MAX_WORK, Share, Value};
 use super::{
     MAX_QLAB_CUES, MAX_QLAB_LISTS, MAX_QLAB_PATCHES, Placeholder, QLAB_MAJOR, QlabAudioPatch,
     QlabError, QlabFile, QlabImport, QlabNote, QlabNoteKind, QlabNoteSeverity, QlabPlaceholder,
     QlabReport, QlabStage, QlabUnsupported, QlabUnsupportedReason, QlabVideoOutput,
 };
 use crate::cart::{CartGrid, CartPosition, DEFAULT_CART_SIZE, MAX_CART_SIZE, MIN_CART_SIZE};
+use crate::collab::is_invisible;
 use crate::cue::{
     ContinueMode, Crosspoint, Cue, CueColor, CueKind, CueLevels, CueOutput, DevampMode, DuckOthers,
     FadeAndStopOthers, FadeCrosspoint, FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode,
@@ -531,20 +532,15 @@ impl Converter<'_, '_> {
                     }
                 }
             }
-            let effects = top
-                .array(f.get("patchOutputEffects"))?
-                .into_iter()
-                .chain(top.array(f.get("cueOutputEffects"))?)
-                .map(|bus| top.fields(bus))
-                .collect::<Result<Vec<_>, _>>()?;
-            let mut has_effects = false;
-            for bus in effects.into_iter().flatten() {
-                has_effects |= !top.array(bus.get("effects"))?.is_empty();
-            }
-            if has_effects {
-                let detail =
-                    format!("The effects of audio patch \u{201c}{name}\u{201d} were not kept.");
-                self.note(None, QlabNoteKind::Effects, detail);
+            for (key, side) in [
+                ("cueOutputEffects", "cue outputs"),
+                ("patchOutputEffects", "patch outputs"),
+            ] {
+                let what = format!(
+                    "The effects on the {side} of audio patch \u{201c}{}\u{201d}",
+                    shown(&name)
+                );
+                self.note_effects(top, None, &what, bus_effects(top, f.get(key)));
             }
             self.patches.push((qlab_id, id, outputs));
             patches.push(patch);
@@ -1566,16 +1562,83 @@ impl Converter<'_, '_> {
         Ok(rate)
     }
 
+    /// Says which effects were found and not kept: none are, as how QLab stores one is not known.
+    fn note_effects(
+        &mut self,
+        ar: &Archive<'_>,
+        common: Option<&Common>,
+        what: &str,
+        found: FoundEffects<'_>,
+    ) {
+        if !found.entries.is_empty() {
+            let names = effect_names(ar, &found);
+            let detail = format!("{what} were not kept: {names}.");
+            self.note(common, QlabNoteKind::Effects, detail);
+        }
+        if found.unread {
+            let detail = format!("{what} could not all be read; those were not kept.");
+            self.note(common, QlabNoteKind::Effects, detail);
+        }
+    }
+
+    fn sound_effects(&mut self, f: &Fields<'_>, common: &Common) {
+        let found = found_effects(self.ar, f.get("effects"));
+        self.note_effects(self.ar, Some(common), "Its audio effects", found);
+    }
+
+    fn picture_effects(&mut self, f: &Fields<'_>, common: &Common) {
+        let found = found_picture_effects(self.ar, f.get("videoEffects"));
+        self.note_effects(self.ar, Some(common), "Its video effects", found);
+    }
+
+    /// Names what a Fade has of effects. Where QLab keeps the values it fades them to is not
+    /// known: what stands where another cue has its effects is named as those are, and any other
+    /// field called after effects that holds something is said to be there.
+    fn faded_effects(&mut self, f: &Fields<'_>, common: &Common) {
+        self.sound_effects(f, common);
+        self.picture_effects(f, common);
+        for (key, value) in f.own() {
+            let key = String::from_utf8_lossy(key);
+            if key == "effects"
+                || key == "videoEffects"
+                || !key.to_ascii_lowercase().contains("effect")
+            {
+                continue;
+            }
+            let ar = self.ar;
+            // What cannot be read is still said to be there.
+            if let Ok(false) = ar.charged_to(Share::EffectLists, || holds_a_list(ar, value)) {
+                continue;
+            }
+            let detail = format!(
+                "It may fade effects (\u{201c}{}\u{201d} in QLab's file); that was not kept.",
+                cut_bytes(&shown(&key), MAX_EFFECT_TEXT)
+            );
+            self.note(Some(common), QlabNoteKind::Effects, detail);
+        }
+    }
+
+    /// Says that a cue's blend mode was not kept, unless it is Normal: 0 (or none). Which mode each
+    /// other number is, is not known.
+    fn blend_mode(&mut self, f: &Fields<'_>, common: &Common) -> Result<(), QlabError> {
+        let detail = match blend_index(self.ar, f.get("blendMode")) {
+            Ok(Some(0)) => return Ok(()),
+            Ok(Some(n)) => {
+                format!("Its blend mode (number {n} in QLab's file) was not kept, so it is Normal.")
+            }
+            Ok(None) | Err(QlabError::Damaged(_)) => {
+                "Its blend mode could not be read, so it is Normal.".to_owned()
+            }
+            Err(e) => return Err(e),
+        };
+        self.note(Some(common), QlabNoteKind::Video, detail);
+        Ok(())
+    }
+
     /// What an Audio cue (or a Video cue's sound) has that openLab drops.
     fn audio_notes(&mut self, f: &Fields<'_>, common: &Common) -> Result<(), QlabError> {
         let ar = self.ar;
-        if !ar.array(f.get("effects"))?.is_empty() {
-            self.note(
-                Some(common),
-                QlabNoteKind::Effects,
-                "Its audio effects were not kept.",
-            );
-        }
+        self.sound_effects(f, common);
         if ar.boolean(f.get("doFade"))?.unwrap_or(false) {
             self.note(
                 Some(common),
@@ -1710,6 +1773,7 @@ impl Converter<'_, '_> {
         patch_target: bool,
     ) -> Result<CueKind, QlabError> {
         let ar = self.ar;
+        self.faded_effects(f, common);
         let mut patch_levels = PatchFadeLevels::default();
         let fade = ar.fields(f.get("fade").unwrap_or(Value::Null))?;
         let relative = num(ar, f, "mode")? == Some(1);
@@ -2115,24 +2179,8 @@ impl Converter<'_, '_> {
                 "Its rotation was not kept.",
             );
         }
-        if let Some(blend) = ar.fields(f.get("blendMode").unwrap_or(Value::Null))?
-            && num(ar, &blend, "index")?.unwrap_or(0) != 0
-        {
-            self.note(
-                Some(common),
-                QlabNoteKind::Video,
-                "Its blend mode was not kept.",
-            );
-        }
-        if let Some(effects) = ar.fields(f.get("videoEffects").unwrap_or(Value::Null))?
-            && !ar.array(effects.get("effectEntries"))?.is_empty()
-        {
-            self.note(
-                Some(common),
-                QlabNoteKind::Effects,
-                "Its video effects were not kept.",
-            );
-        }
+        self.blend_mode(f, common)?;
+        self.picture_effects(f, common);
         let rate = self.rate(f, common, "rate")?;
         let mut preserve_pitch = ar.boolean(f.get("doPitchShift"))?;
         let mut sound = VideoSound::default();
@@ -2215,6 +2263,231 @@ impl Converter<'_, '_> {
             }
         }
     }
+}
+
+/// Most effects one note names; it counts the rest.
+const MAX_EFFECTS_NAMED: usize = 8;
+/// Longest text of an effect a note shows, bytes.
+const MAX_EFFECT_TEXT: usize = 48;
+/// Most texts a note shows of one effect.
+const MAX_EFFECT_TEXTS: usize = 2;
+/// Most values looked through for an effect's texts.
+const MAX_EFFECT_VALUES: usize = 64;
+
+/// What stands where effects do.
+#[derive(Default)]
+struct FoundEffects<'a> {
+    entries: Vec<Value<'a>>,
+    /// Entries past those held: they are only counted.
+    more: usize,
+    /// Something there is damaged or not a list, or there is too much to look through.
+    unread: bool,
+}
+
+impl<'a> FoundEffects<'a> {
+    fn of(entries: Result<Option<Vec<Value<'a>>>, QlabError>) -> Self {
+        match entries {
+            Ok(Some(entries)) => Self {
+                entries,
+                more: 0,
+                unread: false,
+            },
+            Ok(None) | Err(_) => Self {
+                entries: Vec::new(),
+                more: 0,
+                unread: true,
+            },
+        }
+    }
+}
+
+impl<'a> FoundEffects<'a> {
+    /// Takes the entries of one more list, holding no more than a note names: many buses of a
+    /// file may point at one long list.
+    fn hold(&mut self, entries: &[Value<'a>]) {
+        let room = MAX_EFFECTS_NAMED.saturating_sub(self.entries.len());
+        self.entries.extend(entries.iter().take(room));
+        self.more = self.more.saturating_add(entries.len().saturating_sub(room));
+    }
+}
+
+/// The members of a list, none for nothing at all; `None` for anything else.
+fn list_members<'a>(
+    ar: &Archive<'a>,
+    value: Option<Value<'a>>,
+) -> Result<Option<Vec<Value<'a>>>, QlabError> {
+    let value = ar.resolve(value.unwrap_or(Value::Null))?;
+    if matches!(value, Value::Null) {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(fields) = ar.fields(value)? else {
+        return Ok(None);
+    };
+    match (fields.get("NS.keys"), fields.get("NS.objects")) {
+        (None, Some(_)) => ar.array(Some(value)).map(Some),
+        _ => Ok(None),
+    }
+}
+
+fn found_effects<'a>(ar: &Archive<'a>, value: Option<Value<'a>>) -> FoundEffects<'a> {
+    FoundEffects::of(ar.charged_to(Share::EffectLists, || list_members(ar, value)))
+}
+
+/// As [`found_effects`], for a cue's `videoEffects`: an object with the list in it.
+fn found_picture_effects<'a>(ar: &Archive<'a>, value: Option<Value<'a>>) -> FoundEffects<'a> {
+    FoundEffects::of(ar.charged_to(Share::EffectLists, || {
+        let entries = match ar.fields(value.unwrap_or(Value::Null))? {
+            Some(fields) => fields.get("effectEntries"),
+            None => None,
+        };
+        list_members(ar, entries.or(value))
+    }))
+}
+
+/// As [`found_effects`], for one side of a patch: a list of objects each with its `effects`.
+fn bus_effects<'a>(ar: &Archive<'a>, value: Option<Value<'a>>) -> FoundEffects<'a> {
+    let buses = found_effects(ar, value);
+    let mut found = FoundEffects {
+        unread: buses.unread,
+        ..Default::default()
+    };
+    for bus in buses.entries {
+        let one = FoundEffects::of(ar.charged_to(Share::EffectLists, || {
+            if matches!(ar.resolve(bus)?, Value::Null) {
+                return Ok(Some(Vec::new()));
+            }
+            match ar.fields(bus)? {
+                Some(fields) => list_members(ar, fields.get("effects")),
+                None => Ok(None),
+            }
+        }));
+        found.unread |= one.unread;
+        found.hold(&one.entries);
+    }
+    found
+}
+
+/// The number of a cue's blend mode: 0 for none; `None` when there is something else.
+fn blend_index(ar: &Archive<'_>, value: Option<Value<'_>>) -> Result<Option<i64>, QlabError> {
+    let value = ar.resolve(value.unwrap_or(Value::Null))?;
+    if matches!(value, Value::Null) {
+        return Ok(Some(0));
+    }
+    if let Some(blend) = ar.fields(value)? {
+        return num(ar, &blend, "index");
+    }
+    Ok(match value {
+        Value::Int(n) => Some(n),
+        _ => None,
+    })
+}
+
+/// `text` without the characters that would hide or turn round what a note says.
+fn shown(text: &str) -> String {
+    (text.chars())
+        .filter(|c| !c.is_control() && !is_invisible(*c))
+        .collect()
+}
+
+/// The effects in `entries` as a note lists them, in order. How many are not named is said: those
+/// past the most a note names, and all once the work an import may do for names is spent.
+fn effect_names(ar: &Archive<'_>, found: &FoundEffects<'_>) -> String {
+    let entries = &found.entries;
+    let mut names = Vec::new();
+    for entry in entries.iter().take(MAX_EFFECTS_NAMED) {
+        names.push(
+            match ar.charged_to(Share::EffectNames, || effect_name(ar, *entry)) {
+                Ok(Some(name)) => name,
+                Err(QlabError::TooComplex) => break,
+                Ok(None) | Err(_) => "one without a readable name".to_owned(),
+            },
+        );
+    }
+    let left = entries.len() - names.len() + found.more;
+    match (names.is_empty(), left) {
+        (_, 0) => names.join(", "),
+        (true, _) => format!("{left}, not named here"),
+        (false, _) => format!("{} and {left} not named here", names.join(", ")),
+    }
+}
+
+/// What the file says of one effect. Which field has its name is not known, so it is the first
+/// short texts found in it, those nearest its top first, else its class.
+fn effect_name(ar: &Archive<'_>, entry: Value<'_>) -> Result<Option<String>, QlabError> {
+    let mut texts: Vec<String> = Vec::new();
+    let mut queue = VecDeque::from([entry]);
+    let mut left = MAX_EFFECT_VALUES;
+    while let Some(value) = queue.pop_front() {
+        let value = ar.resolve(value)?;
+        // A long text (a plug-in's settings, say) is not copied only to be passed over.
+        if matches!(value, Value::Ascii(b) | Value::Utf16(b) if b.len() > 4 * MAX_EFFECT_TEXT) {
+            continue;
+        }
+        if let Some(text) = ar.string(Some(value))? {
+            let text = shown(&text);
+            let text = text.trim();
+            if !text.is_empty()
+                && text.len() <= MAX_EFFECT_TEXT
+                && Uuid::parse_str(text).is_err()
+                && !texts.iter().any(|t| t == text)
+            {
+                texts.push(text.to_owned());
+                if texts.len() == MAX_EFFECT_TEXTS {
+                    break;
+                }
+            }
+            continue;
+        }
+        for member in members(ar, value)? {
+            if left == 0 {
+                break;
+            }
+            left -= 1;
+            queue.push_back(member);
+        }
+    }
+    if !texts.is_empty() {
+        return Ok(Some(format!("\u{201c}{}\u{201d}", texts.join(" / "))));
+    }
+    let class = match ar.fields(entry)? {
+        Some(fields) => ar.class(&fields)?,
+        None => None,
+    };
+    Ok(class
+        .map(|c| cut_bytes(&shown(&c), MAX_EFFECT_TEXT))
+        .filter(|c| !c.is_empty() && !c.starts_with("NS"))
+        .map(|c| format!("\u{201c}{c}\u{201d}")))
+}
+
+/// The values directly inside a list, a dictionary or an object; none for anything else.
+fn members<'a>(ar: &Archive<'a>, value: Value<'a>) -> Result<Vec<Value<'a>>, QlabError> {
+    let Some(fields) = ar.fields(value)? else {
+        return Ok(Vec::new());
+    };
+    if fields.get("NS.keys").is_some() {
+        let entries = ar.dict(Some(value))?;
+        return Ok(entries.into_iter().map(|(_, v)| v).collect());
+    }
+    if fields.get("NS.objects").is_some() {
+        return ar.array(Some(value));
+    }
+    Ok(fields.own().map(|(_, v)| v).collect())
+}
+
+/// Whether `value` is a list or dictionary with something in it, or an object with such a one.
+fn holds_a_list(ar: &Archive<'_>, value: Value<'_>) -> Result<bool, QlabError> {
+    let filled = |value| -> Result<bool, QlabError> {
+        Ok(!ar.array(Some(value))?.is_empty() || !ar.dict(Some(value))?.is_empty())
+    };
+    if filled(value)? {
+        return Ok(true);
+    }
+    for member in members(ar, value)? {
+        if filled(member)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The cue `key` names, else the list or cart.
@@ -2751,5 +3024,15 @@ mod tests {
             Some("f5".into())
         );
         assert_eq!(hotkey(Some(0.0), none), None);
+    }
+
+    #[test]
+    fn effects_past_those_a_note_names_are_counted_and_not_held() {
+        let mut found = FoundEffects::default();
+        for _ in 0..1000 {
+            found.hold(&[Value::Int(1); 1000]);
+        }
+        assert_eq!(found.entries.len(), MAX_EFFECTS_NAMED);
+        assert_eq!(found.more, 1_000_000 - MAX_EFFECTS_NAMED);
     }
 }

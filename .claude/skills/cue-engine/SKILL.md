@@ -10,7 +10,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 ## Must not break
 - A second trigger on an active cue starts nothing twice; a paused cue resumes.
 - A paused show starts nothing. Every end or failure that would start a cue while paused is held until the resume.
-- A zero-wait cycle can never hang a call or re-fire on later ticks at one sample (chain bound), nor cost more than its starts are worth: whole lists have a bound of their own (`references/kinds.md`).
+- A zero-wait cycle can never hang a call, hold a GO for more than some quarter of a second, or go on at later ticks; a GO that waits never starts another cue than it would have, had all been done at once.
 - A caught fault never reaches other cues: a cue breaks, its group goes on (rule 2).
 - Commands for one voice never go back in time; committed deadlines cannot be withdrawn.
 - A level edit or a nudged fader never cuts sound (takeover completes a Fade but does not stop its target).
@@ -23,13 +23,15 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 ## Shape
 - `EngineConfig::new(sample_rate, lookahead, seed)`: checked, rate 1..=384000 Hz, lookahead at most one second of samples.
 - Same workspace, inputs, times and seed always give the same actions in the same order (all maps ordered). Tests pass a fixed seed; the binary seeds from OS entropy.
-- `handle` gets the current workspace every call. Order inside a call: follow edits since the last call, carry out due deadlines, apply the input, carry out deadlines again.
-- Whole-workspace work (stop deleted cues, move playheads, recount chain limit, rebuild problems) happens only on the first call after `model_changed()` (see `references/broken-and-edits.md`).
+- `handle` gets the current workspace every call. Order inside a call: follow edits since the last call, carry out due deadlines, apply the input, carry out deadlines again, then what waits (below).
+- Whole-workspace work (stop deleted cues, move playheads, rebuild problems) happens only on the first call after `model_changed()` (see `references/broken-and-edits.md`).
 - One engine per open workspace. A new engine needs one `handle(ws, Tick, now)` so the playheads are reported.
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
 - `Slots` (`slots.rs`) holds the runtimes with an index of them (`slot_index.rs`): deadlines in order, the runs of each group, groups with a run, how many are loaded. No call looks at every running cue for these.
   - A runtime is changed only through `Slots`' methods, which note the one touched; `CueEngine::runs_match` compares the index with a look at every run, and the property tests ask it after every call. A new fact of a run that each call needs goes into `SlotFacts`, not into a scan.
-  - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the call while no duck, limit or place has.
+  - What acts on everything (Pause All, Stop All, a panic) goes over `under_way`, the cues with a runtime in tree order, and allocates nothing for the others; so do the problem queries a snapshot asks.
+  - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the moment (`Slots::news`, which a moment ends with taking) while no duck has begun or ended and nothing was edited.
+  - The same notes, in order and counted (`Slots::changes`, `work`), are what `repeats.rs` and `queue.rs` go by; they are of one call.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger
@@ -55,19 +57,32 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - A failed playlist child shows `paused` until that resume, then `broken`; any other cue that failed while paused shows `broken` at once, a stopped one too.
 - Matching rules and the end-vs-pause tie: `references/timing.md` "Feedback".
 
-## Chain bound (single home)
-- A start, an end and a report cost what they touch, not the number of cues that run or are in the show: a GO on thousands of cues is one call, and each of its Audio cues is answered in a call of its own (`start_budget` in `tests/perf.rs`).
-  - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`. Triggers at one moment that need no call of their own go in one input (`Input::Each`).
-- Zero-wait chains run inside one call (an auto-continue chain of zero waits starts every cue on one sample). Trigger cycles are possible (edits create them; commands do not check references).
-- The calls at one `now` start at most `chain_limit(ws)` = cue count in the workspace (all depths) + 64 cues between them. A call at another `now` has the whole limit.
-- Every start that creates or resumes a runtime counts: children started by their group, Start cues, Devamp's start-next-cue, second-trigger restarts and playlist next/previous, follow-through children.
-- A trigger that starts nothing (`TriggerIgnored`, `CueBroken`, `UnknownCue`) costs nothing, so a stuck controller key cannot spend the budget a GO needs. A cycle still ends because each lap creates or resumes a runtime.
-- Beyond the limit a start is dropped with `ChainLimit`. An operator GO that finds the budget spent is `GoIgnored { reason: chain_limit }`: no start, no playhead move, double-GO interval not restarted.
-- A playlist stops starting children when `PLAYLIST_RESERVE` (8, `mod.rs`) starts are left, so a looping playlist of zero-length children cannot starve the cue after its group.
-- Cut, not deferred: a cycle never re-fires on later ticks at the same sample. The deadline loop also has its own step guard.
-- Why per sample, not per call: feedback can be dated on the very sample that started the lap (a voice that ends on its start sample), and a binary may hand it over at the same `now`. Such a lap repeats call after call only until the sample's budget is spent. In the real binary `now` advances a block, so it runs once per block like a timed loop.
-- A cycle that moves time (non-zero wait, Wait or Fade duration) is a timed loop, not a hang; Stop, Reset and Panic end it.
+## Work, waiting and cycles (single home; `queue.rs`)
+- **One line in time.** What the engine is given is worked out one *moment* after another, each on its own sample: an input with all that is due by the sample it came on, then what falls due later, then the next input. So the end, the order, the cue each GO starts and every date are those of doing it all at once, whatever the clock does meanwhile.
+- **A call does `CALL_WORK` of that and leaves the rest** (runtimes touched and actions told, some 20 ms in the binary; core has no clock). What is due waits in its runtime, what was asked for in `waiting`. `is_behind` says so and `next_wake` is then at once: the binary calls again with `Tick` as soon as it has read its messages. Only a `Tick` goes on with the work. Never add a loop over starts that does not ask `call_is_full`.
+- **A moment is handed out when it is worked out** (`held`), dated on its own sample, and the call ends there so its answers come before the next moment. So all that one press or deadline starts, stops, fades or ducks falls together, late or not (`is_late`); the binary dates it as soon as it can and counts that into the lengths.
+  - Bound: past `HELD_MOST` (16,000) actions what is no command (states, marks) is told ahead, and past as many commands they go out as they are. No mixer plays so many voices, so only a cycle about to be cut comes there.
+  - What a moment is judged by at its end (ducks, playlist marks, GO protection: `end_moment`) runs once, not once a call. Anything new kept "of this call" must hold for a moment of several.
+- **Falling behind.** Moments stay at most a quarter of a second behind the clock (`LAG_PART`): past it the deadlines before the next input are worked out as one, late, so a timed loop too dear for the computer does not hold a GO for ever.
+- **What comes in while something waits** (`kind`; a new `Input` is put in one):
+  - Starts, loads, moves and the ends of runs wait in line. Double-GO protection goes by when each was pressed; until its turn the playhead, what stands by and `go_protection` are as they were. A guest's stays a guest's (`set_guest`, `PlayheadMove::Guest`).
+  - **A stop, pause, reset or panic has its turn in line like all else, one of everything too: the moment under way always runs to its end.** So all ends as if the work before the stop had been done at once, and nothing is cut, done over or made up for. Never cut a moment, nor act on its cues from outside its turn.
+    - Each moment is handed out before the next is worked out, whatever stop waits: the binary sets what an Arm or Disarm cue changed first (`SetArmed`), and playheads move, before the next press is decided. Never keep a moment back for a stop, nor let one change anything but sound before its turn.
+    - An edit does not wait: it is in the workspace at once, so starts that wait find the show as edited.
+    - Stop All, Hard Stop All, Panic and Reset All also drop what waits and would only have made cues run, GOs with their playhead move too (`goes_with_a_stop_of_all`, exhaustive). What outlives the stop is carried out before it: playhead moves (not past Reset All), a waiting reset, a start that `lasts` (arming, a playhead, a target, a look, a message).
+    - **That it is silent at once is the binary's** (skill `engine-control`, hush): it hushes what sounds as the stop comes and what is told until `stops_of_all` says it was handed out; `stops` counts all stops given and handed out; `asks` numbers all that was asked for and says which is the first not handed out. Messages (network, MIDI, timecode) of the moment still go out.
+  - `tests/cue_engine/behind.rs` holds it: every order of two and three commands ends the same behind and not behind, and a stop of everything at every slice of a moment ends as the moment done and then the stop. A new input or cue kind goes into its commands.
+  - The answer to a start that failed comes before what waits; news (lengths, media, devices) counts at once. An edit is something left to do (`model_dirty` in `is_left`), so a cue deleted meanwhile is stopped as soon as the moment under way is done.
+- **Cycles.** Trigger cycles are possible (edits create them; commands do not check references). The work of the moment adds up (`chain_work`). From `CHAIN_WORK` on, some quarter of a second's, the start of a cue that has had `FEW_TURNS` (4) is dropped, told once for each cue by `ChainLimit` with the turns it had, and the queue goes on. So a big show with no cycle always runs whole, and a GO waits for a cycle no longer than that.
+  - Not cut before twice that work: a cue whose stop, pause, reset, panic or stop-others would still change something (`would_silence`; not a disarmed or broken one, nor one that starts something itself).
+  - An operator GO on a cue that is cut is `GoIgnored { reason: chain_limit }`: no start, no playhead move, double-GO interval not restarted.
+  - The report that a sound has ended counts `EACH_END` more: a cycle can come back call after call by sounds that end where they start.
+  - Cut, not deferred: a cycle never goes on at later ticks. One that moves time (a wait, a duration) is a timed loop, not a hang; Stop, Reset and Panic end it.
+- A second act of a kind on one target in a call looks only at what has changed since (`act_again` in `repeats.rs`, by the log in `slots.rs`). A new act on many cues goes through it. Whatever an act goes by that is not in the cue's slot must be noted there too (`Slots::note`), and an act that finds nothing to do on a cue must not take it by `get_mut`, which counts as a change.
+- A start, an end and a report cost what they touch, not the number of cues that run or are in the show (`start_budget` in `tests/perf.rs`).
+  - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`; never scan `self.slots` on one. Many triggers at one moment go in one input (`Input::Each`).
 - A cue acting while its own action is under way ignores a trigger back to itself (`TriggerIgnored`).
+- A test that needs all of what comes of an input calls again while `is_behind` (`handle_all` in `tests/common`), applying what Arm and Disarm cues did in between. The property `what_waits_for_its_turn_does_what_it_does_all_at_once` compares every action and date with an engine that has no bound, over a moving clock.
 
 ## Wall-clock triggers (single home)
 - `WallClockWatch::advance(ws, WallTime { utc, local })` (`wall_clock.rs`) takes whole seconds of real (UTC) and local time (UTC plus the zone's offset) and returns the lists (`start_lists`) and the cues to start (workspace order, children included), the cues passed over (`missed`) and any step where local time did not move with real time (`jump`). The binary starts them with `Input::Start`, so rule 1 and the playhead rules of a hotkey apply.
@@ -76,8 +91,8 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - A trigger whose time is out of range or with no day never fires; validation switches it off and commands refuse it.
 
 ## Reviewer checklist
-- Does a new start path charge the chain budget and respect rule 1?
-- Does a new path a cue in a cycle can take cost by what runs, not by the show? Does a start that waits inside a call die with Panic, Stop All and Reset All?
+- Does a new start path ask `is_cut`, count its turn and respect rule 1?
+- Does a new path a cue in a cycle can take cost by what runs, not by the show? Does a start that waits die with Panic, Stop All and Reset All? Is a new input in the right place in `kind`?
 - Does a new "ends" path respect rule 2 and the paused hold?
 - Does a new path that matches on `Slot` treat `Slot::Lost` as owning nothing (no voice, no deadline, cleared by resume, stop and reset)?
 - Is every new command for a voice dated no earlier than the run's last committed command?

@@ -420,4 +420,16 @@ fn an_answer_is_as_long_as_what_was_asked_for() {
     r.outbox.answered(sent[2], &yes, MAX_WAVEFORM + 1);
     let unknown = Err(ErrorCode::OutcomeUnknown);
     assert_eq!(r.told(), [(1, unknown), (2, Ok(())), (3, unknown)]);
+
+    // A piece of a picture fits one part. Two are on their way at most, the rest wait here.
+    for n in 4..8 {
+        let (cue, have) = (id(1), None);
+        r.request(n, Request::CueStill { cue, have, from: 0 });
+    }
+    let sent: Vec<_> = r.arrives().iter().filter_map(|m| m.request_id()).collect();
+    assert_eq!(sent.len(), 2);
+    r.outbox.answered(sent[0], &yes, MAX_STILL);
+    r.outbox.answered(sent[1], &yes, MAX_STILL + 1);
+    assert_eq!(r.told(), [(4, Ok(())), (5, unknown)]);
+    assert_eq!(r.arrives().len(), 2);
 }

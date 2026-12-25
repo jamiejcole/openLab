@@ -680,10 +680,13 @@ extension InspectorViewController {
         }
     }
 
-    /// What stands in a preview for a picture that is not read: the cue's name, and for a file on another
-    /// computer that its picture is only seen there.
+    /// What stands in a preview for a picture that is not here: the cue's name, and in another computer's show
+    /// its file's, whose place there is not told.
     func previewLabel(_ cue: Cue) -> String {
-        store.isRemote ? String(format: loc("collab.preview"), cue.displayName) : cue.displayName
+        guard store.isRemote, let media = cue.raw["kind"]?["media"]?.stringValue, !media.isEmpty else {
+            return cue.displayName
+        }
+        return (RemoteText.fileName(media) as NSString).lastPathComponent
     }
 
     /// The Geometry tab is the one shown.
@@ -692,7 +695,7 @@ extension InspectorViewController {
     }
 
     /// A volume the engine reports as not answering: its files are not opened for a picture.
-    private var mediaVolumeStalled: Bool {
+    var mediaVolumeStalled: Bool {
         (store.warnings + store.runtimeWarnings).contains {
             let code = $0.json["code"]?.stringValue
             return code == "media_volume_not_responding" || code == "media_watch_stopped"
@@ -708,6 +711,8 @@ extension InspectorViewController {
         shown: ReferenceWritableKeyPath<InspectorViewController, String?>
     ) {
         guard geometryTabShown else { return }
+        // Another computer's file is not here, and a file of the same path would be another.
+        if store.isRemote { return loadRemoteStill(for: cue, into: thumbnail, shown: shown) }
         let media = cue.raw["kind"]?["media"]?.stringValue
         let url = CueRowMenu.mediaURL(media, showPath: store.document?.path)
         let probe = store.mediaDurations[cue.id]?.picture

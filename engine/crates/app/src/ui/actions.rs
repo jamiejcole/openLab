@@ -82,11 +82,15 @@ pub enum Action {
     AuditionPreview,
     /// The app's own GO and Preview audition, until switched off again.
     AlwaysAudition,
+    /// In a window on another computer's show: the playhead follows the selection.
+    FollowSelection,
 
     LoadToTime,
     Renumber,
     DeleteNumbers,
     JumpToTargets,
+    /// What the selected Fades' last runs changed on their targets is put back.
+    RevertFade,
     /// Edits of a Fade are heard and seen on its playing target at once.
     LiveFadePreview,
 
@@ -161,6 +165,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::SelectAll, CTRL, Key::A),
     (Action::LoadToTime, CTRL, Key::T),
     (Action::JumpToTargets, CTRL_ALT, Key::J),
+    (Action::RevertFade, CTRL_SHIFT, Key::R),
     (Action::LiveFadePreview, CTRL_SHIFT, Key::P),
     (Action::Overrides, CTRL_SHIFT, Key::O),
     (Action::TimecodeStatus, CTRL_SHIFT, Key::E),
@@ -299,16 +304,13 @@ pub fn key_text(key: Key) -> &'static str {
     }
 }
 
-/// Whether the command is the show computer's alone: its settings, its Show Mode, its files and
-/// its outputs.
+/// Whether the command is the show computer's alone: its Show Mode, its files and its outputs.
 pub fn is_host_only(action: Action) -> bool {
     matches!(
         action,
         Action::SaveAs
             | Action::SaveAsTemplate
             | Action::StoreTemplate
-            | Action::Settings
-            | Action::SettingsPage(_)
             | Action::EditMode
             | Action::ShowMode
             | Action::CopyMedia

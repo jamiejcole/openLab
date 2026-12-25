@@ -114,4 +114,13 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// A mask's colours are turned to the greys the same mask has on Windows.
+    #[test]
+    fn a_masks_colours_are_read_as_the_same_greys_on_both_systems() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("greys.png");
+        super::super::testmedia::still("greys-png", &file).unwrap();
+        crate::platform::testspec::check_greys(file.to_str().unwrap(), decode);
+    }
 }

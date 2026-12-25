@@ -66,6 +66,13 @@ if [ "$generated" != 1 ] && [ "$generated" != true ]; then
     echo "error: $app gives show files no document icon" >&2
     exit 1
 fi
+# macOS 15 and later let the app look for shared shows only with a reason and the service it looks for.
+service=$(/usr/libexec/PlistBuddy -c "Print :NSBonjourServices:0" "$app/Contents/Info.plist" 2>/dev/null || true)
+reason=$(/usr/libexec/PlistBuddy -c "Print :NSLocalNetworkUsageDescription" "$app/Contents/Info.plist" 2>/dev/null || true)
+if [ "$service" != "_openlab-show._tcp" ] || [ -z "$reason" ]; then
+    echo "error: $app does not say what it looks for on the local network, and why" >&2
+    exit 1
+fi
 
 support=$(mktemp -d)
 set +e

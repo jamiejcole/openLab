@@ -305,6 +305,30 @@ fn own_size() -> VideoGeometry {
     }
 }
 
+/// How far each pixel may be off: 2, and on the picture, where Sharpen divides its blur by the
+/// blur's alpha, what two thirds of a level make there. A card may round the blur's bytes the other
+/// way, and a wide blur of a small picture has little alpha.
+fn allowed(size: (u32, u32), (native, px): &((u32, u32), Vec<Px>), effects: &[Effect]) -> Vec<u8> {
+    let mut by = vec![2; size.0 as usize * size.1 as usize];
+    let &[Effect::Sharpen { amount, radius }] = effects else {
+        return by;
+    };
+    let near: Vec<f64> = (0..1 + 4 * radius.ceil() as u32)
+        .map(|d| (-f64::from(d * d) / (2.0 * radius * radius)).exp())
+        .collect();
+    let all = 2.0 * near.iter().sum::<f64>() - 1.0;
+    let weight = |a: u32, b: u32| near.get(a.abs_diff(b) as usize).map_or(0.0, |w| w / all);
+    let places = || (0..native.1).flat_map(|y| (0..native.0).map(move |x| (x, y)));
+    for (x, y) in places() {
+        let alpha: f64 = (places().zip(px))
+            .map(|((i, j), [.., a])| f64::from(*a) * weight(x, i) * weight(y, j))
+            .sum();
+        let more = (amount * 0.65 * 255.0 / alpha.max(1.0)).ceil();
+        by[((y + 36) * size.0 + x + 48) as usize] += more as u8;
+    }
+    by
+}
+
 /// Every one of these effects, small and wide, alone and between others, on a picture partly
 /// see-through, is what the passes give in Rust, over what is below and past the picture's edges.
 #[test]
@@ -357,7 +381,8 @@ fn every_effect_of_a_pixels_surroundings_is_drawn_as_the_maths_has_it() {
         let cue = Cue::new(picture.0, picture.1.clone(), look).at(own_size());
         let got = drawn(&mut gpu, size, &[Cue::solid(below, plain()), cue]);
         let want = expected(size, below, &picture, &look, (48, 36));
-        assert_near(&got, &want, 2, &format!("{effects:?}"));
+        let by = allowed(size, &picture, &effects);
+        assert_within(&got, &want, |i| by[i], &format!("{effects:?}"));
     }
 }
 

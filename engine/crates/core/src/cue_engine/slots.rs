@@ -2,7 +2,8 @@
 
 //! The cues' runtimes, with an index of them ([`SlotIndex`]) that follows every change. Reading is
 //! as of a map; a runtime is changed only through the methods here, which note which one it was,
-//! so that no change can pass the index by.
+//! so that no change can pass the index by. The same notes, in order, are what an act on many cues
+//! goes by when it is done again (`repeats.rs`), and their number what a call has cost (`queue.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
@@ -12,6 +13,7 @@ use crate::model::CueId;
 use super::run::{Run, Slot};
 use super::slot_index::{SlotFacts, SlotIndex};
 use super::time::SampleTime;
+use super::types::RunId;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Slots {
@@ -22,9 +24,19 @@ pub(super) struct Slots {
     touched: Option<(CueId, SlotFacts)>,
     /// The groups that may be running with no busy child ([`Self::unsettled`]).
     unsettled: BTreeSet<CueId>,
-    /// The cues that may have changed since [`Self::take_news`] and had or have a voice, or had
+    /// The cues that may have changed since [`Self::take_news`], which each moment ends with, and had or have a voice, or had
     /// failed or have ([`SlotFacts::is_news`]).
     news: BTreeSet<CueId>,
+    /// The runs whose action ended on its planned end with their voice not reported over yet, by
+    /// cue: a stream that ran dry goes on past it, and may fail only then. Forgotten with the
+    /// cue's next runtime, whose failure it would not be. At most one a cue.
+    outlasted: BTreeMap<CueId, RunId>,
+    /// Every cue whose runtime may have changed in this call, in order (`repeats.rs`).
+    changes: Vec<CueId>,
+    /// How many of them somebody has seen ([`Self::mark`]).
+    marked: usize,
+    /// How many times a runtime has been changed in this call, what was only looked at counting less.
+    work: usize,
 }
 
 impl Deref for Slots {
@@ -37,16 +49,62 @@ impl Deref for Slots {
 
 impl Slots {
     pub fn get_mut(&mut self, id: &CueId) -> Option<&mut Slot> {
-        self.touch(*id);
+        if self.all.contains_key(id) {
+            self.touch(*id);
+        }
         self.all.get_mut(id)
+    }
+
+    /// The run of `id`, broken or not.
+    pub fn run(&self, id: &CueId) -> Option<&Run> {
+        match self.all.get(id)? {
+            Slot::Active(run) => Some(run),
+            Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
+        }
+    }
+
+    pub fn run_mut(&mut self, id: &CueId) -> Option<&mut Run> {
+        match self.get_mut(id)? {
+            Slot::Active(run) => Some(run),
+            Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
+        }
     }
 
     pub fn insert(&mut self, id: CueId, slot: Slot) -> Option<Slot> {
         self.touch(id);
+        self.outlasted.remove(&id);
         self.all.insert(id, slot)
     }
 
+    /// The action of `run` ended on its planned end; its voice may still be out.
+    pub fn outlast(&mut self, id: CueId, run: RunId) {
+        self.outlasted.insert(id, run);
+    }
+
+    /// Whether [`Self::outlast`] was told of `run` and nothing has begun, reset or reported it
+    /// over since; it is forgotten.
+    pub fn take_outlasted(&mut self, id: CueId, run: RunId) -> bool {
+        let is = self.outlasted.get(&id) == Some(&run);
+        if is {
+            self.outlasted.remove(&id);
+        }
+        is
+    }
+
+    /// `id` was reset (`None`: every cue): no failure of what ended before concerns it any more.
+    pub fn forget_outlasted(&mut self, id: Option<CueId>) {
+        match id {
+            Some(id) => {
+                self.outlasted.remove(&id);
+            }
+            None => self.outlasted.clear(),
+        }
+    }
+
     pub fn remove(&mut self, id: &CueId) -> Option<Slot> {
+        if !self.all.contains_key(id) {
+            return None;
+        }
         self.touch(*id);
         self.all.remove(id)
     }
@@ -58,6 +116,7 @@ impl Slots {
             .filter(|(id, slot)| matches!(slot, Slot::Active(run) if those(**id, run)))
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
+        self.look(self.all.len());
         Walk {
             slots: self,
             ids: ids.into_iter(),
@@ -66,11 +125,53 @@ impl Slots {
 
     /// The runtime of `id` may be about to change.
     fn touch(&mut self, id: CueId) {
+        self.note(id);
         if self.touched.is_some_and(|(touched, _)| touched == id) {
             return;
         }
         self.settle();
         self.touched = Some((id, SlotFacts::of(self.all.get(&id))));
+    }
+
+    /// Notes that something kept of `id` beside its runtime has changed, or that may.
+    pub fn note(&mut self, id: CueId) {
+        self.work = self.work.saturating_add(1);
+        // One entry for changes in a row, but for those after a mark.
+        if self.changes.len() == self.marked || self.changes.last() != Some(&id) {
+            self.changes.push(id);
+        }
+    }
+
+    /// The place in the changes from which the next ones come.
+    pub fn mark(&mut self) -> usize {
+        self.marked = self.changes.len();
+        self.marked
+    }
+
+    /// The changes of this call from the `from`th on.
+    pub fn changes(&self, from: usize) -> &[CueId] {
+        self.changes.get(from..).unwrap_or_default()
+    }
+
+    pub fn forget_changes(&mut self) {
+        self.changes.clear();
+        self.marked = 0;
+    }
+
+    /// What this call has cost so far.
+    pub fn work(&self) -> usize {
+        self.work
+    }
+
+    /// `cues` have been looked at: an eighth of the work of changing them.
+    pub fn look(&mut self, cues: usize) {
+        self.work = self.work.saturating_add(cues / 8);
+    }
+
+    /// A new call begins.
+    pub fn new_call(&mut self) {
+        self.work = 0;
+        self.forget_changes();
     }
 
     /// Brings the index up to date.

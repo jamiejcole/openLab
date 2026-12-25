@@ -137,7 +137,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - ~~**PB-06** Whole-show load-to-time: start the show from an arbitrary point with correct state, including what should already be playing.~~ *(dropped 2026-11-30 by the owner: QLab 5 has none; its Load to Time on the standing-by cue or sequence is built.)*
 - [x] **PB-07** `v0.0.1` Active Cues panel: running cues with elapsed/remaining time, progress, and per-cue stop/pause/fade-out controls. No meters here (QLab 5 has none).
 - [ ] **PB-08** Per-cue live level adjustment while running (temporary, not saved unless chosen).
-- [ ] **PB-09** Audition / preview: play a cue to a separate audition output without affecting show outputs or triggering follow-ons.
+- [ ] **PB-09** Audition / preview: try a cue beside the show without starting, stopping or fading a cue of the show, on outputs chosen per kind of cue (its own output, another, a window for pictures, or none). Audition GO moves the playhead, and what follows on from the cue is auditioned too; an auditioned Arm, Disarm, Target or GoTo cue acts on the show as ever; a preview triggers no follow-ons.
 - [x] **PB-10** `v0.0.1` Global output overrides: independently disable MIDI, OSC/network, timecode output (for rehearsal/editing), with clear on-screen indication.
 - [x] **PB-11** `v0.0.1` Per-patch main level and per-output level in the patch editor, within the workspace's output dB limits. *(Global master dropped 2026-10-29: QLab 5 has none.)*
 - [x] **PB-12** `v0.0.1` Wall clock and per-show countdown/elapsed timers visible.
@@ -160,7 +160,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **AUD-13** `v0.0.3` Playback rate change, with optional pitch preservation.
 - [x] **AUD-14** `v0.0.1` Waveform display with zoom; drag to set trims, fades, slice points.
 - [ ] **AUD-15** Loudness analysis (LUFS/peak) and optional normalisation per cue (non-destructive).
-- [ ] **AUD-16** Built-in effects per cue and per output: parametric EQ, compressor/limiter, delay, reverb, high/low-pass.
+- [ ] **AUD-16** Built-in effects on a cue's sound and on a patch's cue outputs and device outputs: parametric EQ with high-pass and low-pass, compressor with limiter, delay, reverb; a Fade cue can move a cue's effect values.
 - ~~**AUD-17** Third-party plugin hosting: Audio Unit (macOS), VST3 (both). Plugins run in a way that a plugin crash cannot take down playback.~~ *(retired: not required)*
 - ~~**AUD-18** Output protection: optional brick-wall limiter per output.~~ *(retired: not required)*
 - [x] **AUD-19** `v0.0.1` Metering: peak meters beside the faders in the cue's levels and trim tabs and in the patch editor, as QLab 5; none in the Active Cues panel or the cue list.

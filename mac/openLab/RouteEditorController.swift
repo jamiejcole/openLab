@@ -32,6 +32,7 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
     /// The displays this Mac has, as the settings page last read them.
     private let displays: [StageDisplay]
     /// The route as it was when the sheet opened, and its display here.
+    private let remoteLock = RemoteLock()
     private let original: (name: String, width: Int, height: Int, rotation: Int, scaling: String, rear: Bool)
     private let originalDisplay: String?
     /// The part of that display it is on (a splitter's output): kept while the display is, and its
@@ -72,6 +73,8 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
         window.contentView = content
         window.defaultButtonCell = okButton.cell as? NSButtonCell
         fill()
+        // The display is chosen on the computer the show is on; a show that is only read keeps Cancel.
+        remoteLock.put(store, over: content, theirs: [displayPopup], open: [cancelButton])
         content.layoutSubtreeIfNeeded()
         window.setContentSize(content.fittingSize)
     }
@@ -268,6 +271,8 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
     /// why.
     @objc private func okClicked() {
         window?.makeFirstResponder(nil)
+        // The right may have gone since the sheet came up.
+        if let code = store.editRefusal { return refused(.engine(code: code, message: "")) }
         let name = nameField.stringValue
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             messageLabel.stringValue = loc("settings.video.badRouteName")

@@ -7,15 +7,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
-use openlab_core::protocol::Request;
+use openlab_core::protocol::{MAX_SHOWN_SELECTION, Request};
 use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId};
 
 use super::actions::Action;
 use super::questions::Question;
 use super::theme::Look;
 use super::{
-    App, alarm, cue_list, footer, inspector, masthead, menus, remote_strip, settings, sidebar,
-    toolbar,
+    App, alarm, ask_strip, cue_list, footer, inspector, masthead, menus, remote_strip, settings,
+    sidebar, toolbar,
 };
 use crate::client::{Answer, Call, Doc, DocKey};
 use crate::cues::Field;
@@ -85,8 +85,6 @@ pub enum Do {
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
     /// next edit or another cue, or the footer's with the inspector hidden.
     Refuse(String),
-    /// Only the show computer can do what was asked for: said where a remote window says it.
-    RefuseHostOnly,
     /// Shows a cue in its list, selected. The playhead stays, so what GO fires next does too.
     Reveal(CueId),
     /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
@@ -99,6 +97,10 @@ pub enum Do {
     ShowTarget(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
+    /// Reads the files of another computer's show again, for the window they are chosen in.
+    ListShowFiles,
+    /// Points that window's cue at this one of them.
+    UseShowFile(String),
     /// Asks for a file or folder, and what to do with it.
     Pick(super::files::Wanted, PathThen),
     /// Starts or ends a wait for the next OSC message's address.
@@ -134,6 +136,9 @@ pub struct GridRefusal {
 pub struct CellEdit {
     pub cue: CueId,
     pub field: Field,
+    /// What the cell held as it opened: text left as it was is not sent, whatever others did to
+    /// the show meanwhile (a number may name something else by now).
+    pub shown: String,
     pub text: String,
     /// The caret is not in it yet.
     pub new: bool,
@@ -261,7 +266,7 @@ pub struct Window {
     /// As `paste_properties`, for a paste at the end of this list from its menu in the sidebar.
     pub paste_into: Option<(u64, f64, CueListId)>,
     /// The playhead the selection was last brought to.
-    pub(super) followed: Option<CueId>,
+    pub(super) followed: HeadSeen,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
     /// on is not followed, so nothing is selected and the next cue added goes to the end.
     pub(super) head_removed: bool,
@@ -272,6 +277,8 @@ pub struct Window {
     /// there: it is the head from the moment it is asked for, as the engine's answer and its
     /// move may still be on their way when the cue is removed (an add undone at once).
     pub head_asked: HashMap<CueListId, CueId>,
+    /// How often each list's playhead was asked to move in this workspace's windows.
+    head_asks: HashMap<CueListId, u64>,
     /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
     blocked_seen: u64,
     pub flash_until: f64,
@@ -302,6 +309,11 @@ pub struct Window {
     pub code_ends: Option<f64>,
     /// The notices a screen reader is told.
     pub(super) spoken: super::spoken::Notices,
+    /// The computer that waits to be let in, as drawn, and since when (`ask_strip`).
+    pub asked: Option<(openlab_core::CollabKey, f64)>,
+    /// What the others on the show were told is selected here, and the telling under way.
+    pub told_selection: Option<Vec<CueId>>,
+    pub telling: Option<Call>,
     /// It came while a show here was in Show Mode: it opens behind, and takes no keys from it.
     pub behind: bool,
 }
@@ -380,7 +392,8 @@ impl Window {
             grid_refusal: None,
             paste_properties: None,
             paste_into: None,
-            followed: None,
+            followed: HeadSeen::default(),
+            head_asks: HashMap::new(),
             head_removed: false,
             playhead_asked: HashMap::new(),
             head_asked: HashMap::new(),
@@ -400,6 +413,9 @@ impl Window {
             collab_seen: 0,
             code_ends: None,
             spoken: super::spoken::Notices::default(),
+            asked: None,
+            told_selection: None,
+            telling: None,
             behind: false,
         }
     }
@@ -430,10 +446,10 @@ impl Window {
         if let Some(head) = removed_head(
             store,
             &self.selection,
-            [store.playhead(self.list), self.followed, asked],
+            [store.playhead(self.list), self.followed.cue, asked],
         ) {
             self.head_removed = true;
-            self.followed = Some(head);
+            self.followed.removed(head);
         }
         self.selection.keep_existing(store);
         let editing_gone = self
@@ -466,31 +482,36 @@ impl Window {
         self.grid_refusal
             .take_if(|r| store.list(r.list).and_then(|l| l.cart) != r.grid);
 
+        // Its answer is given once the move is in the store: until then an older move's news, still on
+        // its way, would take the selection from the cue just chosen.
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
-        let playhead = store.playhead(self.list);
-        // Another computer's playhead is the show's: the selection here and it leave each other be.
-        let locked = store.workspace().settings.lock_playhead && !doc.is_remote();
+        let playhead = self.head_now(store, self.list);
+        // Another computer's playhead is the show's: the selection here and it leave each other
+        // be, unless this window was told to have them follow each other.
+        let locked = doc.locks_playhead();
         if !self.placed {
             self.placed = true;
             self.head_removed = false;
             self.follow(doc, playhead);
-        } else if self.head_removed && playhead != self.followed {
+        } else if self.head_removed && playhead.cue != self.followed.cue {
             self.head_removed = false;
             self.followed = playhead;
         } else if !self.playhead_asked.contains_key(&self.list)
             && !held
-            && playhead != self.followed
+            // The playhead goes where the choice just made does, whatever it was asked before.
+            && !chose
+            && self.followed.is_left_for(playhead)
         {
             if locked {
                 self.follow(doc, playhead);
             } else {
                 self.followed = playhead;
-                self.scroll_to = playhead;
+                self.scroll_to = playhead.cue;
             }
         }
 
-        if self.followed == self.head_asked.get(&self.list).copied() {
+        if self.followed.cue == self.head_asked.get(&self.list).copied() {
             self.head_asked.remove(&self.list);
         }
 
@@ -530,15 +551,57 @@ impl Window {
         chose
     }
 
+    /// What the others on the show are to be told is selected here now: in the window the keys are
+    /// in, only when it changed, and one telling at a time.
+    pub fn selection_to_tell(&mut self, doc: &Doc) -> Option<Vec<CueId>> {
+        if !doc.others_here() {
+            self.told_selection = None;
+            self.telling = None;
+            return None;
+        }
+        if self
+            .telling
+            .as_ref()
+            .is_some_and(|call| !call.is_answered())
+        {
+            return None;
+        }
+        self.telling = None;
+        let list_window =
+            (self.keys_in).and_then(|id| self.list_windows.iter().find(|w| w.id == id));
+        let selection =
+            list_window.map_or(&self.selection, super::list_window::ListWindow::selection);
+        let mut now = selection.in_order(&doc.store);
+        now.truncate(MAX_SHOWN_SELECTION);
+        if self.told_selection.as_ref() == Some(&now) {
+            return None;
+        }
+        self.told_selection = Some(now.clone());
+        Some(now)
+    }
+
     /// Notes that `list`'s playhead was asked to go to `cue`, and `call` will answer.
     pub fn ask_playhead(&mut self, list: CueListId, cue: CueId, call: Call) {
         self.head_asked.insert(list, cue);
+        *self.head_asks.entry(list).or_default() += 1;
         self.playhead_asked.insert(list, (cue, call));
     }
 
-    fn follow(&mut self, doc: &Doc, playhead: Option<CueId>) {
+    /// `list`'s playhead as it is now.
+    pub(super) fn head_now(&self, store: &Store, list: CueListId) -> HeadSeen {
+        let (cue, rev) = store.head(list);
+        let asks = self.head_asks.get(&list).copied().unwrap_or_default();
+        HeadSeen {
+            cue,
+            rev,
+            asks,
+            gone: false,
+        }
+    }
+
+    fn follow(&mut self, doc: &Doc, playhead: HeadSeen) {
         self.followed = playhead;
-        match playhead {
+        match playhead.cue {
             Some(cue) => {
                 if !self.selection.contains(cue) {
                     self.selection.set(cue);
@@ -601,7 +664,7 @@ impl Window {
     /// The list just shown keeps the selection it is given, not its playhead's cue.
     pub fn keep_selection(&mut self, doc: &Doc) {
         self.placed = true;
-        self.followed = doc.store.playhead(self.list);
+        self.followed = self.head_now(&doc.store, self.list);
         self.rows.update(&doc.store, self.list);
     }
 
@@ -646,10 +709,12 @@ impl Window {
         if doc.edit_locked() || cart || !field.is_typed(&doc.store, c) {
             return;
         }
+        let text = field.text(&doc.store, c);
         self.editing = Some(CellEdit {
             cue,
             field,
-            text: field.text(&doc.store, c),
+            shown: text.clone(),
+            text,
             new: true,
         });
         self.scroll_to = Some(cue);
@@ -728,22 +793,15 @@ impl View<'_> {
         self.out.push(Do::Edit(command, None));
     }
 
-    /// What a view asks before it opens the settings, a patch's or a stage's editor: in another
-    /// computer's show they are that computer's alone, and the window says so.
-    pub fn refuses_settings(&mut self) -> bool {
-        let remote = self.doc.is_remote();
-        if remote {
-            self.out.push(Do::RefuseHostOnly);
-        }
-        remote
-    }
-
     /// Carries out what a typed value makes, or says why it cannot be.
-    pub fn commit(&mut self, cue: CueId, field: Field, text: &str) {
-        let Some(c) = self.doc.store.cue(cue) else {
+    pub fn commit(&mut self, edit: &CellEdit) {
+        if edit.text == edit.shown {
+            return;
+        }
+        let Some(c) = self.doc.store.cue(edit.cue) else {
             return;
         };
-        match field.command(&self.doc.store, c, text) {
+        match edit.field.command(&self.doc.store, c, &edit.text) {
             Ok(Some(command)) => self.edit(command),
             Ok(None) => {}
             Err(why) => self.out.push(Do::Refuse(why.to_owned())),
@@ -789,6 +847,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             footer::show(ui, view);
             footer::wake(ui, view);
         });
+    if ask_strip::is_shown(view) {
+        Panel::bottom("ask strip")
+            .frame(plain)
+            .exact_size(ask_strip::HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| ask_strip::show(ui, view));
+    } else {
+        view.win.asked = None;
+    }
 
     // Little windows open over all but the menu bar, footer and GO area, inspector included.
     let whole = ui.available_rect_before_wrap();
@@ -897,6 +964,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::about::window(ui.ctx(), view);
     settings::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);
+    super::show_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
     super::list_window::windows(ui.ctx(), view);
     inspector::window(ui.ctx(), view);
@@ -987,6 +1055,40 @@ pub fn fit(wanted: egui::Vec2, monitor: Option<egui::Vec2>) -> Option<(egui::Vec
     Some((size, corner.to_pos2()))
 }
 
+/// A list's playhead as a window's selection was last brought to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HeadSeen {
+    pub cue: Option<CueId>,
+    /// The number of the change that put it there.
+    rev: u64,
+    /// How often it had been asked to move here.
+    asks: u64,
+    /// The cue was removed while it was selected.
+    gone: bool,
+}
+
+impl HeadSeen {
+    /// `cue`, the playhead's, was removed while it was selected.
+    pub fn removed(&mut self, cue: CueId) {
+        self.cue = Some(cue);
+        self.gone = true;
+    }
+
+    /// Whether the playhead has moved since, to where it is `now`. One asked to move here that is on
+    /// the same cue by a later change went and was brought back between two frames: the selection
+    /// that asked is elsewhere. With nothing asked here the selection was not taken from it. Off a
+    /// cue that was removed only another cue counts: the news of the move to it can come later.
+    pub fn is_left_for(&mut self, now: Self) -> bool {
+        if self.gone {
+            return self.cue != now.cue;
+        }
+        if self.cue == now.cue && self.asks == now.asks {
+            self.rev = now.rev;
+        }
+        self.cue != now.cue || self.rev != now.rev
+    }
+}
+
 /// The first of `heads` that was selected and is gone.
 pub(super) fn removed_head(
     store: &Store,
@@ -1029,15 +1131,17 @@ mod fit_tests {
 }
 
 #[cfg(test)]
-pub(super) mod head_tests {
+pub(crate) mod head_tests {
     use openlab_core::protocol::{
-        Delete, DocumentState, RuntimeChange, ServerMessage, Snapshot, Upsert,
+        Delete, DocumentState, Mover, RuntimeChange, ServerMessage, Snapshot, TransportAction,
+        Upsert,
     };
     use openlab_core::{Command, NetworkPatchId, PatchId, Workspace, WorkspaceId};
 
     use super::*;
+    use crate::store::Leaves;
 
-    pub(in crate::ui) fn workspace(list: CueListId) -> Workspace {
+    pub(crate) fn workspace(list: CueListId) -> Workspace {
         let id = uuid::Uuid::from_u128;
         Workspace::new_empty(
             WorkspaceId(id(1)),
@@ -1047,7 +1151,7 @@ pub(super) mod head_tests {
         )
     }
 
-    pub(in crate::ui) fn store(workspace: Workspace) -> Store {
+    pub(crate) fn store(workspace: Workspace) -> Store {
         Store::new(Snapshot {
             revision: 1,
             runtime_seq: 0,
@@ -1066,6 +1170,162 @@ pub(super) mod head_tests {
             media_durations: Vec::new(),
             auditioning: Vec::new(),
         })
+    }
+
+    /// A list whose playhead stands on cue 1, as this app's store has it, other people about; what comes from the
+    /// engine and what is sent there, in the order the test says.
+    struct Heads {
+        store: Store,
+        seq: u64,
+    }
+
+    impl Heads {
+        const LIST: CueListId = CueListId(uuid::Uuid::from_u128(2));
+
+        fn cue(n: u128) -> CueId {
+            CueId(uuid::Uuid::from_u128(n))
+        }
+
+        fn new() -> Self {
+            let store = store(workspace(Self::LIST));
+            let mut heads = Self { store, seq: 0 };
+            heads.told(1, None);
+            heads
+        }
+
+        /// The playhead goes to `cue`; the change has the message's number.
+        fn told(&mut self, cue: u128, by: Option<Mover>) {
+            self.seq += 1;
+            let seq = self.seq;
+            let changes = vec![RuntimeChange::Playhead {
+                list: Self::LIST,
+                cue: Some(Self::cue(cue)),
+                rev: seq,
+                active: false,
+                by,
+            }];
+            self.store.apply(ServerMessage::Runtime { seq, changes });
+        }
+
+        fn asks(&mut self, cue: u128) -> u64 {
+            self.store.transport_sent(&TransportAction::SetPlayhead {
+                list: Self::LIST,
+                cue: Some(Self::cue(cue)),
+            })
+        }
+
+        /// The cue seen as GO is pressed at `now`, since which change, and how much
+        /// pressed before is on its way; `None`: nobody can say.
+        fn goes(&self, now: f64) -> Option<(u128, u64, u32)> {
+            match self.store.go_seen(Self::LIST, false, now)? {
+                TransportAction::GoSeen {
+                    cue, rev, pending, ..
+                } => Some((cue?.0.as_u128(), rev, pending)),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        /// As [`Self::goes`], with nothing on its way.
+        fn seen(&self, now: f64) -> Option<(u128, u64)> {
+            let (cue, rev, pending) = self.goes(now)?;
+            (pending == 0).then_some((cue, rev))
+        }
+    }
+
+    /// Another person's move, by itself or by a GO, is not known here until it was drawn a
+    /// moment; one made here, or by nobody, surprises no one.
+    #[test]
+    fn a_go_says_what_was_drawn_as_standing_by_and_since_when() {
+        let mut heads = Heads::new();
+        for by in [None, Some(Mover::You)] {
+            heads.told(2, by);
+            assert_eq!(heads.seen(0.0), Some((2, heads.seq)));
+        }
+        heads.told(3, Some(Mover::Person(0)));
+        assert_eq!(heads.seen(0.0), Some((2, 3)));
+        heads.store.heads_drawn(1.0);
+        assert_eq!(heads.seen(1.2), Some((2, 3)));
+        assert_eq!(heads.seen(1.4), Some((3, 4)), "seen by now");
+        heads.told(4, Some(Mover::Person(0)));
+        heads.store.head_chosen(Heads::LIST);
+        assert_eq!(heads.seen(1.4), Some((4, 5)), "clicked");
+    }
+
+    /// Whatever comes while a request of one's own is on its way that may move the playhead, a GO
+    /// is for what stands by after it; its answer can overtake the change it made.
+    #[test]
+    fn a_go_after_a_request_of_ones_own_says_so_until_that_is_known_here() {
+        let mut heads = Heads::new();
+        heads.asks(3);
+        let sent = heads.asks(4);
+        heads.told(3, Some(Mover::Person(7)));
+        assert_eq!(heads.goes(0.0), Some((1, 1, 2)));
+        heads.store.transport_answered(sent - 1, Some(heads.seq));
+        heads.store.transport_answered(sent, Some(heads.seq + 1));
+        assert_eq!(heads.seen(0.0), None, "answered, and not applied");
+        heads.told(4, Some(Mover::You));
+        assert_eq!(heads.seen(0.0), Some((4, 3)));
+        // Another's after it is news again.
+        heads.told(2, Some(Mover::Person(7)));
+        assert_eq!(heads.seen(0.0), Some((4, 3)));
+        // Put where it stands already: that is said too, and it is what the operator wants.
+        let sent = heads.asks(2);
+        heads.told(2, Some(Mover::You));
+        heads.store.transport_answered(sent, Some(heads.seq));
+        assert_eq!(heads.seen(0.0), Some((2, 5)));
+        let sent = heads.store.transport_sent(&TransportAction::ResetAll);
+        assert_eq!(heads.seen(0.0), None);
+        // One refused after it counts for as long: the engine counts back from the GO.
+        let refused = heads.asks(1);
+        heads.store.transport_answered(refused, None);
+        assert_eq!(heads.goes(0.0), Some((2, 5, 2)));
+        heads.store.transport_answered(sent, Some(heads.seq));
+        for other in [TransportAction::StopAll, TransportAction::PauseAll] {
+            let sent = heads.store.transport_sent(&other);
+            assert_eq!(heads.goes(0.0), Some((2, 5, 1)), "{other:?}");
+            heads.store.transport_answered(sent, Some(heads.seq));
+            assert_eq!(heads.seen(0.0), Some((2, 5)), "{other:?}");
+        }
+    }
+
+    /// A step goes from the cue put there last, or seen; from where a GO on its way leads nobody
+    /// knows, and once that was asked for a GO is for no cue anybody knows, until all is told.
+    #[test]
+    fn a_step_goes_from_a_cue_the_operator_knows() {
+        let mut heads = Heads::new();
+        let list = Heads::LIST;
+        let known = |n| Leaves::Known(Some(Heads::cue(n)));
+        heads.told(5, Some(Mover::Person(7)));
+        assert_eq!(heads.store.step_from(list, 0.0), known(1));
+        let moved = heads.asks(2);
+        assert_eq!(heads.store.step_from(list, 0.0), known(2));
+        let go = heads.store.go_seen(list, false, 0.0).unwrap();
+        let sent = heads.store.transport_sent(&go);
+        assert_eq!(heads.store.step_from(list, 0.0), Leaves::Unknown);
+        heads.store.lose_head(list);
+        assert_eq!(heads.goes(0.0), None);
+        heads.store.transport_answered(moved, Some(heads.seq));
+        heads.told(3, Some(Mover::You));
+        assert_eq!(heads.goes(0.0), None);
+        heads.store.transport_answered(sent, Some(heads.seq));
+        assert_eq!(heads.seen(0.0), Some((3, heads.seq)));
+        // A click says where it is to be, whatever was before.
+        heads.store.hotkey_sent(1);
+        heads.store.lose_head(list);
+        heads.asks(4);
+        assert_eq!(heads.store.step_from(list, 0.0), known(4));
+        assert_eq!(heads.goes(0.0).map(|(.., pending)| pending), Some(2));
+    }
+
+    /// Refused, or lost with the link, it changed nothing: what is not known here still is not.
+    #[test]
+    fn a_refused_move_of_ones_own_counts_no_more() {
+        let mut heads = Heads::new();
+        heads.told(3, Some(Mover::Person(7)));
+        let sent = heads.asks(4);
+        assert_eq!(heads.seen(0.0), None);
+        heads.store.transport_answered(sent, None);
+        assert_eq!(heads.seen(0.0), Some((1, 1)));
     }
 
     /// A cue asked for long ago, which GO has passed since, goes with the playhead's: the
@@ -1110,7 +1370,9 @@ pub(super) mod head_tests {
             let changes = vec![RuntimeChange::Playhead {
                 list,
                 cue,
+                rev: seq,
                 active: true,
+                by: None,
             }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };
@@ -1173,7 +1435,9 @@ pub(super) mod head_tests {
                 let changes = vec![RuntimeChange::Playhead {
                     list,
                     cue,
+                    rev: seq,
                     active: true,
+                    by: None,
                 }];
                 doc.store.apply(ServerMessage::Runtime { seq, changes });
             };

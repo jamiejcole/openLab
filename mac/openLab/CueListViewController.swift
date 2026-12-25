@@ -229,6 +229,15 @@ final class CueOutlineView: NSOutlineView {
     /// A plain press in the first (playhead) column on a row: the row's index. The press then goes on
     /// as a click on the row; the list uses this to move the playhead when it is not locked to the selection.
     var onStatusPress: ((Int) -> Void)?
+    /// Up, Down or Left was pressed, before the selection moves by it. False: it is not to move.
+    var onArrow: ((NSEvent.SpecialKey) -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        if let key = event.specialKey, [.upArrow, .downArrow, .leftArrow].contains(key), onArrow?(key) == false {
+            return
+        }
+        super.keyDown(with: event)
+    }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -493,7 +502,7 @@ final class CueCell: NSTableCellView {
         onChoose: @escaping () -> Void
     ) {
         var key = missing ? "cuelist.target.fileMissing" : "inspector.target.choose"
-        if remote { key = missing ? "collab.file.missing" : "collab.files" }
+        if remote, missing { key = "collab.file.missing" }
         if copying { key = "cuelist.target.copying" }
         let label = loc(key)
         let icon: Icon = copying ? .targetFileCopying : missing ? .targetFileMissing : .targetFile
@@ -690,6 +699,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     var onCommand: ((TransportCommand, [ModelID]) -> Void)?
     /// The row menu's file search for a missing file: the window's Find Missing Files.
     var onFindMissingFiles: (() -> Void)?
+    /// A step was not done, as nobody knew from where.
+    var onNotKnown: (() -> Void)?
     /// Opens a file in the app macOS has for it (the row menu's external editor); tests record it.
     var opener: (URL) -> Void = { url in
         NSWorkspace.shared.open(
@@ -713,6 +724,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             MainActor.assumeIsolated { self?.handle(change) }
         }
         (outlineView as? CueOutlineView)?.onStatusPress = { [weak self] row in self?.statusPressed(row) }
+        (outlineView as? CueOutlineView)?.onArrow = { [weak self] in self?.stepsByKey($0) ?? true }
         // Published before it changes: use the delivered value.
         overrideSub = store.$status
             .map { OverrideState(status: $0) }
@@ -918,7 +930,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         max(column.minWidth, (widestTimeWidth() + 5).rounded(.up))
     }
 
-    private var measuredExtra: CGFloat?
+    var measuredExtra: CGFloat?
+    /// Who else is on the show and what they have selected (`othersChanged`).
+    var othersSub: AnyCancellable?
 
     /// What the table adds to its columns' widths (cell spacing and its own insets, which depend on the
     /// system's table style): measured once, with the Name column made wide enough that the table's frame
@@ -1058,6 +1072,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         view = scroll
+        let rights = store.rightsChanged.map { _ in Set<ModelID>() }
+        othersSub = store.othersChanged.merge(with: rights).sink { [weak self] cues in
+            MainActor.assumeIsolated { self?.othersChanged(cues) }
+        }
+        othersChanged([])
         emptyLabel = EmptyState.label(loc("cuelist.empty"), over: scroll, top: 56, identifier: "cuelist-empty")
         installCart(over: scroll)
         outlineView.reloadData()
@@ -1192,6 +1211,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// before the first row, or after the last, when nothing is selected), as a click would: the
     /// inspector follows and the playhead moves. At either end nothing changes.
     func selectAdjacent(by delta: Int) {
+        guard selectSeenHead() else { return }
         let count = outlineView.numberOfRows
         guard count > 0 else { return }
         let from = outlineView.selectedRow >= 0 ? outlineView.selectedRow : (delta > 0 ? -1 : count)
@@ -1263,6 +1283,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let previous = lastSelection
         lastSelection = Set(selected)
         if !rebuilding, !batching { onSelectionDrawn?() }
+        store.selectionMoved.send()
         let lastRow = outlineView.selectedRow >= 0 ? outlineView.selectedRow : nil
         let latest = lastRow.flatMap { (outlineView.item(atRow: $0) as? CueNode)?.id }
         guard !restoringSelection, !batching, !followingPlayhead, locksPlayhead,
@@ -1335,8 +1356,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Workspace Settings, General, "lock playhead to selection" (on by default): the selection and
     /// the playhead move together. Off, a click or an arrow key moves only the selection and a GO
     /// or an OSC move of the playhead only the playhead. A new workspace window still opens on the
-    /// playhead's cue. In another computer's show the selection is this computer's own and moves nothing.
-    private var locksPlayhead: Bool { !store.isRemote && store.isOn(.lockPlayhead) != false }
+    /// playhead's cue. In another computer's show the selection is this computer's own and moves nothing, unless
+    /// this window was told to have them follow each other (`WorkspaceStore.followsHere`).
+    private var locksPlayhead: Bool { store.locksPlayhead }
 
     /// Moves the playhead to `id` for the selection. Compared only with what was last sent: A, B, A
     /// within one round trip must still end on A, and the store's playhead can be behind the engine's
@@ -1345,7 +1367,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A cart has no playhead (CL-04): choosing a tile moves none.
         guard let list = listID, !showsCart else { return }
         store.goTo(list: list)
-        guard sentPlayhead != id else { return }
+        // The same again is not sent twice, unless something pressed since may have moved it.
+        guard sentPlayhead != id || store.headOnItsWay(list) != .known(id) else { return }
         sentPlayhead = id
         headMoves[list, default: HeadMoves(last: id)].open += 1
         headMoves[list]?.last = id
@@ -1362,7 +1385,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             } else if case .failure(let e)? = result, store.isRemote {
                 store.tellRefusal(e)
             }
-            store.playheadAnswered(list: list, seq: seq)
+            if case .failure(.disconnected)? = result {
+                store.playheadUnheard(list: list)
+            } else {
+                store.playheadAnswered(list: list, seq: seq)
+            }
             self?.playheadSendAnswered(list: list)
         }
     }
@@ -1546,6 +1573,38 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             defer { followingPlayhead = false }
             outlineView.deselectAll(nil)
         }
+    }
+
+    /// An arrow key is about to move the selection. False: nobody knows from where, and it does nothing.
+    private func stepsByKey(_ key: NSEvent.SpecialKey) -> Bool {
+        // Left closes the open groups selected, or else goes out of a group, which is a step too.
+        let closes = outlineView.selectedRowIndexes.contains { row in
+            outlineView.item(atRow: row).map { outlineView.isItemExpanded($0) } ?? false
+        }
+        return key == .leftArrow && closes || selectSeenHead()
+    }
+
+    /// Where the selection and the playhead go together, a step goes from the cue the operator put the playhead
+    /// on last, or saw it on, which the selection may not have followed yet or gone past with another person's
+    /// move. False: something they pressed is on its way and nobody knows.
+    private func selectSeenHead() -> Bool {
+        guard locksPlayhead, let list = listID, !showsCart,
+            store.headOnItsWay(list) != nil || selectedIDs() == [store.playheads[list]].compactMap({ $0 })
+        else { return true }
+        // Alone on the show it goes from the row selected.
+        if store.stepFrom(list) == .unknown, !store.othersHere { return true }
+        guard case .known(let seen) = stepStart(list) else { return false }
+        var rows = IndexSet()
+        if let seen {
+            // Gone, or in a group that is closed: from the selection.
+            let row = nodes[seen].map { outlineView.row(forItem: $0) } ?? -1
+            guard row >= 0, !selectedIDs().contains(seen) else { return true }
+            rows.insert(row)
+        }
+        followingPlayhead = true
+        defer { followingPlayhead = false }
+        outlineView.selectRowIndexes(rows, byExtendingSelection: false)
+        return true
     }
 
     func isPlayheadRow(_ id: ModelID) -> Bool { listID.flatMap { store.playheads[$0] } == id }
@@ -1847,7 +1906,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     // MARK: Runtime display
 
     /// Redraws only the rows of `ids`, only `columns` of them.
-    private func refresh(_ ids: Set<ModelID>, columns: [String]? = nil) {
+    func refresh(_ ids: Set<ModelID>, columns: [String]? = nil) {
         var rows = IndexSet()
         func add(_ node: CueNode) {
             let row = outlineView.row(forItem: node)
@@ -2360,6 +2419,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         editingCell = (id, column)
         cellEditor.stringValue = InspectorEdit.display(
             field, cue: node.cue, model: model, media: store.mediaDurations[node.id], inList: true)
+        openedCellText = cellEditor.stringValue
         // An unnamed cue's editor starts empty, with the name it follows as a hint.
         cellEditor.placeholderString = column == "name" ? node.cue.targetDefaultName(lookup: cueLookup) : nil
         switch column {
@@ -2416,12 +2476,20 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         Task { await editor?.setKindFields([(ModelID(ids[0]), PatchTarget.aim(at: ModelID(ids[1])))]) }
     }
 
-    /// Ends the in-place edit and returns what was typed, to be sent (nil when none was open).
+    /// What the open cell held as it opened.
+    private var openedCellText = ""
+
+    /// Ends the in-place edit and returns what was typed, to be sent (nil when none was open). Text left as it
+    /// was is nil too, whatever others did to the show meanwhile: a number may name something else by now.
     /// `keepShown`: the field gives up the caret but stays over its cell with the typed text.
     func takeCellEdit(keepShown: Bool = false) -> (id: ModelID, column: String, text: String)? {
         guard let cell = editingCell else { return nil }
         editingCell = nil
         let text = cellEditor.stringValue
+        guard text != openedCellText else {
+            closeCellEditor()
+            return nil
+        }
         if keepShown {
             cellEditor.isEditable = false
             if cellEditor.currentEditor() != nil { view.window?.makeFirstResponder(outlineView) }
@@ -2571,6 +2639,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? CueNode, let id = tableColumn?.identifier else { return nil }
+        if id == OthersCell.column {
+            let cell = (outlineView.makeView(withIdentifier: id, owner: nil) as? OthersCell) ?? OthersCell()
+            cell.show(store.othersAt[node.id] ?? [])
+            return cell
+        }
         let cell = (outlineView.makeView(withIdentifier: id, owner: nil) as? CueCell) ?? CueCell(identifier: id)
         fill(cell, column: id.rawValue, node: node)
         return cell

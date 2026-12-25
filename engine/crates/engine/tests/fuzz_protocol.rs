@@ -79,6 +79,19 @@ fn every_collaboration_seed_passes_in_any_pieces() {
     }
 }
 
+/// The pictures of several pieces are really put together there, and begun again when the file
+/// changes on the way, so that a run looks at both.
+#[test]
+fn the_collaboration_body_joins_and_restarts_pictures() {
+    let bytes = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/collab-seeds/picture-steps.bin"),
+    );
+    let done = collab_input::fetched(&bytes.unwrap()).unwrap();
+    // One made in one go, and two begun again as the other took its place, each way round; the
+    // third is begun again after a piece with a false height.
+    assert_eq!((done.joined, done.begun_again), (3, 3), "{done:?}");
+}
+
 #[test]
 fn all_client_fixtures_as_one_script_pass() {
     // Every client message in one session, in file order: the control loop gets all of them

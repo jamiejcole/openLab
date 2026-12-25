@@ -935,64 +935,82 @@ fn counts(x: &[f32], what: &str) {
 /// slower than the output's, for minutes, is followed by a resampling that holds the delay
 /// steady: no gap, no dropped or repeated audio, a delay within the input's and output's
 /// buffers that does not grow, and a sine through it with no step (QLab 5 manual p. 187).
-#[test]
-fn different_input_and_output_devices_drift_without_a_click() {
-    for ppm in [100i64, -100, 2000, -2000] {
-        for callback in [BLOCK as usize, 48, 160] {
-            let what = format!("{ppm} ppm, input callbacks of {callback}");
-            let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
-            // Not a whole number of cycles in any callback or block, so a callback or block
-            // dropped or written twice steps the sine.
-            r.signal = Signal::SineAndCounter(210.0);
-            r.clock.insert(DEVICE.to_owned(), (ppm, callback));
-            go(&mut r.s);
-            r.run(2 * SECOND);
-            let start = r.s.channel(0).len();
-            // Each 2 s: the most it lagged in any block, and how far behind it was on average
-            // (what the drift moves; the lag within a cycle of the two callbacks swings by
-            // a callback and a block whatever the drift).
-            let (mut most, mut means) = (0.0f64, Vec::new());
-            for _ in 0..90 {
-                let mut sum = 0.0;
-                for _ in 0..2 * SECOND / BLOCK {
-                    r.run(BLOCK);
-                    let d = delay(&r);
-                    assert!(d > 0.0, "{what}: ahead of its input");
-                    most = most.max(d);
-                    sum += d;
-                }
-                means.push(sum / (2 * SECOND / BLOCK) as f64);
+/// A test for each clock: in one they held up the whole binary for minutes in a debug build.
+fn drifts_without_a_click(ppm: i64) {
+    for callback in [BLOCK as usize, 48, 160] {
+        let what = format!("{ppm} ppm, input callbacks of {callback}");
+        let mut r = Rig::new(vec![mic(1, Some(1), 2, 1)], |_, _| {});
+        // Not a whole number of cycles in any callback or block, so a callback or block
+        // dropped or written twice steps the sine.
+        r.signal = Signal::SineAndCounter(210.0);
+        r.clock.insert(DEVICE.to_owned(), (ppm, callback));
+        go(&mut r.s);
+        r.run(2 * SECOND);
+        let start = r.s.channel(0).len();
+        // Each 2 s: the most it lagged in any block, and how far behind it was on average
+        // (what the drift moves; the lag within a cycle of the two callbacks swings by
+        // a callback and a block whatever the drift).
+        let (mut most, mut means) = (0.0f64, Vec::new());
+        for _ in 0..90 {
+            let mut sum = 0.0;
+            for _ in 0..2 * SECOND / BLOCK {
+                r.run(BLOCK);
+                let d = delay(&r);
+                assert!(d > 0.0, "{what}: ahead of its input");
+                most = most.max(d);
+                sum += d;
             }
-            r.inputs.advance(Duration::from_secs(2));
-            r.settle();
-            assert_eq!(r.state(1), CueState::Running, "{what}");
-            smooth(&r.s.channel(0)[start..], 210.0, &what);
-            counts(&r.s.channel(1)[start..], &what);
-            // After the first 10 s, while the correction learns the drift.
-            let settled = &means[5..];
-            let high = settled.iter().copied().fold(f64::MIN, f64::max);
-            let low = settled.iter().copied().fold(f64::MAX, f64::min);
-            assert!(
-                most <= bound(callback) && high - low <= swing(callback),
-                "{what}: at most {most}, on average {low}..{high}"
-            );
-            // The last minute is no further behind than the minute before.
-            let (before, last) = (&means[30..60], &means[60..]);
-            let before_most = before.iter().copied().fold(f64::MIN, f64::max);
-            let last_most = last.iter().copied().fold(f64::MIN, f64::max);
-            assert!(
-                last_most <= before_most + BLOCK as f64 / 2.0,
-                "{what}: the delay grows: {before:?} then {last:?}"
-            );
-            assert!(
-                !r.device_log()
-                    .iter()
-                    .any(|l| l.contains("dropped") || l.contains("repeated")),
-                "{what}: {:?}",
-                r.device_log()
-            );
+            means.push(sum / (2 * SECOND / BLOCK) as f64);
         }
+        r.inputs.advance(Duration::from_secs(2));
+        r.settle();
+        assert_eq!(r.state(1), CueState::Running, "{what}");
+        smooth(&r.s.channel(0)[start..], 210.0, &what);
+        counts(&r.s.channel(1)[start..], &what);
+        // After the first 10 s, while the correction learns the drift.
+        let settled = &means[5..];
+        let high = settled.iter().copied().fold(f64::MIN, f64::max);
+        let low = settled.iter().copied().fold(f64::MAX, f64::min);
+        assert!(
+            most <= bound(callback) && high - low <= swing(callback),
+            "{what}: at most {most}, on average {low}..{high}"
+        );
+        // The last minute is no further behind than the minute before.
+        let (before, last) = (&means[30..60], &means[60..]);
+        let before_most = before.iter().copied().fold(f64::MIN, f64::max);
+        let last_most = last.iter().copied().fold(f64::MIN, f64::max);
+        assert!(
+            last_most <= before_most + BLOCK as f64 / 2.0,
+            "{what}: the delay grows: {before:?} then {last:?}"
+        );
+        assert!(
+            !r.device_log()
+                .iter()
+                .any(|l| l.contains("dropped") || l.contains("repeated")),
+            "{what}: {:?}",
+            r.device_log()
+        );
     }
+}
+
+#[test]
+fn an_input_clock_a_little_faster_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(100);
+}
+
+#[test]
+fn an_input_clock_a_little_slower_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(-100);
+}
+
+#[test]
+fn an_input_clock_much_faster_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(2_000);
+}
+
+#[test]
+fn an_input_clock_much_slower_than_the_output_drifts_without_a_click() {
+    drifts_without_a_click(-2_000);
 }
 
 /// An input patch edited while the cue plays: the cue moves to the new input at once and plays
@@ -1262,6 +1280,111 @@ fn unplugged_input_device_needs_two_missed_lists() {
     r.settle();
     r.run(SECOND / 4);
     assert!(r.s.control().engine().is_lost(id(1)), "missed twice: lost");
+}
+
+/// A device that stays listed while no open of it succeeds is tried with the output devices'
+/// backoff (up to 4 s apart), each try logged once: whatever the open says, and with one more try at
+/// the next list if it says that the device is not there. It is back within that time of opening
+/// again.
+#[test]
+fn an_input_that_is_listed_and_does_not_open_is_tried_with_the_backoff() {
+    for (kind, tries) in [
+        (openlab_audio::OpenErrorKind::NotFound, 10),
+        (openlab_audio::OpenErrorKind::Busy, 9),
+    ] {
+        let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, inputs| {
+            inputs.fail_opens(DEVICE, Some(kind));
+        });
+        // Tried at 0, 0.25, 0.75, 1.75, 3.75, 7.75 s, then every 4 s.
+        for _ in 0..200 {
+            r.inputs.advance(Duration::from_millis(100));
+            r.settle();
+        }
+        let opens = r.inputs.opens();
+        assert!(
+            (tries - 1..=tries).contains(&opens),
+            "{kind:?}: {opens} opens in 20 s"
+        );
+        let logged = r.device_log();
+        let logged = logged.iter().filter(|l| l.contains("could not be opened"));
+        assert_eq!(logged.count() as u64, opens, "{kind:?}");
+        r.inputs.fail_opens(DEVICE, None);
+        for _ in 0..41 {
+            r.inputs.advance(Duration::from_millis(100));
+            r.settle();
+        }
+        assert!(r.inputs.is_open(DEVICE), "{kind:?}: still not open");
+    }
+}
+
+/// The one more try at the next list is had again once a list has lacked the device, and once it has
+/// opened and is lost.
+#[test]
+fn an_input_no_open_finds_is_tried_at_once_again_after_it_was_away() {
+    let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, inputs| {
+        inputs.fail_opens(DEVICE, Some(openlab_audio::OpenErrorKind::NotFound));
+    });
+    // How many opens in the next `ms`; the virtual inputs are listed at each step.
+    let opens = |r: &mut Rig, ms: u32| {
+        let before = r.inputs.opens();
+        for _ in 0..ms / 50 {
+            r.inputs.advance(Duration::from_millis(50));
+            r.settle();
+        }
+        r.inputs.opens() - before
+    };
+    opens(&mut r, 10_000);
+    for away in 1..=3 {
+        r.unplug(DEVICE);
+        assert_eq!(opens(&mut r, 1_000), 0, "away {away}");
+        let before = r.inputs.opens();
+        r.plug(DEVICE, 4);
+        opens(&mut r, 200);
+        let tries = r.inputs.opens() - before;
+        assert_eq!(tries, 2, "back {away}: at once, and at the next list");
+        opens(&mut r, 10_000);
+    }
+    r.inputs.fail_opens(DEVICE, None);
+    opens(&mut r, 4_100);
+    // Up long enough for the backoff to start over.
+    for _ in 0..120 {
+        assert!(r.inputs.write(DEVICE, &[0.0; 256]), "open");
+        opens(&mut r, 50);
+    }
+    // Lost, though every list names it.
+    r.inputs
+        .fail_opens(DEVICE, Some(openlab_audio::OpenErrorKind::NotFound));
+    r.inputs.unplug(DEVICE);
+    r.plug(DEVICE, 4);
+    let tries = opens(&mut r, 600);
+    assert_eq!(tries, 2, "lost: after the first wait, and at the next list");
+}
+
+/// However long it was away, an input that comes back and is busy at its first open, as real
+/// interfaces are for a moment, is tried again as quickly as one just lost.
+#[test]
+fn an_input_back_and_busy_at_first_is_open_a_moment_later_however_long_it_was_away() {
+    for away in [1, 3, 10, 60] {
+        let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, _| {});
+        r.inputs.advance(Duration::from_secs(1));
+        r.unplug(DEVICE);
+        for _ in 0..away * 20 {
+            r.inputs.advance(Duration::from_millis(50));
+            r.settle();
+        }
+        r.inputs
+            .fail_opens(DEVICE, Some(openlab_audio::OpenErrorKind::Busy));
+        r.plug(DEVICE, 4);
+        assert!(!r.inputs.is_open(DEVICE));
+        r.inputs.fail_opens(DEVICE, None);
+        let mut silent = 0;
+        while !r.inputs.is_open(DEVICE) {
+            r.inputs.advance(Duration::from_millis(50));
+            r.settle();
+            silent += 50;
+        }
+        assert!(silent <= 300, "{away} s away: silent for {silent} ms more");
+    }
 }
 
 /// Different input and output devices: the output device comes back with buffers four times

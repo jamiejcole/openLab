@@ -195,6 +195,8 @@ extension WorkspaceStore {
     /// again (they are then kept current by `video_outputs` pushes).
     @discardableResult
     func refreshVideoOutputs() async -> Result<VideoOutputs, EngineError> {
+        // On another computer's show this Mac's displays would be listed, which that show is never on.
+        if isRemote { return await refreshRemoteOutputs() }
         let displays = await client.send { .request(id: $0, .listDisplays) }
         let routes = await client.send { .request(id: $0, .listRouteDisplays) }
         switch (displays, routes) {

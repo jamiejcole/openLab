@@ -19,7 +19,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crossbeam_channel::Sender;
 use openlab_audio::{DeviceError, DeviceInfo, InputTaps, MicAccess, OpenErrorKind};
@@ -32,7 +32,7 @@ use openlab_core::{
 
 use super::devices::{
     DEVICE_JOB_TIMEOUT, DEVICE_POLL, STALL_LOSS_MIN, STALL_MAX_GAP, STALL_MIN_SAMPLES,
-    STALL_WARN_MIN, WallClock, system_clock,
+    STALL_WARN_MIN, WallClock, backoff, system_clock,
 };
 use super::{Control, DocCx, DocId, Inbox, device_notice};
 
@@ -266,8 +266,13 @@ impl InputTable {
 /// Where one wanted device is.
 #[derive(Clone, Debug)]
 enum DevState {
-    /// An open job is on its way.
-    Opening,
+    /// An open job is on its way: the opens before it since the device last stayed up, the list
+    /// read it went by, and whether the one try at once of this outage was used.
+    Opening {
+        attempt: u32,
+        survey: u64,
+        at_once_used: bool,
+    },
     /// Open; `callbacks` as of `seen` (the stall check: `samples` ticks have watched it since
     /// at their usual pace, the last at `sampled`); `listed_callbacks` as of the last device
     /// list, which `missing` lists in a row have left it out of.
@@ -279,12 +284,19 @@ enum DevState {
         opened: Instant,
         listed_callbacks: u64,
         missing: u32,
+        /// Opens up to this one since it last stayed up.
+        attempt: u32,
     },
     /// Cannot be read now: why, and when it may be tried again (`attempt` sizes the backoff).
     Down {
         why: Down,
         retry_at: Instant,
         attempt: u32,
+        /// It was not there: it is tried as soon as a list read later than this one names it.
+        back_after: Option<u64>,
+        /// The last list read lacked it.
+        was_away: bool,
+        at_once_used: bool,
     },
 }
 
@@ -305,6 +317,8 @@ pub(super) struct Inputs {
     surveying: bool,
     next_survey: Instant,
     survey: Option<Survey>,
+    /// List reads taken in.
+    surveys: u64,
     states: BTreeMap<String, DevState>,
     pub(super) table: InputTable,
     /// What each doc's cue engine was last told of each input patch.
@@ -343,6 +357,7 @@ impl Inputs {
             surveying: false,
             next_survey: now,
             survey: None,
+            surveys: 0,
             states: BTreeMap::new(),
             table: InputTable {
                 block: block_frames(block),
@@ -442,7 +457,21 @@ impl Inputs {
     /// is reconfiguring), as for the output devices.
     fn count_missing(&mut self, survey: &Survey) {
         let Ok(devices) = &survey.devices else { return };
+        self.surveys += 1;
         for (name, state) in &mut self.states {
+            // Away: once it is back it is a new start, and its first tries come quickly.
+            if let DevState::Down {
+                attempt,
+                back_after,
+                was_away,
+                at_once_used,
+                ..
+            } = state
+                && !devices.iter().any(|d| &d.name == name)
+            {
+                (*attempt, *back_after) = (0, Some(self.surveys));
+                (*was_away, *at_once_used) = (true, false);
+            }
             let DevState::Open {
                 listed_callbacks,
                 missing,
@@ -485,7 +514,7 @@ impl Inputs {
         };
         let device = name.to_owned();
         match self.states.get(name)? {
-            DevState::Opening => None,
+            DevState::Opening { .. } => None,
             DevState::Open { .. } => {
                 let channels = self.table.open.get(name).map_or(0, |o| o.channels);
                 Some(InputResolution::Available { device, channels })
@@ -506,27 +535,44 @@ impl Inputs {
     }
 }
 
-/// The input devices `cues` need, by the patches their Mic cues read (resolved against
-/// `default`), and every input patch they name; and the devices of the patches cue lists read
-/// LTC from (not named among the patches: their problems are not a Mic cue's).
+/// The input patches a doc's Mic cues name, read from its cues once an edit: every wake asks, and
+/// a look at each cue of a large show would be most of what an idle one costs.
+#[derive(Default)]
+pub(super) struct MicPatches {
+    /// The model's edit count they were read at.
+    at: Option<u64>,
+    patches: BTreeSet<InputPatchId>,
+    /// Reads so far (a cost measure for tests).
+    pub(super) reads: u64,
+}
+
+impl MicPatches {
+    /// Those of `model` as it is now.
+    fn of(&mut self, model: &super::model::DocModel) -> &BTreeSet<InputPatchId> {
+        if self.at != Some(model.edits()) {
+            self.at = Some(model.edits());
+            self.reads = self.reads.saturating_add(1);
+            let named = model.ws().cues().filter_map(|cue| match &cue.kind {
+                CueKind::Mic { input_patch, .. } => *input_patch,
+                _ => None,
+            });
+            self.patches = named.collect();
+        }
+        &self.patches
+    }
+}
+
+/// The input devices a doc needs: of the patches its Mic cues read (`patches`, resolved against
+/// `default`), and of the patches its cue lists read LTC from.
 fn wanted_by(
     ws: &openlab_core::Workspace,
     default: Option<&str>,
+    patches: &BTreeSet<InputPatchId>,
     names: &mut BTreeSet<String>,
-    patches: &mut BTreeSet<InputPatchId>,
 ) {
-    for cue in ws.cues() {
-        if let CueKind::Mic {
-            input_patch: Some(id),
-            ..
-        } = &cue.kind
-        {
-            patches.insert(*id);
-            if let Some(p) = ws.input_patches.iter().find(|p| p.id == *id)
-                && let Some(name) = p.device.resolve(default)
-            {
-                names.insert(name.to_owned());
-            }
+    for p in ws.input_patches.iter().filter(|p| patches.contains(&p.id)) {
+        if let Some(name) = p.device.resolve(default) {
+            names.insert(name.to_owned());
         }
     }
     for list in &ws.cue_lists {
@@ -578,14 +624,11 @@ impl Control {
             .and_then(|s| s.default.clone());
         self.eng.inputs.table.default.clone_from(&default);
         let mut wanted = BTreeSet::new();
-        let mut patches = BTreeSet::new();
-        for doc in &self.docs {
-            wanted_by(
-                doc.model.ws(),
-                default.as_deref(),
-                &mut wanted,
-                &mut patches,
-            );
+        let mut patches: BTreeSet<InputPatchId> = BTreeSet::new();
+        for doc in &mut self.docs {
+            let named = doc.mic_patches.of(&doc.model);
+            wanted_by(doc.model.ws(), default.as_deref(), named, &mut wanted);
+            patches.extend(named);
         }
         // Lost, stalled or refused devices first: they close, and are reopened below when due.
         let denied = self.eng.inputs.denied();
@@ -656,37 +699,53 @@ impl Control {
         let names: Vec<String> = wanted.iter().cloned().collect();
         for name in names {
             let inputs = &mut self.eng.inputs;
-            let (due, attempt) = match inputs.states.get(&name) {
-                None => (true, 0),
+            let (due, attempt, at_once_used) = match inputs.states.get(&name) {
+                None => (true, 0, false),
                 Some(DevState::Down {
                     retry_at,
                     attempt,
-                    why,
-                }) => (
-                    now >= *retry_at || (*why == Down::Missing && inputs.listed(&name).is_some()),
-                    *attempt,
-                ),
-                Some(_) => (false, 0),
+                    back_after,
+                    was_away,
+                    at_once_used,
+                    ..
+                }) => {
+                    let back = back_after.is_some_and(|n| inputs.surveys > n)
+                        && inputs.listed(&name).is_some();
+                    // One a list lacked is tried because it is back, which uses nothing up.
+                    let used = *at_once_used || (back && !*was_away);
+                    (now >= *retry_at || back, *attempt, used)
+                }
+                Some(_) => (false, 0, false),
             };
             if !due {
                 continue;
             }
-            let retry_at =
-                now + Duration::from_millis(u64::from(openlab_audio::reopen_delay_ms(attempt)));
-            let down = |why| DevState::Down {
+            let survey = inputs.surveys;
+            // Looked at again, not opened: that counts as no try.
+            let down = |why, back_after: Option<u64>| DevState::Down {
                 why,
-                retry_at,
-                attempt: attempt.saturating_add(1),
+                retry_at: now + backoff(0),
+                attempt: 0,
+                was_away: back_after.is_some(),
+                back_after,
+                at_once_used: false,
             };
             if inputs.denied() {
-                inputs.states.insert(name, down(Down::Denied));
+                inputs.states.insert(name, down(Down::Denied, None));
                 continue;
             }
             let Some(device) = inputs.listed(&name).cloned() else {
-                inputs.states.insert(name, down(Down::Missing));
+                inputs
+                    .states
+                    .insert(name, down(Down::Missing, Some(survey)));
                 continue;
             };
-            inputs.states.insert(name, DevState::Opening);
+            let opening = DevState::Opening {
+                attempt,
+                survey,
+                at_once_used,
+            };
+            inputs.states.insert(name, opening);
             let rate = self.eng.rate.get();
             inputs.send(Job::Open { device, rate });
         }
@@ -749,20 +808,21 @@ impl Control {
     fn input_lost(&mut self, name: &str, why: &str, down: Down, now: Instant) {
         let inputs = &mut self.eng.inputs;
         let attempt = match inputs.states.get(name) {
-            Some(DevState::Open { opened, .. })
-                if now.saturating_duration_since(*opened) < super::devices::STABLE_UP =>
-            {
-                1
-            }
+            Some(DevState::Open {
+                opened, attempt, ..
+            }) if now.saturating_duration_since(*opened) < super::devices::STABLE_UP => *attempt,
             _ => 0,
         };
+        let back_after = inputs.listed(name).is_none().then_some(inputs.surveys);
         inputs.states.insert(
             name.to_owned(),
             DevState::Down {
                 why: down,
-                retry_at: now
-                    + Duration::from_millis(u64::from(openlab_audio::reopen_delay_ms(attempt))),
+                retry_at: now + backoff(attempt),
                 attempt: attempt.saturating_add(1),
+                was_away: back_after.is_some(),
+                back_after,
+                at_once_used: false,
             },
         );
         if let Some(open) = inputs.table.open.remove(name) {
@@ -824,13 +884,18 @@ impl Control {
                 }
             }
             InputAnswer::Opened { name, result } => {
-                if !matches!(inputs.states.get(&name), Some(DevState::Opening)) {
+                let Some(&DevState::Opening {
+                    attempt,
+                    survey,
+                    at_once_used,
+                }) = inputs.states.get(&name)
+                else {
                     // No longer wanted, or lost meanwhile: let it go.
                     if result.is_ok() {
                         inputs.send(Job::Close { name });
                     }
                     return;
-                }
+                };
                 match result {
                     Ok(opened) => {
                         // A Mic cue's effects are built for the channels and rate it gives.
@@ -857,6 +922,7 @@ impl Control {
                                 opened: now,
                                 listed_callbacks: callbacks,
                                 missing: 0,
+                                attempt: attempt.saturating_add(1),
                             },
                         );
                     }
@@ -866,15 +932,19 @@ impl Control {
                             OpenErrorKind::NotFound => Down::Missing,
                             _ => Down::Unusable(e.message.clone()),
                         };
+                        // Listed, but the open did not find it: it may have been out when that
+                        // looked, so the next list that names it has it tried at once. Once in an
+                        // outage: a device listed that never opens waits as any other does.
+                        let look_again = why == Down::Missing && !at_once_used;
                         inputs.states.insert(
                             name.clone(),
                             DevState::Down {
                                 why,
-                                retry_at: now
-                                    + Duration::from_millis(u64::from(
-                                        openlab_audio::reopen_delay_ms(0),
-                                    )),
-                                attempt: 1,
+                                retry_at: now + backoff(attempt),
+                                attempt: attempt.saturating_add(1),
+                                back_after: look_again.then_some(survey),
+                                was_away: false,
+                                at_once_used,
                             },
                         );
                         self.eng.log_device(
@@ -962,12 +1032,10 @@ impl Control {
 impl DocCx<'_> {
     /// Workspace warnings for the inputs this doc's Mic cues read that cannot be read now: not
     /// connected, refused by the system's privacy settings, or failing (each once).
-    pub(super) fn input_warnings(&self, list: &mut Vec<WireWarning>) {
+    pub(super) fn input_warnings(&mut self, list: &mut Vec<WireWarning>) {
+        let patches = self.doc.mic_patches.of(&self.doc.model);
         let ws = self.doc.model.ws();
         let inputs = &self.eng.inputs;
-        let mut used = BTreeSet::new();
-        let mut patches = BTreeSet::new();
-        wanted_by(ws, None, &mut used, &mut patches);
         let mut told = BTreeSet::new();
         for patch in ws.input_patches.iter().filter(|p| patches.contains(&p.id)) {
             let Some(resolution) = inputs.resolution(&patch.device) else {

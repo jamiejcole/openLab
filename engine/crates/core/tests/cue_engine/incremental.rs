@@ -8,6 +8,7 @@
 //! above all the dependencies between cues (a problem on one cue caused by an edit to another).
 
 use crate::common::*;
+use crate::heap::allocated;
 use openlab_core::*;
 
 fn sound(n: u128, file: &str) -> Cue {
@@ -552,7 +553,7 @@ fn an_edit_costs_what_it_touched() {
         vec![CueProblem::TargetMissing { target: id(1500) }]
     );
     assert_eq!(twin.inc.model_syncs(), twin.full.model_syncs());
-    // The chain limit, the playhead and the cues present were followed without
+    // The playhead and the cues present were followed without
     // walking the show (the full rebuild walks it on every edit).
     // (300 was moved to after 1,100.)
     twin.edit(Command::RemoveCue { id: id(300) });
@@ -561,7 +562,7 @@ fn an_edit_costs_what_it_touched() {
     assert!(twin.full.whole_show_passes() >= passes.1 + 9);
 }
 
-// ----- playheads, the chain limit and group visits followed from footprints -----
+// ----- playheads and group visits followed from footprints -----
 
 use ContinueMode::{AutoContinue as AC, AutoFollow as AF};
 
@@ -814,47 +815,6 @@ fn a_cue_moved_into_the_group_just_before_it_enters_it() {
 }
 
 #[test]
-fn the_chain_limit_follows_cues_added_and_removed_by_footprint() {
-    // Cue 1 starts cue 2, which starts cue 1: a cycle, cut at the chain limit (the cue count
-    // plus a margin). The count follows each edit from its footprint.
-    let start = |n: u128, target: u128| {
-        timed(
-            cue(
-                n,
-                CueKind::Start {
-                    target: Some(id(target)),
-                },
-            ),
-            AC,
-        )
-    };
-    let mut twin = Twin::new(vec![start(1, 2), start(2, 1)]);
-    let limit = |actions: &[Action]| {
-        actions.iter().find_map(|a| match a {
-            Action::Warning(EngineWarning::ChainLimit { limit, .. }) => Some(*limit),
-            _ => None,
-        })
-    };
-    let first = limit(&go(&mut twin, 100)).unwrap();
-    twin.edit(Command::AddCue {
-        at: at(None, 2),
-        cue: grp(3, GroupMode::Timeline, vec![memo(4), memo(5)]),
-        auto_number: false,
-    });
-    twin.input(Input::SetPlayhead {
-        list: list_id(1),
-        cue: Some(id(1)),
-    });
-    assert_eq!(limit(&go(&mut twin, 1000)), Some(first + 3));
-    twin.edit(Command::RemoveCue { id: id(3) });
-    twin.input(Input::SetPlayhead {
-        list: list_id(1),
-        cue: Some(id(1)),
-    });
-    assert_eq!(limit(&go(&mut twin, 2000)), Some(first));
-}
-
-#[test]
 fn a_footprint_that_misses_a_cue_is_counted_and_the_next_signal_catches_up() {
     // The contract: the footprint names every cue the edit changed. One that does not is
     // counted by the edit cross-check (and by a cue about to be refused), once; the cross-check
@@ -1033,4 +993,39 @@ fn a_playlists_next_child_follows_moves_mode_changes_arming_and_removals() {
     assert_eq!(twin.inc.playlist_marks().count(), 0);
     // Undone: both groups are back, G1 as a Timeline group.
     assert_eq!(marked(&twin.undo()), vec![(id(4), Some(id(6)))]);
+}
+
+/// A show of thousands of cues is mostly at rest and mostly sound. What a snapshot asks of the
+/// engine, and what stops, pauses and resumes everything, allocates for the cues that run or have a
+/// problem and not for each cue of the show.
+#[test]
+fn what_is_at_rest_and_sound_costs_no_allocation() {
+    let cues = (1..=2_000).map(|n| wait(n, 100.0)).collect();
+    let mut rig = Rig::new(cues);
+    let bytes_of = |rig: &Rig| {
+        let states = allocated(|| rig.engine.cue_states().count());
+        let broken = allocated(|| rig.engine.broken_cues().len());
+        let groups = allocated(|| rig.engine.groups_with_problems().len());
+        assert_eq!((states.0, broken.0, groups.0), (1, 0, 0));
+        states.2 + broken.2 + groups.2
+    };
+    rig.start(10, 2_000);
+    let bytes = bytes_of(&rig);
+    assert!(bytes < 1_000, "{bytes} bytes for a snapshot's questions");
+
+    let stop_all = Input::StopAll;
+    let steps = [Input::PauseAll, Input::ResumeAll, Input::Panic, stop_all];
+    for (at, input) in (100..).step_by(100).zip(steps) {
+        // A debug build checks the whole model on every call: a tick costs that and nothing else.
+        let tick = allocated(|| rig.tick(at)).1;
+        let what = format!("{input:?}");
+        let blocks = allocated(|| rig.at(at + 10, input)).1;
+        assert!(
+            blocks < tick + 100,
+            "{what}: {blocks} blocks, a tick {tick}"
+        );
+        if what == "Panic" {
+            rig.start(at + 20, 2_000);
+        }
+    }
 }

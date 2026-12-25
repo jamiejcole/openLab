@@ -5,12 +5,15 @@
 
 use openlab_audio::{Event, VoiceId};
 use openlab_core::protocol::LogLevel;
-use openlab_core::{CueState, Input, SampleTime, seconds_to_samples};
+use openlab_core::{CALL_WORK, CueState, Input, SampleTime, seconds_to_samples};
 
 use super::devices::OutputKey;
 use super::voices::{Effects, MOVIE_LOST, STREAM_FAILED_AHEAD};
 use super::watch::WatchEvent;
 use super::{Control, DocCx, DocId, PROBE_HOLD_LIMIT, STREAM_START_LIMIT, media};
+
+/// The work a call of the cue engine counts for in a wake at the least: some 20 µs of the loop's.
+const LEAST_WORK: usize = 16;
 
 impl Control {
     /// One wake of the loop (every tick): the device,
@@ -27,6 +30,7 @@ impl Control {
         self.guests_tick();
         self.inputs_tick();
         self.report_lost_midi();
+        self.eng.report_called_off();
         self.open_outputs();
         self.route_mixer_events();
         self.route_effect_events();
@@ -89,6 +93,7 @@ impl Control {
         if let Some(gone) = self.eng.watch.take_gone() {
             self.eng.docs.discard(gone);
         }
+        self.eng.docs.hand_over_discarded();
         self.eng.watch.end_wake();
         self.eng.outputs.pump();
     }
@@ -129,6 +134,7 @@ impl Control {
     /// that watch their files, its watchdog, log entries and notices.
     fn watch_tick(&mut self) {
         // What a doc opening or closing left waiting, within this wake's share.
+        self.send_probes();
         self.eng.watch.pump();
         self.follow_key_changes();
         for batch in std::mem::take(&mut self.eng.watch_batches) {
@@ -165,6 +171,13 @@ impl Control {
         }
         if changed {
             self.mark_warnings_dirty();
+        }
+    }
+
+    /// The next probes of the docs opened or saved into another folder just now, a wake's share.
+    pub(super) fn send_probes(&mut self) {
+        for doc in &mut self.docs {
+            doc.media.send_probes();
         }
     }
 
@@ -483,8 +496,19 @@ impl DocCx<'_> {
         self.tails(now);
         self.wall_clock_triggers(now);
         self.timecode_inputs(now);
+        self.stops_over(now);
         if self.doc.model.engine().is_due(now) {
-            self.feed(Input::Tick, now);
+            // As much as one call may do, though it may take several: each hands out what one moment
+            // did, which is answered before the next is worked out.
+            let mut work = 0;
+            loop {
+                self.feed(Input::Tick, now);
+                let engine = self.doc.model.engine();
+                work += engine.last_work().max(LEAST_WORK);
+                if !engine.is_behind() || work >= CALL_WORK {
+                    break;
+                }
+            }
         }
         // The playhead may stand on a cue whose stopped voice was still there at the playhead
         // move's priming pass (a Reset All, a stop then Set Playhead): now it is gone, the cue

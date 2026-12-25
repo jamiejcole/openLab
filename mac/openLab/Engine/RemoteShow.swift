@@ -19,6 +19,10 @@ extension WorkspaceStore {
     /// The show computer cannot be reached, or has not said yet what is allowed: what is shown is what it last was.
     var isLinkDown: Bool { isRemote && remote?.link != .connected }
 
+    /// The show is in Show Mode, by its document or by the rights that holds back: the two are told one after
+    /// the other, and what is said between them is to be right too.
+    var isShowModeThere: Bool { document?.showMode == true || remote?.given != nil }
+
     /// Why no cue can be edited here; nil: they can, as ever in a show of ours.
     var editRefusal: ErrorCode? { refusal(lacking: .needsEdit) { $0.edit } }
 
@@ -28,7 +32,7 @@ extension WorkspaceStore {
     /// Why a cue's notes and flag cannot be changed here, which View alone allows; nil: they can. In Show
     /// Mode they are locked, as they are on the show computer.
     var noteRefusal: ErrorCode? {
-        guard isRemote, document?.showMode != true else { return isRemote ? .showModeViewOnly : nil }
+        guard isRemote, !isShowModeThere else { return isRemote ? .showModeViewOnly : nil }
         return refusal(lacking: .noAccess) { $0.view }
     }
 
@@ -36,8 +40,9 @@ extension WorkspaceStore {
         guard isRemote else { return nil }
         // Before the first `remote_show` nothing is known to be allowed.
         guard let remote, remote.link == .connected else { return .hostUnreachable }
-        if has(remote.rights) { return nil }
-        return document?.showMode == true ? .showModeViewOnly : code
+        // Rights told before the mode are no longer in force. View alone stays.
+        if code != .noAccess, isShowModeThere { return .showModeViewOnly }
+        return has(remote.rights) ? nil : code
     }
 
     /// True with a reason, which the window then says; false with none.
@@ -61,15 +66,40 @@ extension WorkspaceStore {
         if code == .needsEdit { return editRefusal == code }
         if code == .needsControl { return controlRefusal == code }
         if code == .noAccess { return noteRefusal == code }
-        if code == .showModeViewOnly { return document?.showMode == true && !isLinkDown }
+        if code == .showModeViewOnly { return isShowModeThere && !isLinkDown }
         return true
     }
 
-    /// A file of the show computer's cannot be chosen from here: says so. False for a show of ours.
+    /// Why no file of the show's folder can be chosen from here, in words; nil: it can, as ever in a show of ours.
+    var filesRefusal: String? {
+        guard isRemote else { return nil }
+        if let code = editRefusal { return RemoteText.reason(.engine(code: code, message: "")) }
+        return document?.path == nil ? loc("showFiles.noFolder") : nil
+    }
+
+    /// Why the file `media` of a cue cannot be cleared from here; nil: it can. One from outside the show folder
+    /// could not be chosen again.
+    func clearRefusal(_ media: String) -> String? {
+        guard isRemote else { return nil }
+        return filesRefusal ?? (media.hasPrefix(":/") ? loc("collab.file.outside") : nil)
+    }
+
+    /// A file of this Mac is of no use to another computer's show: says so. False for a show of ours.
     func refusesFiles() -> Bool {
         guard isRemote else { return false }
         refused.send(RemoteRefusal(text: loc("collab.files")))
         return true
+    }
+
+    /// The playhead and the selection move together: by the show's setting on the show computer, by this
+    /// window's own choice elsewhere, while it may run cues.
+    var locksPlayhead: Bool {
+        isRemote ? followsHere && controlRefusal == nil : isOn(.lockPlayhead) != false
+    }
+
+    /// Somebody at another computer is on this show, so who has what selected matters.
+    var othersHere: Bool {
+        isRemote ? !isLinkDown : collaboration?.guests.contains { $0.address != nil } == true
     }
 
     /// Another person can edit this show now, so what is added, deleted or moved cannot be undone. In
@@ -79,8 +109,88 @@ extension WorkspaceStore {
     }
 }
 
+/// Where another computer's patches and routes are, as its settings pages show it.
+extension WorkspaceStore {
+    /// The displays its routes are on, each by its name there: no more is told of them, so each connected one
+    /// gets an id of its own here. None of this Mac's.
+    func refreshRemoteOutputs() async -> Result<VideoOutputs, EngineError> {
+        switch await client.send({ .request(id: $0, .listRouteDisplays) }) {
+        case .success(let ok):
+            guard case .routeDisplays(let routes, let stages)? = ok.data else {
+                return .failure(.encoding("unexpected answer to the display lists"))
+            }
+            let outputs = Self.remoteOutputs(routes: routes, stages: stages)
+            setVideoOutputs(outputs)
+            return .success(outputs)
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    static func remoteOutputs(routes: [RouteEntry], stages: [StageEntry]) -> VideoOutputs {
+        var displays: [StageDisplay] = []
+        let named = routes.map { entry -> RouteEntry in
+            guard let on = entry.mapping else { return entry }
+            let id = "\(on.name)\u{0}\(on.width)\u{0}\(on.height)"
+            if entry.state?.state != "display_missing", !displays.contains(where: { $0.id == id }) {
+                displays.append(StageDisplay(id: id, name: on.name, width: on.width, height: on.height))
+            }
+            let mapping = DisplayChoice(
+                display: id, name: on.name, width: on.width, height: on.height, partial: on.partial)
+            return RouteEntry(
+                route: entry.route, mapping: mapping, state: entry.state, guides: entry.guides,
+                guideColour: entry.guideColour)
+        }
+        return VideoOutputs(displays: displays, routes: named, stages: stages)
+    }
+}
+
+/// Somebody else on the show who has a cue selected.
+struct Other: Equatable {
+    let colour: UInt8
+    let name: String
+}
+
+/// A playhead another computer moved.
+struct UnseenHead: Equatable {
+    /// How long a move counts as not seen: a hand on its way down to GO still comes down.
+    static let seenAfter: TimeInterval = 0.3
+    /// The cue that stood by before (nil: none did), and the number of the change that put it there.
+    let from: ModelID?
+    let since: UInt64
+    var until: TimeInterval
+}
+
+/// Something the operator fired, by its number as it was pressed.
+enum HeadPress: Hashable {
+    case transport(Int)
+    case hotkey(Int)
+}
+
+/// Where a request of this app's leaves the playhead of a list, as far as is known here.
+enum HeadLeaves: Equatable {
+    case known(ModelID?)
+    case unknown
+}
+
+/// A request of this app's that may move the playhead of `list` and is not known to be carried out.
+struct HeadAsked {
+    let press: HeadPress
+    let list: ModelID
+    let leaves: HeadLeaves
+    /// The runtime message that holds what it did.
+    var answered: UInt64?
+    /// The operator asked for a step from there, and nobody could say to where: what they press now is for a
+    /// cue nobody knows.
+    var lost = false
+}
+
 /// The words of collaboration.
 enum RemoteText {
+    /// Who else has a cue selected, over its dots.
+    static func selected(by others: [Other]) -> String {
+        String(format: loc("collab.selectedBy"), others.map(\.name).joined(separator: ", "))
+    }
+
     /// This openLab's version, as the engine it carries says it to another computer.
     private static var ownVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
@@ -93,6 +203,30 @@ enum RemoteText {
             return String(format: loc("collab.refused.other_version"), version, ownVersion)
         case .engine(let code, _): return ProblemText.text(for: "collab.refused.\(code.raw)")
         default: return nil
+        }
+    }
+
+    /// Under a page of another computer's settings: why something on it is off; nil: nothing is for that.
+    static func settingsNote(_ page: SettingsPage, refusal: ErrorCode?) -> String? {
+        if page.isTheComputers { return loc("collab.settings.page") }
+        if refusal == .hostUnreachable { return loc("collab.settings.locked.link") }
+        if refusal == .showModeViewOnly { return loc("collab.settings.locked.showMode") }
+        if refusal != nil { return loc("collab.settings.locked.edit") }
+        switch page {
+        case .general: return loc("collab.settings.disk")
+        case .oscControls, .midiControls: return loc("collab.settings.capture")
+        case .audio, .audioInputs, .midi, .network: return loc("collab.settings.devices")
+        case .video, .videoRouting: return loc("collab.settings.displays")
+        default: return nil
+        }
+    }
+
+    /// Why a computer's rights were not changed, or it was not forgotten.
+    static func guestUnchanged(_ error: EngineError) -> String {
+        switch error {
+        case .engine(.notFound, _): return loc("settings.collab.refused.forgotten")
+        case .engine(.badRequest, _): return loc("settings.collab.refused.needsView")
+        default: return error.detailText
         }
     }
 
@@ -114,6 +248,20 @@ enum RemoteText {
         guard let state else { return loc("collab.strip.joining") }
         let key = state.link == .connected ? "collab.strip.connected" : "collab.strip.retrying"
         return String(format: loc(key), host ?? state.host)
+    }
+
+    /// Who asks to join, from where, and how many `others` wait behind it.
+    static func asks(_ guest: AskingGuest, others: Int) -> String {
+        String(format: loc("collab.ask.who"), guest.name, guest.address) + more(others)
+    }
+
+    /// The same with no address, where there is no room for it.
+    static func asksShort(_ name: String, others: Int) -> String {
+        String(format: loc("collab.ask.who.short"), name) + more(others)
+    }
+
+    private static func more(_ others: Int) -> String {
+        others == 0 ? "" : String(format: loc("collab.ask.more"), others)
     }
 
     /// Why another computer's show closed here by itself: a headline and what to do.

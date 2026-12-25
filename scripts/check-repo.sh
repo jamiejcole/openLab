@@ -386,6 +386,20 @@ stand_back_gate() {
   [ -z "$hits" ] || fail stand-back "a modal alert, sheet or panel outside StandBack.swift (call StandBack.runModal / StandBack.beginSheet): $(echo "$hits" | head -n 3 | tr '\n' ' ')"
 }
 
+# 9c. The same for the Windows app: what asks the operator something is an `Asks` of ui/stand_back.rs. The
+# blocker under a sheet and `questions::sheet` take one; what is drawn or shown without them stays in the files
+# that `App::is_up` looks at (main.rs: an app that cannot start has no engine to tell).
+stand_back_gate_windows() {
+  local app=engine/crates/app/src hits
+  hits=$(grep -rnE 'rfd::|egui::Modal\b|show_over\(|\.picker\)\(' "$app" --include='*.rs' \
+    | grep -vE "^$app/(ui/files|main)\.rs:[0-9]+:.*rfd::" \
+    | grep -vE "^$app/ui/questions\.rs:[0-9]+:.*egui::Modal" \
+    | grep -vE "^$app/ui/tool_window\.rs:[0-9]+:pub fn show_over" \
+    | grep -vE "^$app/ui/settings/(route_dialog|resize_stage)\.rs:[0-9]+:.*show_over\(" \
+    | grep -vE "^$app/ui/mod\.rs:[0-9]+: +let dialog = \(self\.picker\)\(")
+  [ -z "$hits" ] || fail stand-back "a dialog of the Windows app that ui/stand_back.rs does not know (add it to Asks and App::is_up, then here): $(echo "$hits" | head -n 3 | tr '\n' ' ')"
+}
+
 # 10. Regression (#408): `prepush.sh --check` with no stamp file must say why it refuses.
 prepush_no_stamp() {
   local out
@@ -981,6 +995,7 @@ wall_clock_cases
 one_gate
 job_timeouts
 stand_back_gate
+stand_back_gate_windows
 prepush_no_stamp
 rerun_stall
 stalled_sample_check

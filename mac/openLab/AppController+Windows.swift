@@ -34,6 +34,7 @@ extension AppController {
             }
             wc.onCueAction = { [weak self] action in self?.run(action, on: store) }
             wc.inspector.onSend = { [weak self] action, text in self?.run(action, on: store, after: text) }
+            wc.onNotKnown = { [weak self] in self?.tellNotKnown(store) }
             wc.onRelink = { [weak self] in Task { await self?.findMissingFiles(on: store) } }
             wc.onShowModeStarted = { [weak self, weak wc] in wc.map { self?.templates.showModeStarted(in: $0) } }
             wc.onManageTemplates = { [weak self] in self?.templates.showManage() }

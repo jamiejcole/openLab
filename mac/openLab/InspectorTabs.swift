@@ -282,14 +282,10 @@ extension InspectorViewController {
         revealTargetButton.isHidden = !isFile
         revealTargetButton.isEnabled = fileURL != nil
         chooseButton.isHidden = !isFile
-        // Another computer's files are chosen there: the button is off and says so.
-        chooseButton.isEnabled = isFile && !isLocked && !store.isRemote
-        chooseButton.toolTip = store.isRemote ? loc("collab.files") : nil
         clearTargetButton.isHidden = !isFile && !isCueTarget
-        // Nor is one let go of here: it could not be chosen again.
-        clearTargetButton.isEnabled =
-            (isFile ? !media.isEmpty && !store.isRemote : targetID != nil) && !isLocked
-        clearTargetButton.toolTip = loc(isFile && store.isRemote ? "collab.files" : "inspector.target.clear")
+        clearTargetButton.isEnabled = targetID != nil && !isLocked
+        clearTargetButton.toolTip = loc("inspector.target.clear")
+        if isFile { syncFileButtons(of: cue) }
         jumpTargetButton.isHidden = !isCueTarget
         jumpTargetButton.isEnabled = target != nil
         // A file cue whose file cannot be used says why, beside the file (the full words are its tip).
@@ -321,7 +317,21 @@ extension InspectorViewController {
         }
     }
 
-    /// What stands beside a file that cannot be used: another computer's is chosen again there only.
+    /// The Choose and clear buttons of a file cue (nil: the one shown, if it is alone), the I/O tab's too, on or
+    /// off and why. Another computer's file is chosen from its show's folder, if there is one and this Mac may.
+    func syncFileButtons(of shown: Cue? = nil) {
+        guard let cue = shown ?? (selection.count == 1 ? self.cue : nil), cue.takesFile else { return }
+        let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
+        let (refusal, kept) = (store.filesRefusal, store.clearRefusal(media))
+        chooseButton.isEnabled = !isLocked && refusal == nil
+        chooseButton.toolTip = refusal
+        for button in [clearTargetButton, videoIO.clearButton] {
+            button.isEnabled = !isLocked && !media.isEmpty && kept == nil
+            button.toolTip = kept ?? loc("inspector.target.clear")
+        }
+    }
+
+    /// What stands beside a file that cannot be used.
     func fileNote(_ problem: WireProblem) -> String {
         let missing = problem.type == "media_missing"
         if store.isRemote { return loc(missing ? "collab.file.missing" : "collab.file.unsupported") }
@@ -369,7 +379,10 @@ extension InspectorViewController {
     @objc func clearTargetClicked() {
         guard !isLocked, let cue = cueForEdit else { return }
         if cue.takesFile {
-            if store.refusesFiles() { return }
+            if let why = store.clearRefusal(cue.raw["kind"]?["media"]?.stringValue ?? "") {
+                store.refused.send(RemoteRefusal(text: why))
+                return
+            }
             // `media` has its own property: `kind_fields` cannot name it.
             messageLabel.stringValue = ""
             send(.setProperty(cue.id, .media(nil)), cue: cue.id, key: "media", revert: [])

@@ -61,11 +61,11 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 ## The OSC copy and the per-doc gate
 - OSC keeps one workspace copy per open doc, built from a snapshot then `model_changed`, `runtime`, `document`, `video_outputs` and snapshot broadcasts, applied like a WebSocket client. Gap, failed apply, `document` with another path, or tap overflow means it asks for a new snapshot.
 - A doc's copy is **not ready** while it has none yet or a snapshot it asked for is out; while the doc list is out, no copy is ready. Broadcasts for a not-ready doc wait, so no copy goes back in time.
-- Input that may reach a not-ready doc waits too, so no `/cue/5` resolves against a copy known wrong. Input reaching only ready docs goes at once (a console on show A is not held while show B opens).
+- Input that may reach a not-ready doc waits too (but for a stop of everything, below), so no `/cue/5` resolves against a copy known wrong. Input reaching only ready docs goes at once (a console on show A is not held while show B opens).
 - Reach is read from the addresses before handling. Un-prefixed messages, `/version`, `/workspaces` and undecodable packets reach every doc. `/workspace/{id}` reaches docs whose copy or list entry matches, else every not-ready doc (its name may be unknown yet). A bundle or TCP read waits whole if any message in it must.
 - Order is kept: input never overtakes earlier waiting input from the same peer, nor earlier waiting input reaching a doc it reaches. A TCP close waits behind its input.
 - TCP reads are decoded as they are taken (in order), at the full frame limit, and wait as whole frames; a read that ends no frame waits for nothing. Frames of a peer that may ask in no ready doc, or has input waiting, wait for every copy, and a peer that may not ask yet gets its 4 KiB limit applied as they are handled, with the right copies.
-- Held input is bounded (`MAX_HELD_INPUTS`, 16 MiB, each held frame counted as its bytes plus `HELD_FRAME_COST`, since every frame is its own allocation); past it input stays in the queues (datagrams beyond the UDP queue are dropped, `udp_dropped`).
+- Held input is bounded (`MAX_HELD_INPUTS` inputs and `MAX_HELD_INPUT_BYTES`, 16 MiB, each held frame counted as its bytes plus `HELD_FRAME_COST`, since every frame is its own allocation); past it input stays in the queues (datagrams beyond the UDP queue are dropped, `udp_dropped`).
 - One TCP connection holds at most 64 KiB of frames besides its largest one (`MAX_HELD_BYTES_PER_PEER`; each frame counts its length plus `HELD_FRAME_COST`, so thousands of tiny frames hit it too): held input is replayed in arrival order, so a flooding peer would otherwise put a console's `/connect` behind tens of thousands of its messages. The cap falls between frames, so a message up to the 1 MiB frame limit, and what follows it within the cap, is never cut.
 - A frame that was begun while input was held and finished live meets the 4 KiB limit of a stranger when it is handled, like a held one. Bound per connection: 64 KiB plus one 1 MiB frame held, plus the 1 MiB frame its decoder may have under way.
 - Frames past it are dropped whole, counted in `inputs_dropped`, and the connection closed with one log line, so the peer learns of the loss rather than missing messages on a stream it trusts; frames held before them are handled, nothing after them is.
@@ -74,7 +74,17 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 ## Active cue list
 - `/go` and `/playhead/next|previous` act on each doc's **active** list: the one the operator is on (QLab: the list on display). It starts as the main list, the first that is not a cart (`Workspace::main_list`). A cart is never the active list: it has no playhead, so `/go "N"` or `/playhead/N` naming a cart's cue leaves the active list as it was.
 - The copy takes the active list from the engine (`snapshot.active_list`, `playhead` with `active`; rule: skill `engine-control`) and guesses nothing.
-  The OSC task sets it at once, ahead of the broadcast, when it forwards a playhead-moving message, so a `/go` right after `/playhead/20` acts on the list holding cue 20. A copy replacement keeps what was set ahead unless the engine's word has changed since (`Mirror::told`).
+- **What acts on the active list or the cue at its playhead is not worked out on the OSC side** (`Here`: `/go` and `/auditionGo` with no number, `/playhead|select/next|previous`, an action on or a write to `/cue/selected` or `/cue/playhead`, a custom address of one of those). It goes to the control loop as it was asked (`OscInput::Here`, `Inbox::OscHere`), which runs the same dispatcher on the show as it is in the message's turn (`control/here.rs`; `OscShow::knows_place`).
+  - So the order of a bundle, a read or a burst is the order of the control loop's line, and each message finds the playhead as the one before it left it. Never ask the control loop a question and hold input for the answer: every stop would need a way round it.
+  - Refused there (no cue at the playhead, a wrong argument, a kind without the property) it answers as any request, and the peer gets the `error` (`Osc::refused`).
+  - The OSC side still judges the rights, the passcode and the address, and answers reads, from its copy: a read of the selected cue can be as old as the broadcasts. Patterns, numbers and `/cue/active` are worked out there too.
+- **A stop of everything waits for no copy**: `/stop`, `/hardStop`, `/panic`, `/reset` and the custom addresses of Panic All and Reset All are carried out while a snapshot is out (`stops_all_now`, by the rights the copies hold; not before every doc has one) and between two broadcasts of a backlog, which the rest of the input is taken behind (`look_at`, `arrived`: bounded as the queues are).
+- **A stop of a cue waits, but not its sound**: for one named by number or id that must wait here, `hush_waiting` posts `OscHush`, and the control loop looks the cue up in the show as it is. `HushedHere` ends it as it is dropped (`OscHushOver`, after what was sent on), so it can never stay on. At most `MAX_HUSHED_HERE`.
+  - Not behind waiting input that may change a cue's number or the peer's rights (`unsettles`): nothing brings the sound back. A cue whose stop is dropped after all is stopped (skill `engine-control`).
+- **The control loop judges again who may stop** (`OscJudged::may_stop`): the copy can be far behind an edit the app was told is done. A stop of everything and an `OscHush` carry the table and the rights they were judged by; if the table changed so that sessions end, the sender has the rights without a passcode. One who may not stop any more hushes nothing, and its stop passes nothing and is `denied` in its turn. Nor is a stop hushed while OSC capture waits, which may take it.
+- **What waits here for a copy while everything is stopped is called off**, wherever the stop came from: each input notes when it was taken (`Taken`: its place, and `StopCounts`, which the control loop adds others' stops to and each listener its own as it sends them), and what it would start is judged by that as it is sent (`stopped_since`). What is taken after the stop plays.
+- The peer of a GO or start that is called off, here or in the control loop's line, gets an `error` with a `warning`; the log gets a line now and then with the count.
+- A show of another computer that is open here has no OSC: its doc is the relay's, not the control loop's, and the tap and the list OSC asks for never hold it (`collab-link.md`).
 - Cue numbers are looked up in **all** lists at any depth (unique across the workspace).
 - No separate selection exists: selected is the playhead (QLab's default lock). `/select/...` equals `/playhead/...`; `/cue/selected/...` equals `/cue/playhead/...`.
 
@@ -85,8 +95,8 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 |---|---|---|
 | `/go` | none; a non-string argument is ignored | `transport go` on the list |
 | `/go "3"` | string: a cue number | `transport go_from`: playhead moves to the cue, then GO. `error` and nothing sent if no such cue, empty string, or cue inside a group |
-| `/stop` | none | `transport stop_all`: every cue and preview at once |
-| `/hardStop` | none | `transport hard_stop_all`; the engine maps it to the same input as `stop_all` (stop-all has no fade-out). The variants stay apart so a future fading stop can differ |
+| `/stop` | none | `transport stop_all`: every cue and preview at once; their effects ring out |
+| `/hardStop` | none | `transport hard_stop_all`: as `/stop`, and what the effects still sound is cut too |
 | `/panic` | none | `transport panic`: all cues fade out over the panic duration, a second panic stops everything |
 | `/pause`, `/resume` | none | `transport pause_all` / `resume_all` |
 | `/reset` | none | `transport reset_all`: stop all, reset every cue, every list's playhead to its first cue (OSC dictionary pp. 409-412; all lists, pp. 97-98) |
@@ -95,7 +105,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/select/next`, `/select/previous` | none | same as `/playhead/...` |
 | `/cue/{number}/start` | none | `transport start` |
 | `/cue/{number}/stop` | none | `transport stop` at once, ignoring the cue's own fade-out (QLab-confirmed) |
-| `/cue/{number}/hardStop` | none | `transport hard_stop` |
+| `/cue/{number}/hardStop` | none | `transport hard_stop`: as `stop`, its effects cut |
 | `/cue/{number}/panic` | none | `transport panic_cue`: the cue and its contents fade over the panic duration; nothing else |
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
@@ -196,7 +206,8 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 
 ## Identical messages
 A message with the same address and arguments as the peer's previous one, arriving less than the duplicate window (**100 ms** by default; the `duplicate_osc_ms` preference, 0 turns it off) after it, is dropped: no action, no reply (`/go` included; QLab-measured).
-Time is arrival, not handling time; frames from one TCP read share its arrival time. Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
+Time is arrival, not handling time; frames from one TCP read share its arrival time. A repeat is judged by what the peer sent, in order of arrival, however late it is handled: input that waits is noted as it arrives (`Dedupe::sent`), a passing stop of everything is a repeat only of one that was handled, and two waiting messages with a passing one between them are no repeat (`Turn`).
+Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
 
 ## Differences from QLab (deliberate; do not "fix")
 - Lockout is our stricter shared guard; QLab backs off per TCP connection, unshared. Replies are QLab's (`denied`).

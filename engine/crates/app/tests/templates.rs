@@ -474,8 +474,10 @@ fn flow_6_rename_and_delete() {
 
     press(&mut s, delete);
     assert!(s.shows(words::DELETE_TITLE), "Delete asks first");
+    s.until_stages(true);
     press(&mut s, strings::CANCEL);
     assert!(!s.shows(words::DELETE_TITLE));
+    s.until_stages(false);
     assert!(file(&s, "Studio").exists(), "Cancel keeps it");
     press(&mut s, delete);
     press(&mut s, delete);
@@ -691,8 +693,7 @@ fn flow_9_during_a_show() {
     let standby = s.standby();
     s.advance(1.0);
     s.key(NONE, Key::Space);
-    s.settle();
-    assert_ne!(s.standby(), standby, "Space is GO");
+    s.until("Space is GO", |s| s.standby() != standby);
     s.key(NONE, Key::Enter);
     assert!(s.shows(words::DELETE_TITLE), "Return answers nothing");
     assert!(file(&s, "House").exists());

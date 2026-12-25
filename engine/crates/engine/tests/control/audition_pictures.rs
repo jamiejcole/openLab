@@ -17,7 +17,7 @@ use std::time::Duration;
 use crate::devices::patch_b;
 use crate::show::process::{alive, shell};
 use crate::show::*;
-use crate::video_effects::{HOST, line, movie, probe, stage_id, text_cue, video_cue};
+use crate::video_effects::{HOST, line, movie, next_words, probe, stage_id, text_cue, video_cue};
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, Request, ServerMessage, StageEntry, TransportAction,
     WireWarning,
@@ -71,7 +71,7 @@ impl Host {
             reason: None,
         });
         std::fs::write(dir.path().join("hello"), hello + &built).unwrap();
-        std::fs::write(dir.path().join("say"), "").unwrap();
+        next_words(dir.path(), "");
         Self {
             gate: WriterGate::default(),
             clock: HandClock::new(),
@@ -257,6 +257,7 @@ impl Rig {
         };
         let ahead = cues.iter().filter(shown).count().min(4);
         let (ws, mut c) = show_of(cues, video);
+        c.clock = HandClock::epoch(&[&show.clock, &trial.clock]);
         c.stage_host = Some(show.config());
         c.audition_host = Some(trial.config());
         let mut s = open((ws, c));
@@ -383,7 +384,7 @@ impl Rig {
 
     /// The stage host of the auditions says `text`.
     fn trial_says(&mut self, text: String) {
-        std::fs::write(self.trial.dir.path().join("say"), text).unwrap();
+        next_words(self.trial.dir.path(), text);
         let (stage, frame) = (stage_id(), 1);
         let say = ToStage::TestCard { stage, frame };
         self.s.control().send_audition_picture(say);
@@ -947,6 +948,55 @@ fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
     }
 }
 
+/// A stop of everything in the middle of a GO that takes many calls takes the picture there is from sight
+/// at once; the one the GO still starts never comes up, and one started after the stop does.
+#[test]
+fn a_picture_that_a_stopped_go_still_starts_is_never_seen() {
+    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    for stop in [Panic, StopAll, HardStopAll, ResetAll] {
+        let starts = |n: u128, next| {
+            let target = Some(id(next));
+            cue(n, CueKind::Start { target })
+        };
+        let mut with = text(2);
+        with.continue_mode = openlab_core::ContinueMode::AutoContinue;
+        // Two that start each other go on until they are cut.
+        let cues = vec![text(1), with, starts(5, 6), starts(6, 5), text(3)];
+        let mut rig = Rig::window(cues);
+        start(&mut rig.s, 1);
+        rig.s.run(BLOCK);
+        start(&mut rig.s, 2);
+        assert!(rig.s.control().is_behind());
+        rig.act(stop.clone());
+        assert!(rig.s.control().is_behind());
+        rig.written();
+        let first = rig.show.plays()[0].0;
+        let hushed = |rig: &Rig| -> Vec<u64> {
+            let of = |m: &ToStage| match m {
+                ToStage::Hush { picture, .. } => Some(*picture),
+                _ => None,
+            };
+            rig.show.sent().iter().filter_map(of).collect()
+        };
+        assert_eq!(hushed(&rig).first(), Some(&first), "{stop:?}");
+
+        rig.s.run(20 * BLOCK);
+        assert!(!rig.s.control().is_behind());
+        rig.written();
+        let out = hushed(&rig);
+        let seen = |rig: &Rig| -> Vec<u64> {
+            let plays = rig.show.plays().into_iter().map(|p| p.0);
+            plays.filter(|p| !out.contains(p)).collect()
+        };
+        assert_eq!(seen(&rig), [0; 0], "{stop:?}");
+        start(&mut rig.s, 3);
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        assert_eq!(seen(&rig).len(), 1, "{stop:?}");
+        assert_eq!(hushed(&rig), out, "{stop:?}");
+    }
+}
+
 /// The stage host of the auditions ends with the engine, with the last workspace that auditioned
 /// on it, and when it was not used for long; none is left behind.
 #[test]
@@ -1485,7 +1535,7 @@ fn effects_reports_of_auditions_have_their_own_words_and_budget() {
     let closed = line(&FromStage::MonitorClosed { stage: stage_id() });
     rig.trial_says(format!("{}{closed}", (say(out) + &say(drawn)).repeat(20)));
     assert!(rig.s.wait_for(|c| !c.audition_window_open(stage_id())));
-    std::fs::write(rig.show.dir.path().join("say"), say(out)).unwrap();
+    next_words(rig.show.dir.path(), say(out));
     let (stage, frame) = (stage_id(), 1);
     let card = ToStage::TestCard { stage, frame };
     rig.s.control().send_stage_picture(card);
@@ -2022,7 +2072,7 @@ impl Rig {
         if audition {
             self.trial_says(text);
         } else {
-            std::fs::write(self.show.dir.path().join("say"), text).unwrap();
+            next_words(self.show.dir.path(), text);
             let (stage, frame) = (stage_id(), 1);
             let say = ToStage::TestCard { stage, frame };
             self.s.control().send_stage_picture(say);
@@ -2048,7 +2098,7 @@ impl Rig {
             message: message.clone(),
         };
         let text = line(&FromStage::Crowded { crowd }) + &line(&said);
-        std::fs::write(self.show.dir.path().join("say"), text).unwrap();
+        next_words(self.show.dir.path(), text);
         let (stage, frame) = (stage_id(), 1);
         let say = ToStage::TestCard { stage, frame };
         self.s.control().send_stage_picture(say);

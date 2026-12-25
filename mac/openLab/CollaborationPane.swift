@@ -8,13 +8,18 @@ import Combine
 /// what to type on one that joins, the addresses and a code good for one computer; and every computer that
 /// has joined a show of this Mac, with what it may do and a button that forgets it. The list and the switch
 /// are this Mac's, never the show's, so the page works in Show Mode too: letting someone go must not wait.
-/// Drawn from what the engine last said; nothing here ever comes up by itself.
+/// Drawn from what the engine last said, with what was asked since over it (`asked`); nothing here ever comes up
+/// by itself.
 @MainActor
 final class CollaborationPane: NSObject, SettingsPane {
     static let id = "settings-collab"
     let store: WorkspaceStore
     let view = PageStack()
     let shareCheck = NSButton(checkboxWithTitle: loc("settings.collab.share"), target: nil, action: nil)
+    /// A new computer waits to be let in, though it has the code.
+    let askCheck = NSButton(checkboxWithTitle: loc("settings.collab.askFirst"), target: nil, action: nil)
+    /// Who waits: this page is over the show's window while its code is read out.
+    let askStrip = AskStrip(id: "settings-collab-ask")
     let addressLabel = NSTextField(labelWithString: "")
     let codeLabel = NSTextField(labelWithString: "")
     let codeTimeLabel = NSTextField(labelWithString: "")
@@ -44,8 +49,46 @@ final class CollaborationPane: NSObject, SettingsPane {
     private var unavailable: String?
     /// What was asked and not answered yet, one after another.
     private(set) var pending: Task<Void, Never>?
+    /// What a click is about.
+    private enum Item: Hashable {
+        case sharing, askFirst
+    }
+    /// The last click on something: its number, and what it asked for.
+    private struct Asked {
+        let number: Int
+        let on: Bool
+    }
+    /// What each click on the two boxes above the computers asked for, until the engine refuses it or has been
+    /// read again after doing it. An answer can come before the news of the change, and older news after a
+    /// click: a box drawn from that would go back. The reading is always answered or fails, so nothing stays
+    /// here. (A computer's rights: `clicks`.)
+    private var asked: [Item: Asked] = [:]
+    private var asks = 0
     private(set) var refusals = 0
+    /// When the last refusal was said, on `now`'s clock.
+    private var refusedAt: TimeInterval = 0
+    /// Runs `work` after `delay` seconds on the main queue (a seam: tests fire it by hand).
+    var scheduleClear: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
+    }
     func answered() async { await waitForLast { pending } }
+    /// The clicks on computers' rights, oldest first, each shown until the engine refuses it or has been read again
+    /// after doing it (`clickWait` longer if nothing was heard since the click). For show alone: nothing is sent
+    /// from them.
+    private struct Click {
+        let id: Int
+        let key: String
+        let change: RightsChange
+        /// How many words the engine had said as it was clicked.
+        let words: Int
+        /// Once the engine was read after it, when it is shown no longer, on `now`'s clock.
+        var until: TimeInterval?
+    }
+    private var clicks: [Click] = []
+    private var clicked = 0
+    private var words = 0
+    /// How long after that reading a click is shown with no word from the engine since it.
+    private static let clickWait: TimeInterval = 1
     private var subs: [AnyCancellable] = []
     /// When the code shown stops being good, on `now`'s clock.
     private var codeEnds: TimeInterval?
@@ -84,10 +127,17 @@ final class CollaborationPane: NSObject, SettingsPane {
         shareCheck.target = self
         shareCheck.action = #selector(shareClicked)
         shareCheck.setAX("\(Self.id)-share")
+        askCheck.target = self
+        askCheck.action = #selector(askFirstClicked)
+        askCheck.setAX("\(Self.id)-ask-first")
+        askStrip.onAnswer = { [weak self] key, rights in self?.ask { await $0.answerGuest(key, rights) } }
         let note = NSTextField(wrappingLabelWithString: loc("settings.collab.note"))
-        note.font = .systemFont(ofSize: 11)
-        note.textColor = .secondaryLabelColor
-        note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let askNote = NSTextField(wrappingLabelWithString: loc("settings.collab.askFirst.note"))
+        for label in [note, askNote] {
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = .secondaryLabelColor
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
 
         addressLabel.setAX("\(Self.id)-addresses")
         addressLabel.isSelectable = true
@@ -163,8 +213,12 @@ final class CollaborationPane: NSObject, SettingsPane {
         scroll.setAX("\(Self.id)-table", label: loc("settings.collab.computers"))
         let heading = NSTextField(labelWithString: loc("settings.collab.computers"))
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        for v in [shareCheck, note, howTo, problemLabel, heading, scroll, messageLabel] { view.addArrangedSubview(v) }
-        for v in [note, howTo, problemLabel, scroll, messageLabel] {
+        for v in [
+            shareCheck, note, askCheck, askNote, howTo, problemLabel, askStrip, heading, scroll, messageLabel,
+        ] {
+            view.addArrangedSubview(v)
+        }
+        for v in [note, askNote, howTo, problemLabel, askStrip, scroll, messageLabel] {
             v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
         }
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
@@ -204,8 +258,11 @@ final class CollaborationPane: NSObject, SettingsPane {
 
     /// `fresh`: just said by the engine, so its code's time counts from now.
     private func show(_ state: CollaborationState?, fresh: Bool = false) {
-        shareCheck.isEnabled = state != nil && unavailable == nil
-        shareCheck.state = state?.sharing == true ? .on : .off
+        shareCheck.isEnabled = state != nil && unavailable == nil && !store.isRemote
+        shareCheck.state = asked[.sharing]?.on ?? (state?.sharing == true) ? .on : .off
+        askCheck.isEnabled = shareCheck.isEnabled
+        askCheck.state = asked[.askFirst]?.on ?? (state?.askFirst != false) ? .on : .off
+        askStrip.show(state?.asking ?? [])
         let sharing = state?.sharing == true
         howTo.isHidden = !sharing
         addressLabel.stringValue = state?.addresses.joined(separator: "   ") ?? ""
@@ -215,6 +272,8 @@ final class CollaborationPane: NSObject, SettingsPane {
         // the moment in which one code is replaced by the next.
         codeTitle.isHidden = state?.code == nil
         howTo.row(at: 1).isHidden = state?.code == nil && state?.error != nil
+        if fresh { words += 1 }
+        clicks.removeAll { click in click.until.map { $0 <= now() || click.words < words } ?? false }
         if fresh { codeEnds = state?.code.map { now() + TimeInterval($0.expiresIn) } }
         showTime()
         let problem = (sharing ? state?.error : nil).map(Self.problem)
@@ -232,6 +291,11 @@ final class CollaborationPane: NSObject, SettingsPane {
         codeTimeLabel.stringValue = String(format: loc("settings.collab.codeTime"), RemoteText.minutes(left))
     }
 
+    /// With no word from the engine the boxes go back to what it said last as the wait ends.
+    func endWaits() {
+        if clicks.contains(where: { $0.until.map { $0 <= now() } ?? false }) { show(store.collaboration) }
+    }
+
     /// Counts the code's time down, only while the page is in a window on screen.
     private func startTicking() {
         guard ticker == nil else { return }
@@ -243,6 +307,7 @@ final class CollaborationPane: NSObject, SettingsPane {
                     return timer.invalidate()
                 }
                 self.showTime()
+                self.endWaits()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -259,9 +324,10 @@ final class CollaborationPane: NSObject, SettingsPane {
             placeLabels[i].stringValue = guest.address ?? loc("settings.collab.away")
             placeLabels[i].toolTip = guest.address
             placeLabels[i].textColor = guest.address == nil ? .secondaryLabelColor : .labelColor
-            viewBoxes[i].state = guest.rights.view ? .on : .off
-            editBoxes[i].state = guest.rights.edit ? .on : .off
-            controlBoxes[i].state = guest.rights.control ? .on : .off
+            let rights = clicks.filter { $0.key == guest.key }.reduce(guest.rights) { $1.change.of($0) }
+            viewBoxes[i].state = rights.view ? .on : .off
+            editBoxes[i].state = rights.edit ? .on : .off
+            controlBoxes[i].state = rights.control ? .on : .off
         }
         fitNames()
     }
@@ -312,45 +378,94 @@ final class CollaborationPane: NSObject, SettingsPane {
 
     // MARK: Actions
 
+    /// Shows what a click asked for, and sends it.
+    private func ask(
+        _ item: Item, on: Bool,
+        _ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>
+    ) {
+        asks += 1
+        asked[item] = Asked(number: asks, on: on)
+        show(store.collaboration)
+        ask(about: item, request)
+    }
+
     /// Sends one change after those before it; refused, the page goes back to what the engine has.
-    private func ask(_ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>) {
+    /// `click`: the one of `clicks` it is.
+    private func ask(
+        about item: Item? = nil, click: Int? = nil,
+        _ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>
+    ) {
         let previous = pending
+        let number = asks
         pending = Task { [weak self, store] in
             await previous?.value
             let result = await request(store)
             guard let self else { return }
             if case .failure(let e) = result {
-                refusals += 1
-                messageLabel.stringValue = e.detailText
-                show(store.collaboration)
+                clicks.removeAll { $0.id == click }
+                refused(RemoteText.guestUnchanged(e))
             } else {
-                messageLabel.stringValue = ""
+                refusalIsOver()
+                // What is there after it, unless a later click on the same asks for that. A right clicked is
+                // shown until then: the next word can be older than the click.
+                if click != nil || item.map({ asked[$0]?.number == number }) ?? false {
+                    _ = await store.refreshCollaboration()
+                }
+                if let i = clicks.firstIndex(where: { $0.id == click }) { clicks[i].until = now() + Self.clickWait }
             }
+            if let item, asked[item]?.number == number { asked[item] = nil }
+            show(store.collaboration)
+        }
+    }
+
+    private func refused(_ text: String) {
+        refusals += 1
+        refusedAt = now()
+        messageLabel.stringValue = text
+    }
+
+    /// A later change was accepted: the last refusal goes, but never before it could be read.
+    private func refusalIsOver() {
+        let mine = refusals
+        let left = RemoteStrip.leastShown - (now() - refusedAt)
+        guard !messageLabel.stringValue.isEmpty, left > 0 else {
+            messageLabel.stringValue = ""
+            return
+        }
+        scheduleClear(left) { [weak self] in
+            // An earlier refusal's time never takes a later one away.
+            if let self, refusals == mine { messageLabel.stringValue = "" }
         }
     }
 
     @objc func shareClicked() {
         let on = shareCheck.state == .on
-        ask { await $0.setSharing(on) }
+        ask(.sharing, on: on) { await $0.setSharing(on) }
     }
 
-    /// Edit and Control need View: ticking one ticks View, and without View nothing is left.
+    @objc func askFirstClicked() {
+        let on = askCheck.state == .on
+        ask(.askFirst, on: on) { await $0.setAskFirst(on) }
+    }
+
+    /// Sends the one right clicked, whatever the other boxes show, but for what the rule asks: Edit and Control
+    /// need View, so giving one to a computer whose View is off ticks that too, and without View nothing is left.
     @objc func rightsClicked(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue,
             let row = store.collaboration?.guests.firstIndex(where: { $0.key == key }), row < viewBoxes.count
         else { return show(store.collaboration) }
-        var rights = CollabRights(
-            view: viewBoxes[row].state == .on, edit: editBoxes[row].state == .on,
-            control: controlBoxes[row].state == .on)
-        if sender === viewBoxes[row], !rights.view {
-            rights = CollabRights(view: false, edit: false, control: false)
-        } else if rights.edit || rights.control {
-            rights.view = true
+        let on = sender.state == .on
+        var change = RightsChange()
+        if sender === viewBoxes[row] {
+            change = on ? RightsChange(view: true) : RightsChange(view: false, edit: false, control: false)
+        } else {
+            if sender === editBoxes[row] { change.edit = on } else { change.control = on }
+            if on, viewBoxes[row].state == .off { change.view = true }
         }
-        viewBoxes[row].state = rights.view ? .on : .off
-        editBoxes[row].state = rights.edit ? .on : .off
-        controlBoxes[row].state = rights.control ? .on : .off
-        ask { await $0.setGuestRights(key, rights) }
+        clicked += 1
+        clicks.append(Click(id: clicked, key: key, change: change, words: words))
+        show(store.collaboration)
+        ask(click: clicked) { await $0.setGuestRights(key, change) }
     }
 
     @objc func forgetClicked(_ sender: NSButton) {

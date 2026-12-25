@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 74,
+  "id": 75,
   "request": {
     "type": "join_show",
     "address": "booth.local:53101",

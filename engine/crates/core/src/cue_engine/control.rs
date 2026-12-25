@@ -68,7 +68,7 @@ impl CueEngine {
             // Dated on the action start, like any trigger, so a late tick keeps later timing.
             CueKind::Start { .. } => self.start(target, at, route, cx),
             CueKind::Stop { .. } => {
-                self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx))
+                self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx));
             }
             CueKind::Pause { .. } => self.as_of(at, cx, |e, cx| e.pause_tree(target, cx)),
             CueKind::Load { load_to_time, .. } => {
@@ -112,7 +112,9 @@ impl CueEngine {
 
     /// [`Workspace::target`], by the cue index.
     pub(super) fn target_in<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<Target<'w>> {
-        Target::named(id, |id| self.cue_in(ws, id), &ws.cue_lists)
+        // By the index first, as asking for a list would look through the show for a cue.
+        let indexed = Target::named(id, |id| self.problems.tree().locate(ws, id), &ws.cue_lists);
+        indexed.or_else(|| self.cue_in(ws, id).map(Target::Cue))
     }
 
     /// The cue or list a control cue acts on now: the temporary target a Target cue gave it, else its
@@ -169,6 +171,8 @@ impl CueEngine {
         {
             return cx.warn(EngineWarning::TargetWrongKind { cue: by, target });
         }
+        // A Reset of it has something to do again.
+        self.slots.note(target);
         if target_model.kind.target() == Some(new) {
             self.drop_temp_target(target);
         } else if self.temp_targets.insert(target, new) != Some(new) {
@@ -182,11 +186,11 @@ impl CueEngine {
     /// pp. 149, 680-681; measured in 5.6.5): further back than the start, or with no known end
     /// (audio not probed yet, an endless group), it loads to the start. An Audio cue that loops
     /// forever ends, for this, after one pass (QLab 5.6.5 measured).
-    pub(super) fn load_time(&self, target: CueId, time: f64, cx: &Ctx) -> f64 {
+    pub(super) fn load_time(&mut self, target: CueId, time: f64, cx: &Ctx) -> f64 {
         if time >= 0.0 {
             return time;
         }
-        let Some(span) = self.sequence(target, cx).end else {
+        let Some(span) = self.sequence_end(target, cx) else {
             return 0.0;
         };
         (self.seconds(span) + time).max(0.0)
@@ -225,6 +229,7 @@ impl CueEngine {
         if self.is_armed(model) == armed {
             return;
         }
+        self.repeats.forget_loads();
         if model.armed == armed {
             self.armed.remove(&target);
         } else {
@@ -271,8 +276,8 @@ impl CueEngine {
     }
 
     /// Starts the list's playhead cue on `at` and moves the playhead past its continue chain.
-    /// Does nothing and says why if the playhead stands on no cue, or if the call's chain budget
-    /// is spent (a trigger cycle earlier in the call): the start would be dropped, and the
+    /// Does nothing and says why if the playhead stands on no cue, or if
+    /// the cue is cut (`queue.rs`): the start would be dropped, and the
     /// playhead must not move past a cue that never started.
     ///
     /// `route`: an audition's GO moves this playhead as any GO does, and its cue starts among the
@@ -305,6 +310,7 @@ impl CueEngine {
         let Some(cue) = path.last().and_then(|&(level, index)| level.get(index)) else {
             return Err(GoIgnoredReason::NoCue);
         };
+        let before = self.head_rev;
         // A GO standing on a skipped cue starts nothing: the playhead moves on to the next cue
         // that is there, which this GO does not start (QLab 5.6.5, measured). With none left the
         // GO is ignored as past the end of the list. So in every state of the cue: one still
@@ -319,19 +325,22 @@ impl CueEngine {
                 .last()
                 .and_then(|&(level, index)| level.get(index))
                 .map(|c| c.id);
+            let skipped = cue.id;
             self.move_playhead_after(list, next, None, cx);
+            self.note_go(list, skipped, route, before, cx);
             if route == Route::Show {
                 self.auto_load_at_playhead(list, cx);
             }
             return Ok(());
         }
-        let room = match route {
-            Route::Show => self.budget_left(cx),
-            Route::Audition(_) => self.auditions_have_room(cx.now),
+        let cut = match route {
+            Route::Show => self.is_cut(cue, cx),
+            Route::Audition(_) => self.awake_mut().is_some_and(|a| a.is_cut(cue, cx)),
         };
-        if !room {
+        if cut {
             return Err(GoIgnoredReason::ChainLimit);
         }
+        self.look_at_list(list, ws);
         match route {
             Route::Show => self.start(cue.id, at, route, cx),
             // Started among the auditions once this engine is done with the call.
@@ -354,6 +363,7 @@ impl CueEngine {
         // (Not by the show's own GO on the group: what an earlier run of it fired is forgotten.)
         let gone = (route == Route::Show).then_some(cue.id);
         self.move_playhead_after(list, next, gone, cx);
+        self.note_go(list, cue.id, route, before, cx);
         // A cue loaded ahead is loaded for the show: an audition's GO leaves it be.
         if route == Route::Show {
             self.auto_load_at_playhead(list, cx);
@@ -375,10 +385,7 @@ impl CueEngine {
             .unwrap_or_else(|| tree.list_order(list));
         let (edited, moved) = playhead.follow(&old, playhead::positions(cues));
         if moved {
-            cx.out.push(Action::PlayheadChanged {
-                list,
-                cue: playhead.cue,
-            });
+            self.playhead_changed(list, cx);
         }
         // (Also when the order is the same: a cue moved into the group just before it.)
         self.forget_continues(cx.ws, list, None);
@@ -574,13 +581,13 @@ impl CueEngine {
             }
             CueKind::Group { mode, .. } => {
                 let looping = matches!(mode, GroupMode::Playlist { loop_: true, .. });
-                match self.slots.get_mut(&target) {
-                    Some(Slot::Active(Run {
+                match self.slots.run_mut(&target) {
+                    Some(Run {
                         group: Some(g),
                         phase: Phase::Action { .. },
                         broken: None,
                         ..
-                    })) if !g.stopping => {
+                    }) if !g.stopping => {
                         if looping && g.playlist.is_some() && g.devamp.is_none() {
                             g.devamp = Some((by, start_next));
                         } else {

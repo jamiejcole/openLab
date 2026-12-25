@@ -1,6 +1,6 @@
 # Timing, states, transitions, second trigger, feedback
 
-Rule 1, rule 2, the chain bound and the paused hold are in SKILL.md; not repeated here.
+Rule 1, rule 2, work, waiting and cycles, and the paused hold are in SKILL.md; not repeated here.
 
 ## Time
 - `SampleTime` is a `u64` frame count at the device rate (the mixer's `samples_rendered` clock). The show file stores seconds.
@@ -51,7 +51,7 @@ Started at `S`, pre-wait `P`, post-wait `W`: action starts at `A = S + P`.
 
 ### Auto-load
 - When a GO moves the playhead onto a cue (`go_on`, also a GO on a skipped cue that moves it on; `auto_load_at_playhead`), that cue is loaded as `Load { time: 0 }` (`load_tree`: `sequence` false: a group loads the children its action starts first; the cue alone, not its sequence, Q576) if it has `auto_load` (QLab 5, manual p. 128). Not when the playhead is set by hand or by navigation, nor when a cue is started without a GO (measured in QLab 5.6.5, Q296).
-- Only an idle cue, armed, without static problems: one loaded (to any time), active or broken at run time is left alone, and a disarmed or broken one is not loaded (it would play nothing). No warning either way. A load is no start: no chain budget.
+- Only an idle cue, armed, without static problems: one loaded (to any time), active or broken at run time is left alone, and a disarmed or broken one is not loaded (it would play nothing). No warning either way.
 
 ### Load to time
 `Load { time }` loads the cue `t` seconds into its timeline (pre-wait, then action). The pre-wait/action split is made at load with the pre-wait the cue has then (so `LoadVoice.offset` and `StartVoice.offset` agree); later pre-wait edits do not change it. Armedness and kind are read only at start.
@@ -74,7 +74,7 @@ Started at `S`, pre-wait `P`, post-wait `W`: action starts at `A = S + P`.
 - Pre-waiting: the pre-wait ends now (`until = now`; paused: on the resume) and the action starts there in the same call (`Run::seek` taken at action start: `LoadVoiceAt`, then `StartVoice` offset 0); a stream a load to time prepared is unloaded first.
 - In its action (running, fading, paused): `SeekVoice { run: fresh, from, at: now }` re-keys the run like a resume (feedback for `from` is stale), the voice counts from 0 at the move (`Voice::Started { from: 0 }`, `action_offset` 0) and its end is unknown until the binary's `ActionLength` for the fresh run, counted from the move: an auto-follow fires once, at the moved sound's end. Timers, post-wait and continue are untouched.
 - The moved voice is given every level Fade cues hold or move (`Ramp` 0 frames at the value, then the rest of a moving ramp) and its duck (`DuckVoice`), and a pending devamp is sent again (a paused one gets it on its resume). Paused stays paused; the resume plays from the point (offset 0).
-- A burst costs core one fresh id per seek and no chain budget; the binary coalesces.
+- A burst costs core one fresh id per seek; the binary coalesces.
 
 ### Moving to another device (`DeviceMoved`, AUD-07)
 `Input::DeviceMoved { cue, run }` (from the binary: the run's patch now plays on another output device; `seek.rs` `device_moved`) moves the sound there in step, as QLab 5 does (skill `qlab-behaviour` Q450).
@@ -139,18 +139,18 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 - `Nothing` (default): ignored (`TriggerIgnored`); a paused cue resumes.
 - `Panic`: the cue's own panic (fade over `panic_duration`, 0 = at once). Not a workspace panic: other cues and `panic_end()` untouched. Counts as fading out in a panic.
 - `Stop`, `HardStop`: stop it and everything in it at once. They differ only for what its effects still sound: `Stop` lets it ring, `HardStop` cuts it (`effects.md`).
-- `HardStopAndRestart`: hard-stop, then start afresh (new run and `RunId`, pre-wait from the top). At most once per sample: a run triggered on the trigger's own sample (also the run a restart just made) ignores it, so a continue chain back to the cue restarts it once, not until the chain limit.
-- Restart is charged to the chain budget (spent: nothing, not even the stop). A restarted playlist child stays current. Static problems: stopped, new run keeps timing without starting.
+- `HardStopAndRestart`: hard-stop, then start afresh (new run and `RunId`, pre-wait from the top). At most once per sample: a run triggered on the trigger's own sample (also the run a restart just made) ignores it, so a continue chain back to the cue restarts it once, not until the cycle is cut.
+- A restart that is cut does nothing, not even the stop. A restarted playlist child stays current. Static problems: stopped, new run keeps timing without starting.
 - `Devamp`: as a Devamp cue on itself (mode `current_slice`, no start-next-cue or stop-when-slice-ends): playing audio gets `DevampVoice`; a looping playlist finishes its child and completes; a cue paused in its action (only via release) keeps it for the resume. Cannot devamp: `DevampIgnored`.
 - `PlayNext`, `PlayPrevious`: playlist groups playing a child (paused too): hard-stop that child, start the next or previous on `at`, wrapping if looping. Not playing a child: `TriggerIgnored`. Other kinds act as `Nothing` (validation warns `SecondTriggerNeedsPlaylist`; value kept).
 - Without loop `PlayNext` past the last child completes the group as if that child ended; `PlayPrevious` on the first child stops the group (as `Stop`, continue cancelled; on a later child it goes back one). With loop `PlayPrevious` on the first wraps to the last (assumed). Shuffled: follow the pass order. Going back passes over children a start would refuse.
-- At most once per sample per playlist (a further one is `TriggerIgnored`). Not made when only `PLAYLIST_RESERVE` starts are left (`ChainLimit`).
+- At most once per sample per playlist (a further one is `TriggerIgnored`).
 - Broken cue (run time or started broken): option not applied; `CueBroken` (a paused one resumes).
 - Paused: any trigger resumes it whatever its option; nothing warned. Only a release applies the option to a paused cue.
 - Fading out in a panic (workspace or own): any trigger hard-stops and restarts it whatever its option (`panic-transport.md`).
 - Groups: the triggered cue's option applies; a group's option acts on the group as a whole; a child's applies when the child itself is triggered by any source, including its timeline group starting an already busy child.
 - On release: `Input::TriggerReleased { cue }` (binary sends on hotkey or MIDI key-up). A second trigger only if `second_trigger_on_release`, the cue is active (not broken, not fading out in a panic) and the option is not `Nothing`; then the option applies on `now`, also to a paused cue (devamp held for the resume; next/previous resume the playlist). Otherwise nothing, silently: a release never starts or resumes. With `Panic`/`Stop` this is sampler behaviour. Unknown cue: `UnknownCue`.
-- Stop, panic and devamp start nothing and cost no chain budget.
+- Stop, panic and devamp start nothing and count no turn.
 
 ### Hotkeys (core side)
 - `Workspace::cues_with_hotkey(&hotkey)` returns every cue with that key and modifiers in workspace order; cues may share a key and all start, no warning.
@@ -159,12 +159,15 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 
 ## Feedback
 - `ActionEnded` and `ActionLength` tell the end of the cue's own sound, never of what its effects still sound after it; `TailBegan` and `TailEnded` tell of that (`effects.md`).
-- `ActionEnded`, `ActionFailed`, `StartFailed`, `ActionLength`, `DevampScheduled`, `DevampIgnored` are matched on cue and run. Feedback for an idle cue, unknown cue or old run (stopped, reset, resumed or restarted since) is ignored. Feedback naming a Group or a running Fade is ignored (no voice).
+- `ActionEnded`, `ActionFailed`, `StartFailed`, `ActionLength`, `DevampScheduled`, `DevampIgnored` are matched on cue and run. Feedback for an idle cue, unknown cue or old run (stopped, reset, resumed or restarted since) is ignored, but for a failure after the planned end (below). Feedback naming a Group or a running Fade is ignored (no voice).
 - `StartFailed` is `ActionFailed` for a voice that produced no audio yet: stream could not open or prime (file gone, read error before the first block) or the mixer refused its first start (not a resume). The cue breaks the same way but was only skipped (rule 2). Any later failure is `ActionFailed`.
 - `ActionLength { cue, run, frames }`: the binary sends a finite show voice's action length in samples from the action's start (load offset included; a start held past its deadline adds the delay), so the engine owns the end as a deadline: follow, playlist step and group completion land on the end sample inside the lookahead window, not a block late.
 - After a `DevampScheduled` it sends the new length (leave sample plus the rest of the table; the leave sample alone for a devamp stop); nothing while what follows loops forever. Previews send none.
 - `ActionLength` is honoured only for a run playing its voice in its action, not stopping or broken. The end counts from where the voice (re)started, so a pause moves it by exactly the pause and a length sent while paused counts from the resume. Stop (its fade end applies), hard stop, failure or reset cancels it; a later length replaces it.
 - `ActionEnded` before the planned deadline is an earlier end and completes at its `at` (clamped to no earlier than start). On or after the planned end it is stale: the deadline already completed the run. After a starved voice's underrun the real end is later than planned; the engine keeps the planned end (successor on time, tail overlaps) and the binary reports the underrun.
+- A failure (`ActionFailed`/`StartFailed`, not `device_lost`) of a run that ended on its planned end still breaks its cue, idle or in its post-wait (`failed_after_its_end`): a stream that ran dry may fail only then.
+  - The end stands: nothing is started, halted or passed on again, and an auto-continue still comes. Of an audition it only warns. One exception: a child in its post-wait then counts as failed, so its start-first group does not auto-follow.
+  - `Slots::outlasted` holds that run until its voice is reported over, the cue has a runtime again (started, loaded) or is reset; after that the failure is ignored.
 - Pause tie: while paused, an `ActionEnded` dated after the pause sample is ignored (a paused voice cannot end; the report comes from carrying out the pause). Dated before or on the pause sample it still completes the action: the mixer dates an end on the first sample after the voice's last, and an end known ahead (`ActionLength`) on that sample runs before the pause. A binary that pauses by stop and restart must not report the stop as `ActionEnded`.
 - A held end (SKILL.md paused hold): `ActionFailed`/`StartFailed`/`DevampIgnored` for the ended voice are ignored meanwhile. Reports for a paused segment carry its old id and are stale after the resume, so a late end report can never complete the resumed cue. A resumed voice that had already ended reports with the fresh id. A hard stop forgets the run, so its later `Stopped` report is stale.
 - `LoopReached`/`SliceEnded` are not inputs.

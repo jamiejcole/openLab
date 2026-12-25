@@ -17,13 +17,16 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use openlab_core::protocol::{ClientMessage, ErrorCode, Request, RequestId, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, ErrorCode, OkBody, Outcome, Request, RequestId, ResultData, ServerMessage,
+    TransportAction,
+};
 use openlab_core::{
     CollabRights, CueId, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT, MediaRef,
-    admit, edit_cost, may_only_stop, message_class, release_only_stops,
+    ShowFileKind, admit, edit_cost, may_only_stop, message_class, release_only_stops,
 };
 
 use super::super::docs::folder_of;
@@ -31,7 +34,7 @@ use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{rest_after, stopped_cues};
 use super::stops::{Before, Stopped, before_stop, may_start};
-use super::{Checking, GuestMail, HostClock, Pace};
+use super::{Checking, GuestMail, HostClock, Listing, Pace};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
@@ -57,6 +60,8 @@ const BYTES_PER_MS: usize = 2048;
 const MAX_WAVEFORM_READS: usize = 2;
 /// A look at the disk for an edit's files that takes longer fails the edit.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Nor is a list of its files waited for longer.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A message waiting for its turn.
 pub(super) struct Waiting {
@@ -143,7 +148,20 @@ impl Control {
             answer,
         } = mail
         else {
-            return self.eng.guests.mail(mail);
+            let place = match &mail {
+                GuestMail::Message { guest, seq, .. } => Some((*guest, *seq)),
+                _ => None,
+            };
+            let stopped = &self.eng.stopped_since;
+            let guests = &mut self.eng.guests;
+            guests.mail(mail);
+            if let Some((guest, seq)) = place
+                && let Some(seat) = guests.seat(guest)
+                && stopped.iter().any(|(doc, _)| *doc == seat.doc)
+            {
+                seat.called_off = seat.called_off.max(seq.saturating_add(1));
+            }
+            return;
         };
         let Some((config, _)) = &self.eng.guests.config else {
             return;
@@ -250,7 +268,7 @@ impl Control {
                 if let Some(start) = start {
                     self.call_off(guest, &start);
                 }
-            } else if wake.starts == 0 || wake.over_for_stops() {
+            } else if wake.starts == 0 || wake.over_for_stops() || self.is_asked(doc) {
                 return false;
             } else {
                 wake.starts -= 1;
@@ -331,9 +349,17 @@ impl Control {
             return;
         };
         let to = to.unwrap_or(&theirs);
+        let asked = message.clone();
         let message = match self.admit_guest_message(guest, message, age_ms) {
             Ok((message, _)) => message,
-            Err(refusal) => return reply(to, failed(id, refusal.into())),
+            Err(refusal) => {
+                if let ClientMessage::Transport { action, .. } = &asked
+                    && let Some(mut cx) = self.cx_of(doc)
+                {
+                    cx.press_lost(Some(guest), action);
+                }
+                return reply(to, failed(id, refusal.into()));
+            }
         };
         let ClientMessage::Transport { action, .. } = &message else {
             return;
@@ -355,9 +381,9 @@ impl Control {
             let starts: Vec<CueId> = (starts.into_iter())
                 .filter(|cue| !engine.state(*cue).is_active())
                 .collect();
-            cx.doc.guest_acts = true;
+            cx.doc.guest_acts = Some(guest);
             cx.client(Some(guest), message, to);
-            cx.doc.guest_acts = false;
+            cx.doc.guest_acts = None;
             let model = &cx.doc.model;
             let index = cx.doc.media.index();
             held.extend(starts.into_iter().filter_map(|cue| {
@@ -374,7 +400,7 @@ impl Control {
     }
 
     /// Where a guest's message is for and where its answer goes.
-    fn sender(
+    pub(super) fn sender(
         &mut self,
         guest: GuestId,
         message: &ClientMessage,
@@ -383,8 +409,23 @@ impl Control {
         Some((seat.doc, message.request_id()?, seat.to.clone()))
     }
 
+    /// The doc everything stops in if `guest` asks for `stop` now; `None`: it is refused.
+    pub(in super::super) fn may_stop_the_show(
+        &self,
+        guest: GuestId,
+        stop: super::ShowStop,
+    ) -> Option<DocId> {
+        let seat = self.eng.guests.seats.iter().find(|s| s.id == guest)?;
+        let message = ClientMessage::Transport {
+            id: RequestId(0),
+            action: stop.action(),
+        };
+        let admitted = self.admit_guest_message(guest, message, u64::MAX);
+        admitted.is_ok().then_some(seat.doc)
+    }
+
     /// Whether the message may be carried out now, and the files whose place is to be checked.
-    fn admit_guest_message(
+    pub(super) fn admit_guest_message(
         &self,
         guest: GuestId,
         message: ClientMessage,
@@ -483,6 +524,9 @@ impl Control {
             return;
         };
         if waiting.seq < called_off && may_start(action) {
+            if let Some(mut cx) = self.cx_of(doc) {
+                cx.tell_called_off();
+            }
             return self.call_off(guest, &waiting);
         }
         if let TransportAction::Batch { actions } = action {
@@ -505,6 +549,9 @@ impl Control {
         let Some(seat) = guests.seats.iter().find(|s| s.id == guest) else {
             return false;
         };
+        if self.is_asked(seat.doc) {
+            return false;
+        }
         let checked = seat.checking.as_ref().is_none_or(|checking| {
             checking.inside.is_some()
                 || now.saturating_duration_since(checking.since) >= CHECK_TIMEOUT
@@ -733,13 +780,118 @@ impl Control {
             }
             Request::Snapshot => {
                 self.pace(guest, now, |p| p.snapshot = after(SNAPSHOT_EVERY));
+                self.selections_again(doc);
                 self.guest_message(guest, doc, message, &to);
             }
-            Request::SequenceSpan { .. } | Request::Waveform { .. } => {
+            Request::ListRouteDisplays => {
+                self.pace(guest, now, |_| {});
+                self.list_route_displays(doc, id, &to);
+            }
+            Request::SequenceSpan { .. }
+            | Request::Waveform { .. }
+            | Request::ListPatchMappings => {
                 self.pace(guest, now, |_| {});
                 self.guest_message(guest, doc, message, &to);
             }
+            Request::ListShowFiles { kind } => {
+                self.pace(guest, now, |_| {});
+                if let Err((code, why)) = self.start_list(guest, doc, id, *kind, now) {
+                    fail(&to, id, code, why);
+                }
+            }
             _ => reply(&to, failed(id, GuestRefusal::HostOnly.into())),
+        }
+    }
+
+    /// Has the files in a doc's show folder listed for a guest, which waits for no more than one
+    /// list at a time (`Lane::List`).
+    fn start_list(
+        &mut self,
+        guest: GuestId,
+        doc: DocId,
+        id: RequestId,
+        kind: ShowFileKind,
+        now: Instant,
+    ) -> Result<(), (ErrorCode, &'static str)> {
+        let show = self.docs.iter().find(|d| d.id == doc);
+        let Some((show, folder)) =
+            show.and_then(|d| Some((d, d.show_path.as_deref().and_then(folder_of)?)))
+        else {
+            let why = "the show was never saved, so it has no folder";
+            return Err((ErrorCode::CommandRefused, why));
+        };
+        let unanswered = (ErrorCode::Io, "the disk with the show does not answer");
+        if show.media.volume_stalled(&folder) {
+            return Err(unanswered);
+        }
+        let inbox = self.eng.inbox.clone();
+        let guests = &mut self.eng.guests;
+        guests.next_ticket += 1;
+        let ticket = guests.next_ticket;
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = guests.config.as_ref().is_some_and(|(_, checks)| {
+            let stop = Arc::clone(&stop);
+            checks.start_list((guest, ticket), folder.clone(), kind, stop, inbox)
+        });
+        let seat = guests.seat(guest).filter(|_| started).ok_or(unanswered)?;
+        seat.listing = Some(Listing {
+            ticket,
+            since: now,
+            id,
+            kind,
+            folder,
+            stop,
+            found: None,
+        });
+        Ok(())
+    }
+
+    /// Answers the lists that are there, or that took too long. A guest gets one only if it may
+    /// still have it.
+    pub(super) fn guest_lists(&mut self, clock: &HostClock) {
+        let now = clock.now();
+        let over = |l: &mut Listing| {
+            l.found.is_some() || now.saturating_duration_since(l.since) >= LIST_TIMEOUT
+        };
+        let done: Vec<(GuestId, DocId, ReplyTx, Listing)> = (self.eng.guests.seats.iter_mut())
+            .filter_map(|s| Some((s.id, s.doc, s.to.clone(), s.listing.take_if(over)?)))
+            .collect();
+        for (guest, doc, to, mut listing) in done {
+            let (id, kind) = (listing.id, listing.kind);
+            let asked = ClientMessage::Request {
+                id,
+                request: Request::ListShowFiles { kind },
+            };
+            if let Err(refusal) = self.admit_guest_message(guest, asked, u64::MAX) {
+                reply(&to, failed(id, refusal.into()));
+                continue;
+            }
+            let folder = (self.docs.iter().find(|d| d.id == doc))
+                .and_then(|d| d.show_path.as_deref().and_then(folder_of));
+            match listing.found.take() {
+                _ if folder.as_ref() != Some(&listing.folder) => {
+                    let why = "the show was saved in another folder meanwhile";
+                    fail(&to, id, ErrorCode::CommandRefused, why);
+                }
+                Some(Some(files)) => reply(
+                    &to,
+                    ServerMessage::Result {
+                        id,
+                        outcome: Outcome::Ok(OkBody {
+                            revision: None,
+                            data: Some(ResultData::ShowFiles(Box::new(files))),
+                        }),
+                    },
+                ),
+                Some(None) => {
+                    let why = "the show folder could not be read";
+                    fail(&to, id, ErrorCode::Io, why);
+                }
+                None => {
+                    let why = "the disk with the show did not answer";
+                    fail(&to, id, ErrorCode::Io, why);
+                }
+            }
         }
     }
 }

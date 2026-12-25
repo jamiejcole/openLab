@@ -26,7 +26,7 @@ use openlab_core::stage_link::{EffectsState, FromStage, LINK_VERSION, ToStage, e
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     BlendMode, Command, ContinueMode, Cue, CueKind, CueProperty, CueState, Effect, EffectId,
-    Effects, Medium, PictureLook, PictureRamp, Stage, StageId, Workspace,
+    Effects, GroupMode, Medium, PictureLook, PictureRamp, Stage, StageId, Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -53,6 +53,14 @@ while IFS= read -r line; do
   esac
 done
 "#;
+
+/// Has the stand-in of `dir` say `text` at the next test card. The file is replaced whole: the stand-in
+/// can still be reading the one before for its end, and would go on with the end of this one.
+pub(crate) fn next_words(dir: &Path, text: impl AsRef<[u8]>) {
+    let new = dir.join("say.new");
+    std::fs::write(&new, text).unwrap();
+    std::fs::rename(&new, dir.join("say")).unwrap();
+}
 
 pub(crate) struct Rig {
     pub(crate) s: OfflineShow,
@@ -202,6 +210,7 @@ fn staged(
     host.writer_gate = Some(gate.clone());
     clock.drive(&mut host);
     let mut c = config(&ws);
+    c.clock = HandClock::epoch(&[clock]);
     c.stage_host = Some(host);
     c.picture_probe = Some(probe);
     (ws, c)
@@ -272,7 +281,7 @@ impl Rig {
                 main: true,
             }],
         });
-        std::fs::write(self.dir.path().join("say"), text.to_owned() + &after).unwrap();
+        next_words(self.dir.path(), text.to_owned() + &after);
         self.s.control().send_stage_picture(ToStage::TestCard {
             stage: stage_id(),
             frame: 1,
@@ -639,6 +648,80 @@ fn a_fade_and_an_edit_move_an_effects_number_from_where_it_is() {
     near(p.saturation(1, at + 4000), 1.75);
 }
 
+/// A Fade aimed at a cue list, to silence and stopping it, moves sound alone, though its opacity is
+/// ticked: the picture playing there stays as it is on the stage host until the Fade ends, and goes
+/// on that sample; one of another list plays on.
+#[test]
+fn a_fade_that_stops_a_list_takes_its_picture_away_as_it_ends() {
+    let list = openlab_core::CueListId(Uuid::from_u128(951));
+    let mut down = crate::live_levels::master_fade(3, 1, 16_000, openlab_core::SILENCE_DB);
+    if let CueKind::Fade {
+        target,
+        stop_target_when_done,
+        geometry,
+        ..
+    } = &mut down.kind
+    {
+        (*target, *stop_target_when_done) = (Some(list.as_target()), true);
+        *geometry =
+            serde_json::from_value(json!({ "fade_opacity": true, "opacity": 0.0 })).unwrap();
+    }
+    let mut titled = text_cue(2, PictureLook::default());
+    if let CueKind::Text { geometry, .. } = &mut titled.kind {
+        geometry.opacity = 0.5;
+    }
+    let mut rig = Rig::new(vec![text_cue(1, PictureLook::default()), down], true);
+    rig.command(Command::AddCueList {
+        index: 1,
+        id: list,
+        name: "Effects".into(),
+    });
+    let (parent, index) = (None, 0);
+    rig.command(Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent,
+            index,
+        },
+        cue: titled,
+        auto_number: false,
+    });
+    for n in [1, 2] {
+        start(&mut rig.s, n);
+        rig.s.run(BLOCK);
+    }
+    let shown = |sent: &[ToStage], n: u128| {
+        let named = |m: &ToStage| match m {
+            ToStage::Load {
+                picture,
+                text: Some(text),
+                ..
+            } if text.text == format!("cue {n}") => Some(*picture),
+            _ => None,
+        };
+        sent.iter().rev().find_map(named).expect("a picture")
+    };
+    let at = start(&mut rig.s, 3);
+    rig.s.run_until(at + 15_600);
+    let sent = rig.sent();
+    let (other, titled) = (shown(&sent, 1), shown(&sent, 2));
+    let moved = |m: &&ToStage| matches!(m, ToStage::Ramp { .. } | ToStage::Stop { .. });
+    assert_eq!(sent.iter().find(moved), None);
+    assert_eq!(rig.state(2), CueState::Running);
+    let stops = |sent: &[ToStage]| -> Vec<(u64, u64)> {
+        let stop = |m: &ToStage| match m {
+            ToStage::Stop { picture, at, .. } => Some((*picture, *at)),
+            _ => None,
+        };
+        sent.iter().filter_map(stop).collect()
+    };
+    rig.s.run_until(at + 16_400);
+    let stopped = stops(&rig.sent());
+    assert_eq!(stopped, [(titled, at + 16_000)], "not {other}");
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
 /// Effects added, moved or removed under a running Fade: it goes on from where it is, and an
 /// effect removed and put back has its cue's own value, on this side (a stage host started after)
 /// as on the stage host's.
@@ -846,6 +929,8 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
 
     let unavailable = status(None, EffectsState::Unavailable, Some("no shader"));
     let flap = unavailable.clone() + &status(None, EffectsState::Drawn, None);
+    // A second of its own for what follows, and it lasts until the clock is moved again.
+    rig.clock.advance(&mut rig.s, 1);
     rig.say(&(flap.repeat(100) + &unavailable));
     let messages = rig.s.take_outbound();
     let lines = messages
@@ -855,7 +940,8 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
             if *level != LogLevel::Error && message.contains("video effects"))
         })
         .count();
-    assert!((1..=20).contains(&lines), "{lines} log lines");
+    // All of it is one second's: what that second has room for.
+    assert_eq!(lines, 20, "log lines");
     // The tick that read it has told it already, or the next one does.
     let mut told: Vec<_> = (warnings(&messages).into_iter())
         .filter_map(|w| match w {
@@ -871,6 +957,21 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
     assert_eq!(told, vec![(code.clone(), Some(1)), (code, Some(2))]);
     rig.say(&flap.repeat(100));
     assert_eq!(rig.told(), vec![]);
+    // Once the second is over, one line says how many it dropped, with no report to bring it out.
+    let not_logged = |rig: &mut Rig| -> Vec<String> {
+        rig.s.run(2 * BLOCK);
+        (rig.s.control().show_log().tail(1000).iter())
+            .filter(|e| e.message.contains("video output reports were not logged"))
+            .map(|e| e.message.clone())
+            .collect()
+    };
+    assert_eq!(not_logged(&mut rig), Vec::<String>::new());
+    rig.clock.advance(&mut rig.s, 1);
+    let said = not_logged(&mut rig);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let dropped = said[0].split(' ').next().unwrap().parse::<u32>().unwrap();
+    // Both bursts, less the 20 lines there was room for; what else the stage host said counts too.
+    assert!(dropped >= 201 + 200 - 20, "{said:?}");
     assert!((1..=3).all(|n| rig.state(n) == CueState::Running));
 }
 
@@ -1081,6 +1182,7 @@ fn a_device_move_leaves_an_effect_where_the_fade_has_it() {
     let cues = vec![video_cue(1, &movie(), json!([])), fade(2, 0.0, 2.0)];
     let (ws, mine) = staged(cues, dir.path(), true, "", &gate, &clock);
     let mut s = two_device_show_of(ws, |c| {
+        c.clock = mine.clock;
         c.stage_host = mine.stage_host;
         c.picture_probe = mine.picture_probe;
     });
@@ -1237,7 +1339,7 @@ fn a_stage_host_that_floods_does_not_turn_effects_off() {
         rig.say("");
         let pid = rig.hellos();
         let flood = line(&FromStage::Pong { seq: u64::MAX }).repeat(3000);
-        std::fs::write(rig.dir.path().join("say"), flood).unwrap();
+        next_words(rig.dir.path(), flood);
         let (stage, frame) = (stage_id(), 1);
         rig.s
             .control()
@@ -1535,6 +1637,13 @@ fn drift(s: &mut OfflineShow, gate: &WriterGate, order: &[Did]) -> Option<String
         }
     }
     s.transport(TransportAction::ResumeAll);
+    let (shown, heard) = shown_and_heard(s, gate, told);
+    (shown != heard).then(|| format!("{order:?}: {shown:?}, {heard:?}"))
+}
+
+/// Lets the two movies play on and stops them: the frames their pictures are on at the last sample, by
+/// what the stage host was told since `told`, and those their sounds are.
+fn shown_and_heard(s: &mut OfflineShow, gate: &WriterGate, told: usize) -> (Vec<i64>, Vec<i64>) {
     // Past the crossfade of the last seek, which waits for that of the one before.
     s.run(30 * BLOCK);
     // The last sample heard, and the frame of each movie its picture is on then.
@@ -1560,7 +1669,7 @@ fn drift(s: &mut OfflineShow, gate: &WriterGate, order: &[Did]) -> Option<String
     let heard: Vec<i64> = (0..2)
         .map(|out| (s.audio()[last as usize * 2 + out] * 32768.0).round() as i64 - 1)
         .collect();
-    (shown != heard).then(|| format!("{order:?}: {shown:?}, {heard:?}"))
+    (shown, heard)
 }
 
 /// Two movies started together, the second a part of a block after the first, both as soon as a
@@ -1600,4 +1709,98 @@ fn a_movies_picture_is_where_its_sound_is_after_any_seeks_pauses_and_resumes() {
         n == 0,
         "{n} of {of} apart (order, shown, heard): {apart:#?}"
     );
+}
+
+/// The preview of a playlist with two Text cues shows both on their stage at once, starts neither in
+/// the show, and takes both off as it is stopped.
+#[test]
+fn a_playlists_preview_shows_its_text_cues_on_their_stage() {
+    let kind = CueKind::Group {
+        mode: openlab_core::GroupMode::Playlist {
+            loop_: false,
+            shuffle: false,
+        },
+        children: [1, 2]
+            .map(|n| text_cue(n, look(BlendMode::Normal, json!([]))))
+            .to_vec(),
+    };
+    let mut rig = Rig::new(vec![cue(10, kind)], true);
+    rig.s.transport(TransportAction::Preview {
+        cue: id(10),
+        audition: false,
+    });
+    rig.s.run(RATE.into());
+    let played = rig.plays_and_pauses();
+    assert_eq!(played.len(), 2, "{played:?}");
+    assert_eq!(played[0], played[1], "on one sample");
+    assert_eq!(
+        (rig.state(1), rig.state(2)),
+        (CueState::Idle, CueState::Idle)
+    );
+    rig.s
+        .transport(TransportAction::StopPreview { cue: Some(id(10)) });
+    rig.s.run(RATE.into());
+    assert_eq!(rig.s.control().pictures_live(), 0);
+}
+
+/// A cue that pauses or resumes two movies at the end of a moment that takes many blocks to work out:
+/// it is carried out late, on one sample, and each picture goes on on the frame its sound does.
+#[test]
+fn a_movie_paused_and_resumed_late_goes_on_with_its_sound() {
+    use ContinueMode::AutoContinue as AC;
+    let path = file(
+        "m4a",
+        include_bytes!("../../../audio/tests/fixtures/ramp.m4a"),
+    );
+    let first = video_cue(1, &path, json!([]));
+    let mut second = first.clone();
+    second.id = id(2);
+    second.kind.levels_mut().unwrap().crosspoints[0].output = 1;
+    let group = |n, children| {
+        let mode = GroupMode::Timeline;
+        cue(n, CueKind::Group { mode, children })
+    };
+    let waits = (0..5_000).map(|n| cue(10_000 + n, CueKind::Wait { duration: 600.0 }));
+    // Each moment: a crowd of cues is paused and resumed again and again, then the act on the movies.
+    let act = |n: u128, kind: CueKind| {
+        let crowd = Some(id(900));
+        let mut acts = Vec::new();
+        for i in 0..6 {
+            acts.push(cue(n + 2 * i, CueKind::Pause { target: crowd }));
+            acts.push(cue(n + 2 * i + 1, CueKind::Start { target: crowd }));
+        }
+        acts.iter_mut().for_each(|c| c.continue_mode = AC);
+        acts.push(cue(n + 50, kind));
+        acts
+    };
+    let target = Some(id(3));
+    let mut cues = vec![group(3, vec![first, second]), group(900, waits.collect())];
+    cues.extend(act(100, CueKind::Pause { target }));
+    cues.extend(act(200, CueKind::Start { target }));
+
+    for late in [(true, false), (false, true), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, clock) = (WriterGate::default(), HandClock::new());
+        let built = status(None, EffectsState::Drawn, None);
+        let (ws, c) = staged(cues.clone(), dir.path(), true, &built, &gate, &clock);
+        let mut s = show_with(ws, c);
+        assert!(s.wait_for(|c| c.stage_host_pid().is_some()));
+        s.wait_for_pictures(false);
+        start(&mut s, 900);
+        s.run(BLOCK);
+        let told = gate.written().len();
+        start(&mut s, 3);
+        s.run(4 * BLOCK);
+        for (late, alone, cue) in [(late.0, 150, 100), (late.1, 250, 200)] {
+            start(&mut s, if late { cue } else { alone });
+            assert_eq!(s.control().is_behind(), late);
+            while s.control().is_behind() {
+                s.render_only(BLOCK);
+                s.control_mut().tick();
+            }
+            s.run(4 * BLOCK);
+        }
+        let (shown, heard) = shown_and_heard(&mut s, &gate, told);
+        assert_eq!(shown, heard, "(pause, resume) late: {late:?}");
+    }
 }

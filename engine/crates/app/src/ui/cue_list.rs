@@ -24,7 +24,7 @@ use super::theme::{self, Look};
 use super::window::{Do, View};
 use crate::cues::{self, Field};
 use crate::rows::Row;
-use crate::store::{Store, is_active};
+use crate::store::{Other, Store, is_active};
 use crate::strings::spoken as words;
 use crate::{strings, times};
 
@@ -45,6 +45,8 @@ const PRE: f32 = 72.0;
 const DURATION: f32 = 84.0;
 const POST: f32 = 72.0;
 const CONTINUE: f32 = 30.0;
+/// The column of dots, there while another computer is on the show (QLab 5 manual p. 329).
+const OTHERS: f32 = 40.0;
 /// The least the Name column keeps, and what the time columns give up so it keeps this much.
 const NAME_LEAST: f32 = 60.0;
 const NAME_COMFORT: f32 = 160.0;
@@ -102,20 +104,24 @@ struct Columns {
     duration: (f32, f32),
     post: (f32, f32),
     mode: (f32, f32),
+    /// Who else has the cue selected; no width while nobody else is on the show.
+    others: (f32, f32),
     size: RowSize,
 }
 
 impl Columns {
     /// The columns across `rect` for rows of `size`; `target` is the Target column's width and
     /// `least` the least each time column keeps (its title and mark, its widest time).
-    fn new(rect: Rect, size: RowSize, target: f32, least: [f32; 3]) -> Self {
+    /// `others`: with the column of who else has a cue selected.
+    fn new(rect: Rect, size: RowSize, target: f32, least: [f32; 3], others: bool) -> Self {
         let s = scale(size);
         let status = (STATUS * s).round();
         let mut times = [PRE, DURATION, POST].map(|w| (w * s).round());
         for (w, least) in times.iter_mut().zip(least) {
             *w = w.max(least);
         }
-        let fixed = status + NUMBER + target + CONTINUE;
+        let dots = if others { OTHERS + BETWEEN } else { 0.0 };
+        let fixed = status + NUMBER + target + CONTINUE + dots;
         let spans = 8.0 * BETWEEN;
         let room = rect.width() - LEAD - TRAIL - spans - fixed;
         // The time columns give up their slack, down to their least, so the name keeps room.
@@ -146,6 +152,7 @@ impl Columns {
             duration: next(times[1]),
             post: next(times[2]),
             mode: next(CONTINUE),
+            others: next(if others { OTHERS } else { -BETWEEN }),
             size,
         }
     }
@@ -158,7 +165,7 @@ impl Columns {
         )
     }
 
-    fn all(&self) -> [(f32, f32); 8] {
+    fn all(&self) -> [(f32, f32); 9] {
         [
             self.status,
             self.number,
@@ -168,6 +175,7 @@ impl Columns {
             self.duration,
             self.post,
             self.mode,
+            self.others,
         ]
     }
 
@@ -306,9 +314,9 @@ fn fitted(ui: &Ui, view: &mut View<'_>, size: RowSize) -> Fitted {
 const MAC_LEAST: [f32; 3] = [64.0, 63.0, 69.0];
 
 /// Where a column's cell is in a row, at the medium size with no patch names: how a test finds a
-/// cell to press.
-pub fn column(row: Rect, field: Field) -> Rect {
-    let columns = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST);
+/// cell to press. `others`: with the column of who else has a cue selected.
+pub fn column(row: Rect, field: Field, others: bool) -> Rect {
+    let columns = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST, others);
     Columns::cell(columns.of(field), row)
 }
 
@@ -324,7 +332,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let widths = fitted(ui, view, size);
     let least = time_least(ui, size, widths.hours);
     let (header, _) = ui.allocate_exact_size(vec2(width, HEADER), Sense::hover());
-    let columns = Columns::new(header, size, widths.target, least);
+    let others = view.doc.others_here();
+    let columns = Columns::new(header, size, widths.target, least, others);
     draw_header(ui, view, header, &columns);
 
     let height = row_height(size);
@@ -420,7 +429,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             let id = ui.scope_id().with(("cue-row", row.cue.0));
             let response = ui.interact(rect, id, Sense::click_and_drag());
             let parts = Parts {
-                columns: Columns::new(rect, size, widths.target, least),
+                columns: Columns::new(rect, size, widths.target, least, others),
                 at,
                 emphasised,
                 moved,
@@ -436,7 +445,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         };
         edit_out_of_view(ui, view, &drawn, |at| {
             let rect = row_at(at);
-            (Columns::new(rect, size, widths.target, least), rect)
+            (Columns::new(rect, size, widths.target, least, others), rect)
         });
         // Below the last row a click selects nothing and a drop goes to the end.
         let top = ui.cursor().top();
@@ -703,6 +712,10 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect, columns: &Columns) 
         (Color32::from_gray(235), Color32::from_gray(229))
     };
     for span in columns.all() {
+        // The column that is not there.
+        if span.1 <= span.0 {
+            continue;
+        }
         painter.vline(span.1 + 0.5, (y - 7.0)..=(y + 9.0), Stroke::new(1.0, edge));
     }
     painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, under));
@@ -1264,6 +1277,20 @@ fn draw_row(
         );
     }
 
+    if columns.others.1 > columns.others.0
+        && let Some(others) = store.others_at.get(&cue.id)
+    {
+        let cell = Columns::cell(columns.others, rect);
+        draw_others(&painter, cell, others, on_accent, ink.text);
+        let names: Vec<&str> = others.iter().map(|o| o.name.as_str()).collect();
+        let said = strings::collab::selected_by(&names);
+        // Beside the row's own response, which keeps its clicks.
+        let id = ui.scope_id().with(("others-at", cue.id.0));
+        let dots = ui.interact(cell, id, Sense::hover());
+        dots.widget_info(|| WidgetInfo::labeled(Role::Label, true, said.as_str()));
+        dots.on_hover_text(&said);
+    }
+
     if let Some(p) = response.hover_pos()
         && p.x < columns.status.1
         && view.win.drag.is_none()
@@ -1511,6 +1538,47 @@ fn file_missing(problems: &[WireProblem]) -> bool {
         .any(|p| matches!(p, WireProblem::MediaMissing { .. }))
 }
 
+/// The colours that stand for people, by their number: the show computer's first. The same in both
+/// looks and on both systems; a tenth person has the second's.
+const PEOPLE: [Color32; 8] = [
+    Color32::from_rgb(10, 132, 255),
+    Color32::from_rgb(255, 149, 0),
+    Color32::from_rgb(175, 82, 222),
+    Color32::from_rgb(52, 199, 89),
+    Color32::from_rgb(255, 45, 85),
+    Color32::from_rgb(90, 200, 250),
+    Color32::from_rgb(255, 214, 10),
+    Color32::from_rgb(162, 132, 94),
+];
+
+pub fn person_colour(number: u8) -> Color32 {
+    (PEOPLE.get(usize::from(number) % PEOPLE.len()))
+        .copied()
+        .unwrap_or(Color32::GRAY)
+}
+
+/// The dots of who else has a cue selected: up to three, else two and how many more there are.
+fn draw_others(painter: &Painter, cell: Rect, others: &[Other], on_accent: bool, ink: Color32) {
+    const SIDE: f32 = 8.0;
+    const STEP: f32 = 10.0;
+    let dots = if others.len() > 3 { 2 } else { others.len() };
+    let mut x = cell.left() + 2.0 + SIDE / 2.0;
+    for other in others.iter().take(dots) {
+        let at = pos2(x, cell.center().y);
+        painter.circle_filled(at, SIDE / 2.0, person_colour(other.colour));
+        if on_accent {
+            // On the selection's own blue the show computer's dot would not be seen.
+            painter.circle_stroke(at, SIDE / 2.0, Stroke::new(1.0, Color32::WHITE));
+        }
+        x += STEP;
+    }
+    if others.len() > dots {
+        let rest = Rect::from_min_max(pos2(x - SIDE / 2.0, cell.top()), cell.max);
+        let text = format!("+{}", others.len() - dots);
+        clipped(painter, rest, 0.0, &text, &FontId::proportional(10.0), ink);
+    }
+}
+
 fn draw_target(
     painter: &Painter,
     view: &View<'_>,
@@ -1697,7 +1765,7 @@ fn edit_out_of_view(
         }
         None => {
             if let Some(editing) = view.win.editing.take() {
-                view.commit(editing.cue, editing.field, &editing.text);
+                view.commit(&editing);
             }
         }
     }
@@ -1745,7 +1813,7 @@ fn edit_cell(
         view.win.editing = Some(editing);
     } else if response.lost_focus() {
         if !ui.input(|i| i.key_pressed(Key::Escape)) {
-            view.commit(editing.cue, editing.field, &editing.text);
+            view.commit(&editing);
         }
     } else {
         view.win.editing = Some(editing);
@@ -1820,7 +1888,7 @@ fn press(
         // A plain press in the status column moves the playhead to the cue. Locked to the
         // selection it goes with the choice below; unlocked, nothing else would move it.
         let on_status = pointer.is_some_and(|p| p.x < columns.status.1);
-        let locked = view.doc.store.workspace().settings.lock_playhead;
+        let locked = view.doc.locks_playhead();
         if on_status && !locked && !secondary && !modifiers.any() {
             view.out
                 .push(Do::Transport(vec![TransportAction::SetPlayhead {
@@ -1866,7 +1934,7 @@ fn press(
         view.win.drag = Some(cues::top_level(&view.doc.store, &ids));
     }
     if editable {
-        let on_mode = pointer.is_some_and(|p| p.x >= columns.mode.0);
+        let on_mode = pointer.is_some_and(|p| p.x >= columns.mode.0 && p.x < columns.mode.1);
         let asked = on_mode && response.clicked() && !modifiers.any();
         let cell = Columns::cell(columns.mode, response.rect);
         continue_menu(view, cue, cell, asked, response);
@@ -2162,13 +2230,14 @@ mod tests {
     }
 
     fn ends(c: &Columns) -> Vec<f32> {
-        c.all().iter().map(|s| s.1).collect()
+        let there = c.all().into_iter().filter(|s| s.1 > s.0);
+        there.map(|s| s.1).collect()
     }
 
     #[test]
     fn a_1200_point_list_has_the_macs_columns() {
         let row = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 24.0));
-        let c = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST);
+        let c = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST, false);
         assert_eq!(
             ends(&c),
             [71.0, 120.0, 867.0, 912.0, 987.0, 1074.0, 1149.0, 1182.0]
@@ -2176,13 +2245,21 @@ mod tests {
         // The name's cell, where a name is typed and drawn.
         let name = Columns::cell(c.name, row);
         assert_eq!((name.left(), name.right()), (121.5, 865.5));
+        // Somebody else on the show: a column more at the end, its room taken from the name's.
+        let c = Columns::new(row, RowSize::Medium, TARGET, MAC_LEAST, true);
+        assert_eq!(
+            ends(&c),
+            [
+                71.0, 120.0, 824.0, 869.0, 944.0, 1031.0, 1106.0, 1139.0, 1182.0
+            ]
+        );
     }
 
     #[test]
     fn a_narrow_list_shrinks_its_time_columns_before_its_name() {
         let least = MAC_LEAST;
         let row = Rect::from_min_size(Pos2::ZERO, vec2(620.0, 24.0));
-        let c = Columns::new(row, RowSize::Medium, TARGET, least);
+        let c = Columns::new(row, RowSize::Medium, TARGET, least, false);
         let width = |s: (f32, f32)| s.1 - s.0 - BETWEEN;
         assert!(width(c.name) >= NAME_LEAST);
         for (span, least) in [c.pre, c.duration, c.post].into_iter().zip(least) {
@@ -2196,7 +2273,7 @@ mod tests {
     #[test]
     fn large_rows_widen_the_status_and_time_columns() {
         let row = Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 34.0));
-        let c = Columns::new(row, RowSize::Large, TARGET, MAC_LEAST);
+        let c = Columns::new(row, RowSize::Large, TARGET, MAC_LEAST, false);
         assert_eq!(c.status.1 - c.status.0, STATUS * 1.5 + BETWEEN);
         assert_eq!(c.duration.1 - c.duration.0, DURATION * 1.5 + BETWEEN);
     }

@@ -35,6 +35,8 @@ final class ProtocolFixtureTests: XCTestCase {
         case .waveformPartial: return "waveform_partial"
         case .collaboration: return "collaboration"
         case .remoteShow: return "remote_show"
+        case .joinWaiting: return "join_waiting"
+        case .selections: return "selections"
         case .unknown(_): return "?"
         }
     }
@@ -193,6 +195,42 @@ final class ProtocolFixtureTests: XCTestCase {
         }
     }
 
+    /// NET-06: the files of a remote show's folder, asked for and told.
+    func testShowFilesRequestAndResultMatchTheFixtures() throws {
+        guard
+            case .request(_, .listShowFiles(let kind)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "request_list_show_files").utf8))
+        else { return XCTFail("list_show_files") }
+        XCTAssertEqual(kind, "audio")
+        guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_show_files")),
+            case .showFiles(let files, let cut)? = ok.data
+        else { return XCTFail("result_show_files") }
+        XCTAssertEqual(files, ["rain.wav", "act 2/thunder.aif"])
+        XCTAssertTrue(cut)
+    }
+
+    /// NET-06: the picture of a remote show's file, asked for and told; one that is here already comes without
+    /// pixels.
+    func testCueStillRequestAndResultMatchTheFixtures() throws {
+        let name = "00112233445566778899aabbccddeeff"
+        for (file, have, from) in [("request_cue_still", name as String?, 0), ("request_cue_still_next", nil, 12_000)] {
+            guard
+                case .request(_, .cueStill(_, let gotHave, let gotFrom)) = try JSONDecoder().decode(
+                    ClientMessage.self, from: Data(try Fixtures.text("client", file).utf8))
+            else { return XCTFail(file) }
+            XCTAssertEqual(gotHave, have, file)
+            XCTAssertEqual(gotFrom, UInt32(from), file)
+        }
+        for (file, bytes) in [("result_cue_still", [255, 0, 0, 255, 0, 0, 128, 128]), ("result_cue_still_same", [])] {
+            guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", file)),
+                case .cueStill(let piece)? = ok.data
+            else { return XCTFail(file) }
+            XCTAssertEqual(piece.still, name, file)
+            XCTAssertEqual([piece.width, piece.height], [2, 1], file)
+            XCTAssertEqual(piece.bytes, Data(bytes.map { UInt8($0) }), file)
+        }
+    }
+
     /// A transport answer names the runtime `seq` once the action was handled.
     func testTransportResultCarriesTheRuntimeSeq() throws {
         guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_transport")),
@@ -271,7 +309,7 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(
             system,
             .request(
-                id: 65,
+                id: 66,
                 .setPatchMapping(
                     patch: "00000000-0000-0000-0000-000000000071",
                     mapping: .systemOutput(channels: [0, 1]))))
@@ -730,7 +768,8 @@ final class ProtocolFixtureTests: XCTestCase {
                 + #"{"type":"cue_state","cue":"b","state":"broken","reason":"beam_lost"},"#
                 + #"{"type":"playhead","list":"l","cue":"b"}]}"#)
         guard case .runtime(1, let changes) = m, changes.count == 2,
-            case .cueState("b", .broken, nil, false) = changes[0], case .playhead(let list, let head, _) = changes[1]
+            case .cueState("b", .broken, nil, false) = changes[0],
+            case .playhead(let list, let head, _, _, _) = changes[1]
         else { return XCTFail("\(m)") }
         XCTAssertEqual(list, "l")
         XCTAssertEqual(head, "b")
@@ -814,6 +853,46 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(state.guests.map(\.name), ["Front of house", "Stage manager"])
         XCTAssertEqual(state.guests.map(\.address), ["192.0.2.20", nil])
         XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
+        // One right named: the others are left out, not sent as they are thought to be.
+        let text = try Fixtures.text("client", "request_set_guest_rights")
+        guard
+            case .request(_, .setGuestRights(_, let rights)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(text.utf8))
+        else { return XCTFail("set_guest_rights") }
+        XCTAssertEqual(rights, RightsChange(edit: false))
+        let sent = JSONValue.parse(try ClientMessage.request(id: 103, .setGuestRights(key: "k", rights: rights)).text())
+        XCTAssertEqual(sent?["request"]?["rights"], .object(["edit": .bool(false)]))
+        XCTAssertTrue(state.askFirst)
+        XCTAssertEqual(state.asking.map(\.name), ["Production desk"])
+        guard
+            case .joinWaiting(let join, let host) = try ServerMessage.decode(
+                try Fixtures.text("server", "join_waiting"))
+        else { return XCTFail("join_waiting") }
+        XCTAssertEqual(join, 7)
+        XCTAssertEqual(host, "Booth")
+        guard case .selections(let people) = try ServerMessage.decode(try Fixtures.text("server", "selections"))
+        else { return XCTFail("selections") }
+        XCTAssertEqual(people.map(\.name), [nil, "Front of house"])
+        XCTAssertEqual(people.map(\.colour), [0, 1])
+        XCTAssertEqual(people.map(\.cues.count), [1, 2])
+        guard case .runtime(_, let changes) = try ServerMessage.decode(try Fixtures.text("server", "runtime"))
+        else { return XCTFail("runtime") }
+        let movers = changes.compactMap { change -> HeadMover?? in
+            if case .playhead(_, _, let rev, _, let by) = change, rev == 9 { return .some(by) } else { return nil }
+        }
+        XCTAssertEqual(movers, [.you, .person(3)])
+        guard
+            case .transport(_, .goSeen(_, let cue?, let rev, 0, false)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen").utf8)),
+            case .transport(_, .goSeen(_, nil, 7, let pending, true)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "transport_go_seen_audition").utf8))
+        else { return XCTFail("go_seen") }
+        XCTAssertEqual(cue, ModelID("00000000-0000-0000-0000-00000000000a"))
+        XCTAssertEqual(rev, 7)
+        XCTAssertEqual(pending, 2)
+        guard case .remoteShow(let shown) = try ServerMessage.decode(try Fixtures.text("server", "remote_show"))
+        else { return XCTFail("remote_show") }
+        XCTAssertEqual(shown.given, CollabRights(view: true, edit: true, control: true))
         for (fixture, link) in [
             ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
             ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),
@@ -835,12 +914,19 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .result(_, .error(let dropped)) = try ServerMessage.decode(unknown)
         else { return XCTFail("outcome_unknown") }
         XCTAssertEqual(dropped.code, .outcomeUnknown)
-        for (fixture, expected) in [("result_shared_shows", "Hamlet"), ("result_hosts", "Booth")] {
+        for (fixture, expected) in [
+            ("result_shared_shows", "Hamlet"), ("result_hosts", "Booth"), ("result_found_shows", "Hamlet"),
+        ] {
             guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", fixture))
             else { return XCTFail(fixture) }
             switch ok.data {
             case .sharedShows(let shows): XCTAssertEqual(shows.map(\.name), [expected])
             case .hosts(let hosts): XCTAssertEqual(hosts.map(\.name), [expected])
+            case .foundShows(let shows, let state):
+                XCTAssertEqual(shows.map(\.name), [expected])
+                XCTAssertEqual(shows.map(\.computer), ["Booth"])
+                XCTAssertEqual(shows.map(\.known), [true])
+                XCTAssertEqual(state, .looking)
             default: XCTFail(fixture)
             }
         }

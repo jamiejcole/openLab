@@ -3,7 +3,7 @@
 //! Auditions (PB-09): cues tried on outputs of their own while the show runs.
 //!
 //! The show's engine holds a second [`CueEngine`] for them, with its own runs, fades, levels,
-//! ducks, tails and chain budget. A cue reaches another only through the runs of the engine it is
+//! ducks, tails and queue. A cue reaches another only through the runs of the engine it is
 //! in, so an auditioned Stop, Fade or duck cannot find a cue playing in the show, nor the show's
 //! one that is auditioning, and what a cue starts (its continue, a group's children) plays where
 //! the cue does. The two meet in three places only, all here: an audition does not start a cue
@@ -19,16 +19,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::audition::{AuditionOutput, AuditionOutputs, AuditionPatchCues, AuditionVideo};
 use crate::cue::{Cue, CueKind, FadeCurve, FadeSpec, OthersScope};
 use crate::model::{CueId, Workspace};
-use crate::tree;
 
 use super::broken::Problems;
-use super::group::{ancestors, descendants};
+use super::group::descendants;
 use super::level::LevelRamp;
 use super::list_target::{Ask, Begin};
 use super::operations::StopHow;
 use super::others::in_scope;
 use super::preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
-use super::run::{Run, Slot, Voice};
+use super::queue::How;
+use super::run::{Slot, Voice};
 use super::time::SampleTime;
 use super::types::{
     Action, AuditionLimit, BrokenReason, CueState, EngineConfig, EngineWarning, Input, RunId,
@@ -114,6 +114,9 @@ impl Route {
     }
 }
 
+/// The work of one ask: a call of each engine, whatever it does.
+const ASK_WORK: usize = 200;
+
 /// What the engine of the auditions holds besides its runs.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Side {
@@ -141,6 +144,20 @@ impl Side {
     /// The cues with a run in the show.
     pub(super) fn in_show(&self) -> &BTreeSet<CueId> {
         &self.in_show
+    }
+}
+
+/// Whether `input`, or a part of it, asks for an audition.
+fn asks_for_one(input: &Input) -> bool {
+    match input {
+        Input::Each { inputs } => inputs.iter().any(asks_for_one),
+        input => matches!(
+            input,
+            Input::AuditionGo { .. }
+                | Input::AuditionGoFrom { .. }
+                | Input::AuditionStart { .. }
+                | Input::AuditionPreview { .. }
+        ),
     }
 }
 
@@ -262,14 +279,7 @@ impl CueEngine {
 
     /// Whether `input` concerns the auditions: something auditions, or it asks for one.
     pub(super) fn needs_auditions(&self, input: &Input) -> bool {
-        self.awake().is_some()
-            || matches!(
-                input,
-                Input::AuditionGo { .. }
-                    | Input::AuditionGoFrom { .. }
-                    | Input::AuditionStart { .. }
-                    | Input::AuditionPreview { .. }
-            )
+        self.awake().is_some() || asks_for_one(input)
     }
 
     /// A call that concerns the auditions: the show's part of it first, then theirs.
@@ -283,31 +293,56 @@ impl CueEngine {
         let panic = self.panic;
         let (show, mut auditions) = self.split(input, ws);
         let shown = self.run(ws, show, now);
-        if let Some(cue) = self.begun.take() {
-            auditions = Input::Start { cue };
-        }
-        let asked = !matches!(auditions, Input::Tick);
+        // The cue an audition's GO starts, of this call or of one that waited.
+        let begun = self.begun.take().map(|cue| Input::Start { cue });
+        let begun = match auditions {
+            Input::Tick => {
+                auditions = begun.unwrap_or(Input::Tick);
+                None
+            }
+            _ => begun,
+        };
+        let asked = !matches!(auditions, Input::Tick) || begun.is_some();
         if self.awake().is_none() && !asked {
             return shown;
         }
         let mut side = match self.auditions.take() {
             Some(side) => side,
-            None => Box::new(Self::for_auditions(self.config)),
+            None => Box::new(Self {
+                call_work: self.call_work,
+                ..Self::for_auditions(self.config)
+            }),
         };
         side.prepare(self, ws, panic);
         self.auditions = Some(side);
         let mut heard = Vec::new();
         let mut asks = VecDeque::from(self.run_auditions(ws, auditions, now, &mut heard));
-        // Each GO asked for may start a cue that asks for another; how many one sample may have is
-        // limited (`may_start_list`), and the rest by the auditions' chain budget.
+        if let Some(begun) = begun {
+            asks.extend(self.run_auditions(ws, begun, now, &mut heard));
+        }
+        // Each GO asked for may start a cue that asks for another. They wait while the show has
+        // something due before them, or either engine has done its share.
         let mut cx = Ctx::bare(ws, now);
-        while let Some(ask) = asks.pop_front() {
+        while !self.short
+            && self.how != How::Aside
+            && self.awake().is_some_and(|a| !a.short)
+            && self.spent < self.call_work
+        {
+            let Some(ask) = asks.pop_front() else { break };
+            self.spent = self.spent.saturating_add(ASK_WORK);
             if let Some(begin) = self.carry_out(ask, &mut cx) {
-                if let Some(side) = self.auditions.as_mut().and_then(|a| a.side.as_mut()) {
-                    side.begin = Some(begin);
+                if let Some(auditions) = self.auditions.as_deref_mut() {
+                    auditions.chain_work = auditions.chain_work.saturating_add(ASK_WORK);
+                    if let Some(side) = &mut auditions.side {
+                        side.begin = Some(begin);
+                    }
                 }
                 asks.extend(self.run_auditions(ws, Input::Tick, now, &mut heard));
             }
+        }
+        if let Some(side) = self.auditions.as_mut().and_then(|a| a.side.as_mut()) {
+            asks.extend(std::mem::take(&mut side.asks));
+            side.asks = asks.into();
         }
         let mut out = self.merge(&before, shown, heard, now);
         out.append(&mut cx.out);
@@ -332,7 +367,10 @@ impl CueEngine {
         // The live levels of the output patches and the temporary targets are the show's; an
         // auditioned cue told to act on them acts on those.
         self.share(&mut side);
+        (side.how, side.spent) = (self.how, self.spent);
+        (side.pressed, side.guest) = (self.pressed, self.guest);
         heard.extend(side.run(ws, input, now));
+        self.spent = side.spent;
         self.share(&mut side);
         // What it armed or disarmed counts for the GOs it asks for.
         self.armed.clone_from(&side.armed);
@@ -514,7 +552,11 @@ impl CueEngine {
             .map(|(cue, _)| *cue)
             .collect();
         for cue in failed {
-            if !ancestors(ws, cue).into_iter().any(|g| self.busy(g)) {
+            if !self
+                .groups_around(ws, cue)
+                .into_iter()
+                .any(|g| self.busy(g))
+            {
                 self.slots.remove(&cue);
             }
         }
@@ -525,7 +567,10 @@ impl CueEngine {
             && self.previews.is_empty()
             && self.group_previews.is_empty()
             && self.panicked_previews.is_empty()
-            && self.tails.is_empty();
+            && self.tails.is_empty()
+            && !self.short
+            && self.todo.is_none()
+            && self.side.as_ref().is_none_or(|s| s.asks.is_empty());
         if !idle {
             return;
         }
@@ -539,14 +584,8 @@ impl CueEngine {
         self.played.clear();
         self.batch_panicked.clear();
         self.ducks.clear();
+        self.duck_order.clear();
         self.duck_live = false;
-    }
-
-    /// Whether the auditions' share of the chain budget at `now` is not spent: a cycle of
-    /// auditions takes none of the show's.
-    pub(super) fn auditions_have_room(&self, now: SampleTime) -> bool {
-        self.awake()
-            .is_none_or(|a| a.spent.0 != now || a.spent.1 < self.limit)
     }
 
     /// Whether a group's audition fires, or has fired, the group's continue (as
@@ -668,12 +707,10 @@ impl CueEngine {
         };
         let over: Vec<CueId> = (self.slots.iter())
             .filter(|(_, slot)| match slot {
-                Slot::Active(Run {
-                    fade: Some(fade), ..
-                }) => {
+                Slot::Active(run) => run.fade.as_ref().is_some_and(|fade| {
                     fade.targets.iter().any(|(target, _)| *target == cue)
                         && !fade.targets.iter().any(plays)
-                }
+                }),
                 _ => false,
             })
             .map(|(fade, _)| *fade)
@@ -686,7 +723,7 @@ impl CueEngine {
     /// Whether auditioned cue `by`, aimed at `target`, is to do nothing because the target plays
     /// in the show. A group that does not play there itself but holds cues that do is acted on: only
     /// what auditions of it is found.
-    pub(super) fn leaves_show_alone(&self, by: &Cue, target: CueId, cx: &mut Ctx) -> bool {
+    pub(super) fn leaves_show_alone(&mut self, by: &Cue, target: CueId, cx: &mut Ctx) -> bool {
         match by.kind {
             // They act on the list, not on what plays; a Start says so of each cue it passes over.
             CueKind::Start { .. }
@@ -695,7 +732,7 @@ impl CueEngine {
             | CueKind::Disarm { .. }
             | CueKind::Target { .. } => false,
             _ => {
-                let warned = (cx.ws.find_cue(target))
+                let warned = (self.cue_in(cx.ws, target))
                     .is_some_and(|target| self.warn_in_show(by.id, target, cx));
                 warned && self.plays_in_show(target)
             }
@@ -704,13 +741,15 @@ impl CueEngine {
 
     /// Says that auditioned cue `by` leaves `target`, or a cue inside it, playing in the show.
     /// Returns whether it did.
-    pub(super) fn warn_in_show(&self, by: CueId, target: &Cue, cx: &mut Ctx) -> bool {
+    pub(super) fn warn_in_show(&mut self, by: CueId, target: &Cue, cx: &mut Ctx) -> bool {
         if self.side.is_none() {
             return false;
         }
-        let playing = std::iter::once(target.id)
-            .chain(descendants(target))
-            .find(|id| self.plays_in_show(*id));
+        let playing = self.first_in_show(target.id, |e| {
+            std::iter::once(target.id)
+                .chain(descendants(target))
+                .find(|id| e.plays_in_show(*id))
+        });
         if let Some(cue) = playing {
             let by = Some(by);
             cx.warn(EngineWarning::AuditionInShow { cue, by });
@@ -721,20 +760,20 @@ impl CueEngine {
     /// Auditioned cue `by` stops or ducks the others in `scope`: says so if one of them plays in
     /// the show, where it goes on as it is.
     pub(super) fn warn_others_in_show(&self, by: CueId, scope: OthersScope, cx: &mut Ctx) {
-        let Some(side) = &self.side else { return };
-        let ws = cx.ws;
-        let Some(list) = tree::find_path(ws, by).map(|p| p.list) else {
+        let Some(side) = self.side.as_ref().filter(|s| !s.in_show.is_empty()) else {
             return;
         };
-        let around = ancestors(ws, by);
-        let mine = ws.find_cue(by).map(descendants).unwrap_or_default();
+        let ws = cx.ws;
+        let Some((list, around)) = self.place_of(ws, by) else {
+            return;
+        };
+        let mine: BTreeSet<CueId> = self.inside(by, cx).into_iter().collect();
         let other = side.in_show.iter().copied().find(|id| {
             *id != by
                 && !around.contains(id)
                 && !mine.contains(id)
-                && tree::find_path(ws, *id).is_some_and(|p| {
-                    let groups = ancestors(ws, *id);
-                    in_scope(scope, p.list == list, around.first().copied(), &groups)
+                && self.place_of(ws, *id).is_some_and(|(of, groups)| {
+                    in_scope(scope, of == list, around.first().copied(), &groups)
                 })
         });
         if let Some(cue) = other {
@@ -750,13 +789,12 @@ impl CueEngine {
         let Some(side) = &mut self.side else { return };
         let mut started = std::mem::take(&mut side.started_in_show);
         started.retain(|cue| self.slots.contains_key(cue));
-        let ws = cx.ws;
         let how = StopHow::Fade(FadeSpec {
             duration: PREVIEW_STOP_FADE_SECONDS,
             curve: FadeCurve::Linear,
         });
         for cue in started {
-            let inside = ws.find_cue(cue).map(descendants).unwrap_or_default();
+            let inside = self.inside(cue, cx);
             self.with_ducks_held(cx, |e, cx| {
                 for id in inside.into_iter().rev().chain(std::iter::once(cue)) {
                     // One on its way out keeps its fade; a second stop would cut it.

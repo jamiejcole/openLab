@@ -7,6 +7,7 @@
 mod about;
 pub mod actions;
 mod alarm;
+mod ask_strip;
 mod audio_inputs;
 mod awaited;
 pub mod carry;
@@ -43,14 +44,17 @@ pub mod preferences;
 mod press;
 mod qlab_import;
 pub mod questions;
+pub mod remote_stills;
 mod remote_strip;
 mod row_menu;
 pub mod self_check;
 pub mod sent;
 pub mod settings;
+mod show_files;
 mod show_tools;
 mod sidebar;
 mod spoken;
+mod stand_back;
 pub mod status;
 pub mod svg;
 pub mod templates;
@@ -75,6 +79,7 @@ use eframe::egui::{
     self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
 };
 use openlab_core::CueId;
+use openlab_core::protocol::Request;
 
 use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
 use crate::prefs::Prefs;
@@ -230,6 +235,7 @@ pub struct App {
     quit_since: Option<f64>,
     /// Why another computer's show closed here by itself, until it is dismissed.
     remote_ended: Option<alarm::Shown>,
+    told: stand_back::Told,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
     /// opening skip an open cue.
     modifiers: egui::Modifiers,
@@ -303,6 +309,7 @@ impl App {
             leaving_remotes: Vec::new(),
             quit_since: None,
             remote_ended: None,
+            told: stand_back::Told::default(),
             modifiers: egui::Modifiers::default(),
         }
     }
@@ -479,6 +486,7 @@ impl App {
         self.restored();
         self.leave_next(ctx);
         self.note_open_files();
+        self.tell_stages();
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -848,7 +856,8 @@ impl App {
         let Some(key) = self.windows.get(at).map(|w| w.key) else {
             return;
         };
-        let now = self.now();
+        // The frame's own time: what is shown for a while is timed by the frames that show it.
+        let now = ctx.input(|i| i.time);
         let typing = ctx.text_edit_focused();
         let doing = self.doing(at);
         let question = doing.question;
@@ -857,7 +866,7 @@ impl App {
         self.note_modifiers(&ctx);
 
         let mut out = Vec::new();
-        let (presses, main_front) = {
+        let (presses, main_front, tell) = {
             let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
                 return;
             };
@@ -871,6 +880,7 @@ impl App {
             if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
+            let tell = window.selection_to_tell(doc);
             let front = tool_window::Front::Main {
                 typing,
                 list: !window.inspector.has_keys(&ctx),
@@ -897,8 +907,14 @@ impl App {
             } else {
                 keys::take(&ctx, Some(doc), place)
             };
-            (presses, focused.then_some(front))
+            (presses, focused.then_some(front), tell)
         };
+        if let Some(cues) = tell {
+            let call = self.client.request(key, Request::SetSelection { cues });
+            if let Some(window) = self.windows.get_mut(at) {
+                window.telling = Some(call);
+            }
+        }
         self.go_with_pick(key);
         self.carry_out(&ctx, key, out);
         if focused && !ctx.embed_viewports() {
@@ -1071,6 +1087,9 @@ impl App {
             self.prefs.set_ask_open_cue(own.ask_open_cue);
         }
         self.carry_out(&ctx, key, out);
+        if let Some(doc) = self.client.doc_mut(key) {
+            doc.store.heads_drawn(ctx.input(|i| i.time));
+        }
         if ends_typing {
             self.typed_drawn(&ctx, key);
         }
@@ -1290,6 +1309,7 @@ impl eframe::App for App {
             let ctx = ui.ctx().clone();
             self.connect_window(&ctx);
             self.let_go();
+            self.tell_stages();
             window_icon::keep();
             return;
         }
@@ -1328,6 +1348,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.connect_window(&ctx);
         self.let_go();
+        self.tell_stages();
         window_icon::keep();
     }
 

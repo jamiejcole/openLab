@@ -12,7 +12,8 @@
 
 use openlab_core::protocol::{MAX_CLIENT_FRAME_BYTES, MAX_SERVER_FRAME_BYTES};
 use openlab_core::{
-    CollabRights, MAX_COMPUTER_NAME_BYTES, WorkspaceId, computer_name_problem, is_invisible,
+    CollabRights, GuestRights, MAX_COMPUTER_NAME_BYTES, WorkspaceId, computer_name_problem,
+    is_invisible,
 };
 
 use super::keys::Proof;
@@ -148,7 +149,9 @@ pub enum FromHost {
     },
     Bye(Bye),
     /// What the guest may do now.
-    Rights(CollabRights),
+    Rights(GuestRights),
+    /// The answer to its `Join` waits for the operator, who is asked whether to let it in.
+    Asked,
     /// Of a `ServerMessage`.
     Part {
         end: End,
@@ -305,6 +308,14 @@ impl<'a> Reader<'a> {
         }
     }
 
+    fn rights(&mut self) -> Result<CollabRights, WireError> {
+        Ok(CollabRights {
+            view: self.flag()?,
+            edit: self.flag()?,
+            control: self.flag()?,
+        })
+    }
+
     /// Everything left: a part's bytes.
     fn rest(&mut self) -> Result<Vec<u8>, WireError> {
         let rest = std::mem::take(&mut self.0);
@@ -406,9 +417,13 @@ impl FromHost {
                 .bytes(&clock_ms.to_be_bytes()),
             Self::Bye(why) => Writer::new(4).bytes(&[index_of(&BYES, why)]),
             Self::Rights(rights) => {
-                Writer::new(5).bytes(&[rights.view, rights.edit, rights.control].map(u8::from))
+                let flags = |r: &CollabRights| [r.view, r.edit, r.control].map(u8::from);
+                Writer::new(5)
+                    .bytes(&flags(&rights.now))
+                    .bytes(&flags(&rights.given))
             }
             Self::Part { end, bytes } => Writer::new(6).bytes(&[index_of(&ENDS, end)]).bytes(bytes),
+            Self::Asked => Writer::new(7),
         }
         .frame()
     }
@@ -428,15 +443,15 @@ impl FromHost {
                 clock_ms: u64::from_be_bytes(r.array()?),
             },
             4 => Self::Bye(r.one_of(&BYES)?),
-            5 => Self::Rights(CollabRights {
-                view: r.flag()?,
-                edit: r.flag()?,
-                control: r.flag()?,
+            5 => Self::Rights(GuestRights {
+                now: r.rights()?,
+                given: r.rights()?,
             }),
             6 => Self::Part {
                 end: r.one_of(&ENDS)?,
                 bytes: r.rest()?,
             },
+            7 => Self::Asked,
             _ => return Err(WireError::Message),
         };
         r.end(message)
@@ -606,7 +621,8 @@ mod tests {
                 seq: 1,
                 clock_ms: 2,
             },
-            FromHost::Rights(openlab_core::NEW_GUEST_RIGHTS),
+            FromHost::Rights(GuestRights::new(CollabRights::ALL, true)),
+            FromHost::Asked,
             FromHost::Part {
                 end: End::Whole,
                 bytes: vec![2; PART_BYTES],

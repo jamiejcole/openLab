@@ -294,6 +294,12 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         edit && !doc.is_remote(),
     );
     ui.add(egui::Separator::default().spacing(9.0));
+    // Not an edit: Show Mode keeps it.
+    let fades = (items.view.win.selected(doc).iter())
+        .filter_map(|id| doc.store.cue(*id))
+        .any(|cue| matches!(cue.kind, openlab_core::CueKind::Fade { .. }));
+    items.item(ui, Action::RevertFade, words::REVERT_FADE, fades && runs);
+    ui.add(egui::Separator::default().spacing(9.0));
     let (live, bound) = (
         items.view.doc.store.document.live_fade_preview,
         items.view.bound && !doc.is_remote(),
@@ -406,6 +412,11 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, runs);
     items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, runs);
+    // In a show of ours it is the show's own setting.
+    if !ours {
+        let name = strings::action(Action::FollowSelection);
+        items.ticked(ui, Action::FollowSelection, name, doc.follows_here, runs);
+    }
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::MoveDown, words::MOVE_DOWN, edit && chosen);
     items.item(ui, Action::MoveUp, words::MOVE_UP, edit && chosen);

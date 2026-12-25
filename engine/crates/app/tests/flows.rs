@@ -118,7 +118,9 @@ fn space_plays_the_cue_standing_by_and_esc_fades_out_then_stops() {
     let first = s.row("1 \u{b7} a.wav").center();
     s.click_at(first, NONE);
     s.settle();
-    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} a.wav"));
+    s.until("the cue standing by", |s| {
+        s.standby().as_deref() == Some("1 \u{b7} a.wav")
+    });
 
     // The key held down is one GO.
     s.key_down(NONE, Key::Space, false);
@@ -127,11 +129,15 @@ fn space_plays_the_cue_standing_by_and_esc_fades_out_then_stops() {
     s.advance(1.0);
     assert_eq!(s.store().state(cues[0]).state, WireCueState::Running);
     assert_eq!(s.standby().as_deref(), Some("2 \u{b7} b.wav"));
-    assert!(s.store().progress[&cues[0]].elapsed > 0.5);
+    s.until("a second in", |s| {
+        (s.store().progress.get(&cues[0])).is_some_and(|p| p.elapsed > 0.5)
+    });
     assert!(s.shows("1 \u{b7} a.wav, playing"));
     s.click("GO");
     s.settle();
-    assert_eq!(s.store().state(cues[1]).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(cues[1]).state == WireCueState::Running
+    });
 
     // Double-GO protection: a GO too soon after the last does nothing.
     let key = s.window().key;
@@ -164,11 +170,13 @@ fn go_and_panic_work_wherever_the_focus_is_but_a_space_typed_is_text() {
     s.add_waits(&[30.0, 30.0]);
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.key(NONE, Key::Space);
-    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
     s.key(NONE, Key::Escape);
     s.advance(3.0);
     s.click(strings::action(openlab_app::ui::actions::Action::EditMode));
-    s.settle();
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
 
     let first = s.row("1 \u{b7} cue 1").center();
     s.click_at(first, NONE);
@@ -202,7 +210,9 @@ fn a_choice_changed_back_before_the_engine_answers_stands_by() {
     s.frame();
     assert_eq!(s.selected(), ["1 \u{b7} cue 1"]);
     s.key(NONE, Key::Space);
-    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
     assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);
 }
 
@@ -898,7 +908,7 @@ fn show_mode_locks_editing_and_opens_no_dialog() {
     let files = sounds(&s, &["a"], 2.0);
     s.add_waits(&[30.0, 30.0]);
     s.key(CTRL | SHIFT, Key::CloseBracket);
-    assert!(s.h.state().client.docs()[0].show_mode());
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
     let before = s.row_names();
     s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
     s.key(NONE, Key::Delete);
@@ -936,7 +946,7 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
     s.key(CTRL, Key::S);
     s.until("it is saved", |s| !s.store().document.dirty);
     s.key(NONE, Key::Space);
-    assert!(s.store().is_playing());
+    s.until("it plays", |s| s.store().is_playing());
 
     let launch = common::launch(s.dir.path());
     let info = read_info(&launch.info_path()).unwrap();
@@ -958,7 +968,7 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
     s.click_at(first, NONE);
     s.settle();
     s.key(NONE, Key::Space);
-    assert!(s.store().is_playing());
+    s.until("it plays", |s| s.store().is_playing());
     s.click(strings::DISMISS);
     assert!(!s.shows(strings::RESTARTED));
 }
@@ -1045,6 +1055,40 @@ fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
     assert_eq!(on(&s), (Some(other), Some(other)));
 }
 
+/// The engine dies after it took a click and before the news of it came: the next one stands by on
+/// the cue clicked, and GO fires that one.
+#[test]
+fn a_cue_clicked_as_the_engine_dies_stands_by_in_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    let list = s.window().list;
+    let clicked = s.row_names()[2].clone();
+
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    s.click_at(s.row(&clicked).center(), NONE);
+    s.settle();
+    assert_eq!(s.store().playhead(list), Some(cue_id(1)), "not heard yet");
+    kill_engine(&mut s);
+    std::fs::remove_file(&news).unwrap();
+    let key = s.window().key;
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    assert_eq!(s.standby(), Some(clicked));
+    s.key(NONE, Key::Space);
+    s.until("a GO is taken", |s| s.store().is_playing());
+    assert!(playing(&s, cue_id(3)) && !playing(&s, cue_id(1)));
+}
+
 /// The engine dies with a cue auditioning and one playing, in a show whose lists, a cart among them, were put
 /// in another order: the new one plays neither, each list stands where the Audition GO left it, and GO fires
 /// the cue standing by, in the show.
@@ -1078,7 +1122,9 @@ fn an_audition_ends_with_its_engine_and_the_moved_lists_stand_where_they_stood()
     pick_list(&mut s, "Other");
     s.key(Modifiers::ALT, Key::Space);
     assert!(playing(&s, cue_id(1)));
-    assert!(s.store().auditioning.contains(&cue_id(101)));
+    s.until("the audition", |s| {
+        s.store().auditioning.contains(&cue_id(101))
+    });
     let heads = |s: &Screen| [other, first].map(|l| s.store().playhead(l));
     let stood = [Some(cue_id(102)), Some(cue_id(2))];
     assert_eq!(heads(&s), stood);
@@ -1092,7 +1138,8 @@ fn an_audition_ends_with_its_engine_and_the_moved_lists_stand_where_they_stood()
     assert_eq!(heads(&s), stood);
     assert_eq!(s.store().go_list.active(), Some(other));
     s.key(NONE, Key::Space);
-    assert!(playing(&s, cue_id(102)) && s.store().auditioning.is_empty());
+    s.until("it plays", |s| playing(s, cue_id(102)));
+    assert!(s.store().auditioning.is_empty());
     assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
 }
 
@@ -1111,7 +1158,9 @@ fn a_consoles_go_stays_on_its_list_when_the_cue_it_stood_on_was_lost_with_the_en
         auto_number: false,
     });
     s.key(NONE, Key::Space);
-    assert_eq!(s.store().playhead(other), Some(cue_id(103)));
+    s.until("the cue standing by", |s| {
+        s.store().playhead(other) == Some(cue_id(103))
+    });
     let key = s.window().key;
     kill_engine(&mut s);
     s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
@@ -1143,7 +1192,7 @@ fn a_list_emptied_since_the_save_stands_at_its_first_cue_in_the_next_engine() {
     assert_eq!(s.store().playhead(other), Some(cue_id(101)));
     assert_eq!(s.store().go_list.active(), Some(other));
     s.key(NONE, Key::Space);
-    assert!(playing(&s, cue_id(101)));
+    s.until("it plays", |s| playing(s, cue_id(101)));
 }
 
 /// A console on this computer's network sends GO the moment the new engine listens, before the app has a
@@ -1191,7 +1240,7 @@ fn after_two_engines_killed_one_after_the_other_the_lists_stand_where_they_stood
     assert_eq!(s.store().playhead(other), Some(cue_id(102)));
     assert_eq!(s.store().go_list.active(), Some(other));
     s.key(NONE, Key::Space);
-    assert!(playing(&s, cue_id(102)));
+    s.until("it plays", |s| playing(s, cue_id(102)));
 }
 
 /// A saved show whose first list stands by on its second cue and whose list Other, the one GO is on, on its
@@ -1225,12 +1274,15 @@ fn saved_lists_and_a_console() -> (Screen, openlab_core::CueListId, u16) {
     s.key(NONE, Key::Space);
     pick_list(&mut s, "Other");
     s.key(NONE, Key::Space);
-    assert_eq!(s.store().playhead(other), Some(cue_id(102)));
+    s.until("the cue standing by", |s| {
+        s.store().playhead(other) == Some(cue_id(102))
+    });
     assert_eq!(s.store().go_list.active(), Some(other));
     (s, other, port)
 }
 
-/// A console that sends GO over and over from the moment something listens on `port`, until it is let go.
+/// A console that sends GO over and over from the moment something listens on `port`, connecting again
+/// when its connection goes, until it is let go.
 struct Console(
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     Option<std::thread::JoinHandle<()>>,
@@ -1243,23 +1295,27 @@ impl Console {
         let told = done.clone();
         let sends = std::thread::spawn(move || {
             let on = || !told.load(std::sync::atomic::Ordering::Relaxed);
-            let mut socket = None;
-            while on() && socket.is_none() {
-                socket = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
-                std::thread::yield_now();
-            }
-            let Some(mut socket) = socket else { return };
             // The wait for an answer paces it.
             let pace = std::time::Duration::from_millis(1);
-            socket.set_read_timeout(Some(pace)).unwrap();
-            // A number GO makes nothing of keeps one from being dropped as a repeat of the last.
-            for n in (0..).take_while(|_| on()) {
-                let mut go = b"\xc0/go\0,i\0\0\0\0".to_vec();
-                go.extend([b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, 0xc0]);
-                if socket.write_all(&go).is_err() {
-                    return;
+            let mut n = 0;
+            while on() {
+                let Ok(mut socket) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+                    std::thread::yield_now();
+                    continue;
+                };
+                socket.set_read_timeout(Some(pace)).unwrap();
+                // A killed engine's port can still take a connection as the system closes it, and
+                // drops it: the console connects again.
+                while on() {
+                    // A number GO makes nothing of keeps one from being dropped as a repeat of the last.
+                    let mut go = b"\xc0/go\0,i\0\0\0\0".to_vec();
+                    go.extend([b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, 0xc0]);
+                    if socket.write_all(&go).is_err() {
+                        break;
+                    }
+                    n += 1;
+                    let _ = socket.read(&mut [0; 4096]);
                 }
-                let _ = socket.read(&mut [0; 4096]);
             }
         });
         Self(done, Some(sends))
@@ -1559,7 +1615,9 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     assert!(s.shows(strings::PANIC_CUE));
     s.click(&format!("{}: 1 \u{b7} cue 1", strings::PAUSE));
     s.settle();
-    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Paused);
+    s.until("it is paused", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Paused
+    });
     s.click(&format!("{}: 1 \u{b7} cue 1", strings::PANIC_CUE));
     s.advance(10.0);
     assert!(!s.store().is_playing());
@@ -1707,7 +1765,9 @@ fn a_fade_cue_takes_a_playing_cues_rate_up_and_the_list_counts_in_seconds_as_the
     s.click("GO");
     s.advance(2.0);
     // Steady at rate 1.
-    assert!(s.store().progress[&tone].position.unwrap() > 1.9);
+    s.until("two seconds in", |s| {
+        (s.store().progress.get(&tone)).is_some_and(|p| p.position.unwrap() > 1.9)
+    });
     s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
     s.settle();
     s.click("Fade");
@@ -2270,7 +2330,7 @@ fn a_list_grown_to_hold_all_its_rows_is_not_left_scrolled() {
     assert!(s.window().scrolled > 100.0);
     s.click(strings::action(Action::ShowMode));
     s.settle();
-    assert_eq!(s.window().scrolled, 0.0);
+    s.until("the list at its top", |s| s.window().scrolled == 0.0);
 }
 
 /// The upright scroll bars drawn between `top` and the window's foot.
@@ -3275,7 +3335,9 @@ fn load_to_time_is_a_bar_that_loads_the_standing_by_cue() {
     // Another cue stands by.
     s.click_at(s.row(&names[1]).center(), NONE);
     s.settle();
-    assert_eq!(field(&s).as_deref(), Some(""));
+    s.until("the field of the cue standing by", |s| {
+        field(s).as_deref() == Some("")
+    });
     // The keys again, and it is closed from its field.
     s.key(CTRL, Key::T);
     s.key(CTRL, Key::T);
@@ -3366,8 +3428,9 @@ fn a_redo_in_a_list_window_leaves_the_workspace_windows_standby() {
     // GO follows the operator back from the list window.
     click_main_row(&mut s, "1 \u{b7} cue 1");
     s.click(strings::action(openlab_app::ui::actions::Action::Go));
-    s.settle();
-    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
     assert_eq!(s.store().state(cue_id(3)).state, WireCueState::Idle);
 }
 
@@ -3377,30 +3440,30 @@ fn a_redo_in_a_list_window_leaves_the_workspace_windows_standby() {
 fn cues_made_in_a_list_window_are_chosen_and_stand_by_there() {
     let mut s = Screen::workspace();
     let other = a_list_in_each_window(&mut s);
-    let chosen_there = |s: &Screen, what: &str| {
+    let chosen_there = |s: &mut Screen, what: &str| {
         let index = s.store().index();
-        let kids = index.kids(openlab_core::CueContainer::List(other));
+        let kids = index.kids(openlab_core::CueContainer::List(other)).to_vec();
         assert_eq!(kids.len(), 3, "{what}");
         let chosen = s.window().list_windows[0].selection();
         assert_eq!(chosen.one(), Some(kids[1]), "{what}: after the chosen cue");
-        assert_eq!(s.store().playhead(other), Some(kids[1]), "{what}");
+        s.until(what, |s| s.store().playhead(other) == Some(kids[1]));
         assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "{what}");
         assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"), "{what}");
     };
     s.copy();
     s.paste();
     s.settle();
-    chosen_there(&s, "pasted");
+    chosen_there(&mut s, "pasted");
     s.key(CTRL, Key::Z);
     s.key(CTRL | SHIFT, Key::Z);
     s.settle();
-    chosen_there(&s, "redone");
+    chosen_there(&mut s, "redone");
     s.key(CTRL, Key::Z);
     s.click_at(s.row("b 1").center(), NONE);
     s.settle();
     s.key(CTRL, Key::Num2);
     s.settle();
-    chosen_there(&s, "added");
+    chosen_there(&mut s, "added");
 }
 
 /// With the playhead locked to the selection, undoing an add in a list window leaves nothing chosen
@@ -3424,6 +3487,84 @@ fn an_undone_add_in_a_list_window_leaves_nothing_chosen_there() {
     let kids = index.kids(openlab_core::CueContainer::List(other));
     let chosen = s.window().list_windows[0].selection().one();
     assert_eq!((kids.len(), chosen), (3, kids.last().copied()));
+}
+
+/// Paste, then Undo before the playhead's news comes → nothing is chosen, in the workspace window and
+/// in a list window: Delete would take the cue after it.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn an_add_undone_before_the_playheads_news_leaves_nothing_chosen() {
+    use openlab_core::protocol::{Delete, RuntimeChange, ServerMessage};
+    for in_list_window in [false, true] {
+        let mut s = Screen::workspace();
+        let other = a_list_in_each_window(&mut s);
+        if !in_list_window {
+            click_main_row(&mut s, "1 \u{b7} cue 1");
+        }
+        let list = if in_list_window {
+            other
+        } else {
+            s.window().list
+        };
+        let chosen = |s: &Screen| {
+            let window = s.window();
+            let selection = if in_list_window {
+                window.list_windows[0].selection()
+            } else {
+                &window.selection
+            };
+            selection.in_order(s.store())
+        };
+        s.copy();
+        let was = chosen(&s);
+        s.h.event(Event::Paste(s.clipboard.clone()));
+        s.frame();
+        s.wait_unframed("the paste", |_| true);
+        // What the engine says from here on is told by hand: the undo and the move to the pasted
+        // cue in one frame, the playhead's move on in the next.
+        let paused = s.pause_engine();
+        s.frame();
+        assert_ne!(chosen(&s), was, "the pasted cue");
+        let made = chosen(&s)[0];
+        assert_ne!(s.store().playhead(list), Some(made), "its news is to come");
+        s.key_unanswered(CTRL, Key::Z);
+        let index = s.store().index();
+        let kids = index.kids(openlab_core::CueContainer::List(list));
+        let at = kids.iter().position(|id| *id == made).unwrap();
+        let next = kids[at + 1];
+        let key = s.window().key;
+        let moved = |s: &Screen, rev, cue| ServerMessage::Runtime {
+            seq: s.store().runtime_seq() + 1,
+            changes: vec![RuntimeChange::Playhead {
+                list,
+                cue: Some(cue),
+                rev,
+                active: false,
+                by: None,
+            }],
+        };
+        let undone = ServerMessage::ModelChanged {
+            revision: s.store().revision() + 1,
+            upserts: Vec::new(),
+            deletes: vec![Delete::Cue { id: made }],
+        };
+        let news = moved(&s, 9_000_000_000_000_000, made);
+        let app = s.h.state_mut();
+        app.window_mut(key).unwrap().playhead_asked.clear();
+        let doc = app.client.doc_mut(key).unwrap();
+        doc.receive(undone);
+        doc.receive(news);
+        s.frame();
+        assert_eq!(chosen(&s), [], "in a list window: {in_list_window}");
+        let news = moved(&s, 9_000_000_000_000_001, next);
+        let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+        doc.receive(news);
+        s.frame();
+        s.frame();
+        assert_eq!(s.store().playhead(list), Some(next));
+        assert_eq!(chosen(&s), [], "in a list window: {in_list_window}");
+        drop(paused);
+    }
 }
 
 /// Another list shown before the engine answers an add, a paste or a redo keeps its own cue chosen
@@ -3514,7 +3655,9 @@ fn the_playheads_cue_chosen_from_a_list_window_is_the_workspace_windows() {
         cue: Some(cue_id(2)),
     };
     s.h.state_mut().client.transport(key, to);
-    s.settle();
+    s.until("it has moved", |s| {
+        s.store().playhead(list) == Some(cue_id(2))
+    });
     s.click(strings::PROMPT_PLAYHEAD);
     s.settle();
     assert_eq!(s.row_names().len(), 3, "its own list still");
@@ -4096,8 +4239,8 @@ fn start_a_mic_cue_and_hear_it() {
     s.key(NONE, Key::Space);
     play_until(&mut s, "playing", |s| playing(s, id));
     s.advance(1.0);
+    s.until("a second in", |s| s.store().progress[&id].elapsed >= 0.9);
     let progress = s.store().progress[&id];
-    assert!(progress.elapsed >= 0.9, "{progress:?}");
     assert_eq!(progress.remaining, None, "no end");
     let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
     assert!(s.shows(&format!("{title}, playing")));
@@ -4552,7 +4695,7 @@ fn show_mode_narrow_window_overrides() {
     s.click(words::DONE);
     s.settle();
     s.key(CTRL | SHIFT, Key::CloseBracket);
-    assert!(s.h.state().client.docs()[0].show_mode());
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
     // Show Mode hides the inspector, as the Mac's: nothing of the I/O tab is there to change.
     select_row(&mut s, id);
     assert!(!s.shows(strings::MIC_INPUT));
@@ -4569,7 +4712,7 @@ fn show_mode_narrow_window_overrides() {
     s.click(words::DONE);
     s.settle();
     s.key(CTRL | SHIFT, Key::OpenBracket);
-    assert!(!s.h.state().client.docs()[0].show_mode());
+    s.until("Edit Mode", |s| !s.h.state().client.docs()[0].show_mode());
     resize(&mut s, openlab_app::ui::window::MIN_SIZE);
     select_row(&mut s, id);
     tab(&mut s, "I/O");
@@ -5731,6 +5874,162 @@ fn a_timecode_trigger_and_the_lists_sync_survive_save_and_reopen() {
     assert_eq!(field_text(&s, tc::TRIGGER_TIME), "0:00:00:00");
 }
 
+/// Two cues are clicked, and both answers are in before the news of either playhead move. As the
+/// first one's comes the second stays selected, in the workspace window and in a list window: Cut
+/// and Delete take it and no other.
+#[test]
+fn cut_and_delete_take_the_cue_clicked_last_while_the_playheads_news_is_late() {
+    use openlab_app::ui::actions::Action;
+    for (cut, in_list_window) in [(true, false), (false, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let news = dir.path().join("news");
+        let mut launch = common::launch(dir.path());
+        launch.arguments.push("--virtual-news".into());
+        launch.arguments.push(news.to_str().unwrap().into());
+        let mut s = Screen::starting(launch, Look::default(), dir);
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        s.add_waits(&[1.0, 2.0, 3.0, 4.0]);
+        if in_list_window {
+            s.click(strings::action(Action::ToggleSidebar));
+            s.click(strings::OPEN_IN_WINDOW);
+            s.settle();
+        }
+        let names = s.row_names();
+        let which = usize::from(in_list_window);
+        let [second, third] = [1, 2].map(|i| all_at(&s, &names[i])[which].center());
+        let list = s.window().list;
+        let head = |s: &Screen| s.store().playhead(list);
+        assert_eq!(head(&s), Some(cue_id(1)));
+
+        let seq = s.store().runtime_seq();
+        std::fs::write(&news, seq.to_string()).unwrap();
+        s.click_at(second, NONE);
+        s.click_at(third, NONE);
+        s.settle();
+        assert_eq!(head(&s), Some(cue_id(1)), "the answers came first");
+        // One message at a time up to the first move: other news may still have been on its way when
+        // `seq` was read, and it comes before the move.
+        let mut up_to = seq;
+        s.until("the first move", |s| {
+            let moved = head(s) == Some(cue_id(2));
+            if !moved && s.store().runtime_seq() >= up_to {
+                up_to += 1;
+                std::fs::write(&news, up_to.to_string()).unwrap();
+            }
+            moved
+        });
+        let chosen = |s: &Screen| {
+            let w = s.window();
+            let of = if in_list_window {
+                w.list_windows[0].selection()
+            } else {
+                &w.selection
+            };
+            of.in_order(s.store())
+        };
+        assert_eq!(chosen(&s), [cue_id(3)]);
+        if cut {
+            s.h.event(egui::Event::Cut);
+        } else {
+            s.key_down(NONE, Key::Delete, false);
+        }
+        s.frame();
+        std::fs::remove_file(&news).unwrap();
+        s.until("a cue goes", |s| {
+            s.store().workspace().cue_lists[0].cues.len() < 4
+        });
+        s.settle();
+        let left = s.store().workspace().cue_lists[0].cues.iter();
+        let left: Vec<_> = left.map(|c| c.id).collect();
+        assert_eq!(left, [cue_id(1), cue_id(2), cue_id(4)]);
+    }
+}
+
+/// GO, then a click on the cue it fired before the playhead's move is heard of: the cue still shows
+/// standing by, and it is what stands by in the end.
+#[test]
+fn a_click_on_the_cue_just_fired_has_it_stand_by_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0, 30.0]);
+    let list = s.window().list;
+    let first = s.row("1 \u{b7} cue 1").center();
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().playhead(list), Some(cue_id(1)), "not heard yet");
+    s.click_at(first, NONE);
+    s.settle();
+    std::fs::remove_file(&news).unwrap();
+    s.until("it plays", |s| playing(s, cue_id(1)));
+    while s.wait() {
+        s.frame();
+    }
+    assert_eq!(s.store().playhead(list), Some(cue_id(1)));
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"]);
+}
+
+/// A cue is clicked, and a cue added, a paste and a group made at once, before the news of the
+/// click: what is made is chosen and stays so as all of it comes, and Delete takes that and not the
+/// cue clicked.
+#[test]
+fn a_cue_made_right_after_a_click_stays_chosen_as_the_clicks_news_comes() {
+    for made_by in ["add", "paste", "group"] {
+        let dir = tempfile::tempdir().unwrap();
+        let news = dir.path().join("news");
+        let mut launch = common::launch(dir.path());
+        launch.arguments.push("--virtual-news".into());
+        launch.arguments.push(news.to_str().unwrap().into());
+        let mut s = Screen::starting(launch, Look::default(), dir);
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        s.add_waits(&[1.0, 2.0, 3.0]);
+        s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+        s.settle();
+        s.copy();
+        let list = s.window().list;
+        s.until("it stands by", |s| {
+            s.store().playhead(list) == Some(cue_id(2))
+        });
+
+        std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+        s.click_at(s.row("3 \u{b7} cue 3").center(), NONE);
+        s.settle();
+        match made_by {
+            "add" => s.key_unanswered(CTRL, Key::Num2),
+            "paste" => s.h.event(egui::Event::Paste(s.clipboard.clone())),
+            _ => s.key_unanswered(CTRL, Key::Num0),
+        }
+        s.frame();
+        assert_eq!(s.store().playhead(list), Some(cue_id(2)), "not heard yet");
+        std::fs::remove_file(&news).unwrap();
+        // No frame between: the click's news and what was made are taken in as one.
+        while s.wait() {}
+        let old = [1, 2, 3].map(cue_id);
+        let ids = |s: &Screen| -> Vec<_> { s.store().workspace().cues().map(|c| c.id).collect() };
+        s.until("it is made", |s| ids(s).len() == 4);
+        s.settle();
+        let made = ids(&s).into_iter().find(|id| !old.contains(id)).unwrap();
+        assert_eq!(
+            s.window().selection.in_order(s.store()),
+            [made],
+            "{made_by}"
+        );
+        s.until("it stands by", |s| s.store().playhead(list) == Some(made));
+        assert_eq!(s.window().selection.in_order(s.store()), [made]);
+        s.key(NONE, Key::Delete);
+        s.until("it is gone", |s| !ids(s).contains(&made));
+        // A group's cues stay when it goes.
+        assert_eq!(ids(&s), old, "{made_by}");
+    }
+}
+
 /// Cut, Paste moves a cue and it keeps its timecode trigger; a second Paste, a Copy's Paste, and
 /// a Paste after the Cut was Undone are copies whose trigger is off, so no frame has two cues.
 #[test]
@@ -5912,8 +6211,10 @@ fn create_a_cart_from_the_sidebar() {
     // In Show Mode no cart is made.
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.settle();
-    let new = s.h.get_by_label(strings::NEW_CART);
-    assert!(new.accesskit_node().is_disabled());
+    s.until("the button off", |s| {
+        let new = s.h.get_by_label(strings::NEW_CART);
+        new.accesskit_node().is_disabled()
+    });
 }
 
 #[test]
@@ -6159,7 +6460,9 @@ fn fire_by_key_preview_and_space() {
     s.key(NONE, Key::V);
     s.settle();
     s.advance(0.2);
-    assert!(s.store().previewing.contains(&first), "V previews the tile");
+    s.until("V previews the tile", |s| {
+        s.store().previewing.contains(&first)
+    });
     assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
     s.key(NONE, Key::Escape);
     s.advance(5.0);
@@ -6202,12 +6505,12 @@ fn fire_by_key_preview_and_space() {
     s.settle();
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.settle();
-    assert!(!s.shows(strings::PREVIEW));
+    s.until("no Preview in Show Mode", |s| !s.shows(strings::PREVIEW));
     // Show Mode over a cart has no masthead at all (QLab 5, manual p. 136): no standby line, no notes.
     assert!(!s.shows(strings::NOTHING_STANDING_BY));
     start_tile(&mut s, 1, 2);
     s.advance(0.5);
-    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    s.until("it plays", |s| tile_state(s, 1, 2) == WireCueState::Running);
     // A cue list in Show Mode keeps it, and Edit Mode over the cart has it back with Preview.
     s.click_at(
         s.h.get_by_role_and_label(Role::ListItem, &main)
@@ -6226,7 +6529,7 @@ fn fire_by_key_preview_and_space() {
     s.settle();
     s.click(strings::action(openlab_app::ui::actions::Action::EditMode));
     s.settle();
-    assert!(s.shows(strings::PREVIEW));
+    s.until("Preview again", |s| s.shows(strings::PREVIEW));
     assert!(s.shows(strings::NOTHING_STANDING_BY));
 }
 
@@ -7292,7 +7595,7 @@ fn flow_3_an_effect_unticked_and_one_dragged_above_it_keep_their_order_in_the_sa
     });
     s.key(NONE, Key::Escape);
     s.key(NONE, Key::Escape);
-    s.settle();
+    s.until("quiet", |s| !s.store().is_playing());
     s.key(CTRL, Key::W);
     s.until("closed", |s| s.h.state().windows().is_empty());
     s.hand_over(vec![file]);
@@ -8996,8 +9299,9 @@ fn escape_in_the_notes_beside_go_keeps_them_and_panics() {
     let mut s = Screen::workspace();
     s.add_waits(&[30.0, 30.0]);
     s.key(NONE, Key::Space);
-    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
-    s.settle();
+    s.until("it plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
     s.click("Notes of the cue standing by");
     s.type_text("lights first");
     s.key(NONE, Key::Escape);
@@ -9810,7 +10114,7 @@ fn a_dragged_cue_type_is_dropped_nowhere() {
     s.settle();
     assert_eq!(kinds_shown(&s), [("wait", 0)]);
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
-    s.settle();
+    s.until("Show Mode", |s| s.store().document.show_mode);
     s.drag(from, row);
     assert_eq!(kinds_shown(&s), [("wait", 0)]);
 }
@@ -10237,7 +10541,7 @@ fn a_firm_or_sliding_press_on_panic_all_panics_and_one_let_go_outside_does_not()
     let start = |s: &mut Screen| {
         select_row(s, cue_id(1));
         s.key(NONE, Key::Space);
-        assert!(playing(s, cue_id(1)));
+        s.until("it plays", |s| playing(s, cue_id(1)));
     };
 
     start(&mut s);
@@ -10295,6 +10599,7 @@ fn an_active_cues_panic_stops_the_cue_it_was_pressed_on_though_the_rows_move() {
         s.key(NONE, Key::Space);
         s.advance(0.1);
     }
+    s.until("three play", |s| s.shows(&strings::active_count_tab(3)));
     s.click(&strings::active_count_tab(3));
     let panic = |s: &Screen, n: u8| {
         s.at(&format!("{}: {n} \u{b7} cue {n}", strings::PANIC_CUE))
@@ -10305,7 +10610,7 @@ fn an_active_cues_panic_stops_the_cue_it_was_pressed_on_though_the_rows_move() {
     let at = panic(&s, 1);
     s.button(at, true);
     s.advance(0.4);
-    assert!(!playing(&s, ids[0]), "cue 1 has ended");
+    s.until("cue 1 has ended", |s| !playing(s, ids[0]));
     s.button(at, false);
     s.advance(10.0);
     assert!(playing(&s, ids[1]), "cue 2 was stopped by a press on cue 1");
@@ -10482,7 +10787,9 @@ fn a_press_in_the_status_column_moves_an_unlocked_playhead() {
     let status = s.row("3 \u{b7} cue 3").left_center() + egui::vec2(20.0, 0.0);
     s.click_at(status, NONE);
     s.settle();
-    assert_eq!(s.standby().as_deref(), Some("3 \u{b7} cue 3"));
+    s.until("the cue standing by", |s| {
+        s.standby().as_deref() == Some("3 \u{b7} cue 3")
+    });
     assert_eq!(s.selected(), ["3 \u{b7} cue 3"]);
 }
 
@@ -10503,6 +10810,7 @@ fn t_on_an_audio_cue_opens_the_file_chooser() {
     let kind = format!("{:?}", s.store().cue(id).unwrap().kind);
     assert!(kind.contains("other"), "{kind}");
     s.key(CTRL.plus(SHIFT), Key::CloseBracket);
+    s.until("Show Mode", |s| s.store().document.show_mode);
     s.picks.borrow_mut().push_back(files[0].clone());
     s.key(NONE, Key::T);
     assert_eq!(s.picks.borrow().len(), 1, "a dialog in Show Mode");
@@ -10658,7 +10966,7 @@ fn typed_notes_whose_cue_is_gone_are_kept_and_said() {
     // GO works under it.
     s.key(NONE, Key::Space);
     s.settle();
-    assert!(s.store().is_playing());
+    s.until("it plays", |s| s.store().is_playing());
     s.click(strings::NOTES_COPY);
     s.frame();
     assert!(!s.shows(strings::NOTES_NOT_SAVED), "put away");
@@ -10780,8 +11088,7 @@ fn down_in_a_new_list_window_goes_on_from_the_cue_standing_by() {
     s.add_waits(&[5.0, 5.0, 5.0, 5.0]);
     let third = s.row(&title_at(&s, 2)).center();
     s.click_at(third, NONE);
-    s.settle();
-    assert_eq!(stands_by(&s), Some(2));
+    s.until("it stands by", |s| stands_by(s) == Some(2));
     open_list_window(&mut s);
     // The keys go to it as its foot, which chooses nothing, is pressed.
     let last = rows_at(&s, &title_at(&s, 3))[1];
@@ -10850,7 +11157,7 @@ fn show_mode_puts_the_paste_sheet_away_and_space_is_go() {
     s.settle();
     s.key(NONE, Key::Space);
     s.settle();
-    assert!(s.store().is_playing(), "Space is GO in Show Mode");
+    s.until("Space is GO in Show Mode", |s| s.store().is_playing());
     assert!(!s.shows(strings::PASTE_APPLY), "the sheet is gone");
 }
 
@@ -11489,7 +11796,9 @@ fn video_flow_9_go_on_a_fade_of_one_ticked_number_runs_it_for_its_duration() {
     s.advance(1.0);
     assert_eq!(run_of(&s, FADE_OF_BACKDROP), WireCueState::Running);
     s.advance(2.5);
-    assert_eq!(run_of(&s, FADE_OF_BACKDROP), WireCueState::Idle);
+    s.until("the fade is done", |s| {
+        run_of(s, FADE_OF_BACKDROP) == WireCueState::Idle
+    });
     assert_eq!(run_of(&s, TITLE), WireCueState::Running);
     assert_eq!(
         picture_number(&s, TITLE, 0, "brightness"),
@@ -11918,15 +12227,13 @@ fn a_lists_hotkey_is_set_on_its_triggers_tab_and_starts_it_while_another_list_st
     s.key_down(NONE, Key::F5, false);
     s.key_down(NONE, Key::F5, true);
     s.key_down(NONE, Key::F5, true);
-    s.settle();
-    assert!(playing(&s, cue_id(101)), "the list's first cue");
+    s.until("the list's first cue", |s| playing(s, cue_id(101)));
     assert!(!playing(&s, cue_id(102)), "once for one press");
     assert_eq!(s.window().list, shown, "the operator's list stays");
     // GO stays with the operator, and nothing says it went.
     assert!(!s.shows("GO on "));
     s.key(NONE, Key::Space);
-    s.settle();
-    assert!(playing(&s, cue_id(1)));
+    s.until("GO", |s| playing(s, cue_id(1)));
     // Esc is panic here as everywhere.
     s.key(NONE, Key::Escape);
     s.key(NONE, Key::Escape);
@@ -12015,11 +12322,11 @@ fn f7_starts_a_list_or_loads_a_cart_with_a_list_window_in_front_in_edit_and_show
             s.h.state_mut()
                 .client
                 .tell(key, Request::SetShowMode { on: show });
-            s.settle();
+            s.until("the mode", |s| s.store().document.show_mode == show);
             assert_eq!(s.store().state(cue).state, WireCueState::Idle);
             s.key(NONE, Key::F7);
             s.settle();
-            assert_eq!(s.store().state(cue).state, does, "show mode {show}");
+            s.until("what the key does", |s| s.store().state(cue).state == does);
             assert_eq!(
                 (s.window().list, s.window().list_windows[0].list),
                 shown,
@@ -12035,7 +12342,7 @@ fn f7_starts_a_list_or_loads_a_cart_with_a_list_window_in_front_in_edit_and_show
         s.h.state_mut()
             .client
             .tell(key, Request::SetShowMode { on: false });
-        s.settle();
+        s.until("Edit Mode", |s| !s.store().document.show_mode);
         let mut triggers = settings_of(&s, owner).triggers;
         triggers.hotkey = None;
         s.edit(Command::SetCueListProperty {
@@ -12109,7 +12416,7 @@ fn a_lists_menu_in_the_sidebar_copies_pastes_cuts_and_counts_its_warnings() {
     s.h.state_mut()
         .client
         .tell(key, Request::SetShowMode { on: true });
-    s.settle();
+    s.until("Show Mode", |s| s.store().document.show_mode);
     menu(&mut s, "Other");
     for action in [Action::Cut, Action::Paste, Action::Delete] {
         assert!(off(&s, name(action)), "{action:?}");
@@ -12208,8 +12515,7 @@ fn a_hotkey_waited_for_on_a_tab_left_is_let_go() {
     tab(&mut s, "Basics");
     assert_eq!(s.window().inspector.recording, None);
     s.key(NONE, Key::Space);
-    s.settle();
-    assert!(s.store().is_playing(), "Space is GO again");
+    s.until("Space is GO again", |s| s.store().is_playing());
 }
 
 #[test]
@@ -12250,8 +12556,7 @@ fn a_lists_basics_edit_and_a_disarmed_list_says_so_and_does_not_start() {
     );
     // GO on it works, and undo arms it again.
     s.key(NONE, Key::Space);
-    s.settle();
-    assert!(playing(&s, cue_id(101)));
+    s.until("GO", |s| playing(s, cue_id(101)));
 }
 
 /// Two ticks of one whole value while the engine is too busy to answer: both hold.
@@ -12319,7 +12624,9 @@ fn go_on_another_list_is_said_and_fired_while_the_shown_list_stays() {
     s.key(NONE, Key::Space);
     s.settle();
     assert_eq!(s.window().list, shown);
-    assert_eq!(s.store().go_list.now(), Some(other));
+    s.until("the list GO is on", |s| {
+        s.store().go_list.now() == Some(other)
+    });
     let said = strings::standby_elsewhere("Other", "b 2");
     assert!(s.shows(&said), "the GO area names the list and its cue");
 
@@ -12334,7 +12641,7 @@ fn go_on_another_list_is_said_and_fired_while_the_shown_list_stays() {
 
     s.key(NONE, Key::Space);
     s.settle();
-    assert!(playing(&s, cue_id(102)), "GO fired the other list");
+    s.until("GO fired the other list", |s| playing(s, cue_id(102)));
     assert!(!playing(&s, cue_id(1)));
     assert_eq!(s.window().list, shown);
 
@@ -12343,7 +12650,7 @@ fn go_on_another_list_is_said_and_fired_while_the_shown_list_stays() {
     assert!(!s.shows("GO on "));
     s.click(go_name());
     s.settle();
-    assert!(playing(&s, cue_id(1)), "GO is back with the operator");
+    s.until("GO is back with the operator", |s| playing(s, cue_id(1)));
 }
 
 /// Coming to a list window takes GO to its list, and coming back brings it back.
@@ -12356,12 +12663,12 @@ fn go_goes_with_the_window_the_operator_is_in() {
     assert!(s.shows(&strings::standby_elsewhere("Other", "b 1")));
     s.key(NONE, Key::Space);
     s.settle();
-    assert!(playing(&s, cue_id(101)));
+    s.until("it plays", |s| playing(s, cue_id(101)));
     // The GO button fires what is written beside it, though its press gives this window the keys.
     assert!(s.shows(&strings::standby_elsewhere("Other", "b 2")));
     s.click(go_name());
     s.settle();
-    assert!(playing(&s, cue_id(102)));
+    s.until("it plays", |s| playing(s, cue_id(102)));
     assert!(!playing(&s, cue_id(1)));
     // A press on the workspace window's row: its list again, which the list window says.
     click_main_row(&mut s, "1 \u{b7} cue 1");
@@ -12451,7 +12758,7 @@ fn the_workspace_window_come_to_with_the_pointer_on_go_keeps_go_until_it_is_pres
         let row = s.row("3 \u{b7} cue 3").center();
         s.point(row);
         s.settle();
-        assert_eq!(playing(&s, cue_id(101)), pressed);
+        s.until("it plays", |s| playing(s, cue_id(101)) == pressed);
         assert!(!playing(&s, cue_id(1)));
         let expected = if pressed { other } else { shown };
         assert_eq!(s.store().go_list.now(), Some(expected));
@@ -12459,7 +12766,7 @@ fn the_workspace_window_come_to_with_the_pointer_on_go_keeps_go_until_it_is_pres
             assert!(!s.shows(&said));
             s.key(NONE, Key::Space);
             s.settle();
-            assert!(playing(&s, cue_id(1)), "GO is on the list shown");
+            s.until("GO is on the list shown", |s| playing(s, cue_id(1)));
             assert!(!playing(&s, cue_id(101)));
         }
     }
@@ -12482,7 +12789,9 @@ fn go_to_the_other_list(s: &mut Screen) -> openlab_core::CueListId {
     select_row(s, cue_id(50));
     s.key(NONE, Key::Space);
     s.settle();
-    assert_eq!(s.store().go_list.now(), Some(other));
+    s.until("the list GO is on", |s| {
+        s.store().go_list.now() == Some(other)
+    });
     other
 }
 
@@ -12884,7 +13193,9 @@ fn the_arrow_keys_speak_the_row_they_come_to_and_selected_is_not_standing_by() {
     s.settle();
     assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(1))));
     s.key(NONE, Key::ArrowDown);
-    assert!(spoken_focus(&s).starts_with(&format!("{}, standing by", row(2))));
+    s.until("the reader on the row standing by", |s| {
+        spoken_focus(s).starts_with(&format!("{}, standing by", row(2)))
+    });
     let selected = |s: &Screen, n| spoken_row(s, &row(n)).accesskit_node().is_selected();
     assert_eq!(
         (selected(&s, 1), selected(&s, 2)),
@@ -13002,10 +13313,15 @@ fn a_readers_press_chooses_the_row_and_its_focus_changes_no_key() {
     spoken_row(&s, &rows[2]).click_accesskit();
     s.settle();
     assert_eq!(s.selected(), [rows[2].clone()]);
-    assert_eq!(s.standby(), Some(rows[2].clone()));
+    s.until("the cue standing by", |s| {
+        s.standby() == Some(rows[2].clone())
+    });
     spoken_row(&s, &rows[0]).click_accesskit();
     s.settle();
     assert_eq!(s.selected(), [rows[0].clone()]);
+    s.until("the cue standing by", |s| {
+        s.standby() == Some(rows[0].clone())
+    });
     assert!(s.commands.is_empty() || s.h.state().question().is_none());
 
     spoken_row(&s, &rows[3]).focus();
@@ -13021,7 +13337,9 @@ fn a_readers_press_chooses_the_row_and_its_focus_changes_no_key() {
     spoken_row(&s, &rows[3]).focus();
     s.settle();
     s.key(NONE, Key::Space);
-    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(cue_id(2)).state == WireCueState::Running
+    });
     assert_eq!(s.store().active().count(), 1, "one GO");
     s.key(NONE, Key::Escape);
     s.advance(10.0);
@@ -13056,7 +13374,9 @@ fn go_says_the_cue_it_fires_and_a_readers_press_is_a_go_under_the_double_go_prot
     s.advance(5.0);
     s.go_button().click_accesskit();
     s.settle();
-    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(cue_id(2)).state == WireCueState::Running
+    });
 }
 
 /// The sidebar's transport buttons say when there is nothing to pause or resume, and a reader's
@@ -13119,14 +13439,19 @@ fn a_cue_that_breaks_and_show_mode_are_told_once_and_a_playing_cue_never() {
     assert!(!s.store().is_playing(), "it played to its end");
     assert_eq!(words_of(&heard), [""; 0]);
 
-    s.key(CTRL | SHIFT, Key::CloseBracket);
-    listen_for(&mut s, 5, &mut heard);
-    s.key(CTRL | SHIFT, Key::OpenBracket);
-    listen_for(&mut s, 5, &mut heard);
-    s.key(CTRL | SHIFT, Key::CloseBracket);
-    listen_for(&mut s, 5, &mut heard);
-    s.key(CTRL | SHIFT, Key::OpenBracket);
-    listen_for(&mut s, 5, &mut heard);
+    for on in [true, false, true, false] {
+        let key = if on {
+            Key::CloseBracket
+        } else {
+            Key::OpenBracket
+        };
+        s.key(CTRL | SHIFT, key);
+        s.until("the mode", |s| {
+            listen(s, &mut heard);
+            s.store().document.show_mode == on
+        });
+        listen_for(&mut s, 5, &mut heard);
+    }
     use strings::spoken as words;
     let modes = [words::SHOW_MODE_ON, words::SHOW_MODE_OFF];
     assert_eq!(words_of(&heard), [modes, modes].concat());
@@ -13231,7 +13556,7 @@ fn a_readers_press_under_a_question_does_nothing() {
     s.click_at(s.row(&row(1)).center(), NONE);
     s.settle();
     s.key(NONE, Key::Space);
-    assert_eq!(s.standby(), Some(row(2)));
+    s.until("the cue standing by", |s| s.standby() == Some(row(2)));
     let ask = |s: &mut Screen| {
         s.menu(strings::menu::HELP, strings::HELP_ITEM);
         s.until("the question", |s| s.h.state().question().is_some());
@@ -13261,7 +13586,7 @@ fn a_readers_press_under_a_question_does_nothing() {
     );
     spoken_row(&s, &row(3)).click_accesskit();
     s.settle();
-    assert_eq!(s.standby(), Some(row(3)));
+    s.until("the cue standing by", |s| s.standby() == Some(row(3)));
     press(&mut s, reset);
 
     s.click(strings::NEW_CART);
@@ -13313,7 +13638,7 @@ fn down_with_the_reader_on_go_takes_it_to_the_row_and_to_no_button() {
     s.settle();
     assert!(spoken_focus(&s).starts_with("GO: "));
     s.key(NONE, Key::ArrowDown);
-    assert_eq!(s.standby(), Some(row(2)));
+    s.until("the cue standing by", |s| s.standby() == Some(row(2)));
     assert!(
         spoken_focus(&s).starts_with(&row(2)),
         "{}",
@@ -13342,4 +13667,48 @@ fn whatever_can_be_pressed_has_a_name() {
         .map(|n| format!("{:?} {:?}", n.accesskit_node().role(), n.rect()))
         .collect();
     assert_eq!(nameless, [""; 0]);
+}
+
+/// A stage covers its whole display over the app's windows: while a question is up the stages stand
+/// back so that it can be seen, and cover again once it is answered.
+#[test]
+fn the_stages_stand_back_while_a_question_is_up_and_cover_again_once_it_is_answered() {
+    let mut s = Screen::workspace();
+    s.until_stages(false);
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.key(CTRL, Key::Q);
+    assert!(s.shows(strings::QUIT_PLAYING));
+    s.until_stages(true);
+    s.click(strings::CANCEL);
+    s.until_stages(false);
+    assert!(s.store().is_playing(), "no cue is stopped for it");
+}
+
+/// A workspace that closes with its question up takes the question with it, and the stages cover.
+#[test]
+fn the_stages_cover_again_when_a_workspace_closes_with_its_question_up() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.key(CTRL, Key::W);
+    s.until("the question", |s| s.shows(strings::UNSAVED_TEXT));
+    s.until_stages(true);
+    let key = s.window().key;
+    let _closed = s.h.state_mut().client.close(key, true);
+    s.until("it is closed", |s| s.h.state().windows().is_empty());
+    s.until_stages(false);
+}
+
+/// The system's file dialog is a window of its own, which a stage covers too. One left open while
+/// the engine is started anew: the new engine, which knows of no question, is told of it.
+#[test]
+fn a_new_engine_is_told_of_the_file_dialog_that_is_up() {
+    let mut s = Screen::workspace();
+    s.picks.borrow_mut().push_back(std::path::PathBuf::new());
+    s.key(CTRL, Key::O);
+    s.until_stages(true);
+    let old = s.engine_pid();
+    kill_engine(&mut s);
+    s.until("a new engine", |s| s.has_engine_after(old));
+    s.until_stages(true);
 }

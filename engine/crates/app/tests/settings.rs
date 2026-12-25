@@ -867,6 +867,159 @@ fn a_cue_template_gives_new_cues_its_values() {
     );
 }
 
+/// Types into a field and ends the typing, with the engine not answering.
+fn typed_unanswered(s: &mut Screen, field: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+    s.key_unanswered(NONE, Key::Enter);
+}
+
+/// Two ticks of one passcode's rights, and its code typed over after a third, while the engine is
+/// too busy to answer: each holds.
+#[test]
+fn rights_ticked_and_a_code_changed_before_the_engine_answers_all_hold() {
+    let mut s = settings(words::PAGE_OSC);
+    s.click(words::NEW_PASSCODE);
+    s.settle();
+    let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
+    let at = access(&s).passcodes.len() - 1;
+    let code = access(&s).passcodes[at].passcode.clone();
+    let tick = |s: &mut Screen, right: &str| {
+        let name = format!("{right} {code}");
+        let at = s.h.get_by_role_and_label(Role::CheckBox, &name).rect();
+        s.click_at(at.center(), NONE);
+    };
+    let paused = s.pause_engine();
+    tick(&mut s, words::RIGHT_EDIT);
+    tick(&mut s, words::RIGHT_CONTROL);
+    drop(paused);
+    s.settle();
+    let view = OscRights {
+        view: true,
+        edit: false,
+        control: false,
+    };
+    assert_eq!(access(&s).entry(&code).unwrap().rights, view);
+
+    let paused = s.pause_engine();
+    tick(&mut s, words::RIGHT_EDIT);
+    typed_unanswered(&mut s, &words::row_field(words::PASSCODE, at), "2468");
+    drop(paused);
+    s.settle();
+    let edit = OscRights { edit: true, ..view };
+    assert_eq!(access(&s).entry("2468").map(|r| r.rights), Some(edit));
+    assert!(access(&s).entry(&code).is_none());
+}
+
+/// The first two edits of a type's template while the engine is too busy to answer: the second
+/// does not make the template anew. Two ticks of its triggers, which go whole, hold too.
+#[test]
+fn a_templates_edits_before_the_engine_answers_all_hold() {
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let paused = s.pause_engine();
+    typed_unanswered(&mut s, &words::template_field(strings::DURATION), "7");
+    typed_unanswered(&mut s, &words::template_field(strings::PRE_WAIT), "1.5");
+    drop(paused);
+    s.settle();
+    let template = |s: &Screen| s.store().workspace().settings.cue_templates["fade"].clone();
+    assert_eq!(template(&s).pre_wait, 1.5);
+    assert!(matches!(template(&s).kind, CueKind::Fade { duration, .. } if duration == 7.0));
+}
+
+/// An output renamed and the routing copied while the engine is too busy to answer: the copy, which
+/// sends every output, keeps the name.
+#[test]
+fn an_output_renamed_just_before_a_routing_is_copied_keeps_its_name() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let name = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    let output = |s: &Screen| s.store().workspace().patches[0].outputs[0].clone();
+    typed(&mut s, &words::output_level(0), "-3");
+    assert_eq!(output(&s).level_db, -3.0);
+    s.click(words::TAB_CUE_OUTPUTS);
+    s.settle();
+    let paused = s.pause_engine();
+    typed_unanswered(&mut s, &words::output_name(0), "Stalls");
+    s.click(words::COPY_ROUTING);
+    s.frame();
+    s.click(words::COPY_DEFAULTS);
+    drop(paused);
+    s.settle();
+    assert_eq!(output(&s).level_db, 0.0);
+    assert_eq!(output(&s).name, "Stalls");
+}
+
+/// An output is put on another display and given a layout there while the engine is too busy to
+/// answer: the layout does not put it back on the first.
+#[test]
+fn a_layout_picked_just_after_a_display_goes_with_that_display() {
+    if common::stage_host().is_none() {
+        return common::skip("openlab-stage is not built beside the test engine");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    let displays = "V1:1920x1080,V2:1280x720";
+    launch
+        .arguments
+        .extend(["--virtual-displays".into(), displays.into()]);
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    s.until("the stage host lists both", |s| {
+        let body = s.request(Request::ListDisplays).unwrap();
+        matches!(
+            body.data,
+            Some(ResultData::Displays { displays, .. }) if displays.len() == 2
+        )
+    });
+    s.click("New Workspace");
+    s.until("a workspace", |s| !s.h.state().windows().is_empty());
+    s.key(CTRL, Key::Comma);
+    go_to(&mut s, words::PAGE_VIDEO_OUTPUTS);
+    s.settle();
+    let route = s.store().workspace().routes[0].id;
+    let choice = |s: &mut Screen| {
+        let key = s.window().key;
+        let client = &mut s.h.state_mut().client;
+        let call = client.request(key, Request::ListRouteDisplays);
+        s.settle();
+        let body = call.take().unwrap().unwrap();
+        let Some(ResultData::RouteDisplays { routes, .. }) = body.data else {
+            panic!("no route displays");
+        };
+        let entry = routes.into_iter().find(|r| r.route == route).unwrap();
+        entry.mapping.map(|m| (m.display, m.partial))
+    };
+    let display = words::row_field(words::COL_DISPLAY, 0);
+    pick(&mut s, &display, &words::display("Virtual V1", 1920, 1080));
+    assert_eq!(choice(&mut s), Some(("V1".to_owned(), None)));
+    let click = |s: &mut Screen, role, name: &str| {
+        let at = s.h.get_by_role_and_label(role, name).rect().center();
+        s.click_at(at, NONE);
+    };
+    let paused = s.pause_engine();
+    click(&mut s, Role::ComboBox, &display);
+    click(
+        &mut s,
+        Role::Button,
+        &words::display("Virtual V2", 1280, 720),
+    );
+    click(
+        &mut s,
+        Role::ComboBox,
+        &words::row_field(words::COL_LAYOUT, 0),
+    );
+    s.click(&words::layout_name(2, 1));
+    s.click(&words::layout_part(1));
+    drop(paused);
+    s.settle();
+    let (on, part) = choice(&mut s).unwrap();
+    assert_eq!(on, "V2");
+    assert_eq!(part.map(|p| (p.columns, p.rows, p.index)), Some((2, 1, 1)));
+}
+
 /// A value typed for one type's template is that one's, also when a screen reader, which moves no
 /// caret and presses no button, picks another type while it is typed.
 #[test]
@@ -1289,6 +1442,7 @@ fn a_stages_size_is_changed_in_its_dialog() {
     s.type_text("960");
     assert_eq!(shown_in(&s, words::WIDTH_PIXELS), "960");
     assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "540");
+    s.until_stages(true);
     s.key(NONE, Key::Tab);
     s.type_text("0");
     assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "0");
@@ -1304,6 +1458,7 @@ fn a_stages_size_is_changed_in_its_dialog() {
     s.key(NONE, Key::Enter);
     s.settle();
     assert!(!s.shows(words::RESIZE_TITLE));
+    s.until_stages(false);
     let region = stage(&s).regions[0].clone();
     assert_eq!((stage(&s).width, stage(&s).height), (960, 540));
     assert_eq!((region.width, region.height), (960, 540));
@@ -1439,8 +1594,10 @@ fn a_stage_with_cues_on_it_asks_before_it_is_deleted() {
     s.settle();
     assert_eq!(s.store().workspace().stages.len(), 1);
     assert!(s.shows(&title) && s.window().settings_open);
+    s.until_stages(true);
     s.click(strings::CANCEL);
     s.settle();
+    s.until_stages(false);
     assert!(!s.shows(&title));
     assert_eq!(s.store().workspace().stages.len(), 1);
     s.click(&words::remove_named(&stage));
@@ -1532,9 +1689,11 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     s.click(words::IMPORT_GO);
     s.settle();
     assert!(s.shows(words::IMPORT_KEYS));
+    s.until_stages(true);
     s.click(words::group(Group::OscControls));
     s.click(words::IMPORT_GO);
     s.settle();
+    s.until_stages(false);
     let go = |s: &Screen| {
         let controls = &s.store().workspace().settings.osc_controls;
         controls
@@ -1798,6 +1957,42 @@ fn a_refused_import_leaves_the_devices_as_they_were_and_says_why() {
     s.settle();
     assert_ne!(said(&s), "", "it stays");
     assert_eq!(first_patch(&mut s).mapping, was);
+}
+
+/// An OSC number in a file's template that no float argument holds is refused as it is in an edit, and
+/// the engine is still there after it.
+#[test]
+fn an_import_whose_template_has_an_osc_number_too_large_is_refused() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let workspace = s.store().workspace();
+    let patch = workspace.network_patches.first().map(|p| p.id);
+    let mut cue = openlab_app::cues::new_cue("network", workspace, patch).unwrap();
+    cue.number = None;
+    if let CueKind::Network { args, .. } = &mut cue.kind {
+        *args = vec![openlab_core::OscArg::Float { value: 1.5 }];
+    }
+    s.edit(Command::SetCueTemplate {
+        kind: "network".into(),
+        template: Some(Box::new(cue)),
+    });
+    let file = exported(&mut s, "too large");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let args = &mut json["settings"]["cue_templates"]["network"]["kind"]["args"];
+    assert_eq!(args[0]["value"], 1.5);
+    args[0]["value"] = 1e39.into();
+    std::fs::write(&file, json.to_string()).unwrap();
+    let was = s.store().workspace().clone();
+    offered(&mut s, file);
+    tick(&mut s, Group::Templates);
+    s.key(NONE, Key::Enter);
+    s.until("the refusal", |s| !said(s).is_empty());
+    assert_eq!(s.store().workspace(), &was);
+    let cues = was.cues().count();
+    s.menu(strings::menu::CUES, strings::kind("memo"));
+    s.until("a cue", |s| {
+        s.store().workspace().cues().count() == cues + 1
+    });
 }
 
 /// Two actions that trade their OSC addresses in the file trade them here.
@@ -2582,7 +2777,7 @@ fn close_all_closes_each_workspace_in_turn_and_cancel_keeps_the_rest() {
     assert!(!s.shows(&b_title));
     s.click(strings::CLOSE_CUE_SKIP);
     s.until("the second question", |s| s.shows(&b_title));
-    assert_eq!(s.h.state().windows().len(), 1);
+    s.until("the first is closed", |s| s.h.state().windows().len() == 1);
     s.click(strings::CANCEL);
     s.settle();
     assert_eq!(s.h.state().windows().len(), 1);
@@ -3754,7 +3949,7 @@ fn midi_pages_are_locked_in_show_mode() {
     let mut s = Screen::workspace();
     s.plug("Synth", true);
     s.key(CTRL | Modifiers::SHIFT, Key::CloseBracket);
-    assert!(s.h.state().client.docs()[0].show_mode());
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
     s.key(CTRL, Key::Comma);
     go_to(&mut s, words::PAGE_MIDI_CONTROLS);
     s.settle();
@@ -4793,4 +4988,71 @@ fn a_route_name_keeps_its_room_at_the_least_window() {
     let field = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
     // "Screen left" and the like: the words' box inside a field of the column less the icon's 20.
     assert!(field.width() >= 52.0, "{field:?}");
+}
+
+/// Two things asked at once, a dialog over the settings window and a question over the workspace:
+/// the stages cover again only once both are answered. Runs with the stage host where it is built
+/// (the video job), which says in the show log what its window does.
+#[test]
+fn the_stages_stand_back_until_the_last_of_two_questions_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    let host = common::stage_host().is_some();
+    if host {
+        // The star: V1 is the main display.
+        let displays = ["--virtual-displays", "V1:1920x1080*"];
+        launch.arguments.extend(displays.map(String::from));
+    }
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    let said = |s: &mut Screen, text: &str| {
+        !host || {
+            let body = s.request(Request::LogTail { max: Some(100) }).unwrap();
+            matches!(body.data, Some(ResultData::LogTail { entries, .. })
+                if entries.iter().any(|e| e.message.contains(text)))
+        }
+    };
+    if host {
+        s.until("the stage host lists V1", |s| {
+            let body = s.request(Request::ListDisplays).unwrap();
+            matches!(body.data, Some(ResultData::Displays { displays, .. })
+                if displays.iter().any(|d| d.id == "V1"))
+        });
+    }
+    s.click(strings::LAUNCH_NEW);
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.until_stages(false);
+    s.key(CTRL, Key::Comma);
+    go_to(&mut s, words::PAGE_VIDEO_OUTPUTS);
+    s.click(words::NEW_ROUTE);
+    s.settle();
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| !s.store().workspace().routes.is_empty());
+    let route = s.store().workspace().routes.last().unwrap().name.clone();
+    s.click(&words::edit_named(&route));
+    s.until_stages(true);
+    s.until("the stage's window goes under", |s| {
+        said(s, "stands back for the app's question")
+    });
+    let dialogs = common::all_at(&s, words::CANCEL);
+    s.key(CTRL, Key::Q);
+    s.until("the question", |s| s.shows(strings::QUIT_PLAYING));
+    let own = common::all_at(&s, strings::CANCEL);
+    let own = own.iter().find(|at| !dialogs.contains(at)).unwrap();
+    s.click_at(own.center(), NONE);
+    s.until("one is answered", |s| !s.shows(strings::QUIT_PLAYING));
+    assert!(s.shows(words::ROUTE_TITLE));
+    s.settle();
+    assert_eq!(
+        s.h.state().stages_stand_back(),
+        Some(true),
+        "one is still up"
+    );
+    assert!(!host || !said(&mut s, "covers its display again"));
+    s.click(strings::CANCEL);
+    s.until_stages(false);
+    s.until("the stage's window covers", |s| {
+        said(s, "covers its display again")
+    });
 }

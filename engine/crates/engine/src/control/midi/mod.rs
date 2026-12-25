@@ -305,7 +305,7 @@ impl Doc {
         fired
     }
 
-    /// Whether `event` does nothing in this workspace but stop or pause all of it; `None`: nothing
+    /// Whether `event` does nothing in this workspace but stop, pause or reset all of it; `None`: nothing
     /// at all.
     fn only_stops_by(&self, event: &MidiEvent, overrides: MidiOverrides) -> Option<bool> {
         let controls = &self.model.ws().settings.midi_controls;
@@ -328,7 +328,7 @@ impl Doc {
             MidiEvent::Msc(message) => controls.hears_msc(message).then(|| {
                 let whole = message.number.is_none() && message.list.is_none();
                 message.command == MscCommand::AllOff
-                    || (whole && message.command == MscCommand::Stop)
+                    || (whole && matches!(message.command, MscCommand::Stop | MscCommand::Reset))
             }),
             // Timecode, or for the log.
             MidiEvent::Quarter(_) | MidiEvent::SysEx { .. } => Some(false),
@@ -336,8 +336,45 @@ impl Doc {
     }
 }
 
+impl Doc {
+    /// Whether `event`, which only stops or pauses here ([`Self::only_stops_by`]), stops everything, and
+    /// whether that is a reset.
+    fn stops_everything_by(&self, event: &MidiEvent) -> Option<bool> {
+        let controls = &self.model.ws().settings.midi_controls;
+        match event {
+            MidiEvent::Voice(message) => {
+                let fired = self.fired_by(message, controls).controls;
+                let reset = fired.contains(&OscControlAction::ResetAll);
+                (reset || fired.contains(&OscControlAction::PanicAll)).then_some(reset)
+            }
+            MidiEvent::Msc(message) => match message.command {
+                MscCommand::AllOff => Some(false),
+                MscCommand::Reset => Some(true),
+                _ => None,
+            },
+            MidiEvent::Quarter(_) | MidiEvent::SysEx { .. } => None,
+        }
+    }
+}
+
 impl Control {
-    /// Whether all that `packet` does in any open workspace is to stop or pause it.
+    /// The docs `packet` stops everything in, and whether by a reset; none if it does anything else
+    /// than stop in one.
+    pub(super) fn midi_stops_everything(&self, packet: &Packet) -> super::ahead::Stopped {
+        if !self.midi_only_stops(packet) {
+            return super::ahead::Stopped::new();
+        }
+        let overrides = self.eng.midi.overrides;
+        let docs = self.open_docs().filter_map(|doc| {
+            let stops = (packet.events.iter())
+                .filter(|event| doc.only_stops_by(event, overrides).is_some())
+                .filter_map(|event| doc.stops_everything_by(event));
+            Some((doc.id, stops.reduce(|a, b| a || b)?))
+        });
+        docs.collect()
+    }
+
+    /// Whether all that `packet` does in any open workspace is to stop, pause or reset it.
     pub(super) fn midi_only_stops(&self, packet: &Packet) -> bool {
         let overrides = self.eng.midi.overrides;
         let mut stops = false;

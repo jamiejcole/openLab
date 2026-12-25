@@ -33,6 +33,7 @@ extension WorkspaceWindowController {
         if isOnGoButton(event) { goView = keyList }
         _ = goTarget(from: keyList)
         syncMasthead()
+        tellSelection()
     }
 
     /// Whether `event` is a press on this window's GO button.
@@ -118,6 +119,7 @@ extension WorkspaceWindowController {
             self?.onListWindowCommand?(command, cues, list)
         }
         list.onFindMissingFiles = { [weak self] in self?.onRelink?() }
+        list.onNotKnown = { [weak self] in self?.onNotKnown?() }
         list.onPasteProperties = { [weak self, weak list] cues in
             self?.promptPasteProperties(onto: cues, in: list?.view.window)
         }
@@ -139,9 +141,9 @@ extension WorkspaceWindowController {
             }
         }
         list.onChooseFile = { [weak self, weak editor] id in
-            guard let self, let cue = store.model?.cue(id), cue.takesFile, !store.refusesFiles(),
-                let url = pickFile(cue.kindType == "video" ? .video : .audio)
-            else { return }
+            guard let self, let cue = store.model?.cue(id), cue.takesFile else { return }
+            if store.isRemote { return chooseShowFile(for: cue) }
+            guard let url = pickFile(cue.kindType == "video" ? .video : .audio) else { return }
             Task { await editor?.replaceFile(of: id, with: url) }
         }
     }

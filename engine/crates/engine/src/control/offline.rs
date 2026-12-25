@@ -189,11 +189,16 @@ impl OfflineShow {
     #[cfg(feature = "test-support")]
     pub fn arrive_together(&mut self, messages: Vec<Inbox>) {
         self.pump_inbox();
-        let line = messages
-            .into_iter()
-            .map(|msg| (self.control.hush(&msg), msg));
-        for (hushed, msg) in line.collect::<Vec<_>>() {
-            if self.control.handle_hushed(msg, hushed) == super::Flow::Shutdown {
+        let mut line = super::ahead::Line::default();
+        for msg in messages {
+            self.control.line_up(&mut line, msg);
+        }
+        while !line.is_empty() {
+            let Some(next) = self.control.take_next(&mut line) else {
+                self.control.tick();
+                continue;
+            };
+            if self.control.handle_arrived(next) == super::Flow::Shutdown {
                 self.control.shutdown();
                 return;
             }
@@ -225,7 +230,7 @@ impl OfflineShow {
         let deadline = began + self.settle_timeout;
         loop {
             self.pump_inbox();
-            self.control.tick();
+            self.control.tick_through();
             if self.control.docs_busy() == 0 {
                 self.note_slow("the document worker", began);
                 break;
@@ -271,7 +276,7 @@ impl OfflineShow {
         let deadline = began + self.settle_timeout;
         loop {
             self.pump_inbox();
-            self.control.tick();
+            self.control.tick_through();
             if done(&self.control) {
                 self.note_slow("a condition", began);
                 return true;
@@ -307,7 +312,7 @@ impl OfflineShow {
             if self.control.net_busy() == 0 {
                 // A worker reports before it counts itself off, so everything is in by now.
                 self.pump_inbox();
-                self.control.tick();
+                self.control.tick_through();
                 self.note_slow("the network workers", began);
                 break;
             }
@@ -448,6 +453,14 @@ impl OfflineShow {
         }
     }
 
+    /// What messages left waiting is done before the next block, so a render does not depend on how
+    /// much one call does.
+    fn catch_up(&mut self) {
+        if self.control.is_behind() {
+            self.control.tick_through();
+        }
+    }
+
     fn pump_inbox(&mut self) {
         while let Ok(msg) = self.inbox.try_recv() {
             if self.control.handle(msg) == Flow::Shutdown {
@@ -476,16 +489,18 @@ impl OfflineShow {
                 self.stalls += 1;
                 break;
             }
+            // As the loop's wakes would.
+            self.control.send_probes();
             match self.inbox.recv_timeout(Duration::from_millis(20)) {
                 Ok(msg) => {
                     let _ = self.control.handle(msg);
                 }
-                Err(_) => self.control.tick(),
+                Err(_) => self.control.tick_through(),
             }
         }
         self.note_slow("probes, preloads and waveforms", began);
         self.pump_inbox();
-        self.control.tick();
+        self.control.tick_through();
     }
 
     /// Whether each block first waits for the Video cue starts that wait for their pictures'
@@ -513,6 +528,7 @@ impl OfflineShow {
     #[track_caller]
     fn step_settling(&mut self, prepared: bool) -> Duration {
         self.pump_inbox();
+        self.catch_up();
         self.settle_chains();
         self.settle_streams(prepared);
         self.settle_pictures();
@@ -520,7 +536,7 @@ impl OfflineShow {
         self.renderer.render_into(&mut self.buf, &[self.block]);
         let took = t.elapsed();
         self.capture.extend_from_slice(&self.buf);
-        self.control.tick();
+        self.control.tick_through();
         took
     }
 
@@ -559,7 +575,7 @@ impl OfflineShow {
         let began = std::time::Instant::now();
         let deadline = began + self.settle_timeout;
         loop {
-            self.control.tick();
+            self.control.tick_through();
             match self.inbox.recv_timeout(Duration::from_millis(2)) {
                 Ok(msg @ Inbox::Copy(_)) => return Some(msg),
                 Ok(msg) => {
@@ -595,10 +611,11 @@ impl OfflineShow {
         let until = self.rendered() + frames;
         while self.rendered() < until {
             self.pump_inbox();
+            self.catch_up();
             self.settle_pictures();
             self.renderer.render_into(&mut self.buf, &[self.block]);
             self.capture.extend_from_slice(&self.buf);
-            self.control.tick();
+            self.control.tick_through();
         }
     }
 
@@ -750,7 +767,7 @@ impl OfflineShow {
 
     pub fn tick(&mut self) {
         self.pump_inbox();
-        self.control.tick();
+        self.control.tick_through();
     }
 
     /// One media-watch pass (manual mode, `ControlConfig::watch`), its findings handled in a
@@ -763,7 +780,7 @@ impl OfflineShow {
             }
             None => false,
         };
-        self.control.tick();
+        self.control.tick_through();
         found
     }
 
@@ -772,7 +789,7 @@ impl OfflineShow {
     pub fn watch_pass_batch(&mut self) -> Option<WatchBatch> {
         self.pump_inbox();
         // Key changes since the last tick go to the watch first.
-        self.control.tick();
+        self.control.tick_through();
         self.control.watch_pass()
     }
 
@@ -786,7 +803,7 @@ impl OfflineShow {
             match self.inbox.recv_timeout(left) {
                 Ok(msg @ Inbox::Watch(_)) => {
                     let _ = self.control.handle(msg);
-                    self.control.tick();
+                    self.control.tick_through();
                     return true;
                 }
                 Ok(msg) => {
@@ -794,7 +811,7 @@ impl OfflineShow {
                 }
                 Err(_) => {
                     self.stalls += 1;
-                    self.control.tick();
+                    self.control.tick_through();
                     return false;
                 }
             }

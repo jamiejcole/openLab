@@ -455,6 +455,7 @@ enum MainMenu {
                 chord(item("menu.view.playheadNext", #selector(AppDelegate.movePlayheadNext(_:)), down), shiftCmd),
                 chord(
                     item("menu.view.playheadPrevious", #selector(AppDelegate.movePlayheadPrevious(_:)), up), shiftCmd),
+                item("menu.view.followSelection", #selector(AppDelegate.toggleFollowSelection(_:))),
                 // Their keys, = and -, show here as in QLab; with the list focused the workspace takes them
                 // first (`AppController.handleKeyDown`), and the items are off while text is edited.
                 chord(item("menu.view.nextSequence", #selector(AppDelegate.movePlayheadNextSequence(_:)), "="), []),

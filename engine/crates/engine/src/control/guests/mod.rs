@@ -11,15 +11,18 @@
 //! ([`openlab_core::admit`]). A file an edit names is looked up on the disk first, on another
 //! thread, and then the edit is judged again.
 
+mod asking;
 mod files;
 mod link;
 mod seat;
+pub(super) mod selections;
+mod stills;
 pub(crate) mod stops;
 mod work;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -28,18 +31,22 @@ use openlab_core::protocol::{
     RemoteEnd, Request, RequestId, ResultData, ServerMessage, SharedShow,
 };
 use openlab_core::{
-    COLLAB_PORT, CollabKey, CollabRights, CueId, Editor, GuestId, GuestRefusal, MachineSettings,
-    MediaRef, RunId, WorkspaceId, computer_name_problem, may_only_stop, rights_in_force,
+    COLLAB_PORT, CollabKey, CueId, Editor, GuestId, GuestRefusal, GuestRights, MachineSettings,
+    MediaRef, RunId, ShowFileKind, ShowFiles, Still, WorkspaceId, computer_name_problem,
+    may_only_stop, workspace_shown_name,
 };
 use tokio::sync::mpsc;
 
-pub use files::{FileCheck, files_inside};
+pub use asking::ASK_WAIT;
+pub use files::{FileCheck, FileList, ListLimits, files_inside, show_files};
 pub use link::{HostLink, Remember};
 pub use seat::{
     GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, HostClock, JoinAnswer, JoinRequest,
+    Joining,
 };
 
 use super::inbox::{ReplyTx, reply, reply_channel};
+use super::still_reader::StillMaker;
 use super::{Control, Doc, DocCx, DocId, Engine, Flow, ProbeClock, fail, failed, ok};
 use crate::net::collab::Bye;
 use crate::persist::BoundedThreads;
@@ -56,6 +63,7 @@ pub const MAX_GUESTS: usize = 16;
 pub struct GuestConfig {
     pub(super) clock: HostClock,
     check: FileCheck,
+    list: FileList,
     /// Every clone's, as the link is made with the loop's inbox and a [`GuestDoor`].
     link: Arc<OnceLock<Arc<dyn HostLink>>>,
     port: u16,
@@ -68,6 +76,9 @@ impl GuestConfig {
         Self {
             clock: HostClock::new(clock),
             check: Arc::new(files_inside),
+            list: Arc::new(|folder, kind, stop| {
+                show_files(folder, kind, ListLimits::default(), stop)
+            }),
             link: Arc::default(),
             port: COLLAB_PORT,
             book: Book::default(),
@@ -89,6 +100,12 @@ impl GuestConfig {
     /// With `check` in place of the look at the disk (tests).
     pub fn with_check(mut self, check: FileCheck) -> Self {
         self.check = check;
+        self
+    }
+
+    /// With `list` in place of the search of the show folder (tests).
+    pub fn with_list(mut self, list: FileList) -> Self {
+        self.list = list;
         self
     }
 }
@@ -119,6 +136,17 @@ pub enum GuestMail {
         /// Every file is in the show folder.
         inside: bool,
     },
+    Listed {
+        guest: GuestId,
+        ticket: u64,
+        /// The show folder's files; `None`: it could not be read.
+        files: Option<ShowFiles>,
+    },
+    /// What came of making a still.
+    Stilled {
+        ticket: u64,
+        made: Result<Option<Arc<Still>>, String>,
+    },
     /// A guest stops the whole show.
     ShowStop {
         guest: GuestId,
@@ -145,6 +173,25 @@ struct Checking {
     inside: Option<bool>,
 }
 
+/// The show folder's files being listed for a guest, one list at a time.
+struct Listing {
+    ticket: u64,
+    since: Instant,
+    id: RequestId,
+    kind: ShowFileKind,
+    folder: PathBuf,
+    /// Set when nobody waits for it any more: the search ends.
+    stop: Arc<AtomicBool>,
+    /// The answer, once it is there.
+    found: Option<Option<ShowFiles>>,
+}
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
+}
+
 /// One computer joined to one doc.
 struct Seat {
     id: GuestId,
@@ -155,8 +202,8 @@ struct Seat {
     to: ReplyTx,
     notices: mpsc::UnboundedSender<GuestNotice>,
     shared: Arc<Shared>,
-    /// The rights in force it was last told.
-    told: Option<CollabRights>,
+    /// The rights it was last told.
+    told: Option<GuestRights>,
     /// What waits (`work` says in which order it is done): stops, what changes the show or what
     /// plays, and what reads or saves it.
     stops: VecDeque<Waiting>,
@@ -165,6 +212,15 @@ struct Seat {
     /// Starts sent before this are called off: it stopped the whole show then.
     called_off: u64,
     checking: Option<Checking>,
+    listing: Option<Listing>,
+    /// Which colour stands for it on every computer.
+    colour: u8,
+    /// The cues it has selected, what it asked to be told in their place, and when it may next.
+    selected: Vec<CueId>,
+    selecting: Option<Waiting>,
+    select_at: Option<Instant>,
+    /// The picture it asked for a piece of.
+    still: Option<stills::Asked>,
     /// The cues it started that letting go of the trigger stops, with the run it started.
     held: BTreeMap<CueId, RunId>,
 }
@@ -200,8 +256,12 @@ pub(super) struct Guests {
     joins: VecDeque<Join>,
     left: Vec<GuestId>,
     remembers: VecDeque<Remember>,
+    asking: asking::Asking,
+    stills: stills::Stills,
     /// The link was told to listen.
     listening: bool,
+    /// The shows it was told to announce: each one's id, stored name and file.
+    announced: Vec<(WorkspaceId, String, Option<PathBuf>)>,
     paces: BTreeMap<CollabKey, Pace>,
     next_id: u64,
     next_ticket: u64,
@@ -221,20 +281,28 @@ pub(super) struct Guests {
 }
 
 impl Guests {
-    pub(super) fn new(config: Option<GuestConfig>, machine: &MachineSettings) -> Self {
+    /// `still`: how a small picture of a file is made; `None`: there is no way here.
+    pub(super) fn new(
+        config: Option<GuestConfig>,
+        machine: &MachineSettings,
+        still: Option<StillMaker>,
+    ) -> Self {
         if let Some(config) = &config {
             config.book.follow(machine);
         }
         Self {
             config: config.map(|c| {
-                let checks = Checks::new(Arc::clone(&c.check));
+                let checks = Checks::new(Arc::clone(&c.check), Arc::clone(&c.list));
                 (c, checks)
             }),
             seats: Vec::new(),
             joins: VecDeque::new(),
             left: Vec::new(),
             remembers: VecDeque::new(),
+            asking: asking::Asking::default(),
+            stills: stills::Stills::new(still),
             listening: false,
+            announced: Vec::new(),
             paces: BTreeMap::new(),
             next_id: 0,
             next_ticket: 0,
@@ -259,6 +327,22 @@ impl Guests {
         self.seats.iter_mut().find(|s| s.id == id)
     }
 
+    /// Whether something a person at another computer sent for `doc` waits.
+    pub(super) fn waits_in(&self, doc: DocId) -> bool {
+        (self.seats.iter()).any(|s| s.doc == doc && !s.effects.is_empty())
+    }
+
+    /// Everything was stopped in these docs: the starts that wait there are called off.
+    pub(super) fn call_off_starts(&mut self, stopped: &super::ahead::Stopped) {
+        for seat in &mut self.seats {
+            if stopped.iter().any(|(doc, _)| *doc == seat.doc)
+                && let Some(last) = seat.effects.back()
+            {
+                seat.called_off = seat.called_off.max(last.seq.saturating_add(1));
+            }
+        }
+    }
+
     /// Takes in what arrived: nothing but queues change.
     pub(super) fn mail(&mut self, mail: GuestMail) {
         match mail {
@@ -281,7 +365,23 @@ impl Guests {
                     answered,
                     wakes: 0,
                 };
+                let lane = Lane::of(&waiting.message);
                 if let Some(seat) = self.seat(guest) {
+                    // Only the latest means anything, and it waits for nothing.
+                    if lane == Lane::Selection {
+                        seat.selecting = Some(waiting);
+                        return;
+                    }
+                    if lane == Lane::Still {
+                        let asked = stills::Asked::new(waiting);
+                        if let Some(before) = seat.still.replace(asked)
+                            && let Some(id) = before.waiting.message.request_id()
+                        {
+                            let why = "another picture was asked for";
+                            fail(&seat.to, id, ErrorCode::Cancelled, why);
+                        }
+                        return;
+                    }
                     seat.queue_of(&waiting.message).push_back(waiting);
                 }
             }
@@ -296,6 +396,18 @@ impl Guests {
                     checking.inside = Some(inside);
                 }
             }
+            GuestMail::Listed {
+                guest,
+                ticket,
+                files,
+            } => {
+                if let Some(listing) = self.seat(guest).and_then(|s| s.listing.as_mut())
+                    && listing.ticket == ticket
+                {
+                    listing.found = Some(files);
+                }
+            }
+            GuestMail::Stilled { ticket, made } => self.stills.said(ticket, made),
             // Carried out as it comes (`Control::guest_mail`).
             GuestMail::ShowStop { .. } => {}
             GuestMail::Left(guest) => self.left.push(guest),
@@ -397,20 +509,24 @@ impl Control {
         if !work_first {
             self.guest_work(&mut wake);
         }
+        self.guest_lists(&clock);
+        self.guest_selections(&clock);
+        self.guest_stills(&clock);
         self.follow_sharing();
+        self.announce_shows();
         if let Some(new) = self.eng.guests.remembers.pop_front() {
             // Sharing may have gone off since it was let in.
             let kept = if self.docs.iter().any(|d| d.sharing) {
-                self.keep_guest(&new.key, &new.name).map_err(|e| e.message)
+                self.take_in(&new.key, &new.name).map_err(|e| e.message)
             } else {
                 Err("no show is shared any more".to_owned())
             };
             let _ = new.answer.try_send(kept);
         }
         if let Some(join) = self.eng.guests.joins.pop_front() {
-            let answer = self.join(&join);
-            join.answer(answer);
+            self.join_or_ask(join);
         }
+        self.review_asking();
         self.tell_collaboration();
     }
 
@@ -427,6 +543,40 @@ impl Control {
                 link.set(wanted.then_some(config.port));
             }
         }
+    }
+
+    /// Has the shared shows announced by the names their windows have, again when one changes.
+    fn announce_shows(&mut self) {
+        let shared = || self.docs.iter().filter(|d| d.sharing);
+        let told = &self.eng.guests.announced;
+        let same = shared().count() == told.len()
+            && shared().zip(told).all(|(doc, (id, name, path))| {
+                let ws = doc.model.ws();
+                ws.id == *id && ws.name == *name && doc.show_path == *path
+            });
+        if same {
+            return;
+        }
+        let now: Vec<_> = shared()
+            .map(|d| {
+                (
+                    d.model.ws().id,
+                    d.model.ws().name.clone(),
+                    d.show_path.clone(),
+                )
+            })
+            .collect();
+        if let Some(link) = self.eng.guests.link() {
+            let shows = now.iter().map(|(id, name, path)| {
+                let path = path.as_deref().map(Path::to_string_lossy);
+                SharedShow {
+                    workspace_id: *id,
+                    name: workspace_shown_name(name, path.as_deref()),
+                }
+            });
+            link.announce(shows.collect());
+        }
+        self.eng.guests.announced = now;
     }
 
     /// Takes away the places of guests that left, once their stops are carried out.
@@ -456,7 +606,9 @@ impl Control {
             let _ = seat.notices.send(GuestNotice::Ended(why));
         }
         if let Some(mut cx) = self.cx_of(seat.doc) {
+            cx.doc.selections.changed = true;
             cx.doc.history.leave(guest);
+            cx.doc.own_moves.leave(Some(guest));
             cx.doc.waveforms.let_go(&seat.to);
             cx.log(
                 openlab_core::protocol::LogLevel::Info,
@@ -485,7 +637,7 @@ impl Control {
                 continue;
             }
             if let (Some(doc), Some(rights)) = (doc, rights) {
-                let now = rights_in_force(rights, doc.show_mode);
+                let now = GuestRights::new(rights, doc.show_mode);
                 if seat.told != Some(now) {
                     seat.told = Some(now);
                     let _ = seat.notices.send(GuestNotice::Rights(now));
@@ -556,6 +708,10 @@ impl Control {
             ));
         }
         let guests = &mut self.eng.guests;
+        let taken: Vec<u8> = (guests.seats.iter().filter(|s| s.doc == doc))
+            .map(|s| s.colour)
+            .collect();
+        let colour = (1..=u8::MAX).find(|c| !taken.contains(c)).unwrap_or(1);
         guests.next_id += 1;
         let id = GuestId(guests.next_id);
         let (to, replies) = reply_channel();
@@ -575,6 +731,12 @@ impl Control {
             reads: VecDeque::new(),
             called_off: 0,
             checking: None,
+            listing: None,
+            colour,
+            selected: Vec::new(),
+            selecting: None,
+            select_at: None,
+            still: None,
             held: BTreeMap::new(),
         });
         guests.changed = true;
@@ -643,11 +805,21 @@ impl Control {
                     }
                 }
             }
+            Request::SetSelection { cues } => {
+                let Some(doc) = self.docs.iter_mut().find(|d| Some(d.id) == doc) else {
+                    fail(to, id, ErrorCode::NoWorkspace, "no workspace is open");
+                    return Some(Flow::Continue);
+                };
+                doc.selections.own(to, cues);
+                Ok(())
+            }
             Request::SetGuestRights { key, rights } => self.eng.change_guest(key, |machine| {
                 machine
                     .set_guest_rights(key, *rights)
                     .map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))
             }),
+            Request::SetAskFirst { on } => self.eng.set_ask_first(*on),
+            Request::AnswerGuest { key, rights } => self.answer_guest(key, *rights),
             Request::ForgetGuest { key } => {
                 (self.eng).change_guest(key, |machine| Ok(machine.forget_guest(key)))
             }
@@ -768,6 +940,8 @@ impl Engine {
                 expires_in: u32::try_from(left.as_secs()).unwrap_or(u32::MAX),
             }),
             guests,
+            ask_first: !self.config.machine.collaboration.unasked,
+            asking: self.guests.asking.at(doc),
         }
     }
 }

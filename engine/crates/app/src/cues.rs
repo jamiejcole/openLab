@@ -23,8 +23,7 @@ use crate::{strings, times};
 /// The time a new Timecode cue starts and ends at: one and two hours, in frames of its rate.
 const NEW_TIMECODE: (u32, u32) = (108_000, 216_000);
 
-pub const AUDIO_FILES: [&str; 8] = ["wav", "aif", "aiff", "flac", "mp3", "aac", "m4a", "ogg"];
-pub const VIDEO_FILES: [&str; 8] = ["mov", "mp4", "m4v", "png", "jpg", "jpeg", "tif", "tiff"];
+pub use openlab_core::{AUDIO_EXTENSIONS as AUDIO_FILES, VIDEO_EXTENSIONS as VIDEO_FILES};
 
 // Names
 
@@ -1147,10 +1146,13 @@ impl Field {
         cue: &Cue,
         text: &str,
     ) -> Result<Option<Command>, &'static str> {
-        if text == self.text(store, cue) {
+        let trimmed = text.trim();
+        // A Target emptied clears what the cue has, also when it reads empty by now (its number
+        // has come to mean something else): a field left as it opened is not asked about.
+        let clears = self == Self::Target && trimmed.is_empty() && cue.kind.cue_target().is_some();
+        if text == self.text(store, cue) && !clears {
             return Ok(None);
         }
-        let trimmed = text.trim();
         let seconds = || match times::parse(text) {
             Some(seconds) => Ok(seconds),
             None if times::parse(&text.replace(',', ".")).is_some() => Err(strings::DECIMAL_COMMA),

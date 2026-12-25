@@ -28,7 +28,7 @@ A Group is a cue like any other (pre-wait, post-wait, continue, operations, seco
 - No loop: completes after the last child. Loop: wraps, never completes on its own (stop or devamp it).
 - Shuffle: each pass plays every child once in a fresh order fixed at the pass start; removed children are skipped, added ones play from the next pass. A pass never opens with the child that closed the previous one (two or more children).
 - Unshuffled: the next child is the one after the current as the group stands when the trigger fires (a reorder applies; a removed current child is followed by the one that took its place).
-- A pass in which no child could start ends the playlist; so does the chain limit.
+- A pass in which no child could start ends the playlist; so does a cut (SKILL.md, cycles).
 - Paused playlist: if the current child's end (or a failure before it played) arrives dated before the pause, the playlist moves on at the resume (next child on the resume sample; if it was the last, the group completes there). A failure while playing that arrives during the pause halts it as below, counted from the resume. A pause never ends a playlist early or skips children.
 - Next child (`playlist_mark.rs`, the cue list's mark), idle: the first child a start plays, by `start_path` (the one decision `start` also follows).
   - A run of its own is kept as the playing child (also a broken one, or one fading out in a panic) unless it is playing or waiting and its second trigger ends it (stop, hard stop, a panic that stops it at once, by the panic's own `panic_keeps`, or a play next or previous that leaves a playlist no child to go on to, `skip_ends`); hard stop and restart counts as a new run; a paused run resumes.
@@ -65,7 +65,7 @@ Starting a cue inside a group (`Start`, GO on a child, a Start cue, a hotkey) do
 - Playlist follow-through: when the child's action completes (or it breaks) the next child in list order starts on that sample, and so on. List order even with shuffle on. Children a start refuses at once are passed over (one round per call); static problems keep their timing. No loop: the last child ends it. Loop: wraps until stopped. The group fires no continue (it never ran).
 - A child that ends while its playlist post-waits does not carry the playlist on; one ending after the post-wait does (not measured).
 - Only a run that started as a child of that playlist, and is still its child, carries it on. A cue moved into a playlist while it runs, pre-waits or is held paused starts none of its children when it ends, and a running playlist does not move on for it. Its end is not held across Pause All for the playlist (assumed).
-- Each follow-through start counts against the chain budget, so a looping follow-through of zero-length children is cut at the limit.
+- A looping follow-through of zero-length children is a cycle, and is cut as one.
 - A child started while its group pre-waits runs on its own; when the group's action starts it gets a second trigger and its option applies.
 - A group fading out in a panic is the exception (`panic-transport.md`).
 
@@ -81,7 +81,7 @@ Starting a cue inside a group (`Start`, GO on a child, a Start cue, a hotkey) do
 
 ## Skip if disarmed
 A cue is skipped when it is disarmed (`is_armed`, an Arm/Disarm cue's change in the call included) and has `skip_if_disarmed` (`Cue::skipped`, `CueEngine::is_skipped`). It is passed over as if absent (QLab 5, manual p. 128); armed, the flag does nothing.
-- A trigger (Start cue, hotkey, OSC, continue) on it starts nothing: no run, no `pre-waiting`, no warning, no chain budget; its own continue never fires. A run it already had (disarmed since) keeps rule 1: such a trigger is its second trigger (paused: it resumes). Load of it does nothing (an auto-load passes over it).
+- A trigger (Start cue, hotkey, OSC, continue) on it starts nothing: no run, no `pre-waiting`, no warning; its own continue never fires. A run it already had (disarmed since) keeps rule 1: such a trigger is its second trigger (paused: it resumes). Load of it does nothing (an auto-load passes over it).
 - A continue starts the next sibling that is there (`next_sibling`); with none, nothing. A chain `chain_end` walks the cues that are there; the playhead goes to the next position that is there at that level (a skipped group with its children), else up a level, else past the end.
 - The playhead may rest on a skipped cue (navigation, the first cue on open or after Reset All, a cue disarmed while standing by). A GO there starts nothing: `go_on` moves the playhead to `first_present` of its path (further along its level, else after the group around it, outwards) and starts nothing; the next GO starts that cue. With no cue left it is `GoIgnored { no_cue }` (measured in QLab 5.6.5; skill `qlab-behaviour` Q295).
   - That holds in every state of the cue: one still playing or paused from before it was disarmed takes no second trigger and no resume from that GO (Q760).
@@ -102,6 +102,8 @@ A cue is skipped when it is disarmed (`is_armed`, an Arm/Disarm cue's change in 
 - Double-GO: a GO less than `min_go_interval` after the previous accepted GO (samples, any list) is ignored; exactly at the interval is accepted; ignored GOs do not restart it; 0 = off; if `now` is earlier than the last accepted GO (clock restart) the GO is accepted. Read at each GO. Panic does not touch it. A start of the list by its own trigger counts too, for GOs on that list alone (`timing.md`).
 - Protection report: an accepted GO with the interval above 0 emits `GoProtection { active: true }` and keeps its end in `go_protection_ends()` and `next_wake()` (the control loop wakes for it; `next_deadline()` stays the cues' own); the first call whose horizon reaches it emits `active: false` (once, last in the call). An ignored GO neither starts nor extends it.
 - `Input::GoFrom { list, cue }` moves the playhead to `cue` and GOes as one input; a cue not a position of the list warns `NotInList` and does nothing. A GO that double-GO refuses leaves the playhead where it was.
+- Every playhead change has a number (`playhead_changed`, `head_rev`, over all lists; `Action::PlayheadChanged.rev`), a GO and a move to the cue it stands on too.
+  - `heads_put_since` says what a call did to each playhead, whatever cues it went through. `Playhead.gone` keeps which cues the last 256 GOs were for, each with its number, auditions marked; `head_seen` answers a GO on what somebody saw by it. `EngineConfig::with_heads_from` starts the count above any earlier engine's. A new site that moves a playhead goes through `playhead_changed`, and one that GOes through `note_go`.
 
 ## Playhead (PB-05, CL-06)
 - Each list has a playhead: the standing-by cue, or `None` past the end or for an empty list. A new list stands on its first cue. `PlayheadChanged` reports every move, including the initial one.

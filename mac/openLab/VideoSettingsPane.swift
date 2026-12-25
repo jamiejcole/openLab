@@ -201,6 +201,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     }
 
     var cols: [Col] { Self.columns(of: section) }
+    /// Greys what another computer's show does not allow.
+    private let remoteLock = RemoteLock()
 
     init(store: WorkspaceStore, section: Section = .outputs) {
         self.store = store
@@ -223,6 +225,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
                 }
                 renderSoon()
             })
+        subs.append(store.rightsChanged.sink { [weak self] _ in self?.renderSoon() })
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.fitColumns() } }
@@ -590,6 +593,15 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// in too. That field is drawn again with what was typed and the caret where it was (unless
     /// its row is gone); nothing typed is committed by the redraw.
     func render(forced: Bool = false) {
+        remoteLock.lift(store)
+        defer {
+            let theirs: [[NSControl]] = [
+                monitorButtons, displayPopups, layoutPopups, guideChecks, [displaysButton],
+            ]
+            remoteLock.put(
+                store, over: view, theirs: theirs.flatMap { $0 }, open: editButtons, whole: section == .devices)
+            for handle in handles { handle.isEnabled = store.model != nil && store.editRefusal == nil }
+        }
         let rows = rows()
         let list = store.videoOutputs.displays
         let enabled = store.model != nil
@@ -1049,11 +1061,12 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     @objc private func layoutPicked(_ sender: NSMenuItem) {
         guard let pick = sender.representedObject as? LayoutPick else { return }
         let typed = endTyping()
-        guard let row = shown?.first(where: { $0.id == pick.route }), let display = row.display,
-            pick.part != row.partial
-        else { return }
-        commit(row.id, after: typed) { [store] in
-            await store.setRouteDisplay(row.id, display: display, partial: pick.part)
+        commit(pick.route, after: typed) { [self] in
+            // Read as its turn comes: a display chosen just before is kept.
+            guard let row = rows().first(where: { $0.id == pick.route }), let display = row.display,
+                pick.part != row.partial
+            else { return .success(OkBody()) }
+            return await store.setRouteDisplay(row.id, display: display, partial: pick.part)
         }
     }
 
@@ -1483,9 +1496,15 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     @objc private func displayChosen(_ sender: NSPopUpButton) {
         let display = sender.selectedItem?.representedObject as? String
         let typed = endTyping()
-        guard let row = row(of: sender) else { return }
-        guard display != row.display else { return }
-        commit(row.id, after: typed) { [store] in await store.setRouteDisplay(row.id, display: display) }
+        guard let id = row(of: sender)?.id else { return }
+        commit(id, after: typed) { [self] in
+            // Compared as its turn comes: another display and the first again must end on the first. The
+            // same one chosen again keeps its layout.
+            guard let row = rows().first(where: { $0.id == id }), display != row.display else {
+                return .success(OkBody())
+            }
+            return await store.setRouteDisplay(id, display: display)
+        }
     }
 
     /// Shows or hides the route's guides: a view aid, kept by the engine while the workspace is

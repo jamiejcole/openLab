@@ -205,6 +205,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         window.center()
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$videoOutputs.sink { [weak self] _ in self?.renderSoon() })
+        subs.append(store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.lockForRights() } })
         for scroll in [canvasScroll, warping.scroll] {
             scroll.contentView.postsFrameChangedNotifications = true
             NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
@@ -584,6 +585,20 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// This stage's entry in the engine's `video_outputs`: its grids and their shade.
     private var gridEntry: StageEntry? { store.videoOutputs.stage(stageID) }
 
+    /// Greys what another computer's show does not allow.
+    private let remoteLock = RemoteLock()
+
+    /// The rights in another computer's show, or the link to it, changed: what is typed when it locks is dropped,
+    /// as it could not be sent.
+    private func lockForRights() {
+        if store.editRefusal != nil, let field = (window?.firstResponder as? NSTextView)?.delegate as? NSTextField {
+            field.abortEditing()
+        }
+        messageLabel.stringValue = ""
+        drawn = nil
+        render()
+    }
+
     private func renderSoon() {
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.render() } }
     }
@@ -651,6 +666,12 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             mask: raw["mask"]?.stringValue, maskProblem: gridEntry?.maskProblem,
             blendsOff: gridEntry?.gridBlendsOff ?? false)
         guard state != drawn else { return }
+        remoteLock.lift(store)
+        defer {
+            // The mask is a file there; the grids and guides are drawn on its displays.
+            let theirs = [loadMaskButton, clearMaskButton, guidesCheck, gridOptionsButton] + gridChecks
+            remoteLock.put(store, over: window?.contentView, theirs: theirs, open: [scalePopup, tabControl])
+        }
         let regionsChanged =
             drawn?.regions.map(\.placing) != state.regions.map(\.placing) || drawn?.routes != state.routes
         let sizeChanged = drawn?.width != width || drawn?.height != height
@@ -1087,6 +1108,9 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// reason (shown now, or on its way from the engine) is not cleared by the click's edit.
     func edit(after typed: Bool = false, _ body: @escaping @MainActor () async -> Result<OkBody, EngineError>) {
         if !typed { messageLabel.stringValue = "" }
+        if let code = store.editRefusal {
+            return refuse(EngineError.engine(code: code, message: "").detailText)
+        }
         let previous = editing
         editing = Task { [weak self] in
             await previous?.value

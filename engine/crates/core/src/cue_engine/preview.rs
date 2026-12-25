@@ -25,6 +25,16 @@ pub const PREVIEW_RUN_BASE: u64 = 1 << 63;
 /// How long a stopped preview fades out, so the operator's headphones do not click.
 pub const PREVIEW_STOP_FADE_SECONDS: f64 = 0.05;
 
+/// Whether a cue of this kind is heard or seen in a preview, by itself and in its group's alike. A
+/// Network or MIDI cue is not: its preview is a message sent out, which nothing takes back, so only
+/// the operator sends it, cue by cue.
+fn plays(kind: &CueKind) -> bool {
+    matches!(
+        kind,
+        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. }
+    )
+}
+
 /// A cue being previewed.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Preview {
@@ -63,8 +73,8 @@ pub(super) struct PanickedPreview {
 }
 
 impl CueEngine {
-    /// Whether the cue is being previewed now (a group: while any audio cue its preview started
-    /// is still being previewed).
+    /// Whether the cue is being previewed now (a group: while any cue its preview started is
+    /// still being previewed).
     pub fn is_previewing(&self, cue: CueId) -> bool {
         self.own_preview(cue)
             || self.awake().is_some_and(|a| a.own_preview(cue))
@@ -117,14 +127,14 @@ impl CueEngine {
         all
     }
 
-    /// The voice id of the cue's preview on the show's outputs, if it is being previewed (an audio
-    /// cue).
+    /// The voice id of the cue's preview on the show's outputs, if it is being previewed (none
+    /// for a group).
     pub fn preview_run(&self, cue: CueId) -> Option<RunId> {
         self.previews.get(&cue).map(|p| p.run)
     }
 
-    /// Plays `cue` from its start, now. An audio cue plays itself; a group plays every armed
-    /// audio cue inside it at once (QLab check V1). A disarmed cue is refused (check V2),
+    /// Plays `cue` from its start, now. A cue that [`plays`] plays itself; a group plays every armed
+    /// one inside it at once, whatever its mode (QLab check V1). A disarmed cue is refused (check V2),
     /// a cue with problems is refused as for any start, and one that is already being previewed
     /// is left alone.
     pub(super) fn preview(&mut self, cue: CueId, route: Route, cx: &mut Ctx) {
@@ -179,8 +189,8 @@ impl CueEngine {
                 };
                 return cx.out.extend(route.send(action));
             }
-            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => false,
             CueKind::Group { .. } => true,
+            kind if plays(kind) => false,
             _ => return cx.warn(ignored(PreviewIgnoredReason::NotAudio)),
         };
         if self.is_previewing(cue) {
@@ -221,15 +231,15 @@ impl CueEngine {
         });
     }
 
-    /// The audio cues a preview of `group` plays: every armed one inside it, at any depth,
+    /// The cues a preview of `group` plays: every armed one inside it, at any depth,
     /// leaving out what is inside a disarmed group (the show would not start it either).
     /// Iterative, so nesting depth cannot overflow the stack.
     ///
     /// A preview is named by its id from here on (`PreviewStart`, the host's media lookup,
     /// `sync_previews`), and an id names the first cue that has it. With duplicate ids (a load
-    /// error no command can make) an audio cue whose id names another cue first (the
-    /// group itself, a Start cue, another audio cue) is left out, so the engine never previews
-    /// an id as audio that the workspace resolves to something else.
+    /// error no command can make) a cue whose id names another cue first (the group itself,
+    /// a Start cue, another cue that plays) is left out, so the engine never previews an id
+    /// that the workspace resolves to something else.
     fn previewable_children(&self, group: &Cue, ws: &Workspace) -> Vec<CueId> {
         let duplicates = self.problems.tree().has_duplicates();
         let named = |child: &Cue| {
@@ -248,9 +258,9 @@ impl CueEngine {
             if !self.is_armed(child) {
                 continue;
             }
-            match child.kind {
-                CueKind::Audio { .. } | CueKind::Video { .. } if named(child) => out.push(child.id),
+            match &child.kind {
                 CueKind::Group { .. } => stack.push(child.children().iter()),
+                kind if plays(kind) && named(child) => out.push(child.id),
                 _ => {}
             }
         }
@@ -295,7 +305,7 @@ impl CueEngine {
         run
     }
 
-    /// Ends the cue's preview (all of them for `None`; for a group, every audio cue its preview
+    /// Ends the cue's preview (all of them for `None`; for a group, every cue its preview
     /// plays): fading out briefly, or at once when `hard` or paused (a paused voice is silent).
     /// The preview is over as of now; the fade is the mixer's. One already fading out in a panic
     /// ends so too, or with the panic if that is sooner.
@@ -405,7 +415,7 @@ impl CueEngine {
         self.preview_gone(cue, at, cx);
     }
 
-    /// `cue`'s preview has ended: a group preview it was part of ends with its last audio cue.
+    /// `cue`'s preview has ended: a group preview it was part of ends with the last cue it plays.
     fn preview_gone(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
         let mut ended = Vec::new();
         for (group, children) in &mut self.group_previews {
@@ -683,8 +693,8 @@ impl CueEngine {
         found.is_some()
     }
 
-    /// Stops previews of cues that are gone from the workspace or are no longer audio cues, and
-    /// group previews whose group is gone or no longer a group (with the audio cues they play).
+    /// Stops previews of cues that are gone from the workspace or no longer play, and
+    /// group previews whose group is gone or no longer a group (with the cues they play).
     pub(super) fn sync_previews(&mut self, cx: &mut Ctx) {
         let ws = cx.ws;
         let groups: Vec<CueId> = (self.group_previews.keys())
@@ -696,18 +706,11 @@ impl CueEngine {
             .collect();
         let gone: Vec<CueId> = (self.previews.keys())
             .copied()
-            .filter(|cue| {
-                !ws.find_cue(*cue).is_some_and(|c| {
-                    matches!(
-                        c.kind,
-                        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. }
-                    )
-                })
-            })
+            .filter(|cue| !ws.find_cue(*cue).is_some_and(|c| plays(&c.kind)))
             .collect();
         for group in groups {
             self.stop_previews(Some(group), true, cx);
-            // A group whose audio cues had all ended or moved on still goes.
+            // A group whose cues had all ended or moved on still goes.
             if self.group_previews.remove(&group).is_some() {
                 cx.out.push(Action::PreviewChanged {
                     cue: group,

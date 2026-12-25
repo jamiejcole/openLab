@@ -23,6 +23,8 @@ pub mod cues;
 pub mod effects;
 pub mod fade_path;
 pub mod geometry;
+#[cfg(test)]
+mod go_rule_tests;
 pub mod instance;
 pub mod levels;
 pub mod lists;

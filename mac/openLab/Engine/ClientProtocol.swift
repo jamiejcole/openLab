@@ -58,6 +58,12 @@ enum TransportAction: Hashable, Sendable, Codable {
     case preview(cue: ModelID, audition: Bool = false)
     case stopPreview(cue: ModelID?)
     case goFrom(list: ModelID, cue: ModelID, audition: Bool = false)
+    /// GO on the cue the operator saw standing by (nil: none) since the playhead change `rev`, which other
+    /// people may have changed since: that cue starts, or nothing does if a GO was for it since
+    /// (`already_started`) or that cannot be told (`go_outdated`). `pending`: how many of the transport actions
+    /// and cue hotkeys sent this workspace just before are not answered yet, or not shown: the GO is for what
+    /// those left standing by.
+    case goSeen(list: ModelID, cue: ModelID?, rev: UInt64, pending: UInt32 = 0, audition: Bool = false)
     case stopAll
     case hardStopAll
     case panicCue(cue: ModelID)
@@ -90,7 +96,7 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// would play on. (A resume, a seek or a key let go finds nothing left to act on.)
     var starts: Bool {
         switch self {
-        case .go, .goFrom, .start, .startList, .preview: return true
+        case .go, .goFrom, .goSeen, .start, .startList, .preview: return true
         case .batch(let actions): return actions.contains(where: \.starts)
         case .panic, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber, .playheadNext,
             .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop, .pause, .resume,
@@ -134,6 +140,10 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
         case .goFrom(let l, let c, let a): return ("go_from", auditioned([("list", l), ("cue", c)], a))
+        case .goSeen(let l, let c, let r, let p, let a):
+            var f: Fields = [("list", l), ("cue", c), ("rev", r)]
+            if p > 0 { f.append(("pending", p)) }
+            return ("go_seen", auditioned(f, a))
         case .stopAll: return ("stop_all", [])
         case .hardStopAll: return ("hard_stop_all", [])
         case .panicCue(let c): return ("panic_cue", [("cue", c)])
@@ -177,6 +187,11 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "preview": self = .preview(cue: try cue(), audition: try audition())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
         case "go_from": self = .goFrom(list: try list(), cue: try cue(), audition: try audition())
+        case "go_seen":
+            self = .goSeen(
+                list: try list(), cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
+                rev: try c.decode(UInt64.self, forKey: "rev"),
+                pending: try c.decodeIfPresent(UInt32.self, forKey: "pending") ?? 0, audition: try audition())
         case "stop_all": self = .stopAll
         case "hard_stop_all": self = .hardStopAll
         case "panic_cue": self = .panicCue(cue: try cue())
@@ -233,7 +248,7 @@ struct Standby: Hashable, Sendable, Codable {
     /// The most lists one may name (Rust: `MAX_STANDBY_LISTS`); more and the show is not opened.
     static let maxLists = 4096
 
-    var playheads: [PlayheadEntry]
+    var playheads: [StandbyHead]
     /// The list a console's GO acts on.
     var activeList: ModelID?
     /// When the engine that is gone was last heard from (UTC, ms since 1970): the operator is told which
@@ -243,6 +258,23 @@ struct Standby: Hashable, Sendable, Codable {
         case playheads
         case activeList = "active_list"
         case lastHeardMs = "last_heard_ms"
+    }
+}
+
+/// Where a list stood (`Standby`).
+struct StandbyHead: Hashable, Sendable, Codable {
+    let list: ModelID
+    /// Nil: past the list's last cue.
+    let cue: ModelID?
+    enum CodingKeys: String, CodingKey { case list, cue }
+}
+
+extension StandbyHead {
+    /// `cue` is written as null when there is none, as the engine writes it.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(list, forKey: .list)
+        try c.encode(cue, forKey: .cue)
     }
 }
 
@@ -397,20 +429,39 @@ enum Request: Hashable, Sendable, Codable {
     /// How long the sequence that starts at `cue` lasts (its auto-continue and auto-follow chain),
     /// for the Load to Time slider.
     case sequenceSpan(cue: ModelID)
+    /// NET-06: the media files in a remote show's folder that a cue of `kind` ("audio" or "video") plays
+    /// (`ResultData.showFiles`). Refused for a show of this computer.
+    case listShowFiles(kind: String)
+    /// NET-06: the piece from byte `from` of the small picture of a remote show's Video cue's file
+    /// (`ResultData.cueStill`); `have`: the picture that is here already. Refused for a show of this computer.
+    case cueStill(cue: ModelID, have: String?, from: UInt32)
     /// NET-06: who may join the workspace from another computer (`ResultData.collaboration`).
     case collaboration
     /// Shares the workspace with other computers, or stops; kept on this machine, not in the show file.
     case setSharing(on: Bool)
-    /// What the computer `key` may do in shows shared here; Edit and Control need View. App-scope.
-    case setGuestRights(key: String, rights: CollabRights)
+    /// Changes what the computer `key` may do in shows shared here, only the rights named; Edit and Control need
+    /// View. App-scope.
+    case setGuestRights(key: String, rights: RightsChange)
     /// Forgets the computer `key`: it needs a new code to join again. App-scope.
     case forgetGuest(key: String)
+    /// Whether a new computer with the right code waits until it is let in (`answerGuest`). App-scope.
+    case setAskFirst(on: Bool)
+    /// Lets the computer `key`, one of `CollaborationState.asking`, in with `rights`; nil turns it away. App-scope.
+    case answerGuest(key: String, rights: CollabRights?)
+    /// The cues selected in the window in front, for the others on a shared show: at most `mostSelected`.
+    case setSelection(cues: [ModelID])
+    /// Gives up the `joinShow` sent with the id `join`: it is answered `cancelled`. App-scope.
+    case cancelJoin(join: UInt64)
     /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
-    /// which. `code`: that computer's join code, needed the first time only. App-scope.
-    case joinShow(address: String, code: String? = nil, workspace: ModelID? = nil)
+    /// which. `code`: that computer's join code, needed the first time only. `found`: the tag of the entry of
+    /// `findShows` it was chosen by. App-scope.
+    case joinShow(address: String, code: String? = nil, workspace: ModelID? = nil, found: String? = nil)
     /// The computers whose shows this one has joined (`ResultData.hosts`). App-scope.
     case listHosts
     case forgetHost(key: String)
+    /// The shows other computers announce on the local network (`ResultData.foundShows`), which the engine
+    /// looks for as long as this is asked every second or so. App-scope.
+    case findShows
     #if DEBUG
         /// Test support only: an engine built with test-support on its virtual device
         /// (docs/protocol.md "Test support"). `advance` moves a stepped engine's device time by
@@ -569,17 +620,32 @@ enum Request: Hashable, Sendable, Codable {
         case .setGridBlends(let stage, let blends):
             return ("set_grid_blends", [("stage", stage), ("blends", blends)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
+        case .listShowFiles(let kind): return ("list_show_files", [("kind", kind)])
+        case .cueStill(let cue, let have, let from):
+            f.append(("cue", cue))
+            opt(&f, "have", have)
+            f.append(("from", from))
+            return ("cue_still", f)
         case .collaboration: return ("collaboration", [])
         case .setSharing(let on): return ("set_sharing", [("on", on)])
         case .setGuestRights(let key, let rights): return ("set_guest_rights", [("key", key), ("rights", rights)])
         case .forgetGuest(let key): return ("forget_guest", [("key", key)])
-        case .joinShow(let address, let code, let workspace):
+        case .setAskFirst(let on): return ("set_ask_first", [("on", on)])
+        case .answerGuest(let key, let rights):
+            f.append(("key", key))
+            opt(&f, "rights", rights)
+            return ("answer_guest", f)
+        case .setSelection(let cues): return ("set_selection", [("cues", cues)])
+        case .cancelJoin(let join): return ("cancel_join", [("join", join)])
+        case .joinShow(let address, let code, let workspace, let found):
             f.append(("address", address))
             opt(&f, "code", code)
             opt(&f, "workspace", workspace)
+            opt(&f, "found", found)
             return ("join_show", f)
         case .listHosts: return ("list_hosts", [])
         case .forgetHost(let key): return ("forget_host", [("key", key)])
+        case .findShows: return ("find_shows", [])
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
             case .loseDevice(let device):
@@ -748,18 +814,33 @@ enum Request: Hashable, Sendable, Codable {
             self = .setGridBlends(
                 stage: try c.decode(ModelID.self, forKey: "stage"), blends: try c.decode(Bool.self, forKey: "blends"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
+        case "list_show_files": self = .listShowFiles(kind: try c.decode(String.self, forKey: "kind"))
+        case "cue_still":
+            self = .cueStill(
+                cue: try c.decode(ModelID.self, forKey: "cue"),
+                have: try c.decodeIfPresent(String.self, forKey: "have"),
+                from: try c.decode(UInt32.self, forKey: "from"))
         case "collaboration": self = .collaboration
         case "set_sharing": self = .setSharing(on: try c.decode(Bool.self, forKey: "on"))
         case "set_guest_rights":
             self = .setGuestRights(
                 key: try c.decode(String.self, forKey: "key"),
-                rights: try c.decode(CollabRights.self, forKey: "rights"))
+                rights: try c.decode(RightsChange.self, forKey: "rights"))
         case "forget_guest": self = .forgetGuest(key: try c.decode(String.self, forKey: "key"))
+        case "set_ask_first": self = .setAskFirst(on: try c.decode(Bool.self, forKey: "on"))
+        case "answer_guest":
+            self = .answerGuest(
+                key: try c.decode(String.self, forKey: "key"),
+                rights: try c.decodeIfPresent(CollabRights.self, forKey: "rights"))
+        case "set_selection": self = .setSelection(cues: try c.decode([ModelID].self, forKey: "cues"))
+        case "cancel_join": self = .cancelJoin(join: try c.decode(UInt64.self, forKey: "join"))
         case "join_show":
             self = .joinShow(
                 address: try c.decode(String.self, forKey: "address"),
                 code: try c.decodeIfPresent(String.self, forKey: "code"),
-                workspace: try c.decodeIfPresent(ModelID.self, forKey: "workspace"))
+                workspace: try c.decodeIfPresent(ModelID.self, forKey: "workspace"),
+                found: try c.decodeIfPresent(String.self, forKey: "found"))
+        case "find_shows": self = .findShows
         case "list_hosts": self = .listHosts
         case "forget_host": self = .forgetHost(key: try c.decode(String.self, forKey: "key"))
         #if DEBUG
@@ -909,6 +990,16 @@ struct HotkeyModifiers: Hashable, Sendable, Codable {
     /// Option.
     var alt = false
     var command = false
+}
+
+extension HotkeyModifiers {
+    /// Those of a show-file hotkey.
+    init(of hotkey: JSONValue) {
+        let m = hotkey["modifiers"]
+        self.init(
+            shift: m?["shift"] == .bool(true), control: m?["control"] == .bool(true),
+            alt: m?["alt"] == .bool(true), command: m?["command"] == .bool(true))
+    }
 }
 
 enum ClientMessage: Hashable, Sendable, Codable {

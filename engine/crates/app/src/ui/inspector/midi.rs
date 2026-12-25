@@ -198,10 +198,8 @@ fn patch_popup(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             }
         }),
         Chose::Settings => {
-            if !view.refuses_settings() {
-                view.win.settings_open = true;
-                view.win.settings_page = Page::MidiOutputs;
-            }
+            view.win.settings_open = true;
+            view.win.settings_page = Page::MidiOutputs;
         }
         Chose::New(device) => new_patch(view, chosen, &patches, device),
     }

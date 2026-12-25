@@ -188,7 +188,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 /// A new patch on the system's input (QLab's first patch reads it too), named distinctly.
 fn add(view: &mut View<'_>, patches: &[InputPatch]) {
     let mut patch = inputs::new_patch(InputDevice::None, patches);
-    patch.device = InputDevice::System;
+    // Which input another computer reads is chosen there.
+    if !view.doc.is_remote() {
+        patch.device = InputDevice::System;
+    }
     let index = patches.len();
     set(view, Command::AddInputPatch { index, patch });
 }
@@ -279,6 +282,7 @@ fn row(
     let shown = title(&patch.device);
     let name = words::row_field(words::COL_INPUT_DEVICE, at);
     let mut chosen = None;
+    super::off_elsewhere(ui, view);
     let (response, _) = controls::popup(ui, &shown, Some(DEVICE), Size::Regular, false, |ui| {
         for choice in &choices {
             let on = *choice == patch.device;

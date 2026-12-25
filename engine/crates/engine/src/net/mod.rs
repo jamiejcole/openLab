@@ -20,10 +20,12 @@ mod stopping;
 mod token;
 mod ws;
 
+pub(crate) use osc::access_changed;
 pub use osc::{
     HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
     Members, OscConfig, OscListenerStats, OscPorts, OscServer, OscState, TAP_QUEUE, WorkspacePorts,
 };
+pub(crate) use osc_mirror::access_in_force;
 pub use relaunch::{AppProcess, ProcessNameFn, Relaunch, RelaunchFn};
 pub use stopping::Stopping;
 pub use token::{constant_time_eq, generate_token};
@@ -46,6 +48,15 @@ pub(crate) fn describe(message: &openlab_core::protocol::ClientMessage) -> Strin
         text.push_str(&name);
     }
     text
+}
+
+/// A transport action over OSC as the show log tells of it: what it is, and which workspace it was for.
+pub(crate) fn osc_trigger(
+    message: &openlab_core::protocol::ClientMessage,
+    workspace: &str,
+    doc: openlab_core::protocol::DocId,
+) -> String {
+    format!("{}, workspace {workspace:?} (doc {doc})", describe(message))
 }
 
 /// Why the server could not start.
