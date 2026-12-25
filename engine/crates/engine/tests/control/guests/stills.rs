@@ -132,8 +132,8 @@ struct Pictures {
     files: tempfile::TempDir,
 }
 
-/// Video cues 1, 2 and so on with these files, each holding its own name; `-` is a cue with none.
-/// The last cue is a Memo.
+/// Video cues 1, 2 and so on with these files, each holding its own name; `-` is a cue with none,
+/// and `blank.png` holds what gives no picture. The last cue is a Memo.
 fn pictures(names: &[&str]) -> Pictures {
     let files = tempfile::tempdir().unwrap();
     let mut cues: Vec<Cue> = (1..)
@@ -141,7 +141,8 @@ fn pictures(names: &[&str]) -> Pictures {
         .map(|(n, name)| {
             let path = files.path().join(name);
             if *name != "gone.png" && *name != "-" {
-                std::fs::write(&path, name).unwrap();
+                let held = if *name == "blank.png" { "?" } else { name };
+                std::fs::write(&path, held).unwrap();
             }
             video(n, (*name != "-").then_some(path.as_path()))
         })
@@ -288,12 +289,12 @@ fn what_has_no_picture_is_refused_and_no_process_starts() {
     assert_eq!(p.whole(&mut g, 99, None), Err(ErrorCode::NotFound));
     assert!(p.studio.made().is_empty());
     // One that turns out to give none is known then.
-    let mut p = pictures(&["?.png"]);
+    let mut p = pictures(&["blank.png"]);
     let mut g = p.view(1);
     for _ in 0..3 {
         assert_eq!(p.whole(&mut g, 1, None), Err(ErrorCode::Unsupported));
     }
-    assert_eq!(p.studio.made(), ["?.png"]);
+    assert_eq!(p.studio.made(), ["blank.png"]);
 }
 
 /// Another file under the same name is another picture, also in the middle of being sent, and
@@ -707,7 +708,7 @@ fn no_process_starts_for_a_file_on_a_stalled_disk() {
 /// less often.
 #[test]
 fn a_file_that_gave_no_picture_is_tried_again_later() {
-    let mut p = pictures(&["?.png"]);
+    let mut p = pictures(&["blank.png"]);
     let mut g = p.view(1);
     let none = Err(ErrorCode::Unsupported);
     assert_eq!(p.whole(&mut g, 1, None), none);
@@ -717,7 +718,7 @@ fn a_file_that_gave_no_picture_is_tried_again_later() {
         assert_eq!(p.studio.made().len(), made);
     }
     // The same file to the catalog, readable now.
-    std::fs::write(p.files.path().join("?.png"), "a").unwrap();
+    std::fs::write(p.files.path().join("blank.png"), "a").unwrap();
     p.r.wait(120_000);
     assert_eq!(p.whole(&mut g, 1, None).unwrap().unwrap().1, b'a');
 }
