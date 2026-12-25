@@ -34,9 +34,9 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout
 use super::hub::{Tap, TapSlot};
 use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
-use crate::control::ahead::{CALLED_OFF, CalledOff, StopCounts, called_off};
+use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
 use crate::control::hush::stops_all;
-use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
+use crate::control::{Inbox, OscJudged, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::diag::health::Throttle;
 use crate::osc::{
     Asking, DocShow, HeavyQueries, Here, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput,
@@ -1672,12 +1672,17 @@ impl Actor {
                 self.held = Some(message);
             }
             ServerMessage::Result { id, outcome } => {
+                let denied = matches!(&outcome, Outcome::Error(why) if why.message == NOT_ALLOWED);
                 if let Some(Some((peer, doc, asked))) = self.inflight.remove(&id)
                     && let Outcome::Error(why) = &outcome
                 {
                     let stopped =
                         why.code == ErrorCode::CommandRefused && why.message == CALLED_OFF;
-                    self.tell_refused(peer, doc, &asked, stopped);
+                    if denied {
+                        self.tell_denied(peer, doc, &asked);
+                    } else {
+                        self.tell_refused(peer, doc, &asked, stopped);
+                    }
                 }
                 self.overrides_waiting.retain(|w| w.0 != id);
                 let held = self.held.take();
@@ -2222,7 +2227,13 @@ impl Actor {
             out: Arc::clone(&self.hushed_here),
         };
         for (doc, stops) in stops {
-            let _ = self.post(Inbox::OscHush { doc, id, stops });
+            let judged = self.judged(peer, doc);
+            let _ = self.post(Inbox::OscHush {
+                doc,
+                id,
+                stops,
+                judged,
+            });
         }
         Some(hushed)
     }
@@ -2451,6 +2462,17 @@ impl Actor {
         }
     }
 
+    /// What `peer`'s rights in `doc` are, and by which table, for the control loop to judge a stop by.
+    fn judged(&self, peer: Peer, doc: DocId) -> Option<Box<OscJudged>> {
+        let mirror = (self.docs.iter())
+            .find(|d| d.doc == doc)
+            .and_then(|d| d.mirror.as_ref())?;
+        Some(Box::new(OscJudged {
+            access: mirror.access().clone(),
+            rights: self.osc.rights_of(doc, peer, &MirrorShow(mirror)),
+        }))
+    }
+
     /// Says now and then how many messages were not carried out, for a stop that came after them.
     fn log_called_off(&mut self) {
         self.listener.inputs_dropped += 1;
@@ -2477,6 +2499,18 @@ impl Actor {
         };
         let why = stopped.then_some(CALLED_OFF);
         let replies = self.osc.refused(peer, now, show, asked, why);
+        self.send_replies(peer, &replies);
+    }
+
+    /// As [`Self::tell_refused`], for a peer that may not send it any more.
+    fn tell_denied(&mut self, peer: Peer, doc: DocId, asked: &Asking) {
+        let now = self.now();
+        let shows = shows(&self.docs);
+        let docs = doc_shows(&shows);
+        let Some(show) = docs.into_iter().find(|d| d.doc == doc) else {
+            return;
+        };
+        let replies = self.osc.denied(peer, now, show, asked);
         self.send_replies(peer, &replies);
     }
 
@@ -2758,7 +2792,9 @@ impl Actor {
             OscInput::Transport(action) => called_off(action, false) == Some(CalledOff::Refused),
             input => matches!(input, OscInput::Here(_)),
         };
-        let asked = (may_fail && self.answered).then_some((peer, doc, asked));
+        let stops = matches!(&input, OscInput::Transport(action) if stops_all(action));
+        let judged = stops.then(|| self.judged(peer, doc)).flatten();
+        let asked = ((may_fail || stops) && self.answered).then_some((peer, doc, asked));
         self.inflight.insert(id, asked);
         let ip = match peer {
             Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
@@ -2821,6 +2857,7 @@ impl Actor {
         let sent = self.post(Inbox::Osc {
             doc,
             message,
+            judged,
             reply: self.reply_tx.clone(),
         });
         if sent.is_err() {
@@ -2990,7 +3027,7 @@ fn update_message(workspace: &str, update: &Update) -> OscMessage {
 /// Whether moving from the table `old` to `new` can take something away from a session: a row
 /// was removed or has other rights, or the No Passcode rights changed. Only adding rows keeps
 /// sessions, so that adding a passcode mid-show does not make every UDP console connect again.
-fn access_changed(old: &OscAccess, new: &OscAccess) -> bool {
+pub(crate) fn access_changed(old: &OscAccess, new: &OscAccess) -> bool {
     old.no_passcode != new.no_passcode
         || old.passcodes.iter().any(|row| !new.passcodes.contains(row))
 }

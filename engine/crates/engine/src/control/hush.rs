@@ -122,11 +122,22 @@ impl Control {
                 let stops = self.cx_of(*doc)?.osc_stops(of);
                 (*doc, line.new_cover()?, stops, here(of))
             }
-            Inbox::OscHush { doc, id, stops: of } => {
+            Inbox::OscHush {
+                doc,
+                id,
+                stops: of,
+                judged,
+            } => {
+                let may = self.osc_may_stop(*doc, judged.as_deref());
                 let cx = self.cx_of(*doc)?;
+                // Its sender may not any more, or it only fills the field that waits for an address.
+                if !may || cx.doc.osc_capture.is_some() {
+                    return None;
+                }
                 let stops = of.iter().flat_map(|stop| cx.osc_stops(stop)).collect();
-                let number = of.iter().map(here).find(|asked| *asked == Asked::Number);
-                (*doc, Until::Osc(*id), stops, number.unwrap_or(Asked::Id))
+                // By number, whatever it names: it is judged once the edits in line are made, and
+                // they may take its sender's rights away.
+                (*doc, Until::Osc(*id), stops, Asked::Number)
             }
             _ => return None,
         };

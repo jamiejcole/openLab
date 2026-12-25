@@ -367,6 +367,7 @@ fn run(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> Ran {
         let over_osc = |message| {
             let reply = reply.clone();
             let osc = Inbox::Osc {
+                judged: None,
                 doc,
                 message,
                 reply,

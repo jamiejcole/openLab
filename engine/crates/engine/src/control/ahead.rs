@@ -25,10 +25,13 @@ use super::guests::{GuestMail, ShowStop};
 use super::hush::{Hushed, stops_all};
 use super::midi::MidiNews;
 use super::voices::{Cover, Hush, Until};
-use super::{Control, Flow, Inbox};
+use super::{Control, Flow, Inbox, OscJudged};
 
 /// What the sender of a start that is called off is told, and the log.
 pub(crate) const CALLED_OFF: &str = "it was still waiting when it was stopped";
+
+/// What the OSC side is told of a stop of everything whose sender may not stop the show any more.
+pub(crate) const NOT_ALLOWED: &str = "its sender may not do this over OSC any more";
 
 /// The docs a stop of everything stopped, and whether it was a Reset All.
 pub(crate) type Stopped = Vec<(DocId, bool)>;
@@ -346,6 +349,13 @@ impl Control {
         Some(at)
     }
 
+    /// Whether the sender of a stop over OSC may stop what plays in `doc` as that show is now.
+    pub(super) fn osc_may_stop(&self, doc: DocId, judged: Option<&OscJudged>) -> bool {
+        let of = self.docs.iter().find(|d| d.id == doc);
+        of.zip(judged)
+            .is_none_or(|(d, judged)| judged.may_stop(&d.model.ws().settings))
+    }
+
     /// The docs `msg` stops everything in; none: it is no such stop, or not allowed.
     fn stops_everything(&self, msg: &Inbox) -> Stopped {
         let of = |doc: Option<DocId>, message: &ClientMessage| match (message, doc) {
@@ -364,7 +374,12 @@ impl Control {
         };
         match msg {
             Inbox::Conn { doc, message, .. } => of(*doc, message),
-            Inbox::Osc { doc, message, .. } => of(Some(*doc), message),
+            Inbox::Osc {
+                doc,
+                message,
+                judged,
+                ..
+            } if self.osc_may_stop(*doc, judged.as_deref()) => of(Some(*doc), message),
             Inbox::Client { message, .. } => of(self.doc_ids().first().copied(), message),
             Inbox::BesideRemote { message, .. } => match message {
                 ClientMessage::Panic { .. } => of(None, message),

@@ -34,7 +34,7 @@ fn osc_result(
         }),
     }
 }
-use super::ahead::{CALLED_OFF, CalledOff};
+use super::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED};
 use super::inbox::reply;
 use super::voices::Until;
 use super::watch::WatchAnswer;
@@ -183,8 +183,15 @@ impl Control {
             Inbox::Osc {
                 doc,
                 message,
+                judged,
                 reply: to,
             } => {
+                if let ClientMessage::Transport { id, .. } = &message
+                    && !self.osc_may_stop(doc, judged.as_deref())
+                {
+                    fail(&to, *id, ErrorCode::CommandRefused, NOT_ALLOWED);
+                    return Flow::Continue;
+                }
                 self.eng.by_console = true;
                 let flow = self.client(Addr::Doc(Some(doc)), message, &to);
                 self.eng.by_console = false;

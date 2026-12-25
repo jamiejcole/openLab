@@ -706,12 +706,35 @@ impl Osc {
         (asked, path): &Asking,
         why: Option<&str>,
     ) -> Vec<OscMessage> {
+        self.stats.rejected += 1;
+        let reply = why.map_or_else(Reply::error, Reply::error_for);
+        self.late_reply(peer, now, doc, (asked, path), &reply)
+    }
+
+    /// The answer to a message of `peer`'s for `doc` it may not send any more.
+    pub fn denied(
+        &mut self,
+        peer: Peer,
+        now: Duration,
+        doc: DocShow<'_>,
+        (asked, path): &Asking,
+    ) -> Vec<OscMessage> {
+        self.stats.denied += 1;
+        self.late_reply(peer, now, doc, (asked, path), &Reply::denied())
+    }
+
+    fn late_reply(
+        &mut self,
+        peer: Peer,
+        now: Duration,
+        doc: DocShow<'_>,
+        (asked, path): (&str, &str),
+        reply: &Reply,
+    ) -> Vec<OscMessage> {
         let mut out = Outcome::default();
         self.call_reply_bytes = 0;
-        self.stats.rejected += 1;
         let ask = self.doc_asked(peer, now, (doc.doc, doc.show), asked, path);
-        let reply = why.map_or_else(Reply::error, Reply::error_for);
-        self.push_reply(&ask, &reply, &mut out);
+        self.push_reply(&ask, reply, &mut out);
         out.replies
     }
 
@@ -842,7 +865,7 @@ impl Osc {
 
     /// What `peer` may do in `doc`: the rights `/connect` gave it there, else the No Passcode
     /// rights.
-    fn rights_of(&self, doc: DocId, peer: Peer, show: &dyn OscShow) -> OscRights {
+    pub fn rights_of(&self, doc: DocId, peer: Peer, show: &dyn OscShow) -> OscRights {
         self.docs
             .get(&doc)
             .and_then(|s| s.rights(peer))

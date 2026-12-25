@@ -20,10 +20,12 @@ mod stopping;
 mod token;
 mod ws;
 
+pub(crate) use osc::access_changed;
 pub use osc::{
     HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
     Members, OscConfig, OscListenerStats, OscPorts, OscServer, OscState, TAP_QUEUE, WorkspacePorts,
 };
+pub(crate) use osc_mirror::access_in_force;
 pub use relaunch::{AppProcess, ProcessNameFn, Relaunch, RelaunchFn};
 pub use stopping::Stopping;
 pub use token::{constant_time_eq, generate_token};

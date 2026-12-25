@@ -41,6 +41,22 @@ pub enum UpdateId {
     Root,
 }
 
+/// The passcode table peers are judged by.
+pub(crate) fn access_in_force(settings: &openlab_core::WorkspaceSettings) -> &OscAccess {
+    // OSC access off (Workspace Settings, OSC): every peer is judged by a table that grants
+    // nothing, so every message is `denied`, and sessions made under the real table end when
+    // the copy sees the table change.
+    static NO_ACCESS: OscAccess = OscAccess {
+        no_passcode: OscRights::NONE,
+        passcodes: Vec::new(),
+    };
+    if settings.osc_enabled {
+        &settings.osc_access
+    } else {
+        &NO_ACCESS
+    }
+}
+
 /// What changed, for the update messages (NET-05): QLab 5's three kinds, as captured.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Update {
@@ -142,18 +158,7 @@ impl Mirror {
 
     /// The passcode table.
     pub fn access(&self) -> &OscAccess {
-        // OSC access off (Workspace Settings, OSC): every peer is judged by a table that grants
-        // nothing, so every message is `denied`, and sessions made under the real table end when
-        // the copy sees the table change.
-        static NO_ACCESS: OscAccess = OscAccess {
-            no_passcode: OscRights::NONE,
-            passcodes: Vec::new(),
-        };
-        if self.workspace.settings.osc_enabled {
-            &self.workspace.settings.osc_access
-        } else {
-            &NO_ACCESS
-        }
+        access_in_force(&self.workspace.settings)
     }
 
     /// The address of its own the workspace gave `action`.

@@ -6702,6 +6702,124 @@ async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_
     assert_eq!(actions(3), [TransportAction::Panic, start(2)]);
 }
 
+/// Cue 1 plays a file. The app makes `last`, the last of a burst of edits of a big show, and is told that
+/// it is done while the OSC side still follows the ones before it.
+async fn behind_edits(last: ClientMessage) -> RealLoop {
+    const MANY: std::ops::Range<u128> = 1000..4000;
+    let file = show::wav(&show::dc(480_000, 0.5));
+    let mut ws = test_workspace();
+    let mut sound = show::audio(1, &file, 2);
+    sound.number = Some("1".into());
+    let mut other = cue(2, CueKind::Wait { duration: 600.0 });
+    other.number = Some("2".into());
+    let many = MANY.map(|n| cue(n, CueKind::Wait { duration: 1.0 }));
+    ws.cue_lists[0].cues = [sound, other].into_iter().chain(many).collect();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    guard("cue 1", async {
+        while real.snapshot().await.cue_states.is_empty() {
+            let action = TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            };
+            let id = RequestId(5);
+            real.call(ClientMessage::Transport { id, action }).await;
+        }
+    })
+    .await;
+    let (reply, _) = openlab_engine::control::reply_channel();
+    for n in 0..6 {
+        let command = openlab_core::Command::BatchSet {
+            ids: MANY.map(id).collect(),
+            property: openlab_core::CueProperty::Name {
+                value: format!("n{n}"),
+            },
+        };
+        let message = ClientMessage::Command {
+            id: RequestId(8),
+            command: Box::new(command),
+            coalesce: None,
+        };
+        let (doc, reply) = (Some(DOC), reply.clone());
+        real.inbox
+            .send(Inbox::Conn {
+                doc,
+                message,
+                reply,
+            })
+            .unwrap();
+    }
+    real.call(last).await;
+    real
+}
+
+fn command(command: openlab_core::Command) -> ClientMessage {
+    ClientMessage::Command {
+        id: RequestId(8),
+        command: Box::new(command),
+        coalesce: None,
+    }
+}
+
+/// OSC is off, or the rights without a passcode are gone, and the app was told so: from then on no stop
+/// over OSC stops anything or silences it, however far behind the OSC side is. Its sender is told.
+#[tokio::test]
+async fn a_stop_is_refused_once_its_senders_rights_are_gone() {
+    use openlab_core::{Command, OscRights, OscRightsTarget, WorkspaceSetting};
+    let off = Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::OscEnabled { value: false },
+    };
+    let no_rights = Command::SetOscRights {
+        target: OscRightsTarget::NoPasscode,
+        rights: OscRights::NONE,
+    };
+    for last in [off, no_rights] {
+        for stop in ["/cue/1/stop", "/hardStop"] {
+            let real = behind_edits(command(last.clone())).await;
+            real.send(msg(stop, vec![])).await;
+            let told = real.recv_at(&format!("/reply{stop}")).await;
+            assert_eq!(body(&told)["status"], "denied", "{stop}");
+            assert_eq!(runs(&real).await.0, [id(1)], "{last:?} {stop}");
+            real.stop();
+        }
+    }
+}
+
+/// The rights change, but the sender still may stop: the stop comes, once, before what was sent after it.
+#[tokio::test]
+async fn a_stop_its_sender_may_still_send_comes_once_after_the_rights_changed() {
+    use openlab_core::{Command, OscRights, OscRightsTarget};
+    let rights = OscRights {
+        edit: false,
+        ..OscRights::ALL
+    };
+    for stop in ["/cue/1/stop", "/hardStop"] {
+        let real = behind_edits(command(Command::SetOscRights {
+            target: OscRightsTarget::NoPasscode,
+            rights,
+        }))
+        .await;
+        real.send(msg(stop, vec![])).await;
+        real.send(msg("/cue/2/start", vec![])).await;
+        assert_eq!(runs(&real).await.0, [id(2)], "{stop}");
+        real.stop();
+    }
+}
+
+/// A stop that only fills the field that waits for an address silences nothing.
+#[tokio::test]
+async fn a_stop_that_osc_capture_takes_while_it_waits_stops_nothing() {
+    let real = behind_edits(ClientMessage::Request {
+        id: RequestId(7),
+        request: Request::SetOscCapture { on: true },
+    })
+    .await;
+    real.send(msg("/cue/1/stop", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(1)]);
+    real.stop();
+}
+
 /// The same with the real control loop: the app's Esc comes while a GO over OSC waits behind edits.
 #[tokio::test]
 async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
@@ -6723,6 +6841,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
         coalesce: None,
     };
     let go = Inbox::Osc {
+        judged: None,
         doc: DOC,
         message: transport(TransportAction::Go {
             list: list_id(),

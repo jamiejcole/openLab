@@ -46,6 +46,30 @@ impl Drop for OscLogTicket {
     }
 }
 
+/// The rights the OSC side judged the sender of a stop by. Its copy of the show follows the edits and can
+/// be far behind them, so the control loop judges again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OscJudged {
+    /// The passcode table in force.
+    pub access: openlab_core::OscAccess,
+    /// The sender's rights by it.
+    pub rights: openlab_core::OscRights,
+}
+
+impl OscJudged {
+    /// Whether the sender may still stop what plays under `settings`. A change that ends the sessions
+    /// leaves it the rights of a peer without a passcode.
+    pub(super) fn may_stop(&self, settings: &openlab_core::WorkspaceSettings) -> bool {
+        let access = crate::net::access_in_force(settings);
+        let rights = if crate::net::access_changed(&self.access, access) {
+            access.no_passcode
+        } else {
+            self.rights
+        };
+        rights.allows(openlab_core::OscRight::Control)
+    }
+}
+
 /// Everything that wakes the control thread besides its timers.
 #[derive(Debug)]
 pub enum Inbox {
@@ -72,6 +96,8 @@ pub enum Inbox {
     Osc {
         doc: super::DocId,
         message: ClientMessage,
+        /// For a stop of everything: refused where its sender may not stop the show any more.
+        judged: Option<Box<OscJudged>>,
         reply: ReplyTx,
     },
     /// A message over OSC for the active list of `doc` or the cue at its playhead, worked out in its
@@ -85,11 +111,13 @@ pub enum Inbox {
         reply: ReplyTx,
     },
     /// Stops of cues that wait at the OSC listener, for the sake of what sounds: heard as this arrives,
-    /// and nothing else. An [`Inbox::OscHushOver`] with this `id` follows them.
+    /// and nothing else; not at all if their sender may not stop them any more. An
+    /// [`Inbox::OscHushOver`] with this `id` follows them.
     OscHush {
         doc: super::DocId,
         id: openlab_core::protocol::RequestId,
         stops: Vec<crate::osc::Here>,
+        judged: Option<Box<OscJudged>>,
     },
     /// The messages of an [`Inbox::OscHush`] were sent on, or dropped.
     OscHushOver {

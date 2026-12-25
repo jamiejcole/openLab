@@ -1035,6 +1035,7 @@ fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
         })
         .unwrap();
     let osc = |n: u128| Inbox::Osc {
+        judged: None,
         doc,
         message: ClientMessage::Transport {
             id: RequestId(n as u64),
