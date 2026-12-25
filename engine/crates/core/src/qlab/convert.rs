@@ -1571,7 +1571,7 @@ impl Converter<'_, '_> {
         found: FoundEffects<'_>,
     ) {
         if !found.entries.is_empty() {
-            let names = effect_names(ar, &found.entries);
+            let names = effect_names(ar, &found);
             let detail = format!("{what} were not kept: {names}.");
             self.note(common, QlabNoteKind::Effects, detail);
         }
@@ -2278,6 +2278,8 @@ const MAX_EFFECT_VALUES: usize = 64;
 #[derive(Default)]
 struct FoundEffects<'a> {
     entries: Vec<Value<'a>>,
+    /// Entries past those held: they are only counted.
+    more: usize,
     /// Something there is damaged or not a list, or there is too much to look through.
     unread: bool,
 }
@@ -2287,13 +2289,25 @@ impl<'a> FoundEffects<'a> {
         match entries {
             Ok(Some(entries)) => Self {
                 entries,
+                more: 0,
                 unread: false,
             },
             Ok(None) | Err(_) => Self {
                 entries: Vec::new(),
+                more: 0,
                 unread: true,
             },
         }
+    }
+}
+
+impl<'a> FoundEffects<'a> {
+    /// Takes the entries of one more list, holding no more than a note names: many buses of a
+    /// file may point at one long list.
+    fn hold(&mut self, entries: &[Value<'a>]) {
+        let room = MAX_EFFECTS_NAMED.saturating_sub(self.entries.len());
+        self.entries.extend(entries.iter().take(room));
+        self.more = self.more.saturating_add(entries.len().saturating_sub(room));
     }
 }
 
@@ -2348,7 +2362,7 @@ fn bus_effects<'a>(ar: &Archive<'a>, value: Option<Value<'a>>) -> FoundEffects<'
             }
         }));
         found.unread |= one.unread;
-        found.entries.extend(one.entries);
+        found.hold(&one.entries);
     }
     found
 }
@@ -2377,7 +2391,8 @@ fn shown(text: &str) -> String {
 
 /// The effects in `entries` as a note lists them, in order. How many are not named is said: those
 /// past the most a note names, and all once the work an import may do for names is spent.
-fn effect_names(ar: &Archive<'_>, entries: &[Value<'_>]) -> String {
+fn effect_names(ar: &Archive<'_>, found: &FoundEffects<'_>) -> String {
+    let entries = &found.entries;
     let mut names = Vec::new();
     for entry in entries.iter().take(MAX_EFFECTS_NAMED) {
         names.push(
@@ -2388,7 +2403,7 @@ fn effect_names(ar: &Archive<'_>, entries: &[Value<'_>]) -> String {
             },
         );
     }
-    let left = entries.len() - names.len();
+    let left = entries.len() - names.len() + found.more;
     match (names.is_empty(), left) {
         (_, 0) => names.join(", "),
         (true, _) => format!("{left}, not named here"),
@@ -3009,5 +3024,15 @@ mod tests {
             Some("f5".into())
         );
         assert_eq!(hotkey(Some(0.0), none), None);
+    }
+
+    #[test]
+    fn effects_past_those_a_note_names_are_counted_and_not_held() {
+        let mut found = FoundEffects::default();
+        for _ in 0..1000 {
+            found.hold(&[Value::Int(1); 1000]);
+        }
+        assert_eq!(found.entries.len(), MAX_EFFECTS_NAMED);
+        assert_eq!(found.more, 1_000_000 - MAX_EFFECTS_NAMED);
     }
 }

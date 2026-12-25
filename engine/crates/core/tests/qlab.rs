@@ -2701,3 +2701,33 @@ fn names_in_notes_on_effects_have_no_characters_that_hide_or_turn_text() {
         ]
     );
 }
+
+#[test]
+fn effects_of_many_buses_that_share_a_list_are_all_counted() {
+    let mut top = Archive::new();
+    let name = top.string("Echo");
+    let effect = top.object("MadeUp", &[("x", name)]);
+    let effects = top.array(&vec![effect; 100]);
+    let bus = top.object("MadeUpBus", &[("effects", effects)]);
+    let buses = top.array(&vec![bus; 50]);
+    let (id, name) = (top.string("P"), top.string("Main"));
+    let fields = [
+        ("uniqueID", id),
+        ("name", name),
+        ("cueOutputEffects", buses),
+    ];
+    let patch = top.object("AudioOutputPatch", &fields);
+    let patches = top.array(&[patch]);
+    let audio = top.dict_str(&[("audioOutputPatches", patches)]);
+    let settings = top.dict_str(&[("Audio", audio)]);
+    let mut a = Archive::new();
+    let cues = vec![qcue(&mut a, "AudioCue", "audio", &[])];
+    let lists = vec![("Main", cues)];
+    let file = qlab_file("buses", top, Some(settings), a, lists);
+    let import = read(&file).unwrap();
+    let notes = &import.report.notes;
+    assert!(
+        (notes.iter()).any(|n| n.detail.ends_with("“Echo” and 4992 not named here.")),
+        "{notes:?}"
+    );
+}
