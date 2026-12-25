@@ -240,7 +240,11 @@ impl DocCx<'_> {
                 false => now,
             };
             queue.extend(in_turns(self.execute(&actions, now)));
-            self.silence_with(silences, now);
+            // One that waits is not carried out yet.
+            if self.doc.model.engine().stops_of_all() == 0 {
+                self.silence_with(silences, now);
+            }
+            self.stops_over(now);
         }
         if !rest.is_empty() {
             self.carry(rest);

@@ -553,7 +553,8 @@ fn two_lists_that_start_each_other() {
 
 /// A GO on another list while that round goes on waits its turn: until then its playhead and what
 /// stands by are as before, and it starts its cue as soon as the round is cut, with no sound asked for
-/// late. A Stop All or a Panic instead acts at once and takes the round and the GO with it.
+/// late. A Stop All or a Panic instead takes the GO with it, and the round once that is cut; nothing of
+/// either is heard.
 #[test]
 fn a_go_in_the_middle_of_a_round_waits_and_a_stop_does_not() {
     let third = CueListId(Uuid::from_u128(952));
@@ -586,8 +587,9 @@ fn a_go_in_the_middle_of_a_round_waits_and_a_stop_does_not() {
             continue;
         };
         s.transport(stop.clone());
+        s.run(3 * BLOCK);
         assert!(!s.control().is_behind(), "{stop:?}");
-        s.run(800);
+        assert_eq!(playhead(&s, third), Some(id(31)), "{stop:?}");
         assert!(s.control().is_idle(), "{stop:?}");
         assert_eq!(first_nonzero(&s.channel(1)), None, "{stop:?}");
         go_on(&mut s, third);
@@ -703,6 +705,243 @@ fn a_list_started_by_a_go_that_a_panic_cuts_has_moved_once() {
         go_on(&mut s, effects());
         states(&s, &[(12, RUNS), (13, IDLE)]);
     }
+}
+
+/// The show for a GO that takes many calls: Main starts Effects, disarms its 14 and starts sound 2, does
+/// long work, and starts sound 3. In Effects cue 11, a group of two sounds, follows on to 12. Sound 31, in
+/// the third list, plays already on the first output, and all else on the second.
+fn long_go(panic: f64) -> OfflineShow {
+    let big = Some(id(900));
+    let mut main = vec![
+        then(at(1, "start", effects()), AC),
+        then(aimed(4, "disarm", id(14)), AC),
+        then(audio(2, &tone(0.1), 1), AC),
+    ];
+    for n in 0..12 {
+        main.push(then(cue(500 + 2 * n, CueKind::Pause { target: big }), AC));
+        main.push(then(cue(501 + 2 * n, CueKind::Start { target: big }), AC));
+    }
+    main.push(audio(3, &tone(0.2), 1));
+    let sounds = vec![audio(111, &tone(0.05), 1), audio(112, &tone(0.05), 1)];
+    let follows = then(group(11, GroupMode::Timeline, sounds), AF);
+    let sound = |n| audio(n, &tone(0.2), 1);
+    let mut ws = with(main, vec![follows, sound(12), sound(13), sound(14)]);
+    ws.settings.panic_duration = panic;
+    let children = (0..2_500).map(|n| long(10_000 + n)).collect();
+    let third = CueListId(Uuid::from_u128(952));
+    let rest = vec![
+        group(900, GroupMode::Timeline, children),
+        audio(31, &wav(&dc(200_000, LEVEL)), 0),
+    ];
+    ws.cue_lists.push(new_list(third, "Third", "T", rest));
+    let mut s = show(ws);
+    start(&mut s, 900);
+    start(&mut s, 31);
+    s.run(1600);
+    s
+}
+
+/// What stops everything in the middle of a GO, at each of its calls: what sounds goes silent at once and
+/// nothing the GO still starts is heard, and the show is then as if the GO had been done before the stop.
+/// What starts after it is heard.
+#[test]
+fn a_stop_of_everything_in_the_middle_of_a_go_does_what_it_does_after_it() {
+    let after = |s: &mut OfflineShow| {
+        s.run(3_000);
+        let engine = s.control().engine();
+        assert!(!engine.has_active_cues());
+        let mut cues: Vec<_> = engine.cue_states().collect();
+        cues.sort_unstable_by_key(|c| c.0);
+        let ws = s.control().workspace();
+        let armed: Vec<bool> = ws.cues().map(|c| c.armed).collect();
+        let heads: Vec<_> = (ws.cue_lists.iter()).map(|l| playhead(s, l.id)).collect();
+        (cues, armed, heads, s.control().live_voices())
+    };
+    for (stop, panic) in [
+        (TransportAction::StopAll, 0.0),
+        (TransportAction::HardStopAll, 0.0),
+        (TransportAction::ResetAll, 0.0),
+        (TransportAction::Panic, 0.1),
+    ] {
+        let mut plain = None;
+        for calls in 0.. {
+            let what = format!("{stop:?} of {panic} s after {calls} calls");
+            let mut s = long_go(panic);
+            go(&mut s);
+            for _ in 0..calls {
+                s.render_only(BLOCK);
+                s.control_mut().tick();
+            }
+            let cut = s.control().is_behind();
+            let before = s.channel(0).len();
+            s.transport(stop.clone());
+            let done = after(&mut s);
+            if cut {
+                assert_eq!(first_nonzero(&s.channel(1)), None, "{what}");
+            }
+            let silent = before + 2 * BLOCK as usize + (panic * 8_000.0) as usize;
+            assert_eq!(first_nonzero(&s.channel(0)[silent..]), None, "{what}");
+            go_on(&mut s, effects());
+            let next = if stop == TransportAction::ResetAll {
+                11
+            } else {
+                13
+            };
+            assert_eq!(state(&s, next), RUNS, "{what}");
+            near(heard(&mut s).1, if next == 11 { 0.1 } else { 0.2 });
+            if !cut {
+                assert!(calls > 3, "{what}");
+                plain = Some(done);
+                break;
+            }
+            // The last is the one with nothing to cut.
+            let same = plain.get_or_insert_with(|| {
+                let mut s = long_go(panic);
+                go(&mut s);
+                while s.control().is_behind() {
+                    s.render_only(BLOCK);
+                    s.control_mut().tick();
+                }
+                s.transport(stop.clone());
+                after(&mut s)
+            });
+            assert_eq!(done, *same, "{what}");
+        }
+        assert!(plain.is_some());
+    }
+}
+
+/// A group that follows on, started by a GO that a Panic cuts, has not ended: its list stays on it while the
+/// Panic fades, and the group stopped then leaves nothing sounding.
+#[test]
+fn a_group_in_a_go_that_a_panic_cuts_has_not_ended() {
+    for stops in [false, true] {
+        let mut s = long_go(1.0);
+        go(&mut s);
+        s.render_only(BLOCK);
+        s.control_mut().tick();
+        assert!(s.control().is_behind());
+        s.transport(TransportAction::Panic);
+        s.run(8 * BLOCK);
+        assert!(!s.control().is_behind());
+        states(&s, &[(12, IDLE)]);
+        assert_eq!(playhead(&s, effects()), Some(id(13)));
+        if stops {
+            s.transport(TransportAction::Stop {
+                cue: id(11),
+                fade_out: None,
+            });
+            s.run(BLOCK);
+            states(&s, &[(11, IDLE), (111, IDLE), (112, IDLE)]);
+        }
+        s.run(16_000);
+        states(&s, &[(11, IDLE), (12, IDLE)]);
+        assert_eq!(first_nonzero(&s.channel(1)), None, "{stops}");
+        assert_eq!(s.control().live_voices(), 0);
+        go_on(&mut s, effects());
+        near(heard(&mut s).1, 0.2);
+    }
+}
+
+/// Quitting in the middle of a GO silences all at once, and no voice is left that no cue owns.
+#[test]
+fn quitting_in_the_middle_of_a_go_stops_it() {
+    let mut s = long_go(1.0);
+    go(&mut s);
+    assert!(s.control().is_behind());
+    let before = s.channel(0).len() + 2 * BLOCK as usize;
+    s.control_mut().shutdown();
+    s.run(16 * BLOCK);
+    assert!(!s.control().engine().has_active_cues());
+    assert_eq!(first_nonzero(&s.channel(0)[before..]), None);
+    assert_eq!(first_nonzero(&s.channel(1)), None);
+    assert_eq!(s.control().live_voices(), 0);
+    assert_eq!(logged(&s, "engine fault"), 0);
+}
+
+/// Nothing leaves what starts unheard: however many stops of everything come one on another, with nothing
+/// to stop, in the middle of a GO or with a cue's stop among them, what starts after them sounds.
+#[test]
+fn what_starts_after_any_stops_of_everything_is_heard() {
+    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    for goes in [false, true] {
+        let mut s = long_go(0.2);
+        for stops in [
+            vec![Panic],
+            vec![StopAll, StopAll, StopAll, StopAll],
+            vec![Panic, HardStopAll, Panic, Panic, Panic],
+            vec![ResetAll, TransportAction::HardStop { cue: id(31) }, StopAll],
+        ] {
+            if goes {
+                start(&mut s, 900);
+                go(&mut s);
+                assert!(s.control().is_behind());
+            }
+            for stop in &stops {
+                s.transport(stop.clone());
+            }
+            // One that waits behind them is after them too.
+            start(&mut s, 31);
+            near(heard(&mut s).0, LEVEL);
+            s.transport(HardStopAll);
+            s.transport(ResetAll);
+            s.run(4 * BLOCK);
+        }
+    }
+}
+
+/// A stop of one cue in the middle of a GO is heard at once and has its turn after the GO: Stop, Hard Stop,
+/// Reset, a panic of it. What the GO starts beside it is heard. One taken out of the group that was stopped
+/// before the stop had its turn does not play on unheard.
+#[test]
+fn a_stop_of_a_cue_in_the_middle_of_a_go_is_heard_at_once() {
+    let (it, fade_out) = (id(31), None);
+    for stop in [
+        TransportAction::Stop { cue: it, fade_out },
+        TransportAction::HardStop { cue: it },
+        TransportAction::Reset { cue: it },
+        TransportAction::PanicCue { cue: it },
+        TransportAction::Batch {
+            actions: vec![TransportAction::HardStop { cue: it }],
+        },
+    ] {
+        let mut s = long_go(0.0);
+        go(&mut s);
+        let before = s.channel(0).len();
+        s.transport(stop.clone());
+        s.render_only(4 * BLOCK);
+        assert!(s.control().is_behind());
+        let silent = before + 2 * BLOCK as usize;
+        assert_eq!(first_nonzero(&s.channel(0)[silent..]), None, "{stop:?}");
+        s.run(8 * BLOCK);
+        states(&s, &[(31, IDLE), (2, RUNS), (3, RUNS)]);
+        near(heard(&mut s).1, 0.4);
+        start(&mut s, 31);
+        near(heard(&mut s).0, LEVEL);
+    }
+    let mut s = long_go(0.0);
+    let third = CueListId(Uuid::from_u128(952));
+    let holds = group(40, GroupMode::Timeline, vec![audio(41, &tone(LEVEL), 0)]);
+    let at = Position {
+        list: third,
+        parent: None,
+        index: 0,
+    };
+    ok(
+        &mut s,
+        Command::AddCue {
+            at: at.clone(),
+            cue: holds,
+            auto_number: false,
+        },
+    );
+    start(&mut s, 41);
+    s.run(8 * BLOCK);
+    go(&mut s);
+    s.transport(TransportAction::HardStop { cue: id(40) });
+    ok(&mut s, Command::ReparentCue { id: id(41), to: at });
+    s.run(16 * BLOCK);
+    states(&s, &[(41, IDLE)]);
 }
 
 /// What one GO does falls on one sample though the work takes many calls while the device plays on: the

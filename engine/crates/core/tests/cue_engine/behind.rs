@@ -359,7 +359,7 @@ fn three_commands_end_as_they_do_with_nothing_waiting() {
 }
 
 /// A GO that does one thing after another that outlasts a stop, with sounds and acts on others between.
-fn show_of_acts(shape: usize, panic: f64, lists: bool) -> Workspace {
+fn show_of_acts(shape: usize, panic: f64) -> Workspace {
     let on = |c: Cue| timed(c, 0.0, 0.0, ContinueMode::AutoContinue);
     let target = Some(id(SOUND));
     let message = || CueKind::Network {
@@ -371,7 +371,7 @@ fn show_of_acts(shape: usize, panic: f64, lists: bool) -> Workspace {
     let start_list = || CueKind::Start {
         target: Some(two().as_target()),
     };
-    let mut acts = vec![
+    let acts = vec![
         sound(100),
         cue(101, message()),
         cue(102, start_list()),
@@ -393,8 +393,6 @@ fn show_of_acts(shape: usize, panic: f64, lists: bool) -> Workspace {
     let mut ws = show(panic);
     ws.cue_lists[1].cues.insert(0, memo(150));
     ws.cue_lists[1].cues.insert(1, sound(151));
-    // A list that an audition starts is dropped with it, its playhead where it was.
-    acts.retain(|c| lists || !matches!(c.id, x if x == id(102) || x == id(107)));
     let first = match shape {
         // One after another in the list.
         0 => acts.into_iter().map(on).collect(),
@@ -409,6 +407,13 @@ fn show_of_acts(shape: usize, panic: f64, lists: bool) -> Workspace {
             let silent = |c: &Cue| !matches!(c.kind, CueKind::Audio { .. });
             let children = acts.into_iter().filter(silent).collect();
             vec![cue(99, CueKind::Group { mode, children })]
+        }
+        // A group of sounds that follows into them: it has not ended.
+        3 => {
+            let group = cue(99, group(vec![sound(120), sound(121)]));
+            let mut all = vec![timed(group, 0.0, 0.0, ContinueMode::AutoFollow)];
+            all.extend(acts.into_iter().map(on));
+            all
         }
         // Through a Start of the first of them, each a group's pre-wait and a sound's continue away.
         _ => {
@@ -447,11 +452,11 @@ fn a_moment_cut_anywhere_has_done_all_that_lasts_once() {
         Input::Go { list: list() },
         Input::AuditionGo { list: list() },
     );
-    for n in 0..16 {
-        let (shape, go) = (n % 4, if n % 8 < 4 { &go } else { &audition });
-        let lookahead = if n < 8 { 0 } else { 20 };
+    for n in 0..20 {
+        let (shape, go) = (n % 5, if n % 10 < 5 { &go } else { &audition });
+        let lookahead = if n < 10 { 0 } else { 20 };
         for (stop, panic) in &stops {
-            let ws = show_of_acts(shape, *panic, matches!(go, Input::Go { .. }));
+            let ws = show_of_acts(shape, *panic);
             let mut engine = CueEngine::new(EngineConfig::new(RATE, lookahead, 1).unwrap());
             engine.set_edit_cross_check(false);
             let mut done = Side {
@@ -476,20 +481,15 @@ fn a_moment_cut_anywhere_has_done_all_that_lasts_once() {
                 cuts += 1;
                 let mut it = cut.clone();
                 let told = it.engine.handle(&it.ws, stop.clone(), 11);
-                let begun = |out: &[Action]| {
-                    let begins = |a: &&Action| match a {
-                        Action::Audition { action, .. } => {
-                            matches!(**action, Action::StartVoice { .. })
-                        }
-                        a => matches!(a, Action::StartVoice { .. }),
-                    };
-                    out.iter().filter(begins).count()
-                };
-                assert_eq!(begun(&told), 0, "{shape} {stop:?} slice {cuts}");
                 it.take(told);
                 while it.engine.is_behind() {
                     let out = it.engine.handle(&it.ws, Input::Tick, 11);
-                    assert_eq!(begun(&out), 0, "{shape} {stop:?} slice {cuts}");
+                    // What begins is stopped with it.
+                    let (starts, stops) = (voices(&out, true), voices(&out, false));
+                    assert!(
+                        starts.is_subset(&stops),
+                        "{shape} {stop:?} slice {cuts}: {starts:?} {stops:?}"
+                    );
                     it.take(out);
                 }
                 let what = format!("{shape} {go:?} {stop:?} slice {cuts}");
@@ -507,4 +507,19 @@ fn a_moment_cut_anywhere_has_done_all_that_lasts_once() {
         }
     }
     assert!(cuts > 100, "{cuts}");
+}
+
+/// The runs whose voices begin in `out`, or are stopped in it.
+fn voices(out: &[Action], begin: bool) -> std::collections::BTreeSet<RunId> {
+    let run = |a: &Action| match a {
+        Action::StartVoice { run, .. } if begin => Some(*run),
+        Action::StopVoice { run, .. } if !begin => Some(*run),
+        _ => None,
+    };
+    (out.iter())
+        .filter_map(|a| match a {
+            Action::Audition { action, .. } => run(action),
+            a => run(a),
+        })
+        .collect()
 }

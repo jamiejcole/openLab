@@ -4503,18 +4503,21 @@ fn stopped_and_deleted(
                     _ => Input::ResetAll,
                 };
                 show.handle(input.clone(), now);
-                let sounding = show.sounding(now + lookahead);
-                prop_assert!(sounding.is_empty(), "{:?} after {:?}", sounding, input);
-                // Nor by a deadline of before it, however long it is left.
+                // Once it has had its turn; until then the binary keeps all that sounds silent.
                 let mut alone = show.left_alone(now);
+                let sounding = alone.sounding(now + lookahead);
+                let pause = matches!(input, Input::PauseAll);
+                prop_assert!(sounding.is_empty(), "{:?} after {:?}", sounding, input);
+                prop_assert!(alone.engine.stops_of_all() == 0 && !alone.engine.stop_waits());
+                let told = alone.did.len();
+                // Nor by a deadline of before it, however long it is left.
                 alone.handle(Input::Tick, now + 5000);
                 let alone = alone.left_alone(now + 5000);
                 // What was asked for before a pause stands paused.
-                let pause = matches!(input, Input::PauseAll);
                 let begun = if pause {
                     alone.sounding(now + lookahead).into_values().collect()
                 } else {
-                    alone.begun_since(show.did.len())
+                    alone.begun_since(told)
                 };
                 prop_assert!(begun.is_empty(), "{:?} begin after {:?}", begun, input);
                 // A cue that acts and waited (a GoTo, a Disarm) does, and is over.
@@ -4523,9 +4526,6 @@ fn stopped_and_deleted(
             }
         }
         if let Some(cue) = one {
-            // One whose voice has not been told of yet is stopped with its moment.
-            let sounding = show.sounding(now + lookahead);
-            prop_assert!(!sounding.values().any(|c| *c == cue), "{} sounds", cue);
             // What waited before it may start the cue on its way to the stop's place, not past it.
             let mut covered = Vec::new();
             let there = show.ws.find_cue(cue).map(std::slice::from_ref);

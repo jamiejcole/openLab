@@ -210,28 +210,20 @@ pub struct CueEngine {
     todo: Option<Input>,
     /// What the moment has done so far, not handed out yet.
     held: Vec<Action>,
-    /// What moments have done to voices that begin and that a stop still to have its turn covers.
-    kept: Vec<Action>,
-    /// Their runs; what the stops that wait cover; and whether one has had its turn since `kept` was gone
-    /// through.
-    kept_runs: BTreeSet<RunId>,
-    covered: queue::Covers,
-    uncovered: bool,
-    /// How voices have been silenced ahead of the turn of the stop that does it.
-    hushed: BTreeMap<RunId, Vec<Action>>,
-    /// The engine as those stops leave it, while nothing else has happened.
-    ahead: Option<Box<CueEngine>>,
-    /// Runs are set aside while a stop of everything acts (`queue.rs`, `stop_show`).
-    sparing: bool,
+    /// How much of what waits has a stop in it; whether what is under way or held has; the stops of
+    /// everything not handed out yet; the moment under way is of one; the last call ended with one.
+    stops_waiting: usize,
+    stop_under_way: bool,
+    stops_of_all: usize,
+    /// How many of them are worked out and not handed out yet.
+    stops_over: usize,
+    stops_all: bool,
+    stopped_all: bool,
     /// The last call handed out what a moment did.
     worked_out: bool,
     /// The deadline the last tick went through, and when.
     gone_through: Option<(SampleTime, SampleTime)>,
     how: queue::How,
-    /// A stop comes right after what is worked on: the GOs auditions ask for wait for it.
-    stop_comes: bool,
-    /// The input is a stop of everything that has acted already.
-    again: bool,
     /// The edits playlist marks have still to follow.
     marks_edit: Option<playlist_mark::MarksEdit>,
     /// The cues the moment has reported a change of so far.
@@ -374,18 +366,15 @@ impl CueEngine {
             with_auditions: false,
             todo: None,
             held: Vec::new(),
-            kept: Vec::new(),
-            sparing: false,
-            kept_runs: BTreeSet::new(),
-            covered: queue::Covers::default(),
-            uncovered: false,
-            hushed: BTreeMap::new(),
-            ahead: None,
+            stops_waiting: 0,
+            stop_under_way: false,
+            stops_of_all: 0,
+            stops_over: 0,
+            stops_all: false,
+            stopped_all: false,
             worked_out: false,
             gone_through: None,
             how: queue::How::Moment,
-            again: false,
-            stop_comes: false,
             marks_edit: None,
             reported: BTreeSet::new(),
             guest_input: false,
@@ -449,7 +438,6 @@ impl CueEngine {
     /// cross-check (debug builds) only counts any other miss.
     pub fn model_changed(&mut self) {
         self.model_dirty = true;
-        self.ahead = None;
         self.mark_problems_dirty();
         if let Some(auditions) = self.awake_mut() {
             auditions.model_changed();
@@ -466,7 +454,6 @@ impl CueEngine {
     /// missed `model_changed`. Equal to `model_changed` in every observable way (property-tested).
     pub fn model_changed_cues(&mut self, footprint: &crate::changes::Footprint) {
         self.model_dirty = true;
-        self.ahead = None;
         self.mark_problems_changed(footprint);
         if let Some(auditions) = self.awake_mut() {
             auditions.model_changed_cues(footprint);

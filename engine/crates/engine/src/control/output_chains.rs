@@ -599,6 +599,11 @@ impl DocCx<'_> {
     }
 }
 
+/// [`silences`], of a stop that waited.
+pub(super) fn silences_after(action: &openlab_core::protocol::TransportAction) -> Option<bool> {
+    super::transport::transport_input(action.clone()).and_then(|input| silences(&input))
+}
+
 /// Whether `input` leaves nothing ringing: `Some(true)` for one that may do it with a fade.
 pub(super) fn silences(input: &Input) -> Option<bool> {
     match input {

@@ -126,10 +126,10 @@ fn lists_that_start_each_other_are_cut() {
 }
 
 /// A Start auditioned whose pre-wait ends in the very call that stops everything: its GO, which
-/// waits for the end of the auditions' part of the call, is dropped. The loss of a device has its turn
-/// behind it.
+/// waits for the end of the auditions' part of the call, is made, and what it starts is stopped with the
+/// rest.
 #[test]
-fn an_auditioned_start_of_a_list_that_waits_its_turn_is_dropped_by_whatever_stops_everything() {
+fn an_auditioned_start_of_a_list_due_with_a_stop_of_everything_is_stopped_with_it() {
     let mut waiting = start_at(10, two().as_target());
     waiting.pre_wait = 1.0;
     let ws = with_second(vec![waiting], vec![wait(20, 9.0), wait(21, 9.0)]);
@@ -144,10 +144,10 @@ fn an_auditioned_start_of_a_list_that_waits_its_turn_is_dropped_by_whatever_stop
         let mut rig = rig(ws.clone());
         rig.at(0, Input::AuditionStart { cue: id(10) });
         rig.at(1000, input.clone());
+        rig.tick(1000);
         let started = rig.engine.audition_state(id(20)) == CueState::Running;
         assert_eq!(started, !stops, "{input:?}");
-        let dropped = stops && input != Input::DeviceLost;
-        let stands = if dropped { 20 } else { 21 };
+        let stands = if input == Input::ResetAll { 20 } else { 21 };
         assert_eq!(rig.engine.playhead(two()), Some(id(stands)), "{input:?}");
         // Nor does it come later.
         rig.tick(1001);
@@ -482,9 +482,10 @@ fn what_falls_due_after_a_press_never_overtakes_it() {
     }
 }
 
-/// What stops or pauses a sound acts in its own call, also where work for many calls falls due in it.
+/// What stops or pauses a sound has its turn right after work for many calls that falls due with it, and
+/// the engine says that it waits until then.
 #[test]
-fn a_stop_waits_for_nothing_that_falls_due_with_it() {
+fn a_stop_has_its_turn_right_after_what_falls_due_with_it() {
     let (cue_, fade_out) = (id(1000), None);
     for input in [
         Input::StopAll,
@@ -514,9 +515,18 @@ fn a_stop_waits_for_nothing_that_falls_due_with_it() {
         rig.start(0, 1000);
         rig.engine.handle(&rig.ws, Input::Go { list: list() }, 0);
         // The work falls due on 1000.
-        let out = rig.engine.handle(&rig.ws, input.clone(), 1005);
         let silent = |a: &Action| matches!(a, Action::StopVoice { cue, .. } | Action::PauseVoice { cue, .. } if *cue == cue_);
+        let mut out = rig.engine.handle(&rig.ws, input.clone(), 1005);
+        while !out.iter().any(silent) && rig.engine.is_behind() {
+            assert!(
+                rig.engine.stop_waits() || rig.engine.stops_of_all() > 0,
+                "{input:?} {}",
+                out.len()
+            );
+            out = rig.engine.handle(&rig.ws, Input::Tick, 1006);
+        }
         assert!(out.iter().any(silent), "{input:?}");
+        assert_eq!(rig.engine.stops_of_all(), 0, "{input:?}");
     }
 }
 
@@ -655,7 +665,7 @@ fn two_gos_that_wait_are_two_by_the_time_they_were_pressed() {
     }
 }
 
-/// What stops everything acts in its own call, in the middle of a cycle: nothing of it is left, nor a GO
+/// What stops everything has its turn as soon as a cycle is cut: nothing of it is left, nor of a start
 /// given before; one given after plays.
 #[test]
 fn stopping_everything_in_the_middle_of_a_cycle_leaves_nothing_queued() {
@@ -673,10 +683,8 @@ fn stopping_everything_in_the_middle_of_a_cycle_leaves_nothing_queued() {
             &mut rig,
             vec![Input::Tick, Input::Start { cue: id(5) }, input.clone()],
         );
-        if input == Input::DeviceLost {
-            // It has its turn once the cycle is cut.
-            rig.tick(20);
-        }
+        // It has its turn once the cycle is cut.
+        rig.tick(20);
         assert!(
             !rig.engine.is_behind() && !rig.engine.has_active_cues(),
             "{input:?}"
@@ -1130,16 +1138,26 @@ fn is_told_to_begin(out: &[Action], n: u128) -> bool {
     })
 }
 
-/// Whether `n` goes on longer than its pause on the same sample lets it.
+/// Whether a voice of `n` begins in `out` and is not stopped or paused in it: what is handed out together
+/// is carried out on one sample.
 fn is_heard(out: &[Action], n: u128) -> bool {
-    let pauses = |of: RunId, on: SampleTime| {
-        out.iter()
-            .any(|a| matches!(a, Action::PauseVoice { run, at, .. } if *run == of && *at == on))
+    let plain = |a: &Action| match a {
+        Action::Audition { action, .. } => (**action).clone(),
+        a => a.clone(),
+    };
+    let out: Vec<Action> = out.iter().map(plain).collect();
+    let ends = |of: RunId| {
+        out.iter().any(|a| match a {
+            Action::StopVoice { run, .. }
+            | Action::PauseVoice { run, .. }
+            | Action::PreviewStop { run, .. } => *run == of,
+            _ => false,
+        })
     };
     out.iter().any(|a| match *a {
-        Action::StartVoice { cue, run, at, .. } | Action::ResumeVoice { cue, run, at, .. } => {
-            cue == id(n) && !pauses(run, at)
-        }
+        Action::StartVoice { cue, run, .. }
+        | Action::ResumeVoice { cue, run, .. }
+        | Action::PreviewStart { cue, run, .. } => cue == id(n) && !ends(run),
         _ => false,
     })
 }
@@ -1183,11 +1201,11 @@ fn a_stop_of_a_preview_takes_no_start_of_the_show_with_it() {
         ] {
             let mut rig = busy_with_sounds();
             let out = all_of(&mut rig, &[preview.clone(), stop.clone()]);
-            assert!(!is_told_to_begin(&out, 1000), "{preview:?} {stop:?}");
+            assert!(!is_heard(&out, 1000), "{preview:?} {stop:?}");
             // Another cue's goes on.
             let mut rig = busy_with_sounds();
             let out = all_of(&mut rig, &[Input::Preview { cue: other }, stop.clone()]);
-            assert_eq!(is_told_to_begin(&out, 1001), stopped.is_some());
+            assert_eq!(is_heard(&out, 1001), stopped.is_some());
             // And one asked for after it.
             let mut rig = busy_with_sounds();
             let out = all_of(&mut rig, &[stop.clone(), preview]);
@@ -1237,7 +1255,7 @@ fn a_stop_of_a_cue_takes_the_starts_that_wait_of_it_and_what_is_in_it() {
                     let mut rig = busy_with_sounds();
                     let out = all_of(&mut rig, &[begin(asked), stop.clone()]);
                     for n in sounds {
-                        assert!(!is_told_to_begin(&out, *n), "{what}: {n} is heard");
+                        assert!(!is_heard(&out, *n), "{what}: {n} is heard");
                         assert!(!rig.state(*n).is_active(), "{what}");
                     }
                     let mut rig = busy_with_sounds();
@@ -1321,41 +1339,9 @@ fn a_stop_in_a_batch_with_a_panic_is_heard_as_a_stop() {
     rig.engine.model_changed();
     let stop = Input::HardStop { cue: id(1000) };
     let inputs = vec![stop, Input::Panic];
-    let out = rig.engine.handle(&rig.ws, Input::Each { inputs }, 11);
+    let out = all_of(&mut rig, &[Input::Each { inputs }]);
     let fade = voice_stops(&out).iter().map(|s| (s.0, s.2)).next();
     assert_eq!(fade, Some((id(1000), None)));
-}
-
-/// What a stop costs to be heard at once does not grow with what waits before it, starts or stops, and
-/// those stops are no work of their own for what is handed out.
-#[test]
-fn a_stop_behind_many_commands_costs_what_it_costs_alone() {
-    let of = |waiting: u128, stops: bool| {
-        let mut rig = busy_beside(Some(1000));
-        rig.engine.set_edit_cross_check(false);
-        for _ in 0..waiting {
-            let (cue, fade_out) = (id(1001), None);
-            let input = match stops {
-                true => Input::Stop { cue, fade_out },
-                false => Input::Start { cue },
-            };
-            rig.engine.handle(&rig.ws, input, 11);
-        }
-        // Another tick: the next stop looks afresh. One start more has the line grow before it counts.
-        rig.engine.handle(&rig.ws, Input::Tick, 12);
-        rig.engine
-            .handle(&rig.ws, Input::Start { cue: id(1001) }, 12);
-        let stop = Input::HardStop { cue: id(1000) };
-        let handle = || rig.engine.handle(&rig.ws, stop, 12);
-        let (out, _, bytes) = crate::heap::allocated(handle);
-        assert_eq!(voice_stops(&out).len(), 1);
-        bytes
-    };
-    let alone = of(1, false);
-    for stops in [false, true] {
-        let behind = of(5_000, stops);
-        assert!(behind < alone + 4096, "{behind} bytes, {alone} alone");
-    }
 }
 
 /// A sound that one GO starts and, by its next cue, fades out at the same moment is heard, also while a stop
@@ -1383,25 +1369,6 @@ fn a_sound_started_and_faded_out_by_one_go_is_heard() {
     in_the_middle(&mut behind, vec![]);
     let stop = Input::HardStop { cue: id(1002) };
     heard(&all_of(&mut behind, &[go_two(), stop]));
-}
-
-/// A stop is heard by a cue's place in the show as it is then, also right after another stop and an edit.
-#[test]
-fn a_stop_after_an_edit_is_heard_by_the_show_as_edited() {
-    let mut rig = busy_beside(Some(1001));
-    let fade_out = None;
-    let stop = |cue| Input::Stop { cue, fade_out };
-    rig.engine.handle(&rig.ws, stop(id(1000)), 11);
-    let cues = &mut rig.ws.cue_lists[1].cues;
-    let moved = cues.remove(1);
-    if let CueKind::Group { children, .. } = &mut cues[1].kind {
-        children.push(moved);
-    }
-    rig.engine.model_changed();
-    rig.engine.handle(&rig.ws, Input::Tick, 12);
-    assert!(rig.engine.is_behind());
-    let out = rig.engine.handle(&rig.ws, stop(id(1002)), 13);
-    assert_eq!(voice_stops(&out).len(), 1);
 }
 
 /// Reset All between the two ends of one event leaves none open: a cue it had started starts again.

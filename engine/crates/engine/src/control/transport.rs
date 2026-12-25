@@ -65,7 +65,7 @@ impl DocCx<'_> {
                 Scope::All | Scope::Cues(_) => None,
             })
             .collect();
-        let inputs = (stops.into_iter())
+        let inputs = (stops.iter().cloned())
             .filter_map(transport_input)
             .map(|input| match input {
                 Input::PanicCue { cue } if std::mem::replace(panicked, true) => {
@@ -75,6 +75,9 @@ impl DocCx<'_> {
             })
             .collect();
         self.feed(Input::Each { inputs }, now);
+        if self.doc.model.engine().stop_waits() {
+            self.hush_cues(&stops, true, now);
+        }
         self.silence_orphans(Scope::Cues(&cut), now);
         self.silence_audition_orphans(Scope::Cues(&cut), now);
     }
@@ -99,16 +102,16 @@ impl DocCx<'_> {
             action => action,
         };
         let scope = orphan_scope(&action);
-        let panic = matches!(action, TransportAction::Panic);
-        let cuts = matches!(
-            action,
-            TransportAction::HardStopAll | TransportAction::ResetAll
-        );
         self.observe_transport(&action);
-        if press == Press::Operator && stops_all(&action) {
-            self.stopped_all();
+        // Timecode stops cues, never the whole show.
+        let whole = press == Press::Operator && stops_all(&action);
+        let arrived = whole && self.stopped_all();
+        // The work due before it takes its time.
+        let hushed = whole && !arrived && self.doc.model.engine().is_due(now);
+        if hushed {
+            self.hush(&action);
         }
-        if let Some(input) = transport_input(action) {
+        if let Some(input) = transport_input(action.clone()) {
             let input = match input {
                 Input::StartList { list, .. } => Input::StartList {
                     list,
@@ -119,29 +122,51 @@ impl DocCx<'_> {
             };
             self.feed(input, now);
         }
+        if whole {
+            if self.doc.model.engine().stops_of_all() > 0 {
+                self.stop_waits(action, arrived, hushed);
+                return;
+            }
+            self.after_stop_of_all(&action, now);
+            if hushed {
+                self.hush_ends();
+            }
+            return;
+        }
+        // Incoming timecode stops the show alone.
+        let auditions = press != Press::Timecode;
+        if self.doc.model.engine().stop_waits() {
+            self.hush_cues(std::slice::from_ref(&action), auditions, now);
+        }
+        if let Some(scope) = scope {
+            self.silence_orphans(scope, now);
+            if auditions {
+                self.silence_audition_orphans(scope, now);
+            }
+        }
+    }
+
+    /// What a stop of the whole show leaves to do here once the cue engine has made it.
+    pub(super) fn after_stop_of_all(&mut self, action: &TransportAction, now: SampleTime) {
+        let panic = matches!(action, TransportAction::Panic);
+        let cuts = matches!(
+            action,
+            TransportAction::HardStopAll | TransportAction::ResetAll
+        );
         // While no device plays a panic fade could only play once one is back, so it stops
         // everything at once: a second Panic within the fade is a hard stop (unless this one
         // already was).
         if panic && self.eng.outputs.is_frozen() && self.doc.model.engine().panic_end().is_some() {
             self.feed(Input::Panic, now);
         }
-        if let Some(scope) = scope {
-            // Stops held for a GO's pictures to open go with everything else, not after it.
-            if matches!(scope, Scope::All) {
-                let end = (self.doc.model.engine().panic_end()).filter(|e| panic && *e > now);
-                let mut fx = Effects::default();
-                self.release_held_stops(end, &mut fx);
-                self.follow(fx, now);
-                if press != Press::Timecode {
-                    self.release_held_audition_stops(end, now);
-                }
-            }
-            self.silence_orphans(scope, now);
-            // Incoming timecode stops the show alone.
-            if press != Press::Timecode {
-                self.silence_audition_orphans(scope, now);
-            }
-        }
+        // Stops held for a GO's pictures to open go with everything else, not after it.
+        let end = (self.doc.model.engine().panic_end()).filter(|e| panic && *e > now);
+        let mut fx = Effects::default();
+        self.release_held_stops(end, &mut fx);
+        self.follow(fx, now);
+        self.release_held_audition_stops(end, now);
+        self.silence_orphans(Scope::All, now);
+        self.silence_audition_orphans(Scope::All, now);
         // A panic within the fade of the one before cuts everything, as a hard stop does.
         if cuts || (panic && self.doc.model.engine().panic_end().is_none()) {
             self.eng.sweep(self.doc.id, now);
@@ -346,10 +371,6 @@ fn stops_one(action: &TransportAction) -> bool {
 
 fn orphan_scope(action: &TransportAction) -> Option<Scope<'static>> {
     match action {
-        TransportAction::Panic
-        | TransportAction::StopAll
-        | TransportAction::HardStopAll
-        | TransportAction::ResetAll => Some(Scope::All),
         TransportAction::HardStop { cue }
         | TransportAction::Reset { cue }
         | TransportAction::Stop {

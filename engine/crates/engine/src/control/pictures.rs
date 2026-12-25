@@ -1077,21 +1077,24 @@ impl Engine {
         }
     }
 
-    /// The pictures of `doc` that have started go from sight over `fade` samples from `now`, for good,
+    /// The pictures of `doc` that have started and `covers` names go from sight over `fade` samples from `now`, for good,
     /// and play on ([`ToStage::Hush`]); one that is not up yet never comes up. Returns the runs
     /// that have started.
     pub(super) fn hush_pictures(
         &mut self,
         doc: DocId,
+        covers: impl Fn(CueId, RunId) -> bool,
         now: SampleTime,
         fade: SampleTime,
     ) -> Vec<RunId> {
         let started = (self.pictures.live.iter())
-            .filter(|(_, l)| l.doc == doc && (l.first.is_some() || l.wait.is_some()))
+            .filter(|(_, l)| l.doc == doc && covers(l.cue, l.run))
+            .filter(|(_, l)| l.first.is_some() || l.wait.is_some())
             .map(|(id, l)| (*id, l.run, if l.first.is_some() { fade } else { 0 }));
         let started: Vec<_> = started.collect();
         let held = (self.pictures.held.iter())
-            .filter(|h| h.doc == doc && (h.start.is_some() || h.paused))
+            .filter(|h| h.doc == doc && covers(h.cue, h.run))
+            .filter(|h| h.start.is_some() || h.paused)
             .map(|h| h.run);
         let runs = held.chain(started.iter().map(|s| s.1)).collect();
         for (picture, _, fade) in started {

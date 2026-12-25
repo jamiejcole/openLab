@@ -495,6 +495,7 @@ impl DocCx<'_> {
         self.tails(now);
         self.wall_clock_triggers(now);
         self.timecode_inputs(now);
+        self.stops_over(now);
         if self.doc.model.engine().is_due(now) {
             // As much as one call may do, though it may take several: each hands out what one moment
             // did, which is answered before the next is worked out.

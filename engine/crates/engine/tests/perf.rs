@@ -886,6 +886,47 @@ fn many_cues_budget(gates: &mut Gates) {
         wakes(&mut s, false)
     });
 
+    // A Panic in the middle of a GO of 1,000 cues that pause and resume 64 sounds in turn: until all that
+    // plays is hushed, and until it is carried out.
+    let tone = wav(&dc(48_000 * 20, 0.001));
+    let mut ws = scaled_workspace(1);
+    let children = (0..64).map(|i| audio(960_000 + i, &tone, 0)).collect();
+    let all = cue(900_001, CueKind::Group { mode, children });
+    let target = Some(all.id);
+    let acts = [CueKind::Pause { target }, CueKind::Start { target }];
+    let acts = (0..1_000).zip(acts.iter().cycle());
+    let acts = acts.map(|(i, kind)| on(950_000 + i, kind.clone()));
+    ws.cue_lists[0].cues.splice(0..0, acts);
+    ws.cue_lists[0].cues.push(all);
+    let mut s = show(ws);
+    let (mut hushed, mut over) = (Vec::new(), Vec::new());
+    for _ in 0..RUNS {
+        // The mixer takes its time over all that the GO tells it.
+        s.run(BLOCK * 200);
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        let audition = false;
+        let cue = id(900_001);
+        s.transport(TransportAction::Start { cue, audition });
+        s.run(BLOCK * 8);
+        assert_eq!(s.control().live_voices(), 64);
+        let list = list_id();
+        s.transport(TransportAction::Go { list, audition });
+        assert!(s.control().is_behind());
+        let t = Instant::now();
+        s.transport(TransportAction::Panic);
+        hushed.push(t.elapsed());
+        assert!(s.control().engine().stops_of_all() > 0);
+        while s.control().engine().stops_of_all() > 0 {
+            s.control_mut().tick();
+        }
+        over.push(t.elapsed());
+    }
+    let what = "a Panic in the middle of a GO of 1,000 heavy cues, all hushed";
+    gates.judge_time(what, Gate::time(EDIT_LIMIT), &hushed);
+    let what = "a Panic in the middle of a GO of 1,000 heavy cues, carried out";
+    gates.judge_time(what, Gate::time(GO_WAIT_LIMIT), &over);
+
     let mut ws = scaled_workspace(1);
     let mut second = ws.cue_lists[0].clone();
     (second.id, second.cues) = (list, waits.clone());

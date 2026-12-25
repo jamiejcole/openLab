@@ -325,7 +325,6 @@ impl CueEngine {
         let mut cx = Ctx::bare(ws, now);
         while !self.short
             && self.how != How::Aside
-            && !self.stop_comes
             && self.awake().is_some_and(|a| !a.short)
             && self.spent < self.call_work
         {
@@ -368,7 +367,7 @@ impl CueEngine {
         // The live levels of the output patches and the temporary targets are the show's; an
         // auditioned cue told to act on them acts on those.
         self.share(&mut side);
-        (side.how, side.again, side.spent) = (self.how, self.again, self.spent);
+        (side.how, side.spent) = (self.how, self.spent);
         (side.pressed, side.guest) = (self.pressed, self.guest);
         heard.extend(side.run(ws, input, now));
         self.spent = side.spent;
@@ -570,7 +569,6 @@ impl CueEngine {
             && self.panicked_previews.is_empty()
             && self.tails.is_empty()
             && !self.short
-            && !self.sparing
             && self.todo.is_none()
             && self.side.as_ref().is_none_or(|s| s.asks.is_empty());
         if !idle {

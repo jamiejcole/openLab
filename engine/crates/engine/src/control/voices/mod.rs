@@ -912,6 +912,8 @@ pub struct Voices {
     auditions: bool,
     /// Runs a hush has reached: a voice they get is not heard ([`Voices::hush`]).
     hushed: BTreeSet<RunId>,
+    /// See [`Voices::hush_starts`].
+    starts_hushed: bool,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
