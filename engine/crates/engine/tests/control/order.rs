@@ -9,8 +9,8 @@
 //! Messages that arrive together leave the show as the same messages do one at a time, each with its
 //! ticks before the next, at the same time: through the device loop, from the app, OSC and MIDI, with
 //! edits and undo among them. But a stop of everything has its turn first ([`in_turns`]), and what waits
-//! to start something is called off; and any other stop goes ahead of edits of cues that cannot change
-//! what it stops, so the cues' states and the playhead end the same.
+//! to start something is called off. Any other stop keeps its turn and calls nothing off: what it is for
+//! is silenced as it arrives, so the cues' states and the playhead end the same.
 
 use std::time::Duration;
 

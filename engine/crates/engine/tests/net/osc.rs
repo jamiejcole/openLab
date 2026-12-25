@@ -6473,7 +6473,7 @@ async fn a_stop_of_everything_does_not_wait_for_a_workspaces_state_to_be_read() 
 
 /// While the show's state is being read anew: a stop of a cue has its turn after the start before it, but
 /// what it is for is hushed at once, until it has been sent on. No message is lost as a repeat of one that
-/// others came between, nor is a second panic.
+/// others came between. A second panic directly after one is a repeat, as when nothing waits.
 #[tokio::test]
 async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_is_lost() {
     let hour = Duration::from_secs(3600);
@@ -6540,17 +6540,16 @@ async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_
         f.udp_send(&msg(addr, vec![])).await;
     }
     f.control
-        .wait_for("both panics", |c| c.inputs().len() == 5)
+        .wait_for("the panic", |c| c.inputs().len() == 4)
         .await;
     done();
     // The start before them is called off, and the last is a repeat.
     assert_eq!(f.udp_recv().await.addr, "/reply/cue/2/start");
     f.udp_sync().await;
     f.control
-        .wait_for("the start after them", |c| c.inputs().len() == 6)
+        .wait_for("the start after them", |c| c.inputs().len() == 5)
         .await;
-    let panic = TransportAction::Panic;
-    assert_eq!(actions(3), [panic.clone(), panic, start(2)]);
+    assert_eq!(actions(3), [TransportAction::Panic, start(2)]);
 }
 
 /// The same with the real control loop: the app's Esc comes while a GO over OSC waits behind edits.

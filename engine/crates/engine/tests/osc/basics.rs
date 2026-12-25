@@ -5552,3 +5552,46 @@ fn only_what_acts_on_a_playhead_is_left_to_the_control_loop() {
         assert!(!left(addr, vec![]), "{addr}");
     }
 }
+
+proptest! {
+    /// Several senders, repeats and passing messages (0, a stop of everything): handled with the
+    /// engine behind, the same are dropped as when each is handled as it arrives.
+    #[test]
+    fn the_same_repeats_are_dropped_when_passing_messages_go_first(
+        sent in prop::collection::vec((0..3usize, 0..3u8, 0..150u64, 0..3usize), 1..60),
+    ) {
+        use openlab_engine::osc::{Dedupe, Turn};
+        let (mut at_once, mut behind) = (Dedupe::default(), Dedupe::default());
+        let mut waiting = std::collections::VecDeque::new();
+        let (mut expected, mut dropped) = (Vec::new(), Vec::new());
+        let mut now = Duration::ZERO;
+        for (i, (sender, message, gap, handled)) in sent.into_iter().enumerate() {
+            let (peer, bytes) = (Peer::Udp(ip_n(sender)), [message]);
+            now += Duration::from_millis(gap);
+            expected.push(at_once.is_duplicate(peer, now, &bytes));
+            dropped.push(false);
+            let waits = waiting.iter().any(|w: &(usize, Peer, Duration, [u8; 1], u64)| w.1 == peer);
+            if message == 0 && !waiting.is_empty() {
+                behind.set_turn(Turn::Passing);
+                dropped[i] = behind.is_duplicate(peer, now, &bytes);
+            } else if !waits && handled == 0 {
+                behind.set_turn(Turn::Arriving);
+                dropped[i] = behind.is_duplicate(peer, now, &bytes);
+            } else {
+                let run = behind.sent(peer, now, &bytes);
+                waiting.push_back((i, peer, now, bytes, run));
+            }
+            for _ in 0..handled.min(waiting.len()) {
+                if let Some((i, peer, at, bytes, run)) = waiting.pop_front() {
+                    behind.set_turn(Turn::Waited(run));
+                    dropped[i] = behind.is_duplicate(peer, at, &bytes);
+                }
+            }
+        }
+        for (i, peer, at, bytes, run) in waiting {
+            behind.set_turn(Turn::Waited(run));
+            dropped[i] = behind.is_duplicate(peer, at, &bytes);
+        }
+        prop_assert_eq!(dropped, expected);
+    }
+}

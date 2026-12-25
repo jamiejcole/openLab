@@ -28,7 +28,7 @@ pub use codec::{
     MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_UNAUTH_FRAME_BYTES, SlipDecoder, SlipEvent,
     decode_packet, encode_message, log_text, log_text_of, slip_encode,
 };
-pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS};
+pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS, Turn};
 pub use dispatch::{
     Address, CUE_VERBS, CueField, CueRef, DocShow, Here, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
     MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
@@ -427,9 +427,19 @@ impl Osc {
         self.dedupe.set_window(window);
     }
 
-    /// When the messages handled from now on arrived ([`Dedupe::set_place`]).
-    pub fn set_place(&mut self, place: u64, passes: bool) {
-        self.dedupe.set_place(place, passes);
+    /// How the messages handled from now on are handled ([`Dedupe::set_turn`]).
+    pub fn set_turn(&mut self, turn: Turn) {
+        self.dedupe.set_turn(turn);
+    }
+
+    /// `peer` sent `packet` at `arrived`, and it waits to be handled ([`Dedupe::sent`]).
+    /// `None`: it holds no message.
+    pub fn note_sent(&mut self, peer: Peer, arrived: Duration, packet: &[u8]) -> Option<u64> {
+        let messages = decode_packet(packet).unwrap_or_default();
+        let encoded = messages.iter().filter_map(|m| encode_message(m).ok());
+        encoded
+            .map(|bytes| self.dedupe.sent(peer, arrived, &bytes))
+            .last()
     }
 
     /// Whether the messages handled from now on are listed in [`Outcome::received`] for the

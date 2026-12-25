@@ -23,30 +23,54 @@ pub const MAX_PEERS: usize = 1024;
 struct Last {
     fingerprint: u64,
     at: Duration,
-    /// Its place in the order of arrival.
-    place: u64,
-    /// The place of the last message of the peer that was handled before others that wait.
-    passed: u64,
+    /// How many of the peer's messages had passed those that wait when it arrived.
+    run: u64,
+}
+
+/// What is remembered of a peer.
+#[derive(Clone, Copy, Debug, Default)]
+struct Seen {
+    handled: Option<Last>,
+    /// The fingerprint and time of the last message the peer sent, in the order of arrival.
+    sent: Option<(u64, Duration)>,
+    /// How many of its messages passed those that wait.
+    run: u64,
+}
+
+/// How the messages handled from now on stand to the order they arrived in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Turn {
+    /// Handled as they arrive.
+    #[default]
+    Arriving,
+    /// They waited: [`Dedupe::sent`] heard of each as it arrived, and returned this.
+    Waited(u64),
+    /// Handled as they arrive, before others that wait.
+    Passing,
 }
 
 #[derive(Debug)]
 pub struct Dedupe {
-    last: HashMap<Peer, Last>,
+    peers: HashMap<Peer, Seen>,
     window: Duration,
-    /// Of the messages handled from now on: see [`Self::set_place`].
-    place: u64,
-    passes: bool,
+    /// Of the messages handled from now on: see [`Self::set_turn`].
+    turn: Turn,
 }
 
 impl Default for Dedupe {
     fn default() -> Self {
         Self {
-            last: HashMap::new(),
+            peers: HashMap::new(),
             window: DUPLICATE_WINDOW,
-            place: 0,
-            passes: false,
+            turn: Turn::Arriving,
         }
     }
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Dedupe {
@@ -55,67 +79,105 @@ impl Dedupe {
         self.window = window;
     }
 
-    /// The messages handled from now on arrived at `place` in the order of arrival. `passes`: they are
-    /// handled before others that wait. One and what is handled after it do not follow each other as
-    /// they were sent, so neither it nor a message across it is taken for a repeat.
-    pub fn set_place(&mut self, place: u64, passes: bool) {
-        (self.place, self.passes) = (place, passes);
+    /// The messages handled from now on are handled in this `turn`.
+    pub fn set_turn(&mut self, turn: Turn) {
+        self.turn = turn;
     }
 
-    /// Whether the message with `bytes` (its encoded form) repeats the one handled for `peer`
-    /// within [`DUPLICATE_WINDOW`]. A message that is not a repeat becomes the one remembered; a
-    /// dropped repeat does not refresh the time, so a message sent every 50 ms is handled every
-    /// other time, as QLab does.
-    pub fn is_duplicate(&mut self, peer: Peer, now: Duration, bytes: &[u8]) -> bool {
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        let fingerprint = hasher.finish();
-        let before = self.last.get(&peer).copied();
-        let passed = match before {
-            _ if self.passes => self.place,
-            Some(last) => last.passed,
-            None => 0,
+    /// `peer` sent the message with `bytes` at `now`, and it waits to be handled. Returns what
+    /// [`Turn::Waited`] takes when it is.
+    pub fn sent(&mut self, peer: Peer, now: Duration, bytes: &[u8]) -> u64 {
+        let fingerprint = fingerprint(bytes);
+        let window = self.window;
+        let Some(seen) = self.entry(peer, now) else {
+            return 0;
         };
-        if let Some(last) = before
-            && last.fingerprint == fingerprint
-            && now.saturating_sub(last.at) < self.window
-            && !(last.place < passed && passed <= self.place)
-        {
+        if !repeats(seen.sent, fingerprint, now, window) {
+            seen.sent = Some((fingerprint, now));
+        }
+        seen.run
+    }
+
+    /// Whether the message with `bytes` (its encoded form) repeats the one `peer` sent directly
+    /// before it, within [`DUPLICATE_WINDOW`]. A message that is not a repeat becomes the one
+    /// remembered; a dropped repeat does not refresh the time, so a message sent every 50 ms is
+    /// handled every other time, as QLab does.
+    ///
+    /// One that waited is compared with the last handled of those that waited with it: a passing
+    /// message that arrived between the two parts them.
+    pub fn is_duplicate(&mut self, peer: Peer, now: Duration, bytes: &[u8]) -> bool {
+        let fingerprint = fingerprint(bytes);
+        let (window, turn) = (self.window, self.turn);
+        let Some(seen) = self.entry(peer, now) else {
+            return false;
+        };
+        let (before, run) = match turn {
+            Turn::Waited(run) => {
+                let last = seen.handled.filter(|last| last.run == run);
+                (last.map(|last| (last.fingerprint, last.at)), run)
+            }
+            Turn::Arriving | Turn::Passing => (seen.sent, seen.run),
+        };
+        let repeat = repeats(before, fingerprint, now, window);
+        if turn == Turn::Passing {
+            seen.run += 1;
+        }
+        if repeat {
             return true;
         }
-        if !self.last.contains_key(&peer) && self.last.len() >= MAX_PEERS {
+        if !matches!(turn, Turn::Waited(_)) {
+            seen.sent = Some((fingerprint, now));
+        }
+        if turn != Turn::Passing {
+            seen.handled = Some(Last {
+                fingerprint,
+                at: now,
+                run,
+            });
+        }
+        false
+    }
+
+    /// What is remembered of `peer`; `None` while the table is full of others.
+    fn entry(&mut self, peer: Peer, now: Duration) -> Option<&mut Seen> {
+        if !self.peers.contains_key(&peer) && self.peers.len() >= MAX_PEERS {
             self.expire(now);
-            if self.last.len() >= MAX_PEERS {
-                return false;
+            if self.peers.len() >= MAX_PEERS {
+                return None;
             }
         }
-        let last = Last {
-            fingerprint,
-            at: now,
-            place: self.place,
-            passed,
-        };
-        self.last.insert(peer, last);
-        false
+        Some(self.peers.entry(peer).or_default())
     }
 
     /// Forgets a peer (a TCP connection closed).
     pub fn forget(&mut self, peer: Peer) {
-        self.last.remove(&peer);
+        self.peers.remove(&peer);
     }
 
     /// Forgets entries that are out of the window.
     pub fn expire(&mut self, now: Duration) {
         let window = self.window;
-        self.last
-            .retain(|_, last| now.saturating_sub(last.at) < window);
+        let lives = |at: Duration| now.saturating_sub(at) < window;
+        self.peers.retain(|_, seen| {
+            seen.handled.is_some_and(|last| lives(last.at))
+                || seen.sent.is_some_and(|(_, at)| lives(at))
+        });
     }
 
     pub fn len(&self) -> usize {
-        self.last.len()
+        self.peers.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.last.is_empty()
+        self.peers.is_empty()
     }
+}
+
+fn repeats(
+    before: Option<(u64, Duration)>,
+    fingerprint: u64,
+    now: Duration,
+    window: Duration,
+) -> bool {
+    before.is_some_and(|(last, at)| last == fingerprint && now.saturating_sub(at) < window)
 }

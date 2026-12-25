@@ -40,7 +40,7 @@ use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_chan
 use crate::diag::health::Throttle;
 use crate::osc::{
     Asking, DocShow, HeavyQueries, Here, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput,
-    OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder,
+    OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, Turn,
     decode_packet, encode_message, holds_a_stop, named_workspaces, parse_text, slip_encode,
     stops_everything, upper,
 };
@@ -1355,6 +1355,8 @@ struct Taken {
     stops: BTreeMap<DocId, (u64, u64)>,
     /// The hush of the stops of cues in it, if it had to wait here.
     hush: Option<HushedHere>,
+    /// Set once the dropping of repeats heard of it as it arrived ([`Listener::note_sent`]).
+    run: Option<u64>,
 }
 
 /// Stops of cues that wait here and are heard already ([`Inbox::OscHush`]). Dropping it ends that, so it
@@ -2050,17 +2052,41 @@ impl Actor {
                 let (mut parts, mut part) = (Vec::new(), Vec::new());
                 for frame in frames {
                     if self.stops_all_now(peer, &frame) {
-                        parts.push((read(std::mem::take(&mut part)), taken));
+                        let mut before = read(std::mem::take(&mut part));
+                        self.note_sent(peer, &mut before, &mut taken);
+                        parts.push((before, taken));
                         self.stop_now(read(vec![frame]));
                         taken = self.take_note();
                     } else {
                         part.push(frame);
                     }
                 }
-                parts.push((read(part), taken));
+                let mut rest = read(part);
+                self.note_sent(peer, &mut rest, &mut taken);
+                parts.push((rest, taken));
                 parts
             }
-            event => vec![(event, taken)],
+            mut event => {
+                self.note_sent(peer, &mut event, &mut taken);
+                vec![(event, taken)]
+            }
+        }
+    }
+
+    /// Tells what `event` holds to the dropping of repeats as it arrives, once: it is to wait.
+    fn note_sent(&mut self, peer: Peer, event: &mut Event, taken: &mut Taken) {
+        if taken.run.is_some() {
+            return;
+        }
+        let (frames, at) = match event {
+            Event::Datagram { bytes, at, .. } => (std::slice::from_ref(bytes), *at),
+            Event::TcpFrames { frames, at, .. } => (frames.as_slice(), *at),
+            _ => return,
+        };
+        let arrived = at.saturating_duration_since(self.start);
+        for frame in frames {
+            let run = self.osc.note_sent(peer, arrived, frame);
+            taken.run = run.or(taken.run);
         }
     }
 
@@ -2127,7 +2153,7 @@ impl Actor {
 
     fn stop_now(&mut self, event: Event) {
         self.taken = self.take_note();
-        self.osc.set_place(self.taken.place, true);
+        self.osc.set_turn(Turn::Passing);
         self.event(event);
     }
 
@@ -2351,7 +2377,8 @@ impl Actor {
         // Over once its stops have been sent on.
         let _hushed = taken.hush.take();
         self.taken = taken;
-        self.osc.set_place(self.taken.place, false);
+        let turn = self.taken.run.map_or(Turn::Arriving, Turn::Waited);
+        self.osc.set_turn(turn);
         self.event(event);
     }
 
@@ -2362,6 +2389,7 @@ impl Actor {
             place: self.inputs,
             stops: self.others_stops(),
             hush: None,
+            run: None,
         }
     }
 
