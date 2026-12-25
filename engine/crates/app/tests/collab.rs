@@ -189,8 +189,9 @@ impl Pair {
             turns += 1;
             assert!(
                 waited < 750 && turns < 1_200,
-                "never came: {what}; Laptop says {:?}",
-                self.laptop.h.state().connect.message
+                "never came: {what}; Laptop says {:?}, its search {:?}",
+                self.laptop.h.state().connect.message,
+                self.laptop.h.state().connect.find
             );
             let came = [self.booth.wait(), self.laptop.wait()];
             if came == [false, false] {
@@ -466,17 +467,18 @@ fn picking_a_computer_joined_before_opens_its_show_with_no_code() {
 
 /// Two computers that hear each other on the network, a show open on Booth.
 fn pair_on_a_network() -> Pair {
-    // A UDP port nobody has now: both engines share it.
-    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
+    // Two UDP ports nobody has now: one for each engine.
+    let free = [(); 2].map(|()| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+    let [booth, laptop] = [0, 1].map(|at| free[at].local_addr().unwrap().port());
     drop(free);
-    let computer = |name| {
+    let computer = |name, port, peer| {
         let dir = tempfile::tempdir().unwrap();
-        Screen::starting(launch_finding(name, dir.path(), port), Look::default(), dir)
+        let launch = launch_finding(name, dir.path(), port, peer);
+        Screen::starting(launch, Look::default(), dir)
     };
     let mut pair = Pair {
-        booth: computer("Booth"),
-        laptop: computer("Laptop"),
+        booth: computer("Booth", booth, laptop),
+        laptop: computer("Laptop", laptop, booth),
     };
     open_show(&mut pair.booth, "Demo");
     pair
