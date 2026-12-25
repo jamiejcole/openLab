@@ -137,7 +137,7 @@ impl ListWindow {
         let heads = [store.playhead(self.list), self.followed.cue, asked];
         if let Some(head) = super::window::removed_head(store, &self.selection, heads) {
             self.head_removed = true;
-            self.followed.cue = Some(head);
+            self.followed.removed(head);
         }
         self.selection.keep_existing(store);
     }
