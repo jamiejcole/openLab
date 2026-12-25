@@ -193,6 +193,13 @@ impl Pair {
                 self.laptop.h.state().connect.message,
                 self.laptop.h.state().connect.find
             );
+            // The window asks once a second by its own clock, which goes by the frames drawn, and an
+            // engine that is not asked for 5 s by the real one ends its search. Where a frame takes
+            // long that is always: so it asks every few frames here.
+            let connect = &mut self.laptop.h.state_mut().connect;
+            if turns % 10 == 0 && connect.open {
+                connect.look_at = 0.0;
+            }
             let came = [self.booth.wait(), self.laptop.wait()];
             if came == [false, false] {
                 waited += 1;
@@ -467,18 +474,17 @@ fn picking_a_computer_joined_before_opens_its_show_with_no_code() {
 
 /// Two computers that hear each other on the network, a show open on Booth.
 fn pair_on_a_network() -> Pair {
-    // Two UDP ports nobody has now: one for each engine.
-    let free = [(); 2].map(|()| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
-    let [booth, laptop] = [0, 1].map(|at| free[at].local_addr().unwrap().port());
+    // A UDP port nobody has now: both engines share it.
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
     drop(free);
-    let computer = |name, port, peer| {
+    let computer = |name| {
         let dir = tempfile::tempdir().unwrap();
-        let launch = launch_finding(name, dir.path(), port, peer);
-        Screen::starting(launch, Look::default(), dir)
+        Screen::starting(launch_finding(name, dir.path(), port), Look::default(), dir)
     };
     let mut pair = Pair {
-        booth: computer("Booth", booth, laptop),
-        laptop: computer("Laptop", laptop, booth),
+        booth: computer("Booth"),
+        laptop: computer("Laptop"),
     };
     open_show(&mut pair.booth, "Demo");
     pair
