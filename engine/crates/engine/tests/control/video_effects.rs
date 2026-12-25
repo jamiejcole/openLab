@@ -54,6 +54,14 @@ while IFS= read -r line; do
 done
 "#;
 
+/// Has the stand-in of `dir` say `text` at the next test card. The file is replaced whole: the stand-in
+/// can still be reading the one before for its end, and would go on with the end of this one.
+pub(crate) fn next_words(dir: &Path, text: impl AsRef<[u8]>) {
+    let new = dir.join("say.new");
+    std::fs::write(&new, text).unwrap();
+    std::fs::rename(&new, dir.join("say")).unwrap();
+}
+
 pub(crate) struct Rig {
     pub(crate) s: OfflineShow,
     gate: WriterGate,
@@ -273,11 +281,7 @@ impl Rig {
                 main: true,
             }],
         });
-        // A file of its own each time: the stand-in can still be at the end of the last one, and would
-        // read on into this one from there.
-        let new = self.dir.path().join("say-next");
-        std::fs::write(&new, text.to_owned() + &after).unwrap();
-        std::fs::rename(&new, self.dir.path().join("say")).unwrap();
+        next_words(self.dir.path(), text.to_owned() + &after);
         self.s.control().send_stage_picture(ToStage::TestCard {
             stage: stage_id(),
             frame: 1,
@@ -1261,7 +1265,7 @@ fn a_stage_host_that_floods_does_not_turn_effects_off() {
         rig.say("");
         let pid = rig.hellos();
         let flood = line(&FromStage::Pong { seq: u64::MAX }).repeat(3000);
-        std::fs::write(rig.dir.path().join("say"), flood).unwrap();
+        next_words(rig.dir.path(), flood);
         let (stage, frame) = (stage_id(), 1);
         rig.s
             .control()

@@ -17,7 +17,7 @@ use std::time::Duration;
 use crate::devices::patch_b;
 use crate::show::process::{alive, shell};
 use crate::show::*;
-use crate::video_effects::{HOST, line, movie, probe, stage_id, text_cue, video_cue};
+use crate::video_effects::{HOST, line, movie, next_words, probe, stage_id, text_cue, video_cue};
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, Request, ServerMessage, StageEntry, TransportAction,
     WireWarning,
@@ -71,7 +71,7 @@ impl Host {
             reason: None,
         });
         std::fs::write(dir.path().join("hello"), hello + &built).unwrap();
-        std::fs::write(dir.path().join("say"), "").unwrap();
+        next_words(dir.path(), "");
         Self {
             gate: WriterGate::default(),
             clock: HandClock::new(),
@@ -384,7 +384,7 @@ impl Rig {
 
     /// The stage host of the auditions says `text`.
     fn trial_says(&mut self, text: String) {
-        std::fs::write(self.trial.dir.path().join("say"), text).unwrap();
+        next_words(self.trial.dir.path(), text);
         let (stage, frame) = (stage_id(), 1);
         let say = ToStage::TestCard { stage, frame };
         self.s.control().send_audition_picture(say);
@@ -1486,7 +1486,7 @@ fn effects_reports_of_auditions_have_their_own_words_and_budget() {
     let closed = line(&FromStage::MonitorClosed { stage: stage_id() });
     rig.trial_says(format!("{}{closed}", (say(out) + &say(drawn)).repeat(20)));
     assert!(rig.s.wait_for(|c| !c.audition_window_open(stage_id())));
-    std::fs::write(rig.show.dir.path().join("say"), say(out)).unwrap();
+    next_words(rig.show.dir.path(), say(out));
     let (stage, frame) = (stage_id(), 1);
     let card = ToStage::TestCard { stage, frame };
     rig.s.control().send_stage_picture(card);
@@ -2023,7 +2023,7 @@ impl Rig {
         if audition {
             self.trial_says(text);
         } else {
-            std::fs::write(self.show.dir.path().join("say"), text).unwrap();
+            next_words(self.show.dir.path(), text);
             let (stage, frame) = (stage_id(), 1);
             let say = ToStage::TestCard { stage, frame };
             self.s.control().send_stage_picture(say);
@@ -2049,7 +2049,7 @@ impl Rig {
             message: message.clone(),
         };
         let text = line(&FromStage::Crowded { crowd }) + &line(&said);
-        std::fs::write(self.show.dir.path().join("say"), text).unwrap();
+        next_words(self.show.dir.path(), text);
         let (stage, frame) = (stage_id(), 1);
         let say = ToStage::TestCard { stage, frame };
         self.s.control().send_stage_picture(say);
