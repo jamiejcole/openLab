@@ -89,19 +89,12 @@ pub fn launch_on(name: &str, app_support: &Path, port: u16) -> EngineLaunch {
     launch
 }
 
-/// As [`launch_as`], and the engine finds shows on the network: the loopback alone, from its UDP
-/// `port` to the one `peer` of the test's other computer. No multicast: a hosted Mac does not
-/// carry it from one engine to the other.
-pub fn launch_finding(name: &str, app_support: &Path, port: u16, peer: u16) -> EngineLaunch {
+/// As [`launch_as`], and the engine finds shows on the network: the loopback alone, on the UDP
+/// port that the computers of one test share.
+pub fn launch_finding(name: &str, app_support: &Path, port: u16) -> EngineLaunch {
     let mut launch = launch_as(name, app_support);
-    let (port, peer) = (port.to_string(), peer.to_string());
-    let more = [
-        "--collaboration-finder",
-        &port,
-        "--collaboration-finder-peer",
-        &peer,
-    ];
-    launch.arguments.extend(more.map(String::from));
+    let more = ["--collaboration-finder".to_owned(), port.to_string()];
+    launch.arguments.extend(more);
     launch
 }
 

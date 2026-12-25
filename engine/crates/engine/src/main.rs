@@ -25,7 +25,7 @@ const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 #[cfg(feature = "test-support")]
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 [--app-support DIR] [--watch-stdin] [--relaunch-app APP] [--collaboration NAME] \
-[--collaboration-port PORT] [--collaboration-finder PORT] [--collaboration-finder-peer PORT] [--virtual-device stepped|realtime] [--virtual-unplugged] [--virtual-displays ID:WxH,...] \
+[--collaboration-port PORT] [--collaboration-finder PORT] [--virtual-device stepped|realtime] [--virtual-unplugged] [--virtual-displays ID:WxH,...] \
 [--virtual-osc] [--virtual-news FILE]";
 
 /// The exit status of a usage error (the convention of `getopt` tools: 2, not 1, which is a
@@ -77,13 +77,6 @@ fn mode(args: &[String]) -> Mode {
             #[cfg(feature = "test-support")]
             "--collaboration-finder" => match rest.next().and_then(|port| port.parse().ok()) {
                 Some(port) => options.collaboration_finder = Some(port),
-                None => return Mode::Usage,
-            },
-            // Test-support builds only: a release engine has no such option and refuses it as
-            // any unknown one (mac/scripts/verify-bundle.sh checks the bundled engine does).
-            #[cfg(feature = "test-support")]
-            "--collaboration-finder-peer" => match rest.next().and_then(|port| port.parse().ok()) {
-                Some(port) => options.collaboration_finder_peer = Some(port),
                 None => return Mode::Usage,
             },
             // Test-support builds only: a release engine has no such option and refuses it as

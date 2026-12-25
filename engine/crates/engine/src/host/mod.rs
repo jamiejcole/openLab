@@ -115,9 +115,6 @@ pub struct Options {
     /// without this they are not: test engines run side by side.
     #[cfg(feature = "test-support")]
     pub collaboration_finder: Option<u16>,
-    /// With `collaboration_finder`: the port of the one other computer, told everything directly
-    /// (`--collaboration-finder-peer`; test-support builds only).
-    pub collaboration_finder_peer: Option<u16>,
     /// Play on the virtual device instead of the host's (`--virtual-device`; test-support
     /// builds only).
     #[cfg(feature = "test-support")]
@@ -653,10 +650,7 @@ fn run_with(
         config.joins_shows = true;
         #[cfg(feature = "test-support")]
         let lan = match (options.collaboration_finder, options.collaboration_port) {
-            (Some(port), _) => Some(match options.collaboration_finder_peer {
-                Some(peer) => Lan::loopback_pair(port, peer),
-                None => Lan::loopback(port),
-            }),
+            (Some(port), _) => Some(Lan::loopback(port)),
             (None, Some(_)) => None,
             (None, None) => Some(Lan::default()),
         };
