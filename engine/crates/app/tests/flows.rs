@@ -1230,7 +1230,8 @@ fn saved_lists_and_a_console() -> (Screen, openlab_core::CueListId, u16) {
     (s, other, port)
 }
 
-/// A console that sends GO over and over from the moment something listens on `port`, until it is let go.
+/// A console that sends GO over and over from the moment something listens on `port`, connecting again
+/// when its connection goes, until it is let go.
 struct Console(
     std::sync::Arc<std::sync::atomic::AtomicBool>,
     Option<std::thread::JoinHandle<()>>,
@@ -1243,23 +1244,27 @@ impl Console {
         let told = done.clone();
         let sends = std::thread::spawn(move || {
             let on = || !told.load(std::sync::atomic::Ordering::Relaxed);
-            let mut socket = None;
-            while on() && socket.is_none() {
-                socket = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
-                std::thread::yield_now();
-            }
-            let Some(mut socket) = socket else { return };
             // The wait for an answer paces it.
             let pace = std::time::Duration::from_millis(1);
-            socket.set_read_timeout(Some(pace)).unwrap();
-            // A number GO makes nothing of keeps one from being dropped as a repeat of the last.
-            for n in (0..).take_while(|_| on()) {
-                let mut go = b"\xc0/go\0,i\0\0\0\0".to_vec();
-                go.extend([b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, 0xc0]);
-                if socket.write_all(&go).is_err() {
-                    return;
+            let mut n = 0;
+            while on() {
+                let Ok(mut socket) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+                    std::thread::yield_now();
+                    continue;
+                };
+                socket.set_read_timeout(Some(pace)).unwrap();
+                // A killed engine's port can still take a connection as the system closes it, and
+                // drops it: the console connects again.
+                while on() {
+                    // A number GO makes nothing of keeps one from being dropped as a repeat of the last.
+                    let mut go = b"\xc0/go\0,i\0\0\0\0".to_vec();
+                    go.extend([b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8, 0xc0]);
+                    if socket.write_all(&go).is_err() {
+                        break;
+                    }
+                    n += 1;
+                    let _ = socket.read(&mut [0; 4096]);
                 }
-                let _ = socket.read(&mut [0; 4096]);
             }
         });
         Self(done, Some(sends))
