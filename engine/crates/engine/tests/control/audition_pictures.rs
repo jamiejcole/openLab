@@ -257,6 +257,7 @@ impl Rig {
         };
         let ahead = cues.iter().filter(shown).count().min(4);
         let (ws, mut c) = show_of(cues, video);
+        c.clock = HandClock::epoch(&[&show.clock, &trial.clock]);
         c.stage_host = Some(show.config());
         c.audition_host = Some(trial.config());
         let mut s = open((ws, c));

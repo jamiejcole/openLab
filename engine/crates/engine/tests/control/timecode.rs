@@ -14,6 +14,7 @@
 use crate::show::*;
 use openlab_core::protocol::TransportAction;
 use openlab_core::{CueKind, TimecodeRate};
+use openlab_engine::control::ManualClock;
 use openlab_engine::control::offline::OfflineShow;
 
 const R48: u32 = 48_000;
@@ -470,7 +471,10 @@ fn a_fresh_engine_has_no_timecode_override() {
 #[test]
 fn flipping_an_override_does_not_fill_the_log() {
     let ws = workspace(vec![timecode_cue(1, TimecodeRate::Fps25, 0, None)]);
-    let mut s = show_at(ws, R48, B);
+    let mut c = config_at(&ws, R48, B);
+    // Stands still: every flip is in one window.
+    c.clock = ManualClock::new(1_700_000_000_000).clock();
+    let mut s = show_with(ws, c);
     for n in 0..500 {
         overrides(&mut s, n % 2 == 0, false);
     }

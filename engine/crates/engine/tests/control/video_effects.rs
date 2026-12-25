@@ -202,6 +202,7 @@ fn staged(
     host.writer_gate = Some(gate.clone());
     clock.drive(&mut host);
     let mut c = config(&ws);
+    c.clock = HandClock::epoch(&[clock]);
     c.stage_host = Some(host);
     c.picture_probe = Some(probe);
     (ws, c)
@@ -846,6 +847,8 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
 
     let unavailable = status(None, EffectsState::Unavailable, Some("no shader"));
     let flap = unavailable.clone() + &status(None, EffectsState::Drawn, None);
+    // A second of its own for what follows, and it lasts until the clock is moved again.
+    rig.clock.advance(&mut rig.s, 1);
     rig.say(&(flap.repeat(100) + &unavailable));
     let messages = rig.s.take_outbound();
     let lines = messages
@@ -855,7 +858,8 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
             if *level != LogLevel::Error && message.contains("video effects"))
         })
         .count();
-    assert!((1..=20).contains(&lines), "{lines} log lines");
+    // All of it is one second's: what that second has room for.
+    assert_eq!(lines, 20, "log lines");
     // The tick that read it has told it already, or the next one does.
     let mut told: Vec<_> = (warnings(&messages).into_iter())
         .filter_map(|w| match w {
@@ -871,6 +875,21 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
     assert_eq!(told, vec![(code.clone(), Some(1)), (code, Some(2))]);
     rig.say(&flap.repeat(100));
     assert_eq!(rig.told(), vec![]);
+    // Once the second is over, one line says how many it dropped, with no report to bring it out.
+    let not_logged = |rig: &mut Rig| -> Vec<String> {
+        rig.s.run(2 * BLOCK);
+        (rig.s.control().show_log().tail(1000).iter())
+            .filter(|e| e.message.contains("video output reports were not logged"))
+            .map(|e| e.message.clone())
+            .collect()
+    };
+    assert_eq!(not_logged(&mut rig), Vec::<String>::new());
+    rig.clock.advance(&mut rig.s, 1);
+    let said = not_logged(&mut rig);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let dropped = said[0].split(' ').next().unwrap().parse::<u32>().unwrap();
+    // Both bursts, less the 20 lines there was room for; what else the stage host said counts too.
+    assert!(dropped >= 201 + 200 - 20, "{said:?}");
     assert!((1..=3).all(|n| rig.state(n) == CueState::Running));
 }
 
@@ -1081,6 +1100,7 @@ fn a_device_move_leaves_an_effect_where_the_fade_has_it() {
     let cues = vec![video_cue(1, &movie(), json!([])), fade(2, 0.0, 2.0)];
     let (ws, mine) = staged(cues, dir.path(), true, "", &gate, &clock);
     let mut s = two_device_show_of(ws, |c| {
+        c.clock = mine.clock;
         c.stage_host = mine.stage_host;
         c.picture_probe = mine.picture_probe;
     });
