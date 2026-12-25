@@ -340,6 +340,7 @@ fn saving_and_opening_are_logged_as_document_events() {
     let open = Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     };
     let id = s.request_id();
     s.send(ClientMessage::Request { id, request: open });

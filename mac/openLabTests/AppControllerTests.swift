@@ -540,12 +540,14 @@ final class AppControllerTests: XCTestCase {
             engine.holdResults = true
             let wc = try XCTUnwrap(app.windows[doc])
             wc.masthead.onCommitNotes?(fade, "pending")
+            // Its failure comes once the window has closed: no sheet may hold the window then.
+            Task { await wc.sidebar.rename(list: list, to: "Late") }
             _ = wc.showWorkspaceStatus()
-            // The edit waits on its answer. Others may be held beside it: a read the owned windows started
+            // The edits wait on their answers. Others may be held beside them: a read the owned windows started
             // before the hold (the patch editor's mappings, sent once its device list came back) can be
             // answered after it on a slow machine.
             await assertEventually {
-                self.engine.heldResults { if case .command = $0 { return true } else { return false } } == 1
+                self.engine.heldResults { if case .command = $0 { return true } else { return false } } == 2
             }
             engine.holdResults = false
             alerts.saveChoices = [.dontSave]
@@ -556,6 +558,7 @@ final class AppControllerTests: XCTestCase {
             engine.releaseResults()
         }
         XCTAssertEqual(stillHeld(released), [])
+        XCTAssertEqual(StandBack.shared.questions, 0)
         drained { [self] in
             try await advance()
             XCTAssertEqual(app.windows["1"]?.window?.isVisible, true, "the other workspace goes on")
@@ -753,6 +756,8 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { panics().count == 1 }
         XCTAssertEqual(panics(), [nil], "on the app's own connection")
         XCTAssertTrue(transports(.panic).isEmpty)
+        // The clock moves on another connection: not before the engine has the panic.
+        await assertEventually("the panic is answered") { !app.session.appClient.awaitsPress }
         try await real.advance(seconds: 1)
         await assertEventually("the other workspace stops too") {
             store.cueStates[self.intro]?.state ?? .idle == .idle
@@ -1330,6 +1335,7 @@ final class AppControllerTests: XCTestCase {
 
     /// V on a cue whose preview a panic is fading out previews it afresh.
     func testPreviewPressedDuringAPanicsFadePreviewsAfresh() async throws {
+        keyDoc = "1"
         let store = try XCTUnwrap(app.session.stores["1"])
         try XCTUnwrap(app.windows["1"]).cueList.select([intro])
         XCTAssertNil(app.handleKeyDown(try keyEvent("v")))
@@ -2242,17 +2248,17 @@ final class AppControllerTests: XCTestCase {
         let wc = try XCTUnwrap(app.windows["1"])
         let outline = wc.cueList.outlineView
         let list: ModelID = "00000000-0000-0000-0000-000000000001"
-        XCTAssertGreaterThanOrEqual(outline.numberOfRows, 2)
         let current = wc.store.playheads[list].flatMap { wc.cueList.node($0) }.map { outline.row(forItem: $0) } ?? -1
-        var moved = 0
-        for (delta, row) in [(1, current + 1), (-1, current < 0 ? outline.numberOfRows - 1 : current - 1)]
-        where outline.numberOfRows > row && row >= 0 && row != current {
+        XCTAssertGreaterThan(outline.numberOfRows, current + 2)
+        // Each step goes from the cue the one before it asked for, answered or not.
+        var asked: [ModelID: Int] = [:]
+        for (delta, row) in [(1, current + 1), (1, current + 2), (-1, current + 1)] {
             let target = try XCTUnwrap(outline.item(atRow: row) as? CueNode)
+            asked[target.id, default: 0] += 1
+            let times = asked[target.id]
             app.movePlayheadAdjacent(by: delta)
-            await assertEventually { !transports(.setPlayhead(list: list, cue: target.id)).isEmpty }
-            moved += 1
+            await assertEventually { transports(.setPlayhead(list: list, cue: target.id)).count == times }
         }
-        XCTAssertGreaterThan(moved, 0)
     }
 
     func testRevealTargetFileNeedsAnAudioCueWithAFile() throws {
@@ -4832,7 +4838,7 @@ final class AppControllerTests: XCTestCase {
         }
     }
 
-    private var demo: WorkspaceWindowController { app.windows["1"]! }
+    private var demo: WorkspaceWindowController { openWindow(app?.windows["1"]) }
 
     /// Door slam and Rain lose their files too (Radio's is missing in the test show): three cues
     /// broken by a missing file.
@@ -5366,7 +5372,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(app.windows["0"]?.store.model?.name, "Demo")
         XCTAssertEqual(app.windows["1"]?.store.model?.name, "A")
         let reopened = engine.sentOn.compactMap { m -> String? in
-            if case .request(_, .open(let path, _)) = m.message { return path }
+            if case .request(_, .open(let path, _, _)) = m.message { return path }
             return nil
         }
         XCTAssertEqual(reopened, [a.path, demoPath, a.path], "\(alerts.log) \(alerts.errors)")
@@ -6019,11 +6025,14 @@ final class AppControllerTests: XCTestCase {
         deadline.invalidate()
         XCTAssertTrue(seen.pressed, "the alert was up")
         XCTAssertEqual(seen.panics, 1, "the panic was sent by the press, with the alert still up")
+        await assertEventually("the panic is answered") { !app.session.appClient.awaitsPress }
         try await real.advance(seconds: 1)  // past the show's 0.5 s panic time
         await assertEventually { wc.store.cueStates[self.intro]?.state ?? .idle == .idle }
     }
 
-    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on.
+    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on. The panic goes
+    /// again behind the GO the engine carried out after the Esc, and behind no other: a second panic during
+    /// the fade would stop that show hard.
     func testEscStopsTheUnansweredGosOfTwoWorkspaces() async throws {
         let (first, window) = try keyWindow { $0.cueList.outlineView }
         let doc = try await addWorkspace()
@@ -6055,6 +6064,9 @@ final class AppControllerTests: XCTestCase {
         try pressEsc(in: window)
         await assertEventually { left == 0 }
         for wc in [first, other] { _ = await wc.store.client.send { .request(id: $0, .listPatchMappings) } }
+        await assertEventually("every press is answered, a panic behind one too") {
+            !([self.app.session.appClient, first.store.client, other.store.client].contains { $0.awaitsPress })
+        }
         try await advance(1.5)
         await settle()
         for (wc, cue) in [(first, intro), (other, memo)] {
@@ -6064,7 +6076,14 @@ final class AppControllerTests: XCTestCase {
             }
         }
         XCTAssertEqual(panics(), [nil])
-        XCTAssertEqual(transports(.panic).count, 2, "one behind each GO")
+        let esc = engine.places.filter { if case .panic = $0.message { return true } else { return false } }
+        let gos = engine.places.filter { if case .transport(_, .go) = $0.message { return true } else { return false } }
+        XCTAssertEqual(Set(gos.map(\.doc)), ["1", doc])
+        XCTAssertEqual(Set(esc.map(\.doc)), ["1", doc], "one Esc, in both")
+        let overtaken = gos.filter { go in esc.contains { $0.doc == go.doc && $0.seq <= go.seq } }.map(\.doc)
+        XCTAssertTrue(overtaken.contains(doc), "the other's GO, behind 600 edits, came after the Esc")
+        XCTAssertEqual(Set(transports(.panic)), Set(overtaken))
+        XCTAssertEqual(transports(.panic).count, overtaken.count, "once each")
     }
 
     func testDoubleEscStopsAtOnceWithoutABeep() async throws {

@@ -10,7 +10,7 @@
 //! against a stand-in control thread, plus one run in front of the real control loop. Waits are
 //! on the sockets or on a notification; the timeouts are hang guards only.
 
-use crate::common::{rights, test_port, text};
+use crate::common::{IN_USE, TRIES, port_listened_on, rights, test_port, text};
 use crate::show;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -25,6 +25,7 @@ use openlab_core::protocol::{
     ClientMessage, DocumentState, OkBody, Outcome, Request, RequestId, RuntimeChange,
     ServerMessage, Snapshot, TransportAction, Upsert, WireCueState,
 };
+use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
     Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
@@ -35,6 +36,7 @@ use openlab_engine::net::{
     OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
 use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
+use openlab_engine::stage::StageHostConfig;
 use rosc::{OscMessage, OscType};
 use serde_json::{Value, json};
 use tokio::net::{TcpStream, UdpSocket};
@@ -196,6 +198,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             .map(|l| openlab_core::protocol::PlayheadEntry {
                 list: l.id,
                 cue: None,
+                rev: 1,
             })
             .collect(),
         active_list: None,
@@ -222,11 +225,6 @@ fn ok(id: RequestId) -> ServerMessage {
 /// Answers snapshots from the workspace the test set and everything else with `ok`.
 fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
     while let Ok(msg) = rx.recv() {
-        // The control loop's second line, which every message of an OSC listener takes.
-        let msg = match msg {
-            Inbox::Osc(msg) => *msg,
-            msg => msg,
-        };
         match msg {
             // The OSC side asks which docs are open as an app connection does: one,
             // [`DOC`]. Not recorded: `snapshot_requests` counts the doc's.
@@ -291,7 +289,9 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 c.answer_or_hold(&c.hold_second, reply, answer);
                 c.changed.notify_one();
             }
-            Inbox::Client { message, reply } | Inbox::Conn { message, reply, .. } => {
+            Inbox::Client { message, reply }
+            | Inbox::Conn { message, reply, .. }
+            | Inbox::Osc { message, reply, .. } => {
                 c.seen.lock().unwrap().push(message.clone());
                 match message {
                     ClientMessage::Request {
@@ -460,6 +460,10 @@ async fn fixture_with(ws: Workspace, tune: impl FnOnce(&mut OscConfig)) -> Fix {
     fixture_held(ws, false, tune).await
 }
 
+/// Input ages out by the real clock, and a machine too busy to run the engine's threads for that long
+/// loses a test's GO or edit as an operator's of long ago: the tests about age set a limit of their own.
+pub(crate) const NEVER_TOO_OLD: Duration = Duration::from_secs(3600);
+
 /// `hold`: the first snapshot request is not answered until [`Stand::release`].
 async fn fixture_held(ws: Workspace, hold: bool, tune: impl FnOnce(&mut OscConfig)) -> Fix {
     let udp = big_udp();
@@ -469,6 +473,7 @@ async fn fixture_held(ws: Workspace, hold: bool, tune: impl FnOnce(&mut OscConfi
         reply_port: udp.local_addr().unwrap().port(),
         // Most tests send the same message again and again; the one about repeats turns it on.
         duplicate_window: Duration::ZERO,
+        max_input_age: NEVER_TOO_OLD,
         ..OscConfig::default()
     };
     tune(&mut osc);
@@ -1192,7 +1197,9 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1212,7 +1219,9 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1223,7 +1232,9 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: None,
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1325,7 +1336,9 @@ async fn updates_go_to_the_ip_on_the_reply_port_whatever_port_the_subscriber_sen
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1347,7 +1360,9 @@ async fn updates_over_tcp_arrive_on_that_connection_only() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1521,6 +1536,64 @@ fn osc_only(osc: u16) -> WorkspacePorts {
     }
 }
 
+/// Whether `workspace` listens on each port of its own in `ports`: `None` before the engine has
+/// looked, else the engine's reason why not.
+fn listens(
+    osc: &openlab_engine::net::OscServer,
+    workspace: WorkspaceId,
+    ports: WorkspacePorts,
+) -> Option<Result<(), String>> {
+    let mut all = Vec::new();
+    if ports.osc != openlab_core::DEFAULT_OSC_PORT {
+        let state = osc.workspace_state(workspace, ports);
+        all.push((state.open, state.error));
+    }
+    if ports.text != openlab_core::DEFAULT_OSC_TEXT_PORT {
+        let state = osc.workspace_text_state(workspace, ports).unwrap();
+        all.push((state.open, state.error));
+    }
+    if let Some(why) = all.iter().find_map(|(_, error)| error.clone()) {
+        return Some(Err(why));
+    }
+    all.iter().all(|(open, _)| *open).then_some(Ok(()))
+}
+
+/// Gives the OSC server the list `wanted` makes of a port, and returns that port: one the last
+/// workspace of the list does listen on.
+fn sync_on_a_port(
+    osc: &openlab_engine::net::OscServer,
+    wanted: impl Fn(u16) -> Vec<(WorkspaceId, WorkspacePorts)>,
+) -> u16 {
+    port_listened_on(|port| {
+        let list = wanted(port);
+        osc.sync_workspaces(&list);
+        let (workspace, ports) = *list.last().unwrap();
+        listens(osc, workspace, ports).unwrap_or_else(|| Err("closed, with no reason".into()))
+    })
+}
+
+/// What the tests with a port of their own stand on: one another program takes first is passed over.
+#[tokio::test]
+async fn a_port_taken_before_the_engine_has_it_is_passed_over_for_one_it_listens_on() {
+    let ws = test_workspace();
+    let wid = ws.id;
+    let f = fixture(ws).await;
+    let osc = f.server.osc_server().unwrap();
+    let mut taken = None;
+    let port = port_listened_on(|port| {
+        taken.get_or_insert_with(|| {
+            (
+                port,
+                std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap(),
+            )
+        });
+        osc.sync_workspaces(&[(wid, osc_only(port))]);
+        listens(&osc, wid, osc_only(port)).unwrap()
+    });
+    assert_ne!(port, taken.unwrap().0);
+    assert_eq!(osc.workspace_ports(wid).map(|p| p.udp), Some(port));
+}
+
 /// A workspace's ports with only the plain-text one its own.
 fn text_only(text: u16) -> WorkspacePorts {
     WorkspacePorts {
@@ -1537,8 +1610,7 @@ async fn a_workspace_with_a_port_of_its_own_listens_there_and_the_app_port_goes_
     let wid = ws.id;
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let own = test_port(false).port;
-    osc.sync_workspaces(&[(wid, osc_only(own))]);
+    let own = sync_on_a_port(&osc, |own| vec![(wid, osc_only(own))]);
     let state = osc.workspace_state(wid, osc_only(own));
     assert_eq!((state.port, state.open, state.error), (own, true, None));
     assert_eq!(
@@ -1595,8 +1667,8 @@ async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_
     );
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let port = osc_only(test_port(false).port);
-    osc.sync_workspaces(&[(a, port), (b, port)]);
+    let both = |port| vec![(a, osc_only(port)), (b, osc_only(port))];
+    let port = osc_only(sync_on_a_port(&osc, both));
     for w in [a, b] {
         let state = osc.workspace_state(w, port);
         assert_eq!(
@@ -1658,10 +1730,17 @@ async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_
     // of the list opens it.
     osc.sync_workspaces(&[(a, held), (b, held)]);
     assert!(!osc.workspace_state(a, held).open);
-    drop(taken);
-    osc.sync_workspaces(&[(a, held)]);
-    let state = osc.workspace_state(a, held);
-    assert_eq!((state.open, state.error), (true, None));
+    let mut taken = Some(taken);
+    port_listened_on(|_| {
+        // Another try, when another program was quicker to the port let go, has one of its own.
+        let taken = taken.take().unwrap_or_else(|| test_port(true));
+        let held = osc_only(taken.port);
+        osc.sync_workspaces(&[(a, held), (b, held)]);
+        assert!(!osc.workspace_state(a, held).open);
+        drop(taken);
+        osc.sync_workspaces(&[(a, held)]);
+        listens(&osc, a, held).unwrap()
+    });
 }
 
 #[tokio::test]
@@ -1838,6 +1917,9 @@ struct RealLoop {
     client: UdpSocket,
     target: SocketAddr,
     asked: std::sync::atomic::AtomicI32,
+    /// The Override Controls switches the control loop itself has off (a bit each): an OSC read
+    /// already counts what waits to be applied.
+    overrides_off: Arc<std::sync::atomic::AtomicU16>,
     _mixer: Mixer,
 }
 
@@ -1848,10 +1930,20 @@ impl RealLoop {
 
     /// As [`RealLoop::start`], with an application folder in `dir` (what Save As and Open need).
     async fn start_in(ws: Workspace, dir: Option<&std::path::Path>) -> Self {
+        Self::start_on(ws, dir, None).await
+    }
+
+    /// As [`RealLoop::start_in`], with `stage` for the show's stage host and the auditions'.
+    async fn start_on(
+        ws: Workspace,
+        dir: Option<&std::path::Path>,
+        stage: Option<StageHostConfig>,
+    ) -> Self {
         let (ctl, mixer) = Mixer::new(show::mixer_config()).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let overrides_off = Arc::default();
         let server = WsServer::start(
             inbox_tx.clone(),
             outbound,
@@ -1860,8 +1952,10 @@ impl RealLoop {
                     bind: Ipv4Addr::LOCALHOST.into(),
                     port: 0,
                     reply_port: client.local_addr().unwrap().port(),
+                    overrides_off: Arc::clone(&overrides_off),
                     // Reads repeat within the real clock's 100 ms.
                     duplicate_window: Duration::ZERO,
+                    max_input_age: NEVER_TOO_OLD,
                     ..OscConfig::default()
                 }),
                 ..ServerConfig::default()
@@ -1872,6 +1966,7 @@ impl RealLoop {
         config.app_dirs = dir.map(|d| openlab_engine::persist::AppDirs::new(d.join("support")));
         // As the engine does: the control loop opens the workspaces' own ports.
         config.osc = server.osc_server();
+        config.stage_host = stage;
         let control = Control::new(
             ws.clone(),
             ctl,
@@ -1890,6 +1985,7 @@ impl RealLoop {
             client,
             target,
             asked: std::sync::atomic::AtomicI32::new(0),
+            overrides_off,
             _mixer: mixer,
         }
     }
@@ -2004,6 +2100,7 @@ impl RealLoop {
                 request: Request::Open {
                     path: path.to_string_lossy().into_owned(),
                     recovery: None,
+                    standby: None,
                 },
             })
             .await;
@@ -2011,6 +2108,66 @@ impl RealLoop {
             Some(openlab_core::protocol::ResultData::Opened { doc }) => doc,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// As [`RealLoop::start_in`], the show `ws` with ports of its own that `set` gives it: ones it
+    /// listens on (see [`port_listened_on`]).
+    async fn start_listening(
+        ws: &mut Workspace,
+        dir: &std::path::Path,
+        set: impl Fn(&mut openlab_core::WorkspaceSettings),
+    ) -> Self {
+        for _ in 0..TRIES {
+            set(&mut ws.settings);
+            let real = Self::start_in(ws.clone(), Some(dir)).await;
+            if real.listens(ws).await {
+                return real;
+            }
+            real.stop();
+        }
+        panic!("{TRIES} ports in a row were taken");
+    }
+
+    /// As [`RealLoop::open_doc`], `ws` with ports as [`RealLoop::start_listening`] gives them.
+    async fn open_listening(
+        &self,
+        ws: &mut Workspace,
+        dir: &std::path::Path,
+        set: impl Fn(&mut openlab_core::WorkspaceSettings),
+    ) -> DocId {
+        for _ in 0..TRIES {
+            set(&mut ws.settings);
+            let doc = self.open_doc(ws, dir).await;
+            if self.listens(ws).await {
+                return doc;
+            }
+            self.call(ClientMessage::Close {
+                id: RequestId(9),
+                doc: Some(doc),
+                discard_changes: true,
+            })
+            .await;
+        }
+        panic!("{TRIES} ports in a row were taken");
+    }
+
+    /// Whether `ws` listens on its own ports, once the control loop has synced them; false when
+    /// one is in use.
+    async fn listens(&self, ws: &Workspace) -> bool {
+        let (osc, ports) = (self.osc(), WorkspacePorts::of(&ws.settings));
+        let said = guard("the workspace's own ports to be synced", async {
+            loop {
+                if let Some(said) = listens(&osc, ws.id, ports) {
+                    return said;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        if let Err(why) = &said {
+            assert!(why.contains(IN_USE), "{why}");
+        }
+        said.is_ok()
     }
 
     /// The OSC server the control loop keeps the workspaces' own ports of.
@@ -2229,6 +2386,223 @@ async fn a_custom_audition_go_address_auditions_over_the_wire() {
     real.stop();
 }
 
+/// Flow 15, "Always audition ... OSC `/go` plays in the house", in the real control loop: a remote
+/// turns always audition on, is told and reads it back, and its `/go` still starts the cue in the
+/// show; `/auditionGo` tries the next one beside it, which `isAuditioning` says of the cue, and
+/// `isChildAuditioning` of its group and list.
+#[tokio::test]
+async fn always_audition_over_osc_leaves_go_in_the_show_and_audition_go_tries_a_cue() {
+    let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
+    let group = CueKind::Group {
+        mode: GroupMode::StartFirstAndEnter,
+        children: vec![wait(23)],
+    };
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues = vec![wait(21), wait(22), cue(30, group)];
+    let list = ws.cue_lists[0].id;
+    let ws_id = ws.id.to_string().to_uppercase();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    real.send(msg("/alwaysAudition", vec![])).await;
+    let read = real.recv_at("/reply/alwaysAudition").await;
+    assert_eq!(body(&read)["data"], false);
+    real.send(msg("/alwaysAudition", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/alwaysAudition"))
+        .await;
+    assert!(real.snapshot().await.document.always_audition);
+
+    real.send(msg("/go", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(21)))
+        .await;
+    let seen = real.snapshot().await;
+    assert!(seen.auditioning.is_empty(), "OSC GO auditioned");
+    assert_eq!(seen.played, [id(21)]);
+
+    real.send(msg("/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(22)))
+        .await;
+    let seen = real.snapshot().await;
+    assert_eq!(seen.auditioning, [id(22)]);
+    assert_eq!(seen.played, [id(21)], "the audition ran in the show");
+    assert_eq!(real.read("21", "isAuditioning").await["data"], false);
+    assert_eq!(real.read("22", "isAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], false);
+
+    // A cue inside a group: started where it is, the playhead stays.
+    real.send(msg("/cue/23/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isAuditioning").await["data"], false);
+    assert_eq!(
+        real.read("21", "isChildAuditioning").await["status"],
+        "error"
+    );
+    let of_list = format!(
+        "/cue_id/{}/isChildAuditioning",
+        list.to_string().to_uppercase()
+    );
+    real.send(msg(&of_list, vec![])).await;
+    let read = real.recv_at(&format!("/reply{of_list}")).await;
+    assert_eq!(body(&read)["data"], true);
+    // Stopped, it is over for OSC too.
+    real.send(msg("/stop", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("23", "isAuditioning").await["data"], false);
+    real.stop();
+}
+
+/// A Start cue aimed at a cue list, auditioned over OSC, auditions the cue its GO starts there; so
+/// does an audition GO by the list's number. Nothing of it runs in the show, and OSC says of the list
+/// that a cue inside it auditions.
+#[tokio::test]
+async fn an_audition_over_osc_of_a_cue_aimed_at_a_list_auditions_the_list() {
+    let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
+    let mut ws = test_workspace();
+    let mut other = ws.cue_lists[0].clone();
+    other.id = openlab_core::CueListId(uuid::Uuid::from_u128(0x11_0000));
+    (other.number, other.cues) = (Some("E".into()), vec![wait(51), wait(52)]);
+    let target = Some(other.id.as_target());
+    ws.cue_lists[0].cues = vec![cue(21, CueKind::Start { target })];
+    let list = other.id.to_string().to_uppercase();
+    ws.cue_lists.push(other);
+    let ws_id = ws.id.to_string().to_uppercase();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let inside = format!("/cue_id/{list}/isChildAuditioning");
+    for (address, started) in [("/cue/21/auditionGo", 51), ("/auditionGo/E", 52)] {
+        real.send(msg(address, vec![])).await;
+        real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(started)))
+            .await;
+        let seen = real.snapshot().await;
+        assert!(seen.auditioning.contains(&id(started)), "{address}");
+        assert!(seen.played.is_empty(), "{address} ran in the show");
+        real.send(msg(&inside, vec![])).await;
+        let read = real.recv_at(&format!("/reply{inside}")).await;
+        assert_eq!(body(&read)["data"], true, "{address}");
+    }
+    real.stop();
+}
+
+/// The file the stand-in stage host writes each `stand_back` it was told into.
+const MOVED: &str = "moved";
+
+/// A stand-in stage host that says whether it has video output and answers pings. What it says first
+/// is in a file in `dir`: as an argument without spaces it is passed unquoted on Windows, where the
+/// shell that comes with Git expands its braces.
+fn stage_host(dir: &std::path::Path, video: bool) -> StageHostConfig {
+    let hello = encode(&FromStage::Hello {
+        version: LINK_VERSION,
+        pid: 7,
+        video,
+        effects: false,
+        memory: None,
+    })
+    .unwrap();
+    let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    '{"type":"hello"'*) cat "$1" ;;
+    '{"type":"ping"'*) seq=${line#*'"seq":'}; printf '{"type":"pong","seq":%s\n' "$seq" ;;
+    '{"type":"stand_back"'*)
+      printf '%s\n' "$line" >> "$2"
+      seq=${line#*'"seq":'}; printf '{"type":"stood_back","seq":%s\n' "$seq" ;;
+    '{"type":"quit"'*) exit 0 ;;
+  esac
+done
+"#;
+    let mut host = StageHostConfig::new(crate::show::process::shell());
+    let said = dir.join(format!("hello-{video}"));
+    std::fs::write(&said, hello).unwrap();
+    let moved = dir.join(MOVED);
+    host.args = [
+        "-c",
+        script,
+        "sh",
+        said.to_str().unwrap(),
+        moved.to_str().unwrap(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    host
+}
+
+/// The audition windows over OSC, from the control loop through the OSC side's own feed: a toggle
+/// opens the window of every stage, which a listener is told and a read says, and the next closes
+/// them; an app that closes them is heard of too. With no video output, or no stage host at all, a
+/// remote is told why nothing opens.
+#[tokio::test]
+async fn the_audition_windows_are_read_and_switched_over_the_wire() {
+    let mut ws = test_workspace();
+    ws.stages = [0xF1, 0xF2]
+        .map(|n| {
+            let id = openlab_core::StageId(uuid::Uuid::from_u128(n));
+            openlab_core::Stage::new(id, "Stage", 640, 360)
+        })
+        .to_vec();
+    let ws_id = ws.id.to_string().to_uppercase();
+    let changed = format!("/update/workspace/{ws_id}/auditionMonitors");
+    let dir = tempfile::tempdir().unwrap();
+    let host = stage_host(dir.path(), true);
+    let real = RealLoop::start_on(ws.clone(), None, Some(host)).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let read = async || {
+        real.send(msg("/auditionMonitors", vec![])).await;
+        body(&real.recv_at("/reply/auditionMonitors").await)["data"].clone()
+    };
+    assert_eq!(read().await, false);
+    // Refused until the stage host, a process of its own, has said that it has video output, so the
+    // message is sent again after a while.
+    let mut last = None;
+    let opened = async {
+        loop {
+            real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+                .await;
+            let told = async {
+                loop {
+                    let m = real.recv().await;
+                    if m.addr == changed {
+                        return;
+                    }
+                    last = Some(m);
+                }
+            };
+            if (tokio::time::timeout(Duration::from_millis(200), told).await).is_ok() {
+                return;
+            }
+        }
+    };
+    let opened = tokio::time::timeout(3 * GUARD, opened).await.is_ok();
+    assert!(opened, "the windows never opened; last heard: {last:?}");
+    assert_eq!(read().await, true);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, true);
+    real.ask(Request::SetAuditionWindows {
+        open: false,
+        every: false,
+    })
+    .await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.stop();
+
+    for stage in [Some(stage_host(dir.path(), false)), None] {
+        let real = RealLoop::start_on(ws.clone(), None, stage).await;
+        real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+            .await;
+        let reply = body(&real.recv_at("/reply/auditionMonitors").await);
+        assert_eq!(reply["status"], "error");
+        assert!(reply["warning"].as_str().unwrap().contains("no video"));
+        real.stop();
+    }
+}
+
 /// Flow: live fade preview over OSC in the real control loop. The toggle turns it on and a read
 /// answers so (and the engine's own `document` says the same, which is what the app's menu item
 /// follows); an operator's switch (the app's request) is read back and told to `/updates`
@@ -2309,6 +2683,7 @@ async fn a_saved_show_goes_by_its_file_name_over_osc() {
     real.ask(Request::Open {
         path: again.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // The OSC side learns of the new doc a moment after the app's reply.
@@ -2331,19 +2706,12 @@ async fn a_saved_show_goes_by_its_file_name_over_osc() {
 #[tokio::test]
 async fn two_workspaces_open_on_different_plain_text_ports() {
     let dir = tempfile::tempdir().unwrap();
-    let (port_a, port_b) = (test_port(false).port, test_port(false).port);
-    let mut first = test_workspace();
-    first.settings.osc_text_port = port_a;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
-    let mut second = other_workspace();
-    second.settings.osc_text_port = port_b;
-    let path = dir.path().join("second.openlab");
-    std::fs::write(&path, openlab_core::save_show(&second).unwrap()).unwrap();
-    real.ask(Request::Open {
-        path: path.to_string_lossy().into_owned(),
-        recovery: None,
-    })
-    .await;
+    let own_text =
+        |s: &mut openlab_core::WorkspaceSettings| s.osc_text_port = test_port(false).port;
+    let (mut first, mut second) = (test_workspace(), other_workspace());
+    let real = RealLoop::start_listening(&mut first, dir.path(), own_text).await;
+    real.open_listening(&mut second, dir.path(), own_text).await;
+    let (port_a, port_b) = (first.settings.osc_text_port, second.settings.osc_text_port);
     // Names read by id on the app-wide port (this loop drops no repeats).
     let names = async || {
         let mut out = Vec::new();
@@ -2386,11 +2754,13 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
 #[tokio::test]
 async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (osc_port, text_port) = (test_port(false).port, test_port(false).port);
     let mut first = test_workspace();
-    first.settings.osc_port = osc_port;
-    first.settings.osc_text_port = text_port;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let real = RealLoop::start_listening(&mut first, dir.path(), |s| {
+        s.osc_port = test_port(false).port;
+        s.osc_text_port = test_port(false).port;
+    })
+    .await;
+    let (osc_port, text_port) = (first.settings.osc_port, first.settings.osc_text_port);
     let mut second = other_workspace();
     second.settings.osc_port = osc_port;
     second.settings.osc_text_port = text_port;
@@ -2399,6 +2769,7 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
     real.ask(Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     })
     .await;
     // Names read by id on the app-wide port (this loop drops no repeats).
@@ -2455,10 +2826,10 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
 #[tokio::test]
 async fn a_udp_session_on_a_shared_port_outlives_the_other_workspace_closing() {
     let dir = tempfile::tempdir().unwrap();
-    let shared = test_port(false).port;
     let mut first = with_passcode("1234");
-    first.settings.osc_port = shared;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let own_osc = |s: &mut openlab_core::WorkspaceSettings| s.osc_port = test_port(false).port;
+    let real = RealLoop::start_listening(&mut first, dir.path(), own_osc).await;
+    let shared = first.settings.osc_port;
     let mut second = other_workspace();
     second.settings.osc_port = shared;
     let doc = real.open_doc(&second, dir.path()).await;
@@ -2503,10 +2874,10 @@ async fn a_udp_session_on_a_shared_port_outlives_the_other_workspace_closing() {
 #[tokio::test]
 async fn a_tcp_peer_keeps_its_connection_and_session_when_another_workspace_joins_its_port() {
     let dir = tempfile::tempdir().unwrap();
-    let shared = test_port(false).port;
     let mut first = with_passcode("1234");
-    first.settings.osc_port = shared;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let own_osc = |s: &mut openlab_core::WorkspaceSettings| s.osc_port = test_port(false).port;
+    let real = RealLoop::start_listening(&mut first, dir.path(), own_osc).await;
+    let shared = first.settings.osc_port;
     real.wait_own_ports(&[first.id], &[]).await;
 
     let stream = guard(
@@ -2553,7 +2924,8 @@ async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it(
     let f = fixture(ws).await;
     f.open_second().await;
     let osc = f.server.osc_server().unwrap();
-    let shared = test_port(false).port;
+    let both = |port| vec![(a, osc_only(port)), (b, osc_only(port))];
+    let shared = sync_on_a_port(&osc, both);
     let to_shared = SocketAddr::from((Ipv4Addr::LOCALHOST, shared));
     let send = async |m: OscMessage| {
         f.udp
@@ -2574,7 +2946,6 @@ async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it(
             replies.push(body(&r));
         }
     };
-    osc.sync_workspaces(&[(a, osc_only(shared)), (b, osc_only(shared))]);
     let other = replies_to(msg("/workspace/other/cue/1/name", vec![])).await;
     assert_eq!(other.len(), 1);
     assert_eq!(
@@ -2589,7 +2960,9 @@ async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it(
         .await;
 
     // The second moves to a port of its own.
-    osc.sync_workspaces(&[(a, osc_only(shared)), (b, osc_only(test_port(false).port))]);
+    sync_on_a_port(&osc, |port| {
+        vec![(a, osc_only(shared)), (b, osc_only(port))]
+    });
     let other = replies_to(msg("/workspace/other/cue/1/name", vec![OscType::Int(1)])).await;
     assert_eq!(other.len(), 1, "{other:?}");
     assert_eq!(
@@ -2653,10 +3026,9 @@ async fn a_kept_old_port_is_given_up_once_another_workspace_asks_for_it() {
     let f = fixture(ws).await;
     f.open_second().await;
     let osc = f.server.osc_server().unwrap();
-    let port = osc_only(test_port(false).port);
+    let port = osc_only(sync_on_a_port(&osc, |port| vec![(a, osc_only(port))]));
     let taken = test_port(true);
     let held = osc_only(taken.port);
-    osc.sync_workspaces(&[(a, port)]);
     osc.sync_workspaces(&[(a, held)]);
     assert_eq!(osc.workspace_ports(a).map(|p| p.udp), Some(port.osc));
     osc.sync_workspaces(&[(a, held), (b, port)]);
@@ -2680,10 +3052,10 @@ async fn a_workspace_that_moves_off_a_shared_port_to_a_held_one_is_not_reached_t
     let f = fixture(ws).await;
     f.open_second().await;
     let osc = f.server.osc_server().unwrap();
-    let port = osc_only(test_port(false).port);
+    let both = |port| vec![(a, osc_only(port)), (b, osc_only(port))];
+    let port = osc_only(sync_on_a_port(&osc, both));
     let taken = test_port(true);
     let held = osc_only(taken.port);
-    osc.sync_workspaces(&[(a, port), (b, port)]);
     assert_eq!(inputs_of_one_go(&f, port.osc).await, 2, "both share it");
     osc.sync_workspaces(&[(a, held), (b, port)]);
     assert!(!osc.workspace_state(a, held).open);
@@ -2837,6 +3209,13 @@ async fn unanswered_requests_are_capped_and_the_rest_dropped() {
         })
         .await;
     assert!(sent <= 256, "{sent}");
+    // A stop still finds room.
+    f.udp_send(&msg("/panic", vec![])).await;
+    f.control
+        .wait_seen("the panic", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() as u64 == sent + 1
+        })
+        .await;
 }
 
 #[tokio::test]
@@ -2922,12 +3301,7 @@ async fn tcp_flooders_cannot_starve_udp() {
     // An unauthenticated TCP peer that streams requests as fast as the server reads them (a
     // runaway script) used to fill the one shared queue and make the console's datagrams find
     // it full.
-    // An hour of age limit: how long a runner takes to serve a datagram is not the subject, only
-    // whether the flood keeps datagrams from being taken at all.
-    let f = fixture_with(with_passcode("sesame"), |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture(with_passcode("sesame")).await;
     let frame = slip_encode(&encode_message(&msg("/cue/1/name", vec![])).unwrap());
     let burst: Vec<u8> = frame
         .iter()
@@ -3787,6 +4161,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
             _ => None,
         })
     };
+    f.udp_subscribe().await;
     // The operator works in the second list: its playhead moves.
     f.out
         .send(ServerMessage::Runtime {
@@ -3794,12 +4169,19 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
             changes: vec![RuntimeChange::Playhead {
                 list: second,
                 cue: Some(id(20)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
         .unwrap();
-    f.udp_sync().await;
+    // It comes another way than a datagram does, so no reply says that it is in: the update sent
+    // once it is does. Asking until it is would use up what the peer may be sent.
+    let (addr, _) = next_update(&f).await;
+    assert!(addr.ends_with("/playbackPosition"), "{addr}");
+    assert!(next_update(&f).await.0.ends_with("/dashboard"));
+    f.udp_send(&msg("/updates", vec![OscType::Int(0)])).await;
     f.udp_send(&msg("/playheadID", vec![])).await;
     assert_eq!(
         body(&f.udp_recv().await)["data"],
@@ -3902,7 +4284,9 @@ async fn updates_follow_the_reply_port() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -4475,11 +4859,7 @@ async fn a_close_waits_behind_its_connections_held_input() {
 /// what does not fit, counted. Once the copy is in, what was held goes.
 #[tokio::test]
 async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
-    // No input ages out while the test runs, however slow the machine.
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -4509,6 +4889,83 @@ async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
         s.held_inputs == 0
     })
     .await;
+}
+
+/// A port flooded until its queue and all that is held are full: what comes then is dropped, but not a
+/// console's stop, whether it is the dictionary's or the address the workspace gave its panic. It waits its
+/// turn and comes after what came before it, however late that is.
+#[tokio::test]
+async fn a_stop_is_not_what_a_flooded_port_drops() {
+    let mut ws = test_workspace();
+    ws.settings.osc_controls.panic_all = Some("/desk/panic".into());
+    // Older than the age limit by the time it is handled, and room for one input unanswered, but for stops.
+    let f = fixture_with(ws, |c| {
+        c.max_input_age = Duration::from_millis(1);
+        c.max_inflight = 1;
+    })
+    .await;
+    // The copy is in, with the workspace's own address.
+    f.udp_send(&msg("/cue/1/name", vec![])).await;
+    assert_eq!(body(&f.udp_recv().await)["data"], "Opening");
+    f.control
+        .hold
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.control
+        .mute
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.out
+        .send(ServerMessage::ModelChanged {
+            revision: 5,
+            upserts: vec![],
+            deletes: vec![],
+        })
+        .await
+        .unwrap();
+    f.control
+        .wait_for("the resync request", |c| c.snapshot_requests() == 2)
+        .await;
+    // In steps the listener keeps up with: a burst could overflow the system's buffer, which may lose a stop.
+    let step = 64;
+    for held in (step..=MAX_HELD_INPUTS).step_by(step) {
+        for _ in 0..step {
+            f.udp_send(&msg("/cue/1/start", vec![])).await;
+        }
+        f.wait_stats("the flood held", |s| s.held_inputs == held)
+            .await;
+    }
+    // The listener's queue takes half as many as can be held, and what it drops is counted. All of the
+    // flood is read before a stop is sent: a start read later is not old yet, and takes the stop's room.
+    let (flood, queue) = (300, MAX_HELD_INPUTS / 2);
+    for _ in 0..flood {
+        f.udp_send(&msg("/cue/1/start", vec![])).await;
+    }
+    f.wait_stats("the flood to be read", |s| {
+        s.udp_dropped == (flood - queue) as u64
+    })
+    .await;
+    f.udp_send(&msg("/desk/panic", vec![])).await;
+    f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
+    f.control.release();
+    let stops = |seen: &[ClientMessage]| -> Vec<TransportAction> {
+        seen.iter()
+            .filter_map(|m| match m {
+                ClientMessage::Transport { action, .. } => Some(action.clone()),
+                _ => None,
+            })
+            .filter(|a| !matches!(a, TransportAction::Start { .. }))
+            .collect()
+    };
+    f.control
+        .wait_seen("the stops", |seen| stops(seen).len() == 2)
+        .await;
+    let seen = stops(&f.control.seen.lock().unwrap());
+    assert!(
+        matches!(
+            seen[..],
+            [TransportAction::Panic, TransportAction::HardStop { .. }]
+        ),
+        "{seen:?}"
+    );
 }
 
 /// Flow: an OSC client sets and reads a Video cue's geometry (VID-04) by number: opacity,
@@ -4799,6 +5256,108 @@ async fn an_osc_client_reads_and_writes_a_fade_or_resets_target_type_and_patch()
     real.stop();
 }
 
+/// "OSC": a cue is aimed at a cue list by the list's number or id, and reads them back; `none` or an
+/// empty id clears it, an unknown number, a refused pair or a cue without targets is an error and
+/// changes nothing, a list without a number reads empty with its id, and a peer needs Edit.
+#[tokio::test]
+async fn an_osc_client_aims_a_cue_at_a_cue_list_by_number_and_by_id() {
+    let devamp = CueKind::Devamp {
+        target: None,
+        start_next_cue: false,
+        stop_target_when_slice_ends: false,
+        devamp_mode: Default::default(),
+    };
+    let cues = vec![
+        cue(1, CueKind::Memo),
+        cue(2, CueKind::Start { target: None }),
+        cue(3, devamp),
+    ];
+    let mut ws = workspace(cues);
+    let mut list = ws.cue_lists[0].clone();
+    list.id = openlab_core::CueListId(uuid::Uuid::from_u128(0xEEE));
+    (list.name, list.number) = ("Effects".into(), Some("E".into()));
+    list.cues.clear();
+    ws.cue_lists.push(list.clone());
+    // The same number as a cue's: the cue is meant.
+    list.id = openlab_core::CueListId(uuid::Uuid::from_u128(0xFFF));
+    list.number = Some("1".into());
+    ws.cue_lists.push(list);
+    let effects = ws.cue_lists[1].id.0.to_string().to_uppercase();
+    let real = RealLoop::start(ws.clone()).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(2));
+    let text = |s: &str| OscType::String(s.into());
+    // Both addresses, and whether an update came before their answers.
+    let read = async || {
+        let (mut data, mut news) = (Vec::new(), false);
+        for field in ["cueTargetNumber", "cueTargetID"] {
+            real.send(msg(&format!("/cue/2/{field}"), vec![])).await;
+            loop {
+                let m = real.recv().await;
+                if m.addr == format!("/reply/cue/2/{field}") {
+                    data.push(body(&m)["data"].clone());
+                    break;
+                }
+                news |= m.addr == updated;
+            }
+        }
+        (data, news)
+    };
+    let now = async |number: &str, target: &str| {
+        assert_eq!(read().await.0, [json!(number), json!(target)]);
+    };
+    now("", "none").await;
+    let one = id(1).to_string().to_uppercase();
+    for (field, arg, number, target) in [
+        ("cueTargetNumber", text("E"), "E", effects.as_str()),
+        ("cueTargetID", text("none"), "", "none"),
+        ("cueTargetID", text(&effects), "E", &effects),
+        ("cueTargetID", text(""), "", "none"),
+        ("cueTargetNumber", OscType::Int(1), "1", &one),
+        ("cueTargetNumber", text("E"), "E", &effects),
+    ] {
+        real.send(msg(&format!("/cue/2/{field}"), vec![arg])).await;
+        // The cue is broken or mended with it, which is an update of its own.
+        real.recv_at(&updated).await;
+        loop {
+            let (data, news) = read().await;
+            if data == [json!(number), json!(target)] {
+                break;
+            }
+            if !news {
+                real.recv_at(&updated).await;
+            }
+        }
+    }
+    for (number, field, arg) in [
+        ("2", "cueTargetNumber", text("nobody")),
+        ("2", "cueTargetID", text("not an id")),
+        ("2", "cueTargetNumber", text("2")),
+        ("3", "cueTargetNumber", text("E")),
+        ("1", "cueTargetNumber", text("E")),
+    ] {
+        real.send(msg(&format!("/cue/{number}/{field}"), vec![arg.clone()]))
+            .await;
+        let reply = body(&real.recv_at(&format!("/reply/cue/{number}/{field}")).await);
+        assert_eq!(reply["status"], json!("error"), "{number} {field} {arg:?}");
+    }
+    now("E", &effects).await;
+    real.stop();
+
+    ws.cue_lists[1].number = None;
+    let list = ws.cue_lists[1].id.as_target();
+    ws.cue_lists[0].cues[1].kind.set_target(Some(list));
+    ws.settings.osc_access.no_passcode.edit = false;
+    let real = RealLoop::start(ws).await;
+    assert_eq!(real.read("2", "cueTargetNumber").await["data"], json!(""));
+    assert_eq!(real.read("2", "cueTargetID").await["data"], json!(effects));
+    real.send(msg("/cue/2/cueTargetNumber", vec![text("1")]))
+        .await;
+    let reply = body(&real.recv_at("/reply/cue/2/cueTargetNumber").await);
+    assert_eq!(reply["status"], json!("denied"));
+    real.stop();
+}
+
 // ---- the plain-text port (#690)
 
 /// A fixture with the plain-text port open (the OS picks it).
@@ -4982,16 +5541,14 @@ async fn a_workspace_plain_text_port_moves_and_one_in_use_leaves_the_old_one_lis
             })
             .await;
     };
-    let first = test_port(false).port;
-    osc.sync_workspaces(&[(wid, text_only(first))]);
+    let first = sync_on_a_port(&osc, |port| vec![(wid, text_only(port))]);
     let state = osc.workspace_text_state(wid, text_only(first)).unwrap();
     assert_eq!((state.port, state.open, state.error), (first, true, None));
     go_at(first).await;
     // Its OSC state is the app-wide listener's.
     assert_eq!(osc.workspace_state(wid, text_only(first)), osc.state());
 
-    let second = test_port(false).port;
-    osc.sync_workspaces(&[(wid, text_only(second))]);
+    let second = sync_on_a_port(&osc, |port| vec![(wid, text_only(port))]);
     let state = osc.workspace_text_state(wid, text_only(second)).unwrap();
     assert_eq!((state.port, state.open, state.error), (second, true, None));
     go_at(second).await;
@@ -5018,8 +5575,7 @@ async fn a_workspace_plain_text_port_moves_and_one_in_use_leaves_the_old_one_lis
     assert!(osc.state().open);
 
     // A port that opens takes over and the old one closes.
-    let third = test_port(false).port;
-    osc.sync_workspaces(&[(wid, text_only(third))]);
+    let third = sync_on_a_port(&osc, |port| vec![(wid, text_only(port))]);
     assert!(
         osc.workspace_text_state(wid, text_only(third))
             .unwrap()
@@ -5042,10 +5598,12 @@ async fn a_number_given_up_for_osc_is_taken_for_plain_text_in_the_same_change() 
     let wid = ws.id;
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let number = test_port(false).port;
-    osc.sync_workspaces(&[(wid, osc_only(number))]);
-    assert!(osc.workspace_state(wid, osc_only(number)).open);
-    osc.sync_workspaces(&[(wid, text_only(number))]);
+    let number = port_listened_on(|number| {
+        osc.sync_workspaces(&[(wid, osc_only(number))]);
+        listens(&osc, wid, osc_only(number)).unwrap()?;
+        osc.sync_workspaces(&[(wid, text_only(number))]);
+        listens(&osc, wid, text_only(number)).unwrap()
+    });
     let state = osc.workspace_text_state(wid, text_only(number)).unwrap();
     assert_eq!((state.port, state.open, state.error), (number, true, None));
     assert!(osc.workspace_ports(wid).is_none());
@@ -5066,13 +5624,16 @@ async fn a_text_port_in_use_beside_a_workspace_osc_port_leaves_the_osc_port_list
     let wid = ws.id;
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let own = test_port(false).port;
     let taken = test_port(true);
-    let ports = WorkspacePorts {
-        osc: own,
+    let with_text = |osc| WorkspacePorts {
+        osc,
         text: taken.port,
     };
-    osc.sync_workspaces(&[(wid, ports)]);
+    let own = port_listened_on(|own| {
+        osc.sync_workspaces(&[(wid, with_text(own))]);
+        listens(&osc, wid, osc_only(own)).unwrap()
+    });
+    let ports = with_text(own);
     let state = osc.workspace_state(wid, ports);
     assert_eq!((state.port, state.open, state.error), (own, true, None));
     let text = osc.workspace_text_state(wid, ports).unwrap();
@@ -5228,10 +5789,7 @@ async fn osc_sets_a_network_cues_rate_and_refuses_one_out_of_range() {
 /// datagram: its held reads are capped, and the rest dropped and counted.
 #[tokio::test]
 async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_of_it() {
-    let f = fixture_held(with_passcode("sesame"), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(with_passcode("sesame"), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5285,10 +5843,7 @@ async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_o
 #[tokio::test]
 async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_after_them_is_carried_out()
  {
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5324,6 +5879,22 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
     // After the gap: a start the peer sent that must not be carried out.
     let _ = tcp.try_write_all(&start(3)).await;
     while tcp.recv().await.is_some() {}
+    f.wait_stats("the close to be handled", |s| s.tcp_connections == 0)
+        .await;
+    // A GO sent now comes to the control loop after all that was held, and all the peer sent.
+    f.udp_send(&msg("/go", vec![])).await;
+    let go = |m: &ClientMessage| {
+        matches!(
+            m,
+            ClientMessage::Transport {
+                action: TransportAction::Go { .. },
+                ..
+            }
+        )
+    };
+    f.control
+        .wait_seen("the GO after the close", |seen| seen.iter().any(go))
+        .await;
     let starts: Vec<_> = f
         .control
         .seen
@@ -5366,10 +5937,7 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
 /// may not ask yet may send is still dropped when it is handled, and what follows is handled.
 #[tokio::test]
 async fn a_large_frame_from_a_stranger_held_while_a_workspace_is_read_is_dropped_when_handled() {
-    let f = fixture_held(with_passcode("sesame"), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(with_passcode("sesame"), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5394,10 +5962,7 @@ async fn a_large_frame_from_a_stranger_held_while_a_workspace_is_read_is_dropped
 /// copy is read is cut off by their count times their cost, not after 64 KiB of payload.
 #[tokio::test]
 async fn a_peer_sending_many_tiny_frames_while_a_workspace_is_read_is_cut_off_at_their_cost() {
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5424,10 +5989,7 @@ async fn a_peer_sending_many_tiny_frames_while_a_workspace_is_read_is_cut_off_at
 /// after the copy is in, it still meets the limit of a peer that may not ask yet.
 #[tokio::test]
 async fn a_strangers_large_frame_begun_while_held_and_finished_live_is_dropped() {
-    let f = fixture_held(with_passcode("sesame"), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(with_passcode("sesame"), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5462,10 +6024,7 @@ async fn a_strangers_large_frame_begun_while_held_and_finished_live_is_dropped()
 #[tokio::test]
 async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_whole_with_what_follows()
  {
-    let f = fixture_held(test_workspace(), true, |c| {
-        c.max_input_age = Duration::from_secs(3600);
-    })
-    .await;
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
     f.control
         .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
         .await;
@@ -5763,12 +6322,53 @@ async fn override_reads(real: &RealLoop, word: &str) -> bool {
 
 /// Asks until `/overrides/{word}` reads `want`: the control loop applies a set in its own time.
 async fn override_becomes(real: &RealLoop, word: &str, want: bool) {
-    guard(word, async {
+    guard(&format!("/overrides/{word} to read {want}"), async {
         while override_reads(real, word).await != want {
             tokio::task::yield_now().await;
         }
     })
     .await;
+}
+
+/// Waits until the control loop has applied the OSC message that switches `word` to `on`, every
+/// other switch being on: an app request sent sooner may be carried out before it, and what it
+/// sets be undone.
+async fn override_applied(real: &RealLoop, word: &str, on: bool) {
+    let off = &real.overrides_off;
+    guard(
+        &format!("the control loop to switch {word} to {on}"),
+        async {
+            while (off.load(std::sync::atomic::Ordering::SeqCst) == 0) != on {
+                tokio::task::yield_now().await;
+            }
+        },
+    )
+    .await;
+}
+
+/// The app goes, quit or crashed, with a question of its own up: nobody is left to take the question
+/// down, so the engine itself lets the stages cover their display again.
+#[tokio::test]
+async fn the_stages_cover_again_when_the_app_goes_with_a_question_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = stage_host(dir.path(), true);
+    let real = RealLoop::start_on(test_workspace(), None, Some(host)).await;
+    // Reading the displays starts the stage host.
+    real.ask(Request::ListDisplays).await;
+    let told = || std::fs::read_to_string(dir.path().join(MOVED)).unwrap_or_default();
+    let last = |on: bool| {
+        let word = format!("\"on\":{on}");
+        guard("the stage host to be told", async move {
+            while !told().lines().last().is_some_and(|l| l.contains(&word)) {
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+    real.ask(Request::SetStandBack { on: true }).await;
+    last(true).await;
+    real.inbox.send(Inbox::AppsGone).unwrap();
+    last(false).await;
+    real.stop();
 }
 
 /// Every Override Controls switch is read, set and flipped over UDP, on its own, in the real
@@ -5781,6 +6381,7 @@ async fn each_override_switch_is_read_set_and_flipped_over_osc() {
         let set = format!("/overrides/{word}");
         real.send(msg(&set, vec![OscType::Int(0)])).await;
         override_becomes(&real, word, false).await;
+        override_applied(&real, word, false).await;
         for (other, _) in OVERRIDE_WORDS.iter().filter(|(o, _)| *o != word) {
             assert!(
                 override_reads(&real, other).await,
@@ -5790,6 +6391,7 @@ async fn each_override_switch_is_read_set_and_flipped_over_osc() {
         real.send(msg(&format!("/overrides/{toggle}"), vec![]))
             .await;
         override_becomes(&real, word, true).await;
+        override_applied(&real, word, true).await;
     }
     real.ask(Request::SetTimecodeInputOverride { disabled: true })
         .await;

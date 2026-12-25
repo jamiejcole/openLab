@@ -25,6 +25,45 @@ struct WireVariant: Hashable, Sendable, Decodable {
 typealias WireWarning = WireVariant
 typealias WireProblem = WireVariant
 
+/// A list in an engine message without the items this app cannot read (a cue state or a wait of another
+/// version): one of them must not cost the message, or every row, playhead and time beside it would stand
+/// still while the show runs. What is left out is told in the log, once.
+@propertyWrapper struct Known<Item: Decodable & Sendable>: Decodable, Sendable {
+    var wrappedValue: [Item]
+
+    init(wrappedValue: [Item]) { self.wrappedValue = wrappedValue }
+
+    init(from decoder: Decoder) throws {
+        var list = try decoder.unkeyedContainer()
+        wrappedValue = []
+        while !list.isAtEnd {
+            do { wrappedValue.append(try list.decode(Item.self)) } catch {
+                // An item that failed is still the next one: reading it as it is steps over it.
+                LeftOut.note(try list.decode(JSONValue.self))
+            }
+        }
+    }
+}
+
+private enum LeftOut {
+    private static let lock = NSLock()
+    /// Each told once: a wait's countdown comes many times a second.
+    nonisolated(unsafe) private static var told: Set<String> = []
+
+    static func note(_ item: JSONValue) {
+        let words = ["type", "state", "wait", "level", "kind"].compactMap { key in
+            item[key]?.stringValue.map { "\(key) \($0.prefix(100))" }
+        }
+        let what = words.joined(separator: ", ")
+        lock.lock()
+        let isNew = told.count < 100 && told.insert(what).inserted
+        lock.unlock()
+        if isNew {
+            engineLog.notice("left out of an engine message, not known here: \(what, privacy: .public)")
+        }
+    }
+}
+
 enum WireCueState: String, Hashable, Sendable, Codable, CaseIterable {
     case idle, loaded, running, paused, fading, stopping, broken
     case preWaiting = "pre_waiting"
@@ -54,7 +93,8 @@ enum RuntimeChange: Sendable, Decodable {
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
-    case playhead(list: ModelID, cue: ModelID?, active: Bool = false)
+    /// `rev`: the number of the change, higher than any before it; a GO has one also where it leaves the playhead.
+    case playhead(list: ModelID, cue: ModelID?, rev: UInt64, active: Bool = false, by: HeadMover? = nil)
     /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
     case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
@@ -77,9 +117,10 @@ enum RuntimeChange: Sendable, Decodable {
         let c = try decoder.container(keyedBy: Key.self)
         switch try c.decode(String.self, forKey: "type") {
         case "cue_state":
+            let reason = try c.decodeIfPresent(String.self, forKey: "reason")
             self = .cueState(
                 cue: try c.decode(ModelID.self, forKey: "cue"), state: try c.decode(WireCueState.self, forKey: "state"),
-                reason: try c.decodeIfPresent(WireBrokenReason.self, forKey: "reason"),
+                reason: reason.flatMap(WireBrokenReason.init(rawValue:)),
                 tailing: try c.decodeIfPresent(Bool.self, forKey: "tailing") ?? false)
         case "problems":
             self = .problems(
@@ -92,7 +133,9 @@ enum RuntimeChange: Sendable, Decodable {
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
                 cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
-                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false)
+                rev: try c.decodeIfPresent(UInt64.self, forKey: "rev") ?? 0,
+                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false,
+                by: try c.decodeIfPresent(HeadMover.self, forKey: "by"))
         case "preview":
             self = .preview(
                 cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
@@ -165,6 +208,18 @@ struct CueStateEntry: Sendable, Decodable {
     let reason: WireBrokenReason?
     /// As in the `cue_state` runtime change (absent: nil, false).
     let tailing: Bool?
+}
+
+extension CueStateEntry {
+    private enum CodingKeys: String, CodingKey { case cue, state, reason, tailing }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        cue = try c.decode(ModelID.self, forKey: .cue)
+        state = try c.decode(WireCueState.self, forKey: .state)
+        reason = (try c.decodeIfPresent(String.self, forKey: .reason)).flatMap(WireBrokenReason.init(rawValue:))
+        tailing = try c.decodeIfPresent(Bool.self, forKey: .tailing)
+    }
 }
 
 /// The effects this engine has, of sound (AUD-16) and of pictures (VID-10) (core's `EffectCatalogue`), sent in `welcome`: the only
@@ -240,7 +295,10 @@ struct PlaylistNextEntry: Sendable, Decodable {
 
 struct PlayheadEntry: Sendable, Decodable {
     let list: ModelID
+    /// Nil: past the list's last cue.
     let cue: ModelID?
+    /// The number of the change that put it there.
+    let rev: UInt64
 }
 
 struct Snapshot: Sendable, Decodable {
@@ -248,7 +306,7 @@ struct Snapshot: Sendable, Decodable {
     var runtimeSeq: UInt64
     var document: DocumentState
     var workspace: WorkspaceModel
-    var cueStates: [CueStateEntry]
+    @Known var cueStates: [CueStateEntry]
     var problems: [CueProblems]
     var groupWarnings: [ModelID]
     var playheads: [PlayheadEntry]
@@ -292,6 +350,16 @@ struct ProgressItem: Hashable, Sendable, Decodable {
 struct PatchLiveLevels: Hashable, Sendable, Decodable {
     let patch: ModelID
     let levels: [PatchLiveLevel]
+}
+
+extension PatchLiveLevels {
+    private enum CodingKeys: String, CodingKey { case patch, levels }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        patch = try c.decode(ModelID.self, forKey: .patch)
+        levels = try c.decode(Known<PatchLiveLevel>.self, forKey: .levels).wrappedValue
+    }
 }
 
 /// One moved level of a patch: its main level, a cue output's, a crosspoint's or a device output's
@@ -412,6 +480,15 @@ extension ErrorCode {
     static let hostUnreachable: ErrorCode = "host_unreachable"
     static let wrongCode: ErrorCode = "wrong_code"
     static let codeNeeded: ErrorCode = "code_needed"
+    /// The show computer's operator turned this computer away,
+    static let notLetIn: ErrorCode = "not_let_in"
+    /// or did not answer in time.
+    static let nobodyAnswered: ErrorCode = "nobody_answered"
+    static let alreadyStarted: ErrorCode = "already_started"
+    /// The cue seen to stand by cannot be gone to any more, or it is not known what came since.
+    static let goOutdated: ErrorCode = "go_outdated"
+    /// `cancelJoin` gave it up.
+    static let cancelled: ErrorCode = "cancelled"
     /// Too many wrong codes: wait and try again.
     static let joinLocked: ErrorCode = "join_locked"
     /// Another computer than the one joined before answers at that address.
@@ -1226,8 +1303,14 @@ enum ResultData: Sendable, Equatable, Decodable {
     case collaboration(CollaborationState)
     /// `joinShow` reached a computer sharing several shows, and joined none: ask again with one.
     case sharedShows([SharedShow])
+    /// The files a cue of a remote show can be given, each by its path in the show folder. `cut`: there are more.
+    case showFiles([String], cut: Bool)
+    /// A part of the small picture of a remote show's cue's file.
+    case cueStill(StillPiece)
     /// The computers whose shows this one has joined, the latest first.
     case hosts([CollabHost])
+    /// The shows found on the local network by now, and how the search goes.
+    case foundShows([FoundShow], ShowFindState)
     #if DEBUG
         /// Test support: the test card's frame number the stage shows, and the RGBA colour at each point.
         case stageProbe(frame: UInt16?, colours: [[UInt8]])
@@ -1290,7 +1373,7 @@ enum ResultData: Sendable, Equatable, Decodable {
         case "qlab_report": self = .qlabReport(try QlabReport(from: decoder))
         case "log_tail":
             self = .logTail(
-                entries: try c.decode([ShowLogEntry].self, forKey: "entries"),
+                entries: try c.decode(Known<ShowLogEntry>.self, forKey: "entries").wrappedValue,
                 dropped: try c.decode(UInt64.self, forKey: "dropped"),
                 seq: try c.decodeIfPresent(UInt64.self, forKey: "seq") ?? 0)
         case "preshow_check": self = .preshowCheck(try PreshowReport(from: decoder))
@@ -1309,7 +1392,15 @@ enum ResultData: Sendable, Equatable, Decodable {
         case "transport": self = .transport(seq: try c.decode(UInt64.self, forKey: "seq"))
         case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
         case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))
+        case "show_files":
+            self = .showFiles(
+                try c.decode([String].self, forKey: "files"),
+                cut: try c.decodeIfPresent(Bool.self, forKey: "cut") ?? false)
+        case "cue_still": self = .cueStill(try StillPiece(from: decoder))
         case "hosts": self = .hosts(try c.decode([CollabHost].self, forKey: "hosts"))
+        case "found_shows":
+            self = .foundShows(
+                try c.decode([FoundShow].self, forKey: "shows"), try c.decode(ShowFindState.self, forKey: "state"))
         #if DEBUG
             case "stage_probe":
                 self = .stageProbe(
@@ -1490,6 +1581,10 @@ enum ServerMessage: Sendable, Decodable {
     case collaboration(CollaborationState)
     /// NET-06: this workspace is another computer's: what we may do in it and how the link is.
     case remoteShow(RemoteShowState)
+    /// NET-06: the `joinShow` with the id `join` waits: the operator of `host` is asked whether to let us in.
+    case joinWaiting(join: UInt64, host: String)
+    /// NET-06: what everybody else on this show has selected now, whoever has nothing left out.
+    case selections([PersonSelection])
     /// A `type` this client does not know: logged and dropped by the client.
     case unknown(type: String)
 
@@ -1497,6 +1592,9 @@ enum ServerMessage: Sendable, Decodable {
         let c = try decoder.container(keyedBy: Key.self)
         let type = try c.decode(String.self, forKey: "type")
         func d<T: Decodable>(_ key: Key) throws -> T { try c.decode(T.self, forKey: key) }
+        func known<T: Decodable & Sendable>(_ key: Key) throws -> [T] {
+            try c.decode(Known<T>.self, forKey: key).wrappedValue
+        }
         switch type {
         case "welcome":
             if c.contains("snapshot") {
@@ -1510,11 +1608,11 @@ enum ServerMessage: Sendable, Decodable {
         case "model_changed":
             self = .modelChanged(revision: try d("revision"), upserts: try d("upserts"), deletes: try d("deletes"))
         case "document": self = .document(try d("document"))
-        case "runtime": self = .runtime(seq: try d("seq"), changes: try d("changes"))
+        case "runtime": self = .runtime(seq: try d("seq"), changes: try known("changes"))
         case "progress":
             self = .progress(
-                try d("items"), waits: try c.decodeIfPresent([WaitProgress].self, forKey: "waits") ?? [],
-                patches: try c.decodeIfPresent([PatchLiveLevels].self, forKey: "patches") ?? [])
+                try known("items"), waits: try c.contains("waits") ? known("waits") : [],
+                patches: try c.contains("patches") ? known("patches") : [])
         case "meters": self = .meters(outputs: try d("outputs"), cues: try d("cues"))
         case "log": self = .log(try d("level"), try d("message"))
         case "log_entry": self = .logEntry(seq: try d("seq"), try d("entry"))
@@ -1545,6 +1643,8 @@ enum ServerMessage: Sendable, Decodable {
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
         case "collaboration": self = .collaboration(try d("state"))
         case "remote_show": self = .remoteShow(try d("state"))
+        case "selections": self = .selections(try d("people"))
+        case "join_waiting": self = .joinWaiting(join: try d("join"), host: try d("host"))
         default: self = .unknown(type: type)
         }
     }

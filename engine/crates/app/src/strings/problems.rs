@@ -353,8 +353,11 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition."
         }
         "audition_failed" => "Its audition did not start or ended early. The show was not touched.",
+        "audition_overloaded" => {
+            "Its audition was ended: the graphics card cannot keep up with the show and its picture beside it. The show was not touched. You can audition it again."
+        }
         "wall_clock_missed" => {
-            "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late."
+            "Its time-of-day trigger did not start it, and it is not started late. Start it yourself if it is still wanted."
         }
         "midi_send_failed" => {
             "Its MIDI message could not be sent: the device refused it or is gone."
@@ -431,7 +434,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows."
         }
         "video_effects_overloaded" => {
-            "A display cannot keep up, so cues play without their blend modes and video effects for now."
+            "The graphics card cannot keep up, so it plays without some or all of its video effects until it is started again."
         }
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
@@ -441,7 +444,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Put the default template back, or choose another in File > Saved Templates > Organize Templates."
         }
         "undo_left_out" => {
-            "Part of that undo or redo was left out, as somebody else has changed the same cues since."
+            "Part of that undo or redo was left out, as somebody else has changed or used the same things since."
         }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,
@@ -473,8 +476,8 @@ pub fn is_of_output_effects(warning: &WireWarning) -> bool {
 }
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
-/// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 16] = [
+/// destination and the system's reason, when a cue was due): shown as a second line under ours.
+const DETAIL_NOTICES: [&str; 17] = [
     "effect_fault",
     "effects_over_budget",
     "effects_failed",
@@ -491,6 +494,7 @@ const DETAIL_NOTICES: [&str; 16] = [
     "audition_failed",
     "always_audition",
     "audition_output_missing",
+    "wall_clock_missed",
 ];
 
 /// Straight double quotes made curly, in pairs.
@@ -693,13 +697,13 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             match reason {
                 WirePreviewIgnored::AlreadyPreviewing => format!("{c} is already being previewed."),
                 WirePreviewIgnored::NotAudio => {
-                    format!("{c} is not an audio cue or a group, so it cannot be previewed.")
+                    format!("{c} is not an audio, video or text cue or a group, so it cannot be previewed.")
                 }
                 WirePreviewIgnored::Disarmed => {
                     format!("{c} is disarmed, so it cannot be previewed. Arm it to preview it.")
                 }
                 WirePreviewIgnored::NothingToPreview => {
-                    format!("{c} has no armed audio cue to preview.")
+                    format!("{c} has no armed audio, video or text cue to preview.")
                 }
             }
         }
@@ -845,7 +849,7 @@ pub fn mask_title(name: &str) -> String {
     format!("Mask of stage {name}")
 }
 
-pub const STAGE_NO_DISPLAY: &str = "No display on this computer";
+pub const STAGE_NO_DISPLAY: &str = "Shown on no display";
 pub const STAGE_DISPLAY_MISSING: &str = "Its display is not connected";
 pub const STAGE_FAILED: &str = "Cannot be shown";
 

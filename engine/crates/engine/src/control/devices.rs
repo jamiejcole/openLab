@@ -59,8 +59,8 @@ pub const STALL_WINDOW_MIN: Duration = Duration::from_secs(8);
 /// The least gap between two supervisor samples that is no evidence (the process was frozen,
 /// the thread starved); the bound is the longer of this and an eighth of the warning limit.
 pub const STALL_MAX_GAP: Duration = Duration::from_millis(100);
-/// How much further the system clock (which counts sleep) may move than the monotonic one
-/// between two samples before the Mac is taken to have slept.
+/// How much further the system clock (which counts sleep) may move than the monotonic one, or
+/// the monotonic one itself, between two samples before the computer is taken to have slept.
 pub const SLEEP_SLACK: Duration = Duration::from_secs(1);
 /// An open or close the device thread has not finished, or a mixer the host library has not
 /// handed back, after this long makes the device unrecoverable until openLab restarts (a late
@@ -80,13 +80,21 @@ pub type OutputKey = usize;
 /// their own.
 pub type WallClock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// The system's monotonic clock.
+/// The system's monotonic clock, which stands while the computer sleeps: the master clock runs on it
+/// while the primary device is away, and a show stands still in a sleep as it does on a device.
+/// `Instant` is that clock on macOS and Linux; on Windows it counts sleep.
 pub fn system_clock() -> WallClock {
+    #[cfg(windows)]
+    {
+        let (start, awake) = (Instant::now(), openlab_adapters::time_awake());
+        Arc::new(move || start + openlab_adapters::time_awake().saturating_sub(awake))
+    }
+    #[cfg(not(windows))]
     Arc::new(Instant::now)
 }
 
-/// A clock that keeps counting while the Mac sleeps (the monotonic [`WallClock`] stops, on
-/// macOS): compared with it between two samples, it shows a sleep. Tests inject their own.
+/// A clock that keeps counting while the computer sleeps (the monotonic [`WallClock`] stops,
+/// [`system_clock`]): compared with it between two samples, it shows a sleep. Tests inject their own.
 pub type SleepClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// The system clock.
@@ -786,6 +794,14 @@ pub struct Device {
     /// The open stream, or the last one while it is down.
     info: StreamInfo,
     outage: Option<Outage>,
+    /// The last word of the device, in an outage, was that it is not there: a list without it, or
+    /// an open that did not find it.
+    missing: bool,
+    /// A list read named the device since the open under way was asked for.
+    listed_while_opening: bool,
+    /// The device was tried at once though no list had lacked it: not again until one does, or it
+    /// has opened. A device listed that never opens waits out the backoff.
+    at_once_used: bool,
     /// Opens since the stream last stayed up [`STABLE_UP`]: the backoff step.
     attempts: u32,
     up_since: Instant,
@@ -833,6 +849,9 @@ impl Device {
             stream,
             info,
             outage: Some(Outage { next_try: now }),
+            missing: false,
+            listed_while_opening: false,
+            at_once_used: false,
             attempts: 0,
             up_since: now,
             stuck: None,
@@ -1150,6 +1169,7 @@ impl Device {
                     }
                     Ok(info) => {
                         self.outage = None;
+                        self.at_once_used = false;
                         self.resuming = false;
                         self.callbacks_at_list = info.monitor.callbacks();
                         self.missing_reads = 0;
@@ -1171,7 +1191,17 @@ impl Device {
                         // It did not come back at the new size: an outage like a loss.
                         self.fail_reconfigure(now, failure.error.to_string(), &mut events);
                         if let Some(o) = &mut self.outage {
-                            let retry_in = backoff(self.attempts);
+                            let not_found = failure.error.kind == OpenErrorKind::NotFound;
+                            // Listed since that open looked for it: it has come, so now.
+                            let look_again = not_found && !self.at_once_used;
+                            let came = look_again && self.listed_while_opening;
+                            self.missing = look_again && !came;
+                            self.at_once_used |= came;
+                            let retry_in = if came {
+                                Duration::ZERO
+                            } else {
+                                backoff(self.attempts)
+                            };
                             o.next_try = now + retry_in;
                             events.push(DeviceEvent::OpenFailed {
                                 attempt: self.attempts,
@@ -1196,11 +1226,15 @@ impl Device {
 
     fn listed_now(&mut self, list: Vec<ListedDevice>, now: Instant, events: &mut Vec<DeviceEvent>) {
         let was_present = self.listed.iter().any(|d| d.id == self.info.device_id);
+        let was_missing = std::mem::take(&mut self.missing);
         if list != self.listed {
             self.listed = list;
             events.push(DeviceEvent::ListChanged);
         }
         let present = self.listed.iter().any(|d| d.id == self.info.device_id);
+        self.listed_while_opening |= present;
+        // One seen to be away and back is tried for that, which leaves the one try for its open.
+        self.at_once_used = present && (self.at_once_used || (was_present && was_missing));
         match &mut self.outage {
             None if matches!(self.stream, Stream::Up) => {
                 let callbacks = self.info.monitor.callbacks();
@@ -1219,8 +1253,9 @@ impl Device {
                     self.lose(now, why, events);
                 }
             }
-            // Plugged back in: try now rather than at the end of the backoff.
-            Some(o) if present && !was_present => o.next_try = o.next_try.min(now),
+            // Plugged back in: try now rather than at the end of the backoff. It can have been away
+            // between two reads, noticed by an open alone.
+            Some(o) if present && (was_missing || !was_present) => o.next_try = o.next_try.min(now),
             _ => {}
         }
     }
@@ -1249,8 +1284,8 @@ impl Device {
     /// an unplug at `loss_limit`. Only silence the supervisor watched counts: a gap between two
     /// samples above `max(STALL_MAX_GAP, warn_limit / 8)` (the process was frozen, a thread
     /// starved) is no evidence and starts the window over, a stage needs `STALL_MIN_SAMPLES`
-    /// samples in the window, and a sleep of the Mac (the system clock moved on further than
-    /// the monotonic one) gives a post-wake grace of one loss limit. The intermittent loss
+    /// samples in the window, and a sleep of the computer (the system clock moved on further than
+    /// the monotonic one, or both by more than `SLEEP_SLACK`) gives a post-wake grace of one loss limit. The intermittent loss
     /// compares watched time with the audio delivered in it (`DeviceMonitor::frames_delivered`
     /// at the stream's rate), so the size and spacing of callbacks do not matter: a stream that
     /// delivered half its audio or less over the window is lost. An empty callback delivers
@@ -1292,7 +1327,9 @@ impl Device {
                 st.steady_since = Some(now);
             }
         }
-        if sys_gap > gap.saturating_add(SLEEP_SLACK) {
+        // A clock that counts the sleep itself (Windows, in some of its sleeps) jumps with the other: a step
+        // that long is as good as a sleep.
+        if sys_gap > gap.saturating_add(SLEEP_SLACK) || gap > SLEEP_SLACK {
             st.since = now;
             st.samples = 0;
             st.quiet_until = Some(now + st.loss_limit);
@@ -1377,6 +1414,8 @@ impl Device {
             return;
         };
         self.attempts = self.attempts.saturating_add(1);
+        // What this open finds is the last word from now on.
+        (self.missing, self.listed_while_opening) = (false, false);
         let job = Job::Open {
             mixer,
             request: self.request.clone(),
@@ -1462,7 +1501,7 @@ impl Device {
 }
 
 /// The delay before reopen attempt `attempts + 1`.
-fn backoff(attempts: u32) -> Duration {
+pub(super) fn backoff(attempts: u32) -> Duration {
     Duration::from_millis(u64::from(reopen_delay_ms(attempts)))
 }
 

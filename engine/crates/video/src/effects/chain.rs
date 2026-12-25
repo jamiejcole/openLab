@@ -7,6 +7,8 @@
 //! read a pixel's surroundings (`area`). An effect at its neutral values becomes none, so it
 //! leaves the picture bit for bit.
 
+use crate::load::Shed;
+
 use super::area::{Area, Areas, BlurShape};
 use super::blend::{BlendMode, unit};
 
@@ -566,6 +568,26 @@ impl Chain {
         }
     }
 
+    /// The same without what `shed` leaves out ([`Shed`] has the rule).
+    pub fn shed(self, shed: Shed) -> Self {
+        match shed {
+            Shed::Nothing => self,
+            Shed::Areas => self.without_areas(),
+            Shed::Blend if self.costs(Shed::Blend) => self.without_areas().unblended(),
+            Shed::Blend => self.without_areas(),
+        }
+    }
+
+    /// Whether it has, with its values as they are, what `kind` alone leaves out.
+    pub fn costs(&self, kind: Shed) -> bool {
+        match kind {
+            Shed::Nothing => false,
+            Shed::Areas => self.has_areas(),
+            Shed::Blend => (BlendMode::ALL.iter())
+                .any(|mode| mode.only_brightens() && self.bytes.mode == f32::from(*mode as u8)),
+        }
+    }
+
     pub(super) fn areas(&self) -> Vec<(usize, Area)> {
         let all = self.areas.iter().flatten();
         all.map(|(before, area)| (usize::from(*before), *area))
@@ -954,6 +976,95 @@ mod tests {
         });
         assert_eq!(blue.apply([0.0, 0.0, 1.0, 1.0], MID), [0.0; 4]);
         assert_eq!(blue.apply([0.0, 1.0, 0.0, 1.0], MID), [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// Of effects of single pixels and blend modes, nothing goes that leaves a colour brighter than it
+    /// was, over whatever is below.
+    #[test]
+    fn what_is_shed_never_makes_a_picture_brighter() {
+        let dark = Effect::Colour {
+            brightness: -1.0,
+            contrast: 1.0,
+            hue: 0.0,
+            saturation: 1.0,
+        };
+        let lists = [
+            vec![dark],
+            vec![Effect::Exposure { stops: -10.0 }],
+            vec![Effect::Gamma { power: 9.0 }],
+            vec![Effect::Invert { min: 1.0, max: 0.0 }],
+            vec![
+                Effect::Exposure { stops: 2.0 },
+                Effect::Invert { min: 1.0, max: 0.0 },
+            ],
+            vec![Effect::Tint {
+                mode: TintMode::Colour,
+                rgb: [0.0; 3],
+                amount: 1.0,
+            }],
+        ];
+        let steps = [0.0f32, 0.3, 0.8, 1.0];
+        let colours: Vec<[f32; 3]> = (steps.iter())
+            .flat_map(|r| steps.iter().flat_map(move |g| steps.map(|b| [*r, *g, b])))
+            .collect();
+        for mode in BlendMode::ALL {
+            for list in &lists {
+                let whole = Chain::new(list, mode);
+                let shed = whole.shed(Shed::Blend);
+                let left = if shed.blends() {
+                    mode
+                } else {
+                    BlendMode::Normal
+                };
+                for [r, g, b] in &colours {
+                    let pixel = [*r, *g, *b, 1.0];
+                    let (was, now) = (whole.apply(pixel, MID), shed.apply(pixel, MID));
+                    for below in &colours {
+                        let was = mode.composite(*below, was, 1.0);
+                        let now = left.composite(*below, now, 1.0);
+                        let brighter = now.iter().zip(was).any(|(n, w)| *n > w + 1e-4);
+                        assert!(!brighter, "{mode:?} {list:?}: {was:?}, then {now:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every effect of single pixels stays, whatever it is and wherever it is in the list.
+    #[test]
+    fn what_is_shed_leaves_every_effect_of_single_pixels() {
+        let key = Effect::Key {
+            screen: Screen::Green,
+            threshold: 0.2,
+            softness: 0.1,
+            spill: 1.0,
+        };
+        let shutter = Effect::Shutter {
+            shape: Shape::Rectangle,
+            left: 0.5,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+            softness: 0.0,
+        };
+        let lift = Effect::Gamma { power: 0.5 };
+        let blur = Effect::Blur {
+            shape: BlurShape::Box,
+            radius: 5.0,
+        };
+        for (mode, left) in [
+            (BlendMode::Add, BlendMode::Normal),
+            (BlendMode::Multiply, BlendMode::Multiply),
+        ] {
+            let whole = Chain::new(&[lift, blur, key, blur, shutter], mode);
+            assert_eq!(whole.shed(Shed::Nothing), whole);
+            let areas = whole.shed(Shed::Areas);
+            assert_eq!(areas, Chain::new(&[lift, key, shutter], mode));
+            assert!(!areas.costs(Shed::Areas) && !areas.needs_room());
+            let all = whole.shed(Shed::Blend);
+            assert_eq!(all, Chain::new(&[lift, key, shutter], left));
+            assert!(!all.costs(Shed::Blend));
+        }
     }
 
     #[test]

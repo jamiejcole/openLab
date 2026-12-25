@@ -51,6 +51,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var timecodeSerial = 0
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
+    /// The pictures of another computer's files.
+    let remoteStills = RemoteStills()
     let cueListView = CueListInspectorView()
     /// The notes being shown: the list's own while one is.
     var shownNotes: NotesTextView { shownCueList == nil ? notesView : cueListView.notesView }
@@ -78,6 +80,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var inputsRedrawSub: AnyCancellable?
     /// A list's Timecode tab follows what the list reads and the sources this Mac has.
     private var timecodeSub: AnyCancellable?
+    private var remoteSub: AnyCancellable?
     /// The Timecode tab's status button: the app opens the Timecode Status window.
     var onShowTimecodeStatus: (() -> Void)?
     var patchReading: Task<Void, Never>?
@@ -317,7 +320,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var nextTask = 0
     /// How many entries and edits were refused so far, here or by the engine, or could not be sent: whoever
     /// waits for typed text (`commitPendingEdits`, the Cue Templates page) sees from it that some was not taken.
-    private(set) var refusals = 0
+    /// What was refused in an effect's window counts, an output's too.
+    var refusals: Int { ownRefusals + effectEdits.refusals }
+    private var ownRefusals = 0
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -342,8 +347,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Templates page, CUE-10), nil for the workspace window's. It reads the template as a cue under the
     /// type's template id and sends its edits as template edits (`CueTemplates.rewrite`).
     private(set) var templateKind: String?
-    /// Template types whose first edit, which also stores the template, is sent and not yet answered.
-    private var templateSetups = Set<String>()
 
     /// Shows the template of the type `wireType` (nil: no template, the empty inspector).
     func showTemplate(_ wireType: String?) {
@@ -790,7 +793,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         view = root
         subscription = store.changes.sink { [weak self] change in
             switch change {
-            case .reset, .model: MainActor.assumeIsolated { self?.render() }
+            case .reset:
+                MainActor.assumeIsolated {
+                    self?.forgetRemoteStillsAsked()
+                    self?.render()
+                }
+            case .model: MainActor.assumeIsolated { self?.render() }
             case .runtime(let cues, _):
                 MainActor.assumeIsolated {
                     self?.updatePreviewButton()
@@ -853,6 +861,16 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 }
             }
         }
+        // The picture of another computer's file waits for the link and for the show to leave Show Mode.
+        remoteSub = store.$remote.map { _ in () }.merge(with: store.$document.map { _ in () })
+            .dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.store.isRemote else { return }
+                        self.loadGeometryPicture()
+                    }
+                }
+            }
         // A MIDI cue's patch menu lists this Mac's outputs, and its red line says why it cannot send.
         midiRedrawSub = store.$midiDevices.map { _ in () }.merge(with: store.$problems.map { _ in () })
             .dropFirst().sink { [weak self] _ in
@@ -1258,7 +1276,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var notesTypedFor: ModelID?
 
     /// A refusal shown in a place of its own (the Grid Size tab's line).
-    func countRefusal() { refusals += 1 }
+    func countRefusal() { ownRefusals += 1 }
 
     func showRefusal(_ message: String) {
         countRefusal()
@@ -1401,7 +1419,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let kind = cue.kindType
         // An unnamed cue shows the name it defaults to as a hint (the field stays empty: nothing is stored),
         // its kind when it has none; an Audio cue's file name is the field's text.
-        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.cue($0) }) } ?? ""
+        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.targetCue($0) }) } ?? ""
         nameField.placeholderString = followed.isEmpty ? CueKindStyle.kindLabel(kind) : followed
         // The same drawing and label as the row's type column, so a Group shows its mode's.
         let style = CueKindStyle.typeStyle(kind: cue.raw["kind"])
@@ -1731,18 +1749,18 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             // of several edits sent before the engine stores the template sets it up.
             let setsUp =
                 templateKind.map { kind in
-                    !templateSetups.contains(kind)
+                    !effectEdits.templateSetups.contains(kind)
                         && store.model.map { CueTemplates.stored(kind, in: $0) == nil } == true
                 } ?? false
             let sent = templateKind.flatMap { kind in
                 store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0, setUp: setsUp) }
             }
-            if setsUp, let kind = templateKind { templateSetups.insert(kind) }
+            if setsUp, let kind = templateKind { effectEdits.templateSetups.insert(kind) }
             // A list's edits go as the list's own.
             let lists = Set(store.model?.cueLists.map(\.id) ?? [])
             let outcome = await store.send(
                 command: ListAsCue.rewrite(sent ?? command, lists: lists), coalesce: coalesce)
-            if setsUp, let kind = templateKind { templateSetups.remove(kind) }
+            if setsUp, let kind = templateKind { effectEdits.templateSetups.remove(kind) }
             // Answered: the model holds the edit (or refused it), so the unanswered copy must not hide it
             // from the render below.
             if let sentKind, pendingKinds[cue] == sentKind {

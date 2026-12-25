@@ -155,6 +155,27 @@ final class TargetCueTests: XCTestCase {
         await assertEventually { self.shownTip(Self.retarget)?.contains(loc("problem.no_new_target")) == true }
     }
 
+    /// A cue list as the new target reads in the field by its number, and follows it.
+    func testANewTargetThatIsACueListShowsTheListsNumber() async throws {
+        let effects: ModelID = "00000000-0000-0000-0000-0000000000e1"
+        for command: Command in [
+            .addCueList(id: effects, name: "Effects", index: 1), .setCueListNumber(id: effects, number: "E"),
+        ] {
+            guard case .success = await rig.store.send(command: command) else { return XCTFail("\(command)") }
+        }
+        await select(Self.retarget)
+        try typeNewTarget("E")
+        await assertEventually("the engine's echo") {
+            self.rig.store.model?.cue(Self.retarget)?.raw["kind"]?["new_target"]?.stringValue == effects.raw
+        }
+        XCTAssertEqual(inspector.newTargetField.stringValue, "E")
+        XCTAssertEqual(inspector.messageLabel.stringValue, "")
+        guard case .success = await rig.store.send(command: .setCueListNumber(id: effects, number: "20")) else {
+            return XCTFail("the number")
+        }
+        await assertEventually { self.inspector.newTargetField.stringValue == "20" }
+    }
+
     func testRunningTheTargetCueMakesTheStartCuePlayCueFiveAndDoesNotEditTheWorkspace() async throws {
         try await go(Self.retarget)
         XCTAssertEqual(rig.store.document?.dirty, false, "a temporary target is not an edit")

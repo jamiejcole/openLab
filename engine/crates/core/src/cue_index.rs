@@ -56,6 +56,14 @@ struct Place {
     at: usize,
 }
 
+/// A cue as the workspace has it ([`CueIndex::find`]).
+struct Found<'w> {
+    container: CueContainer,
+    /// The group it is directly in.
+    parent: Option<&'w Cue>,
+    cue: &'w Cue,
+}
+
 /// A cost counter two indexes never differ by: equality, and so [`CueIndex::matches`], is about
 /// what the index says, not what finding it cost. Atomic so the index stays `Sync`.
 #[derive(Debug, Default)]
@@ -322,13 +330,33 @@ impl CueIndex {
     /// The cue `id` in `ws`, if the index places it correctly there: each step down from its
     /// list is checked against the workspace, so a wrong record gives `None`, never a wrong cue.
     pub fn locate<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<&'w Cue> {
-        self.find(ws, id).map(|(_, cue)| cue)
+        self.find(ws, id).map(|found| found.cue)
     }
 
-    fn find<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<(CueContainer, &'w Cue)> {
-        // The ancestors, nearest first, ending at the cue's list.
-        let mut chain = vec![id];
-        let first = self.container(id)?;
+    /// [`Self::locate`], with the group the cue is directly in.
+    pub fn locate_in<'w>(
+        &self,
+        ws: &'w Workspace,
+        id: CueId,
+    ) -> Option<(Option<&'w Cue>, &'w Cue)> {
+        self.find(ws, id).map(|found| (found.parent, found.cue))
+    }
+
+    fn find<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<Found<'w>> {
+        // The cue and its ancestors, nearest first, ending at the cue's list.
+        let place = *self.place.get(&id)?;
+        let first = place.container;
+        // Most cues are in no group, and a stop or start of thousands looks each up a few times.
+        if let CueContainer::List(list) = first {
+            let cues = &ws.cue_lists.iter().find(|l| l.id == list)?.cues;
+            let cue = self.child(cues, id, place.at)?;
+            return Some(Found {
+                container: first,
+                parent: None,
+                cue,
+            });
+        }
+        let mut chain = vec![(id, place.at)];
         let mut container = first;
         let list = loop {
             match container {
@@ -337,25 +365,30 @@ impl CueIndex {
                     if chain.len() > self.place.len() {
                         return None;
                     }
-                    chain.push(g);
-                    container = self.container(g)?;
+                    let place = *self.place.get(&g)?;
+                    chain.push((g, place.at));
+                    container = place.container;
                 }
             }
         };
         let mut cues: &[Cue] = &ws.cue_lists.iter().find(|l| l.id == list)?.cues;
-        let mut found = None;
-        for step in chain.iter().rev() {
-            let cue = self.child(cues, *step)?;
+        let (mut parent, mut found) = (None, None);
+        for (step, at) in chain.into_iter().rev() {
+            let cue = self.child(cues, step, at)?;
             cues = cue.children();
-            found = Some(cue);
+            parent = found.replace(cue);
         }
-        found.map(|cue| (first, cue))
+        found.map(|cue| Found {
+            container: first,
+            parent,
+            cue,
+        })
     }
 
-    /// The cue `id` among `cues`: at its recorded position, else (an edit shifted it along its
+    /// The cue `id` among `cues`: at its recorded position `at`, else (an edit shifted it along its
     /// level, or the record is stale) the first with the id.
-    fn child<'w>(&self, cues: &'w [Cue], id: CueId) -> Option<&'w Cue> {
-        if let Some(cue) = self.place.get(&id).and_then(|p| cues.get(p.at))
+    fn child<'w>(&self, cues: &'w [Cue], id: CueId, at: usize) -> Option<&'w Cue> {
+        if let Some(cue) = cues.get(at)
             && cue.id == id
         {
             self.steps.add(1);
@@ -410,7 +443,7 @@ impl CueIndex {
         for &id in touched {
             match self.find(ws, id) {
                 Some(found) => {
-                    located.insert(id, found);
+                    located.insert(id, (found.container, found.cue));
                 }
                 None => missing.push(id),
             }
@@ -509,7 +542,9 @@ impl CueIndex {
                     let found = match located.get(&g) {
                         Some(&(_, cue)) => Some(cue),
                         None => match self.find(ws, g) {
-                            Some((c, cue)) => {
+                            Some(Found {
+                                container: c, cue, ..
+                            }) => {
                                 located.insert(g, (c, cue));
                                 Some(cue)
                             }

@@ -100,7 +100,7 @@ extension WorkspaceSettingsModel {
                     if left > 0 { plan.notes.append(String(format: loc("settings.transfer.keysLeft"), left)) }
                 case "osc_access":
                     plan.commands += Self.oscCommands(value, now: OscAccessTable(settings: model.settings))
-                case "osc_port", "osc_text_port": break
+                case "osc_port", "osc_text_port", "audition": break
                 case "osc_controls": plan.commands += Self.oscControlCommands(value, now: model.settings)
                 case "cue_templates": plan.commands += Self.templateCommands(value, now: model.settings)
                 default: plan.commands.append(Self.setting(key, value))
@@ -155,7 +155,51 @@ extension WorkspaceSettingsModel {
                 noteKey: "settings.transfer.kept.network")
         }
         if groups.contains(.video) { videoPlan(&plan, file, model) }
+        // Last: its rows name the patches and stages brought in above.
+        if groups.contains(.audition) { Self.auditionPlan(&plan, file, model) }
         return plan
+    }
+
+    /// The audition rows become the file's. A row that names a patch or stage the workspace will not have
+    /// goes nowhere, never to the show's output, as when a show without that patch is opened; a note counts
+    /// them.
+    private static func auditionPlan(_ plan: inout ImportPlan, _ file: SettingsFile, _ model: WorkspaceModel) {
+        var ids: [String: Set<String>] = [
+            "patch": Set(model.patches.map(\.id.raw)), "network_patch": Set(model.networkPatches.map(\.id.raw)),
+            "stage": Set(model.stages.map(\.id.raw)), "midi_patch": Set(model.midiPatches.map(\.id.raw)),
+        ]
+        for command in plan.commands {
+            let type = command.json["type"]?.stringValue ?? ""
+            for kind in ["patch", "network_patch", "stage"] {
+                if type == "add_\(kind)" {
+                    let added = command.json[kind == "stage" ? "stage" : "patch"]
+                    if let id = added?["id"]?.stringValue { ids[kind]?.insert(id) }
+                } else if type == "remove_\(kind)", let id = command.json["id"]?.stringValue {
+                    ids[kind]?.remove(id)
+                }
+            }
+        }
+        var missing = 0
+        for row in AuditionRow.allCases {
+            guard let json = file.settings["audition"]?[row.rawValue], var value = AuditionValue(json: json)
+            else { continue }
+            let named: (kind: String, id: ModelID)?
+            switch (row, value) {
+            case (.audio, .patch(let id)), (.timecode, .patch(let id)): named = ("patch", id)
+            case (.midi, .patch(let id)): named = ("midi_patch", id)
+            case (.network, .patch(let id)): named = ("network_patch", id)
+            case (.video, .stage(let id)): named = ("stage", id)
+            default: named = nil
+            }
+            if let named, ids[named.kind]?.contains(named.id.raw) != true {
+                value = .none
+                missing += 1
+            }
+            plan.commands.append(.setAudition(row, value))
+        }
+        if missing > 0 {
+            plan.notes.append(String(format: loc("settings.transfer.auditionsSilenced"), missing))
+        }
     }
 
     // MARK: Video

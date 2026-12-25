@@ -11,10 +11,11 @@ use std::rc::{Rc, Weak};
 use openlab_core::{Crop, FillStyle, Orientation, Pair, RouteScaling, StageId, VideoGeometry};
 
 use super::native::{Gpu, Texture};
-use super::paint::{Colour, Graphics, Item, OnShow, Painter, Plan, TextureFormat, target_key};
+use super::paint::{Colour, Graphics, Item, OnShow, Painter, Plan, TextureFormat};
 use super::pictures::{self, Shown, given};
 use crate::effects::{BlendMode, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
 use crate::host::{CuePicture, Layer, LayerBlend, Picture, PictureEvent, Placement};
+use crate::load::target_key;
 
 mod area;
 
@@ -2141,9 +2142,38 @@ fn a_blended_cue_fades_to_what_is_below_and_combines_with_black_over_nothing() {
     assert_eq!(alone(&mut gpu, BlendMode::Difference), [90, 120, 60, 255]);
 }
 
+/// How far, in pixels of a stage of 160 x 90, one graphics card may draw a hard edge of a picture
+/// from where another does. A sampler that takes the nearest texel may round the place it is given to
+/// a 256th of a texel first (Intel's does), so it changes texels up to a 512th of one early: 0.088
+/// pixels where one of the picture's 2 rows is 45 high. A corner is put on a 256th of a
+/// pixel of the target: 0.007 more on the smallest target here. The effects' shader picks its texel
+/// itself and rounds nothing.
+const EDGE: f64 = 0.1;
+
+/// `geometry` of a picture of `size` on a stage of 160 x 90, `by` stage pixels to the right and up.
+fn moved(geometry: VideoGeometry, size: (u32, u32), by: [f64; 2]) -> VideoGeometry {
+    let mut moved = geometry;
+    if geometry.fill_stage {
+        moved.fill_stage = false;
+        moved.scale = Pair {
+            x: 160.0 / f64::from(size.0),
+            y: 90.0 / f64::from(size.1),
+        };
+    }
+    moved.translation.x += by[0];
+    moved.translation.y += by[1];
+    moved
+}
+
+fn is_near(a: &Px, b: &Px, by: u8) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= by)
+}
+
 /// The stage as it is with `cue` blended by `m` over the opaque colour `below`, and as it is
 /// with the colours that makes drawn as an opaque picture: the two look the same wherever and
-/// however the stage and the picture land.
+/// however the stage and the picture land. Every pixel of the target is held against it but those
+/// where an edge moved by [`EDGE`] would show another colour: those are the graphics card's to say.
+/// What is left tells a cue that is a little over half a pixel off.
 fn assert_same_as_worked(
     gpu: &mut Gpu,
     target: (u32, u32),
@@ -2165,19 +2195,44 @@ fn assert_same_as_worked(
     let size = (4, 2);
     let cue = Cue::new(size, px, mode(m)).at(geometry);
     let opaque = Cue::new(size, worked(size, &[below; 8], &cue, m), plain()).at(geometry);
-    let points = centres((37, 23));
+    let points = centres(target);
     let mut read = |cue: Cue| {
         let cues = [Cue::solid(below, plain()), cue];
         let mut layer = layer((160, 90), 0, &cues);
         shape(&mut layer);
         draw(gpu, target, &[layer], &cues, &points)
     };
-    let (got, want) = (read(cue), read(opaque));
+    let (got, want) = (read(cue.clone()), read(opaque.clone()));
     assert!(
         want.iter().any(|c| *c != want[0]),
         "{what}: something shows"
     );
-    assert_near(&got, &want, 3, what);
+    let mut sure = vec![true; points.len()];
+    for by in [[EDGE, 0.0], [-EDGE, 0.0], [0.0, EDGE], [0.0, -EDGE]] {
+        let there = read(opaque.clone().at(moved(geometry, size, by)));
+        for ((sure, there), want) in sure.iter_mut().zip(&there).zip(&want) {
+            *sure &= is_near(there, want, 3);
+        }
+    }
+    let left_out = sure.iter().filter(|s| !**s).count();
+    assert!(left_out * 20 < sure.len(), "{what}: {left_out} left out");
+    let off = |got: &[Px]| {
+        let seen = sure.iter().zip(got.iter().zip(&want));
+        (seen.enumerate())
+            .find(|(_, (sure, (got, want)))| **sure && !is_near(got, want, 3))
+            .map(|(i, (_, (got, want)))| {
+                let at = (i % target.0 as usize, i / target.0 as usize);
+                format!("pixel {at:?} is {got:?}, not {want:?}")
+            })
+    };
+    assert_eq!(off(&got), None, "{what}");
+    // 0.26 pixels of the stage are 0.52 of this target.
+    if target == (320, 180) && what.ends_with("the whole stage") {
+        for by in [[-0.26, 0.0], [0.0, 0.26]] {
+            let there = read(cue.clone().at(moved(geometry, size, by)));
+            assert!(off(&there).is_some(), "{what}: {by:?} off is not seen");
+        }
+    }
 }
 
 #[test]
@@ -2276,7 +2331,9 @@ fn a_blended_cue_changes_no_other_cues_pixels() {
         fill_stage: false,
         scale: Pair { x: 6.3, y: 5.7 },
         translation: Pair { x: 7.4, y: -3.3 },
-        orientation: Orientation::about_axis(openlab_core::Axis::Z, 21.0),
+        // No pixel's centre is within a 128th of a pixel of its edges, so rounding the corners to a
+        // 256th says of none whether it is in it.
+        orientation: Orientation::about_axis(openlab_core::Axis::Z, 25.0),
         smooth: true,
         ..stretched()
     };
@@ -2390,7 +2447,14 @@ fn a_picture_with_an_effect_too_small_to_see_is_drawn_as_a_plain_one() {
         Colour::ScaledYCoCg,
     ] {
         for smooth in [true, false] {
-            for target in [(50, 34), (12, 12), (7, 5)] {
+            // Where the nearest texel is taken no pixel's centre is on the edge of one of the 12, where
+            // rounding would say which it shows: none is on a side of 12 or of a multiple of 4.
+            let targets = if smooth {
+                [(50, 34), (12, 12), (7, 5)]
+            } else {
+                [(52, 36), (12, 12), (8, 4)]
+            };
+            for target in targets {
                 let mut read = |look| {
                     let mut cue = Cue::new(size, px.clone(), look).at(VideoGeometry {
                         smooth,

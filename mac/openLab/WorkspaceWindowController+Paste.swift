@@ -49,7 +49,8 @@ extension WorkspaceWindowController {
             PastePropertiesSheet.remember(ticked, in: pasteDefaults)
             Task { await self.editor.pasteProperties(ticked, from: source, onto: cues) }
         }
-        if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
+        if let presentSheet { return presentSheet(sheet.window) }
+        StandBack.beginSheet(sheet.window, on: window) { sheet.cancel() }
     }
 
     /// Tools > Paste Levels: the copied cue's levels onto the selected cues at once, without the sheet.

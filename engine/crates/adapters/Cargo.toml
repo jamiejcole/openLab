@@ -9,7 +9,8 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# The computer's adapters and the socket option that sends by one. Microsoft's own bindings,
+# The computer's adapters, the socket option that sends by one, and the clock that stands in a sleep.
+# Microsoft's own bindings,
 # already in the tree through the stage host.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", default-features = false, features = [
@@ -17,4 +18,5 @@ windows = { version = "0.62.2", default-features = false, features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_System_WindowsProgramming",
 ] }

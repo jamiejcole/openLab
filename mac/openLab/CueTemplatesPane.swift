@@ -36,10 +36,16 @@ final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelega
         subs.append(
             store.$showMode.removeDuplicates().sink { [weak self] locked in
                 guard let self else { return }
-                inspector.isLocked = locked
+                inspector.isLocked = locked || store.editRefusal != nil
                 DispatchQueue.main.async { self.syncReset() }
             })
-        inspector.isLocked = store.showMode
+        subs.append(
+            store.rightsChanged.sink { [weak self] _ in
+                guard let self else { return }
+                inspector.isLocked = store.showMode || store.editRefusal != nil
+                DispatchQueue.main.async { self.syncReset() }
+            })
+        inspector.isLocked = store.showMode || store.editRefusal != nil
         inspector.effectWindows.beside = { [weak self] in self?.view.window }
         inspector.onChooseFile = { [weak self] _ in self?.chooseFile() }
         select(.group)
@@ -112,6 +118,11 @@ final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelega
     /// The inspector's file chooser (Choose... on an Audio or Video template): the chosen file is the
     /// template's, an absolute path.
     private func chooseFile() {
+        // A file of this Mac is of no use to another computer's show.
+        if store.isRemote {
+            resetMessage.stringValue = loc("collab.settings.templateFile")
+            return
+        }
         guard let kind = pickedKind, !inspector.isLocked, let url = onChooseFile?(kind) else { return }
         let id = CueTemplates.id(for: kind.wireType)
         inspector.send(
@@ -146,7 +157,9 @@ final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     /// Whether the picked type has a template of its own to give up.
     var canReset: Bool {
-        guard let kind = pickedKind, let model = store.model, !store.showMode else { return false }
+        guard let kind = pickedKind, let model = store.model, !store.showMode, store.editRefusal == nil else {
+            return false
+        }
         return CueTemplates.stored(kind.wireType, in: model) != nil
     }
 

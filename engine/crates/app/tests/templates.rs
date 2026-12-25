@@ -251,7 +251,7 @@ fn flow_1_save_and_reuse() {
     assert_eq!(s.store().document.path, None);
 
     let copy = new_from(&mut s, "House");
-    assert!(!s.shows(words::NEW_TITLE), "the chooser closed");
+    s.until("the chooser closes", |s| !s.shows(words::NEW_TITLE));
     let made = store(&s, copy);
     assert_eq!(made.document.path, None);
     assert!(!made.document.dirty);
@@ -357,6 +357,9 @@ fn flow_3_default() {
     set_default(&mut s, "House");
     s.key(CTRL, Key::Q);
     s.until("the app has ended", |s| s.h.state().has_ended());
+    // Its engine writes the settings on a thread, all of them before it takes this file away.
+    let engine = common::launch(s.dir.path()).info_path();
+    s.wait_unframed("the engine has ended", |_| !engine.exists());
 
     // "New workspace" at launch opens a copy too.
     let from = folder(&s);
@@ -471,8 +474,10 @@ fn flow_6_rename_and_delete() {
 
     press(&mut s, delete);
     assert!(s.shows(words::DELETE_TITLE), "Delete asks first");
+    s.until_stages(true);
     press(&mut s, strings::CANCEL);
     assert!(!s.shows(words::DELETE_TITLE));
+    s.until_stages(false);
     assert!(file(&s, "Studio").exists(), "Cancel keeps it");
     press(&mut s, delete);
     press(&mut s, delete);
@@ -557,7 +562,15 @@ fn flow_8_launcher_and_narrow_window() {
     let mut s = launcher_with_many();
     assert!(!enabled(&s, words::LAUNCHER_OPEN), "no recent to open");
     templates_tab(&mut s);
-    s.until("the templates", |s| s.shows("Spare 14"));
+    // All of them: a list asked for while they were copied holds some, and grows as it is scrolled.
+    s.until("the templates", |s| {
+        let listed = |n| {
+            s.h.query_all_by_label(&format!("Spare {n}"))
+                .next()
+                .is_some()
+        };
+        (10..30).all(listed)
+    });
 
     let whole = Rect::from_min_size(pos2(0.0, 0.0), LAUNCHER_LEAST);
     let tabs = [strings::LAUNCHER_RECENT, words::LAUNCHER_TAB].map(|t| s.at(t));
@@ -680,8 +693,7 @@ fn flow_9_during_a_show() {
     let standby = s.standby();
     s.advance(1.0);
     s.key(NONE, Key::Space);
-    s.settle();
-    assert_ne!(s.standby(), standby, "Space is GO");
+    s.until("Space is GO", |s| s.standby() != standby);
     s.key(NONE, Key::Enter);
     assert!(s.shows(words::DELETE_TITLE), "Return answers nothing");
     assert!(file(&s, "House").exists());
@@ -865,7 +877,10 @@ fn a_bar_takes_the_tiles_to_the_last_at_the_least_size() {
             s.menu_path(&[menu::FILE, menu::TEMPLATES, menu::MANAGE_TEMPLATES]);
         }
         let first = tile(&mut s, &format!("{} {}", words::BLANK, words::MARK_DEFAULT));
-        tile(&mut s, "Spare 10");
+        // All of them: a list asked for while they were copied holds some.
+        for n in 10..30 {
+            tile(&mut s, &format!("Spare {n}"));
+        }
         // The bar stands right of the tiles, in room of its own.
         let bars = s.h.output().shapes.iter().filter_map(|c| match &c.shape {
             egui::Shape::Rect(r) if (5.0..=11.0).contains(&r.rect.width()) => Some(r),
@@ -1114,12 +1129,50 @@ fn a_refusal_for_want_of_an_engine_goes_when_it_is_back() {
     // Asked for as the engine goes: the request dies with it.
     SystemProcesses::new(launch).end(info.pid);
     press(&mut s, words::SELECT);
-    s.until("the engine is back", |s| {
-        s.h.state().client.is_connected() && !s.h.state().client.is_reattaching()
-    });
+    s.until("a new engine", |s| s.has_engine_after(Some(info.pid)));
     s.settle();
     s.frame();
     assert!(!s.shows(&said));
+}
+
+/// The same, whatever was asked for: the engine goes with the request, or with the list of the
+/// templates, unanswered, and one frame takes in that failure and the new engine's connection.
+#[test]
+#[cfg_attr(not(unix), ignore = "needs Unix signals")]
+fn a_refusal_that_comes_with_the_new_engine_is_not_left_standing() {
+    for listing in [false, true] {
+        let mut s = Screen::workspace();
+        save_as(&mut s, "House");
+        if !listing {
+            s.key(CTRL_SHIFT, Key::N);
+            pick(&mut s, "House");
+        }
+        let launch = common::launch(s.dir.path());
+        let info = read_info(&launch.info_path()).unwrap();
+        let paused = s.pause_engine();
+        if listing {
+            s.key_unanswered(CTRL_SHIFT, Key::N);
+        } else {
+            press(&mut s, words::SELECT);
+        }
+        assert!(s.h.state().client.waiting() > 0, "it is not answered");
+        SystemProcesses::new(launch).end(info.pid);
+        drop(paused);
+        // The engines' log, one after the other, says when the app has reached the new one.
+        let log = s.dir.path().join("openLab/Logs/openlab.log");
+        s.wait_unframed("the app has reached a new engine", |_| {
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            log.matches("the app is connected").count() == 2
+        });
+        s.frame();
+        let new = s.engine_pid();
+        assert!(new.is_some_and(|n| n != info.pid), "in one frame: {new:?}");
+        s.until("a new engine", |s| s.has_engine_after(Some(info.pid)));
+        s.settle();
+        let said = strings::failure(&openlab_app::client::Failure::NotConnected);
+        assert!(!s.shows(&said), "listing: {listing}");
+        s.until("the template is listed", |s| s.shows("House"));
+    }
 }
 
 /// An unreadable Templates folder is said for as long as it is, and never as an empty list alone.

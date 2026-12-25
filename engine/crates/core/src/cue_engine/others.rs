@@ -7,14 +7,13 @@
 //! multiplies whatever the cue's levels, a level edit or a Fade cue do: those land relative to
 //! it, and a new voice (a new run, after a Panic too) starts with no duck at all.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use crate::cue::{FadeSpec, LevelLimits, MAX_DB, OthersScope, SILENCE_DB};
 use crate::fade_curve::RampCurve;
 use crate::model::{CueId, CueListId};
-use crate::tree;
 
-use super::group::{ancestors, descendants};
+use super::group::descendants;
 use super::level::{self, LevelParam, db_to_gain};
 use super::operations::StopHow;
 use super::run::{DuckLevel, Phase, Run, Slot, Voice};
@@ -42,15 +41,16 @@ impl Duck {
 /// reaches.
 enum DuckScope {
     /// A cue's: the other cues of list `list`.
-    Cue { list: usize, own: HashSet<CueId> },
+    Cue { list: usize, cue: CueId },
     /// A list's: the cues of every list but this one.
     List(usize),
 }
 
 impl DuckScope {
-    fn reaches(&self, cue: CueId, list: usize) -> bool {
+    /// Whether it reaches `cue`, in list `list` and inside `groups`.
+    fn reaches(&self, cue: CueId, list: usize, groups: &[CueId]) -> bool {
         match self {
-            Self::Cue { list: l, own } => *l == list && !own.contains(&cue),
+            Self::Cue { list: l, cue: by } => *l == list && *by != cue && !groups.contains(by),
             Self::List(l) => *l != list,
         }
     }
@@ -238,7 +238,11 @@ impl CueEngine {
     /// or a Fade raised its master) is brought down within the edit ramp (the mixer's `DuckCap`
     /// keeps every sample under the maximum meanwhile). Nothing to do, and nothing looked at past
     /// two fields, while no cue ducks.
-    pub(super) fn sync_ducks(&mut self, cx: &mut Ctx) {
+    ///
+    /// While no duck, limit or cue's place (`edited`) has changed since every voice was last given its
+    /// gain, only the voices that changed in this call are looked at: each of the reports that follow
+    /// a start of very many voices is a call.
+    pub(super) fn sync_ducks(&mut self, edited: bool, cx: &mut Ctx) {
         if self.ducks.is_empty() && self.list_ducks.is_empty() && !self.duck_live {
             return;
         }
@@ -261,7 +265,8 @@ impl CueEngine {
             .keys()
             .copied()
             .filter(|id| {
-                !(cx.ws.cue_lists.iter()).any(|l| l.id == *id && self.list_active(l, true))
+                !(cx.ws.cue_lists.iter())
+                    .any(|l| l.id == *id && self.list_active(l, true, None, cx.ws))
             })
             .collect();
         for list in over {
@@ -270,7 +275,11 @@ impl CueEngine {
             }
         }
         let frames = level::edit_frames(self.config.sample_rate().get());
-        self.apply_ducks(now, frames, cx);
+        if edited || self.duck_limits != cx.ws.settings.limits() {
+            return self.apply_ducks(now, frames, cx);
+        }
+        let changed = self.slots.news().iter().copied().collect();
+        self.duck_live |= self.apply_ducks_to(changed, now, frames, cx);
     }
 
     /// The duck gain the voice of `cue` should play at, from the ducks of the other cues of its
@@ -278,7 +287,7 @@ impl CueEngine {
     fn duck_for(
         &self,
         cue: CueId,
-        list: usize,
+        (list, groups): &(usize, Vec<CueId>),
         ducks: &[(DuckScope, f64)],
         run: &Run,
         limits: LevelLimits,
@@ -286,7 +295,7 @@ impl CueEngine {
         let db = combined_db(
             ducks
                 .iter()
-                .filter(|(scope, _)| scope.reaches(cue, list))
+                .filter(|(scope, _)| scope.reaches(cue, *list, groups))
                 .map(|(_, db)| *db),
         )
         .unwrap_or(0.0);
@@ -303,16 +312,8 @@ impl CueEngine {
         self.ducks
             .iter()
             .filter_map(|(cue, d)| {
-                let path = tree::find_path(ws, *cue)?;
-                let mut own: HashSet<CueId> = ws
-                    .find_cue(*cue)
-                    .map(descendants)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
-                own.insert(*cue);
-                let list = path.list;
-                Some((DuckScope::Cue { list, own }, d.db))
+                let list = self.list_at(ws, *cue)?;
+                Some((DuckScope::Cue { list, cue: *cue }, d.db))
             })
             .chain(lists)
             .collect()
@@ -323,15 +324,31 @@ impl CueEngine {
     /// Voices fading out to a stop or in a panic are left as they are (`hold_duck` stopped their
     /// duck where it was), so a duck coming off never brings up a sound that is going away.
     pub(super) fn apply_ducks(&mut self, at: SampleTime, frames: SampleTime, cx: &mut Ctx) {
+        self.duck_limits = cx.ws.settings.limits();
+        let all = self.slots.keys().copied().collect();
+        self.duck_live = self.apply_ducks_to(all, at, frames, cx);
+    }
+
+    /// [`Self::apply_ducks`] for the cues `these`, in id order. Returns whether one of them plays, or
+    /// should, at a duck gain other than 1.0.
+    fn apply_ducks_to(
+        &mut self,
+        these: Vec<CueId>,
+        at: SampleTime,
+        frames: SampleTime,
+        cx: &mut Ctx,
+    ) -> bool {
         let scopes = self.duck_scopes(cx);
         let limits = cx.ws.settings.limits();
         let cap = level::db_to_gain(limits.max_db);
         let rate = self.config.sample_rate().get();
         let ws = cx.ws;
-        let mut wanted: BTreeMap<CueId, f32> = BTreeMap::new();
+        let mut wanted: Vec<(CueId, f32)> = Vec::new();
         let mut live = false;
-        for (id, slot) in &self.slots {
-            let Slot::Active(run) = slot else { continue };
+        for id in these {
+            let Some(Slot::Active(run)) = self.slots.get(&id) else {
+                continue;
+            };
             if !matches!(run.voice, Voice::Started { .. })
                 || run.stop_end.is_some()
                 || run.panicked
@@ -340,14 +357,14 @@ impl CueEngine {
                 live |= run.duck.to != 1.0;
                 continue;
             }
-            let gain = match tree::find_path(ws, *id) {
-                Some(path) => self.duck_for(*id, path.list, &scopes, run, limits),
+            let gain = match self.place_of(ws, id) {
+                Some(place) => self.duck_for(id, &place, &scopes, run, limits),
                 None => 1.0,
             };
             live |= gain != 1.0;
             // A boost also follows a new maximum (its cap moves with it).
             if gain != run.duck.to || (gain > 1.0 && cap != run.duck.cap) {
-                wanted.insert(*id, gain);
+                wanted.push((id, gain));
             }
         }
         for (cue, gain) in wanted {
@@ -355,7 +372,7 @@ impl CueEngine {
                 send_duck(cue, run, at, gain, frames, rate, cap, cx);
             }
         }
-        self.duck_live = live;
+        live
     }
 
     /// A voice just started for `cue`: while a duck is in force it starts at its duck (on its
@@ -366,13 +383,13 @@ impl CueEngine {
         }
         let scopes = self.duck_scopes(cx);
         let limits = cx.ws.settings.limits();
-        let Some(list) = tree::find_path(cx.ws, cue).map(|p| p.list) else {
+        let Some(place) = self.place_of(cx.ws, cue) else {
             return;
         };
         let Some(Slot::Active(run)) = self.slots.get(&cue) else {
             return;
         };
-        let gain = self.duck_for(cue, list, &scopes, run, limits);
+        let gain = self.duck_for(cue, &place, &scopes, run, limits);
         let rate = self.config.sample_rate().get();
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
@@ -396,15 +413,14 @@ impl CueEngine {
     /// already fading out (a stop with a fade, a panic) keeps its own fade.
     pub(super) fn fade_and_stop_others(&mut self, cue: CueId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(model) = ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(ws, cue) else {
             return;
         };
         let settings = model.fade_and_stop_others;
-        let Some(path) = tree::find_path(ws, cue) else {
+        let Some((own_list, around)) = self.place_of(ws, cue) else {
             return;
         };
         self.warn_others_in_show(cue, settings.scope, cx);
-        let around = ancestors(ws, cue);
         let mut mine: HashSet<CueId> = descendants(model).into_iter().collect();
         mine.insert(cue);
         mine.extend(around.iter().copied());
@@ -412,14 +428,14 @@ impl CueEngine {
         // (depth, cue) of every loaded or active cue in scope; only those can be stopped, so the
         // scan costs the cues that hold a slot, not the show.
         let mut targets: Vec<(usize, CueId)> = Vec::new();
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             if mine.contains(id) || !can_be_stopped(slot) {
                 continue;
             }
             let Some((list, groups)) = self.place_of(ws, *id) else {
                 continue;
             };
-            if in_scope(settings.scope, list == path.list, parent, &groups) {
+            if in_scope(settings.scope, list == own_list, parent, &groups) {
                 targets.push((groups.len(), *id));
             }
         }

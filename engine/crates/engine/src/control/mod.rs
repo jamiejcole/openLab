@@ -19,6 +19,7 @@
 //! ([`offline::OfflineShow`], tests) advances it. Both call the same
 //! [`Control::handle`] for each inbox message and [`Control::tick`] on every wake.
 
+mod ahead;
 mod audition_pictures;
 mod auditions;
 mod chain_builder;
@@ -36,6 +37,7 @@ mod fire;
 mod fonts;
 pub mod guests;
 pub mod hosts;
+mod hush;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -58,7 +60,9 @@ mod prime;
 mod qlab;
 mod reports;
 pub mod runner;
+mod seen;
 mod stages;
+pub mod still_reader;
 mod templates;
 mod tick;
 mod timecode_in;
@@ -92,8 +96,8 @@ use openlab_core::protocol::{
     WireProblem, WireWarning,
 };
 use openlab_core::{
-    CommandError, CueEngine, CueId, CueKind, DeviceInfo, EngineConfig, EngineConfigError,
-    Histories, Input, MachineSettings, MediaStatus, SampleTime, Workspace,
+    CommandError, CueEngine, CueId, DeviceInfo, EngineConfig, EngineConfigError, Histories, Input,
+    MachineSettings, MediaStatus, SampleTime, Workspace,
 };
 
 pub use copy_media::{COPY_PROGRESS_EVERY, CopyConfig};
@@ -336,6 +340,10 @@ pub struct ControlConfig {
     /// whose media framework is slow).
     #[cfg(feature = "test-support")]
     pub picture_probe_limit: Duration,
+    /// Test support: how a small picture of a file is made for joined computers instead of the
+    /// stage host's `--frame`.
+    #[cfg(feature = "test-support")]
+    pub still: Option<still_reader::StillMaker>,
     /// Test support: the offline driver's sound taken as reaching the listener this long after
     /// it is rendered, as a device's does by its output latency (pictures follow it).
     #[cfg(feature = "test-support")]
@@ -344,6 +352,9 @@ pub struct ControlConfig {
     /// test-only `advance`, `lose_device`, `restore_device`, `set_default_device` and `drop_out` requests.
     #[cfg(feature = "test-support")]
     pub virtual_device: Option<virtual_device::VirtualDevice>,
+    /// `false`: a stop of the whole show is heard in its turn alone, to compare with.
+    #[cfg(feature = "test-support")]
+    pub hushes: bool,
     /// Which MIDI devices the loop uses: none unless set.
     pub midi: midi::MidiConfig,
     /// Which audio inputs Mic cues read: none unless set.
@@ -354,6 +365,8 @@ pub struct ControlConfig {
     /// The network layer joins shows on other computers (its relay). `false`: the requests about
     /// them answer `unsupported`.
     pub joins_shows: bool,
+    /// Finds shows on the local network, for `find_shows`. `None`: that is `unsupported`.
+    pub finder: Option<Arc<crate::net::collab::Finder>>,
 }
 
 impl ControlConfig {
@@ -413,13 +426,18 @@ impl ControlConfig {
             #[cfg(feature = "test-support")]
             picture_probe_limit: crate::stage_probe::PROBE_PROCESS_LIMIT,
             #[cfg(feature = "test-support")]
+            still: None,
+            #[cfg(feature = "test-support")]
             output_latency: None,
             #[cfg(feature = "test-support")]
             virtual_device: None,
+            #[cfg(feature = "test-support")]
+            hushes: true,
             midi: midi::MidiConfig::Off,
             inputs: inputs::InputConfig::Off,
             guests: None,
             joins_shows: false,
+            finder: None,
         }
     }
 }
@@ -599,8 +617,9 @@ struct Engine {
     /// The voices the mixers list as only ringing, as of this wake.
     ringing: std::collections::HashSet<VoiceId>,
     /// Looks in a row, while it played on, that found an output's effects over what its blocks
-    /// leave room for, and where its clock was.
-    over_budget: std::collections::BTreeMap<(OutputKey, bool), (u32, SampleTime)>,
+    /// leave room for, and where its clock was: by output, for auditions or the show, and for what
+    /// only rings or what plays.
+    over_budget: std::collections::BTreeMap<(OutputKey, bool, bool), (u32, SampleTime)>,
     /// The stage host and what it last said (video output).
     stages: stages::Stages,
     /// The fonts Text cues name, and which this machine lacks (the stage host's word).
@@ -631,6 +650,8 @@ struct Engine {
     awake: bool,
     /// A client asked the engine to shut down (the app quits); not set when a signal does.
     quitting: bool,
+    /// What is being carried out came by OSC.
+    by_console: bool,
     /// The people at other computers, joined to the shows shared here.
     guests: guests::Guests,
 }
@@ -708,6 +729,8 @@ struct Doc {
     /// The cue engine's temporary-target changes already primed for.
     seen_temp_targets: u64,
     voices: Voices,
+    /// Its stops of the whole show that were heard before their turn, which is to come.
+    hushes: hush::Hushes,
     /// The voices of this doc's auditions, which no function of the show's reaches.
     auditions: Voices,
     checks: PlanChecks,
@@ -721,10 +744,6 @@ struct Doc {
     /// Feedback dated on a sample the loop has not passed yet.
     deferred: Vec<(SampleTime, Input)>,
     carries: Carries,
-    /// Received MIDI packets before this one were waiting as everything here was stopped, and
-    /// whether the one being handled is of those.
-    midi_void_before: u64,
-    midi_void: bool,
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
@@ -778,6 +797,11 @@ struct Doc {
     /// The wall-clock triggers' look at the clock (TRG-05): new with the doc, so a time passed
     /// before it opened does not fire.
     wall_clock: openlab_core::WallClockWatch,
+    /// The UTC second until which an engine that is gone watched the clock for this workspace, until
+    /// the first look at the clock here.
+    wall_clock_watched: Option<i64>,
+    /// The cues and lists whose time of day passed without starting them, for the Warnings list.
+    missed_times: Vec<wall_clock::MissedTime>,
     /// Since when (UTC second) the local time has been unknown, and whether the operator was
     /// told; `None` while it is known.
     wall_clock_unknown: Option<(i64, bool)>,
@@ -793,14 +817,21 @@ struct Doc {
     /// same word (`follow_active`). The main list as the show was opened, until the operator goes
     /// to another.
     active_list: Option<openlab_core::CueListId>,
-    /// What is being carried out was sent by a guest.
-    guest_acts: bool,
+    /// The guest that sent what is being carried out.
+    guest_acts: Option<openlab_core::GuestId>,
+    /// Whose action is being carried out, for the playheads it moves.
+    mover: Option<openlab_core::protocol::Mover>,
+    /// What everybody's own last requests did to the playheads.
+    own_moves: seen::OwnMoves,
+    /// What the show computer's window has selected, and what the others were told (NET-06).
+    selections: guests::selections::Selections,
     /// Lists whose trigger was told to clash with a workspace control, once each.
     clashes_told: std::collections::BTreeSet<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
     midi_reports: midi::MidiReports,
     /// The cue lists following incoming timecode (TRG-04): runtime only.
     timecode_in: timecode_in::TimecodeIn,
+    mic_patches: inputs::MicPatches,
 }
 
 /// Counters already reported, so each increase is reported once.
@@ -973,7 +1004,11 @@ impl Control {
             None => (None, None),
         };
         let observe = Observe::new(&config);
-        let guests = guests::Guests::new(config.guests.clone(), &config.machine);
+        let program = config.stage_host.as_ref().map(|h| h.program.clone());
+        let still = program.map(still_reader::StillMaker::with_stage);
+        #[cfg(feature = "test-support")]
+        let still = config.still.clone().or(still);
+        let guests = guests::Guests::new(config.guests.clone(), &config.machine, still);
         let none = NoDoc {
             ws: Workspace::new_empty(
                 openlab_core::WorkspaceId(uuid::Uuid::nil()),
@@ -1051,6 +1086,7 @@ impl Control {
             closed_unsent: Vec::new(),
             awake: false,
             quitting: false,
+            by_console: false,
             guests,
         };
         if let Some(e) = writer_error {
@@ -1519,6 +1555,13 @@ fn end_ramp_run(
 }
 
 impl Doc {
+    /// The cue `id`, by the catalog's index: what is done for each of very many cues must not search
+    /// the whole show.
+    fn cue(&self, id: CueId) -> Option<&openlab_core::Cue> {
+        let ws = self.model.ws();
+        (self.media.index().locate(ws, id)).or_else(|| ws.find_cue(id))
+    }
+
     /// A doc around a workspace, its cue engine and its catalog, before anything is sent for it.
     fn new(
         eng: &Engine,
@@ -1552,6 +1595,7 @@ impl Doc {
             seen_temp_targets: 0,
             voices: Voices::new(),
             auditions: Voices::for_auditions(),
+            hushes: hush::Hushes::default(),
             always_audition: false,
             checks: PlanChecks::default(),
             show_path,
@@ -1561,8 +1605,6 @@ impl Doc {
             runtime_seq: 0,
             deferred: Vec::new(),
             carries: Carries::default(),
-            midi_void_before: 0,
-            midi_void: false,
             pending_media: Vec::new(),
             ready_media: Vec::new(),
             fonts_scan: true,
@@ -1584,16 +1626,22 @@ impl Doc {
             grids: stages::Grids::default(),
             underruns: std::collections::HashMap::new(),
             wall_clock: openlab_core::WallClockWatch::new(),
+            wall_clock_watched: None,
+            missed_times: Vec::new(),
             wall_clock_unknown: None,
             osc_capture: None,
             osc_capture_serial: 0,
             midi_capture: None,
             midi_capture_serial: 0,
             active_list: main_list,
-            guest_acts: false,
+            guest_acts: None,
+            mover: None,
+            own_moves: seen::OwnMoves::default(),
+            selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
+            mic_patches: inputs::MicPatches::default(),
         }
     }
 
@@ -1659,14 +1707,7 @@ impl Doc {
                 problems: problems.iter().map(WireProblem::from).collect(),
             })
             .collect();
-        let group_warnings = self
-            .model
-            .ws()
-            .cues()
-            .filter(|c| matches!(c.kind, CueKind::Group { .. }))
-            .map(|c| c.id)
-            .filter(|&c| self.model.engine().has_broken_descendant(c))
-            .collect();
+        let group_warnings = engine.groups_with_problems();
         Snapshot {
             revision: self.revision,
             runtime_seq: self.runtime_seq,
@@ -1683,6 +1724,7 @@ impl Doc {
                 .map(|l| PlayheadEntry {
                     list: l.id,
                     cue: self.model.engine().playhead(l.id),
+                    rev: self.model.engine().head(l.id).map_or(0, |(_, rev)| rev),
                 })
                 .collect(),
             active_list: self.active_list,
@@ -1866,6 +1908,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
         Request::SetTimecodeInputOverride { .. } => "set_timecode_input_override",
+        Request::ListShowFiles { .. } => "list_show_files",
+        Request::CueStill { .. } => "cue_still",
         Request::Snapshot => "snapshot",
         Request::Waveform { .. } => "waveform",
         Request::ListDisplays => "list_displays",
@@ -1881,7 +1925,12 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetSharing { .. } => "set_sharing",
         Request::SetGuestRights { .. } => "set_guest_rights",
         Request::ForgetGuest { .. } => "forget_guest",
+        Request::SetSelection { .. } => "set_selection",
+        Request::SetAskFirst { .. } => "set_ask_first",
+        Request::AnswerGuest { .. } => "answer_guest",
         Request::JoinShow { .. } => "join_show",
+        Request::CancelJoin { .. } => "cancel_join",
+        Request::FindShows => "find_shows",
         Request::ListHosts => "list_hosts",
         Request::ForgetHost { .. } => "forget_host",
         #[cfg(feature = "test-support")]
@@ -2169,7 +2218,7 @@ mod tests {
                     fade_and_stop_others: openlab_core::FadeAndStopOthers::default(),
                     duck_others: openlab_core::DuckOthers::default(),
                     cart_position: None,
-                    kind: CueKind::Memo,
+                    kind: openlab_core::CueKind::Memo,
                 }],
                 timecode: Default::default(),
                 cart: None,

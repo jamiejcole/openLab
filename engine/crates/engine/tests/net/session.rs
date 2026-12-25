@@ -209,6 +209,7 @@ impl Show {
                     reply_port,
                     // The sessions repeat the same read as a barrier.
                     duplicate_window: Duration::ZERO,
+                    max_input_age: crate::osc::NEVER_TOO_OLD,
                     ..OscConfig::default()
                 }),
                 ..ServerConfig::default()
@@ -539,14 +540,36 @@ impl App {
     }
 
     pub(crate) async fn call(&mut self, id: u64, message: ClientMessage) -> Outcome {
-        self.c
-            .send(Message::text(encode_client(&message).unwrap()))
-            .await
-            .unwrap();
+        self.send(&message).await;
         loop {
             if let ServerMessage::Result { id: rid, outcome } = self.next().await
                 && rid == RequestId(id)
             {
+                return outcome;
+            }
+        }
+    }
+
+    pub(crate) async fn send(&mut self, message: &ClientMessage) {
+        self.c
+            .send(Message::text(encode_client(message).unwrap()))
+            .await
+            .unwrap();
+    }
+
+    /// The answer to `id`, sent before; it may have come already.
+    pub(crate) async fn result(&mut self, id: u64) -> Outcome {
+        let is = |m: &ServerMessage| match m {
+            ServerMessage::Result { id: rid, outcome } if *rid == RequestId(id) => {
+                Some(outcome.clone())
+            }
+            _ => None,
+        };
+        if let Some(outcome) = self.seen.iter().find_map(is) {
+            return outcome;
+        }
+        loop {
+            if let Some(outcome) = is(&self.next().await) {
                 return outcome;
             }
         }
@@ -749,6 +772,7 @@ async fn a_full_show_session_over_the_websocket() {
     let open = Request::Open {
         path: saved.clone(),
         recovery: None,
+        standby: None,
     };
     match app
         .call(
@@ -1243,6 +1267,7 @@ pub(crate) async fn open_show(app: &mut App, id: u64, show: &std::path::Path) ->
                 Request::Open {
                     path: show.to_string_lossy().into_owned(),
                     recovery: None,
+                    standby: None,
                 },
             ),
         )

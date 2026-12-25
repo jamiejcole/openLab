@@ -642,11 +642,7 @@ fn check_network_value(cue: &Cue, property: &CueProperty) -> Result<(), CommandE
             MessageIssue::AddressTooLong
         }
         CueProperty::Args { value } if value.len() > MAX_NETWORK_ARGS => MessageIssue::TooManyArgs,
-        CueProperty::Args { value }
-            if value
-                .iter()
-                .any(|a| matches!(a, OscArg::Float { value } if !value.is_finite())) =>
-        {
+        CueProperty::Args { value } if value.iter().any(OscArg::is_damaged) => {
             MessageIssue::FloatNotFinite
         }
         CueProperty::Args { value }

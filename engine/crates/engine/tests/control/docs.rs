@@ -26,7 +26,8 @@ use crate::common::{Env, env, names, set_mtime};
 use crate::show::*;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, LogLevel, OkBody, Outcome, RecoveryChoice, Request, RequestId,
-    ResultData, ServerMessage, Snapshot, TransportAction, WireCueState, WireProblem, WireWarning,
+    ResultData, ServerMessage, Snapshot, Standby, StandbyHead, TransportAction, WireCueState,
+    WireProblem, WireWarning,
 };
 use openlab_core::{Command, CueKind, CueProperty, MediaRef, Workspace, load_show, save_show};
 use openlab_engine::control::offline::OfflineShow;
@@ -221,6 +222,7 @@ fn open(path: &Path) -> Request {
     Request::Open {
         path: path.to_string_lossy().into_owned(),
         recovery: None,
+        standby: None,
     }
 }
 
@@ -986,6 +988,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
         r.s.open_doc(openlab_engine::control::DocSource::Open {
             path: old.clone(),
             recovery: Some(RecoveryChoice::Ignore),
+            standby: None,
         })
         .unwrap();
     rename(&mut r.s, 1, "after");
@@ -1045,6 +1048,7 @@ fn a_recovery_file_kept_at_open_survives_a_save_as_elsewhere() {
     r.s.open_doc(openlab_engine::control::DocSource::Open {
         path: old.clone(),
         recovery: Some(RecoveryChoice::Ignore),
+        standby: None,
     })
     .unwrap();
     assert_eq!(r.s.control().workspace().id, workspace);
@@ -1185,6 +1189,7 @@ fn recovery_is_offered_on_open_after_an_unclean_exit_and_nothing_changes_until_a
         Request::Open {
             path: path.to_string_lossy().into_owned(),
             recovery: Some(RecoveryChoice::Restore),
+            standby: None,
         },
     );
     ok_result(&replies);
@@ -1211,6 +1216,7 @@ fn ignoring_the_recovery_opens_the_saved_file_and_keeps_the_autosave() {
         Request::Open {
             path: path.to_string_lossy().into_owned(),
             recovery: Some(RecoveryChoice::Ignore),
+            standby: None,
         },
     );
     ok_result(&replies);
@@ -1218,6 +1224,118 @@ fn ignoring_the_recovery_opens_the_saved_file_and_keeps_the_autosave() {
     assert_eq!(snap.workspace.find_cue(id_of(1)).unwrap().name, "cue 1");
     assert!(!snap.document.dirty);
     assert!(r.env.dirs.recovery_path(id, Some(&path)).exists());
+}
+
+/// A show opened with where its lists stood by in an engine that is gone stands there from the start, GO
+/// on the same list. What the show no longer has is passed over: a list whose cue is gone stands at its
+/// first, the list GO is on stays that list, and a cart, a list that is gone and a cue of another list
+/// move nothing. A list named twice stands where it was named last.
+#[test]
+fn a_show_opens_with_its_lists_where_they_stood_and_passes_over_what_is_gone() {
+    let list = |n: u128| openlab_core::CueListId(uuid::Uuid::from_u128(n));
+    let mut show = memo_ws("one", &[1, 2]);
+    let main = show.cue_lists[0].id;
+    for (n, cues) in [(70, [3, 4]), (71, [5, 6]), (72, [7, 8]), (73, [9, 10])] {
+        let mut more = show.cue_lists[0].clone();
+        more.id = list(n);
+        more.cues = cues.map(|c| cue(c, CueKind::Memo)).to_vec();
+        show.cue_lists.push(more);
+    }
+    show.cue_lists[4].cart = Some(openlab_core::CartGrid::default());
+    for (n, tile) in show.cue_lists[4].cues.iter_mut().enumerate() {
+        tile.cart_position = Some(openlab_core::CartPosition {
+            row: 0,
+            column: n as u16,
+        });
+    }
+    let head = |list, cue: Option<u128>| StandbyHead {
+        list,
+        cue: cue.map(id),
+    };
+    let playheads = vec![
+        head(main, None),
+        head(list(70), Some(99)),
+        head(list(71), None),
+        head(list(72), Some(2)),
+        head(list(73), Some(10)),
+        head(list(99), Some(1)),
+        head(main, Some(2)),
+    ];
+    let stood = [
+        head(main, Some(2)),
+        head(list(70), Some(3)),
+        head(list(71), None),
+        head(list(72), Some(7)),
+        head(list(73), None),
+    ];
+    // The active list's cue is gone; then the list itself is, or it is a cart now.
+    for (n, (active, then)) in [(70, list(70)), (99, main), (73, main)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut r = rig(memo_ws("blank", &[20]));
+        let path = r.env.show_dir().join(format!("{n}.openlab"));
+        write_show(&path, &show);
+        let replies = request(
+            &mut r.s,
+            Request::Open {
+                path: path.to_string_lossy().into_owned(),
+                recovery: None,
+                standby: Some(Box::new(Standby {
+                    playheads: playheads.clone(),
+                    active_list: Some(list(active)),
+                    last_heard_ms: None,
+                })),
+            },
+        );
+        ok_result(&replies);
+        let snap = snapshot(&replies);
+        let heads = heads_of(snap);
+        for at in &stood {
+            assert!(heads.contains(at), "{at:?} in {heads:?}");
+        }
+        assert_eq!(snap.playheads.len(), stood.len());
+        assert_eq!(snap.active_list, Some(then));
+        assert!(!snap.document.dirty);
+    }
+}
+
+/// Where the lists of a snapshot stand, without the numbers of the changes that put them there.
+fn heads_of(snapshot: &Snapshot) -> Vec<StandbyHead> {
+    let heads = snapshot.playheads.iter();
+    heads
+        .map(|h| StandbyHead {
+            list: h.list,
+            cue: h.cue,
+        })
+        .collect()
+}
+
+/// The same for an autosave opened from the list of them.
+#[test]
+fn an_autosave_opens_with_its_lists_where_they_stood() {
+    let (env, _, workspace_id) = crash_with_autosave(saved_rig(memo_ws("one", &[1, 2])));
+    let mut r = restart(env, memo_ws("blank", &[5]));
+    let main = memo_ws("one", &[]).cue_lists[0].id;
+    let playheads = vec![StandbyHead {
+        list: main,
+        cue: Some(id(2)),
+    }];
+    let replies = request(
+        &mut r.s,
+        Request::OpenRecovery {
+            workspace_id,
+            path_hash: None,
+            modified_ms: None,
+            standby: Some(Box::new(Standby {
+                playheads: playheads.clone(),
+                active_list: Some(main),
+                last_heard_ms: None,
+            })),
+        },
+    );
+    ok_result(&replies);
+    assert_eq!(heads_of(snapshot(&replies)), playheads);
 }
 
 #[test]
@@ -1291,6 +1409,7 @@ fn a_corrupt_show_offers_the_recovery_scan_and_open_recovery_restores_untitled()
             workspace_id: entry.workspace_id,
             path_hash: entry.path_hash.clone(),
             modified_ms: entry.modified_ms,
+            standby: None,
         },
     );
     ok_result(&replies);
@@ -1332,6 +1451,7 @@ fn open_recovery_errors() {
             workspace_id: unknown,
             path_hash: None,
             modified_ms: None,
+            standby: None,
         },
     );
     assert_eq!(error_code(&replies), ErrorCode::NotFound);
@@ -1883,7 +2003,10 @@ fn a_save_as_elsewhere_hands_its_new_files_to_the_watch_the_wake_after_the_answe
     let mut replies = start_save_as(&mut r.s, &b_show);
     let mut answered = None;
     for n in 0..200 {
+        let handed = r.s.control().discards_handed();
         r.s.tick();
+        // The replaced workspace, history, catalog and what is left of the index: as one.
+        assert!(r.s.control().discards_handed() <= handed + 1);
         if r.s.control().doc(doc).unwrap().moves_taken_up() == 1 {
             answered = Some(n);
             break;
@@ -2394,6 +2517,7 @@ fn media_is_probed_again_after_open_recovery() {
             workspace_id: id,
             path_hash: None,
             modified_ms: None,
+            standby: None,
         },
     ));
     assert_media_is_live(&mut r.s, "open_recovery");
@@ -2522,6 +2646,7 @@ fn opening_an_open_show_again_is_already_open() {
             Request::Open {
                 path: again,
                 recovery: None,
+                standby: None,
             },
         );
         assert_eq!(error_code(&replies), ErrorCode::AlreadyOpen);
@@ -2672,6 +2797,7 @@ fn opening_an_open_show_through_a_symlink_is_already_open() {
                 .to_string_lossy()
                 .into_owned(),
             recovery: None,
+            standby: None,
         },
     );
     assert_eq!(error_code(&replies), ErrorCode::AlreadyOpen);
@@ -3267,6 +3393,7 @@ fn a_recovered_workspace_opens_in_the_mode_it_was_autosaved_in() {
         Request::Open {
             path: path.to_string_lossy().into_owned(),
             recovery: Some(RecoveryChoice::Restore),
+            standby: None,
         },
     );
     ok_result(&replies);
@@ -3278,6 +3405,7 @@ fn a_recovered_workspace_opens_in_the_mode_it_was_autosaved_in() {
             workspace_id: id,
             path_hash: None,
             modified_ms: None,
+            standby: None,
         },
     );
     ok_result(&replies);
@@ -3318,6 +3446,7 @@ fn newest_autosave(workspace_id: openlab_core::WorkspaceId) -> Request {
         workspace_id,
         path_hash: None,
         modified_ms: None,
+        standby: None,
     }
 }
 
@@ -3326,6 +3455,7 @@ fn recovery_source(workspace_id: openlab_core::WorkspaceId) -> DocSource {
         workspace_id,
         path_hash: None,
         modified_ms: None,
+        standby: None,
     }
 }
 
@@ -3463,6 +3593,7 @@ fn an_autosave_that_does_not_name_its_file_stays_untitled() {
                 workspace_id: wid,
                 path_hash: Some(hash.clone()),
                 modified_ms: None,
+                standby: None,
             },
         );
         ok_result(&replies);
@@ -3517,6 +3648,7 @@ fn a_copys_autosave_binds_to_the_copy_beside_the_open_original() {
         r.s.open_doc(DocSource::Open {
             path: original.clone(),
             recovery: Some(RecoveryChoice::Ignore),
+            standby: None,
         })
         .unwrap();
     let doc = r.s.open_doc(recovery_source(wid)).unwrap();
@@ -3546,6 +3678,7 @@ fn an_autosave_of_a_file_open_in_another_workspace_opens_untitled_beside_it() {
         r.s.open_doc(DocSource::Open {
             path: path.clone(),
             recovery: Some(RecoveryChoice::Ignore),
+            standby: None,
         })
         .unwrap();
     let doc = r.s.open_doc(recovery_source(wid)).unwrap();
@@ -3587,6 +3720,7 @@ fn a_set_aside_autosave_stays_untitled_and_the_current_autosave_is_kept() {
             workspace_id: wid,
             path_hash: Some(stem.rsplit('-').next().unwrap().to_owned()),
             modified_ms: Some(99_999_999),
+            standby: None,
         },
     );
     ok_result(&replies);
@@ -3637,6 +3771,7 @@ fn dont_save_on_a_recovered_workspace_keeps_the_autosaves_it_did_not_write() {
             workspace_id: wid,
             path_hash: Some(stem.rsplit('-').next().unwrap().to_owned()),
             modified_ms: Some(1000),
+            standby: None,
         })
         .unwrap();
     r.s.settle_docs();
@@ -3728,6 +3863,7 @@ fn discard_recovery_removes_only_the_file_it_names() {
         Request::Open {
             path: path.to_string_lossy().into_owned(),
             recovery: Some(RecoveryChoice::Ignore),
+            standby: None,
         },
     ));
     r.s.settle_docs();
@@ -3756,6 +3892,7 @@ fn saving_a_workspace_restored_from_a_set_aside_autosave_removes_that_file() {
         workspace_id: wid,
         path_hash: Some(hash.to_owned()),
         modified_ms: Some(1000),
+        standby: None,
     };
 
     // Closed without saving: it stays.
@@ -4318,6 +4455,7 @@ fn open_second(r: &mut Rig, ws: &Workspace) -> (openlab_core::protocol::DocId, P
         r.s.open_doc(DocSource::Open {
             path: path.clone(),
             recovery: Some(RecoveryChoice::Ignore),
+            standby: None,
         })
         .unwrap();
     (doc, path)

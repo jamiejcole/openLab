@@ -133,6 +133,7 @@ fn shutdown_writes_a_recovery_file_per_dirty_doc_and_the_next_launch_restores_bo
         Request::Open {
             path: path.to_string_lossy().into_owned(),
             recovery: None,
+            standby: None,
         },
     ));
     let untitled = opened(&app_request(&mut s, Request::New {}));
@@ -184,6 +185,7 @@ fn shutdown_writes_a_recovery_file_per_dirty_doc_and_the_next_launch_restores_bo
                 workspace_id: entry.workspace_id,
                 path_hash: entry.path_hash.clone(),
                 modified_ms: entry.modified_ms,
+                standby: None,
             },
         )));
     }

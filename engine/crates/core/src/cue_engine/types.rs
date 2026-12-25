@@ -27,6 +27,7 @@ pub struct EngineConfig {
     pub(super) sample_rate: NonZeroU32,
     pub(super) lookahead: SampleTime,
     pub(super) seed: u64,
+    pub(super) heads_from: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -70,7 +71,18 @@ impl EngineConfig {
             sample_rate: rate,
             lookahead,
             seed,
+            heads_from: 0,
         })
+    }
+
+    /// Changes of playheads are numbered from above `rev` on. An engine made later is given a
+    /// higher one than any before it came to, so that what somebody saw of an earlier one says
+    /// nothing to it.
+    pub fn with_heads_from(self, rev: u64) -> Self {
+        Self {
+            heads_from: rev,
+            ..self
+        }
     }
 
     pub fn sample_rate(&self) -> NonZeroU32 {
@@ -952,10 +964,12 @@ pub enum Action {
         tailing: bool,
         at: SampleTime,
     },
-    /// The list's standing-by cue (CL-06) changed; `None` = past the end or an empty list.
+    /// The list's standing-by cue (CL-06) changed, or a GO was made that left it; `None` = past
+    /// the end or an empty list. `rev` counts these, over all lists of the workspace.
     PlayheadChanged {
         list: CueListId,
         cue: Option<CueId>,
+        rev: u64,
     },
     GoIgnored {
         list: CueListId,
@@ -1062,6 +1076,11 @@ pub enum Action {
         cue: CueId,
         armed: bool,
     },
+    /// The same for a cue list or cart an Arm or Disarm cue is aimed at.
+    SetListArmed {
+        list: CueListId,
+        armed: bool,
+    },
     /// Start the preview voice of `cue` on sample `at`, from the start of the cue's action, on the
     /// cue's own patch (an audition's comes in [`Self::Audition`]). The binary tags feedback with
     /// `run`: `Input::ActionEnded` / `ActionFailed` for it end the preview. A preview's `run`
@@ -1148,6 +1167,30 @@ pub enum Action {
     Warning(EngineWarning),
 }
 
+/// A playhead that was put somewhere (`CueEngine::heads_put_since`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadPut {
+    pub list: CueListId,
+    pub cue: Option<CueId>,
+    /// The number of its last change.
+    pub rev: u64,
+    /// A GO was made on it.
+    pub went: bool,
+}
+
+/// What becomes of a GO by somebody who says what they saw stand by (`CueEngine::head_seen`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadSeen {
+    /// It stands by, or nothing does and they saw that: a plain GO.
+    StandsBy,
+    /// Somebody moved the playhead: a GO from that cue.
+    Elsewhere(CueId),
+    /// A GO was for that cue since: nothing starts.
+    Started,
+    /// It cannot be gone to, or too much came since: nothing starts.
+    Outdated,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoIgnoredReason {
     /// Within `min_go_interval` of the previous accepted GO (PB-02).
@@ -1164,13 +1207,13 @@ pub enum GoIgnoredReason {
 /// Why a preview did not start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewIgnoredReason {
-    /// Only audio cues can be previewed.
+    /// Only Audio, Video and Text cues and groups can be previewed.
     NotAudio,
     /// The cue is being previewed already.
     AlreadyPreviewing,
     /// The cue is disarmed: a disarmed cue cannot be previewed (QLab check V2).
     Disarmed,
-    /// A group with no audio cue that can be previewed (armed, without problems, not being
+    /// A group with no such cue that can be previewed (armed, without problems, not being
     /// previewed already) inside it.
     NothingToPreview,
 }
@@ -1203,6 +1246,9 @@ pub enum AuditionLimit {
     Window,
     /// As many cues are auditioned as can be: what the show may need is not theirs to take.
     Room,
+    /// The graphics card cannot keep up with the show and its picture beside it: the audition is
+    /// over, and nothing it would have started follows.
+    Card,
 }
 
 /// Things the operator or the log should hear about. Nothing here stops the show.

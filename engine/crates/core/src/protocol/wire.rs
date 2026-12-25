@@ -683,8 +683,15 @@ impl WireWarning {
                 Some(*cue),
             ),
             EngineWarning::AuditionRefused { cue, why } => Self::notice(
-                "audition_failed",
                 match why {
+                    AuditionLimit::Card => "audition_overloaded",
+                    AuditionLimit::Window | AuditionLimit::Room => "audition_failed",
+                },
+                match why {
+                    AuditionLimit::Card => {
+                        "its audition was ended: the graphics card cannot keep up with the show \
+                         and its picture beside it"
+                    }
                     AuditionLimit::Window => {
                         "not auditioned: its window cannot be opened, as the video output for \
                          auditions is not running"
@@ -703,6 +710,16 @@ impl WireWarning {
 fn millis(samples: SampleTime, rate: NonZeroU32) -> u64 {
     // u128 so a huge sample count cannot overflow the multiplication.
     u64::try_from(u128::from(samples) * 1000 / u128::from(rate.get())).unwrap_or(u64::MAX)
+}
+
+/// Whose action moved a playhead, as the computer that is told knows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mover {
+    /// Somebody at this computer; at the show computer its consoles too.
+    You,
+    /// Another person, by their number in [`PersonSelection::person`](super::PersonSelection).
+    Person(u64),
 }
 
 /// One change to what the operator sees of the running show, event-driven. Carried by
@@ -738,11 +755,18 @@ pub enum RuntimeChange {
     Playhead {
         list: CueListId,
         cue: Option<CueId>,
+        /// The number of this change: higher than any before it in the workspace. A GO has one
+        /// also where it leaves the playhead (`go_seen`).
+        rev: u64,
         /// The operator moved it (or a GoTo cue of the list the operator is on), so this is now
         /// the active list, the one a console's GO acts on. Absent: `false`, the active list
         /// stays the one it was.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         active: bool,
+        /// Whose action moved it, a GO included (NET-06): an operator may not have seen another
+        /// person's move. Absent: nobody's (an edit, a GoTo cue or timecode in its own time).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Mover>,
     },
     /// The cue started or stopped being previewed. `fading` (absent: false): a panic is fading it
     /// out, so it still sounds and can be previewed afresh.
@@ -935,10 +959,12 @@ impl RuntimeChange {
                     tailing: *tailing,
                 }
             }
-            Action::PlayheadChanged { list, cue } => Self::Playhead {
+            Action::PlayheadChanged { list, cue, rev } => Self::Playhead {
                 list: *list,
                 cue: *cue,
+                rev: *rev,
                 active: false,
+                by: None,
             },
             Action::GoIgnored { list, reason } => Self::Warning {
                 warning: WireWarning::GoIgnored {
@@ -997,6 +1023,7 @@ impl RuntimeChange {
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }
+            | Action::SetListArmed { .. }
             | Action::PreviewStart { .. }
             | Action::PreviewStop { .. }
             | Action::Audition { .. }

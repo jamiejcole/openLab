@@ -8,6 +8,7 @@ use openlab_core::protocol::RecoveryEntryInfo;
 use openlab_core::{Cue, CueId, CueListId};
 
 use super::controls::{Button, Size, Tick};
+use super::stand_back::Asks;
 use super::theme::Look;
 use crate::{paste, strings};
 
@@ -59,6 +60,8 @@ pub enum Kind {
         cues: usize,
         /// Another person can edit the show now, so it cannot be undone for sure.
         last: bool,
+        /// Its cues are copied before it goes.
+        cut: bool,
     },
     /// Cues to delete that nobody could bring back, as another person can edit the show now, and
     /// the list window they were chosen in.
@@ -269,10 +272,10 @@ fn sheet_frame(ctx: &egui::Context, look: &Look) -> egui::Frame {
 
 /// An alert as a sheet of the window whose inside is `window`, hung from its top. The window
 /// behind it is its caller's to block.
-pub fn sheet(ctx: &egui::Context, window: egui::Rect, kind: &Kind) -> Option<Reply> {
+pub fn sheet(ctx: &egui::Context, asks: Asks, window: egui::Rect, kind: &Kind) -> Option<Reply> {
     let spec = alert(kind)?;
     let look = Look::of(ctx.global_style().visuals.dark_mode);
-    let reply = egui::Area::new(egui::Id::unique("sheet"))
+    let reply = egui::Area::new(egui::Id::unique(("sheet", asks)))
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(window.center_top())

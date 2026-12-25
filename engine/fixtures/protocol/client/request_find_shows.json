@@ -1,0 +1,7 @@
+{
+  "type": "request",
+  "id": 114,
+  "request": {
+    "type": "find_shows"
+  }
+}

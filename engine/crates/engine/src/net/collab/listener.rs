@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
-use openlab_core::protocol::{LogLevel, PROTOCOL_VERSION};
+use openlab_core::protocol::{LogLevel, PROTOCOL_VERSION, SharedShow};
 use openlab_core::{CollabCode, CollabKey};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
@@ -26,6 +26,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, tim
 use tokio_rustls::TlsAcceptor;
 
 use super::door::{Door, Entry, HandshakeRates, NetGuesses};
+use super::find::{Finder, Sharing};
 use super::keys::{CodeKey, Identity, KeyFile, PeerKey, Proof, Session, Side, new_code, stretch};
 use super::link::{Link, LinkError, host_tls};
 use super::share::{self, Farewell, Shows, Who};
@@ -53,6 +54,8 @@ const MAX_LINKS: usize = 16;
 const BYE_WAIT: Duration = Duration::from_secs(1);
 /// How long [`Listener::stop`] waits for the thread; it leaves a stuck one behind.
 pub const STOP_WAIT: Duration = Duration::from_secs(2);
+/// Of that, how long taking the announcements back may take.
+const FAREWELL_WAIT: Duration = Duration::from_millis(500);
 /// How often something that failed (a port in use, an unreadable key) is tried again.
 const RETRY: Duration = Duration::from_secs(5);
 
@@ -89,6 +92,8 @@ pub struct ListenerConfig {
     /// The shows a computer let in may ask for. `None`: it is only let in (tests of the link
     /// alone).
     pub shows: Option<Shows>,
+    /// Announces the shows that can be joined. `None`: nothing does.
+    pub finder: Option<Arc<Finder>>,
     /// For log lines.
     pub inbox: Sender<Inbox>,
     /// Called whenever [`Listener::state`] has changed, on the link's thread or that of whoever
@@ -126,6 +131,7 @@ impl ListenerConfig {
             name,
             people,
             shows: None,
+            finder: None,
             inbox,
             changed,
             bind: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
@@ -197,6 +203,7 @@ impl Listener {
                 desk: Mutex::default(),
                 links: Mutex::default(),
                 next_link: AtomicU64::new(0),
+                announced: Mutex::default(),
                 code_gone: Notify::new(),
             }),
             running: Mutex::new(None),
@@ -237,6 +244,12 @@ impl Listener {
         lock(&self.shared.state).clone()
     }
 
+    /// The shows to announce to computers looking for some. They are announced while others can
+    /// join.
+    pub fn announce(&self, shows: Vec<SharedShow>) {
+        self.shared.announce(|a| a.shows = shows);
+    }
+
     /// Makes the code shown now worthless and asks for another.
     pub fn new_code(&self) {
         self.shared.withdraw_code();
@@ -256,12 +269,16 @@ impl Listener {
         }
     }
 
-    /// Ends every link, telling each, and the thread. Waits at most [`STOP_WAIT`].
+    /// Ends every link, telling each, and the thread, after the announcements. Waits at most
+    /// [`STOP_WAIT`].
     pub fn stop(&self) {
+        if let Some(finder) = &self.shared.config.finder {
+            finder.stop(FAREWELL_WAIT);
+        }
         let running = lock(&self.running).take();
         if let Some(mut running) = running {
             let _ = running.wanted.send(Wanted::Stop);
-            running.threads.finish(STOP_WAIT);
+            running.threads.finish(STOP_WAIT - FAREWELL_WAIT);
         }
     }
 }
@@ -336,8 +353,17 @@ struct Links {
     joined: HashMap<CollabKey, Duration>,
 }
 
+/// What an announcement is made of.
+#[derive(Default)]
+struct Announced {
+    shows: Vec<SharedShow>,
+    /// This computer's key and the port, while others can join.
+    open: Option<(CollabKey, u16)>,
+}
+
 struct Shared {
     config: ListenerConfig,
+    announced: Mutex<Announced>,
     state: Mutex<HostState>,
     desk: Mutex<Desk>,
     /// Connections that have not said who they are.
@@ -369,6 +395,23 @@ impl Shared {
         if changed {
             (self.config.changed)();
         }
+    }
+
+    /// Changes what is announced. Told under the lock, so the last change is the last told.
+    fn announce(&self, change: impl FnOnce(&mut Announced)) {
+        let mut announced = lock(&self.announced);
+        change(&mut announced);
+        let Some(finder) = &self.config.finder else {
+            return;
+        };
+        let open = announced.open.clone();
+        let sharing = open.filter(|_| !announced.shows.is_empty());
+        finder.share(sharing.map(|(key, port)| Sharing {
+            key,
+            computer: self.config.name.clone(),
+            port,
+            shows: announced.shows.clone(),
+        }));
     }
 
     /// Shows a problem, and logs it once however often it is met again.
@@ -448,6 +491,13 @@ struct Place {
 }
 
 impl Place {
+    /// Whether this computer joined a moment ago.
+    fn is_too_soon(shared: &Shared, key: &CollabKey) -> bool {
+        let (now, again) = (shared.now(), shared.config.rejoin_after);
+        let links = lock(&shared.links);
+        (links.joined.get(key)).is_some_and(|at| now.saturating_sub(*at) < again)
+    }
+
     /// A computer that is still listed gives way to its own newer link: the network may have
     /// dropped the old one without either side having noticed.
     fn take(shared: &Arc<Shared>, who: Connected) -> Result<Self, Refusal> {
@@ -528,6 +578,7 @@ impl Drop for Ending<'_> {
 }
 
 fn close(shared: &Shared) {
+    shared.announce(|a| a.open = None);
     {
         let mut links = lock(&shared.links);
         links.open = false;
@@ -595,6 +646,7 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
     lock(&shared.links).open = true;
     let listening = listener.local_addr().map_or(port, |a| a.port());
     shared.show(|s| s.listening = Some(listening));
+    shared.announce(|a| a.open = Some((host.key.name(), listening)));
     shared.log(
         LogLevel::Info,
         format!("collaboration is on: other computers can join on port {listening}"),
@@ -649,6 +701,7 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
         }
     }
     drop(listener);
+    shared.announce(|a| a.open = None);
     {
         let mut links = lock(&shared.links);
         links.open = false;
@@ -891,6 +944,10 @@ async fn judge(
         Admission::NoAccess => Err(Refusal::NoAccess),
         Admission::Unknown => Err(Refusal::CodeNeeded),
     };
+    // Before the code is tested: it would be used up for nothing.
+    if Place::is_too_soon(shared, &key) {
+        return Err(Refusal::Wait);
+    }
     let proof = match &hello.proof {
         None => None,
         // Also for a computer that is known: it may have lost its own list, and it must be shown

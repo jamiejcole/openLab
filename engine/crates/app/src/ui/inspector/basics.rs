@@ -448,6 +448,7 @@ pub fn file_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button: bool) {
     let store = &view.doc.store;
     let look = view.look;
+    let locked = view.doc.edit_locked();
     let path = chosen.same(|c| c.kind.media().map(|m| m.as_str().to_owned()));
     let mixed = path.is_none();
     let path = path.flatten().unwrap_or_default();
@@ -484,7 +485,12 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         };
         ctl::path_control(ui, &[words], width, strings::TARGET);
     } else if path.is_empty() {
-        let words = strings::NO_FILE_YET;
+        // The I/O tab has no button to choose one with.
+        let words = if choose_button {
+            strings::NO_FILE_YET
+        } else {
+            strings::NO_FILE
+        };
         let height = Size::Small.field_height();
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         response.widget_info(|| {
@@ -499,14 +505,14 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
             galley,
             look.faint,
         );
-        if response.double_clicked() && !chosen.many() {
+        if response.double_clicked() && !chosen.many() && !locked {
             view.out.push(Do::ChooseFile(chosen.first().id));
         }
     } else {
         let whole = shown_path(store, &path);
         let response = ctl::path_control(ui, &path_items(&whole), width, strings::TARGET)
             .on_hover_text(&whole);
-        if response.double_clicked() && !chosen.many() {
+        if response.double_clicked() && !chosen.many() && !locked {
             view.out.push(Do::ChooseFile(chosen.first().id));
         }
     }
@@ -528,16 +534,18 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     }
     ui.spacing_mut().item_spacing.x = 4.0;
     let single = !path.is_empty() && !chosen.many();
-    // Another computer's files are shown and chosen there.
+    // Another computer's file is shown there, and chosen from its show's folder.
     let remote = view.doc.is_remote();
-    // Nor is one let go of here: it could not be chosen again.
+    let why_not = crate::ui::show_files::why_not(view.doc);
+    // One from outside that folder is not let go of here: it could not be chosen again.
+    let outside = remote && crate::collab::is_outside(&path);
     let clear = ui
-        .add_enabled_ui(single && !remote, |ui| {
+        .add_enabled_ui(single && why_not.is_none() && !outside && !locked, |ui| {
             let button = glyph(ui, "field-clear", strings::CLEAR_TARGET);
-            button.on_disabled_hover_text(if remote {
-                strings::collab::FILES
-            } else {
-                strings::CLEAR_TARGET
+            button.on_disabled_hover_text(match &why_not {
+                Some(why) => why,
+                None if outside => strings::collab::CLEAR_OUTSIDE,
+                None => strings::CLEAR_TARGET,
             })
         })
         .inner;
@@ -556,16 +564,12 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         return;
     }
     let choose = ui
-        .add_enabled_ui(!chosen.many() && !remote, |ui| {
+        .add_enabled_ui(!chosen.many() && why_not.is_none(), |ui| {
             ctl::Button::icon("field-choose", strings::CHOOSE)
                 .width(60.0)
                 .show(ui)
                 .on_hover_text(strings::CHOOSE)
-                .on_disabled_hover_text(if remote {
-                    strings::collab::FILES
-                } else {
-                    strings::CHOOSE
-                })
+                .on_disabled_hover_text(why_not.as_deref().unwrap_or(strings::CHOOSE))
         })
         .inner;
     if choose.clicked() {
@@ -691,9 +695,9 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let shown = match target {
         None => strings::MIXED.to_owned(),
         Some(None) => strings::TARGET_NONE.to_owned(),
-        Some(Some(id)) => store.cue(id).map_or_else(
+        Some(Some(id)) => store.target(id).map_or_else(
             || strings::TARGET_GONE.to_owned(),
-            |t| cues::label(store, t).into_owned(),
+            |t| cues::target_label(store, t).into_owned(),
         ),
     };
     let room = (ui.available_width() - 16.0 - 4.0 - 16.0 - 6.0).max(0.0);
@@ -711,7 +715,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Target { value: None });
     }
-    let found = target.flatten().filter(|id| store.cue(*id).is_some());
+    let found = target.flatten().filter(|id| store.target(*id).is_some());
     let jump = ui
         .add_enabled_ui(found.is_some(), |ui| {
             glyph(ui, "field-jump", strings::SHOW_TARGET)
@@ -720,7 +724,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if jump.clicked()
         && let Some(id) = found
     {
-        view.out.push(Do::ChooseCue(id));
+        view.out.push(Do::ShowTarget(id));
     }
 }
 

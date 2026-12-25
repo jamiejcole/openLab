@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     DocId, ErrorCode, RecoveryChoice, RecoveryEntryInfo, Request, ResultData, WorkspaceInfo,
 };
 
-use crate::client::{Answer, Call, Client, ClientEvent, DocKey, Failure};
+use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey, Failure};
 use crate::strings;
 
 /// How it went, by workspace name.
@@ -110,6 +110,7 @@ impl Client {
                 address,
                 code: None,
                 workspace: Some(workspace),
+                found: None,
             });
             self.rejoins.push(Rejoin { key, call });
         }
@@ -305,6 +306,10 @@ impl Client {
                     workspace_id: entry.workspace_id,
                     path_hash: entry.path_hash.clone(),
                     modified_ms: entry.modified_ms,
+                    standby: match window.item {
+                        Item::Window(key) => self.doc(key).and_then(Doc::left_at).map(Box::new),
+                        Item::Unshown(_) => None,
+                    },
                 },
                 // Untouched, it is as it was: no edit after the autosave is lost.
                 if window.dirty {

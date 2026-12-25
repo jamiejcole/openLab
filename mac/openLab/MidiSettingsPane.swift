@@ -78,6 +78,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$midiDevices.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$showMode.removeDuplicates().sink { [weak self] _ in self?.renderSoon() })
+        subs.append(store.rightsChanged.sink { [weak self] _ in self?.renderSoon() })
         if section == .controls {
             subs.append(store.midiCaptured.sink { [weak self] message in self?.captured(message) })
         }
@@ -100,7 +101,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         }
     }
 
-    private var locked: Bool { store.model == nil || store.showMode }
+    private var locked: Bool { store.model == nil || store.showMode || store.editRefusal != nil }
 
     /// Sends `command`; a refusal says why under the page. True when it was taken.
     @discardableResult
@@ -227,7 +228,9 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
             missingMarks[i].toolTip =
                 missing ? String(format: loc("settings.midi.deviceMissing"), row.device ?? "") : nil
             missingMarks[i].setAccessibilityValue(missingMarks[i].toolTip ?? "")
-            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.enable(!locked) }
+            for c in [field, removeButtons[i]] as [NSControl] { c.enable(!locked) }
+            // Another computer's devices are chosen there.
+            devicePopups[i].enable(!locked && !store.isRemote)
             grips[i].isEnabled = !locked
         }
     }
@@ -297,7 +300,9 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         var items: [(String, String?)] = [(loc("settings.midi.noDevice"), nil)]
         items += (outputs ?? []).map { ($0, $0) }
         if let device = row.device, !(outputs ?? []).contains(device) {
-            items.append((String(format: loc("settings.midi.notConnected"), device), device))
+            // Whether another computer's is connected is not told on this page.
+            let title = store.isRemote ? device : String(format: loc("settings.midi.notConnected"), device)
+            items.append((title, device))
         }
         if popup.itemTitles != items.map(\.0) {
             popup.removeAllItems()
@@ -625,7 +630,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
             if let button = captureButtons[action] {
                 button.state = waiting ? .on : .off
                 button.title = loc(waiting ? "settings.oscControls.waiting" : "settings.oscControls.capture")
-                button.isEnabled = editable
+                button.isEnabled = editable && !store.isRemote
             }
         }
     }

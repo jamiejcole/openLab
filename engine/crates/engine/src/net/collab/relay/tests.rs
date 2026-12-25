@@ -96,6 +96,16 @@ fn here(tune: impl FnOnce(&mut RelayConfig)) -> Here {
     }
 }
 
+/// To join whatever show `host` shares, by its address.
+fn asked(host: &Host, code: Option<CollabCode>) -> Wanted {
+    Wanted {
+        address: host.address(),
+        code,
+        workspace: None,
+        found: None,
+    }
+}
+
 impl Here {
     /// What the control loop was asked for up to now.
     fn asks(&self) -> std::sync::MutexGuard<'_, Asks> {
@@ -112,9 +122,12 @@ impl Here {
     }
 
     async fn join(&self, host: &Host, code: Option<CollabCode>) -> Outcome {
+        self.join_as(asked(host, code)).await
+    }
+
+    async fn join_as(&self, wanted: Wanted) -> Outcome {
         let (to, mut answers) = reply_channel();
-        self.relay
-            .join(RequestId(1), host.address(), code, None, &to);
+        self.relay.join(RequestId(1), wanted, &to);
         match guard("an answer to join_show", answers.recv()).await {
             Some(ServerMessage::Result { outcome, .. }) => outcome,
             other => panic!("{other:?}"),
@@ -463,7 +476,11 @@ impl Line {
         self.say(&ok(LINK_ID, None)).await;
         let clock_ms = 50_000;
         self.put(FromHost::Ping { seq: 1, clock_ms }).await;
-        self.put(FromHost::Rights(CollabRights::ALL)).await;
+        self.put(FromHost::Rights(openlab_core::GuestRights::new(
+            CollabRights::ALL,
+            false,
+        )))
+        .await;
     }
 
     async fn whole(&mut self, workspace: Workspace) {
@@ -722,6 +739,51 @@ async fn a_go_is_made_once_or_not_at_all() {
     here.left_alone();
 }
 
+/// What a window asks for just as its show is over is answered too: whether it came before the
+/// show took no more, after it, or was on its way in at that moment. The windows' handles live on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_asked_while_a_show_ends_is_answered() {
+    const EACH: u64 = 8;
+    let (go_on, rounds) = (std::sync::Barrier::new(3), 0..20_000);
+    let (hand_out, windows): (Vec<_>, Vec<_>) = (0..2).map(|_| std::sync::mpsc::channel()).unzip();
+    std::thread::scope(|threads| {
+        for shows in windows {
+            let go_on = &go_on;
+            threads.spawn(move || {
+                for (show, to) in shows {
+                    let show: ShowHandle = show;
+                    go_on.wait();
+                    for id in 0..EACH {
+                        show.leave(RequestId(id), &to);
+                    }
+                }
+            });
+        }
+        tokio::task::block_in_place(|| {
+            for round in rounds {
+                let (to, mut from_app) = mpsc::unbounded_channel();
+                let show = ShowHandle(to);
+                let (reply, mut answers) = reply_channel();
+                for window in &hand_out {
+                    window.send((show.clone(), reply.clone())).unwrap();
+                }
+                drop(reply);
+                go_on.wait();
+                let handle = tokio::runtime::Handle::current();
+                handle.block_on(guard("the show to end", turn_away(&mut from_app)));
+                // With the queue, what was lost in it goes, and the count comes out short.
+                drop((from_app, show));
+                let mut answered = 0;
+                while handle.block_on(answers.recv()).is_some() {
+                    answered += 1;
+                }
+                assert_eq!(answered, 2 * EACH, "round {round}");
+            }
+            drop(hand_out);
+        });
+    });
+}
+
 /// An app's own order holds over the link: an edit's change is there before its answer, in the
 /// copy's numbers, also after the show computer has begun its own anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -849,6 +911,35 @@ async fn what_is_about_this_computer_never_crosses_the_link() {
     assert_eq!(answers[0], (3, Err(ErrorCode::OutcomeUnknown)));
     assert_eq!(answers[1], (77, Ok(OkBody::default())));
     assert_eq!(here.list(), []);
+    here.left_alone();
+}
+
+/// A show computer that lets nobody change its settings, as one of an older openLab, says so to
+/// whoever tries: here nothing has changed, and the show goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_show_computer_that_refuses_its_settings_leaves_them_as_they_are_here() {
+    let (here, host) = (here(|_| {}), host().await);
+    let (mut window, mut line) = here.joined(&host).await;
+    let before = window.snapshot().await.workspace.settings;
+    let setting = openlab_core::WorkspaceSetting::PanicDuration { value: 9.0 };
+    let command = Box::new(Command::SetWorkspaceSetting { setting });
+    let asked = window.ask(|id| ClientMessage::Command {
+        id,
+        command,
+        coalesce: None,
+    });
+    let request = Request::ListPatchMappings;
+    let listed = window.ask(|id| ClientMessage::Request { id, request });
+    for _ in 0..2 {
+        let id = line.heard().await.request_id().unwrap();
+        let outcome = Outcome::Error(GuestRefusal::HostOnly.into());
+        line.say(&ServerMessage::Result { id, outcome }).await;
+    }
+    let mut answers = [window.answer().await, window.answer().await];
+    answers.sort_by_key(|(id, _)| *id);
+    assert_eq!(answers[0], (asked, Err(ErrorCode::HostOnly)));
+    assert_eq!(answers[1], (listed, Err(ErrorCode::HostOnly)));
+    assert_eq!(window.snapshot().await.workspace.settings, before);
     here.left_alone();
 }
 
@@ -989,8 +1080,7 @@ async fn silence_is_an_answer() {
     let (here_, host_) = (here(|_| {}), host().await);
     here_.know(&host_);
     let (to, answers) = reply_channel();
-    let (id, at) = (RequestId(1), host_.address());
-    here_.relay.join(id, at, None, None, &to);
+    here_.relay.join(RequestId(1), asked(&host_, None), &to);
     let (tcp, _) = guard("the caller", host_.socket.accept()).await.unwrap();
     drop((to, answers));
     let gone = async {
@@ -1069,5 +1159,75 @@ async fn every_refusal_of_a_join_has_its_code() {
         refused(here.join(&host, None).await),
         ErrorCode::CommandRefused
     );
+    here.left_alone();
+}
+
+/// A computer joined before is found by its key though it has another address now, with no code.
+/// An announcement that only claims to be it gains nothing: whoever answers there has another
+/// key, and is told nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_found_show_is_joined_by_the_key_of_its_computer_and_a_false_one_is_refused() {
+    let (here, booth, thief) = (here(|_| {}), host().await, host().await);
+    here.know(&booth);
+    here.asks().known[0].address = "192.0.2.10".into();
+    let tag = tag_of(&booth.identity.key(), show(vec![]).id);
+    let found = |at: &Host| Wanted {
+        found: Some(tag.clone()),
+        ..asked(at, None)
+    };
+    let meet = async {
+        let (tcp, _) = thief.socket.accept().await.unwrap();
+        assert!(Link::accept(&thief.tls, tcp).await.is_err(), "it hung up");
+    };
+    let (outcome, ()) = tokio::join!(here.join_as(found(&thief)), meet);
+    assert_eq!(refused(outcome), ErrorCode::HostChanged);
+
+    let (outcome, _line) = tokio::join!(here.join_as(found(&booth)), booth.serve(vec![memo(1)]));
+    let doc = opened(outcome);
+    assert_eq!(opened(here.join_as(found(&booth)).await), doc, "it is open");
+    // Another show of that computer is not the one that is open.
+    let other = tag_of(
+        &booth.identity.key(),
+        WorkspaceId(uuid::Uuid::from_u128(99)),
+    );
+    let other = Wanted {
+        found: Some(other),
+        ..asked(&booth, None)
+    };
+    assert_eq!(
+        refused(here.join_as(other).await),
+        ErrorCode::CommandRefused
+    );
+    // A computer that was never joined needs a code, whatever it is called.
+    let stranger = Wanted {
+        found: Some(tag_of(&thief.identity.key(), show(vec![]).id)),
+        ..asked(&thief, None)
+    };
+    assert_eq!(refused(here.join_as(stranger).await), ErrorCode::CodeNeeded);
+    here.left_alone();
+}
+
+/// The show that was chosen in the list has gone meanwhile and its computer shares one other: that
+/// one is offered, never opened unasked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_show_than_the_chosen_one_is_offered_and_not_opened() {
+    let (here, booth) = (here(|_| {}), host().await);
+    here.know(&booth);
+    let gone = WorkspaceId(uuid::Uuid::from_u128(99));
+    let wanted = Wanted {
+        found: Some(tag_of(&booth.identity.key(), gone)),
+        ..asked(&booth, None)
+    };
+    let (outcome, _line) = tokio::join!(here.join_as(wanted), booth.serve(vec![memo(1)]));
+    let Outcome::Ok(OkBody {
+        data: Some(ResultData::SharedShows { shows }),
+        ..
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    let offered: Vec<_> = shows.iter().map(|s| s.workspace_id).collect();
+    assert_eq!(offered, [show(vec![]).id]);
+    assert_eq!(here.list(), [], "nothing was opened");
     here.left_alone();
 }

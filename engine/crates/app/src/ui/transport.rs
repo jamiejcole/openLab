@@ -99,11 +99,15 @@ fn in_previewed_group(store: &Store, id: CueId, selected: &[CueId]) -> bool {
     false
 }
 
-/// Where the playhead goes by one row.
-pub fn playhead_by_row(store: &Store, list: CueListId, rows: &Rows, down: bool) -> Option<CueId> {
+/// Where the playhead goes by one row from the cue `from`.
+pub fn playhead_by_row(
+    store: &Store,
+    from: Option<CueId>,
+    rows: &Rows,
+    down: bool,
+) -> Option<CueId> {
     let count = rows.all().len();
-    let now = store
-        .playhead(list)
+    let now = from
         .and_then(|cue| rows.shown(store, cue))
         .and_then(|cue| rows.index(cue));
     let to = match (now, down) {
@@ -115,11 +119,16 @@ pub fn playhead_by_row(store: &Store, list: CueListId, rows: &Rows, down: bool) 
     rows.all().get(to).map(|r| r.cue)
 }
 
-/// Where the playhead goes by one sequence: to the top of the next or previous run of top-level
+/// Where the playhead goes by one sequence from the cue `from`: to the top of the next or previous run of top-level
 /// cues joined by auto-continue or auto-follow.
-pub fn playhead_by_sequence(store: &Store, list: CueListId, next: bool) -> Option<CueId> {
+pub fn playhead_by_sequence(
+    store: &Store,
+    list: CueListId,
+    from: Option<CueId>,
+    next: bool,
+) -> Option<CueId> {
     let top = store.index().kids(CueContainer::List(list));
-    let now = store.playhead(list).and_then(|cue| {
+    let now = from.and_then(|cue| {
         let outer = store.index().ancestors(cue).last().unwrap_or(cue);
         top.iter().position(|id| *id == outer)
     });

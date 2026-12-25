@@ -28,17 +28,24 @@ enum InspectorTabs {
     }
 
     /// The tabs of the Fade `cue` that have something to tick, by name.
-    static func ticking(_ cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
+    /// `find`: as in `ids(for:)`.
+    static func ticking(
+        _ cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration], find: ((ModelID) -> Cue?)? = nil
+    ) -> [String] {
         let titles = [
             "fadeLevels": "levels", "fadeGeometry": "geometry", "fadeAudioFx": "audioFx", "fadeVideoFx": "videoFx",
         ]
-        return ids(for: cue, model: model, media: media).compactMap { titles[$0] }.map { loc("inspector.tab.\($0)") }
+        let tabs = ids(for: cue, model: model, media: media, find: find)
+        return tabs.compactMap { titles[$0] }.map { loc("inspector.tab.\($0)") }
     }
 
     /// The tabs of `cue` as it is now. A Video cue has Levels, Trim and effects tabs, where an Audio cue has
     /// them, only while its probed movie has sound (QLab 5 manual p. 214); a Fade aimed at a Video cue has its
     /// Levels tab only while that cue has sound (p. 242), and a Geometry tab after it (p. 242).
-    static func ids(for cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
+    /// `find`: how its target is found, for a caller that asks for many cues (nil: searched for in the show).
+    static func ids(
+        for cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration], find: ((ModelID) -> Cue?)? = nil
+    ) -> [String] {
         var ids = ids(forKind: cue.kindType)
         switch cue.kindType {
         case "video":
@@ -47,7 +54,8 @@ enum InspectorTabs {
         case "fade":
             // Aimed at a patch: its Curve and its patch's levels only (p. 199).
             if PatchTarget.isPatch(cue) { break }
-            let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ model.cue(ModelID($0)) })
+            let find = find ?? { model.targetCue($0) }
+            let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ find(ModelID($0)) })
             if let target, target.hasPicture, !target.sounds(media[target.id]) {
                 ids.removeAll { $0 == "fadeLevels" }
             }
@@ -247,7 +255,7 @@ extension InspectorViewController {
         let isCueTarget = InspectorEdit.targetKinds.contains(kind) && !onPatch
         let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
         let targetID = isCueTarget ? cue.raw["kind"]?["target"]?.stringValue.map { ModelID($0) } : nil
-        let target = targetID.flatMap { model.cue($0) }
+        let target = targetID.flatMap { model.targetCue($0) }
         targetField.placeholderString = isFile && media.isEmpty ? loc("inspector.target.noFile") : nil
         // A file cue's field is not typed in, and a field that can be selected would swallow the double-click.
         if targetField.isEditable != isCueTarget {
@@ -274,14 +282,10 @@ extension InspectorViewController {
         revealTargetButton.isHidden = !isFile
         revealTargetButton.isEnabled = fileURL != nil
         chooseButton.isHidden = !isFile
-        // Another computer's files are chosen there: the button is off and says so.
-        chooseButton.isEnabled = isFile && !isLocked && !store.isRemote
-        chooseButton.toolTip = store.isRemote ? loc("collab.files") : nil
         clearTargetButton.isHidden = !isFile && !isCueTarget
-        // Nor is one let go of here: it could not be chosen again.
-        clearTargetButton.isEnabled =
-            (isFile ? !media.isEmpty && !store.isRemote : targetID != nil) && !isLocked
-        clearTargetButton.toolTip = loc(isFile && store.isRemote ? "collab.files" : "inspector.target.clear")
+        clearTargetButton.isEnabled = targetID != nil && !isLocked
+        clearTargetButton.toolTip = loc("inspector.target.clear")
+        if isFile { syncFileButtons(of: cue) }
         jumpTargetButton.isHidden = !isCueTarget
         jumpTargetButton.isEnabled = target != nil
         // A file cue whose file cannot be used says why, beside the file (the full words are its tip).
@@ -304,17 +308,30 @@ extension InspectorViewController {
             targetNote.stringValue = gone ? loc("inspector.target.patchMissing") : ""
             targetNote.textColor = gone ? .systemOrange : .secondaryLabelColor
         } else if isCueTarget {
-            let lookup: (ModelID) -> Cue? = { model.cue($0) }
             // A target that is gone leaves the field empty and the note says so.
             targetNote.stringValue =
-                target?.listName(lookup: lookup)
+                target.map { model.listName($0) }
                 ?? loc(targetID == nil ? "inspector.target.none" : "inspector.target.missing")
         } else {
             targetNote.stringValue = loc("inspector.target.notApplicable")
         }
     }
 
-    /// What stands beside a file that cannot be used: another computer's is chosen again there only.
+    /// The Choose and clear buttons of a file cue (nil: the one shown, if it is alone), the I/O tab's too, on or
+    /// off and why. Another computer's file is chosen from its show's folder, if there is one and this Mac may.
+    func syncFileButtons(of shown: Cue? = nil) {
+        guard let cue = shown ?? (selection.count == 1 ? self.cue : nil), cue.takesFile else { return }
+        let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
+        let (refusal, kept) = (store.filesRefusal, store.clearRefusal(media))
+        chooseButton.isEnabled = !isLocked && refusal == nil
+        chooseButton.toolTip = refusal
+        for button in [clearTargetButton, videoIO.clearButton] {
+            button.isEnabled = !isLocked && !media.isEmpty && kept == nil
+            button.toolTip = kept ?? loc("inspector.target.clear")
+        }
+    }
+
+    /// What stands beside a file that cannot be used.
     func fileNote(_ problem: WireProblem) -> String {
         let missing = problem.type == "media_missing"
         if store.isRemote { return loc(missing ? "collab.file.missing" : "collab.file.unsupported") }
@@ -362,7 +379,10 @@ extension InspectorViewController {
     @objc func clearTargetClicked() {
         guard !isLocked, let cue = cueForEdit else { return }
         if cue.takesFile {
-            if store.refusesFiles() { return }
+            if let why = store.clearRefusal(cue.raw["kind"]?["media"]?.stringValue ?? "") {
+                store.refused.send(RemoteRefusal(text: why))
+                return
+            }
             // `media` has its own property: `kind_fields` cannot name it.
             messageLabel.stringValue = ""
             send(.setProperty(cue.id, .media(nil)), cue: cue.id, key: "media", revert: [])
@@ -405,9 +425,9 @@ extension InspectorViewController {
         }
     }
 
-    /// Selects the target cue as a click on its row would.
+    /// Selects the target cue, or chooses the target list, as a click on its row would.
     @objc func jumpToTargetClicked() {
-        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.model?.cue(id) != nil
+        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.model?.targetCue(id) != nil
         else { return }
         onJumpToTarget?(id)
     }

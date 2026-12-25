@@ -12,9 +12,9 @@ final class ToolboxTests: XCTestCase {
     var app: AppController!
     var engine: TestEngine!
     var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
-    var list: ModelID { wc.cueList.listID! }
+    var list: ModelID { shownList(of: wc) }
     var delegate: AppDelegate!
 
     override func setUp() async throws {

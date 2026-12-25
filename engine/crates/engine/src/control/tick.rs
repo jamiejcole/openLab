@@ -26,10 +26,7 @@ impl Control {
         self.poll_device();
         self.guests_tick();
         self.inputs_tick();
-        // MIDI left over from a busy turn (or with its wake still on the way).
-        if self.midi_waiting() {
-            self.midi_input();
-        }
+        self.report_lost_midi();
         self.open_outputs();
         self.route_mixer_events();
         self.route_effect_events();
@@ -75,6 +72,7 @@ impl Control {
             self.reprime();
         }
         self.eng.picture_clock(false);
+        self.open_ahead_for_auditions();
         self.eng.audition_pictures_tick();
         self.eng.flush_report_lines();
         self.push_video_outputs();
@@ -91,6 +89,7 @@ impl Control {
         if let Some(gone) = self.eng.watch.take_gone() {
             self.eng.docs.discard(gone);
         }
+        self.eng.docs.hand_over_discarded();
         self.eng.watch.end_wake();
         self.eng.outputs.pump();
     }
@@ -131,6 +130,7 @@ impl Control {
     /// that watch their files, its watchdog, log entries and notices.
     fn watch_tick(&mut self) {
         // What a doc opening or closing left waiting, within this wake's share.
+        self.send_probes();
         self.eng.watch.pump();
         self.follow_key_changes();
         for batch in std::mem::take(&mut self.eng.watch_batches) {
@@ -167,6 +167,13 @@ impl Control {
         }
         if changed {
             self.mark_warnings_dirty();
+        }
+    }
+
+    /// The next probes of the docs opened or saved into another folder just now, a wake's share.
+    pub(super) fn send_probes(&mut self) {
+        for doc in &mut self.docs {
+            doc.media.send_probes();
         }
     }
 
@@ -497,6 +504,8 @@ impl DocCx<'_> {
         if self.doc.primes_dirty {
             self.doc.primes_dirty = false;
             self.prime(now);
+            // What stands by for the show may be another cue's now, and so for an audition.
+            self.eng.audition_ahead_due();
         }
         self.reports();
         if self.doc.warnings_dirty {

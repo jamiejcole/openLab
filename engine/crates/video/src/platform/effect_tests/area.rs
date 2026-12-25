@@ -426,6 +426,8 @@ fn a_turned_pictures_spill_goes_on_in_its_plane() {
     let turned = VideoGeometry {
         orientation: Orientation::about([0.0, 1.0, 0.0], 40.0)
             .then(Orientation::about([0.0, 0.0, 1.0], 30.0)),
+        // The two have their corners elsewhere, so an edge between two texels would be too.
+        smooth: true,
         ..own_size()
     };
     let small = Cue::new((40, 40), vec![[255; 4]; 1600], list(&[blur(3.0)])).at(turned);
@@ -567,7 +569,8 @@ fn a_banner_as_long_as_the_cards_widest_texture_is_blurred_within_it() {
     }
 }
 
-/// This machine's card says what it takes, and what is wider is refused, never asked of it.
+/// This machine's card says what it takes, and what is wider is refused, never asked of it. A
+/// plain picture as wide as one may be has its texture.
 #[test]
 fn a_texture_wider_than_the_card_takes_is_refused() {
     let gpu = gpu();
@@ -575,9 +578,76 @@ fn a_texture_wider_than_the_card_takes_is_refused() {
     let widest = device.widest();
     assert!(widest >= 8192);
     assert!(device.target((widest, 1)).is_ok());
+    let most = openlab_core::video_probe::MAX_VIDEO_PIXELS as usize;
+    assert!(device.empty(most, 1, TextureFormat::Bgra).is_ok());
     for size in [(widest + 1, 1), (1, widest + 1), (0, 1)] {
         assert!(device.target(size).is_err(), "{size:?}");
         let (w, h) = (size.0 as usize, size.1 as usize);
         assert!(device.empty(w, h, TextureFormat::Bgra).is_err(), "{size:?}");
+    }
+}
+
+/// A photo of 24 million pixels with a shadow, or sharpened, on a 4K display is worked on at the
+/// size it is shown, texel for pixel: its effect is drawn and the cue beside it keeps its blend. Only one
+/// shown larger than there is room for is halved. As its scale is faded its textures stay the
+/// same but for a few steps.
+#[test]
+fn a_photo_larger_than_its_stage_is_worked_on_as_it_is_shown_beside_a_blend() {
+    let stage = (3840, 2160);
+    let sharpen = Effect::Sharpen {
+        amount: 1.0,
+        radius: 2.0,
+    };
+    // The most of it that there is room for.
+    for (effect, most) in [
+        (shadow(), (4875, 3250)),
+        (sharpen, (4500, 3000)),
+        (blur(6.0), (4875, 3250)),
+    ] {
+        let mut painter = Counting::painter(usize::MAX);
+        let mut draw = |geometry: VideoGeometry| {
+            let cues = [
+                Cue::solid([255; 4], mode(BlendMode::Multiply)),
+                Cue::solid([255; 4], list(&[effect])).at(geometry),
+            ];
+            let layers = [layer(stage, 0, &cues)];
+            let mut pictures = given(|c, _| {
+                let size = if c.picture == 1 { (6000, 4000) } else { (1, 1) };
+                Ok(Some((Rc::new(1), size, Colour::Premultiplied)))
+            });
+            painter.prepare(&[(target_key(0), stage, &layers)], true, &mut pictures);
+            painter.draw_on(0);
+            let plan = (painter.plan(stage, &layers, &[], true, &mut pictures)).unwrap();
+            let words = all_words(&plan);
+            assert!(
+                words.contains(&"area") && words.contains(&"blend"),
+                "{words:?}"
+            );
+            assert!(painter.effects_events::<()>(None).is_empty());
+            // The first pass draws the picture itself.
+            let Item::Quad(_, _, clip) = &plan.passes[0].1[0] else {
+                panic!("{words:?}")
+            };
+            ((clip.width, clip.height), painter.device().targets.get())
+        };
+        let fit = VideoGeometry {
+            fill_style: FillStyle::Fit,
+            ..stretched()
+        };
+        assert_eq!(draw(fit).0, (3240, 2160), "{effect:?}");
+        // At its own size it reaches far past the stage.
+        assert_eq!(draw(own_size()).0, most, "{effect:?}");
+        let scaled = |scale: f64| VideoGeometry {
+            scale: Pair { x: scale, y: scale },
+            ..own_size()
+        };
+        let mut made = draw(scaled(0.45)).1;
+        let mut changes = 0;
+        for step in 0..=100 {
+            let now = draw(scaled(0.45 + f64::from(step) * 0.0015)).1;
+            changes += u32::from(now != made);
+            made = now;
+        }
+        assert!(changes <= 4, "{effect:?}: {changes}");
     }
 }

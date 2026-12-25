@@ -35,3 +35,9 @@
 {"type":"geometry","picture":1,"geometry":{"fill_stage":true,"fill_style":"fit","translation":{"x":0.0,"y":0.0},"scale":{"x":1.0,"y":1.0},"scale_locked":true,"orientation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0},"crop":{"top":0.0,"bottom":0.0,"left":0.0,"right":0.0},"anchor":{"x":0.0,"y":0.0},"opacity":1.0,"layer":1000,"smooth":true},"look":{"blend_mode":"multiply","picture_effects":[{"id":"00000000-0000-0000-0000-000000000001","on":true,"kind":"colour","params":{"brightness":0.5,"contrast":1.0,"hue":0.0,"saturation":1.0}}]}}
 {"type":"effect_ramp","picture":1,"effect":"00000000-0000-0000-0000-000000000001","kind":"colour","param":"saturation","ramp":{"from":1.0,"to":0.0,"at":48000,"frames":96000,"curve":"linear"}}
 {"type":"hello","version":28,"effects":false}
+{"type":"load","picture":3,"stage":"00000000-0000-0000-0000-000000000001","file":"/show/b.mov","still":false,"offset":0,"guest":true,"shed":true,"geometry":{"fill_stage":true,"fill_style":"fit"}}
+{"type":"hush","picture":3,"at":960,"fade":480}
+{"type":"auditions","beside":true}
+{"type":"shed_effects","picture":3}
+{"type":"monitor_rate","slow":true}
+{"type":"monitor_rate","slow":"often"}

@@ -5,10 +5,10 @@
 //! target a temporary target.
 
 use crate::cue::{Cue, CueKind, DevampMode, GroupMode, PlayCount, TargetType};
-use crate::model::{CueId, CueListId, Workspace};
-use crate::tree;
+use crate::model::{CueId, CueListId, Target, Workspace};
 
 use super::audition::Route;
+use super::list_target::Ask;
 use super::operations::StopHow;
 use super::playhead;
 use super::run::{DevampWait, Phase, Run, Slot, Voice};
@@ -32,7 +32,7 @@ impl CueEngine {
     /// only warns.
     pub(super) fn control(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(model) = ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(ws, cue) else {
             return;
         };
         // A Reset aimed at an output patch puts its saved levels back.
@@ -54,8 +54,10 @@ impl CueEngine {
         let Some(target) = self.acts_on(model) else {
             return cx.warn(EngineWarning::NoTarget { cue });
         };
-        if ws.find_cue(target).is_none() {
-            return cx.warn(EngineWarning::TargetMissing { cue, target });
+        match self.target_in(ws, target) {
+            Some(Target::Cue(_)) => {}
+            Some(Target::List(list)) => return self.control_list(model, list, at, cx),
+            None => return cx.warn(EngineWarning::TargetMissing { cue, target }),
         }
         // An audition acts on no cue playing in the show.
         if self.leaves_show_alone(model, target, cx) {
@@ -108,7 +110,12 @@ impl CueEngine {
         }
     }
 
-    /// The cue a control cue acts on now: the temporary target a Target cue gave it, else its
+    /// [`Workspace::target`], by the cue index.
+    pub(super) fn target_in<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<Target<'w>> {
+        Target::named(id, |id| self.cue_in(ws, id), &ws.cue_lists)
+    }
+
+    /// The cue or list a control cue acts on now: the temporary target a Target cue gave it, else its
     /// own. A Fade is never given one (`can_target`), so its own is read where it starts. The one
     /// rule for every reader (the binary's priming looks ahead with it too).
     pub fn acts_on(&self, cue: &Cue) -> Option<CueId> {
@@ -147,16 +154,17 @@ impl CueEngine {
         let Some(new) = new else {
             return cx.warn(EngineWarning::NoTarget { cue: by });
         };
-        let (Some(by_model), Some(target_model)) = (ws.find_cue(by), ws.find_cue(target)) else {
+        let (Some(by_model), Some(target_model)) = (self.cue_in(ws, by), self.cue_in(ws, target))
+        else {
             return;
         };
-        let Some(new_model) = ws.find_cue(new) else {
+        let Some(new_model) = self.target_in(ws, new) else {
             return cx.warn(EngineWarning::TargetMissing {
                 cue: by,
                 target: new,
             });
         };
-        if !crate::validate::can_target(&by_model.kind, &target_model.kind)
+        if !crate::validate::can_target(&by_model.kind, Target::Cue(target_model))
             || crate::validate::retarget_problem(target_model, new_model).is_some()
         {
             return cx.warn(EngineWarning::TargetWrongKind { cue: by, target });
@@ -211,7 +219,7 @@ impl CueEngine {
     }
 
     fn set_armed(&mut self, target: CueId, armed: bool, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(target) else {
+        let Some(model) = self.cue_in(cx.ws, target) else {
             return;
         };
         if self.is_armed(model) == armed {
@@ -229,11 +237,12 @@ impl CueEngine {
     /// so the model rules again, including any edit made since.
     pub(super) fn sync_armed(&mut self) {
         self.armed.clear();
+        self.armed_lists.clear();
     }
 
     /// GoTo cue `by`, in the show or auditioned, moves `list`'s playhead.
     pub(super) fn note_go_to(&mut self, by: CueId, list: CueListId, ws: &Workspace) {
-        let from = tree::find_path(ws, by).and_then(|path| ws.cue_lists.get(path.list));
+        let from = self.list_at(ws, by).and_then(|at| ws.cue_lists.get(at));
         self.moved_by
             .entry(list)
             .or_insert(PlayheadMove::GoTo(from.map(|l| l.id)));
@@ -242,19 +251,23 @@ impl CueEngine {
     /// GoTo: the playhead of the target's list moves to the target; nothing starts.
     fn go_to(&mut self, by: CueId, target: CueId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(list) = tree::find_path(ws, target)
-            .and_then(|path| ws.cue_lists.get(path.list))
+        let Some(list) = self
+            .list_at(ws, target)
+            .and_then(|at| ws.cue_lists.get(at))
             .map(|l| l.id)
         else {
             return;
         };
         if let Some(side) = &mut self.side {
             // The playheads are the show's.
-            side.goes_to.push((by, list, target));
+            side.asks.push(Ask::GoTo {
+                by,
+                list,
+                cue: Some(target),
+            });
             return;
         }
-        self.note_go_to(by, list, ws);
-        self.move_playhead(list, Some(target), cx);
+        self.carry_out_go_to(by, list, Some(target), cx);
     }
 
     /// Starts the list's playhead cue on `at` and moves the playhead past its continue chain.
@@ -292,6 +305,7 @@ impl CueEngine {
         let Some(cue) = path.last().and_then(|&(level, index)| level.get(index)) else {
             return Err(GoIgnoredReason::NoCue);
         };
+        let before = self.head_rev;
         // A GO standing on a skipped cue starts nothing: the playhead moves on to the next cue
         // that is there, which this GO does not start (QLab 5.6.5, measured). With none left the
         // GO is ignored as past the end of the list. So in every state of the cue: one still
@@ -306,7 +320,9 @@ impl CueEngine {
                 .last()
                 .and_then(|&(level, index)| level.get(index))
                 .map(|c| c.id);
+            let skipped = cue.id;
             self.move_playhead_after(list, next, None, cx);
+            self.note_go(list, skipped, route, before, cx);
             if route == Route::Show {
                 self.auto_load_at_playhead(list, cx);
             }
@@ -341,6 +357,7 @@ impl CueEngine {
         // (Not by the show's own GO on the group: what an earlier run of it fired is forgotten.)
         let gone = (route == Route::Show).then_some(cue.id);
         self.move_playhead_after(list, next, gone, cx);
+        self.note_go(list, cue.id, route, before, cx);
         // A cue loaded ahead is loaded for the show: an audition's GO leaves it be.
         if route == Route::Show {
             self.auto_load_at_playhead(list, cx);
@@ -362,10 +379,7 @@ impl CueEngine {
             .unwrap_or_else(|| tree.list_order(list));
         let (edited, moved) = playhead.follow(&old, playhead::positions(cues));
         if moved {
-            cx.out.push(Action::PlayheadChanged {
-                list,
-                cue: playhead.cue,
-            });
+            self.playhead_changed(list, cx);
         }
         // (Also when the order is the same: a cue moved into the group just before it.)
         self.forget_continues(cx.ws, list, None);
@@ -386,7 +400,7 @@ impl CueEngine {
         (go, end): (SampleTime, SampleTime),
         rate: Option<f64>,
     ) -> Option<SampleTime> {
-        let kind = &ws.find_cue(cue)?.kind;
+        let kind = &self.cue_in(ws, cue)?.kind;
         let (from, to, slices, last) = match kind {
             CueKind::Audio {
                 start_time,
@@ -466,7 +480,7 @@ impl CueEngine {
             stop,
             mode,
         } = order;
-        let Some(model) = cx.ws.find_cue(target) else {
+        let Some(model) = self.cue_in(cx.ws, target) else {
             return;
         };
         let ignored = EngineWarning::DevampIgnored { cue: target };
@@ -561,13 +575,13 @@ impl CueEngine {
             }
             CueKind::Group { mode, .. } => {
                 let looping = matches!(mode, GroupMode::Playlist { loop_: true, .. });
-                match self.slots.get_mut(&target) {
-                    Some(Slot::Active(Run {
+                match self.slots.run_mut(&target) {
+                    Some(Run {
                         group: Some(g),
                         phase: Phase::Action { .. },
                         broken: None,
                         ..
-                    })) if !g.stopping => {
+                    }) if !g.stopping => {
                         if looping && g.playlist.is_some() && g.devamp.is_none() {
                             g.devamp = Some((by, start_next));
                         } else {

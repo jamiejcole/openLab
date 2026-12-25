@@ -394,6 +394,15 @@ pub struct State {
     devices: io::Devices,
 }
 
+/// The place beside `now` in a strip of tabs.
+fn step(now: usize, next: bool) -> Option<usize> {
+    if next {
+        now.checked_add(1)
+    } else {
+        now.checked_sub(1)
+    }
+}
+
 impl State {
     pub fn of(owner: DocKey) -> Self {
         Self {
@@ -443,7 +452,7 @@ impl State {
         self.draft.is_some() || self.list_draft.is_some()
     }
 
-    /// The tab beside the one shown, round the ends; of `list`'s while it is shown.
+    /// The tab beside the one shown, which stays at an end, as AppKit's; of `list`'s while it is shown.
     pub fn step_tab(
         &mut self,
         doc: &Doc,
@@ -461,8 +470,7 @@ impl State {
         };
         let tabs = tabs(&doc.store, chosen);
         let now = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
-        let step = if next { 1 } else { tabs.len() - 1 };
-        if let Some(tab) = tabs.get((now + step) % tabs.len().max(1)) {
+        if let Some(tab) = step(now, next).and_then(|at| tabs.get(at)) {
             self.open(*tab);
         }
     }
@@ -1111,6 +1119,19 @@ pub fn pick_sized<T: PartialEq + Clone>(
     now: Option<&T>,
     items: &[(T, String)],
 ) -> Option<T> {
+    pick_ruled(ui, name, width, size, now, items, &[])
+}
+
+/// [`pick_sized`] with a line over each item whose place is in `rules`.
+pub fn pick_ruled<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    size: Size,
+    now: Option<&T>,
+    items: &[(T, String)],
+    rules: &[usize],
+) -> Option<T> {
     let text = match now {
         None => strings::MIXED,
         Some(now) => items
@@ -1120,7 +1141,10 @@ pub fn pick_sized<T: PartialEq + Clone>(
     };
     let mut picked = None;
     let (response, _) = ctl::popup(ui, text, Some(width), size, false, |ui| {
-        for (item, text) in items {
+        for (at, (item, text)) in items.iter().enumerate() {
+            if rules.contains(&at) {
+                ctl::menu_separator(ui);
+            }
             if ctl::menu_choice(ui, now == Some(item), text).clicked() && now != Some(item) {
                 picked = Some(item.clone());
             }
@@ -1310,8 +1334,9 @@ fn strip(
 /// The chosen tab's contents, in the room under the strip.
 fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
     // What a tab shows may be read all the same in Show Mode and in another computer's show. Those of
-    // effects lock their own parts, so that another effect can be opened or chosen to be read.
-    let reads = matches!(tab, Tab::AudioFx | Tab::VideoFx);
+    // effects lock their own parts, so that another effect can be opened or chosen to be read; so
+    // does I/O, whose stage can still be watched.
+    let reads = matches!(tab, Tab::AudioFx | Tab::VideoFx | Tab::Io);
     if !reads && view.doc.show_mode() {
         ui.disable();
     }
@@ -1848,7 +1873,9 @@ mod window_tests {
             let changes = vec![RuntimeChange::Playhead {
                 list,
                 cue: Some(cue),
+                rev: seq,
                 active: true,
+                by: None,
             }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };

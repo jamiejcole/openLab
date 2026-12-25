@@ -540,6 +540,12 @@ impl Effects {
         }
     }
 
+    /// Something in what was read is not in the list, or not as it was written. Not told when the
+    /// list is written again ([`Command::damaged_values`](crate::Command::damaged_values)).
+    pub(crate) fn is_damaged(&self) -> bool {
+        self.damaged
+    }
+
     pub(crate) fn list_mut(&mut self) -> &mut Vec<Effect> {
         &mut self.list
     }
@@ -706,9 +712,10 @@ impl Default for OutputChain {
 }
 
 impl OutputChain {
-    /// One channel and no effects: what an output has until it is given some.
+    /// One channel and no effects: what an output has until it is given some. Effects none of
+    /// which could be read are not that: they are refused, never taken for none.
     pub fn is_default(&self) -> bool {
-        self.channels == 1 && self.effects.is_empty()
+        self.channels == 1 && self.effects.is_empty() && !self.effects.damaged
     }
 }
 

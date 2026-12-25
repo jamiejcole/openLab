@@ -290,6 +290,12 @@ fn draw(
     let look = view.look;
     let regular = controls::font(Size::Regular);
     let keys = super::dialog_keys(ui);
+    let locked = view.doc.edit_refusal().is_some();
+    // Cancel closes it whatever may be changed.
+    let mut foot = part(ui, whole, whole);
+    if locked {
+        ui.disable();
+    }
     let left = whole.left() + SIDE + LABELS + 8.0;
     let right = whole.right() - SIDE;
     let row = Size::Regular.height();
@@ -436,6 +442,7 @@ fn draw(
     let shown = dialog.display_name(dialog.display.as_deref());
     let w = controls::popup_width(ui, &names, Size::Regular).min(right - left);
     let mut cell = part(ui, centred(left, w, row, cy), whole);
+    super::off_elsewhere(&mut cell, view);
     let picked = popup(&mut cell, words::DISPLAY_LABEL, &shown, w, &names);
     if let Some(id) = picked.and_then(|i| ids.get(i)) {
         dialog.display.clone_from(id);
@@ -469,7 +476,7 @@ fn draw(
     let mut cell = part(ui, centred(right - ok_w, ok_w, row, cy), whole);
     let done = ok.show(&mut cell).clicked();
     let x = right - ok_w - ROW_GAP - cancel_w;
-    let mut cell = part(ui, centred(x, cancel_w, row, cy), whole);
+    let mut cell = part(&mut foot, centred(x, cancel_w, row, cy), whole);
     let cancelled = cancel.show(&mut cell).clicked();
     y += tall + BOTTOM;
     dialog.tall = Some(y - whole.top());
@@ -478,7 +485,7 @@ fn draw(
     } else if done {
         Some(Answered::Ok)
     } else {
-        keys
+        keys.filter(|k| !locked || *k == Answered::Cancel)
     }
 }
 

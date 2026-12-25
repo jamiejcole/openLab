@@ -1,0 +1,26 @@
+{
+  "about": "As list-target, light, at the least window.",
+  "show": "list-triggers.openlab",
+  "appearance": "light",
+  "window": {"width": 800, "height": 500},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"list": "Interval music"},
+    {"type": "inspector-cue-list-number", "text": "M"},
+    {"list": "Main"},
+    {"select": "2"},
+    {"type": "inspector-target", "text": "M"},
+    {"advance": 0.3},
+    {"shot": "least-number"},
+    {"list": "Interval music"},
+    {"type": "inspector-cue-list-number", "text": ""},
+    {"type": "inspector-cue-list-name", "text": "Interval music for the foyer, both bars, the terrace and the long gallery above them, until the third bell"},
+    {"list": "Main"},
+    {"select": "2"},
+    {"advance": 0.3},
+    {"shot": "least-long-name"},
+    {"click": "inspector-target-jump"},
+    {"advance": 0.3},
+    {"shot": "least-shown"}
+  ]
+}

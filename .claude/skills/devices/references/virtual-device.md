@@ -4,6 +4,7 @@
 - A second device, **openLab Virtual Output 2** (id `openlab:virtual-2`, the same format), is listed only once `restore_device` names it, so a test can map a patch to it and play on two devices (AUD-02). Without it the list is as before, so tests of one device see one.
 - The first is the system's output at start (`is_default`); `set_default_device` moves the mark. An open with no device id opens the marked one.
 - `--virtual-unplugged`: the first is not listed either at start, so the engine starts with no output device (skill `devices`, "Starting with no device"); `restore_device` plugs it in.
+- `--virtual-news FILE` holds the news back, not the device (skill `engine-ws-server`, "Slow clients").
 
 A build without the feature has no such option: a usage error, exit 2. Test-only code never compiles into Release; `mac/scripts/verify-bundle.sh` checks the bundled release engine refuses the option and holds no virtual device.
 
@@ -35,7 +36,7 @@ A build without the feature has no such option: a usage error, exit 2. Test-only
 
 ## Differences from a show engine (on purpose)
 
-- OSC listeners stay off (test engines run side by side and would race for port 53000).
+- OSC listeners stay off, a workspace's own ports too (test engines run side by side and would race for port 53000), unless the engine is started with `--virtual-osc` (skill `engine-lifecycle`).
 - The engine never keeps the computer awake (no power assertion).
 
 ## Tests

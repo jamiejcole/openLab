@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{ErrorBody, ErrorCode, LogLevel};
-use openlab_core::stage_link::{GUEST_PICTURES, StageOutput, link_text};
+use openlab_core::stage_link::{Crowd, GUEST_PICTURES, StageOutput, ToStage, link_text};
 use openlab_core::{
-    Action, AuditionOutput, AuditionOutputs, AuditionVideo, BrokenReason, CueId, CueKind, CueState,
-    Input, LevelRamp, PREVIEW_RUN_BASE, PatchId, RunId, SampleTime, Stage, StageId,
-    is_audition_run,
+    Action, AuditionLimit, AuditionOutput, AuditionOutputs, AuditionVideo, BrokenReason, CueId,
+    CueKind, CueState, Input, LevelRamp, PREVIEW_RUN_BASE, PatchId, RunId, SampleTime, Stage,
+    StageId, is_audition_run,
 };
 
 use super::auditions::MAX_AUDITIONS;
@@ -35,6 +35,10 @@ use super::{Control, DocCx, DocId, Engine, Inbox};
 use crate::stage::{StageEvent, StageHost, StageHostConfig, StageSet};
 
 const _: () = assert!(MAX_AUDITIONS <= GUEST_PICTURES);
+
+/// Pictures are opened ahead for auditions only while they and all that the show and the auditions
+/// have open take no more than one part in this many of the graphics memory.
+const AHEAD_PART: u64 = 4;
 
 /// How long the stage host of the auditions is kept with nothing auditioned on it and no window
 /// open: far past the restart window, so the next one owes nothing to the starts of this one.
@@ -114,6 +118,14 @@ pub(super) struct AuditionPictures {
     ended: Vec<(DocId, CueId, RunId, bool)>,
     unused_since: Option<Instant>,
     logged: (i64, u32),
+    /// What stands by for an audition is to be looked at again.
+    ahead_due: bool,
+    /// The show's stage host knows that auditions are drawn beside it.
+    told_beside: bool,
+    /// The windows are drawn less often, for the show's sake.
+    slow: bool,
+    /// The show had every picture it wants open when that was last looked at.
+    show_rested: bool,
 }
 
 impl Default for AuditionPictures {
@@ -134,6 +146,10 @@ impl Default for AuditionPictures {
             ended: Vec::new(),
             unused_since: None,
             logged: (0, 0),
+            ahead_due: false,
+            told_beside: false,
+            slow: false,
+            show_rested: false,
         }
     }
 }
@@ -157,9 +173,15 @@ impl AuditionPictures {
         }
     }
 
-    /// Something is auditioned in a window, or a window is open.
+    /// Whether an audition is drawn in a window now.
+    fn seen_in_windows(&mut self) -> bool {
+        let open = &self.open;
+        self.link.up && (self.windows).any_seen(|doc, stage| open.contains(&(doc, stage)))
+    }
+
+    /// Something is auditioned in a window or stands by for that, or a window is open.
     fn in_use(&self) -> bool {
-        !self.windows.is_empty() || !self.open.is_empty()
+        !self.windows.is_empty() || !self.open.is_empty() || self.windows.has_primes()
     }
 
     /// Whether a start may wait for that stage host to come up.
@@ -325,6 +347,7 @@ impl Engine {
     fn end_audition_host(&mut self) {
         let crashed = self.aside.link.effects.crashed;
         self.aside.link = Link::default();
+        self.aside.windows.forget_primes();
         self.aside.link.effects.crashed = crashed;
         self.aside.paused = false;
         self.aside.copies.clear();
@@ -365,6 +388,7 @@ impl Engine {
             on.picture_clock(false);
         }
         self.guests_on_show_host();
+        self.say_auditions_beside();
         if self.aside.link.host.is_none() {
             return;
         }
@@ -422,6 +446,10 @@ impl Engine {
         };
         let effects = link.effects.drawn();
         let mut lost = self.turned(place).pictures.lose_all(effects);
+        if place == Place::Windows {
+            lost.open.extend(self.aside.windows.lose_primes());
+            self.aside.ahead_due = true;
+        }
         self.aside.ended.extend(std::mem::take(&mut lost.runs));
         if why.crashed || why.hung {
             let shared = place == Place::Outputs && self.pictures.may_stop_host(effects);
@@ -438,6 +466,73 @@ impl Engine {
         if let Some(host) = &self.stages.link.host {
             host.set_guests(self.aside.outputs.may_crash());
         }
+    }
+
+    /// Tells the show's stage host whether auditions are drawn in windows, on the same graphics
+    /// card. Without any, the windows are drawn as often as ever again.
+    fn say_auditions_beside(&mut self) {
+        let beside = self.aside.seen_in_windows();
+        if self.stages.link.up && self.aside.told_beside != beside {
+            self.aside.told_beside = beside;
+            self.picture(ToStage::Auditions { beside });
+        }
+        if !beside {
+            self.slow_windows(false);
+        }
+    }
+
+    /// A new stage host of the show knows of no audition.
+    pub(super) fn show_host_started(&mut self) {
+        self.aside.told_beside = false;
+    }
+
+    /// Has the audition windows drawn less often, or as ever; `false`: they are already.
+    fn slow_windows(&mut self, slow: bool) -> bool {
+        if self.aside.slow == slow {
+            return false;
+        }
+        self.aside.slow = slow;
+        let on = self.turned(Place::Windows);
+        on.picture(ToStage::MonitorRate { slow });
+        true
+    }
+
+    /// The auditions seen on the show's outputs or in windows go without what is costly to draw of
+    /// their effects. `false`: none had any left.
+    fn shed_auditions(&mut self) -> bool {
+        let mut any = false;
+        for place in [Place::Outputs, Place::Windows] {
+            let open = self.aside.open.clone();
+            let mut on = self.turned(place);
+            if !on.stages.link.up || !on.stages.link.effects.drawn() {
+                continue;
+            }
+            let seen = |doc, stage| place == Place::Outputs || open.contains(&(doc, stage));
+            for picture in on.pictures.shed_seen(seen) {
+                on.picture(ToStage::ShedEffects { picture });
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// What stands by for an audition may be another picture now.
+    pub(super) fn audition_ahead_due(&mut self) {
+        self.aside.ahead_due = true;
+    }
+
+    /// Pictures opened ahead for auditions, and of those the ones open (tests).
+    pub(super) fn audition_primes_up(&self) -> (usize, usize) {
+        self.aside.windows.primes_up()
+    }
+
+    /// The graphics memory there is for the picture opened ahead for an audition of `doc`, what
+    /// stands by for it now apart: none unless there is plenty, nor where nobody can tell.
+    fn room_ahead(&self, doc: DocId) -> u64 {
+        let part = self.stages.link.memory.unwrap_or(0) / AHEAD_PART;
+        let tables = [&self.pictures, &self.aside.outputs, &self.aside.windows];
+        let all: u64 = tables.iter().map(|t| t.bytes()).sum();
+        part.saturating_sub(all.saturating_sub(self.aside.windows.primed_bytes(doc)))
     }
 
     /// Whether `doc` has `stage`'s window open.
@@ -482,6 +577,23 @@ impl Engine {
 }
 
 impl Control {
+    /// The graphics card cannot keep up with the show and the auditions drawn beside it. They give
+    /// way, one step each time: their costly effects, how often their windows are drawn, then they
+    /// end. Nothing of the show goes while one is left (`Host::relieve`).
+    pub(super) fn auditions_give_way(&mut self, crowd: Crowd) {
+        if crowd != Crowd::Starved
+            && (self.eng.shed_auditions()
+                || self.eng.aside.seen_in_windows() && self.eng.slow_windows(true))
+        {
+            return;
+        }
+        // What is over for a moment may be well again by itself.
+        if crowd != Crowd::Short {
+            self.each_doc(|cx| cx.end_crowding_auditions());
+            self.eng.say_auditions_beside();
+        }
+    }
+
     /// What the supervisor of the auditions' stage host numbered `started` reported.
     pub(super) fn audition_stage_event(&mut self, started: u64, event: StageEvent) {
         if self.eng.aside.link.host.is_none() || started != self.eng.aside.started {
@@ -492,7 +604,11 @@ impl Control {
                 pid,
                 video,
                 effects,
+                // The show's says it for both: they are on one graphics card.
+                memory: _,
             } => {
+                self.eng.aside.ahead_due = true;
+                self.eng.aside.slow = false;
                 let link = &mut self.eng.aside.link;
                 (link.up, link.pid, link.video) = (true, Some(pid), Some(video));
                 link.effects.started(effects);
@@ -534,11 +650,16 @@ impl Control {
             }
             StageEvent::PictureOpened { picture, file } => {
                 (self.eng.turned(Place::Windows)).picture_opened(picture, file);
+                self.eng.aside.ahead_due = true;
             }
             StageEvent::PictureFailed { picture, reason } => {
                 let mut on = self.eng.turned(Place::Windows);
                 on.picture_let_go();
-                on.picture_failed(picture, reason);
+                if !on.prime_failed(picture, &reason) {
+                    on.picture_failed(picture, reason);
+                }
+                drop(on);
+                self.eng.aside.ahead_due = true;
             }
             StageEvent::Effects {
                 picture,
@@ -560,8 +681,8 @@ impl Control {
             StageEvent::Log { level, message } => {
                 self.eng.audition_line(log_level(level), &message);
             }
-            // It has no output and paces nothing, and its windows open afresh each time; the
-            // show's stage host answers for fonts and masks.
+            // It has no output, paces nothing and is told of no auditions beside it, and its
+            // windows open afresh each time; the show's stage host answers for fonts and masks.
             StageEvent::Displays(_)
             | StageEvent::Status { .. }
             | StageEvent::StoodBack { .. }
@@ -569,10 +690,42 @@ impl Control {
             | StageEvent::Paced { .. }
             | StageEvent::PaceLost { .. }
             | StageEvent::MonitorLayout { .. }
+            | StageEvent::Crowded(_)
             | StageEvent::MaskStatus { .. } => {}
             #[cfg(feature = "test-support")]
-            StageEvent::MonitorWindows { .. } | StageEvent::Probed { .. } => {}
+            StageEvent::Probed { frame, .. } => {
+                let shown = frame.map_or("none".to_owned(), |f| f.to_string());
+                let text = format!("audition window shows frame {shown}");
+                self.eng.log(LogLevel::Info, text);
+            }
+            #[cfg(feature = "test-support")]
+            StageEvent::MonitorWindows { .. } => {}
         }
+    }
+
+    /// While always audition is on, the picture an audition GO reaches next is open on the
+    /// auditions' stage host, one a doc, so its window shows it at once.
+    ///
+    /// The show comes first. Nothing stands by while a picture of the show opens, waits or is on
+    /// trial, while a doc has cues to open ahead, or without plenty of graphics memory: what does is
+    /// let go on that wake, and opened again once the show rests.
+    pub(super) fn open_ahead_for_auditions(&mut self) {
+        let on = self.docs.iter().any(|d| d.always_audition);
+        if !on && !self.eng.aside.windows.has_primes() {
+            return;
+        }
+        let rested = self.eng.show_at_rest() && !self.docs.iter().any(|d| d.primes_dirty);
+        let changed = std::mem::replace(&mut self.eng.aside.show_rested, rested) != rested;
+        if !changed && !self.eng.aside.ahead_due {
+            return;
+        }
+        // An audition's own picture opens before one that may be wanted.
+        if rested && !self.eng.aside.windows.settled() {
+            self.eng.aside.ahead_due = true;
+            return;
+        }
+        self.eng.aside.ahead_due = false;
+        self.each_doc(|cx| cx.open_ahead_for_audition(rested));
     }
 
     /// Every audition window closes: the app is gone.
@@ -844,16 +997,20 @@ impl<'b> DocCx<'b> {
     }
 
     /// `set_audition_windows`: the windows of the stages this doc auditioned on, or of all its
-    /// stages before the first, open (one open comes to the front), or those open close.
-    pub(super) fn set_audition_windows(&mut self, open: bool) -> Result<(), ErrorBody> {
+    /// stages (`every`, or before the first), open (one open comes to the front), or those open close.
+    pub(super) fn set_audition_windows(
+        &mut self,
+        open: bool,
+        every: bool,
+    ) -> Result<(), ErrorBody> {
         let doc = self.doc.id;
         let aside = &self.eng.aside;
-        let any_tried = aside.tried.iter().any(|(d, _)| *d == doc);
+        let all = every || !aside.tried.iter().any(|(d, _)| *d == doc);
         let stages: Vec<StageId> = (self.doc.model.ws().stages.iter())
             .map(|s| s.id)
             .filter(|s| {
                 aside.open.contains(&(doc, *s))
-                    || (open && (!any_tried || aside.tried.contains(&(doc, *s))))
+                    || (open && (all || aside.tried.contains(&(doc, *s))))
             })
             .collect();
         if open && self.eng.audition_host_config().is_none() {
@@ -880,6 +1037,29 @@ impl<'b> DocCx<'b> {
         }
         self.sync_audition_stages();
         Ok(())
+    }
+
+    /// Keeps the next picture for an audition GO open on the auditions' stage host if one `may`
+    /// stand by and this doc auditions in windows; lets go of any other.
+    fn open_ahead_for_audition(&mut self, may: bool) {
+        let video = self.doc.model.ws().settings.audition.video;
+        let near = if may && self.doc.always_audition && video == AuditionVideo::Window {
+            self.next_pictures()
+        } else {
+            Vec::new()
+        };
+        let room = self.eng.room_ahead(self.doc.id);
+        let next = self
+            .turned(Place::Windows)
+            .next_audition_picture(&near, room);
+        let next = next.filter(|_| self.eng.start_audition_host());
+        if next.is_some() {
+            self.sync_audition_stages();
+        }
+        // One that is not up yet says so when it is, and is asked then.
+        if self.eng.aside.link.up {
+            self.turned(Place::Windows).prime_pictures(next.as_slice());
+        }
     }
 
     /// Hands the auditions' stage host, while there is one, this doc's stages as they are now: each
@@ -958,6 +1138,33 @@ impl<'b> DocCx<'b> {
                 Input::ActionFailed { cue, run, reason }
             };
             self.feed(failed, now);
+        }
+    }
+
+    /// The auditions of this doc with a picture on the show's outputs or in a window end, those
+    /// too that wait to start one: nothing of them starts later. One that only sounds, or whose
+    /// window the operator closed, goes on.
+    fn end_crowding_auditions(&mut self) {
+        let now = self.now();
+        let engine = self.doc.model.engine();
+        let mut runs: Vec<(CueId, RunId)> = Vec::new();
+        for (cue, run, outputs) in engine.audition_runs() {
+            // By the picture it has, whatever its cue was edited to since; by the cue before that.
+            let shows = matches!(self.place_of(run), Some(Place::Outputs | Place::Windows))
+                || (self.cue(cue)).is_some_and(|c| cue_stage(&c.kind).is_some());
+            // Only loaded, it shows nothing and starts nothing.
+            let runs_now = run.0 >= PREVIEW_RUN_BASE || engine.audition_state(cue).is_active();
+            if shows && runs_now && Place::of(outputs.video) != Place::Nowhere {
+                runs.push((cue, run));
+            }
+        }
+        let aside = &mut self.eng.aside;
+        let open = &aside.open;
+        let is_open = |doc, stage| open.contains(&(doc, stage));
+        runs.retain(|(_, run)| !aside.windows.is_unseen(*run, is_open));
+        for (cue, run) in runs {
+            let why = AuditionLimit::Card;
+            self.feed(Input::AuditionRefused { cue, run, why }, now);
         }
     }
 

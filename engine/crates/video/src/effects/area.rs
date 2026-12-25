@@ -4,7 +4,8 @@
 //! draw them into textures of the picture's own, and how large those are.
 //!
 //! The picture is worked on at its own pixels, or at the nearest halving of them that is no
-//! smaller than where it lands, with room around it for what an effect spills past its edge. A
+//! smaller than where it lands (one too large for that, at just the size it lands on, or the largest
+//! there is room for), with room around it for what an effect spills past its edge. A
 //! wide kernel is run on a halved copy, so no pass reads more than a bounded number of texels
 //! whatever the radius: the copy is brought back by a cubic (Catmull-Rom) that spreads nothing, and
 //! what the halvings blur by themselves is taken off the kernel, so the width of the blur is the
@@ -49,8 +50,11 @@ pub(super) enum Area {
     },
 }
 
-/// Most pixels of a full-size texture for a picture that is only blurred (64 MiB).
+/// Most pixels a picture that is only blurred is worked on at.
 const MAX_PIXELS: u64 = 1 << 24;
+/// Most pixels of one picture's textures together: what all such textures and those for blending
+/// may hold (1 << 26), less a blend's two on a 4K display.
+const MOST_PIXELS: u64 = (1 << 26) - 2 * 3840 * 2160;
 /// A full-size texture may always have this many, however small the picture is.
 const LEAST_BUDGET: u64 = 1 << 21;
 /// The pixels kept free for the spill along a side, both ends together: around a picture of up to
@@ -140,8 +144,8 @@ pub enum Pass {
 pub struct Layout {
     /// The picture's own size.
     native: (u32, u32),
-    /// The fewest times it is halved.
-    halvings: u32,
+    /// The size it is worked on at, unless it is halved for a wide blur.
+    picture: (u32, u32),
     /// The full-size textures', and how many of them there are.
     size: (u32, u32),
     fulls: usize,
@@ -161,40 +165,76 @@ impl Layout {
     /// card takes textures of `limit` a side.
     pub fn new(chain: &Chain, native: (u32, u32), landed: [f64; 2], limit: u32) -> Self {
         let native = (native.0.max(1), native.1.max(1));
-        let at = |k: u32| (halved(native.0, k), halved(native.1, k));
-        let mut halvings = 0;
-        while halvings < MAX_HALVINGS {
-            let (w, h) = at(halvings + 1);
-            let still_enough = f64::from(w) >= landed[0] && f64::from(h) >= landed[1];
-            let now = at(halvings);
-            let too_large =
-                now.0.max(now.1) > limit || pixels(now) > MAX_PIXELS && !chain.keeps_its_picture();
-            if !still_enough && !too_large {
+        let mut picture = native;
+        for _ in 0..MAX_HALVINGS {
+            let half = (halved(picture.0, 1), halved(picture.1, 1));
+            // A hair less than it lands on is as good: rounding never asks for twice the pixels.
+            let enough = |has: u32, lands: f64| f64::from(has) >= lands * 0.999;
+            let shown_smaller = enough(half.0, landed[0]) && enough(half.1, landed[1]);
+            if !shown_smaller && picture.0.max(picture.1) <= limit {
                 break;
             }
-            halvings += 1;
+            picture = half;
         }
-        let picture = at(halvings);
-        let spare = if pixels(picture) <= LARGE {
+        let whole = Self::around(chain, native, picture, picture, limit);
+        if whole.fits(chain) {
+            return whole;
+        }
+        // As large as it is shown, or as there is room for, in textures of whole sixteenths of it:
+        // a scale that is faded needs others only now and then, and none past the largest.
+        let of = |landed: f64, own: u32| landed / f64::from(own);
+        let shown = of(landed[0], picture.0).max(of(landed[1], picture.1));
+        let shown = if shown > 0.0 { shown.min(1.0) } else { 1.0 };
+        let scaled = |by: f64| {
+            let side = |own: u32| ((f64::from(own) * by).round() as u32).clamp(1, own);
+            (side(picture.0), side(picture.1))
+        };
+        let mut sixteenths = (shown * 16.0).ceil().max(1.0);
+        loop {
+            let most = sixteenths / 16.0;
+            let layout = Self::around(chain, native, scaled(shown.min(most)), scaled(most), limit);
+            if layout.fits(chain) || sixteenths <= 1.0 {
+                return layout;
+            }
+            sixteenths -= 1.0;
+        }
+    }
+
+    /// With textures for a picture of up to `most` pixels, and `picture` now.
+    fn around(
+        chain: &Chain,
+        native: (u32, u32),
+        picture: (u32, u32),
+        most: (u32, u32),
+        limit: u32,
+    ) -> Self {
+        let spare = if pixels(most) <= LARGE {
             SPARE.0
         } else {
             SPARE.1
         };
         // What fits around a small one: (w + room)(h + room) = the budget.
-        let half_sides = f64::from(picture.0 + picture.1) / 2.0;
-        let left = LEAST_BUDGET.saturating_sub(pixels(picture)) as f64;
+        let half_sides = f64::from(most.0 + most.1) / 2.0;
+        let left = LEAST_BUDGET.saturating_sub(pixels(most)) as f64;
         let fits = (half_sides * half_sides + left).sqrt() - half_sides;
-        let wanted = f64::from(chain.spill()) / f64::from(1 << halvings);
-        let room = fits.max(f64::from(spare)).min(wanted).max(0.0) as u32;
+        let wanted = f64::from(chain.spill()) * f64::from(most.0) / f64::from(native.0);
+        let room = fits.max(f64::from(spare)).min(wanted.ceil()).max(0.0) as u32;
         let side = |own: u32| (own + room).min(limit.max(own));
-        let size = (side(picture.0), side(picture.1));
+        let size = (side(most.0), side(most.1));
         Self {
             native,
-            halvings,
+            picture,
             size,
             fulls: if chain.sharpens() { 3 } else { 2 },
             levels: size.0.max(size.1).ilog2().min(MAX_LEVEL),
         }
+    }
+
+    /// Whether its textures leave the others room.
+    fn fits(&self, chain: &Chain) -> bool {
+        let all: u64 = self.slots().map(|s| pixels(self.size_of(s))).sum();
+        let blurs_alone = !chain.keeps_its_picture();
+        all <= MOST_PIXELS && !(blurs_alone && pixels(self.picture) > MAX_PIXELS)
     }
 
     /// The size of the texture in `slot`.
@@ -493,12 +533,13 @@ impl Work {
             return None;
         }
         // A wide blur's picture is halved until all that spills has room; else that is cut.
-        let mut halvings = layout.halvings;
-        let scale_at = |halvings: u32| 1.0 / f64::from(1u32 << halvings);
-        let most = halvings + blurred_away(&areas, scale_at(halvings), layout.levels);
+        let mut halvings = 0;
+        let own = f64::from(layout.picture.0) / f64::from(layout.native.0);
+        let scale_at = |halvings: u32| own / f64::from(1u32 << halvings);
+        let most = blurred_away(&areas, own, layout.levels);
         let (scale, picture, spills) = loop {
             let scale = scale_at(halvings);
-            let own = [layout.native.0, layout.native.1].map(|v| halved(v, halvings));
+            let own = [layout.picture.0, layout.picture.1].map(|v| halved(v, halvings));
             let [w, h] = own;
             let spills: Vec<Sides<f64>> = (areas.iter())
                 .map(|(_, a)| a.spill(scale, layout.levels))

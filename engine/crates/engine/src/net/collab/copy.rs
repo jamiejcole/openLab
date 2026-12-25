@@ -9,6 +9,7 @@
 //! engine does, and a window would take the show after that for an old one.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use openlab_core::protocol::{
     CueMediaDuration, CueProblems, CueStateEntry, Delete, DocumentState, MAX_SERVER_FRAME_BYTES,
@@ -53,7 +54,8 @@ pub(super) struct Copy {
     states: BTreeMap<CueId, CueStateEntry>,
     problems: BTreeMap<CueId, Vec<WireProblem>>,
     group_warnings: BTreeSet<CueId>,
-    playheads: BTreeMap<CueListId, Option<CueId>>,
+    /// With the number of the change that put each there.
+    playheads: BTreeMap<CueListId, (Option<CueId>, u64)>,
     active_list: Option<CueListId>,
     previewing: BTreeSet<CueId>,
     previews_fading: BTreeSet<CueId>,
@@ -61,7 +63,7 @@ pub(super) struct Copy {
     played: BTreeSet<CueId>,
     playlist_next: BTreeMap<CueId, CueId>,
     pub(super) warnings: Vec<WireWarning>,
-    durations: BTreeMap<CueId, CueMediaDuration>,
+    durations: BTreeMap<CueId, Arc<CueMediaDuration>>,
     /// What the lists that follow timecode read: no snapshot says it.
     timecode: BTreeMap<CueListId, TimecodeInputStatus>,
     /// Its length on the wire when last measured, and what was added since at most.
@@ -110,7 +112,9 @@ impl Copy {
                 .map(|p| (p.cue, p.problems))
                 .collect(),
             group_warnings: group_warnings.into_iter().collect(),
-            playheads: playheads.into_iter().map(|p| (p.list, p.cue)).collect(),
+            playheads: (playheads.into_iter())
+                .map(|p| (p.list, (p.cue, p.rev)))
+                .collect(),
             active_list,
             previewing: previewing.into_iter().collect(),
             previews_fading: previews_fading.into_iter().collect(),
@@ -155,9 +159,10 @@ impl Copy {
                 .collect(),
             group_warnings: self.group_warnings.iter().copied().collect(),
             playheads: (self.playheads.iter())
-                .map(|(list, cue)| PlayheadEntry {
+                .map(|(list, (cue, rev))| PlayheadEntry {
                     list: *list,
                     cue: *cue,
+                    rev: *rev,
                 })
                 .collect(),
             // One that is gone: GO is on the first there is, as the absence says.
@@ -321,8 +326,14 @@ impl Copy {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, *group, *warning);
             }
-            RuntimeChange::Playhead { list, cue, active } => {
-                self.playheads.insert(*list, *cue);
+            RuntimeChange::Playhead {
+                list,
+                cue,
+                rev,
+                active,
+                ..
+            } => {
+                self.playheads.insert(*list, (*cue, *rev));
                 if *active {
                     self.active_list = Some(*list);
                 }
@@ -353,7 +364,7 @@ impl Copy {
                 if media.file.is_none() && media.duration.is_none() && media.picture.is_none() {
                     self.durations.remove(&media.cue);
                 } else {
-                    self.durations.insert(media.cue, media.clone());
+                    self.durations.insert(media.cue, Arc::new(media.clone()));
                 }
             }
             RuntimeChange::TimecodeInput(status) => {

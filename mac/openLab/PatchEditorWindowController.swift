@@ -135,6 +135,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         subs.append(store.$model.sink(receiveValue: later))
         subs.append(store.$livePatchLevels.removeDuplicates().sink(receiveValue: later))
         subs.append(store.$showMode.removeDuplicates().sink(receiveValue: later))
+        subs.append(store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.lockForRights() } })
         let edits = self.effectWindows.edits
         subs.append(
             edits.changed.sink { [weak self] holder in
@@ -202,6 +203,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     private func buildContent() -> NSView {
         nameField.setAX(AX.patchEditorName, label: loc("patchEditor.name"))
         nameField.delegate = self
+        nameField.placeholderString = loc("settings.audio.untitledPatch")
         nameField.lineBreakMode = .byTruncatingTail
         nameField.cell?.usesSingleLineMode = true
         nameField.widthAnchor.constraint(equalToConstant: 160).isActive = true
@@ -441,6 +443,19 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     private var row: PatchRow? { model.patches.first { $0.id == patchID } }
     private var limits: VolumeLimits { store.volumeLimits }
 
+    /// The rights in another computer's show, or the link to it, changed: what is typed when it locks is dropped,
+    /// as it could not be sent.
+    private func lockForRights() {
+        guard store.isRemote else { return }
+        if store.editRefusal != nil, let field = typedField {
+            typedField = nil
+            field.abortEditing()
+            if typingCell != nil { endTyping() }
+        }
+        drawn = nil
+        render()
+    }
+
     /// Redraws every control from the model, except a field being typed in or a fader being dragged.
     func render() {
         guard let patch = playing else {
@@ -464,7 +479,8 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         let outputs = patch["outputs"]?.arrayValue ?? []
         let row = self.row
         let state = Drawn(
-            patch: patch, catalogue: store.effects, isShowMode: store.showMode, limits: limits,
+            patch: patch, catalogue: store.effects, isShowMode: store.showMode || store.editRefusal != nil,
+            limits: limits,
             main: patch["master_db"]?.doubleValue ?? 0,
             levels: outputs.map { $0["level_db"]?.doubleValue ?? 0 },
             names: outputs.map { $0["name"]?.stringValue ?? "" }, name: patch["name"]?.stringValue ?? "",
@@ -478,14 +494,14 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         drawn = state
         let shownName = state.name.isEmpty ? loc("settings.audio.untitledPatch") : state.name
         window?.title = String(format: loc("patchEditor.title"), shownName)
-        let editable = store.model != nil
+        let editable = store.model != nil && store.editRefusal == nil
         set(nameField, state.name, enabled: editable)
         set(countField, String(state.levels.count), enabled: editable)
 
         if let row {
             model.fillDevicePopupItems(devicePopup, for: row)
         }
-        devicePopup.isEnabled = state.loaded && row != nil
+        devicePopup.isEnabled = state.loaded && row != nil && !store.isRemote
         problemLabel.stringValue = row.flatMap { model.problem(of: $0) }.map(model.problemText) ?? ""
         problemLabel.isHidden = problemLabel.stringValue.isEmpty
 
@@ -541,7 +557,8 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             notes.append(String(format: loc("patchEditor.usable"), state.usable, channels))
         }
         // A device not connected now has no outputs to count: say that, not that it has none.
-        let connected = device.map { name in state.devices.contains { $0.name == name } } ?? false
+        let connected =
+            store.isRemote || device.map { name in state.devices.contains { $0.name == name } } ?? false
         let beyond = row?.mapping != nil && state.routing.namedDeviceOutputs > state.usable
         let beyondNote =
             connected
@@ -855,7 +872,14 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     }
 
     private func send(_ command: Command, coalesce: String? = nil) {
+        send(coalesce: coalesce) { command }
+    }
+
+    /// Sends what `make` gives when its turn comes (nil: nothing): an edit that sends more than was changed is
+    /// made from what the edits before it left, so a name still on its way is not taken back.
+    private func send(coalesce: String? = nil, _ make: @escaping @MainActor () -> Command?) {
         edit { [self] in
+            guard let command = make() else { return }
             switch await store.send(command: command, coalesce: coalesce) {
             case .success: model.message = nil
             case .failure(let error):
@@ -897,24 +921,25 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     /// The routing the editor shows now.
     private var routing: PatchRouting { matrix.routing }
+    /// The routing as the engine has it now, drawn yet or not.
+    private var currentRouting: PatchRouting? {
+        playing.map { PatchRouting(patch: $0, mapping: row?.mapping) }
+    }
 
     @objc private func copyChosen() {
         guard let item = copyPopup.selectedItem, copyPopup.indexOfSelectedItem > 0 else { return }
-        let command: Command?
-        if let raw = item.representedObject as? String {
-            let id = ModelID(raw)
-            guard let source = store.model?.patches.first(where: { $0.id == id }) else { return }
-            let mapping = model.patches.first { $0.id == id }?.mapping
-            command = routing.copyCommands(
+        let from = (item.representedObject as? String).map { ModelID($0) }
+        send { [self] in
+            guard let from else { return currentRouting?.defaultsCommands(patchID, raw: patch) }
+            guard let source = store.model?.patches.first(where: { $0.id == from }) else { return nil }
+            let mapping = model.patches.first { $0.id == from }?.mapping
+            return currentRouting?.copyCommands(
                 patchID, from: PatchRouting(patch: source.raw, mapping: mapping), raw: patch)
-        } else {
-            command = routing.defaultsCommands(patchID, raw: patch)
         }
-        if let command { send(command) }
     }
 
     @objc private func unmuteClicked() {
-        if let command = routing.unmuteCommands(patchID, raw: patch) { send(command) }
+        send { [self] in currentRouting?.unmuteCommands(patchID, raw: patch) }
     }
 
     /// Opens the box of cue output `row` and device output `column` for typing, its level selected.
@@ -945,8 +970,10 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         // Emptied is -inf (QLab 5 manual p. 204); only white space is no change (ours).
         guard !LevelText.isStraySpace(text) else { return }
         let db = LevelText.parse(text, limits: limits)
-        guard let value = routing.typed(db, output: cell.row, deviceOutput: cell.column) else { return }
-        send(.setPatchCrosspoint(patchID, output: cell.row, deviceOutput: cell.column, db: value))
+        send { [self] in
+            guard let value = currentRouting?.typed(db, output: cell.row, deviceOutput: cell.column) else { return nil }
+            return .setPatchCrosspoint(patchID, output: cell.row, deviceOutput: cell.column, db: value)
+        }
     }
 
     func controlTextDidChange(_ obj: Notification) { typedField = obj.object as? NSTextField }
@@ -1041,11 +1068,18 @@ extension WorkspaceSettingsModel {
         popup.addItem(withTitle: loc("settings.audio.noDevice"))
         popup.lastItem?.representedObject = nil
         popup.menu?.addItem(.separator())
-        popup.addItem(withTitle: systemOutputTitle)
+        let remote = store.isRemote
+        // Another computer's system output is named by what plays there now.
+        let there = row.mapping?.system == true ? deviceName(of: row) : nil
+        popup.addItem(
+            withTitle: remote
+                ? there.map { String(format: loc("settings.audio.systemOutput"), $0) }
+                    ?? loc("settings.audio.systemOutputNone")
+                : systemOutputTitle)
         popup.lastItem?.representedObject = SystemOutputChoice.shared
         popup.menu?.addItem(.separator())
         for name in deviceChoices(for: row) {
-            let listed = devices.contains { $0.name == name }
+            let listed = remote ? problem(of: row) != .deviceMissing(name) : devices.contains { $0.name == name }
             popup.addItem(withTitle: listed ? name : String(format: loc("settings.audio.notConnected"), name))
             popup.lastItem?.representedObject = name
         }

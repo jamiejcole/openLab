@@ -42,6 +42,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .midi_devices
         .as_ref()
         .map(|d| d.outputs.clone());
+    // A refusal is about the patches as they were: one changed since (an undo, a rename) makes it
+    // stale.
+    if view.win.settings.midi_shown != patches {
+        view.win.settings.midi_shown.clone_from(&patches);
+        view.win.settings.edited();
+    }
     let width = ui.available_width();
     let page = ui.max_rect();
     let mut form = Form::new(ui);
@@ -58,7 +64,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let top_h = add_size.y.max(note_h);
     form.y = (top_h - add_size.y) / 2.0;
     let mut cell = form.cell(ui, 0.0, add_size.x, add_size.y);
-    if add_button.show(&mut cell).clicked() {
+    if add_button.show(&mut cell).clicked() || super::new_pressed(ui) {
         add(view, &patches, outputs.as_deref().unwrap_or_default());
     }
     form.y = (top_h - note_h) / 2.0;
@@ -107,20 +113,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 controls::label(&mut cell, text, semibold(HEADER_FONT), look.label, None);
             }
             y += header + ROW_GAP;
-            if outputs.as_ref().is_some_and(Vec::is_empty) && patches.is_empty() {
-                let mut cell = super::part(
-                    ui,
-                    Rect::from_min_size(pos2(x_name, y), vec2(room.width(), 16.0)),
-                    ui.clip_rect(),
-                );
-                controls::label(
-                    &mut cell,
-                    words::MIDI_NO_OUTPUTS,
-                    controls::font(Size::Small),
-                    look.label_dim,
-                    None,
-                );
-            }
             let row_h = Size::Regular.field_height();
             let rows: Vec<Rect> = (0..patches.len())
                 .map(|i| {
@@ -135,11 +127,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     ui,
                     grip_rect,
                     ui.make_persistent_id(("midi grip", patch.id.0)),
-                    words::GRIP,
+                    words::MIDI_GRIP,
                 );
-                if let Some(to) = super::dropped_at(ui, &grip, &rows, at, super::Along::Down) {
-                    moved = Some((patch.id, to));
+                if let Some(gap) = super::dropped_gap(ui, &grip, &rows, super::Along::Down) {
+                    moved = Some((at, gap, ui.input(|i| i.modifiers.alt)));
                 }
+                grip.on_hover_text(words::MIDI_GRIP);
                 let mut cell = super::part(
                     ui,
                     Rect::from_min_size(
@@ -191,8 +184,28 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.y = bottom - page.top();
     form.right = width;
     form.end(ui);
-    if let Some((id, index)) = moved {
-        set(view, Command::MoveMidiPatch { id, index });
+    if let Some((from, gap, copy)) = moved
+        && let Some(patch) = patches.get(from)
+    {
+        let names: Vec<&str> = patches.iter().map(|p| p.name.as_str()).collect();
+        // The gap is one place fewer once the row is taken out.
+        let index = if gap > from { gap - 1 } else { gap };
+        if copy {
+            let patch = MidiPatch {
+                id: MidiPatchId(uuid::Uuid::new_v4()),
+                name: words::distinct(&words::midi_copy(&patch.name), &names),
+                device: patch.device.clone(),
+            };
+            set(view, Command::AddMidiPatch { index: gap, patch });
+        } else if index != from {
+            set(
+                view,
+                Command::MoveMidiPatch {
+                    id: patch.id,
+                    index,
+                },
+            );
+        }
     }
     if let Some(id) = remove {
         remove_patch(view, id);
@@ -266,7 +279,11 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
         &words::row_field(words::COL_NAME, at),
         &patch.name,
         NAME,
-    ) {
+    )
+    .map(|name| name.trim().to_owned())
+    // Typed as Show Mode came on from another computer: dropped, as the page is locked.
+    .filter(|name| *name != patch.name && !view.doc.show_mode())
+    {
         set(
             view,
             Command::SetMidiPatchProperty {
@@ -286,6 +303,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
     };
     let name = words::row_field(words::COL_OUTPUT_DEVICE, at);
     let mut chosen = None;
+    super::off_elsewhere(ui, view);
+    let enabled = ui.is_enabled();
     let (response, _) = controls::popup(ui, &shown, Some(DEVICE), Size::Regular, false, |ui| {
         if controls::menu_choice(ui, patch.device.is_none(), words::MIDI_NO_DEVICE).clicked() {
             chosen = Some(None);
@@ -297,13 +316,11 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &MidiPatch, outputs: 
             }
         }
         if let Some(kept) = missing {
-            ui.add_enabled_ui(false, |ui| {
-                controls::menu_choice(ui, true, words::midi_not_connected(kept))
-            });
+            controls::menu_choice(ui, true, words::midi_not_connected(kept));
         }
     });
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(eframe::egui::Role::ComboBox, true, &name);
+        let mut info = WidgetInfo::labeled(eframe::egui::Role::ComboBox, enabled, &name);
         info.current_text_value = Some(shown.clone());
         info
     });

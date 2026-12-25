@@ -201,6 +201,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     }
 
     var cols: [Col] { Self.columns(of: section) }
+    /// Greys what another computer's show does not allow.
+    private let remoteLock = RemoteLock()
 
     init(store: WorkspaceStore, section: Section = .outputs) {
         self.store = store
@@ -223,6 +225,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
                 }
                 renderSoon()
             })
+        subs.append(store.rightsChanged.sink { [weak self] _ in self?.renderSoon() })
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.fitColumns() } }
@@ -244,6 +247,10 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     nonisolated static let guidesWidth: CGFloat = 78
     nonisolated static let leastDisplayWidth: CGFloat = 120
     static let mostDisplayWidth: CGFloat = 260
+    /// The name column takes what is over `comfortDisplay`, up to this, before the display column grows on.
+    static let comfortName: CGFloat = 90
+    /// A virtual display's name with its size, whole.
+    static let comfortDisplay: CGFloat = 168
     static let columnSpacing: CGFloat = 5
     /// Between the table's edge and its rows.
     static let inset: CGFloat = 6
@@ -394,9 +401,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// display beside it, so a display's name reads whole at the window's least size.
     private var leastName: CGFloat { section == .routing ? 74 : Col.name.width }
 
-    /// Shares what the table's width leaves after the fixed columns: the display column first
-    /// (so a display's name and "not connected" read whole), then the name, in the titles and the
-    /// rows alike.
+    /// Shares what the table's width leaves after the fixed columns, in the titles and the rows alike:
+    /// the display column up to `comfortDisplay`, the name up to `comfortName`, then the display column (so a display's name and "not connected"
+    /// read whole) up to its most, then the name again.
     func fitColumns() {
         let wide = wideIndex
         let nameIndex = nameIndex
@@ -408,7 +415,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         let display: CGFloat
         let name: CGFloat
         if wide != nil {
-            display = min(Self.mostDisplayWidth, max(Self.leastDisplayWidth, spare - leastName))
+            let kept = max(leastName, min(Self.comfortName, spare - Self.comfortDisplay))
+            display = min(Self.mostDisplayWidth, max(Self.leastDisplayWidth, spare - kept))
             // The name takes all the rest, so a wide window shows a long name whole.
             name = max(leastName, spare - display)
         } else {
@@ -585,6 +593,15 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// in too. That field is drawn again with what was typed and the caret where it was (unless
     /// its row is gone); nothing typed is committed by the redraw.
     func render(forced: Bool = false) {
+        remoteLock.lift(store)
+        defer {
+            let theirs: [[NSControl]] = [
+                monitorButtons, displayPopups, layoutPopups, guideChecks, [displaysButton],
+            ]
+            remoteLock.put(
+                store, over: view, theirs: theirs.flatMap { $0 }, open: editButtons, whole: section == .devices)
+            for handle in handles { handle.isEnabled = store.model != nil && store.editRefusal == nil }
+        }
         let rows = rows()
         let list = store.videoOutputs.displays
         let enabled = store.model != nil
@@ -1044,11 +1061,12 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     @objc private func layoutPicked(_ sender: NSMenuItem) {
         guard let pick = sender.representedObject as? LayoutPick else { return }
         let typed = endTyping()
-        guard let row = shown?.first(where: { $0.id == pick.route }), let display = row.display,
-            pick.part != row.partial
-        else { return }
-        commit(row.id, after: typed) { [store] in
-            await store.setRouteDisplay(row.id, display: display, partial: pick.part)
+        commit(pick.route, after: typed) { [self] in
+            // Read as its turn comes: a display chosen just before is kept.
+            guard let row = rows().first(where: { $0.id == pick.route }), let display = row.display,
+                pick.part != row.partial
+            else { return .success(OkBody()) }
+            return await store.setRouteDisplay(row.id, display: display, partial: pick.part)
         }
     }
 
@@ -1409,7 +1427,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// Shows `alert` and answers what was pressed: the settings window's sheet; tests and the
     /// scenario runner answer it themselves.
     lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
-        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        guard let window = self?.view.window else { return .cancel }
         return await withCheckedContinuation {
             (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
             StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
@@ -1478,9 +1496,15 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     @objc private func displayChosen(_ sender: NSPopUpButton) {
         let display = sender.selectedItem?.representedObject as? String
         let typed = endTyping()
-        guard let row = row(of: sender) else { return }
-        guard display != row.display else { return }
-        commit(row.id, after: typed) { [store] in await store.setRouteDisplay(row.id, display: display) }
+        guard let id = row(of: sender)?.id else { return }
+        commit(id, after: typed) { [self] in
+            // Compared as its turn comes: another display and the first again must end on the first. The
+            // same one chosen again keeps its layout.
+            guard let row = rows().first(where: { $0.id == id }), display != row.display else {
+                return .success(OkBody())
+            }
+            return await store.setRouteDisplay(id, display: display)
+        }
     }
 
     /// Shows or hides the route's guides: a view aid, kept by the engine while the workspace is

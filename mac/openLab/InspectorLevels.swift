@@ -179,15 +179,17 @@ extension InspectorViewController {
     }
 
     /// The panels draw and read levels in the workspace's limits, which a settings edit can change
-    /// under a shown cue. A Fade aimed at a Group holds changes in dB, which the maximum does not limit.
+    /// under a shown cue. A Fade aimed at a Group or a cue list holds changes in dB,
+    /// which the maximum does not limit.
     func followVolumeLimits() {
         let limits = store.volumeLimits
         audioLevels.limits = limits
         trimLevels.limits = limits
 
-        let target = cue?.raw["kind"]?["target"]?.stringValue.flatMap { store.model?.cue(ModelID($0)) }
+        let target = cue?.raw["kind"]?["target"]?.stringValue.flatMap { store.model?.targetCue(ModelID($0)) }
+        let holdsChanges = target.map { $0.kindType == "group" || ListAsCue.isList($0) } ?? false
         fadeLevels.limits =
-            target?.kindType == "group" ? VolumeLimits(max: LevelText.maxDb, min: limits.min) : limits
+            holdsChanges ? VolumeLimits(max: LevelText.maxDb, min: limits.min) : limits
     }
 
     private func showFadeLevels(kind: JSONValue, model: WorkspaceModel, onlyIfRowsChange: Bool = false) {
@@ -200,7 +202,7 @@ extension InspectorViewController {
             return LevelText.silence
         }
         let set = LevelSet(kind: kind)
-        let target = kind["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
+        let target = kind["target"]?.stringValue.flatMap { model.targetCue(ModelID($0)) }
         let extent =
             target.map { Self.levelExtent(of: $0, durations: store.mediaDurations, model: model) }
             ?? (inputs: 0, outputs: 0)

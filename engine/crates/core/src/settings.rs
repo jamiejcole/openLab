@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::collab::{
-    CollabAddress, CollabKey, CollabRights, NEW_GUEST_RIGHTS, computer_name_problem,
+    CollabAddress, CollabKey, CollabRights, NEW_GUEST_RIGHTS, RightsChange, computer_name_problem,
 };
 use crate::cue::MAX_CUE_OUTPUTS;
 use crate::model::{OutputPatch, PatchId, RouteId, StageId, WorkspaceId};
@@ -716,6 +716,10 @@ pub struct ShowSharing {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollabSettings {
+    /// A computer that is new here and gave the right code is let in to watch without anybody
+    /// being asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
     /// The computers that have joined a show here, by key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub guests: BTreeMap<CollabKey, CollabGuest>,
@@ -726,7 +730,7 @@ pub struct CollabSettings {
 
 impl CollabSettings {
     fn is_empty(&self) -> bool {
-        self.guests.is_empty() && self.hosts.is_empty()
+        !self.unasked && self.guests.is_empty() && self.hosts.is_empty()
     }
 }
 
@@ -790,6 +794,8 @@ fn take_collaboration(value: &mut serde_json::Value, warnings: &mut Vec<String>)
         warnings
             .push("the collaboration settings are damaged; every computer was forgotten".into());
     }
+    // Damaged, or not said: ask.
+    settings.unasked = collaboration.get("unasked") == Some(&serde_json::Value::Bool(true));
     let mut list = |key: &str| collaboration.get_mut(key).map(serde_json::Value::take);
     let (guests, hosts) = (list("guests"), list("hosts"));
     match guests {
@@ -904,19 +910,30 @@ impl MachineSettings {
         Ok(guest.rights.consistent())
     }
 
-    /// Changes what the computer `key` may do. `Ok(false)`: it is not known. Refuses Edit or
-    /// Control without View and changes nothing.
+    /// Changes what the computer `key` may do: the rights `change` names. `Ok(false)`: it is not
+    /// known. Refuses a change that names none or leaves Edit or Control without View, and changes
+    /// nothing.
     pub fn set_guest_rights(
         &mut self,
         key: &CollabKey,
-        rights: CollabRights,
+        change: impl Into<RightsChange>,
     ) -> Result<bool, &'static str> {
-        if !rights.is_consistent() {
-            return Err("Edit and Control need View");
+        const NEED_VIEW: &str = "Edit and Control need View";
+        let change = change.into();
+        if change == RightsChange::default() {
+            return Err("no right is named");
+        }
+        if !change.is_possible() {
+            return Err(NEED_VIEW);
         }
         let Some(guest) = self.collaboration.guests.get_mut(key) else {
             return Ok(false);
         };
+        // What a hand-edited file gives without View it does not give, nor does View bring it back.
+        let rights = change.of(guest.rights.consistent());
+        if !rights.is_consistent() {
+            return Err(NEED_VIEW);
+        }
         guest.rights = rights;
         Ok(true)
     }
@@ -1825,6 +1842,18 @@ mod tests {
             control: false,
         };
         assert!(s.set_guest_rights(&key(1), edit_only).is_err());
+        assert!(
+            s.set_guest_rights(&key(1), RightsChange::default())
+                .is_err()
+        );
+        let no_view = RightsChange {
+            view: Some(false),
+            ..RightsChange::default()
+        };
+        assert!(
+            s.set_guest_rights(&key(1), no_view).is_err(),
+            "Edit is left"
+        );
         let hidden = [
             "a\u{61c}b",
             "a\u{ad}b",

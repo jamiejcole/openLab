@@ -177,7 +177,7 @@ pub struct PlanChecks {
     /// The one-pass lengths the cue engine was last told (`take_changes`).
     told_passes: BTreeMap<CueId, SampleTime>,
     /// The media lengths clients were last told (`take_changes`), for the snapshot.
-    sent: BTreeMap<CueId, CueMediaDuration>,
+    sent: BTreeMap<CueId, Arc<CueMediaDuration>>,
     /// The slice problems the cue engine was last told (`take_changes`).
     told_errors: BTreeMap<CueId, SliceProblem>,
     /// Cues whose plan was rebuilt or dropped since then, so the change costs what it touched.
@@ -469,12 +469,12 @@ impl PlanChecks {
                     audio_track: None,
                 }
             });
-            if self.sent.get(&id) == media.as_ref() {
+            if self.sent.get(&id).map(Arc::as_ref) == media.as_ref() {
                 continue;
             }
             match media {
                 Some(m) => {
-                    self.sent.insert(id, m.clone());
+                    self.sent.insert(id, Arc::new(m.clone()));
                     out.media.push(m);
                 }
                 None => {
@@ -546,8 +546,8 @@ impl PlanChecks {
             audio_track: p.played_track().map(|(n, _)| n),
             audio_tracks: p.tracks,
         };
-        if self.sent.get(&id) != Some(&media) {
-            self.sent.insert(id, media.clone());
+        if self.sent.get(&id).map(Arc::as_ref) != Some(&media) {
+            self.sent.insert(id, Arc::new(media.clone()));
             out.media.push(media);
         }
     }
@@ -563,7 +563,7 @@ impl PlanChecks {
     }
 
     /// The media lengths clients were last told, by cue id (the snapshot's `media_durations`).
-    pub fn media_durations(&self) -> Vec<CueMediaDuration> {
+    pub fn media_durations(&self) -> Vec<Arc<CueMediaDuration>> {
         self.sent.values().cloned().collect()
     }
 

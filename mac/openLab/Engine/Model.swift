@@ -347,8 +347,8 @@ struct WorkspaceModel: Sendable, Decodable {
     /// Where auditioned cues go (`settings.audition`), each absent row at its default.
     var audition: AuditionOutputs { AuditionOutputs(json: settings["audition"]) }
 
-    func shownName(_ cue: Cue) -> String { cue.shownName(lookup: { self.cue($0) }) }
-    func listName(_ cue: Cue) -> String { cue.listName(lookup: { self.cue($0) }) }
+    func shownName(_ cue: Cue) -> String { cue.shownName(lookup: { targetCue($0) }) }
+    func listName(_ cue: Cue) -> String { cue.listName(lookup: { targetCue($0) }) }
 
     /// Every cue of every list, groups' children included (the footer's count).
     var cueCount: Int {
@@ -367,6 +367,27 @@ struct WorkspaceModel: Sendable, Decodable {
         }
         for l in cueLists { if let hit = find(l.cues) { return hit } }
         return nil
+    }
+
+    /// What a cue's target `id` names: the cue, else the cue list or cart as a stand-in cue that holds its
+    /// cues as a Group does (`ListAsCue`); nil when it is gone.
+    func targetCue(_ id: ModelID) -> Cue? {
+        if let cue = cue(id) { return cue }
+        guard let list = cueLists.first(where: { $0.id == id }), var stand = ListAsCue.cue(list) else { return nil }
+        stand.children = list.cues
+        return stand
+    }
+
+    /// The number `target` (of `targetCue`) is shown and typed by; none for a cue list or cart whose number a cue
+    /// has too, since typed it means the cue (Q1900): the list is shown by its name.
+    func targetNumber(_ target: Cue) -> String? {
+        guard let number = target.number, !number.isEmpty else { return nil }
+        return ListAsCue.isList(target) && cue(number: number) != nil ? nil : number
+    }
+
+    /// What a typed target number names: the cue that has it, else the cue list or cart (Q1900).
+    func targetCue(number: String) -> Cue? {
+        cue(number: number) ?? cueLists.first { $0.number == number }.flatMap { targetCue($0.id) }
     }
 }
 

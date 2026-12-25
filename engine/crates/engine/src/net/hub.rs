@@ -242,7 +242,7 @@ fn encode(message: &ServerMessage) -> Option<Arc<str>> {
 /// A second consumer of the control thread's broadcasts: the OSC side, which keeps a copy of
 /// every open doc's workspace from them. Only
 /// the messages that change a copy are forwarded, with their doc: each doc's `model_changed`,
-/// `runtime`, `document`, `snapshot` and `closed`, and the `workspaces` list (which docs are
+/// `runtime`, `document`, `video_outputs`, `snapshot` and `closed`, and the `workspaces` list (which docs are
 /// open, in open order).
 pub struct Tap {
     pub tx: mpsc::Sender<Outgoing>,
@@ -266,6 +266,8 @@ impl Tap {
                 ServerMessage::ModelChanged { .. }
                 | ServerMessage::Runtime { .. }
                 | ServerMessage::Document { .. }
+                // Which audition windows are open, and whether there is video output.
+                | ServerMessage::VideoOutputs { .. }
                 // Its media references were re-spelled (a save-as to another folder).
                 | ServerMessage::Snapshot { .. }
                 | ServerMessage::Closed { .. },
@@ -292,6 +294,32 @@ pub async fn distribute(
         taps.offer(&out);
         let length = hub.deliver(&out);
         guests.offer(out, length);
+    }
+}
+
+/// Test support: passes the broadcasts on in their order, a `runtime` message only once the number in
+/// `file` has reached its `seq`. The answers have a way of their own, so a test sees them overtake
+/// the news as they can on a slow machine, in the order it chooses. With no such file none waits.
+#[cfg(feature = "test-support")]
+pub async fn hold_news(
+    mut from: OutboundRx,
+    to: crate::control::OutboundTx,
+    file: std::path::PathBuf,
+) {
+    while let Some(out) = from.recv().await {
+        if let ServerMessage::Runtime { seq, .. } = &out.message {
+            let held = || {
+                let up_to = std::fs::read_to_string(&file).ok();
+                let up_to = up_to.and_then(|text| text.trim().parse::<u64>().ok());
+                up_to.is_some_and(|up_to| *seq > up_to)
+            };
+            while held() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+        if to.send(out).await.is_err() {
+            return;
+        }
     }
 }
 

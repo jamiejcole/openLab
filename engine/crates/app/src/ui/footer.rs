@@ -147,16 +147,11 @@ fn right_group(ui: &mut Ui, view: &mut View<'_>) {
     // Laid out from the right: the settings button first.
     let look = view.look;
     let settings = strings::action(Action::Settings);
-    // So are its settings.
-    let gear = ui
-        .add_enabled_ui(!view.doc.is_remote(), |ui| {
-            Button::icon("settings", settings)
-                .bezel(Bezel::Textured)
-                .width(TOGGLE.x)
-                .height(TOGGLE.y)
-                .show(ui)
-        })
-        .inner
+    let gear = Button::icon("settings", settings)
+        .bezel(Bezel::Textured)
+        .width(TOGGLE.x)
+        .height(TOGGLE.y)
+        .show(ui)
         .on_hover_text(strings::FOOTER_SETTINGS_TIP);
     if gear.clicked() {
         view.act(Action::Settings);
@@ -321,9 +316,13 @@ fn middle(view: &View<'_>) -> Vec<Part> {
         opens_warnings: false,
     }];
     if view.doc.is_remote() {
-        let rights = strings::collab::rights(store.remote.as_ref(), view.doc.show_mode());
+        let mut rights =
+            strings::collab::rights(store.remote.as_ref(), view.doc.show_mode_there()).to_owned();
+        if view.doc.locks_playhead() {
+            rights.push_str(strings::collab::FOLLOWING);
+        }
         parts.push(Part {
-            text: rights.to_owned(),
+            text: rights,
             colour: look.label,
             icon: None,
             font: semibold(SMALL),

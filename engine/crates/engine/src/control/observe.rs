@@ -10,9 +10,10 @@ use openlab_core::protocol::{
     DeviceState, DeviceStatus, LogEntry, LogKind, LogLevel, OutputStatus, RuntimeChange,
     ServerMessage, TransportAction, WireCueState,
 };
-use openlab_core::{Cue, CueId, CueListId};
+use openlab_core::{Cue, CueId, CueListId, CueState, ListActCame};
 
 use super::devices::OutputKey;
+use super::wall_clock::Missed;
 use super::{Control, ControlConfig, DocCx, DocId, Engine};
 use crate::diag::health::{DiskWatch, DropoutChange, Dropouts, LoadWatch};
 use crate::diag::{Counters, Peek, StatusReporter, outputs_fingerprint};
@@ -651,6 +652,10 @@ impl Engine {
     }
 }
 
+/// Why a cart's cues stay unloaded.
+const NO_CART_ROOM: &str =
+    "to leave the open shows room for what they start; they start all the same";
+
 impl DocCx<'_> {
     pub(super) fn record(
         &mut self,
@@ -723,9 +728,7 @@ impl DocCx<'_> {
     }
 
     pub(super) fn cue_label(&self, id: CueId) -> String {
-        let ws = self.doc.model.ws();
-        // By the index: a stop of very many cues logs a line for each.
-        match (self.doc.media.index().locate(ws, id)).or_else(|| ws.find_cue(id)) {
+        match self.doc.cue(id) {
             Some(cue) => cue_label_of(cue),
             None => format!("cue {id}"),
         }
@@ -735,6 +738,19 @@ impl DocCx<'_> {
     /// with the cue it names. Described from the action's wire form, so a new action is logged
     /// without a change here.
     pub(super) fn observe_transport(&mut self, action: &TransportAction) {
+        if let TransportAction::StartList { list }
+        | TransportAction::Go {
+            list,
+            audition: false,
+        }
+        | TransportAction::GoFrom {
+            list,
+            audition: false,
+            ..
+        } = action
+        {
+            self.missed_time_made_up(Missed::List(*list));
+        }
         let value = serde_json::to_value(action).unwrap_or_default();
         let name = value
             .get("type")
@@ -789,13 +805,58 @@ impl DocCx<'_> {
         self.record(LogKind::Go, level, message, at.filter(|_| armed), None);
     }
 
+    /// What cues of the last call did to the lists they start or load.
+    pub(super) fn observe_list_acts(&mut self) {
+        for act in self.doc.model.engine().list_acts().to_vec() {
+            // A GO there by a cue makes up for the list's time of day, as any other start of it, also
+            // when what it started is over at once; an audition does not.
+            if let ListActCame::Go {
+                audition: false, ..
+            } = act.came
+            {
+                self.missed_time_made_up(Missed::List(act.list));
+            }
+            let (by, label) = (self.cue_label(act.by), self.list_label(act.list));
+            let (level, came, cue) = match act.came {
+                ListActCame::Go { cue, .. } => (
+                    LogLevel::Info,
+                    format!("GO on {label}: {}", self.cue_label(cue)),
+                    Some(cue),
+                ),
+                ListActCame::NothingStandingBy => (
+                    LogLevel::Warn,
+                    format!("nothing stands by in {label}"),
+                    None,
+                ),
+                ListActCame::Disarmed => (
+                    LogLevel::Warn,
+                    format!("{label} is disarmed; it does not start"),
+                    None,
+                ),
+                ListActCame::SecondTrigger => (
+                    LogLevel::Info,
+                    format!("{label} was playing: its second trigger, and no GO"),
+                    None,
+                ),
+                ListActCame::CartLoaded { left: 0 } => {
+                    (LogLevel::Info, format!("the cues of {label} load"), None)
+                }
+                ListActCame::CartLoaded { left } => (
+                    LogLevel::Warn,
+                    format!("{label}: {left} of its cues were not loaded, {NO_CART_ROOM}"),
+                    None,
+                ),
+            };
+            self.record(LogKind::Go, level, format!("{by}: {came}"), cue, None);
+        }
+    }
+
     /// Says so when a start of a cart left cues of it unloaded.
     pub(super) fn observe_cart_load(&mut self, list: CueListId) {
         let left = self.doc.model.engine().cart_cues_not_loaded();
         if left > 0 {
             let message = format!(
-                "{}: {left} of its cues were not loaded, to leave the open shows room for what \
-                 they start; they start all the same",
+                "{}: {left} of its cues were not loaded, {NO_CART_ROOM}",
                 self.list_label(list)
             );
             self.record(LogKind::Transport, LogLevel::Warn, message, None, None);
@@ -830,7 +891,6 @@ impl DocCx<'_> {
                     } else {
                         self.eng.observe.states.insert(at, *state);
                     }
-                    let label = self.cue_label(*cue);
                     match (*state, before) {
                         // Static problems break a cue without a reason; those are not run-time
                         // failures and arrive as `problems`.
@@ -840,6 +900,7 @@ impl DocCx<'_> {
                                     .ok()
                                     .and_then(|v| v.as_str().map(str::to_owned))
                                     .unwrap_or_default();
+                                let label = self.cue_label(*cue);
                                 self.record(
                                     LogKind::CueFail,
                                     LogLevel::Error,
@@ -849,23 +910,35 @@ impl DocCx<'_> {
                                 );
                             }
                         }
-                        (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => self.record(
-                            LogKind::CueStart,
-                            LogLevel::Info,
-                            format!("{label} started"),
-                            Some(*cue),
-                            None,
-                        ),
+                        (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => {
+                            let engine = self.doc.model.engine();
+                            // An audition makes up for nothing.
+                            if !engine.is_auditioning(*cue) || engine.state(*cue) != CueState::Idle
+                            {
+                                self.missed_time_made_up(Missed::Cue(*cue));
+                            }
+                            let label = self.cue_label(*cue);
+                            self.record(
+                                LogKind::CueStart,
+                                LogLevel::Info,
+                                label + " started",
+                                Some(*cue),
+                                None,
+                            );
+                        }
                         (
                             Idle,
                             Some(PreWaiting | Running | Paused | PostWaiting | Fading | Stopping),
-                        ) => self.record(
-                            LogKind::CueStop,
-                            LogLevel::Info,
-                            format!("{label} stopped"),
-                            Some(*cue),
-                            None,
-                        ),
+                        ) => {
+                            let label = self.cue_label(*cue);
+                            self.record(
+                                LogKind::CueStop,
+                                LogLevel::Info,
+                                label + " stopped",
+                                Some(*cue),
+                                None,
+                            );
+                        }
                         _ => {}
                     }
                 }

@@ -21,6 +21,7 @@ pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
+pub mod spoken;
 pub mod templates;
 pub mod timecode;
 
@@ -44,8 +45,8 @@ pub const NO_PATCH: &str =
 pub const NOT_MEDIA: &str = "openLab cannot play that. Drop audio, movie or picture files.";
 pub const NO_TARGET_KIND: &str = "This kind of cue has no target.";
 pub const SELF_TARGET: &str = "A cue cannot target itself.";
-pub const WRONG_TARGET: &str = "This cue cannot act on that kind of cue.";
-pub const UNKNOWN_TARGET: &str = "No cue has that number.";
+pub const WRONG_TARGET: &str = "This cue cannot act on that kind of target.";
+pub const UNKNOWN_TARGET: &str = "No cue, cue list or cart has that number.";
 pub const NUMBER_TAKEN: &str = "Another cue has that number.";
 pub const BAD_TIME: &str = "Type a time as seconds, or as 1:30 or 1:02:03.5.";
 pub const DECIMAL_COMMA: &str = "Use a point for parts of a second, not a comma.";
@@ -427,6 +428,7 @@ pub fn action(action: Action) -> &'static str {
         Action::AuditionGo => "Audition GO",
         Action::AuditionPreview => "Audition Preview",
         Action::AlwaysAudition => menu::ALWAYS_AUDITION,
+        Action::FollowSelection => collab::FOLLOW,
         Action::LoadToTime => "Load to Time...",
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",
@@ -571,8 +573,11 @@ pub fn copied(copied: u64, failed: u64) -> String {
 
 // The sidebar
 pub const NEW_LIST: &str = "New List";
-pub const RENAME: &str = "Rename...";
-pub const DELETE_LIST: &str = "Delete List...";
+pub const RENAME: &str = "Rename List\u{2026}";
+pub const DELETE_LIST: &str = "Delete";
+pub fn list_warnings(count: usize) -> String {
+    format!("Warnings ({count})")
+}
 pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const PANIC_CUE: &str = "Fade out and stop";
@@ -631,6 +636,7 @@ pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
 pub const OUTPUT_PATCH: &str = "Output patch";
 pub const PATCH_GONE: &str = "Deleted patch";
+pub const DESTINATION_GONE: &str = "Deleted destination";
 pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
@@ -1081,6 +1087,7 @@ pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
 // I/O of Video and Text cues
 pub const STAGE: &str = "Stage";
 pub const VIDEO_CLOCK: &str = "Clock";
+pub const VIDEO_CLOCK_TIP: &str = "The clock this cue plays by: the display's, for the smoothest picture, or the audio device of its patch, to stay in step with the other cues there";
 pub const CLOCK_VIDEO: &str = "Video clock";
 pub const CLOCK_AUDIO: &str = "Audio clock";
 pub const STAGE_MONITOR: &str = "Monitor";
@@ -1378,7 +1385,7 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::FadeCurve => "Curve shape",
         Prop::FadeMode => "Absolute or relative",
         Prop::FadeStopTarget => "Stop target when done",
-        Prop::BuiltInFades => "Fade in and out",
+        Prop::BuiltInFades => "Fade in and out shape",
         Prop::GroupMode => "Mode, loop and shuffle",
         Prop::LoadTime => "Time to load to",
         Prop::DevampMode => "What it leaves",
@@ -1455,8 +1462,12 @@ pub fn network_shape(shape: CurveType) -> &'static str {
     }
 }
 
-pub fn network_readout(value: f64, at: &str) -> String {
-    format!("{value:.3} at {at}")
+/// A curve point's value, and when it is sent where the cues share a duration.
+pub fn network_readout(value: f64, at: Option<&str>) -> String {
+    match at {
+        Some(at) => format!("{value:.3} at {at}"),
+        None => format!("{value:.3}"),
+    }
 }
 
 pub fn network_fade(fade: NetworkFadeType, timed: bool) -> &'static str {
@@ -2166,6 +2177,10 @@ pub const LOG_SEARCH: &str = "Search";
 pub const SEARCH_CLEAR: &str = "Clear the search";
 pub const LOG_CLEAR: &str = "Empty Log";
 pub const LOG_SHOW: &str = "Show";
+pub const LOG_TAIL_FAILED: &str = "The engine's log history could not be loaded.";
+pub fn log_dropped(count: u64) -> String {
+    format!("{count} records were dropped by the engine.")
+}
 pub const LOG_REFRESH: &str = "Refresh";
 pub const LOG_LEVELS: [&str; 4] = [
     "All records",

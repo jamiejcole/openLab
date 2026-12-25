@@ -26,6 +26,7 @@ use super::controls::{self, Button, Size};
 use super::files::{self, Wanted};
 use super::keys::Press;
 use super::questions::{self, Kind, Question, Reply};
+use super::stand_back::Asks;
 use super::theme::Look;
 use super::tool_window::{self, Doing, Frames, Front, Tool, Which};
 use super::{App, Purpose};
@@ -218,6 +219,8 @@ pub struct State {
     /// Only the newest listing is shown.
     asked: u64,
     connected: bool,
+    /// The newest listing went with its engine: the next one is asked, and what was said goes.
+    unlisted: bool,
     /// The workspaces in Show Mode in the last pass.
     showing: Vec<DocKey>,
     /// The launcher was drawn in the last pass, so its lists are followed.
@@ -261,6 +264,10 @@ enum Mode {
 }
 
 impl State {
+    pub(super) fn asks_to_delete(&self) -> bool {
+        self.deleting.is_some()
+    }
+
     /// Whether a Return pressed in the launcher is for the template window standing over it.
     pub(super) fn takes_return(&self) -> bool {
         self.chooser.is_some() || self.manager.is_some()
@@ -314,7 +321,11 @@ impl App {
                     }
                 }
                 Ok(_) => {}
-                Err(failure) => app.templates.listing.warning = Some(strings::failure(&failure)),
+                Err(failure) => {
+                    app.templates.unlisted =
+                        matches!(failure, Failure::NotConnected | Failure::Disconnected);
+                    app.templates.listing.warning = Some(strings::failure(&failure));
+                }
             }
         });
     }
@@ -328,6 +339,10 @@ impl App {
         self.templates.connected = connected;
         // Whenever there is one, not as it comes: it can go and be back between two passes.
         if connected {
+            let unlisted = std::mem::take(&mut self.templates.unlisted);
+            if unlisted {
+                self.templates.listing.warning = None;
+            }
             let gone = |said: &mut Option<Said>| {
                 said.take_if(|s| s.until_connected);
             };
@@ -351,7 +366,9 @@ impl App {
             // The settings page names the default.
             let page = super::settings::Page::SavedTemplates;
             let named = |w: &super::window::Window| w.settings_open && w.settings_page == page;
-            if came && (saving || self.templates.shown() || self.windows.iter().any(named)) {
+            if (came || unlisted)
+                && (saving || self.templates.shown() || self.windows.iter().any(named))
+            {
                 self.list_templates();
             }
         }
@@ -668,7 +685,7 @@ impl App {
     }
 
     /// How many edits of the workspace were refused, by its window or by the engine.
-    fn refusals(&self, key: DocKey) -> u64 {
+    pub(super) fn refusals(&self, key: DocKey) -> u64 {
         let window = self.windows.iter().find(|w| w.key == key);
         window.map_or(0, |w| w.refusals) + self.doc(key).map_or(0, |d| d.edits_refused)
     }
@@ -803,7 +820,7 @@ impl App {
                     });
                     if let Some(name) = &deleting {
                         let kind = Kind::DeleteTemplate { name: name.clone() };
-                        answer = questions::sheet(ui.ctx(), whole, &kind);
+                        answer = questions::sheet(ui.ctx(), Asks::DeleteTemplate, whole, &kind);
                     }
                 },
             );
@@ -1264,7 +1281,12 @@ pub(super) fn save_sheet(
     if let Some(name) = asking {
         let kind = Kind::ReplaceTemplate { name: name.clone() };
         // Its Esc is its own Cancel: the sheet stays.
-        return match questions::sheet(ui.ctx(), inner.expand2(vec2(20.0, 16.0)), &kind)? {
+        return match questions::sheet(
+            ui.ctx(),
+            Asks::Question,
+            inner.expand2(vec2(20.0, 16.0)),
+            &kind,
+        )? {
             Reply::Yes => {
                 saver.replacing = None;
                 saver.storing = Some((name, true));

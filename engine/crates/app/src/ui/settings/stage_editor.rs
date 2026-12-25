@@ -31,6 +31,7 @@ use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Button, Segment, Size};
 use crate::ui::files::Wanted;
 use crate::ui::icons;
+use crate::ui::stand_back::Asks;
 use crate::ui::theme::semibold;
 use crate::ui::tool_window::{self, Tool, Which};
 use crate::ui::window::{Do, View};
@@ -434,6 +435,10 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
     let mut open = true;
     let closing = editor.closing;
     tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
+        // Another computer's show may only be looked at.
+        if view.doc.edit_refusal().is_some() {
+            ui.disable();
+        }
         // Laid out at its least size where the window is smaller for a moment (as one put away is).
         let whole = super::inside(ui);
         let least = Tool::StageEditor.spec().least;
@@ -450,11 +455,7 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
         editor.drawing.get_or_insert(stage.regions.is_empty());
         draw(ui, view, editor, &stage, whole);
         if editor.resize.is_some() {
-            let behind = ui.interact(
-                whole,
-                ui.make_persistent_id("resize blocker"),
-                Sense::click_and_drag(),
-            );
+            let behind = crate::ui::spoken::blocker(ui, Asks::ResizeStage, whole);
             if behind.is_pointer_button_down_on() {
                 resize_stage::to_front(ui.ctx(), view, editor.stage);
             }
@@ -778,6 +779,7 @@ fn size_row(
     let w = button.fitting(ui).x;
     let at = centred(boxed.left() + 4.0, w, row.height(), cy);
     let mut cell = part(ui, at, row);
+    super::off_elsewhere(&mut cell, view);
     if button
         .show(&mut cell)
         .on_hover_text(words::MASK_TIP)
@@ -798,6 +800,7 @@ fn size_row(
         let side = 16.0;
         end -= side;
         let mut cell = part(ui, centred(end, side, side, cy), row);
+        super::off_elsewhere(&mut cell, view);
         if icons::remove(&mut cell, vec2(side, side), words::MASK_CLEAR).clicked() {
             editor.set(view, StageProperty::Mask { value: None });
         }
@@ -839,6 +842,8 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
     let button = Button::new(words::GRID_SETTINGS).size(Size::Small);
     let w = button.fitting(ui).x;
     let mut cell = part(ui, Rect::from_min_size(row.min, vec2(w, row.height())), row);
+    // The grids and guides are drawn on the show computer's displays, for who stands there.
+    super::off_elsewhere(&mut cell, view);
     let response = button.show(&mut cell);
     controls::popover(&response)
         .align(egui::RectAlign::TOP_START)
@@ -870,6 +875,7 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
     };
     let w = check_width(ui, words::GUIDES_OF_STAGE);
     let mut cell = part(ui, centred(x, w, Size::Small.check(), row.center().y), row);
+    super::off_elsewhere(&mut cell, view);
     if guided.is_empty() {
         cell.disable();
     }

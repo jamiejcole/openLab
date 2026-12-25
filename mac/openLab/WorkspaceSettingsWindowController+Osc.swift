@@ -272,12 +272,15 @@ extension WorkspaceSettingsWindowController {
         let on = model.isOn(.oscEnabled)
         drawBox(oscEnabledCheck, on)
         oscEnabledCheck.isEnabled = on != nil
+        // How OSC is on another computer is not known here, so nothing is said of it.
+        let elsewhere = model.store.isRemote
+        let noOsc = elsewhere ? "" : loc("settings.osc.noOsc")
         let listening = model.oscListening
         oscPortField.allow(enabled: listening != nil)
         show(oscPortField)
         switch listening {
         case nil:
-            oscPortStatus.stringValue = loc("settings.osc.noOsc")
+            oscPortStatus.stringValue = noOsc
             oscPortStatus.textColor = .secondaryLabelColor
         case let state? where state.open && state.error == nil && on == false:
             oscPortStatus.stringValue = String(format: loc("settings.osc.offOpen"), Int(state.port))
@@ -299,7 +302,7 @@ extension WorkspaceSettingsWindowController {
         switch text {
         case nil:
             // No OSC, or an engine without the app-wide plain-text port: nothing to say.
-            oscTextPortStatus.stringValue = listening == nil ? loc("settings.osc.noOsc") : ""
+            oscTextPortStatus.stringValue = listening == nil ? noOsc : ""
             oscTextPortStatus.textColor = .secondaryLabelColor
         case let state? where state.open:
             oscTextPortStatus.stringValue = String(format: loc("settings.osc.textOpen"), Int(state.port))
@@ -310,7 +313,9 @@ extension WorkspaceSettingsWindowController {
             oscTextPortStatus.textColor = .systemRed
         }
         let addresses = model.addresses
-        if addresses.isEmpty {
+        if elsewhere {
+            oscAddressesLabel.stringValue = ""
+        } else if addresses.isEmpty {
             oscAddressesLabel.stringValue = loc("settings.osc.noAddresses")
         } else {
             oscAddressesLabel.stringValue = String(

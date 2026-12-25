@@ -82,9 +82,9 @@ enum CueTemplates {
         if let held = fields["stage"]?.stringValue, !stageIDs.contains(held) {
             fields.set("stage", stage.map { .string($0.raw) } ?? .null)
         }
-        // A cue the template aims at that is gone: no target, as a new cue of the type starts.
+        // A cue or cue list the template aims at that is gone: no target, as a new cue of the type starts.
         for key in ["target", "new_target"] {
-            if let held = fields[key]?.stringValue, model?.cue(ModelID(held)) == nil { fields.set(key, .null) }
+            if let held = fields[key]?.stringValue, model?.targetCue(ModelID(held)) == nil { fields.set(key, .null) }
         }
         cue.set("kind", fields)
         return cue

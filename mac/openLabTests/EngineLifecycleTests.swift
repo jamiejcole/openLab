@@ -1046,10 +1046,20 @@ final class EngineCrashFlowTests: XCTestCase {
         try await openShows()
         let windows = app.allWindows.map(ObjectIdentifier.init)
         guard case .success(let oldInfo) = processes.readInfo() else { return XCTFail() }
+        // What VoiceOver is told: the engine lost, then back, once each.
+        let (listening, announce) = (SpokenNotices.isListening, SpokenNotices.announce)
+        defer { (SpokenNotices.isListening, SpokenNotices.announce) = (listening, announce) }
+        var told: [String] = []
+        SpokenNotices.isListening = { true }
+        SpokenNotices.announce = { text, _ in told.append(text) }
         try await crash()
 
         let back = await pump { self.presenter.detail.contains(loc("engine.alarm.back")) }
         XCTAssertTrue(back, "alarm, new engine and reattach")
+        let (lost, again) = (loc("engine.alarm.crashed"), loc("engine.alarm.restarted"))
+        let engine = told.filter { $0.hasPrefix(lost) || $0.hasPrefix(again) }
+        XCTAssertEqual(engine.count, 2, "\(told)")
+        XCTAssertTrue(engine.first?.hasPrefix(lost) == true, "\(told)")
         XCTAssertEqual(presenter.shown.first?.title, loc("engine.alarm.crashed"))
         XCTAssertEqual(presenter.shown.first?.message, loc("engine.alarm.restarting"))
         guard case .success(let newInfo) = processes.readInfo() else { return XCTFail() }
@@ -1294,6 +1304,112 @@ final class EngineCrashFlowTests: XCTestCase {
         check.stop()
     }
 
+    /// The new engine is told where the lists stood as it opens the show, so the first GO after a crash fires
+    /// the cue that stood by.
+    func testTheCueThatStoodByStandsByAfterTheEngineRestarts() async throws {
+        try await launch()
+        try await openShows()
+        let store = try XCTUnwrap(hamletStore)
+        let list = TestSnapshots.mainList
+        let first = try XCTUnwrap(store.model?.cueLists.first { $0.id == list }?.cues.first?.id)
+        let stood = try XCTUnwrap(store.playheads[list], "the GO of openShows moved the playhead on")
+        XCTAssertNotEqual(stood, first)
+        try await crash()
+        let back = await pump {
+            self.presenter.detail.contains(loc("engine.alarm.back")) && store.connectionState == .connected
+        }
+        XCTAssertTrue(back)
+        await assertEventually { store.engineHeads[list] == stood && !store.isAwaitingTransport }
+        XCTAssertEqual(store.playheads[list], stood)
+        XCTAssertEqual(store.goList, list)
+        guard case .success = await store.go(list: list) else { return XCTFail("go") }
+        await assertEventually { !store.isAwaitingTransport && store.engineHeads[list] != stood }
+        XCTAssertFalse(store.played.contains(first), "GO did not start the show from its top")
+    }
+
+    /// The engine dies after it took a click and before the app heard anything of it: the next one stands by on
+    /// the cue clicked, and GO fires that one.
+    func testACueClickedAsTheEngineDiesStandsByInTheNextOne() async throws {
+        try await launch()
+        try await openShows()
+        let store = try XCTUnwrap(hamletStore)
+        let wc = try XCTUnwrap(app.allWindows.first { $0.store === store })
+        let list = TestSnapshots.mainList
+        let stood = try XCTUnwrap(store.engineHeads[list])
+        let clicked = TestSnapshots.group
+        XCTAssertNotEqual(stood, clicked)
+        await assertEventually { !store.isAwaitingTransport }
+
+        tap.holdResults = true
+        tap.holdRuntime = true
+        wc.cueList.selectAsUser([clicked])
+        await assertEventually("the engine took the click") {
+            self.tap.heldResults { if case .transport(_, .setPlayhead) = $0 { return true } else { return false } } == 1
+        }
+        XCTAssertEqual(store.engineHeads[list], stood, "not heard yet")
+        try await crash()
+        await assertEventually { store.connectionState != .connected && !store.isAwaitingTransport }
+        tap.holdResults = false
+        tap.holdRuntime = false
+        let back = await pump {
+            self.presenter.detail.contains(loc("engine.alarm.back")) && store.connectionState == .connected
+        }
+        XCTAssertTrue(back)
+        await assertEventually { store.engineHeads[list] == clicked }
+        XCTAssertEqual(store.playheads[list], clicked)
+        guard case .success = await store.go(list: list) else { return XCTFail("go") }
+        try await advance(0.1)
+        await assertEventually { store.cueStates[clicked]?.state.isActive == true }
+        XCTAssertNotEqual(store.cueStates[stood]?.state, .running, "the cue before did not go")
+    }
+
+    /// The second engine goes as soon as it has opened the show, before the window is connected to it or just
+    /// after: the third has the lists where they stood all the same.
+    func testTheListsStandWhereTheyStoodAfterTwoEnginesGoOneAfterTheOther() async throws {
+        try await launch()
+        try await openShows()
+        let store = try XCTUnwrap(hamletStore)
+        let list = TestSnapshots.mainList
+        let stood = try XCTUnwrap(store.playheads[list], "the GO of openShows moved the playhead on")
+        XCTAssertNotEqual(stood, store.model?.cueLists.first { $0.id == list }?.cues.first?.id)
+        let firstRun = app.session.runToken
+        try await crash()
+        let bound = await pump { self.app.session.runToken != firstRun && self.app.session.doc(of: store) != nil }
+        XCTAssertTrue(bound)
+        try await crash()
+        let back = await pump {
+            self.presenter.detail.contains(loc("engine.alarm.back")) && store.connectionState == .connected
+        }
+        XCTAssertTrue(back)
+        await assertEventually { store.engineHeads[list] == stood }
+        XCTAssertEqual(store.activeList, list)
+        XCTAssertEqual(store.goList, list)
+    }
+
+    /// Its cues were deleted since the last save, so nothing stood by, and the crash took that edit with it:
+    /// the list has its cues again and stands at the first, as in a show just opened. GO fires it.
+    func testAListEmptiedSinceTheSaveStandsAtItsFirstCueAfterTheEngineRestarts() async throws {
+        try await launch()
+        try await openShows()
+        let store = try XCTUnwrap(hamletStore)
+        let list = TestSnapshots.mainList
+        let cues = try XCTUnwrap(store.model?.cueLists.first { $0.id == list }?.cues.map(\.id))
+        for cue in cues {
+            guard case .success = await store.send(command: .removeCue(cue)) else { return XCTFail("remove") }
+        }
+        await assertEventually { store.engineHeads[list] == nil }
+        try await crash()
+        let back = await pump {
+            self.presenter.detail.contains(loc("engine.alarm.back")) && store.connectionState == .connected
+        }
+        XCTAssertTrue(back)
+        XCTAssertEqual(store.model?.cueLists.first { $0.id == list }?.cues.map(\.id), cues, "the edit was lost")
+        XCTAssertEqual(store.engineHeads[list], intro)
+        guard case .success = await store.go(list: list) else { return XCTFail("go") }
+        try await advance(0.1)
+        await assertEventually { store.cueStates[self.intro]?.state == .running }
+    }
+
     /// SM-01 (QLab row 14): a workspace saved in Show Mode opens locked, as if the operator had
     /// just entered Show Mode; one saved in Edit Mode opens editable. Both files are opened by
     /// the real engine, which reads the mode from the file.
@@ -1432,6 +1548,10 @@ final class EngineCrashFlowTests: XCTestCase {
         await assertEventually { self.app.session.stores.values.allSatisfy { $0.connectionState == .connected } }
         XCTAssertTrue(presenter.isVisible)
         let store = try XCTUnwrap(hamletStore)
+        // The Fade after Intro stands by, as it did when the engine went: back to Intro.
+        guard case .success = await store.transport(.setPlayhead(list: TestSnapshots.mainList, cue: intro)) else {
+            return XCTFail("playhead")
+        }
         guard case .success = await store.go(list: TestSnapshots.mainList) else { return XCTFail("go") }
         try await advance(0.1)
         await assertEventually { store.cueStates[self.intro]?.state == .running }

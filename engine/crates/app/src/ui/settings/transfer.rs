@@ -1,118 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Workspace settings to and from a file (docs/file-format.md, section 4.9): Export writes every
-//! group; Import reads a file, offers the groups it holds and brings the ticked ones in as one
-//! undo step, then where patches play and routes are shown on the machine it came from. The file
-//! is read and written off the window's thread, so a slow disk never holds up GO.
+//! Workspace settings to and from a file (docs/file-format.md, section 4.9), as the macOS app's:
+//! Export writes every group, with where patches play and routes are shown on this computer;
+//! Import takes them from a file, another open workspace or the app's defaults, offers the groups
+//! it holds and brings the ticked ones in as one undo step, then where its patches play and its
+//! routes are shown. The file is read and written off the window's thread, so a slow disk never
+//! holds up GO.
 
+mod file;
+mod plan;
+
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc;
 
 use eframe::egui::{
     self, Color32, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use openlab_core::protocol::Request;
-use openlab_core::{
-    Command, CueKind, Hotkey, NetworkPatch, NetworkPatchProperty, OscControlAction, OscRights,
-    OscRightsTarget, OutputPatch, OutputRoute, PatchProperty, RouteProperty, Stage, StageProperty,
-    Workspace, WorkspaceSetting,
-};
-use openlab_core::{DisplayChoice, PatchMapping};
-use serde_json::{Map, Value};
+use openlab_core::protocol::{Request, ResultData};
+use openlab_core::{Command, DisplayChoice, PatchMapping};
+use serde_json::Value;
 
-use super::State;
-use crate::client::{Answer, Doc};
-use crate::strings::settings as words;
-use crate::ui::App;
+pub use self::file::{EXTENSION, File, Group};
+use self::plan::Plan;
+use crate::client::{Doc, DocKey};
+use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Button};
-use crate::ui::files::Wanted;
+use crate::ui::files::{self, Wanted};
+use crate::ui::stand_back::Asks;
 use crate::ui::window::{Do, View};
+use crate::ui::{App, Purpose};
 
-pub const VERSION: u64 = 1;
-pub const TAG: &str = "openlab_settings";
-pub const EXTENSION: &str = "openlabsettings";
-const MAX_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_PATCHES: usize = 256;
-const MAX_ROWS: usize = 64;
-
-const GENERAL: [&str; 14] = [
-    "panic_duration",
-    "min_go_interval",
-    "auto_number_increment",
-    "new_cues_auto_load",
-    "auto_number_new_cues",
-    "lock_playhead",
-    "go_needs_key_up",
-    "copy_media_on_add",
-    "cue_list_row_size",
-    "autosave",
-    "backup_automatically",
-    "backup_before_saving",
-    "rotate_backups",
-    "active_cues_newest_top",
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Group {
-    General,
-    Keys,
-    OscControls,
-    Templates,
-    Audio,
-    Network,
-    Video,
-    Osc,
-}
-
-impl Group {
-    pub const ALL: [Self; 8] = [
-        Self::General,
-        Self::Keys,
-        Self::OscControls,
-        Self::Templates,
-        Self::Audio,
-        Self::Network,
-        Self::Video,
-        Self::Osc,
-    ];
-}
-
-/// A settings file as read: what each group holds, and what was left out.
-#[derive(Clone, Debug, Default)]
-pub struct File {
-    pub settings: Map<String, Value>,
-    pub patches: Option<Vec<OutputPatch>>,
-    pub network_patches: Option<Vec<NetworkPatch>>,
-    pub routes: Option<Vec<OutputRoute>>,
-    pub stages: Option<Vec<Stage>>,
-    pub patch_mappings: BTreeMap<String, PatchMapping>,
-    pub route_displays: BTreeMap<String, DisplayChoice>,
-    pub warnings: Vec<String>,
-}
-
-impl File {
-    pub fn has(&self, group: Group) -> bool {
-        let any = |keys: &[&str]| keys.iter().any(|k| self.settings.contains_key(*k));
-        match group {
-            Group::General => any(&GENERAL),
-            Group::Keys => any(&["hotkeys"]),
-            Group::OscControls => any(&["osc_controls"]),
-            Group::Templates => any(&["cue_templates"]),
-            Group::Audio => self.patches.is_some() || any(&["output_max_db", "output_min_db"]),
-            Group::Network => self.network_patches.is_some(),
-            Group::Video => self.routes.is_some() || self.stages.is_some(),
-            Group::Osc => any(&["osc_enabled", "osc_port", "osc_text_port", "osc_access"]),
-        }
-    }
-}
-
-/// An import being chosen: the file and the groups ticked.
+/// An import being chosen: the file, the groups ticked, and the row the keys act on.
 pub struct Import {
     pub file: File,
-    /// Where it was read from: the file's name.
+    /// Where it was read from: the file's name, a workspace's, or the app's defaults.
     pub source: String,
     pub ticked: HashSet<Group>,
+    pub row: usize,
+}
+
+impl Import {
+    fn new(file: File, source: String) -> Self {
+        Self {
+            file,
+            source,
+            // Nothing is ticked at first, so a group is replaced only when chosen.
+            ticked: HashSet::new(),
+            row: 0,
+        }
+    }
 }
 
 /// A file being read or written beside the window.
@@ -122,654 +61,435 @@ pub enum Job {
 }
 
 pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
-    if Button::new(words::IMPORT).show(ui).clicked() {
+    // A settings file holds devices, displays and passcodes: in another computer's show it is
+    // for that computer.
+    let ours = !view.doc.is_remote();
+    let button = |ui: &mut Ui, title| {
+        ui.add_enabled_ui(ours, |ui| Button::new(title).show(ui))
+            .inner
+    };
+    let import = button(ui, words::IMPORT);
+    if view.doc.show_mode() {
+        if import.clicked() {
+            view.win.settings.say(words::IMPORT_SHOW_MODE.to_owned());
+        }
+    } else {
+        egui::Popup::menu(&import).gap(2.0).show(|ui| {
+            controls::menu_rows(ui);
+            sources(ui, view);
+        });
+    }
+    import.on_hover_text(words::IMPORT_TIP);
+    let export = button(ui, words::EXPORT);
+    if export.clicked() {
+        // Allowed in Show Mode: it changes nothing.
+        view.out.push(Do::With(Box::new(export_from)));
+    }
+    export.on_hover_text(words::EXPORT_TIP);
+}
+
+/// What Import brings settings in from: a file, each other open workspace, the app's defaults.
+fn sources(ui: &mut Ui, view: &mut View<'_>) {
+    let item = |ui: &mut Ui, text: String| {
+        let response = ui.button(text);
+        if response.clicked() {
+            ui.close();
+        }
+        response.clicked()
+    };
+    if item(ui, words::FROM_FILE.to_owned()) {
         view.out.push(Do::Pick(
             Wanted::Settings { save: None },
-            Box::new(move |app, key, path| {
-                let (send, receive) = mpsc::channel();
-                let source = path.file_name().map_or_else(String::new, |n| {
-                    format!("\u{201c}{}\u{201d}", n.to_string_lossy())
-                });
-                let _ = std::thread::Builder::new()
-                    .name("settings file".into())
-                    .spawn(move || {
-                        let _ = send.send(read_file(&path));
-                    });
-                if let Some(window) = app.window_mut(key) {
-                    window.settings.job = Some(Job::Reading(receive, source));
-                }
-            }),
+            Box::new(read_beside),
         ));
     }
-    if Button::new(words::EXPORT).show(ui).clicked() {
-        let file = export(view.doc, &view.win.settings);
-        let name = format!("{}.{EXTENSION}", view.doc.name());
-        view.out.push(Do::Pick(
-            Wanted::Settings { save: Some(name) },
-            Box::new(move |app, key, path| {
-                let (send, receive) = mpsc::channel();
-                let _ = std::thread::Builder::new()
-                    .name("settings file".into())
-                    .spawn(move || {
-                        let written = serde_json::to_vec_pretty(&file)
-                            .map_err(|e| e.to_string())
-                            .and_then(|bytes| {
-                                std::fs::write(path, bytes).map_err(|e| e.to_string())
-                            });
-                        let _ = send.send(written);
-                    });
-                if let Some(window) = app.window_mut(key) {
-                    window.settings.job = Some(Job::Writing(receive));
-                }
-            }),
-        ));
+    controls::menu_separator(ui);
+    let others = view.win.settings.others.clone();
+    if others.is_empty() {
+        ui.add_enabled(false, egui::Button::new(words::FROM_NONE));
+    }
+    for (other, name) in others {
+        let font = controls::font(controls::Size::Regular);
+        let shown = controls::middle_cut(ui.painter(), &name, SOURCE_WIDTH, &font);
+        if item(ui, words::from_workspace(&shown)) {
+            let from = move |app: &mut App, key| offer_workspace(app, key, other);
+            view.out.push(Do::With(Box::new(from)));
+        }
+    }
+    controls::menu_separator(ui);
+    if item(ui, words::FROM_DEFAULTS.to_owned()) {
+        let source = words::DEFAULTS_NAME.to_owned();
+        let import = Import::new(File::defaults(), source);
+        view.out
+            .push(Do::With(Box::new(move |app, key| offer(app, key, import))));
     }
 }
 
-fn read_file(path: &PathBuf) -> Result<File, &'static str> {
+/// The widest a workspace's name is in the menu.
+const SOURCE_WIDTH: f32 = 320.0;
+
+/// Says something at the settings window's foot, or in the footer once that window is closed.
+fn say(app: &mut App, key: DocKey, text: String) {
+    match app.window_mut(key) {
+        Some(window) if window.settings_open => window.settings.say(text),
+        _ => {
+            if let Some(doc) = app.client.doc_mut(key) {
+                doc.notice(text);
+            }
+        }
+    }
+}
+
+/// Whether the workspace is in Show Mode, which takes no import, and then says so.
+fn refused(app: &mut App, key: DocKey) -> bool {
+    let show_mode = app.client.doc(key).is_none_or(Doc::show_mode);
+    if show_mode {
+        say(app, key, words::IMPORT_SHOW_MODE.to_owned());
+    }
+    show_mode
+}
+
+fn offer(app: &mut App, key: DocKey, import: Import) {
+    if refused(app, key) {
+        return;
+    }
+    if let Some(window) = app.window_mut(key) {
+        window.settings.import = Some(import);
+    }
+}
+
+/// Offers what another open workspace holds, with where its patches play on this computer.
+fn offer_workspace(app: &mut App, key: DocKey, other: DocKey) {
+    if refused(app, key) || app.client.doc(other).is_none() {
+        return;
+    }
+    let call = app.client.request(other, Request::ListPatchMappings);
+    app.then(call, move |app, answer| {
+        let mappings = match answer.map(|body| body.data) {
+            Ok(Some(ResultData::PatchMappings { patches })) => patches,
+            Ok(_) => Vec::new(),
+            Err(why) => return say(app, key, strings::failure(&why)),
+        };
+        // Closed since it was asked for: there is nothing to offer.
+        let Some(doc) = app.client.doc(other) else {
+            return;
+        };
+        let source = words::quoted(doc.name());
+        let value = file::of(doc.store.workspace(), &mappings, &BTreeMap::new());
+        match file::take(&value) {
+            Ok(file) => offer(app, key, Import::new(file, source)),
+            Err(why) => say(app, key, why.to_owned()),
+        }
+    });
+}
+
+fn read_beside(app: &mut App, key: DocKey, path: PathBuf) {
+    if refused(app, key) {
+        return;
+    }
+    let (send, receive) = mpsc::channel();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let source = words::quoted(&name);
+    // A thread that cannot be started drops the sender, which says the file could not be read.
+    let _ = std::thread::Builder::new()
+        .name("settings file".into())
+        .spawn(move || {
+            let _ = send.send(read_file(&path));
+        });
+    if let Some(window) = app.window_mut(key) {
+        window.settings.job = Some(Job::Reading(receive, source));
+    }
+}
+
+fn read_file(path: &Path) -> Result<File, &'static str> {
     let size = std::fs::metadata(path)
         .map_err(|_| words::FILE_UNREADABLE)?
         .len();
-    if size > MAX_BYTES {
+    if size > file::MAX_BYTES {
         return Err(words::FILE_TOO_LARGE);
     }
     let bytes = std::fs::read(path).map_err(|_| words::FILE_UNREADABLE)?;
-    read(&bytes)
+    file::read(&bytes)
 }
 
-/// Takes in a file read or written beside the window.
-fn poll(ctx: &egui::Context, state: &mut State) {
-    let Some(job) = state.job.take() else { return };
-    match job {
-        Job::Reading(receive, source) => match receive.try_recv() {
-            Ok(Ok(file)) => {
-                // Nothing is ticked at first, so a group is replaced only when chosen.
-                let ticked = HashSet::new();
-                state.import = Some(Import {
-                    file,
-                    source,
-                    ticked,
-                });
-            }
-            Ok(Err(why)) => state.problem = Some(why.to_owned()),
-            Err(mpsc::TryRecvError::Empty) => state.job = Some(Job::Reading(receive, source)),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                state.problem = Some(words::FILE_UNREADABLE.to_owned());
-            }
-        },
-        Job::Writing(receive) => match receive.try_recv() {
-            Ok(Ok(())) => state.problem = Some(words::EXPORTED.to_owned()),
-            Ok(Err(why)) => state.problem = Some(words::not_written(&why)),
-            Err(mpsc::TryRecvError::Empty) => state.job = Some(Job::Writing(receive)),
-            Err(mpsc::TryRecvError::Disconnected) => {
-                state.problem = Some(words::not_written("-"));
-            }
-        },
-    }
-    if state.job.is_some() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(50));
-    }
-}
-
-/// The settings file of a workspace.
-pub fn export(doc: &Doc, state: &State) -> Value {
-    let workspace = doc.store.workspace();
-    let mut file = Map::new();
-    file.insert(TAG.into(), Value::from(VERSION));
-    let all = serde_json::to_value(&workspace.settings).unwrap_or_default();
-    let mut settings = Map::new();
-    let keys = GENERAL.iter().chain(&[
-        "hotkeys",
-        "osc_controls",
-        "cue_templates",
-        "output_max_db",
-        "output_min_db",
-        "osc_enabled",
-        "osc_port",
-        "osc_text_port",
-        "osc_access",
-    ]);
-    for key in keys {
-        let value = all.get(*key).cloned().unwrap_or_else(|| match *key {
-            "osc_controls" | "cue_templates" => Value::Object(Map::new()),
-            _ => Value::Null,
-        });
-        if !value.is_null() {
-            settings.insert((*key).to_owned(), value);
-        }
-    }
-    file.insert("settings".into(), Value::Object(settings));
-    file.insert("patches".into(), json(&workspace.patches));
-    file.insert("network_patches".into(), json(&workspace.network_patches));
-    file.insert("routes".into(), json(&workspace.routes));
-    let stages: Vec<Stage> = workspace
-        .stages
-        .iter()
-        .cloned()
-        .map(|mut s| {
-            s.mask = None;
-            s
-        })
-        .collect();
-    file.insert("stages".into(), json(&stages));
-    let mappings: Map<String, Value> = state
-        .mappings
-        .iter()
-        .flatten()
-        .filter_map(|e| Some((e.patch.0.to_string(), json(e.mapping.as_ref()?))))
-        .collect();
-    file.insert("patch_mappings".into(), Value::Object(mappings));
-    let displays: Map<String, Value> = state
-        .route_displays
-        .iter()
-        .flat_map(|(routes, _)| routes)
-        .filter_map(|e| Some((e.route.0.to_string(), json(e.mapping.as_ref()?))))
-        .collect();
-    file.insert("route_displays".into(), Value::Object(displays));
-    Value::Object(file)
-}
-
-/// Reads a settings file: what is of the wrong form is left out and named.
-pub fn read(bytes: &[u8]) -> Result<File, &'static str> {
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(words::FILE_TOO_LARGE);
-    }
-    let value: Value = serde_json::from_slice(bytes).map_err(|_| words::FILE_DAMAGED)?;
-    let object = value.as_object().ok_or(words::FILE_DAMAGED)?;
-    match object.get(TAG).and_then(Value::as_u64) {
-        Some(v) if v > VERSION => return Err(words::FILE_NEWER),
-        Some(_) => {}
-        None => return Err(words::FILE_DAMAGED),
-    }
-    let mut file = File::default();
-    if let Some(settings) = object.get("settings").and_then(Value::as_object) {
-        for (key, value) in settings {
-            let known = GENERAL.contains(&key.as_str())
-                || [
-                    "hotkeys",
-                    "osc_controls",
-                    "cue_templates",
-                    "output_max_db",
-                    "output_min_db",
-                    "osc_enabled",
-                    "osc_port",
-                    "osc_text_port",
-                    "osc_access",
-                ]
-                .contains(&key.as_str());
-            if known && setting(key, value).is_some_and(|s| !s.is_empty()) {
-                file.settings.insert(key.clone(), value.clone());
-            } else {
-                file.warnings.push(words::left_out(key));
-            }
-        }
-    }
-    file.patches = list(object, "patches", MAX_PATCHES, &mut file.warnings);
-    file.network_patches = list(object, "network_patches", MAX_PATCHES, &mut file.warnings);
-    file.routes = list(object, "routes", MAX_ROWS, &mut file.warnings);
-    file.stages = list::<Stage>(object, "stages", MAX_ROWS, &mut file.warnings).map(|stages| {
-        stages
-            .into_iter()
-            .map(|mut s| {
-                s.mask = None;
-                s
-            })
-            .collect()
-    });
-    file.patch_mappings = table(object, "patch_mappings", &mut file.warnings);
-    file.route_displays = table(object, "route_displays", &mut file.warnings);
-    if !Group::ALL.iter().any(|g| file.has(*g)) {
-        return Err(words::FILE_EMPTY);
-    }
-    Ok(file)
-}
-
-fn list<T: serde::de::DeserializeOwned>(
-    object: &Map<String, Value>,
-    key: &str,
-    most: usize,
-    warnings: &mut Vec<String>,
-) -> Option<Vec<T>> {
-    let items = object.get(key)?.as_array()?;
-    let mut out = Vec::new();
-    for (at, item) in items.iter().enumerate() {
-        match serde_json::from_value(item.clone()) {
-            Ok(one) if out.len() < most => out.push(one),
-            _ => warnings.push(words::left_out(&format!("{key} {}", at + 1))),
-        }
-    }
-    Some(out)
-}
-
-fn table<T: serde::de::DeserializeOwned>(
-    object: &Map<String, Value>,
-    key: &str,
-    warnings: &mut Vec<String>,
-) -> BTreeMap<String, T> {
-    let mut out = BTreeMap::new();
-    for (id, item) in object
-        .get(key)
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        match serde_json::from_value(item.clone()) {
-            Ok(one) if out.len() < MAX_PATCHES => {
-                out.insert(id.clone(), one);
-            }
-            _ => warnings.push(words::left_out(&format!("{key} {id}"))),
-        }
-    }
-    out
-}
-
-/// `value`, a key map, with every key present, as the edit wants it: one an older file does not
-/// have gets its default, or none where the file gives that key to another action.
-fn whole_key_map(value: &Value) -> Option<Value> {
-    let mut map = value.as_object()?.clone();
-    let defaults = serde_json::to_value(openlab_core::TransportHotkeys::default()).ok()?;
-    for (name, default) in defaults.as_object()? {
-        if !map.contains_key(name) {
-            let taken = map.values().any(|v| v == default);
-            let key = if taken { Value::Null } else { default.clone() };
-            map.insert(name.clone(), key);
-        }
-    }
-    Some(Value::Object(map))
-}
-
-/// Takes from the key map `command` brings each action's default key that is a cue's hotkey in
-/// `workspace` and that the action does not have now: the cue keeps it, as when a show without
-/// that key is opened, where the engine would refuse the whole step. A key the map gives an
-/// action of its own choice is left for the engine to refuse. How many actions got none.
-fn beside_cues(workspace: &Workspace, command: &mut Command) -> usize {
-    let Command::SetWorkspaceSetting {
-        setting: WorkspaceSetting::Hotkeys { value },
-    } = command
-    else {
-        return 0;
-    };
-    let defaults = openlab_core::TransportHotkeys::default();
-    let names = |keys: &openlab_core::TransportHotkeys| serde_json::to_value(keys).ok();
-    let (Some(mut map), Some(defaults), Some(now)) = (
-        names(value),
-        names(&defaults),
-        names(&workspace.settings.hotkeys),
-    ) else {
-        return 0;
-    };
-    let mut left = 0;
-    for (name, key) in map.as_object_mut().into_iter().flatten() {
-        let held = |key: &Value| {
-            serde_json::from_value::<Hotkey>(key.clone()).is_ok_and(|key| {
-                (workspace.cues()).any(|cue| cue.triggers.hotkey.as_ref() == Some(&key))
-            })
+/// Reads where the patches play and the routes are shown now, whatever page is shown, then asks
+/// where to write the file. A file without them would lose them in silence, so none is written
+/// when they cannot be read.
+fn export_from(app: &mut App, key: DocKey) {
+    let call = app.client.request(key, Request::ListPatchMappings);
+    app.then(call, move |app, answer| {
+        let mappings = match answer.map(|body| body.data) {
+            Ok(Some(ResultData::PatchMappings { patches })) => patches,
+            Ok(_) => Vec::new(),
+            Err(why) => return say(app, key, words::not_written(&strings::failure(&why))),
         };
-        if Some(&*key) == defaults.get(name) && Some(&*key) != now.get(name) && held(key) {
-            *key = Value::Null;
-            left += 1;
-        }
-    }
-    if let Ok(map) = serde_json::from_value(map) {
-        **value = map;
-    }
-    left
+        let call = app.client.request(key, Request::ListRouteDisplays);
+        app.then(call, move |app, answer| {
+            let displays: BTreeMap<String, DisplayChoice> = match answer.map(|body| body.data) {
+                Ok(Some(ResultData::RouteDisplays { routes, .. })) => (routes.into_iter())
+                    .filter_map(|e| Some((e.route.0.to_string(), e.mapping?)))
+                    .collect(),
+                Ok(_) => BTreeMap::new(),
+                Err(why) => return say(app, key, words::not_written(&strings::failure(&why))),
+            };
+            let Some(doc) = app.client.doc(key) else {
+                return;
+            };
+            let file = file::of(doc.store.workspace(), &mappings, &displays);
+            let name = format!("{}.{EXTENSION}", words::export_name(doc.name()));
+            let wanted = Wanted::Settings { save: Some(name) };
+            let then = move |app: &mut App, path| write_beside(app, key, file, path);
+            app.pick(wanted, Purpose::Then(Box::new(then)));
+        });
+    });
 }
 
-/// The workspace edits a `settings` entry makes, or `None` when it is of the wrong form.
-fn setting(key: &str, value: &Value) -> Option<Vec<Command>> {
-    let put = |setting: WorkspaceSetting| Command::SetWorkspaceSetting { setting };
-    let typed = |key: &str, value: &Value| -> Option<WorkspaceSetting> {
-        let mut object = Map::new();
-        object.insert("type".into(), Value::from(key));
-        object.insert("value".into(), value.clone());
-        serde_json::from_value(Value::Object(object)).ok()
-    };
-    match key {
-        "hotkeys" => typed(key, &whole_key_map(value)?).map(|s| vec![put(s)]),
-        "osc_controls" => {
-            let controls: openlab_core::OscControls = serde_json::from_value(value.clone()).ok()?;
-            Some(
-                OscControlAction::ALL
-                    .into_iter()
-                    .map(|action| {
-                        put(WorkspaceSetting::OscControl {
-                            action,
-                            address: controls.get(action).map(str::to_owned),
-                        })
-                    })
-                    .collect(),
-            )
-        }
-        "cue_templates" => {
-            let templates: BTreeMap<String, openlab_core::Cue> =
-                serde_json::from_value(value.clone()).ok()?;
-            let kinds = crate::ui::actions::toolbox(&[]);
-            Some(
-                kinds
-                    .into_iter()
-                    .map(|kind| Command::SetCueTemplate {
-                        kind: kind.to_owned(),
-                        template: templates.get(kind).cloned().map(Box::new),
-                    })
-                    .collect(),
-            )
-        }
-        "osc_access" => {
-            let access: openlab_core::OscAccess = serde_json::from_value(value.clone()).ok()?;
-            (access.passcodes.len() <= 16).then_some(())?;
-            // Taken apart when applied: it replaces the table.
-            Some(vec![Command::SetOscRights {
-                target: OscRightsTarget::NoPasscode,
-                rights: access.no_passcode,
-            }])
-        }
-        _ => typed(key, value).map(|s| vec![put(s)]),
+fn write_beside(app: &mut App, key: DocKey, file: Value, path: PathBuf) {
+    let (send, receive) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("settings file".into())
+        .spawn(move || {
+            let written = files::write_whole(&path, |part| {
+                std::fs::write(part, serde_json::to_vec_pretty(&file)?)
+            });
+            let _ = send.send(written.map_err(|e| e.to_string()));
+        });
+    if let Some(window) = app.window_mut(key) {
+        window.settings.job = Some(Job::Writing(receive));
     }
 }
 
-/// The edits importing these groups of the file makes to the workspace, in one step, and the
-/// requests for this machine after it.
-pub fn commands(
-    workspace: &Workspace,
-    file: &File,
-    ticked: &HashSet<Group>,
-) -> (Vec<Command>, Vec<Request>) {
-    let mut out = Vec::new();
-    let mut after = Vec::new();
-    let take = |out: &mut Vec<Command>, keys: &[&str]| {
-        for key in keys {
-            if let Some(value) = file.settings.get(*key) {
-                out.extend(setting(key, value).unwrap_or_default());
+/// Takes in a settings file read or written beside the window. One read once the window is closed
+/// offers nothing; one that could not be written is said wherever it is seen.
+pub fn poll(ctx: &egui::Context, view: &mut View<'_>) {
+    use mpsc::TryRecvError::{Disconnected, Empty};
+    let open = view.win.settings_open;
+    let state = &mut view.win.settings;
+    let said = match state.job.take() {
+        None => return,
+        Some(Job::Reading(receive, source)) => match receive.try_recv() {
+            _ if !open => return,
+            Ok(Ok(_)) if view.doc.show_mode() => words::IMPORT_SHOW_MODE.to_owned(),
+            Ok(Ok(file)) => {
+                state.import = Some(Import::new(file, source));
+                return;
             }
-        }
+            Ok(Err(why)) => why.to_owned(),
+            Err(Empty) => {
+                state.job = Some(Job::Reading(receive, source));
+                return ctx.request_repaint_after(POLL);
+            }
+            Err(Disconnected) => words::FILE_UNREADABLE.to_owned(),
+        },
+        Some(Job::Writing(receive)) => match receive.try_recv() {
+            Ok(Ok(())) => {
+                state.clear_line();
+                return;
+            }
+            Ok(Err(why)) => words::not_written(&why),
+            Err(Empty) => {
+                state.job = Some(Job::Writing(receive));
+                return ctx.request_repaint_after(POLL);
+            }
+            Err(Disconnected) => words::not_written("-"),
+        },
     };
-    if ticked.contains(&Group::General) {
-        take(&mut out, &GENERAL);
+    if open {
+        state.say(said);
+    } else {
+        view.out.push(Do::Say(said));
     }
-    if ticked.contains(&Group::Keys) {
-        take(&mut out, &["hotkeys"]);
+}
+
+const POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Brings the ticked groups in as one undo step. Refused, nothing changes: where its patches play
+/// and its routes are shown is set only once it is taken.
+fn apply(app: &mut App, key: DocKey, file: &File, ticked: &HashSet<Group>) {
+    if refused(app, key) {
+        return;
     }
-    if ticked.contains(&Group::OscControls) {
-        take(&mut out, &["osc_controls"]);
+    let Some(doc) = app.client.doc(key) else {
+        return;
+    };
+    let mut plan = Plan::new(doc.store.workspace(), file, ticked);
+    if let Some(window) = app.window_mut(key) {
+        window.settings.clear_line();
     }
-    if ticked.contains(&Group::Templates) {
-        take(&mut out, &["cue_templates"]);
+    let commands = std::mem::take(&mut plan.commands);
+    if commands.is_empty() {
+        return place(app, key, plan);
     }
-    if ticked.contains(&Group::Audio) {
-        take(&mut out, &["output_max_db", "output_min_db"]);
-        if let Some(patches) = &file.patches {
-            audio(workspace, patches, &mut out);
-            for patch in patches {
-                if let Some(mapping) = file.patch_mappings.get(&patch.id.0.to_string()) {
-                    after.push(Request::StorePatchMapping {
-                        patch: patch.id,
-                        mapping: mapping.clone(),
-                    });
+    let step = Command::Transaction { commands };
+    let call = app.client.settings_call(key, step, None);
+    app.then(call, move |app, answer| match answer {
+        Ok(_) => place(app, key, plan),
+        Err(why) => say(app, key, strings::failure(&why)),
+    });
+}
+
+/// What the requests after an import have answered so far.
+struct Placing {
+    left: usize,
+    refusals: Vec<String>,
+    displays: Vec<DisplayChoice>,
+    mappings: Vec<PatchMapping>,
+    notes: Vec<String>,
+}
+
+/// Sets where the imported patches play and the routes are shown on this computer: as the file
+/// says, never on another device or display.
+fn place(app: &mut App, key: DocKey, plan: Plan) {
+    let displays = plan.displays.into_iter().map(|(route, choice)| {
+        let kept = choice.clone();
+        let request = Request::StoreRouteDisplay { route, choice };
+        (request, Some(kept), None)
+    });
+    let mappings = plan.mappings.into_iter().map(|(patch, mapping)| {
+        let kept = mapping.clone();
+        let request = Request::StorePatchMapping { patch, mapping };
+        (request, None, Some(kept))
+    });
+    let requests: Vec<_> = displays.chain(mappings).collect();
+    let placing = Placing {
+        left: requests.len(),
+        refusals: Vec::new(),
+        displays: Vec::new(),
+        mappings: Vec::new(),
+        notes: plan.notes,
+    };
+    if requests.is_empty() {
+        return placed(app, key, &placing);
+    }
+    let placing = Rc::new(RefCell::new(placing));
+    for (request, display, mapping) in requests {
+        let placing = placing.clone();
+        let call = app.client.request(key, request);
+        app.then(call, move |app, answer| {
+            let mut now = placing.borrow_mut();
+            now.left = now.left.saturating_sub(1);
+            match answer {
+                Ok(_) => {
+                    now.displays.extend(display);
+                    now.mappings.extend(mapping);
+                }
+                Err(why) => {
+                    let why = strings::failure(&why);
+                    if !now.refusals.contains(&why) {
+                        now.refusals.push(why);
+                    }
                 }
             }
-        }
-    }
-    if ticked.contains(&Group::Network)
-        && let Some(patches) = &file.network_patches
-    {
-        network(workspace, patches, &mut out);
-    }
-    if ticked.contains(&Group::Video) {
-        video(workspace, file, &mut out);
-        for route in file.routes.iter().flatten() {
-            if let Some(choice) = file.route_displays.get(&route.id.0.to_string()) {
-                after.push(Request::StoreRouteDisplay {
-                    route: route.id,
-                    choice: choice.clone(),
-                });
+            let done = now.left == 0;
+            drop(now);
+            if done {
+                look_for_displays(app, key, placing);
             }
-        }
+        });
     }
-    if ticked.contains(&Group::Osc) {
-        osc(workspace, file, &mut out);
-    }
-    (out, after)
 }
 
-fn kinds(workspace: &Workspace) -> Vec<&CueKind> {
-    let mut out = Vec::new();
-    fn walk<'w>(cues: &'w [openlab_core::Cue], out: &mut Vec<&'w CueKind>) {
-        for cue in cues {
-            out.push(&cue.kind);
-            if let CueKind::Group { children, .. } = &cue.kind {
-                walk(children, out);
+/// Counts the routes shown on a display this computer lacks now, then the patches' devices.
+fn look_for_displays(app: &mut App, key: DocKey, placing: Rc<RefCell<Placing>>) {
+    if placing.borrow().displays.is_empty() {
+        return look_for_devices(app, key, placing);
+    }
+    let call = app.client.request(key, Request::ListDisplays);
+    app.then(call, move |app, answer| {
+        if let Ok(Some(ResultData::Displays { displays, .. })) = answer.map(|body| body.data) {
+            let here = |c: &DisplayChoice| displays.iter().any(|d| d.id == c.display);
+            let mut now = placing.borrow_mut();
+            let gone = now.displays.iter().filter(|c| !here(c)).count();
+            if gone > 0 {
+                now.notes.push(words::displays_away(gone));
             }
         }
-    }
-    for list in &workspace.cue_lists {
-        walk(&list.cues, &mut out);
-    }
-    out
+        look_for_devices(app, key, placing);
+    });
 }
 
-fn audio(workspace: &Workspace, patches: &[OutputPatch], out: &mut Vec<Command>) {
-    let used: Vec<_> = kinds(workspace)
-        .iter()
-        .filter_map(|k| k.sound_patch())
+fn look_for_devices(app: &mut App, key: DocKey, placing: Rc<RefCell<Placing>>) {
+    if placing.borrow().mappings.is_empty() {
+        return placed(app, key, &placing.borrow());
+    }
+    let call = app.client.request(key, Request::ListDevices);
+    app.then(call, move |app, answer| {
+        if let Ok(Some(ResultData::Devices { devices, .. })) = answer.map(|body| body.data) {
+            let here = |m: &PatchMapping| m.system || devices.iter().any(|d| d.name == m.device);
+            let mut now = placing.borrow_mut();
+            let gone = now.mappings.iter().filter(|m| !here(m)).count();
+            if gone > 0 {
+                now.notes.push(words::devices_away(gone));
+            }
+        }
+        placed(app, key, &placing.borrow());
+    });
+}
+
+/// The import is done: what it kept or could not place is said, and the page reads again.
+fn placed(app: &mut App, key: DocKey, placing: &Placing) {
+    if let Some(window) = app.window_mut(key) {
+        window.settings.refresh();
+    }
+    let lines: Vec<&str> = (placing.refusals.iter())
+        .chain(&placing.notes)
+        .map(String::as_str)
         .collect();
-    for old in &workspace.patches {
-        if !patches.iter().any(|p| p.id == old.id) && !used.contains(&old.id) {
-            out.push(Command::RemovePatch {
-                id: old.id,
-                even_if_used: false,
-            });
-        }
+    if !lines.is_empty() {
+        say(app, key, lines.join(" "));
     }
-    for patch in patches {
-        if !workspace.patches.iter().any(|p| p.id == patch.id) {
-            out.push(Command::AddPatch {
-                index: usize::MAX,
-                patch: patch.clone(),
-            });
+}
+
+/// The sheet's keys, as the Mac's list takes them: Up and Down move the row, Space ticks it, A
+/// ticks all and N none; Return imports what is ticked and Esc cancels. Import, or cancel, asked for.
+fn sheet_keys(ui: &Ui, import: &mut Import, groups: &[Group]) -> (bool, bool) {
+    let (mut go, mut cancel) = (false, false);
+    // Nothing behind the sheet has the keys, nor takes them by Tab.
+    ui.memory_mut(|m| {
+        m.move_focus(egui::FocusDirection::None);
+        if let Some(focused) = m.focused() {
+            m.surrender_focus(focused);
+        }
+    });
+    let events = ui.input(|i| i.events.clone());
+    for event in events {
+        let egui::Event::Key {
+            key,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+        else {
+            continue;
+        };
+        if modifiers.command || modifiers.ctrl || modifiers.alt {
             continue;
         }
-        let id = patch.id;
-        let mut put = |property| out.push(Command::SetPatchProperty { id, property });
-        put(PatchProperty::Name {
-            value: patch.name.clone(),
-        });
-        put(PatchProperty::MasterDb {
-            value: patch.master_db,
-        });
-        put(PatchProperty::Outputs {
-            value: patch.outputs.clone(),
-        });
-        put(PatchProperty::Crosspoints {
-            value: patch.crosspoints.clone(),
-        });
-        put(PatchProperty::DeviceOutputs {
-            value: patch.device_outputs.clone(),
-        });
-    }
-}
-
-fn network(workspace: &Workspace, patches: &[NetworkPatch], out: &mut Vec<Command>) {
-    let used: Vec<_> = kinds(workspace)
-        .iter()
-        .filter_map(|k| match k {
-            CueKind::Network { destination, .. } => Some(*destination),
-            _ => None,
-        })
-        .collect();
-    for old in &workspace.network_patches {
-        if !patches.iter().any(|p| p.id == old.id) && !used.contains(&old.id) {
-            out.push(Command::RemoveNetworkPatch {
-                id: old.id,
-                even_if_used: false,
-            });
-        }
-    }
-    for patch in patches {
-        if !workspace.network_patches.iter().any(|p| p.id == patch.id) {
-            out.push(Command::AddNetworkPatch {
-                index: usize::MAX,
-                patch: patch.clone(),
-            });
-            continue;
-        }
-        let id = patch.id;
-        for property in [
-            NetworkPatchProperty::Name {
-                value: patch.name.clone(),
-            },
-            NetworkPatchProperty::Host {
-                value: patch.host.clone(),
-            },
-            NetworkPatchProperty::Port { value: patch.port },
-            NetworkPatchProperty::Protocol {
-                value: patch.protocol,
-            },
-            NetworkPatchProperty::Interface {
-                value: patch.interface.clone(),
-            },
-        ] {
-            out.push(Command::SetNetworkPatchProperty { id, property });
-        }
-    }
-}
-
-fn video(workspace: &Workspace, file: &File, out: &mut Vec<Command>) {
-    if let Some(routes) = &file.routes {
-        for old in &workspace.routes {
-            if !routes.iter().any(|r| r.id == old.id) {
-                out.push(Command::RemoveRoute { id: old.id });
+        match key {
+            egui::Key::ArrowUp => import.row = import.row.saturating_sub(1),
+            egui::Key::ArrowDown => {
+                import.row = (import.row + 1).min(groups.len().saturating_sub(1));
             }
-        }
-        for route in routes {
-            if !workspace.routes.iter().any(|r| r.id == route.id) {
-                out.push(Command::AddRoute {
-                    index: usize::MAX,
-                    route: route.clone(),
-                    regions: Vec::new(),
-                });
-                continue;
+            egui::Key::Space => {
+                if let Some(group) = groups.get(import.row) {
+                    toggle(import, *group);
+                }
             }
-            let id = route.id;
-            for property in [
-                RouteProperty::Name {
-                    value: route.name.clone(),
-                },
-                RouteProperty::Size {
-                    width: route.width,
-                    height: route.height,
-                },
-                RouteProperty::Rotation {
-                    value: route.rotation,
-                },
-                RouteProperty::Scaling {
-                    value: route.scaling,
-                },
-                RouteProperty::RearProjection {
-                    value: route.rear_projection,
-                },
-                RouteProperty::GuideColour {
-                    value: route.guide_colour,
-                },
-                RouteProperty::WarpKind { value: route.warp },
-            ] {
-                out.push(Command::SetRouteProperty { id, property });
-            }
+            egui::Key::A => import.ticked = groups.iter().copied().collect(),
+            egui::Key::N => import.ticked.clear(),
+            egui::Key::Enter if !repeat => go = true,
+            egui::Key::Escape => cancel = true,
+            _ => {}
         }
     }
-    let Some(stages) = &file.stages else { return };
-    let used: Vec<_> = kinds(workspace)
-        .iter()
-        .filter_map(|k| match k {
-            CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage,
-            _ => None,
-        })
-        .collect();
-    for old in &workspace.stages {
-        if !stages.iter().any(|s| s.id == old.id) && !used.contains(&old.id) {
-            out.push(Command::RemoveStage { id: old.id });
-        }
-    }
-    for stage in stages {
-        if !workspace.stages.iter().any(|s| s.id == stage.id) {
-            out.push(Command::AddStage {
-                index: usize::MAX,
-                stage: stage.clone(),
-            });
-            continue;
-        }
-        let id = stage.id;
-        for property in [
-            StageProperty::Name {
-                value: stage.name.clone(),
-            },
-            StageProperty::Size {
-                width: stage.width,
-                height: stage.height,
-                regions: Some(stage.regions.clone()),
-            },
-            StageProperty::KeepBlack {
-                value: stage.keep_black,
-            },
-            StageProperty::Layer { value: stage.layer },
-            StageProperty::BlendGamma {
-                value: stage.blend_gamma,
-            },
-        ] {
-            out.push(Command::SetStageProperty { id, property });
-        }
-    }
+    (go && !import.ticked.is_empty(), cancel)
 }
 
-fn osc(workspace: &Workspace, file: &File, out: &mut Vec<Command>) {
-    let put = |out: &mut Vec<Command>, setting| out.push(Command::SetWorkspaceSetting { setting });
-    let get = |key: &str| file.settings.get(key);
-    if let Some(value) = get("osc_enabled").and_then(Value::as_bool) {
-        put(out, WorkspaceSetting::OscEnabled { value });
+fn toggle(import: &mut Import, group: Group) {
+    if !import.ticked.remove(&group) {
+        import.ticked.insert(group);
     }
-    let port = get("osc_port")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok());
-    let text = get("osc_text_port")
-        .and_then(Value::as_u64)
-        .and_then(|p| u16::try_from(p).ok());
-    // The plain-text port moves first when the new OSC port is the one it has now.
-    let text_first = port == Some(workspace.settings.osc_text_port);
-    if text_first && let Some(value) = text {
-        put(out, WorkspaceSetting::OscTextPort { value });
-    }
-    if let Some(value) = port {
-        put(out, WorkspaceSetting::OscPort { value });
-    }
-    if !text_first && let Some(value) = text {
-        put(out, WorkspaceSetting::OscTextPort { value });
-    }
-    let access: Option<openlab_core::OscAccess> =
-        get("osc_access").and_then(|v| serde_json::from_value(v.clone()).ok());
-    if let Some(access) = access {
-        for old in &workspace.settings.osc_access.passcodes {
-            out.push(Command::RemoveOscPasscode {
-                passcode: old.passcode.clone(),
-            });
-        }
-        for (index, row) in access.passcodes.iter().enumerate() {
-            out.push(Command::AddOscPasscode {
-                index,
-                passcode: row.passcode.clone(),
-                rights: row.rights.consistent(),
-            });
-        }
-        out.push(Command::SetOscRights {
-            target: OscRightsTarget::NoPasscode,
-            rights: access.no_passcode.consistent(),
-        });
-    }
-    let _ = OscRights::NONE;
-}
-
-/// Takes in a settings file read or written beside the window.
-pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
-    poll(ctx, &mut view.win.settings);
 }
 
 /// Words drawn on the sheet, read out as a label.
@@ -784,19 +504,17 @@ fn said(ui: &Ui, rect: Rect, text: &str) {
 /// ticked at first. While it is up the window behind it takes no clicks.
 pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     // Under the sheet: a click anywhere else in the window does nothing.
-    let _ = ui.interact(
-        whole,
-        ui.make_persistent_id("import sheet blocker"),
-        Sense::click_and_drag(),
-    );
+    crate::ui::spoken::blocker(ui, Asks::Import, whole);
     let look = view.look;
-    let Some(import) = view.win.settings.import.as_ref() else {
+    let Some(mut import) = view.win.settings.import.take() else {
         return;
     };
     let groups: Vec<Group> = Group::ALL
         .into_iter()
         .filter(|g| import.file.has(*g))
         .collect();
+    let row_before = import.row;
+    let (mut go, mut cancel) = sheet_keys(ui, &mut import, &groups);
     let warnings = import.file.warnings.clone();
     let width = SHEET_WIDTH;
     let inner = width - 2.0 * SHEET_INSET;
@@ -804,7 +522,7 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     let font = |size: controls::Size| controls::font(size);
     let prompt = painter.layout(
         words::import_prompt(&import.source),
-        font(controls::Size::Regular),
+        crate::ui::theme::semibold(controls::Size::Regular.font()),
         look.label,
         inner,
     );
@@ -881,7 +599,6 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     y += hint.size().y + SHEET_GAP;
     let table = Rect::from_min_size(pos2(left, y), vec2(inner, table_h));
     painter.rect_stroke(table, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
-    let mut toggled = None;
     let mut list = super::part(ui, table.shrink(2.0), whole);
     ScrollArea::vertical()
         .id_salt("import groups")
@@ -889,23 +606,24 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
         .show(&mut list, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (i, group) in groups.iter().enumerate() {
-                let (row, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), SHEET_ROW), Sense::hover());
-                ui.painter()
-                    .rect_filled(row, 0, controls::row_fill(&look, i, false, true));
-                let on = view
-                    .win
-                    .settings
-                    .import
-                    .as_ref()
-                    .is_some_and(|im| im.ticked.contains(group));
-                let tick = if on {
+                let size = vec2(ui.available_width(), SHEET_ROW);
+                let (row, pressed) = ui.allocate_exact_size(size, Sense::click());
+                if pressed.clicked() {
+                    import.row = i;
+                }
+                if import.row == i && row_before != i {
+                    ui.scroll_to_rect(row, None);
+                }
+                // One ground for every row, as the Mac's list, and the chosen one's over it.
+                let fill = controls::row_fill(&look, 0, import.row == i, true);
+                ui.painter().rect_filled(row, 0, fill);
+                let tick = if import.ticked.contains(group) {
                     controls::Tick::On
                 } else {
                     controls::Tick::Off
                 };
-                let has_note = words::includes(*group).is_some();
-                let top = if has_note {
+                let note = words::includes(*group);
+                let top = if note.is_some() {
                     row.top() + 6.0
                 } else {
                     row.center().y - 8.0
@@ -914,24 +632,16 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
                     pos2(row.left() + 4.0, top),
                     pos2(row.right() - 4.0, row.bottom()),
                 )));
-                if controls::check(
-                    &mut cell,
-                    tick,
-                    words::group(*group),
-                    controls::Size::Regular,
-                )
-                .clicked()
-                {
-                    toggled = Some(*group);
+                let name = words::group(*group);
+                let size = controls::Size::Regular;
+                if controls::check(&mut cell, tick, name, size).clicked() {
+                    import.row = i;
+                    toggle(&mut import, *group);
                 }
-                if let Some(note) = words::includes(*group) {
-                    let galley = controls::truncated(
-                        ui,
-                        note,
-                        controls::Size::Small,
-                        row.width() - 8.0,
-                        look.label_dim,
-                    );
+                if let Some(note) = note {
+                    let room = row.width() - 8.0;
+                    let small = controls::Size::Small;
+                    let galley = controls::truncated(ui, note, small, room, look.label_dim);
                     ui.painter()
                         .galley(pos2(row.left() + 4.0, top + 18.0), galley, look.label_dim);
                 }
@@ -940,82 +650,36 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     y += table_h + SHEET_GAP;
     if let Some(warn) = warn {
         let h = warn.size().y;
+        let lines = Rect::from_min_size(pos2(left, y), warn.size());
+        said(ui, lines, &warnings.join("\n"));
         painter.galley(pos2(left, y), warn, look.orange);
         y += h + SHEET_GAP;
     }
-    let mut cancel = false;
-    let mut go = false;
     let mut buttons = super::part(
         ui,
         Rect::from_min_size(pos2(left, y), vec2(inner, controls::Size::Regular.height())),
         whole,
     );
-    let any = view
-        .win
-        .settings
-        .import
-        .as_ref()
-        .is_some_and(|i| !i.ticked.is_empty());
     buttons.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        go = ui
-            .add_enabled_ui(any, |ui| {
+        go |= ui
+            .add_enabled_ui(!import.ticked.is_empty(), |ui| {
                 Button::new(words::IMPORT_GO).default_button(true).show(ui)
             })
             .inner
             .clicked();
-        cancel = Button::new(words::CANCEL).show(ui).clicked();
+        cancel |= Button::new(words::CANCEL).show(ui).clicked();
     });
-    let (enter, escape) = ui.input(|i| {
-        (
-            i.key_pressed(egui::Key::Enter),
-            i.key_pressed(egui::Key::Escape),
-        )
-    });
-    go |= any && enter;
-    cancel |= escape;
-    if let Some(group) = toggled
-        && let Some(import) = view.win.settings.import.as_mut()
-        && !import.ticked.remove(&group)
-    {
-        import.ticked.insert(group);
-    }
-    if go && let Some(import) = view.win.settings.import.take() {
-        let workspace = view.doc.store.workspace();
-        let (mut commands, after) = commands(workspace, &import.file, &import.ticked);
-        let left: usize = (commands.iter_mut())
-            .map(|command| beside_cues(workspace, command))
-            .sum();
-        let commands = place_at_end(workspace, commands);
-        if !commands.is_empty() {
-            let command = Command::Transaction { commands };
-            if left > 0 {
-                // Said once the edit is taken.
-                let then = Box::new(move |app: &mut App, key, answer: Answer| {
-                    if let Some(window) = app.window_mut(key) {
-                        window.settings.say(match answer {
-                            Ok(_) => words::keys_left(left),
-                            Err(why) => crate::strings::failure(&why),
-                        });
-                    }
-                });
-                view.out.push(Do::SettingsThen(command, None, then));
-            } else {
-                super::set(view, command);
-            }
-        }
-        for request in after {
-            super::tell(view, request);
-        }
-        // At once, not as the page is next drawn: that clears its line, and an answer to the edit may
-        // have written there by then.
-        view.win.settings.clear_line();
-        super::ask_for(view, view.win.settings_page);
+    if cancel {
         return;
     }
-    if cancel {
-        view.win.settings.import = None;
+    if go {
+        let Import { file, ticked, .. } = import;
+        let then = move |app: &mut App, key| apply(app, key, &file, &ticked);
+        view.out.push(Do::With(Box::new(then)));
+        return;
     }
+    view.win.settings.import = Some(import);
 }
 
 /// The sheet's size and spacing: the macOS app's.
@@ -1023,77 +687,3 @@ const SHEET_WIDTH: f32 = 420.0;
 const SHEET_INSET: f32 = 16.0;
 const SHEET_GAP: f32 = 10.0;
 const SHEET_ROW: f32 = 46.0;
-
-fn json<T: serde::Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap_or_default()
-}
-
-/// Adds land after what is there: the indices are worked out in order.
-fn place_at_end(workspace: &Workspace, commands: Vec<Command>) -> Vec<Command> {
-    let mut counts = [
-        workspace.patches.len(),
-        workspace.network_patches.len(),
-        workspace.routes.len(),
-        workspace.stages.len(),
-    ];
-    commands
-        .into_iter()
-        .map(|mut command| {
-            match &mut command {
-                Command::RemovePatch { .. } => counts[0] = counts[0].saturating_sub(1),
-                Command::RemoveNetworkPatch { .. } => counts[1] = counts[1].saturating_sub(1),
-                Command::RemoveRoute { .. } => counts[2] = counts[2].saturating_sub(1),
-                Command::RemoveStage { .. } => counts[3] = counts[3].saturating_sub(1),
-                Command::AddPatch { index, .. } => {
-                    *index = counts[0];
-                    counts[0] += 1;
-                }
-                Command::AddNetworkPatch { index, .. } => {
-                    *index = counts[1];
-                    counts[1] += 1;
-                }
-                Command::AddRoute { index, .. } => {
-                    *index = counts[2];
-                    counts[2] += 1;
-                }
-                Command::AddStage { index, .. } => {
-                    *index = counts[3];
-                    counts[3] += 1;
-                }
-                _ => {}
-            }
-            command
-        })
-        .collect()
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_that_is_not_settings_is_refused_with_its_reason() {
-        let too_large = vec![b' '; MAX_BYTES as usize + 1];
-        assert_eq!(read(&too_large).err(), Some(words::FILE_TOO_LARGE));
-        assert_eq!(read(b"[1, 2]").err(), Some(words::FILE_DAMAGED));
-        assert_eq!(read(b"{\"settings\": {}}").err(), Some(words::FILE_DAMAGED));
-        let newer = format!("{{\"{TAG}\": {}}}", VERSION + 1);
-        assert_eq!(read(newer.as_bytes()).err(), Some(words::FILE_NEWER));
-        let empty = format!("{{\"{TAG}\": {VERSION}, \"settings\": {{\"nonsense\": 1}}}}");
-        assert_eq!(read(empty.as_bytes()).err(), Some(words::FILE_EMPTY));
-    }
-
-    #[test]
-    fn what_is_unusable_is_left_out_and_said_and_the_rest_is_kept() {
-        let text = format!(
-            "{{\"{TAG}\": {VERSION}, \"settings\": {{\"min_go_interval\": \"soon\", \
-             \"osc_port\": 53100}}, \"network_patches\": [{{\"bad\": true}}]}}"
-        );
-        let file = read(text.as_bytes()).unwrap();
-        assert!(file.settings.contains_key("osc_port"));
-        assert!(!file.settings.contains_key("min_go_interval"));
-        assert_eq!(file.network_patches.as_ref().map(Vec::len), Some(0));
-        assert_eq!(file.warnings.len(), 2);
-    }
-}

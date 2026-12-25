@@ -31,7 +31,9 @@ use openlab_audio::{
     BufferRange, ConfigRange, DeviceError, DeviceMonitor, ErrorReporter, HostError, HostLink,
     Mixer, OpenErrorKind, OpenRequest, OutputHost, SampleFormat,
 };
-use openlab_core::protocol::{ErrorCode, OkBody, Outcome, RequestId, ResultData, ServerMessage};
+use openlab_core::protocol::{
+    ErrorCode, LogKind, LogLevel, OkBody, Outcome, RequestId, ResultData, ServerMessage,
+};
 
 use super::devices::{
     DeviceLayer, DeviceLister, ListedDevice, MixerBack, OpenFailure, OpenStream, SleepClock,
@@ -983,13 +985,17 @@ impl Control {
         }
     }
 
-    fn stepped_outcome(&self, id: RequestId, result: Result<(), Stop>, to: &ReplyTx) -> Flow {
+    fn stepped_outcome(&mut self, id: RequestId, result: Result<(), Stop>, to: &ReplyTx) -> Flow {
         match result {
             Ok(()) => {
                 reply(to, ok(id, None));
                 Flow::Continue
             }
             Err(Stop::Failed(why)) => {
+                // The asker may have stopped waiting for the answer by now: the log keeps why.
+                let message = format!("a stepped request gave up: {why}");
+                let (kind, level) = (LogKind::Engine, LogLevel::Error);
+                self.eng.record(kind, level, message, None, None);
                 fail(to, id, ErrorCode::Internal, why);
                 Flow::Continue
             }
@@ -1746,6 +1752,21 @@ mod tests {
         assert_eq!(ctl.samples_rendered(), 4_900, "the second is silent");
         assert!(!r.control.device_down());
         drop(stream.close());
+    }
+
+    /// A stepped request that gave up says why in the show log too: an app that no longer waits
+    /// for the answer learns it there.
+    #[test]
+    fn a_stepped_request_that_gave_up_is_in_the_show_log() {
+        let mut r = rig(VirtualMode::Stepped);
+        let (reply, mut rx) = reply_channel();
+        let why = Err(Stop::Failed("no disk".to_owned()));
+        r.control.stepped_outcome(RequestId(1), why, &reply);
+        assert_eq!(code(&outcome(&mut rx, 1)), Some(ErrorCode::Internal));
+        let (entries, ..) = r.control.eng.log_tail(None);
+        let last = entries.last().expect("a record");
+        assert_eq!(last.level, LogLevel::Error);
+        assert_eq!(last.message, "a stepped request gave up: no disk");
     }
 
     /// Realtime: the stream renders on its own, `advance` is refused, and a lost device

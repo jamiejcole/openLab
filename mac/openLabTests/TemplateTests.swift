@@ -106,7 +106,10 @@ final class TemplateTests: XCTestCase {
         templates.showNew()
         let chooser = try XCTUnwrap(templates.chooser)
         try click(try await tile(title, in: chooser))
-        return try await opening { chooser.acceptButton?.performClick(nil) }
+        let copy = try await opening { chooser.acceptButton?.performClick(nil) }
+        // Its window can come before the answer that closes the chooser, which takes no press until then.
+        await assertEventually("the chooser closed") { self.templates.chooser == nil }
+        return copy
     }
 
     private func manager() throws -> TemplateWindowController {
@@ -186,7 +189,6 @@ final class TemplateTests: XCTestCase {
         XCTAssertNil(original.window?.attachedSheet)
 
         let copy = try await newFromChooser("House")
-        XCTAssertNil(templates.chooser, "the chooser closed")
         XCTAssertNil(copy.store.document?.path)
         XCTAssertEqual(copy.store.document?.dirty, false)
         XCTAssertEqual(listNames(copy), listNames(original))
@@ -243,6 +245,29 @@ final class TemplateTests: XCTestCase {
         XCTAssertNotEqual(try Data(contentsOf: file("House")), first)
         let copy = try await newFromChooser(templates.listing.entries[0].name)
         XCTAssertEqual(listNames(copy).last, "Added")
+    }
+
+    /// The workspace's window closes with the question whether to replace a template up over the sheet
+    /// on it: both go, nothing is replaced, and the stage no longer stands back.
+    func testAWindowClosedUnderAReplaceQuestionTakesItAlong() async throws {
+        _ = try await startApp()
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        let saved = try Data(contentsOf: file("House"))
+        templates.showSaveAs(for: wc)
+        let saver = try XCTUnwrap(templates.saver)
+        type("House", in: saver)
+        saver.acceptButton?.performClick(nil)
+        await assertEventually("a replace question") { saver.window?.attachedSheet != nil }
+        let question = try XCTUnwrap(saver.window?.attachedSheet)
+        XCTAssertEqual(StandBack.shared.questions, 2)
+
+        wc.window?.close()
+        XCTAssertNil(templates.saver)
+        await assertEventually("no question left") { !StandBack.shared.isAsking }
+        XCTAssertFalse(question.isVisible)
+        XCTAssertEqual(saver.window?.isVisible, false)
+        XCTAssertEqual(try Data(contentsOf: file("House")), saved)
     }
 
     private func buttons(in view: NSView?) -> [NSButton] {
@@ -434,7 +459,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(launcher.primaryButton.isEnabled)
         let copy = try await opening { launcher.primaryButton.performClick(nil) }
         XCTAssertEqual(listNames(copy), ["Main"])
-        XCTAssertFalse(window.isVisible, "the launcher closed")
+        await assertEventually("the launcher closed") { !window.isVisible }
     }
 
     private func find(_ id: String, in view: NSView) -> NSView? {
@@ -800,7 +825,10 @@ final class TemplateTests: XCTestCase {
         let chooser = try XCTUnwrap(templates.chooser)
         func export(to url: URL) async throws {
             var asked: String?
-            templates.pickExportURL = { asked = $0; return url }
+            templates.pickExportURL = {
+                asked = $0
+                return url
+            }
             try await choose(AX.templateMenuExport, for: "House", in: chooser)
             await assertEventually { asked == "House" }
         }

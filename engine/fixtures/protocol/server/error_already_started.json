@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "already_started",
+  "message": "message",
+  "protocol_version": 8
+}

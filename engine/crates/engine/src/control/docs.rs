@@ -21,7 +21,7 @@
 //! own with a slot of its own (one walk at a time), so a walk that takes its whole time budget
 //! never holds up an `open` or a `scan_recovery`.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -35,7 +35,7 @@ use openlab_audio::{CommandKind, Fade};
 use openlab_core::protocol::{
     AmbiguousMatch, ErrorBody, ErrorCode, LogKind, LogLevel, MAX_FOLDER_BYTES,
     MAX_RELINK_LIST_BYTES, OkBody, Outcome, RecoveryChoice, RecoveryEntryInfo, RelinkMatch,
-    RelinkReport, Request, RequestId, ResultData, ServerMessage, WireWarning,
+    RelinkReport, Request, RequestId, ResultData, ServerMessage, Standby, StandbyHead, WireWarning,
 };
 use openlab_core::{
     Action, CueEngine, CueListId, EngineConfig, Input, LoadError, LoadedShow, MAX_SHOW_FILE_BYTES,
@@ -241,6 +241,10 @@ pub struct DocParts {
     repairs: Vec<ValidationIssue>,
     /// ... and what it said doing so, carried out when the doc is installed.
     actions: Vec<Action>,
+    /// The list GO was on in an engine that is gone.
+    active_list: Option<CueListId>,
+    /// When that engine was last heard from (UTC ms).
+    last_heard_ms: Option<i64>,
     /// The media catalog's reading of the workspace.
     indexed: Indexed,
     /// The slice-plan checks, every audio cue walked once (no file is probed yet).
@@ -263,7 +267,7 @@ impl fmt::Debug for DocParts {
 }
 
 /// Builds a doc's parts from a workspace read (on the document worker).
-fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
+fn build_parts(loaded: Loaded, config: EngineConfig, standby: Option<Standby>) -> DocParts {
     let Loaded {
         mut workspace,
         path,
@@ -280,7 +284,9 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
     let mut model = DocModel::new(workspace, CueEngine::new(config));
     // Sample 0: nothing runs yet, so what this decides (problems, playheads) does not depend
     // on the time; the control thread hands the engine the real time from its next call on.
-    let actions = model.handle(Input::Tick, 0);
+    let mut actions = model.handle(Input::Tick, 0);
+    let standby = standby.unwrap_or_default();
+    actions.extend(stand_by(&mut model, &standby.playheads));
     let show_dir = path.as_deref().and_then(folder_of);
     let mut indexed = index_workspace(model.ws(), show_dir.as_deref());
     indexed.prepare();
@@ -295,6 +301,8 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         notices,
         repairs,
         actions,
+        active_list: standby.active_list,
+        last_heard_ms: standby.last_heard_ms,
         indexed,
         checks,
         show_mode,
@@ -303,6 +311,27 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         template,
         template_failed,
     }
+}
+
+/// Puts the lists on the cues they stood by on in an engine that is gone. A list or a cue the workspace
+/// has no more is passed over, and the list stands as in any show just opened.
+fn stand_by(model: &mut DocModel, heads: &[StandbyHead]) -> Vec<Action> {
+    if heads.is_empty() {
+        return Vec::new();
+    }
+    let index = openlab_core::CueIndex::build(model.ws());
+    // Each list once, whatever the request named how often.
+    let heads: BTreeMap<CueListId, Option<CueId>> = heads.iter().map(|h| (h.list, h.cue)).collect();
+    let mut actions = Vec::new();
+    for (list, cue) in heads {
+        let there = cue.is_none_or(|cue| index.list_of(cue) == Some(list));
+        if there && model.ws().has_playhead(list) {
+            actions.extend(model.handle(Input::SetPlayhead { list, cue }, 0));
+        }
+    }
+    // Nobody moved them now: the last of them does not take GO to its list.
+    actions.extend(model.handle(Input::Tick, 0));
+    actions
 }
 
 /// What a doc opened with [`Control::open_doc`] starts from.
@@ -316,6 +345,7 @@ pub enum DocSource {
     Open {
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
+        standby: Option<Standby>,
     },
     /// An autosave listed by `scan_recovery`, opened dirty (as `open_recovery`): bound to its show
     /// file when that is still there, else untitled.
@@ -323,6 +353,7 @@ pub enum DocSource {
         workspace_id: WorkspaceId,
         path_hash: Option<String>,
         modified_ms: Option<i64>,
+        standby: Option<Standby>,
     },
     /// A workspace in memory, never saved (tests).
     Workspace(Box<Workspace>),
@@ -411,6 +442,7 @@ enum DocJob {
         ticket: u64,
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
+        standby: Option<Standby>,
         config: EngineConfig,
         /// Filled with `path`'s key before anything is read.
         resolved: Key,
@@ -442,6 +474,7 @@ enum DocJob {
         workspace: WorkspaceId,
         path_hash: Option<String>,
         modified_ms: Option<i64>,
+        standby: Option<Standby>,
         config: EngineConfig,
         /// The held files: never bound to one of them.
         others: Holdings,
@@ -646,6 +679,10 @@ pub(super) struct Docs {
     clears: Vec<ClearRx>,
     /// Saves of docs closed while they were being written: answered when they finish.
     orphans: Vec<PendingSave>,
+    /// What this wake let go of ([`Self::discard`]).
+    discarded: Vec<Box<dyn Send>>,
+    /// Times the worker was handed any (a cost measure for tests).
+    discards_handed: u64,
     /// [`ControlConfig::fail_relink_spawn`].
     #[cfg(any(test, feature = "test-support"))]
     fail_relink_spawn: bool,
@@ -801,6 +838,8 @@ impl Docs {
             relink: None,
             clears: Vec::new(),
             orphans: Vec::new(),
+            discarded: Vec::new(),
+            discards_handed: 0,
             #[cfg(any(test, feature = "test-support"))]
             fail_relink_spawn: config.fail_relink_spawn,
         };
@@ -886,13 +925,27 @@ impl Docs {
             .map(|_| ())
     }
 
-    /// Hands a closed doc to the worker to be dropped there; dropped here if it is gone.
-    pub(super) fn discard(&self, doc: Box<dyn Send>) {
-        if let Err(crossbeam_channel::SendError(DocJob::Discard(doc))) =
-            self.jobs.send(DocJob::Discard(doc))
-        {
-            drop(doc);
+    /// Has the worker drop `gone` (a closed doc, a replaced workspace), from the end of this wake on
+    /// ([`Self::hand_over_discarded`]).
+    pub(super) fn discard(&mut self, gone: Box<dyn Send>) {
+        self.discarded.push(gone);
+    }
+
+    /// See [`Control::discards_handed`].
+    pub(super) fn discards_handed(&self) -> u64 {
+        self.discards_handed
+    }
+
+    /// Hands what the wake let go of to the worker, all at once as the wake ends: freed while the
+    /// wake still runs, thousands of strings hold the allocator against it. Dropped here if the
+    /// worker is gone.
+    pub(super) fn hand_over_discarded(&mut self) {
+        if self.discarded.is_empty() {
+            return;
         }
+        self.discards_handed += 1;
+        let gone = std::mem::take(&mut self.discarded);
+        drop(self.jobs.send(DocJob::Discard(Box::new(gone))));
     }
 }
 
@@ -923,10 +976,11 @@ fn work(
         if let Some(hook) = hook {
             (hook.0)();
         }
-        let built = |answer: DocAnswer, config: EngineConfig| match answer {
+        let built = |answer: DocAnswer, config: EngineConfig, standby: Option<Standby>| match answer
+        {
             DocAnswer::Loaded { ticket, loaded } => DocAnswer::Built {
                 ticket,
-                parts: Box::new(build_parts(*loaded, config)),
+                parts: Box::new(build_parts(*loaded, config, standby)),
             },
             answer => answer,
         };
@@ -935,6 +989,7 @@ fn work(
                 ticket,
                 path,
                 recovery,
+                standby,
                 config,
                 others,
                 resolved,
@@ -947,7 +1002,7 @@ fn work(
                         format!("{} {}", path.display(), by.why()),
                     )
                 } else {
-                    built(open(ticket, &path, recovery, dirs), config)
+                    built(open(ticket, &path, recovery, dirs), config, standby)
                 }
             }
             DocJob::Template {
@@ -956,14 +1011,18 @@ fn work(
                 id,
                 blank,
                 config,
-            } => built(new_from_template(ticket, &name, id, blank, dirs), config),
+            } => built(
+                new_from_template(ticket, &name, id, blank, dirs),
+                config,
+                None,
+            ),
             DocJob::Build {
                 ticket,
                 loaded,
                 config,
             } => DocAnswer::Built {
                 ticket,
-                parts: Box::new(build_parts(*loaded, config)),
+                parts: Box::new(build_parts(*loaded, config, None)),
             },
             DocJob::Discard(_) => continue,
             DocJob::OpenRecovery {
@@ -971,6 +1030,7 @@ fn work(
                 workspace,
                 path_hash,
                 modified_ms,
+                standby,
                 config,
                 others,
                 resolved,
@@ -984,6 +1044,7 @@ fn work(
                     dirs,
                 ),
                 config,
+                standby,
             ),
             DocJob::Scan { ticket } => scan(ticket, dirs),
             DocJob::InspectQlab { ticket, path } => qlab::inspect(ticket, &path),
@@ -992,7 +1053,7 @@ fn work(
                 path,
                 choices,
                 config,
-            } => built(qlab::import(ticket, &path, &choices), config),
+            } => built(qlab::import(ticket, &path, &choices), config, None),
             DocJob::DiscardRecovery {
                 ticket,
                 workspace,
@@ -1570,7 +1631,7 @@ fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Option<Com
             return (!is_absolute(new.as_str()) && new != *media).then_some(new);
         }
         let file = media_path(media, old_dir)?;
-        let new: MediaRef = portable_ref(file.to_str()?, Some(new_dir), PathStyle::host());
+        let new = openlab_core::rebased_ref(file.to_str()?, Some(new_dir), PathStyle::host());
         let changed = new != *media;
         respelled |= changed;
         changed.then_some(new)
@@ -2428,7 +2489,7 @@ impl Control {
         };
         // Here, not on the worker: a blank workspace is nothing to build.
         let why = "it did not answer in time";
-        let parts = build_parts(Loaded::blank_instead(*blank, &name, why), config);
+        let parts = build_parts(Loaded::blank_instead(*blank, &name, why), config, None);
         self.install_new(parts, id, &to);
     }
 }
@@ -2656,7 +2717,8 @@ impl Engine {
     }
 
     /// The cue engine settings for doc `doc`: the loop's rate and block, and a seed of its own
-    /// (the first doc's is the configured seed, so a one-doc run is as before).
+    /// (the first doc's is the configured seed, so a one-doc run is as before). Its playhead
+    /// changes are numbered from the time now in milliseconds, which no engine before it reached.
     pub(super) fn engine_config(
         &self,
         doc: DocId,
@@ -2666,6 +2728,7 @@ impl Engine {
             self.block,
             self.config.seed.wrapping_add(doc.0),
         )
+        .map(|c| c.with_heads_from(u64::try_from(self.config.clock.now_ms()).unwrap_or(0)))
     }
 
     /// A new workspace (WS-02) with fresh ids and a passcode from the OS (from the clock, with a
@@ -2754,7 +2817,11 @@ impl Control {
             }
         };
         let job = match source {
-            DocSource::Open { path, recovery } => {
+            DocSource::Open {
+                path,
+                recovery,
+                standby,
+            } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
                 if let Some(pending) = &mut self.eng.docs.pending {
                     pending.path = Some(path.clone());
@@ -2770,6 +2837,7 @@ impl Control {
                     ticket,
                     path,
                     recovery,
+                    standby,
                     config,
                     others,
                     resolved,
@@ -2779,6 +2847,7 @@ impl Control {
                 workspace_id,
                 path_hash,
                 modified_ms,
+                standby,
             } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
                 // It may bind to any show file, known only once the autosave is read: held with
@@ -2794,6 +2863,7 @@ impl Control {
                     workspace: workspace_id,
                     path_hash,
                     modified_ms,
+                    standby,
                     config,
                     others,
                 }
@@ -3225,6 +3295,8 @@ impl Control {
             notices,
             repairs,
             actions,
+            active_list,
+            last_heard_ms,
             indexed,
             checks,
             show_mode,
@@ -3265,6 +3337,9 @@ impl Control {
         let mut doc = Doc::new(&self.eng, doc_id, model, weight, path, media);
         doc.checks = checks;
         doc.show_mode = show_mode;
+        // Passed over if it is gone or a cart, as whenever it is read.
+        doc.active_list = active_list.or(doc.active_list);
+        doc.wall_clock_watched = last_heard_ms.map(|ms| ms.div_euclid(1000));
         doc.file.show_key = show_key;
         doc.file.notices = notices;
         doc.file.restored_from = restored_from;

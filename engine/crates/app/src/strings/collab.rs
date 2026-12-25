@@ -3,15 +3,16 @@
 //! The words of working on one show from several computers: the Connect to Show window, the
 //! Collaboration page, and a window on another computer's show.
 
-use openlab_core::CollabCode;
 use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState};
+use openlab_core::{CollabCode, FindState, FoundShow};
 
 // Connect to Show
 pub const CONNECT_TITLE: &str = "Connect to Show";
 pub const CONNECT_MENU: &str = "Connect to Show\u{2026}";
 pub const LAUNCHER_DETAIL: &str = "Join one on another computer";
 pub const CONNECT_BLOCKED: &str = "Connecting waits until no show here is in Show Mode.";
-pub const LEAD: &str = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Type the address and the code it shows.";
+pub const LEAD: &str = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Choose its show or type its address, then the code it shows.";
+pub const FOUND: &str = "Shows on this network";
 pub const ADDRESS: &str = "Address:";
 pub const ADDRESS_HINT: &str = "192.168.1.20";
 pub const CODE: &str = "Code:";
@@ -25,8 +26,54 @@ pub const RECENT: &str = "Joined before";
 pub const RECENT_NONE: &str = "No computers yet";
 pub const FORGET_HOST: &str = "Forget Computer";
 
+/// In the place of the shows found, while there are none.
+pub fn finding(state: FindState) -> &'static str {
+    match state {
+        FindState::Looking => "Looking for shows\u{2026}",
+        FindState::NothingFound => {
+            "No shows found. On the show computer, check that other computers may join and that it is on the same network as this one. Windows\u{2019} firewall must let openLab use the network, on both. A show that is not listed can still be joined by its address."
+        }
+        FindState::NoNetwork => "This computer is not on a network.",
+        FindState::Unavailable => "This computer cannot look for shows now. Type the address.",
+    }
+}
+
+/// Under a found show's name: where it is.
+pub fn found_detail(show: &FoundShow) -> String {
+    format!("{}, {}", show.computer, show.address)
+}
+
+/// What it says of itself that matters for joining it. Nothing is checked before the link is.
+pub fn found_note(show: &FoundShow) -> Option<&'static str> {
+    if show.other_version {
+        Some("Another openLab version")
+    } else if show.known {
+        Some("Seems joined before")
+    } else {
+        None
+    }
+}
+
+/// A found show's row, as a screen reader names it.
+pub fn found_spoken(show: &FoundShow) -> String {
+    let mut spoken = format!("{}, {}", show.name, found_detail(show));
+    if let Some(note) = found_note(show) {
+        spoken = format!("{spoken}, {note}");
+    }
+    spoken
+}
+
 pub fn connecting(address: &str) -> String {
     format!("Connecting to {address}\u{2026}")
+}
+
+pub const GIVE_UP: &str = "Cancel";
+
+/// While the operator of `host` is asked whether to let this computer in.
+pub fn waiting(host: &str) -> String {
+    format!(
+        "{host} has been asked to let this computer in. Waiting for somebody there to answer\u{2026}"
+    )
 }
 
 /// Why the computer at `address` could not be joined.
@@ -52,9 +99,14 @@ pub fn join_refused(body: &ErrorBody, address: &str) -> Option<String> {
 }
 
 // A window on another computer's show
-pub const FILES: &str = "Files can only be chosen on the show computer.";
-pub const FILE_MISSING: &str = "Missing. Choose it on the show computer.";
-pub const FILE_UNSUPPORTED: &str = "Unplayable. Change it on the show computer.";
+pub const DROPPED: &str =
+    "Not added: files dropped here are on this computer, not in the show\u{2019}s folder.";
+pub const CLEAR_OUTSIDE: &str =
+    "This file is outside the show\u{2019}s folder, so it could not be chosen again from here.";
+pub const FILE_MISSING: &str = "Missing on the show computer.";
+pub const FILE_UNSUPPORTED: &str = "Unplayable on the show computer.";
+pub const NOT_KNOWN: &str =
+    "Not done: what you pressed before was still on its way. See what stands by and press again.";
 pub const HOTKEY: &str = "Cue hotkeys of this show work on the show computer only.";
 pub const NEVER_SAVED: &str =
     "Not saved: this show has no file yet. Save it on the show computer first.";
@@ -62,14 +114,18 @@ pub const PASTE_FILES: &str =
     "These cues have files on another computer, so they cannot be pasted into this show.";
 const LINK_DOWN: &str = "Not connected";
 
+/// In the View menu of such a window, and after the rights in its footer while it is on.
+pub const FOLLOW: &str = "Playhead Follows My Selection";
+pub const FOLLOWING: &str = ", playhead follows your selection";
+
+/// Who else has a cue selected, over its dots.
+pub fn selected_by(names: &[&str]) -> String {
+    format!("Selected by {}", names.join(", "))
+}
+
 /// The workspace's name in titles.
 pub fn on_host(name: &str, host: &str) -> String {
     format!("{name} (on {host})")
-}
-
-/// In a preview, for a picture that is only on the show computer.
-pub fn preview(file: &str) -> String {
-    format!("{file}: the picture is seen on the show computer")
 }
 
 /// The strip over the window: whose show it is, and how the link is.
@@ -104,6 +160,35 @@ pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str 
     }
 }
 
+/// Under the settings of a show on another computer: what of the page is that computer's.
+pub const SETTINGS_PAGE_THEIRS: &str =
+    "This page is about the show computer itself. It is changed there.";
+pub const SETTINGS_DISK_THEIRS: &str = "Autosave, backups and copying files are about the show computer\u{2019}s disk and are set there.";
+pub const SETTINGS_CAPTURE_THEIRS: &str =
+    "Capture works only on the show computer. What you type here counts.";
+pub const SETTINGS_DEVICES_THEIRS: &str =
+    "The devices are the show computer\u{2019}s and are chosen there.";
+pub const SETTINGS_DISPLAYS_THEIRS: &str =
+    "The displays, monitors, guides and grids are the show computer\u{2019}s and are chosen there.";
+
+/// Why none of a show's settings can be changed from here.
+pub fn settings_locked(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::HostUnreachable => {
+            "There is no connection to the show computer. These settings are as last seen."
+        }
+        ErrorCode::ShowModeViewOnly => {
+            "The show computer is in Show Mode, so other computers can only read its settings."
+        }
+        _ => "This computer can only read these settings. Have Edit ticked on the show computer.",
+    }
+}
+
+/// What `code` says when nothing else is known of it.
+pub fn refused_for(code: ErrorCode) -> String {
+    refused(&ErrorBody::new(code, String::new())).unwrap_or_default()
+}
+
 /// Why the show computer, or the link to it, refused; `None`: some other error.
 pub fn refused(body: &ErrorBody) -> Option<String> {
     let text = match body.code {
@@ -120,6 +205,12 @@ pub fn refused(body: &ErrorBody) -> Option<String> {
         ErrorCode::ShowModeViewOnly => {
             "Not done: the show computer is in Show Mode, and other computers only watch."
         }
+        ErrorCode::AlreadyStarted => {
+            "Not started again: somebody else had just pressed GO for that cue."
+        }
+        ErrorCode::GoOutdated => {
+            "Not started: the list changed as you pressed GO. See what stands by and press it again."
+        }
         ErrorCode::TooLate => "Not started: it reached the show computer too late.",
         ErrorCode::FileOutsideShow => {
             "Not changed: a file has to be in the show\u{2019}s own folder on the show computer."
@@ -131,6 +222,13 @@ pub fn refused(body: &ErrorBody) -> Option<String> {
         ErrorCode::CodeNeeded => {
             "Type the code the show computer shows. It is needed the first time, and again after this computer was forgotten there."
         }
+        ErrorCode::NotLetIn => {
+            "The show computer did not let this computer in. To ask again, type the new code it shows."
+        }
+        ErrorCode::NobodyAnswered => {
+            "Nobody at the show computer answered, so this computer was not let in. To ask again, type the new code it shows."
+        }
+        ErrorCode::Cancelled => "Joining was given up.",
         ErrorCode::JoinLocked => "Too many wrong codes. Wait half a minute, then try again.",
         ErrorCode::HostChanged => {
             "Another computer than before answers at that address. If that is right, type the code it shows."
@@ -174,6 +272,56 @@ pub fn ended(show: &str, host: &str, reason: RemoteEnd) -> (String, String) {
     )
 }
 
+// Choosing a file from the show folder
+pub const FILES_NO_FOLDER: &str = "This show was never saved, so it has no folder to choose files from. Save it on the show computer first.";
+pub const FILES_SEARCH: &str = "Search the files";
+pub const FILES_COLUMNS: [&str; 3] = ["Name", "Folder", "Length"];
+pub const FILES_CHOOSE: &str = "Choose";
+pub const FILES_READING: &str = "Reading the show\u{2019}s folder\u{2026}";
+pub const FILES_CHOOSING: &str = "Setting the file\u{2026}";
+pub const FILES_NONE_AUDIO: &str = "The show\u{2019}s folder has no sound files.";
+pub const FILES_NONE_VIDEO: &str = "The show\u{2019}s folder has no movies or pictures.";
+pub const FILES_NONE_YET: &str = "The search was cut short before it found a file for this cue.";
+pub const FILES_NO_MATCH: &str = "No file or folder has that in its name.";
+pub const FILES_UNREADABLE: &str =
+    "The show\u{2019}s folder could not be read. Check its disk on the show computer.";
+
+/// `cue`: its number and name.
+pub fn files_title(cue: &str) -> String {
+    format!("Choose a File \u{2014} {cue}")
+}
+
+pub fn files_intro(host: &str) -> String {
+    format!("Files in the show\u{2019}s folder on {host}")
+}
+
+pub fn files_count(count: usize) -> String {
+    match count {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    }
+}
+
+/// `count`: the files found before the search ended.
+pub fn files_cut(count: usize) -> String {
+    if count == 0 {
+        return "The show\u{2019}s folder is too large to search whole. Move the file to the top of that folder and choose again, or choose it on the show computer.".to_owned();
+    }
+    format!(
+        "The first {count} files: the show\u{2019}s folder has more than can be listed here. Choose any other on the show computer."
+    )
+}
+
+/// Why a file chosen from the list did not become the cue's.
+pub fn file_not_chosen(failure: &crate::client::Failure) -> String {
+    match failure.code() {
+        Some(ErrorCode::FileOutsideShow) => {
+            "Not changed: that file is no longer in the show\u{2019}s folder.".to_owned()
+        }
+        _ => super::failure(failure),
+    }
+}
+
 // A delete nobody could undo
 pub const DELETE_FINAL: &str = "Another computer can edit this show now, so this cannot be undone.";
 pub const DELETE_LIST_FINAL: &str = "The list and all its cues will be deleted. Another computer can edit this show now, so this cannot be undone.";
@@ -188,7 +336,9 @@ pub fn delete_title(cues: usize) -> String {
 // The Collaboration page
 pub const PAGE: &str = "Collaboration";
 pub const SHARE: &str = "Let other computers join this show";
-pub const SHARE_NOTE: &str = "Off until it is ticked here, and kept on this computer, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
+pub const SHARE_NOTE: &str = "Off until it is ticked. The tick stays on the computer that shares the show, not in the show itself. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
+pub const ASK_FIRST: &str = "Ask me before a new computer joins";
+pub const ASK_NOTE: &str = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
 pub const PAGE_ADDRESS: &str = "Address to type there:";
 pub const PAGE_CODE: &str = "Code:";
 pub const COMPUTERS: &str = "Computers";
@@ -207,6 +357,45 @@ pub const FORGET: &str = "Forget";
 pub const FORGET_TIP: &str = "Lets the computer go. It needs a new code to come back.";
 pub const UNSUPPORTED: &str =
     "Sharing is not available until openLab has been closed and opened again.";
+
+// A new computer asks to join
+pub const TURN_AWAY: &str = "Turn Away";
+pub const LET_VIEW: &str = "Let In to View";
+pub const LET_EDIT: &str = "View and Edit";
+pub const LET_CONTROL: &str = "Edit and Control";
+
+/// Who asks: a computer's name and address, and how many `more` wait behind it.
+pub fn asks(name: &str, address: &str, more: usize) -> String {
+    format!("{name} ({address}) asks to join{}", waiting_too(more))
+}
+
+/// The same with no address, where there is no room for it.
+pub fn asks_short(name: &str, more: usize) -> String {
+    format!("{name} asks to join{}", waiting_too(more))
+}
+
+fn waiting_too(more: usize) -> String {
+    match more {
+        0 => String::new(),
+        n => format!(", {n} more waiting"),
+    }
+}
+
+pub fn asks_tip(asks: &str) -> String {
+    format!(
+        "{asks}\nIt typed the code of this computer. The show goes on whatever is answered here. Without an answer it is not let in, and stops asking after five minutes."
+    )
+}
+
+/// What a button that answers it does.
+pub fn answer_tip(title: &str) -> &'static str {
+    match title {
+        TURN_AWAY => "It is not let in, and needs a new code to ask again.",
+        LET_VIEW => "It may watch the show, and change cue notes and flags.",
+        LET_EDIT => "It may also change, add and delete cues, and save the show.",
+        _ => "It may also start, pause and stop cues and move the playhead.",
+    }
+}
 
 /// Why nobody can join, and what to do about it. `why`: the engine's words, which name the port
 /// when it cannot be had.

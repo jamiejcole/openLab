@@ -291,10 +291,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func movePlayheadNext(_ sender: Any?) { appController.movePlayheadAdjacent(by: 1) }
     @MainActor @objc func movePlayheadPrevious(_ sender: Any?) { appController.movePlayheadAdjacent(by: -1) }
     @MainActor @objc func movePlayheadNextSequence(_ sender: Any?) {
-        appController.frontController?.keyList.movePlayheadBySequence(1)
+        appController.movePlayheadBySequence(1)
     }
     @MainActor @objc func movePlayheadPreviousSequence(_ sender: Any?) {
-        appController.frontController?.keyList.movePlayheadBySequence(-1)
+        appController.movePlayheadBySequence(-1)
     }
     @MainActor @objc func toggleSidebarTab(_ sender: Any?) { appController.frontController?.toggleSidebarTab() }
     @MainActor @objc func toggleWorkspaceFullScreen(_ sender: Any?) {
@@ -387,6 +387,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         store.setAlwaysAudition(!store.alwaysAudition)
     }
 
+    /// In a window on another computer's show: the playhead follows the selection. Nothing moves until a cue is
+    /// chosen, or the playhead goes on.
+    @MainActor @objc func toggleFollowSelection(_ sender: Any?) {
+        guard let store = appController.frontController?.store, store.isRemote,
+            !store.refuses(store.controlRefusal)
+        else { return }
+        store.setFollowsHere(!store.followsHere)
+    }
+
     @MainActor @objc func findMissingFiles(_ sender: Any?) {
         guard let store = appController.frontController?.store else { return }
         Task { await appController.findMissingFiles(on: store) }
@@ -475,6 +484,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let front = appController.frontController else { return false }
             item.state = front.keyList.highlightRelated ? .on : .off
             return !front.isShowMode
+        case #selector(toggleFollowSelection(_:))?:
+            // In a show of ours it is the show's own setting.
+            let store = appController.frontController?.store
+            item.isHidden = store?.isRemote != true
+            item.state = store?.followsHere == true ? .on : .off
+            return store?.isRemote == true && store?.controlRefusal == nil
         case #selector(shuffleGroupOrder(_:))?:
             // Shown for a Playlist group only; a group of fewer than two cues has no order to change.
             let group = appController.frontController?.keyList.selectedPlaylist
@@ -570,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.title =
                 kind.map { String(format: loc("menu.tools.editTemplate"), loc($0.titleKey)) }
                 ?? loc("menu.tools.editTemplate.none")
-            return canEditFront && kind != nil && !frontIsRemote
+            return canEditFront && kind != nil
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:
             // Off in Show Mode, as in QLab.

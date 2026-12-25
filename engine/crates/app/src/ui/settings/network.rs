@@ -233,6 +233,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     // The interface is a pop-up, as the Mac's (WorkspaceSettingsWindowController+Network.swift
     // and NetworkInterfaces.swift:48).
     let mut cell = super::part(ui, *interface_at, clip);
+    super::off_elsewhere(&mut cell, view);
+    let enabled = cell.is_enabled();
     let choices = interface_choices(
         patch.interface.as_deref(),
         view.win.settings.adapters.as_deref(),
@@ -265,7 +267,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     }
     let said = words::row_field(words::COL_INTERFACE, at);
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
+        let mut info = WidgetInfo::labeled(Role::ComboBox, enabled, &said);
         info.current_text_value = Some(shown.clone());
         info
     });

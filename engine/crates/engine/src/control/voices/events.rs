@@ -445,6 +445,18 @@ impl Voices {
             .unwrap_or(0);
     }
 
+    /// The sample the sound of paused run `run` is held on; none if it is not held by the mixer
+    /// (no voice, or one still waiting to start).
+    pub fn held_on(&self, run: RunId) -> Option<SampleTime> {
+        let id = self.by_run.get(&run)?;
+        self.recs.get(id)?.paused_at
+    }
+
+    /// See [`Self::hold_together`].
+    pub fn hold(&self) -> SampleTime {
+        self.hold
+    }
+
     /// The voice that sounds for record `id`: the one it waits to take over from, or its own.
     pub(super) fn sounding_for(&self, id: VoiceId) -> VoiceId {
         (self.recs.get(&id))

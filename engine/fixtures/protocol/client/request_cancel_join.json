@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 108,
+  "request": {
+    "type": "cancel_join",
+    "join": 7
+  }
+}

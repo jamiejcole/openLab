@@ -36,7 +36,6 @@ const LEAST_TOOL: f32 = 16.0;
 const HELP: f32 = 24.0;
 const TOOL_ON: egui::Color32 = egui::Color32::from_rgb(22, 124, 226);
 const TOOL_OFF: egui::Color32 = egui::Color32::from_rgb(51, 51, 51);
-/// A field's height.
 /// Each step of the zoom buttons.
 const ZOOM: f64 = 1.25;
 
@@ -302,7 +301,8 @@ fn settings(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, column: Rect) 
                         ticks(ui, view, chosen);
                     });
                 }
-                settings_foot(ui, view, &ids, foot.with_min_y(foot.bottom() - FOOT));
+                let row = foot.with_min_y(foot.bottom() - FOOT);
+                settings_foot(ui, view, &ids, row, network);
                 // Clear of the column's foot.
                 let whole = Rect::from_min_max(top, foot.max + vec2(0.0, 10.0));
                 ui.expand_to_include_rect(whole);
@@ -329,11 +329,15 @@ fn ids(chosen: Chosen<'_>) -> Vec<CueId> {
 /// The foot's glyphs.
 const FOOT: f32 = 15.0;
 
-fn settings_foot(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], foot: Rect) {
+fn settings_foot(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], foot: Rect, network: bool) {
     let at = |x: f32| Rect::from_min_size(pos2(x, foot.top()), vec2(FOOT, FOOT));
-    // As the Mac's Network cue: the reset at the left, the zoom at the right.
-    let further = at(foot.right() - FOOT);
-    let out = at(further.left() - 4.0 - FOOT);
+    // A Network cue's reset is at the left and its zoom at the right; a Fade's the other way.
+    let (reset, out) = if network {
+        (foot.left(), foot.right() - 2.0 * FOOT - 4.0)
+    } else {
+        (foot.right() - FOOT, foot.left())
+    };
+    let (reset, out, further) = (at(reset), at(out), at(out + FOOT + 4.0));
     let mut button = |rect, icon, name| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             glyph(ui, icon, name).clicked()
@@ -346,7 +350,7 @@ fn settings_foot(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], foot: Rect) {
     if button(further, Icon::More, strings::PATH_ZOOM_IN) {
         view.win.inspector.path.canvas.zoom_by(ZOOM);
     }
-    if button(at(foot.left()), Icon::Reset, strings::PATH_RESET) {
+    if button(reset, Icon::Reset, strings::PATH_RESET) {
         view.win.inspector.path.canvas.choose(Vec::new());
         edit(view, ids, None, |p| p.points.clear());
     }

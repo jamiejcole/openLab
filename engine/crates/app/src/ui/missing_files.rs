@@ -205,12 +205,12 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
 }
 
 /// Room round the window's parts and between them, the table's row, and its first two columns.
-const INSET: f32 = 16.0;
-const GAP: f32 = 10.0;
-const ROW: f32 = 24.0;
+pub(super) const INSET: f32 = 16.0;
+pub(super) const GAP: f32 = 10.0;
+pub(super) const ROW: f32 = 24.0;
 const USE_WIDTH: f32 = 36.0;
 const CUE_WIDTH: f32 = 170.0;
-const BUTTON: f32 = 90.0;
+pub(super) const BUTTON: f32 = 90.0;
 
 /// The window as the macOS app's: what to do, Choose Folder and the folder searched, the table of
 /// what was found (Use, Used by, File found), a line saying how the search went, then Close and
@@ -281,45 +281,16 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         pos2(area.right(), table_bottom.max(ui.cursor().top() + 60.0)),
     );
     ui.allocate_rect(table, Sense::hover());
-    let painter = ui.painter().clone();
-    painter.rect_filled(table, 0, look.row);
-    let inner = table.shrink(1.0);
-    let found_width = (inner.width()
-        - controls::TABLE_LEAD
-        - USE_WIDTH
-        - CUE_WIDTH
-        - 2.0 * controls::CELL_SPACING
-        - 4.0)
-        .max(80.0);
-    let columns = controls::table_columns(inner.left(), &[USE_WIDTH, CUE_WIDTH, found_width]);
+    let (columns, body) = table_ground(
+        ui.painter(),
+        table,
+        &strings::MISSING_COLUMNS,
+        &look,
+        |room| vec![USE_WIDTH, CUE_WIDTH, room - USE_WIDTH - CUE_WIDTH],
+    );
     let &[use_column, cue_column, found_column] = columns.as_slice() else {
         return false;
     };
-    let header = Rect::from_min_size(inner.min, vec2(inner.width(), controls::HEADER_HEIGHT));
-    painter.rect_filled(header, 0, look.bar);
-    for (i, (column, title)) in columns.iter().zip(strings::MISSING_COLUMNS).enumerate() {
-        controls::header_cell(&painter, header.top(), *column, title, &look, i == 2);
-    }
-    painter.line_segment(
-        [
-            pos2(header.left(), header.bottom() - 0.5),
-            pos2(header.right(), header.bottom() - 0.5),
-        ],
-        egui::Stroke::new(1.0, look.line),
-    );
-    let body = Rect::from_min_max(pos2(inner.left(), header.bottom()), inner.max);
-    // The empty table is banded to its foot, as AppKit's.
-    let mut band = 0;
-    let mut y = body.top();
-    while y < body.bottom() {
-        let rect = Rect::from_min_max(
-            pos2(body.left(), y),
-            pos2(body.right(), (y + ROW).min(body.bottom())),
-        );
-        painter.rect_filled(rect, 0, controls::row_fill(&look, band, false, true));
-        band += 1;
-        y += ROW;
-    }
     let mut rows = ui.new_child(UiBuilder::new().max_rect(body));
     rows.set_clip_rect(body.intersect(rows.clip_rect()));
     ScrollArea::vertical()
@@ -399,7 +370,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
                 }
             }
         });
-    painter.rect_stroke(
+    ui.painter().rect_stroke(
         table,
         0,
         egui::Stroke::new(1.0, look.line),
@@ -459,8 +430,51 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
     closed
 }
 
+/// An empty table in `table`: its header with `titles` over the columns `widths` gives for the
+/// room they share, and its bands to its foot, as AppKit's. Gives each column's left and right,
+/// and the part under the header.
+pub(super) fn table_ground(
+    painter: &egui::Painter,
+    table: Rect,
+    titles: &[&str],
+    look: &super::theme::Look,
+    widths: impl FnOnce(f32) -> Vec<f32>,
+) -> (Vec<(f32, f32)>, Rect) {
+    painter.rect_filled(table, 0, look.row);
+    let inner = table.shrink(1.0);
+    let last = titles.len().saturating_sub(1);
+    let between = controls::TABLE_LEAD + last as f32 * controls::CELL_SPACING + 4.0;
+    let widths = widths(inner.width() - between);
+    let columns = controls::table_columns(inner.left(), &widths);
+    let header = Rect::from_min_size(inner.min, vec2(inner.width(), controls::HEADER_HEIGHT));
+    painter.rect_filled(header, 0, look.bar);
+    for (i, (column, title)) in columns.iter().zip(titles).enumerate() {
+        controls::header_cell(painter, header.top(), *column, title, look, i == last);
+    }
+    painter.line_segment(
+        [
+            pos2(header.left(), header.bottom() - 0.5),
+            pos2(header.right(), header.bottom() - 0.5),
+        ],
+        egui::Stroke::new(1.0, look.line),
+    );
+    let body = Rect::from_min_max(pos2(inner.left(), header.bottom()), inner.max);
+    let mut band = 0;
+    let mut y = body.top();
+    while y < body.bottom() {
+        let rect = Rect::from_min_max(
+            pos2(body.left(), y),
+            pos2(body.right(), (y + ROW).min(body.bottom())),
+        );
+        painter.rect_filled(rect, 0, controls::row_fill(look, band, false, true));
+        band += 1;
+        y += ROW;
+    }
+    (columns, body)
+}
+
 /// A cell's words, cut to its column, on the row's text line; resting on them shows `tip`.
-fn cell_text(
+pub(super) fn cell_text(
     ui: &Ui,
     row: Rect,
     (left, right): (f32, f32),

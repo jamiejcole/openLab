@@ -22,6 +22,12 @@ enum SessionEvent: Equatable, Sendable {
     case remoteShowEnded(doc: ModelID, show: String, host: String, reason: RemoteLink.End)
 }
 
+/// What `find_shows` answered: the shows announced on the network by now, and how the search goes.
+struct FoundShows: Equatable, Sendable {
+    var shows: [FoundShow] = []
+    var state = ShowFindState.looking
+}
+
 /// What `join_show` answered: the show, or the shows to choose one of (the code is used by then).
 enum JoinAnswer: Equatable, Sendable {
     case joined(ModelID)
@@ -64,6 +70,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     let events = PassthroughSubject<SessionEvent, Never>()
 
     let appClient: EngineClient
+    /// The id of the last `joinShow`.
+    private var joinRequest: UInt64?
     /// What the operator fires, in every workspace of this Mac and in all of them at once, in the order pressed.
     private let line = PressLine()
     /// The starts and Escs whose order in the engine is not known yet.
@@ -135,8 +143,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     func open(path: String, recovery: RecoveryChoice? = nil) async -> Result<ModelID, EngineError> {
+        // One whose window waits for this engine opens with its lists where they stood.
+        let standby = detached.first { $0.info.path == path }?.store.standbyBefore
         let result = await opened(
-            docRequest(.open(path: path, recovery: recovery)), path: path)
+            docRequest(.open(path: path, recovery: recovery, standby: standby)), path: path)
         if case .success(let doc) = result, let ms = offeredAutosaves[path] {
             if recovery == .restore { cover(doc) { $0.loadOwn(modifiedMs: ms) } }
             if recovery == .ignore { cover(doc) { $0.turnDown(modifiedMs: ms) } }
@@ -216,11 +226,13 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
 
     /// Joins a show another computer shares (NET-06). `code`: only the first time. Not in the row of the
     /// document requests: a computer that does not answer takes a while, and must hold up no open.
-    func joinShow(address: String, code: String? = nil, workspace: ModelID? = nil) async
+    /// `found`: the tag of the entry of `findShows` it was chosen by.
+    func joinShow(address: String, code: String? = nil, workspace: ModelID? = nil, found: String? = nil) async
         -> Result<JoinAnswer, EngineError>
     {
-        let result = await appClient.send {
-            .request(id: $0, .joinShow(address: address, code: code, workspace: workspace))
+        let result = await appClient.send { id in
+            joinRequest = id
+            return .request(id: id, .joinShow(address: address, code: code, workspace: workspace, found: found))
         }
         switch result {
         case .success(let ok):
@@ -238,12 +250,28 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// Gives up the last `joinShow`: the show computer's operator is asked no more, and it is answered so.
+    func cancelJoin() async {
+        guard let join = joinRequest else { return }
+        _ = await appClient.send { .request(id: $0, .cancelJoin(join: join)) }
+    }
+
     /// The computers whose shows this one has joined, the latest first.
     func listHosts() async -> Result<[CollabHost], EngineError> {
         switch await appClient.send({ .request(id: $0, .listHosts) }) {
         case .success(let ok):
             if case .hosts(let hosts)? = ok.data { return .success(hosts) }
             return .success([])
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    /// The shows found on the local network by now; the engine looks for them while this is asked.
+    func findShows() async -> Result<FoundShows, EngineError> {
+        switch await appClient.send({ .request(id: $0, .findShows) }) {
+        case .success(let ok):
+            if case .foundShows(let shows, let state)? = ok.data { return .success(.init(shows: shows, state: state)) }
+            return .success(.init(shows: [], state: .unavailable))
         case .failure(let e): return .failure(e)
         }
     }
@@ -344,7 +372,11 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             let here = starts.filter { $0.client == ObjectIdentifier(client) }
             guard !here.isEmpty else { continue }
             let everywhere = here.contains(where: \.isHotkey)
-            sendAgain(on: client) { everywhere ? .panic(id: $0) : .transport(id: $0, .panic) }
+            if everywhere {
+                sendAgain { answered in client.sendNow({ .panic(id: $0) }, completion: answered) }
+            } else if let store = stores.values.first(where: { $0.client === client }) {
+                sendAgain(store.panicAgain)
+            }
         }
         presses.sentAgain(to: Array(stores.keys))
     }
@@ -416,21 +448,20 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// The panic again in each of these workspaces, behind the start that was carried out after it.
     private func stopOvertaken(_ docs: [ModelID]) {
         for doc in docs {
-            if let client = stores[doc]?.client { sendAgain(on: client) { .transport(id: $0, .panic) } }
+            if let store = stores[doc] { sendAgain(store.panicAgain) }
         }
     }
 
-    private func sendAgain(on client: EngineClient, _ make: (UInt64) -> ClientMessage) {
+    /// `send`: sends the panic, and gives what it is given the answer.
+    private func sendAgain(_ send: @MainActor (@escaping @MainActor (Result<OkBody, EngineError>) -> Void) -> Void) {
         panicsAgain += 1
-        client.sendNow(
-            make,
-            completion: { [weak self] result in
-                self?.panicsAgain -= 1
-                if case .failure(let error) = result {
-                    engineLog.error("a panic behind an overtaken start failed: \("\(error)", privacy: .public)")
-                }
-                self?.settle()
-            })
+        send { [weak self] result in
+            self?.panicsAgain -= 1
+            if case .failure(let error) = result {
+                engineLog.error("a panic behind an overtaken start failed: \("\(error)", privacy: .public)")
+            }
+            self?.settle()
+        }
     }
 
     /// Lets what was pressed after an Esc go, once it is known what that Esc stopped.
@@ -462,13 +493,35 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         key: String, modifiers: HotkeyModifiers, up: Bool, now: Bool = false,
         answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void
     ) {
+        hotkeysPressed += 1
+        let nr = hotkeysPressed
+        // Counted from the press: a GO pressed after it is for what it leaves standing by.
+        for (_, store) in orderedStores where !store.isRemote { store.hotkeyAsked(nr) }
         line.add(in: nil) { [weak self] goes in
-            guard goes else { return }
-            self?.pressClient.sendNow(
-                { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) }, completion: answered)
+            guard let self else { return }
+            guard goes else { return hotkeyAnswered(nr, []) }
+            let client = pressClient
+            client.sendNow(
+                { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) },
+                completion: { [weak self] result in
+                    var docs: [DocSeq] = []
+                    if case .success(let ok) = result, case .acted(let acted)? = ok.data { docs = acted }
+                    self?.hotkeyAnswered(nr, docs)
+                    answered(result)
+                })
         }
         if now { line.sendWaiting() }
     }
+
+    /// What a cue hotkey did in each workspace here is in that one's runtime message of the number told.
+    private func hotkeyAnswered(_ nr: Int, _ docs: [DocSeq]) {
+        for (doc, store) in orderedStores {
+            store.headAnswered(.hotkey(nr), seq: docs.first { $0.doc == doc }?.seq)
+        }
+    }
+
+    /// The cue hotkeys pressed so far.
+    private var hotkeysPressed = 0
 
     /// Set once `shutdown` began: the engine's end that follows is not a crash.
     private(set) var isShuttingDown = false
@@ -703,6 +756,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         cancelReattach()
         for (doc, store) in orderedStores {
             store.client.stop()
+            store.keepStandby()
             store.clearRuntime()
             store.loseLink()
             detached.append((info(of: store, doc: doc), store))
@@ -779,7 +833,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         var recovery: [RecoveryEntryInfo]?
         while let next = detached.first(where: { !$0.store.isRemote }), !Task.isCancelled {
             let outcome = await rebind(
-                next.info, turnedDown: next.store.autosaveCover.turnedDown, recovery: &recovery)
+                next.info, turnedDown: next.store.autosaveCover.turnedDown, standby: next.store.standbyBefore,
+                recovery: &recovery)
             // Shows of other computers may have come back meanwhile, so its place may have changed.
             guard !Task.isCancelled, let at = detached.firstIndex(where: { $0.store === next.store }) else { return }
             switch outcome {
@@ -880,13 +935,13 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     private func rebind(
-        _ info: WorkspaceInfo, turnedDown: Set<Int64>, recovery: inout [RecoveryEntryInfo]?
+        _ info: WorkspaceInfo, turnedDown: Set<Int64>, standby: Standby?, recovery: inout [RecoveryEntryInfo]?
     ) async -> Rebind {
         if let path = info.path {
             // With no autosave newer than the file, a window with unsaved changes loses them.
             var source: Source = info.dirty ? .fileEditsLost : .file
             var cover = AutosaveCover()
-            var result = await docRequest(.open(path: path, recovery: nil))
+            var result = await docRequest(.open(path: path, recovery: nil, standby: standby))
             if case .success(let ok) = result, case .recoveryOffer(_, _, let modified)? = ok.data {
                 // An autosave newer than the file: the window showed it if it had unsaved changes
                 // (the engine stopped before they were saved), unless the operator turned that very
@@ -899,7 +954,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
                 } else {
                     cover.turnDown(modifiedMs: modified)
                 }
-                result = await docRequest(.open(path: path, recovery: restore ? .restore : .ignore))
+                result = await docRequest(
+                    .open(path: path, recovery: restore ? .restore : .ignore, standby: standby))
             }
             switch result {
             case .success(let ok):
@@ -939,7 +995,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             ?? recovery?.first { $0.workspaceId == info.workspaceId }
         if let entry {
             request = .openRecovery(
-                workspaceId: entry.workspaceId, pathHash: entry.pathHash, modifiedMs: entry.modifiedMs)
+                workspaceId: entry.workspaceId, pathHash: entry.pathHash, modifiedMs: entry.modifiedMs,
+                standby: standby)
         } else if !info.dirty, !info.fromTemplate {
             // Not `new`: that would copy whatever template is the default now.
             request = .newFromTemplate(name: nil)

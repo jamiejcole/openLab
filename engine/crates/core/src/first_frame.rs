@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The small picture a Geometry preview draws of a Video cue's file: a still, or a movie's first
-//! frame. The app never opens such a file itself: a throwaway stage host process
-//! (`openlab-stage --frame still|movie <file>`) decodes it, scales it down, writes it on its
+//! frame. Neither the app nor the engine opens such a file itself: a throwaway stage host process
+//! (`openlab-stage --frame still|movie <file> [<side>]`) decodes it, scales it down, writes it on its
 //! output as [`FirstFrame::to_bytes`] and exits. Contract: docs/protocol.md, "Stage host link".
 //!
 //! What it writes is validated before it is believed ([`FirstFrame::from_bytes`]).
@@ -81,20 +81,19 @@ pub fn pixel_bytes(head: &[u8; HEAD]) -> Option<usize> {
     Some((width as usize) * (height as usize) * 4)
 }
 
-/// `size` made to fit in [`MAX_FRAME_SIDE`] a side in its own shape, never larger than it is.
-/// `None` for a picture of no size.
-pub fn frame_size((width, height): (u32, u32)) -> Option<(u32, u32)> {
+/// `size` made to fit in `most` pixels a side in its own shape, never larger than it is. `None`
+/// for a picture of no size.
+pub fn frame_size((width, height): (u32, u32), most: u32) -> Option<(u32, u32)> {
     let longest = width.max(height);
-    if width == 0 || height == 0 {
+    if width == 0 || height == 0 || most == 0 {
         return None;
     }
-    if longest <= MAX_FRAME_SIDE {
+    if longest <= most {
         return Some((width, height));
     }
     let scaled = |n: u32| {
-        let n = (u64::from(n) * u64::from(MAX_FRAME_SIDE) + u64::from(longest) / 2)
-            / u64::from(longest);
-        u32::try_from(n).unwrap_or(MAX_FRAME_SIDE).max(1)
+        let n = (u64::from(n) * u64::from(most) + u64::from(longest) / 2) / u64::from(longest);
+        u32::try_from(n).unwrap_or(most).max(1)
     };
     Some((scaled(width), scaled(height)))
 }
@@ -135,11 +134,13 @@ mod tests {
 
     #[test]
     fn a_picture_is_made_to_fit_and_never_larger() {
-        assert_eq!(frame_size((288, 160)), Some((288, 160)));
-        assert_eq!(frame_size((1920, 1080)), Some((640, 360)));
-        assert_eq!(frame_size((1080, 1920)), Some((360, 640)));
-        assert_eq!(frame_size((16384, 1)), Some((640, 1)));
-        assert_eq!(frame_size((u32::MAX, u32::MAX)), Some((640, 640)));
-        assert_eq!(frame_size((0, 5)), None);
+        let size = |of| frame_size(of, MAX_FRAME_SIDE);
+        assert_eq!(size((288, 160)), Some((288, 160)));
+        assert_eq!(size((1920, 1080)), Some((640, 360)));
+        assert_eq!(size((1080, 1920)), Some((360, 640)));
+        assert_eq!(size((16384, 1)), Some((640, 1)));
+        assert_eq!(size((u32::MAX, u32::MAX)), Some((640, 640)));
+        assert_eq!(size((0, 5)), None);
+        assert_eq!(frame_size((1920, 1080), 320), Some((320, 180)));
     }
 }

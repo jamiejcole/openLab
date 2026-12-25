@@ -2548,6 +2548,44 @@ fn effects_past_the_budget_are_refused_and_tails_make_way() {
     }
 }
 
+/// A device opened again with shorter blocks: the effects that only ring are held to what those
+/// blocks have room for when the control thread asks, the oldest fading out over the de-zipper, and
+/// do not wait for the next start, which would have to make do with a block too full for it.
+#[test]
+fn tails_past_the_budget_of_shorter_blocks_fade_out() {
+    let (mut ctl, mut r) = setup(config(1));
+    let hall = [EffectSpec::new(EffectKind::Reverb); 8];
+    let cost = admit(&mut ctl, 1, &hall).unwrap().cost();
+    let fit = EFFECTS_BUDGET / cost;
+    for id in 0..fit {
+        let v = wet_voice(&mut ctl, id, &vec![0.5; 1000 + id as usize], &hall);
+        send_start(&mut ctl, 0, v);
+    }
+    r.render(2048, &[512]);
+    assert_eq!(ctl.ringing_voices().count() as u64, fit);
+    ctl.expect_blocks(16);
+    ctl.fit_tails(false);
+    let mut out = vec![0.0; D as usize + 16];
+    no_alloc(|| r.render_into(&mut out, &[16]));
+    let gone = effect_events(&mut ctl);
+    ctl.collect_returns();
+    assert!(ctl.effects_cost() <= ctl.effects_budget());
+    let left = ctl.effects_budget() / cost;
+    assert_eq!(
+        ctl.ringing_voices().count() as u64,
+        left,
+        "no more than need be"
+    );
+    for id in 0..fit - left {
+        let ended = gone.iter().find_map(tail_ended(id));
+        assert_eq!(ended, Some(2048 + D), "the oldest, {id}: {gone:?}");
+    }
+    // Longer blocks again: those left ring on.
+    ctl.expect_blocks(512);
+    r.render(1024, &[512]);
+    assert_eq!(ctl.ringing_voices().count() as u64, left);
+}
+
 /// Effects made for other channels or another mixer never reach the sound.
 #[test]
 fn effects_made_for_another_voice_are_taken_out_and_reported() {
@@ -3527,4 +3565,184 @@ fn a_stop_on_the_sample_a_voice_starts_or_resumes_on_is_silence() {
             assert!(!ctl.is_ringing(VoiceId(id)), "{resumed} {ring}");
         }
     }
+}
+
+/// A hush: the voice's sound falls away over the fade and nothing brings it back, whatever is sent
+/// meanwhile, and all else (its events, the samples they are on) is as without it.
+#[test]
+fn a_hushed_voice_goes_on_unheard_as_if_it_were_heard() {
+    let lin = |frames| Fade::new(frames, Curve::Linear);
+    let voice = VoiceId(1);
+    let hush = |fade| CommandKind::HushVoice {
+        voice,
+        fade,
+        ring: false,
+    };
+    let pause = || CommandKind::PauseVoice { voice };
+    let again = |id| CommandKind::ResumeVoice {
+        voice,
+        new_id: VoiceId(id),
+    };
+    let louder = || ramp(1, GainTarget::Master, 2.0, lin(100));
+    type Sent = Vec<(u64, CommandKind)>;
+    // Without the hush, the hush, and the sample from which nothing is to be heard.
+    let cases: [(Sent, Sent, usize); 9] = [
+        (vec![(1500, louder())], vec![(1000, hush(Fade::NONE))], 1240),
+        // Its stop comes while it falls: neither anew nor longer.
+        (
+            vec![(1500, stop(1, lin(5000)))],
+            vec![(1000, hush(lin(2000)))],
+            3000,
+        ),
+        // One that is over sooner takes it along.
+        (
+            vec![(1500, stop(1, lin(300)))],
+            vec![(1000, hush(lin(2000)))],
+            1800,
+        ),
+        (
+            vec![(500, stop(1, lin(900)))],
+            vec![(1000, hush(lin(2000)))],
+            1400,
+        ),
+        // The second hush brings the end forward, a third does not put it off.
+        (
+            vec![],
+            vec![
+                (1000, hush(lin(4000))),
+                (1500, hush(Fade::NONE)),
+                (1600, hush(lin(4000))),
+            ],
+            1740,
+        ),
+        // Silent since a pause: it stays so.
+        (
+            vec![
+                (1500, pause()),
+                (2500, again(2)),
+                (6000, stop(2, Fade::NONE)),
+            ],
+            vec![(1000, hush(lin(4000)))],
+            1740,
+        ),
+        (
+            vec![(500, pause()), (2500, again(1))],
+            vec![(1000, hush(lin(4000)))],
+            740,
+        ),
+        // Resumed before the pause is heard out: that goes on alone.
+        (
+            vec![(1050, pause()), (1100, again(1)), (4000, louder())],
+            vec![(1000, hush(lin(2000)))],
+            1290,
+        ),
+        // On its first sample.
+        (vec![], vec![(100, hush(Fade::NONE))], 0),
+    ];
+    for (case, (sent, hushes, silent)) in cases.into_iter().enumerate() {
+        let play = |hushed: bool| {
+            let (mut ctl, mut r) = setup(config(1));
+            start(&mut ctl, 100, 1, mono_dc(8000), 1);
+            let copy = |c: &CommandKind| match *c {
+                CommandKind::HushVoice { voice, fade, ring } => {
+                    CommandKind::HushVoice { voice, fade, ring }
+                }
+                CommandKind::StopVoice { voice, fade } => CommandKind::StopVoice { voice, fade },
+                CommandKind::PauseVoice { voice } => CommandKind::PauseVoice { voice },
+                CommandKind::ResumeVoice { voice, new_id } => {
+                    CommandKind::ResumeVoice { voice, new_id }
+                }
+                _ => louder(),
+            };
+            let mut all: Vec<_> = sent.iter().map(|(at, c)| (*at, copy(c))).collect();
+            if hushed {
+                all.extend(hushes.iter().map(|(at, c)| (*at, copy(c))));
+            }
+            all.sort_by_key(|(at, _)| *at);
+            for (at, command) in all {
+                ctl.send(at, command);
+            }
+            let out = r.render(12_000, &[64, 7]);
+            (out, events(&mut ctl))
+        };
+        let ((heard, told), (out, same)) = (play(false), play(true));
+        assert_eq!(told, same, "case {case}");
+        let from = hushes[0].0 as usize;
+        assert!(heard[..from] == out[..from], "case {case}");
+        assert!(max_step(&out[from..]) < 0.01, "case {case}: a click");
+        let sounds = out.iter().rposition(|&x| x != 0.0).map_or(0, |k| k + 1);
+        assert!(sounds <= silent, "case {case}: heard to {sounds}");
+        assert!(silent == 0 || sounds + 60 > silent, "case {case}: {sounds}");
+        for (k, w) in out[from..].windows(2).enumerate() {
+            assert!(w[1] <= w[0] + 1e-6, "case {case}: louder at {}", from + k);
+        }
+    }
+    // One that goes on with a hushed voice is never heard.
+    let (mut ctl, mut r) = setup(config(1));
+    let mut v = VoiceStart::new(voice, mono_dc(1000), 1, 1);
+    v.set_crosspoint(0, 0, 1.0);
+    v.hushed = true;
+    send_start(&mut ctl, 100, v);
+    ctl.send(200, louder());
+    assert!(r.render(2000, &[64]).iter().all(|&x| x == 0.0));
+    assert_eq!(
+        events(&mut ctl),
+        [finished(1, 1100, FinishReason::EndOfStream)]
+    );
+}
+
+/// With `ring` the effects ring on as after the release that follows; without it they fall silent
+/// with the voice, also those of one that is paused.
+#[test]
+fn a_hush_lets_the_effects_ring_or_not() {
+    let voice = VoiceId(1);
+    let hush = |ring, frames| CommandKind::HushVoice {
+        voice,
+        fade: Fade::new(frames, Curve::Linear),
+        ring,
+    };
+    let begin = |ctl: &mut MixerController| {
+        let v = wet_voice(ctl, 1, &[1.0; 9000], &[echo()]);
+        send_start(ctl, 0, v);
+    };
+    let (released, ..) = scene(20_000, |ctl| {
+        begin(ctl);
+        ctl.send_effects(3000, release(1, 0));
+    });
+    let (hushed, ..) = scene(20_000, |ctl| {
+        begin(ctl);
+        ctl.send(3000, hush(true, 0));
+        ctl.send_effects(5000, release(1, 0));
+    });
+    close_to(&hushed, &released);
+    let end = |out: &[f32]| out.iter().rposition(|&x| x != 0.0).unwrap();
+    assert!(end(&released) > 6000);
+    // What a panic took first is brought to its end.
+    let (cut, ..) = scene(20_000, |ctl| {
+        begin(ctl);
+        ctl.send(3000, hush(false, 4000));
+        ctl.send(3500, hush(true, 0));
+        ctl.send_effects(5000, release(1, 0));
+    });
+    assert!((3500..=3740).contains(&end(&cut)), "{}", end(&cut));
+    // A stop that lets it ring, as it falls: its sound goes without a click.
+    let steps = |out: &[f32]| {
+        let steps = out.windows(2).map(|w| (w[1] - w[0]).abs());
+        steps.fold(0.0, f32::max)
+    };
+    let (falling, ..) = scene(20_000, |ctl| {
+        begin(ctl);
+        ctl.send(3100, hush(false, 9000));
+        ctl.send_effects(3500, release(1, 0));
+    });
+    assert!(steps(&falling[3100..]) < 0.1, "{}", steps(&falling[3100..]));
+    let (paused, ..) = scene(20_000, |ctl| {
+        begin(ctl);
+        ctl.send(3000, CommandKind::PauseVoice { voice });
+        ctl.send(3500, hush(false, 1000));
+        let new_id = VoiceId(2);
+        ctl.send(6000, CommandKind::ResumeVoice { voice, new_id });
+    });
+    assert!((4300..=4500).contains(&end(&paused)), "{}", end(&paused));
+    assert!(steps(&paused[3500..]) < 0.05);
 }

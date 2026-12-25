@@ -36,6 +36,8 @@ pub enum Tool {
     Status,
     Preferences,
     MissingFiles,
+    /// Choosing a file of another computer's show.
+    ShowFiles,
     Overrides,
     About,
     Inspector,
@@ -102,16 +104,19 @@ impl Tool {
         match self {
             Self::Settings => Spec::sized(900.0, 710.0, 808.0, 710.0),
             Self::PatchEditor => Spec::sized(640.0, 540.0, 520.0, 460.0),
-            // The macOS window asks for less, but its contents hold it to this.
-            Self::StageEditor => Spec::sized(900.0, 700.0, 712.0, 480.0),
+            Self::StageEditor => Spec::sized(900.0, 700.0, 800.0, 480.0),
             // As high as their contents, which each gives.
             Self::RouteEditor => Spec::fixed(520.0, 317.0),
             Self::ResizeStage => Spec::fixed(340.0, 350.0),
             Self::SettingsImport => Spec::fixed(420.0, 360.0),
-            Self::Status => Spec::sized(820.0, 480.0, 520.0, 300.0),
+            // It has the keys, as the Mac's floating panel does once opened.
+            Self::Status => Spec {
+                floats: true,
+                ..Spec::sized(820.0, 480.0, 520.0, 300.0)
+            },
             // The macOS window grows from 500 by 330 until its General form fits.
             Self::Preferences => Spec::sized(509.0, 446.0, 509.0, 446.0),
-            Self::MissingFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
+            Self::MissingFiles | Self::ShowFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
             Self::Overrides => Spec::fixed(320.0, 240.0),
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
@@ -662,6 +667,7 @@ pub(super) fn show_as<R>(
             | Tool::ResizeStage
     );
     let capturing = which.tool == Tool::Settings && view.win.settings.capture.is_some();
+    let sheet = which.tool == Tool::Settings && view.win.settings.import.is_some();
     let shown = show_in(
         ctx,
         &mut frames,
@@ -691,8 +697,9 @@ pub(super) fn show_as<R>(
                 }
                 if hotkeys_only {
                     view.win.tool_has_keys |= focused && !capturing;
+                    // Under the Import sheet the settings window has none, as the Mac's.
                     let doing = Doing {
-                        question: view.win.asking,
+                        question: view.win.asking || sheet,
                         capture: capturing,
                         ..Doing::default()
                     };
@@ -708,7 +715,7 @@ pub(super) fn show_as<R>(
     for _ in 0..shown.escapes {
         view.out.push(Do::Press(Press::Act(Action::Panic)));
     }
-    if let Some(action) = shown.undo {
+    if let Some(action) = shown.undo.filter(|_| !sheet) {
         view.out.push(Do::Act(action));
     }
     shown.inner

@@ -406,6 +406,11 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, runs);
     items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, runs);
+    // In a show of ours it is the show's own setting.
+    if !ours {
+        let name = strings::action(Action::FollowSelection);
+        items.ticked(ui, Action::FollowSelection, name, doc.follows_here, runs);
+    }
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::MoveDown, words::MOVE_DOWN, edit && chosen);
     items.item(ui, Action::MoveUp, words::MOVE_UP, edit && chosen);

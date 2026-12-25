@@ -61,6 +61,8 @@ pub struct MixerController {
     guests_out: BinaryHeap<Reverse<SampleTime>>,
     silent_patch: usize,
     seq: u64,
+    /// The latest date effects were taken out on ([`Self::fit_tails`]).
+    taken_out: SampleTime,
     meters: MeterReader,
 }
 
@@ -95,6 +97,7 @@ impl MixerController {
             guests_out: BinaryHeap::with_capacity(GUEST_COMMANDS),
             silent_patch,
             seq: 0,
+            taken_out: 0,
         }
     }
 
@@ -189,6 +192,7 @@ impl MixerController {
     /// Schedules a command to a voice's effects for sample `at`, as [`Self::send`] does: among equal
     /// `at` the two apply in the order they were sent.
     pub fn send_effects(&mut self, at: SampleTime, cmd: EffectCommand) {
+        self.note_taken_out(at, &cmd);
         self.hold(vec![(at, AnyCommand::Effects(cmd))]);
         self.pump();
     }
@@ -197,7 +201,26 @@ impl MixerController {
     /// ([`Self::admit_effects`]), but make way for none: they hold their share while they are there,
     /// also when nothing plays through them.
     pub fn send_outputs(&mut self, at: SampleTime, cmd: OutputCommand) {
+        if matches!(&cmd, OutputCommand::Replace { effects: None, .. }) {
+            self.taken_out = self.taken_out.max(at);
+        }
         self.hold(vec![(at, AnyCommand::Outputs(cmd))]);
+        self.pump();
+    }
+
+    fn note_taken_out(&mut self, at: SampleTime, cmd: &EffectCommand) {
+        if matches!(cmd, EffectCommand::Replace { effects: None, .. }) {
+            self.taken_out = self.taken_out.max(at);
+        }
+    }
+
+    /// The device's blocks are too short now for the effects there are: the tails, of the guests'
+    /// voices or of the others, are held to the budget as when new effects come, the oldest fading
+    /// out over the de-zipper. Once all effects taken out before this are out, so that a tail there
+    /// is room for then rings on. Without it they wait for the next voice or effects to come.
+    pub fn fit_tails(&mut self, guest: bool) {
+        let at = self.taken_out.max(self.samples_rendered());
+        self.hold(vec![(at, AnyCommand::FitTails { guest })]);
         self.pump();
     }
 
@@ -328,6 +351,9 @@ impl MixerController {
 
     /// [`Self::send_effects`] for guests' voices, in the guests' room ([`Self::send_guest_batch`]).
     pub fn send_guest_effects(&mut self, cmds: Vec<(SampleTime, EffectCommand)>) {
+        for (at, cmd) in &cmds {
+            self.note_taken_out(*at, cmd);
+        }
         let kind = |(at, cmd)| (at, AnyCommand::Effects(cmd));
         self.hold_guests(cmds.into_iter().map(kind).collect());
     }

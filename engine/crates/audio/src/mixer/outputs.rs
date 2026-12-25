@@ -535,8 +535,8 @@ impl Mixer {
         let output = cmd.output();
         match cmd {
             OutputCommand::Replace { effects, .. } => {
+                self.crowded |= effects.is_some();
                 self.replace_output(output, effects, t);
-                self.crowded = true;
             }
             OutputCommand::Set { values, .. } => {
                 if let Some(f) = self.output_mut(output) {

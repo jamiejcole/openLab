@@ -8,10 +8,43 @@ use egui_kittest::kittest::Queryable as _;
 use openlab_app::client::Failure;
 use openlab_app::strings::{self, collab as words};
 use openlab_core::protocol::{ErrorBody, ErrorCode, ServerMessage, SharedShow};
-use openlab_core::{CollabHost, WorkspaceId};
+use openlab_core::{CollabHost, FindState, FoundShow, ShowTag, WorkspaceId};
 use serde_json::{Value, json};
 
 use super::Run;
+
+/// As the Mac's runner has them.
+fn found_shows() -> Vec<FoundShow> {
+    let show = |n: u8, name: &str, computer: &str, address: &str, known, other_version| FoundShow {
+        tag: ShowTag::from_bytes([n; ShowTag::BYTES]),
+        name: name.into(),
+        computer: computer.into(),
+        address: address.into(),
+        known,
+        other_version,
+    };
+    let long = "The rehearsal room's old computer beside the piano";
+    vec![
+        show(1, "Hamlet", "Booth", "192.168.1.20", true, false),
+        show(2, "Hamlet (2)", "Booth", "192.168.1.20", true, false),
+        show(
+            3,
+            "Midsummer Night's Dream, second cast",
+            long,
+            "192.168.1.31",
+            false,
+            true,
+        ),
+        show(
+            4,
+            "Winter Concert",
+            "Stage left",
+            "192.168.1.44",
+            false,
+            false,
+        ),
+    ]
+}
 
 impl Run<'_> {
     /// Carries out a step of these; false when it is none.
@@ -32,9 +65,21 @@ impl Run<'_> {
                 let connect = &mut self.s.h.state_mut().connect;
                 connect.open = true;
                 connect.hosts = hosts;
+                connect.found = found_shows();
+                connect.find = FindState::Looking;
+                // What the run's own engine finds would take their place.
+                connect.look_at = f64::INFINITY;
                 self.s.settle();
                 self.focus = "connect".into();
                 self.note("focus connect (drawn over the workspace window)".into());
+            }
+            // How the search goes with nothing found.
+            "find_state" => {
+                let connect = &mut self.s.h.state_mut().connect;
+                connect.found.clear();
+                connect.find = serde_json::from_value(value.clone()).unwrap();
+                self.s.settle();
+                self.note(format!("find_state {value}"));
             }
             "type" if id == "connect-address" || id == "connect-code" => {
                 let name = if id == "connect-address" {

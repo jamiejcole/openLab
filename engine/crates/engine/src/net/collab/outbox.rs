@@ -17,7 +17,7 @@ use openlab_core::protocol::{
 use openlab_core::{CueIndex, GuestClass, GuestRefusal, Workspace, message_class};
 use tokio::time::Instant;
 
-use super::wire::{Cut, End, FromGuest, Stream};
+use super::wire::{Cut, End, FromGuest, PART_BYTES, Stream};
 use crate::control::guests::stops::{Before, Stopped, before_stop, may_start};
 use crate::control::guests::{Lane, ShowStop};
 use crate::control::{ReplyTx, reply};
@@ -30,10 +30,13 @@ const MAX_WAITING_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PARTIALS: u32 = 32;
 /// The longest of them; a window may miss any.
 const MAX_PARTIAL: usize = 4 * 1024 * 1024;
-/// The longest answer that is passed on, in bytes: a waveform of every column and channel, and
-/// anything else. Answers wait for a window without a limit of their own.
+/// The longest answer that is passed on, in bytes: a waveform of every column and channel, a list
+/// of files (core `MAX_SHOW_FILES_BYTES`, written out as JSON), and anything else. Answers wait for a window without a limit of their own.
 const MAX_WAVEFORM: usize = 16 * 1024 * 1024;
+const MAX_LIST: usize = 4 * 1024 * 1024;
 const MAX_ANSWER: usize = 64 * 1024;
+/// A piece of a cue's picture fits one part.
+const MAX_STILL: usize = PART_BYTES;
 
 /// Who asked, and under which id.
 pub(super) struct Asked {
@@ -125,10 +128,11 @@ struct Sent {
 
 impl Sent {
     fn longest_answer(&self) -> usize {
-        if self.lane == Lane::Waveform {
-            MAX_WAVEFORM
-        } else {
-            MAX_ANSWER
+        match self.lane {
+            Lane::Waveform => MAX_WAVEFORM,
+            Lane::List => MAX_LIST,
+            Lane::Still => MAX_STILL,
+            Lane::Stop | Lane::Start | Lane::Selection | Lane::Other => MAX_ANSWER,
         }
     }
 }
@@ -233,6 +237,14 @@ impl Outbox {
         let Some(message) = with_id(message, RequestId(ticket)) else {
             return Err((asked, GuestRefusal::HostOnly.into()));
         };
+        // Written again, damaged effects would no longer show, and the show computer would take the
+        // rest of them for all there is; no number that is not finite is sent.
+        if let ClientMessage::Command { command, .. } = &message
+            && let Some(e) = command.damaged_values()
+        {
+            let error = ErrorBody::new(ErrorCode::CommandRefused, e.to_string());
+            return Err((asked, error));
+        }
         let text = match encode_client(&message) {
             Ok(text) => text,
             Err(e) => {

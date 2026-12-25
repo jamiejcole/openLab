@@ -330,7 +330,8 @@ impl WatchShare {
     /// Doc `doc`'s catalog changes ([`super::media::MediaCatalog::take_key_changes`]), queued
     /// behind any of its own still waiting and taken within this wake's budget and the next
     /// wakes'; the watch thread hears of new files in its turn after that.
-    pub fn apply(&mut self, doc: DocId, changes: Vec<KeyChange>) {
+    pub fn apply(&mut self, doc: DocId, changes: impl Into<VecDeque<KeyChange>>) {
+        let changes = changes.into();
         if changes.is_empty() {
             return;
         }
@@ -343,7 +344,7 @@ impl WatchShare {
         self.keys.entry(doc).or_default().reserve(watches);
         match self.joining.iter_mut().find(|(d, _)| *d == doc) {
             Some((_, waiting)) => waiting.extend(changes),
-            None => self.joining.push((doc, changes.into())),
+            None => self.joining.push((doc, changes)),
         }
         self.join(&[]);
         self.pump();

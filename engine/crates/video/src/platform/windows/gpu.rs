@@ -8,6 +8,7 @@
 
 use std::ffi::c_void;
 
+use openlab_core::video_probe::MAX_VIDEO_PIXELS;
 use windows::Win32::Foundation::{HMODULE, RECT, TRUE};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
@@ -16,19 +17,21 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, ID3DBlob,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_FLAG, D3D11_BIND_RENDER_TARGET,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC,
-    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BOX, D3D11_BUFFER_DESC,
-    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-    D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
-    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
-    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
-    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-    D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, D3D11CreateDevice,
-    ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
-    ID3D11PixelShader, ID3D11Query, ID3D11RasterizerState, ID3D11RenderTargetView,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_FLAG,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER,
+    D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BOX,
+    D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_CPU_ACCESS_WRITE,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_INPUT_ELEMENT_DESC,
+    D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_QUERY,
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+    D3D11_QUERY_TIMESTAMP, D3D11_QUERY_TIMESTAMP_DISJOINT, D3D11_RASTERIZER_DESC,
+    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer,
+    ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11Query,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader,
 };
 #[cfg(feature = "test-support")]
 use windows::Win32::Graphics::Direct3D11::{
@@ -39,10 +42,15 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
     DXGI_SAMPLE_DESC,
 };
-use windows::core::{BOOL, PCSTR, s};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice,
+};
+use windows::core::{BOOL, Interface, PCSTR, s};
 
 use crate::effects::{self, AreaBytes, ChainBytes};
 use crate::host::{EffectsEvent, Guide, Layer};
+#[cfg(feature = "test-support")]
+use crate::load::target_key;
 use crate::platform::building::Building;
 use crate::platform::paint::{
     self, BlendBytes, Clip, CoveredQuad, Graphics, Item, MeshBytes, OnShow, Painter, QuadBytes,
@@ -82,6 +90,15 @@ pub struct Device {
 pub struct Fence {
     context: ID3D11DeviceContext,
     query: ID3D11Query,
+    clock: Option<Clock>,
+}
+
+/// What a draw is timed by: the card's clock as it comes to the draw's start and to its end, and
+/// how fast that clock runs meanwhile.
+struct Clock {
+    whole: ID3D11Query,
+    start: ID3D11Query,
+    end: ID3D11Query,
 }
 
 /// What a call that fills an out parameter gave.
@@ -133,6 +150,23 @@ impl Device {
         &self.d3d
     }
 
+    /// How many bytes of the card's own memory (an integrated one's: of the computer's) this
+    /// process may use now; `None` where Microsoft's software renderer stands in for a card.
+    pub fn memory(&self) -> Option<u64> {
+        let mut now = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: plain calls on live COM objects; `now` is alive for the last.
+        unsafe {
+            let card = self.d3d.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?;
+            if card.GetDesc().ok()?.VendorId == 0x1414 {
+                return None;
+            }
+            (card.cast::<IDXGIAdapter3>().ok()?)
+                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut now)
+                .ok()?;
+        }
+        Some(now.Budget).filter(|bytes| *bytes > 0)
+    }
+
     /// Why the graphics card was lost (its driver restarted or was updated, or the card was
     /// taken away); `None`: it is there. Everything made on a lost device is gone.
     pub fn lost(&self) -> Option<String> {
@@ -151,8 +185,8 @@ impl Device {
         bind: D3D11_BIND_FLAG,
         pixels: Option<(&[u8], u32)>,
     ) -> Result<ID3D11Texture2D, String> {
-        let widest = self.widest();
-        if width == 0 || height == 0 || width > widest || height > widest {
+        // An older card takes less, and says so itself.
+        if width == 0 || height == 0 || width > MAX_VIDEO_PIXELS || height > MAX_VIDEO_PIXELS {
             return Err(format!("no texture can be {width} x {height} pixels"));
         }
         let desc = D3D11_TEXTURE2D_DESC {
@@ -268,30 +302,81 @@ fn pixel_format(format: TextureFormat) -> DXGI_FORMAT {
 }
 
 impl Device {
-    /// A [`Fence`] after all that was drawn so far; `None` when none can be made.
-    fn fence(&self) -> Option<Fence> {
+    fn query(&self, kind: D3D11_QUERY) -> Option<ID3D11Query> {
         let desc = D3D11_QUERY_DESC {
-            Query: D3D11_QUERY_EVENT,
+            Query: kind,
             MiscFlags: 0,
         };
         let mut query = None;
         // SAFETY: a plain description and an out parameter alive for the call.
         unsafe { self.d3d.CreateQuery(&desc, Some(&mut query)) }.ok()?;
-        let query = query?;
+        query
+    }
+
+    /// Starts timing what is drawn from here to [`Device::fence`]; `None`: it is not timed.
+    fn clock(&self) -> Option<Clock> {
+        let clock = Clock {
+            whole: self.query(D3D11_QUERY_TIMESTAMP_DISJOINT)?,
+            start: self.query(D3D11_QUERY_TIMESTAMP)?,
+            end: self.query(D3D11_QUERY_TIMESTAMP)?,
+        };
+        // SAFETY: queries just made on this context's device. The first is ended in `fence`,
+        // before another is begun (`Gpu::draw`); a time stamp has an end alone.
+        unsafe {
+            self.context.Begin(&clock.whole);
+            self.context.End(&clock.start);
+        }
+        Some(clock)
+    }
+
+    /// A [`Fence`] after all that was drawn so far, timed by `clock`; `None` when none can be
+    /// made.
+    fn fence(&self, clock: Option<Clock>) -> Option<Fence> {
+        if let Some(clock) = &clock {
+            // SAFETY: queries of this context's device, `whole` begun in `Device::clock`.
+            unsafe {
+                self.context.End(&clock.end);
+                self.context.End(&clock.whole);
+            }
+        }
+        let query = self.query(D3D11_QUERY_EVENT)?;
         // SAFETY: an event query just made on this context's device; it has an end alone.
         unsafe { self.context.End(&query) };
         Some(Fence {
             context: self.context.clone(),
             query,
+            clock,
         })
     }
+}
+
+/// What `query` answers with, if the card has come to it; never waits for it.
+///
+/// # Safety
+/// `T` is the type Direct3D answers a query of this kind with.
+unsafe fn answer<T: Default>(context: &ID3D11DeviceContext, query: &ID3D11Query) -> Option<T> {
+    // Zeroes stand for "not yet": the call tells that by a success of its own, which the
+    // bindings do not give. The callers check for them.
+    let mut answer = T::default();
+    // SAFETY: `answer` is of the size given and alive for the call; the caller's word for its
+    // type. Both objects are of one device, used on its own thread.
+    unsafe {
+        context.GetData(
+            query,
+            Some((&raw mut answer).cast()),
+            size_of::<T>() as u32,
+            D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+        )
+    }
+    .ok()?;
+    Some(answer)
 }
 
 impl Graphics for Device {
     type Texture = Texture;
     type Fence = Fence;
 
-    fn done(Fence { context, query }: &Fence) -> bool {
+    fn done(Fence { context, query, .. }: &Fence) -> bool {
         let mut done = BOOL::default();
         // SAFETY: `done` is the BOOL an event query answers with, of the size given, alive for
         // the call; both objects are of one device, used on its own thread.
@@ -305,6 +390,22 @@ impl Graphics for Device {
         };
         // "Not yet" is no error: only the answer tells. A lost device draws nothing more.
         asked.is_err() || done.as_bool()
+    }
+
+    fn times(Fence { context, clock, .. }: &Fence) -> Option<(f64, f64)> {
+        let Clock { whole, start, end } = clock.as_ref()?;
+        // SAFETY: a disjoint query answers with that structure, a time stamp with a number.
+        let (whole, start, end) = unsafe {
+            (
+                answer::<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(context, whole)?,
+                answer::<u64>(context, start)?,
+                answer::<u64>(context, end)?,
+            )
+        };
+        // Disjoint: the clock changed its speed meanwhile, as a laptop's may.
+        let known = whole.Frequency > 0 && !whole.Disjoint.as_bool() && start > 0 && end > 0;
+        let seconds = |ticks: u64| ticks as f64 / whole.Frequency as f64;
+        known.then(|| (seconds(start), seconds(end)))
     }
 
     fn empty(&self, width: usize, height: usize, format: TextureFormat) -> Result<Texture, String> {
@@ -418,7 +519,7 @@ impl Graphics for Device {
     fn widest(&self) -> u32 {
         // By Direct3D's table of feature levels.
         if runs_look_shaders(&self.d3d) {
-            16_384
+            MAX_VIDEO_PIXELS
         } else {
             8192
         }
@@ -855,11 +956,16 @@ impl Gpu {
     ) -> Result<(), String> {
         let effects = self.effects_built();
         let plan = (self.painter).plan(size, layers, guides, effects, pictures)?;
-        for (texture, inside) in &plan.passes {
-            let into = texture.target.as_ref().ok_or("a pass into no target")?;
-            self.encode(into, Some(&texture.texture), texture.size, true, inside)?;
-        }
-        self.encode(target, None, size, see_through, &plan.items)?;
+        let clock = self.device().clock();
+        let drawn = (plan.passes.iter())
+            .try_for_each(|(texture, inside)| {
+                let into = texture.target.as_ref().ok_or("a pass into no target")?;
+                self.encode(into, Some(&texture.texture), texture.size, true, inside)
+            })
+            .and_then(|()| self.encode(target, None, size, see_through, &plan.items));
+        // Whatever became of the draw: what was begun is ended.
+        let fence = self.device().fence(clock);
+        drawn?;
         // Nothing stays bound: a window's back buffer, and the textures of pictures let go.
         // SAFETY: plain state calls on this thread's own context.
         unsafe {
@@ -867,7 +973,7 @@ impl Gpu {
             context.PSSetShaderResources(0, Some(&[None, None]));
             context.OMSetRenderTargets(None, None);
         }
-        if let Some(fence) = self.device().fence() {
+        if let Some(fence) = fence {
             self.painter.sent(fence);
         }
         Ok(())
@@ -1093,7 +1199,7 @@ impl Gpu {
         let target = device.target(size)?;
         let view = target.target.clone().ok_or("a probe of no target")?;
         self.painter.draw_on("probe");
-        self.prepare(&[(paint::target_key("probe"), size, layers)], pictures);
+        self.prepare(&[(target_key("probe"), size, layers)], pictures);
         self.draw(&view, size, layers, guides, see_through, pictures)?;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: size.0,

@@ -17,7 +17,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - A GO must not fire the wrong show: a workspace name shared by two open docs is refused, never guessed.
 - A wrong `/connect` never disconnects a connected peer or lowers its rights.
 - Identical messages within the duplicate window (the machine's `duplicate_osc_ms` preference, 0 to 1000 ms, default 100) from one peer are dropped, `/go` included (a double-tapped GO fires once).
-- Stale input is dropped, not replayed: input held more than `max_input_age` (2 s) is discarded so a GO mash during startup is not replayed.
+- Stale input is dropped, not replayed: input held more than `max_input_age` (2 s) is discarded so a GO mash during startup is not replayed. A stop, hard stop, panic or reset is never what a full queue or its age drops, and has room of its own past `max_inflight` (see `listener-limits`).
 - OSC answers from its own copy of each doc; it never asks the control thread a question per message.
 - A Network cue is never broken for an unresolved host name or an unreachable destination (see `network-cue` reference).
 
@@ -59,13 +59,13 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Reply, input and matching-work caps hold for all docs of one datagram/read together; the fan-out never multiplies them.
 
 ## The OSC copy and the per-doc gate
-- OSC keeps one workspace copy per open doc, built from a snapshot then `model_changed`, `runtime`, `document` and snapshot broadcasts, applied like a WebSocket client. Gap, failed apply, `document` with another path, or tap overflow means it asks for a new snapshot.
+- OSC keeps one workspace copy per open doc, built from a snapshot then `model_changed`, `runtime`, `document`, `video_outputs` and snapshot broadcasts, applied like a WebSocket client. Gap, failed apply, `document` with another path, or tap overflow means it asks for a new snapshot.
 - A doc's copy is **not ready** while it has none yet or a snapshot it asked for is out; while the doc list is out, no copy is ready. Broadcasts for a not-ready doc wait, so no copy goes back in time.
 - Input that may reach a not-ready doc waits too, so no `/cue/5` resolves against a copy known wrong. Input reaching only ready docs goes at once (a console on show A is not held while show B opens).
 - Reach is read from the addresses before handling. Un-prefixed messages, `/version`, `/workspaces` and undecodable packets reach every doc. `/workspace/{id}` reaches docs whose copy or list entry matches, else every not-ready doc (its name may be unknown yet). A bundle or TCP read waits whole if any message in it must.
 - Order is kept: input never overtakes earlier waiting input from the same peer, nor earlier waiting input reaching a doc it reaches. A TCP close waits behind its input.
 - TCP reads are decoded as they are taken (in order), at the full frame limit, and wait as whole frames; a read that ends no frame waits for nothing. Frames of a peer that may ask in no ready doc, or has input waiting, wait for every copy, and a peer that may not ask yet gets its 4 KiB limit applied as they are handled, with the right copies.
-- Held input is bounded (`MAX_HELD_INPUTS`, 16 MiB, each held frame counted as its bytes plus `HELD_FRAME_COST`, since every frame is its own allocation); past it input stays in the queues (datagrams beyond the UDP queue are dropped, `udp_dropped`).
+- Held input is bounded (`MAX_HELD_INPUTS` inputs and `MAX_HELD_INPUT_BYTES`, 16 MiB, each held frame counted as its bytes plus `HELD_FRAME_COST`, since every frame is its own allocation); past it input stays in the queues (datagrams beyond the UDP queue are dropped, `udp_dropped`).
 - One TCP connection holds at most 64 KiB of frames besides its largest one (`MAX_HELD_BYTES_PER_PEER`; each frame counts its length plus `HELD_FRAME_COST`, so thousands of tiny frames hit it too): held input is replayed in arrival order, so a flooding peer would otherwise put a console's `/connect` behind tens of thousands of its messages. The cap falls between frames, so a message up to the 1 MiB frame limit, and what follows it within the cap, is never cut.
 - A frame that was begun while input was held and finished live meets the 4 KiB limit of a stranger when it is handled, like a held one. Bound per connection: 64 KiB plus one 1 MiB frame held, plus the 1 MiB frame its decoder may have under way.
 - Frames past it are dropped whole, counted in `inputs_dropped`, and the connection closed with one log line, so the peer learns of the loss rather than missing messages on a stream it trusts; frames held before them are handled, nothing after them is.
@@ -85,8 +85,8 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 |---|---|---|
 | `/go` | none; a non-string argument is ignored | `transport go` on the list |
 | `/go "3"` | string: a cue number | `transport go_from`: playhead moves to the cue, then GO. `error` and nothing sent if no such cue, empty string, or cue inside a group |
-| `/stop` | none | `transport stop_all`: every cue and preview at once |
-| `/hardStop` | none | `transport hard_stop_all`; the engine maps it to the same input as `stop_all` (stop-all has no fade-out). The variants stay apart so a future fading stop can differ |
+| `/stop` | none | `transport stop_all`: every cue and preview at once; their effects ring out |
+| `/hardStop` | none | `transport hard_stop_all`: as `/stop`, and what the effects still sound is cut too |
 | `/panic` | none | `transport panic`: all cues fade out over the panic duration, a second panic stops everything |
 | `/pause`, `/resume` | none | `transport pause_all` / `resume_all` |
 | `/reset` | none | `transport reset_all`: stop all, reset every cue, every list's playhead to its first cue (OSC dictionary pp. 409-412; all lists, pp. 97-98) |
@@ -95,13 +95,19 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/select/next`, `/select/previous` | none | same as `/playhead/...` |
 | `/cue/{number}/start` | none | `transport start` |
 | `/cue/{number}/stop` | none | `transport stop` at once, ignoring the cue's own fade-out (QLab-confirmed) |
-| `/cue/{number}/hardStop` | none | `transport hard_stop` |
+| `/cue/{number}/hardStop` | none | `transport hard_stop`: as `stop`, its effects cut |
 | `/cue/{number}/panic` | none | `transport panic_cue`: the cue and its contents fade over the panic duration; nothing else |
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
 | `/cue/{number}/reset`, `/preview` | none | `transport reset` / `preview` |
 | `/overrides/{switch}Enabled`, `/overrides/toggle{Switch}` | none or one flag; toggle none | `OscInput::Override` to control (`Inbox::Override`): one switch, the others left (references/network-cue.md) |
 | `/liveFadePreview`, `/toggleLiveFadePreview` | none or one flag (0/1 or boolean) | `request set_live_fade_preview { on }` (`OscInput::Request`), the menu-item switch, new state from the copy's `document.live_fade_preview`. `/liveFadePreview` alone reads (`data` true/false, View); the toggle alone flips; a flag sets; setting what it is sends nothing; other arguments: `error`. Control to set, in Show Mode too (Q1300). A change sends `/update/workspace/{ws}/liveFadePreview` |
+| `/auditionGo`, `/auditionGo "3"`, `/auditionGo/3` | as `/go`; the number may be a cue list's | `go` / `go_from` with `audition` (PB-09, Q1974). `/go` and every other address play in the show whatever always audition says (Q1774) |
+| `/alwaysAudition`, `/alwaysAudition/toggle` | none reads; a flag or `"toggle"` | `request set_always_audition`, sent whatever the copy says (on and off back to back must end off). Edit to set (QLab's table). `/update/.../alwaysAudition` |
+| `/auditionMonitors`, `/auditionMonitors/toggle`, `/toggleAuditionMonitors` | as above | `request set_audition_windows { open, every }`; reads true when every stage's `audition_window` is (`video_outputs`, kept in the mirror). Edit or Control, the last Edit alone (`is_allowed`; Q1975). `/update/.../auditionMonitors`. No video output: refused with a `warning` |
+| `/cue/{number}/auditionGo` | none | `go_from` with `audition`; in a group or cart `start` with `audition`; a list named so: its `go` (Q1976) |
+| `/cue/{number}/auditionPreview`; `/isAuditioning`, `/isChildAuditioning` | none | `preview` with `audition`; read only, from the snapshot's and `runtime`'s `auditioning` (a group, list or cart for the second, at any depth, else `error`) |
+| `/listen/auditionGo...`, `/ignore/auditionGo...` | any | refused with a `warning`: show control broadcast is not built (`Address::Unsupported`; Q1977) |
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
 | `/cue/{number}/preWait`, `/postWait` | one number, 0 to 86400 (a day) | `command set_cue_property`. A Wait cue's post-wait is its duration: read as the duration, and core writes the duration (Q350) |
@@ -116,6 +122,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/pathSmooth` | flag 0/1 or boolean | Fade and Network cues only (`error` for others): `kind_fields` `path { smooth }` (#870) |
 | `/cue/{number}/targetMode` | int 0 or 1 | Fade and Reset cues only: `kind_fields` `target_type` (`0` cue, `1` patch; QLab 5 manual p. 570); reads `0` or `1` |
 | `/cue/{number}/patchTargetID` | string (a unique id) | Fade and Reset cues only: `kind_fields` `target_patch`; reads the patch's id upper case, empty for none |
+| `/cue/{number}/cueTargetNumber`, `/cueTargetID` | a cue number (string, int or float); a unique id | `command set_cue_property` `target` (`OscShow::new_target`): a cue, else a cue list or cart (`Workspace::target_numbered`, `target`). Empty, or `none` for the id, clears. Nothing so called, a pair `target_refused` refuses or a cue with no cue target: `error`. Reads the target's number (empty: none) and its id (`none`: no target) (QLab 5 manual p. 462; Q1904) |
 | `/cue/{number}/fadeType`, `/fadeFrom`, `/fadeTo`, `/fadeNumberType`, `/fps` | fadeType 0/1/2 (none, 1D, 2D); from and to within 1e9; number type 0 integers, 1 floats; fps whole 1 to 120 | Network cues only (`error` for others): `kind_fields` `fade_type`, `fade_from`, `fade_to`, `number_type`, `fps` (Q1490). Out of range is `error`, refused whole |
 | (no effect) | `fadeFrom`, `fadeTo` on a cue not set to 1D; `fadeNumberType` on one not fading | accepted, nothing changes (`OscShow::writes_take_effect`, judged on the OSC copy of the show, so one sent before the copy shows the fade type is dropped; Q1491) |
 | `/cue/{number}/{property}` | none | reply with current value. Also readable, read-only: `uniqueID`, `isLoaded`, `isRunning`, `isPaused`, `isBroken` (a write is `error`) |
@@ -133,7 +140,7 @@ Not implemented: level properties, time properties beyond pre-wait, post-wait an
 ### Custom addresses and capture (Workspace Settings, Controls, OSC)
 - `settings.osc_controls` maps a workspace action (`OscControlAction`: GO, Preview Selected, Load, Panic Selected, Pause or Resume Selected, Playhead Previous/Next, Playhead Previous/Next Sequence, Panic All, Pause All, Resume All, Reset All) to an address of the user's. Exact and case-sensitive; arguments ignored.
 - In `doc_message`, an `Address::Other` whose path (prefix taken off, one trailing slash dropped) equals one becomes `Address::Control(action)` with no arguments, then goes through the same rights check (Control) and `resolve` as the dictionary address: GO is `/go`, the selected verbs `/cue/selected/{verb}`, the all-workspace ones `/panic`, `/pause`, `/resume`, `/reset`. Pause or Resume Selected: a paused or broken cue resumes, a running one pauses, an idle one does nothing (Q1455).
-- The two audition actions (`audition_go`, `audition_preview`) have no dictionary address: they resolve as `/go` and `/cue/selected/preview` with no arguments do, the same right (Control) and reply, with `audition` set on what they send (`auditioned`, which drops anything else). A cue the engine refuses to audition is a line in the show log.
+- The two audition actions (`audition_go`, `audition_preview`) resolve as `/auditionGo` and `/cue/selected/auditionPreview` with no arguments do, the same right (Control) and reply, with `audition` set on what they send (`auditioned`, which drops anything else). A cue the engine refuses to audition is a line in the show log.
 - The Sequence actions have no dictionary address: `playhead_next_sequence`/`playhead_previous_sequence` on the active list.
 - Core's `check_osc_control` judges an address on every path (the `osc_control` setting edit, load repair): syntax and limits, another action's address, and the dictionary (`OSC_DICTIONARY_WORDS`/`OSC_DICTIONARY_SHAPES`, which `osc/dispatch.rs` uses as its own `SHAPES`; test `the_custom_address_rules_know_every_dictionary_address` keeps the word list equal to `WORDS`). So a custom address never shadows a dictionary one.
 - Capture: `set_osc_capture { on }` puts a serial in `document.osc_capture`. The OSC task takes the first message (not `/connect`) that reaches a doc whose copy holds a serial it has not yet captured, whatever the peer's rights, while the doc allows OSC; the message does nothing else. It goes to control as `Inbox::OscCaptured`, which acts only if the serial is still the doc's, ends the wait (`document`) and sends `osc_captured { address }`.
@@ -168,8 +175,8 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 | Right | Allows |
 |---|---|
 | View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), writing `notes`, `/udpReplyPort`. A peer without View has the strict reply budget and the 4 KiB frame limit |
-| Edit | writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
-| Control | a custom address (Controls, OSC page), `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
+| Edit | `/alwaysAudition` and the audition windows; writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
+| Control | a custom address (Controls, OSC page), the audition GO and preview addresses, setting `/auditionMonitors`, `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
 
 - An address nothing answers to is classed with transport and needs Control: a peer without it gets `denied`, any other peer `error`.
 - Edit or Control without View are cleared on load (warning) and ignored by the access check, so a broken table never grants more than it says.

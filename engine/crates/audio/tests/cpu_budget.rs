@@ -28,12 +28,15 @@
 //! the disk workers' decoding and resampling, which run on their own threads.
 
 mod common;
+#[path = "common/gate.rs"]
+mod gate;
 
 use std::io::Cursor;
 use std::time::{Duration, Instant};
 
 use common::media::*;
 use common::*;
+use gate::{Gate, Gates};
 use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, EffectCommand, EffectParam, Event, Fade, GainTarget, Media,
@@ -54,7 +57,7 @@ const CURVES: [Curve; 5] = [
 /// (Intel CI runner) must be at least this.
 const MIN_REALTIME_RATIO: f64 = 10.0;
 
-/// Independent timed runs at block 512; the gate passes as soon as one reaches the budget.
+/// Samples of every gate at block 512, each a run of its own.
 const GATE_RUNS: usize = 3;
 
 const RATE: u32 = 48_000;
@@ -73,6 +76,8 @@ const LIFE: u64 = 8 * RATE as u64;
 const OVERLAP: u64 = RATE as u64 / 2;
 /// 250 groups = 64.0 s of audio measured (NFR-23 asks for 60 s at least).
 const MEASURED_GROUPS: usize = 250;
+/// What the cases that are only reported measure.
+const REPORTED_GROUPS: usize = 60;
 const FAILSAFE: Duration = Duration::from_secs(60);
 
 struct Stats {
@@ -269,7 +274,7 @@ impl Workload {
     }
 }
 
-fn run(block: usize, feed: Feed) -> Result<Stats, String> {
+fn run(block: usize, feed: Feed, groups: usize) -> Result<Stats, String> {
     let cfg = MixerConfig {
         sample_rate: RATE,
         output_channels: DEVICE_OUTPUTS,
@@ -296,7 +301,7 @@ fn run(block: usize, feed: Feed) -> Result<Stats, String> {
     w.start_all(&mut ctl).map_err(|e| format!("setup: {e}"))?;
 
     let mut out = vec![0.0f32; GROUP * DEVICE_OUTPUTS];
-    let mut times = Vec::with_capacity(MEASURED_GROUPS * (GROUP / block));
+    let mut times = Vec::with_capacity(groups * (GROUP / block));
     let (mut ids, mut peaks) = (
         vec![VoiceId(0); ctl.voice_meter_capacity()],
         vec![0.0; ctl.voice_meter_capacity() * DEVICE_OUTPUTS],
@@ -305,7 +310,7 @@ fn run(block: usize, feed: Feed) -> Result<Stats, String> {
     let mut measured = Duration::ZERO;
     let mut wall = Duration::ZERO;
     let mut finished = Vec::new();
-    for g in 0..WARMUP_GROUPS + MEASURED_GROUPS {
+    for g in 0..WARMUP_GROUPS + groups {
         let wall_start = Instant::now();
         let now = ctl.samples_rendered();
         // Control-thread work, untimed: replace and feed voices, ramps, meters, events.
@@ -372,7 +377,7 @@ fn run(block: usize, feed: Feed) -> Result<Stats, String> {
     if !out.iter().any(|s| *s != 0.0) || !out.iter().all(|s| s.is_finite()) {
         return Err("the mix is silent or not finite".into());
     }
-    let audio_s = (MEASURED_GROUPS * GROUP) as f64 / f64::from(RATE);
+    let audio_s = (groups * GROUP) as f64 / f64::from(RATE);
     times.sort_by(|a, b| a.total_cmp(b));
     let pct = |p: f64| times[((times.len() - 1) as f64 * p) as usize];
     Ok(Stats {
@@ -487,19 +492,19 @@ fn dense(voices: usize, fade: Fade, shapes: usize) -> Result<Dense, String> {
     })
 }
 
-/// A dense case's worst block, best of [`GATE_RUNS`], against the block's own length: over it,
-/// the device hears a dropout on every output.
-fn gate_dense(name: &str, voices: usize, fade: Fade, shapes: usize) -> f64 {
-    let mut best = f64::MAX;
-    for attempt in 1..=GATE_RUNS {
-        let d = dense(voices, fade, shapes).expect("the dense workload must run cleanly");
-        report_dense(&format!("{name} #{attempt}"), voices, &d);
-        best = best.min(d.worst_ms);
-        if best <= DENSE_BUDGET_MS {
-            break;
-        }
-    }
-    best
+/// A dense case's worst block against the block's own length: over it, the device hears a dropout
+/// on every output.
+fn gate_dense(gates: &mut Gates, name: &str, voices: usize, fade: Fade, shapes: usize) {
+    let worst: Vec<Duration> = (0..GATE_RUNS)
+        .map(|_| {
+            let d = dense(voices, fade, shapes).expect("the dense workload must run cleanly");
+            Duration::from_secs_f64(d.worst_ms / 1e3)
+        })
+        .collect();
+    // The best run: an overrun of the mixer's own comes in each.
+    let gate = Gate::time(Duration::from_secs_f64(DENSE_BUDGET_MS / 1e3));
+    let what = format!("{name}, {voices}x{DENSE_MATRIX}x{DENSE_MATRIX}: worst block");
+    gates.judge_time(&what, gate, &worst);
 }
 
 fn report_dense(name: &str, voices: usize, d: &Dense) {
@@ -540,8 +545,10 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
         ..config(2)
     });
     let specs: Vec<EffectSpec> = kinds.iter().map(|k| EffectSpec::new(*k)).collect();
-    // The same 1.7 s whatever the block; the control thread's part comes every 512 frames.
-    let blocks = 160 * 512 / block;
+    // 1.7 s; the control thread's part comes every 512 frames. At the short blocks, where the middle
+    // one is judged, 0.6 s tells as much, but of a delay, which reads nothing until its time is past.
+    let long = block >= WHOLE_BLOCK || kinds.contains(&EffectKind::Delay);
+    let blocks = if long { 160 } else { 60 } * 512 / block;
     let len = (blocks * block) as u64;
     let mut out = vec![0.0f32; block * 2];
     let block_s = block as f64 / f64::from(RATE);
@@ -566,6 +573,10 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
         }
         voices = (id - first) as usize;
         for b in 0..blocks {
+            // Only the start of the second round is timed.
+            if round == 1 && (b * block) as u64 > openlab_audio::dezip_frames(RATE) {
+                break;
+            }
             // Every value of every effect sets out again before it arrives.
             if (b * block).is_multiple_of(2048) {
                 let at = if (b * block).is_multiple_of(4096) {
@@ -614,7 +625,7 @@ fn effects_load(kinds: &[EffectKind], channels: u16, block: usize) -> Result<Eff
                 cut.push(share);
             } else if round == 0 {
                 playing.push(share);
-            } else if (b * block) as u64 <= openlab_audio::dezip_frames(RATE) {
+            } else {
                 burst.push(share);
             }
         }
@@ -743,24 +754,21 @@ fn output_chains_load(block: usize) -> Result<[f64; 3], String> {
     Ok([playing[playing.len() / 2], worst(&playing), worst(&ringing)])
 }
 
-/// The worst block of [`output_chains_load`], best of [`SHORT_BLOCK_RUNS`].
-fn gate_output_chains(block: usize) -> f64 {
-    let mut best = f64::MAX;
-    for attempt in 1..=SHORT_BLOCK_RUNS {
-        let [middle, worst, ringing] =
+/// The worst block of [`output_chains_load`], playing or ringing.
+fn gate_output_chains(gates: &mut Gates, block: usize) {
+    let (mut worsts, mut middle) = (Vec::new(), f64::MAX);
+    for _ in 0..SHORT_BLOCK_RUNS {
+        let [share, worst, ringing] =
             output_chains_load(block).expect("the output effects must run cleanly");
-        println!(
-            "output effects {OUTPUT_CHAINS}x2ch block={block} #{attempt}: blocks take {:.0} %, worst {:.0} %, ringing worst {:.0} %",
-            middle * 100.0,
-            worst * 100.0,
-            ringing * 100.0
-        );
-        best = best.min(worst.max(ringing));
-        if best <= 1.0 {
-            break;
-        }
+        worsts.push(worst.max(ringing));
+        middle = middle.min(share);
     }
-    best
+    let what = format!(
+        "output effects {OUTPUT_CHAINS}x2ch block={block} (middle block {:.0} %): worst block",
+        middle * 100.0
+    );
+    // The best run: a processor taken away for longer than such a block is not the mixer's cost.
+    gates.judge(&what, Gate::block(), &worsts);
 }
 
 /// White noise at a low level, the same every time.
@@ -780,39 +788,45 @@ fn noise_like(samples: usize) -> Vec<f32> {
 /// ones, that alone is more than a block.
 const WHOLE_BLOCK: usize = 512;
 
-/// A full effects budget against the block's time, new voices over their tails included, best of
-/// [`GATE_RUNS`] and in short blocks of [`SHORT_BLOCK_RUNS`]: the worst block at [`WHOLE_BLOCK`]; at
-/// shorter ones the middle block and the one all the voices start in.
-fn gate_effects(name: &str, kinds: &[EffectKind], channels: u16, block: usize) -> f64 {
+/// A full effects budget against the block's time, new voices over their tails included: the worst
+/// block at [`WHOLE_BLOCK`]; at shorter ones the middle block and the one all the voices start in.
+fn gate_effects(gates: &mut Gates, name: &str, kinds: &[EffectKind], channels: u16, block: usize) {
     let whole = block >= WHOLE_BLOCK;
     let runs = if whole { GATE_RUNS } else { SHORT_BLOCK_RUNS };
-    let mut best = f64::MAX;
-    for attempt in 1..=runs {
-        let l =
-            effects_load(kinds, channels, block).expect("the effects workload must run cleanly");
-        println!(
-            "effects {name} x{channels}ch block={block} #{attempt}: {} voices fill the budget: blocks take {:.0} %, worst {:.0} %; over tails {:.0} %, worst {:.0} %, starting {:.0} %; cut up {:.0} %",
-            l.voices,
-            l.playing * 100.0,
-            l.worst * 100.0,
-            l.burst * 100.0,
-            l.worst_burst * 100.0,
-            l.starts * 100.0,
-            l.cut * 100.0
-        );
-        best = best.min(if whole {
-            // With many voices such parts mostly wait for memory, each voice's in turn, for every
-            // part again: reported only. 48 reverbs take about all of the block.
-            let cut = if kinds.len() > 1 { l.cut } else { 0.0 };
-            l.worst.max(l.worst_burst).max(cut)
-        } else {
-            l.playing.max(l.burst).max(l.starts)
-        });
-        if best <= 1.0 {
-            break;
-        }
-    }
-    best
+    let loads: Vec<EffectsLoad> = (0..runs)
+        .map(|_| {
+            effects_load(kinds, channels, block).expect("the effects workload must run cleanly")
+        })
+        .collect();
+    let least = |of: fn(&EffectsLoad) -> f64| {
+        let shares = loads.iter().map(of);
+        shares.fold(f64::MAX, f64::min) * 100.0
+    };
+    println!(
+        "  best of each: blocks take {:.0} %, worst {:.0} %; over tails {:.0} %, worst {:.0} %, starting {:.0} %; cut up {:.0} %",
+        least(|l| l.playing),
+        least(|l| l.worst),
+        least(|l| l.burst),
+        least(|l| l.worst_burst),
+        least(|l| l.starts),
+        least(|l| l.cut)
+    );
+    let shares: Vec<f64> = (loads.iter())
+        .map(|l| {
+            if whole {
+                // With many voices such parts mostly wait for memory, each voice's in turn, for every
+                // part again: reported only. 48 reverbs take about all of the block.
+                let cut = if kinds.len() > 1 { l.cut } else { 0.0 };
+                l.worst.max(l.worst_burst).max(cut)
+            } else {
+                l.playing.max(l.burst).max(l.starts)
+            }
+        })
+        .collect();
+    let voices = loads.first().map_or(0, |l| l.voices);
+    let what = format!("effects {name} x{channels}ch block={block}, {voices} voices");
+    // The best run: a late block of the mixer's own comes in each.
+    gates.judge(&what, Gate::block(), &shares);
 }
 
 /// Independent runs at blocks a single preemption makes late.
@@ -820,7 +834,7 @@ const SHORT_BLOCK_RUNS: usize = 5;
 
 /// Mean cost of the `Instant::now` + `elapsed` pair `OutputHost::render` adds per callback.
 fn instant_pair_ns() -> f64 {
-    const PAIRS: u32 = 1_000_000;
+    const PAIRS: u32 = 200_000;
     let start = Instant::now();
     let mut sink = Duration::ZERO;
     for _ in 0..PAIRS {
@@ -847,7 +861,7 @@ fn report(name: &str, block: usize, s: &Stats) {
 
 /// Report-only measurement: a stall or a failed check is printed, never asserted.
 fn report_only(name: &str, block: usize, feed: Feed) {
-    match run(block, feed) {
+    match run(block, feed, REPORTED_GROUPS) {
         Ok(s) => report(name, block, &s),
         Err(e) => println!("{name} block={block:>3}: not measured: {e}"),
     }
@@ -860,35 +874,31 @@ fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
         eprintln!("cpu_budget: skipped in a debug build; use `cargo test --release`");
         return;
     }
-    // The gate first, so nothing else can pre-empt it. Best of three runs at block 512: a
-    // noisy neighbour rarely slows all three, a real regression slows every one.
-    let mut best: f64 = 0.0;
-    for attempt in 1..=GATE_RUNS {
-        let s = run(512, Feed::Rings).expect("the gated workload must run cleanly");
-        report(&format!("rings  #{attempt}"), 512, &s);
-        assert_eq!(
-            s.underrun_frames, 0,
-            "a starved voice would flatter the ratio"
-        );
-        best = best.max(s.ratio);
-        if best >= MIN_REALTIME_RATIO {
-            break;
-        }
-    }
-    println!("gate: best {best:.1}x, budget {MIN_REALTIME_RATIO}x");
+    let mut gates = Gates::default();
+    let speeds: Vec<f64> = (1..=GATE_RUNS)
+        .map(|run_no| {
+            let s = run(512, Feed::Rings, MEASURED_GROUPS)
+                .expect("the gated workload must run cleanly");
+            report(&format!("rings  #{run_no}"), 512, &s);
+            assert_eq!(
+                s.underrun_frames, 0,
+                "a starved voice would flatter the ratio"
+            );
+            s.ratio
+        })
+        .collect();
+    // The best run: a noisy neighbour slows some, a mixer that costs more slows each.
+    let (what, gate) = ("64 voices (NFR-23, QA-06)", Gate::speed(MIN_REALTIME_RATIO));
+    gates.judge(what, gate, &speeds);
     // A whole-matrix edit (its 10 ms ramp) and a half-second Fade of every
     // gain on dense matrices: gated on the worst block, since one overrun is a dropout.
     let edit = Fade::new(RATE as u64 / 100, Curve::Linear);
     let fade = Fade::new(RATE as u64 / 2, Curve::SCurve);
-    let dense_edit = gate_dense("dense edit", 3, edit, 1);
-    let dense_fade = gate_dense("dense fade", 3, fade, 1);
-    let dense_nine = gate_dense("dense nine Fades", 3, fade, 9);
-    println!(
-        "gate: dense edit {dense_edit:.2} ms, dense fade {dense_fade:.2} ms, nine Fades {dense_nine:.2} ms, budget {DENSE_BUDGET_MS:.2} ms"
-    );
+    gate_dense(&mut gates, "dense edit", 3, edit, 1);
+    gate_dense(&mut gates, "dense fade", 3, fade, 1);
+    gate_dense(&mut gates, "dense nine Fades", 3, fade, 9);
     // The effects budget, full, in the kinds of chain it is made of and in the widest voice.
     let strip = [EffectKind::Eq, EffectKind::Compressor, EffectKind::Reverb];
-    let mut effects: f64 = 0.0;
     for block in [WHOLE_BLOCK, 64, 32, 16] {
         for (name, kinds, channels) in [
             ("eq", &strip[..1], 2),
@@ -898,52 +908,26 @@ fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
             ("strip", &strip[..], 2),
             ("strip", &strip[..], 24),
         ] {
-            effects = effects.max(gate_effects(name, kinds, channels, block));
+            gate_effects(&mut gates, name, kinds, channels, block);
         }
     }
-    let outputs = OUTPUT_BLOCKS.map(gate_output_chains);
+    for block in OUTPUT_BLOCKS {
+        gate_output_chains(&mut gates, block);
+    }
+    // What timing the callback adds to one: the best, as anything else only adds to it.
+    let pairs: Vec<Duration> = (0..5)
+        .map(|_| Duration::from_secs_f64(instant_pair_ns() / 1e9))
+        .collect();
+    let smallest = Duration::from_secs_f64(64.0 / f64::from(RATE));
+    gates.judge_time("engine_load timing", Gate::time(smallest / 100), &pairs);
     match dense(10, fade, 1) {
         Ok(d) => report_dense("dense fade", 10, &d),
         Err(e) => println!("dense fade 10 voices: not measured: {e}"),
     }
-    // Reported only, after the gate: smaller blocks cost more per second of audio, and
+    // Reported only: smaller blocks cost more per second of audio, and
     // resampling runs on the disk workers, not the rendering thread.
     report_only("rings    ", 256, Feed::Rings);
     report_only("rings    ", 64, Feed::Rings);
     report_only("resampled", 512, Feed::Resampled);
-    let pair_ns = instant_pair_ns();
-    let block_64_ns = 64.0 / f64::from(RATE) * 1e9;
-    println!(
-        "engine_load timing: {pair_ns:.0} ns per Instant pair, {:.3} % of a 64-frame block",
-        pair_ns / block_64_ns * 100.0
-    );
-    assert!(
-        pair_ns < block_64_ns / 100.0,
-        "timing the callback must cost under 1 % of the smallest block: {pair_ns:.0} ns"
-    );
-    assert!(
-        dense_edit <= DENSE_BUDGET_MS,
-        "a whole-matrix edit of 3 dense voices overruns the block: {dense_edit:.2} ms"
-    );
-    assert!(
-        dense_fade <= DENSE_BUDGET_MS,
-        "a whole-matrix Fade of 3 dense voices overruns the block: {dense_fade:.2} ms"
-    );
-    assert!(
-        dense_nine <= DENSE_BUDGET_MS,
-        "nine Fades at once on 3 dense voices overrun the block: {dense_nine:.2} ms"
-    );
-    assert!(
-        effects <= 1.0,
-        "a full effects budget overruns the block: {:.0} % of it",
-        effects * 100.0
-    );
-    assert!(
-        outputs.iter().all(|share| *share <= 1.0),
-        "{OUTPUT_CHAINS} pairs of outputs with every effect overrun the block: {outputs:?} of it"
-    );
-    assert!(
-        best >= MIN_REALTIME_RATIO,
-        "mixer render cost regressed: best of {GATE_RUNS} runs {best:.1}x real time, budget {MIN_REALTIME_RATIO}x (NFR-23, QA-06)"
-    );
+    gates.finish();
 }

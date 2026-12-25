@@ -82,6 +82,55 @@ final class WorkspaceSettingsTests: XCTestCase {
         return editor
     }
 
+    // MARK: Collaboration
+
+    /// Three quick clicks on the Collaboration page, the middle one a right the engine refuses → the reason stays
+    /// to be read though the last is accepted, and then goes.
+    func testARefusedRightIsReadThoughTheNextClickIsAccepted() async throws {
+        let booth = try await TestEngine.start(collaboration: "Booth")
+        addTeardownBlock { @MainActor in booth.stop() }
+        let rig = try await Rig.open("Demo", on: booth)
+        let sc = WorkspaceSettingsWindowController(store: rig.store)
+        addTeardownBlock { @MainActor in sc.close() }
+        await sc.present().value
+        sc.show(page: .collaboration)
+        let pane = sc.collaborationPane
+        await pane.refresh()
+        var clock: TimeInterval = 0
+        var timers: [(after: TimeInterval, work: @MainActor () -> Void)] = []
+        pane.now = { clock }
+        pane.scheduleClear = { after, work in timers.append((after: after, work: work)) }
+        // A computer the engine does not know: its rights are refused.
+        let unknown = String(repeating: "a", count: 64)
+        func threeClicks() async throws {
+            let news = try ServerMessage.decode(
+                """
+                {"type": "collaboration", "state": {"sharing": false, "ask_first": true, "guests": [
+                {"key": "\(unknown)", "name": "Laptop", "address": "127.0.0.1",
+                "rights": {"view": true, "edit": false, "control": false}}]}}
+                """)
+            XCTAssertEqual(rig.store.receive(news), .applied)
+            pane.askCheck.performClick(nil)
+            try XCTUnwrap(pane.editBoxes.first).performClick(nil)
+            pane.askCheck.performClick(nil)
+            await pane.answered()
+        }
+        try await threeClicks()
+        XCTAssertEqual(pane.refusals, 1)
+        XCTAssertNotEqual(pane.messageLabel.stringValue, "", "the last click took the reason away")
+        let first = try XCTUnwrap(timers.last)
+        XCTAssertEqual(first.after, RemoteStrip.leastShown)
+        // One said meanwhile has its own time.
+        clock = 1
+        try await threeClicks()
+        XCTAssertEqual(pane.refusals, 2)
+        first.work()
+        XCTAssertNotEqual(pane.messageLabel.stringValue, "")
+        clock = 1 + RemoteStrip.leastShown
+        try XCTUnwrap(timers.last).work()
+        XCTAssertEqual(pane.messageLabel.stringValue, "")
+    }
+
     // MARK: Opening
 
     func testTheFooterGearOpensTheSettingsWindowAndReadsTheEngine() async throws {
@@ -168,6 +217,30 @@ final class WorkspaceSettingsTests: XCTestCase {
         // The limits are the workspace's.
         XCTAssertEqual(sc.maxLimitField.stringValue, "12")
         XCTAssertEqual(sc.minLimitField.stringValue, "-60")
+    }
+
+    /// At the least window size a name of a few words reads whole in the patch table; one emptied says
+    /// the patch is untitled, in the field and wherever a warning names it.
+    func testAPatchNameReadsWholeAtTheLeastSizeAndAnEmptyOneSaysItIsUntitled() async throws {
+        let (rig, sc) = try await open()
+        let window = try XCTUnwrap(sc.window)
+        window.setContentSize(window.contentMinSize)
+        try type("Main Left and Right", into: sc.patchNameFields[0])
+        await assertEventually { rig.store.model?.patches.first?.raw["name"]?.stringValue == "Main Left and Right" }
+        await sc.edits.answered()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let field = sc.patchNameFields[0]
+        let needed = try XCTUnwrap(field.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100))
+        XCTAssertLessThanOrEqual(needed.width, field.frame.width, "the name is cut")
+
+        try type("", into: field)
+        await assertEventually { rig.store.model?.patches.first?.raw["name"]?.stringValue == "" }
+        await sc.edits.answered()
+        XCTAssertEqual(sc.patchNameFields[0].placeholderString, loc("settings.audio.untitledPatch"))
+        let id = try XCTUnwrap(rig.store.model?.patches.first?.id)
+        XCTAssertEqual(WarningRows.labeler(rig.store.model)(id), loc("settings.audio.untitledPatch"))
+        let editor = sc.openPatchEditor(id)
+        XCTAssertEqual(editor.nameField.placeholderString, loc("settings.audio.untitledPatch"))
     }
 
     /// A patch name holds the caret, so the table is not redrawn when an undo brings a patch back
@@ -2359,6 +2432,25 @@ final class WorkspaceSettingsTests: XCTestCase {
         await assertEventually { self.drawnLevels(again) == [[0, nil], [nil, 0]] }
     }
 
+    /// A cue output is named and the default routing copied before the engine has answered the name: the copy,
+    /// which sends every output, keeps it.
+    func testAnOutputNamedJustBeforeARoutingIsCopiedKeepsItsName() async throws {
+        let (rig, sc) = try await open()
+        let editor = try await edit(in: sc)
+        try type("-3", into: editor.outputFields[0])
+        await assertEventually { self.patchLevels(rig).outputs.first == -3 }
+        editor.tabs.selectTabViewItem(withIdentifier: "cueOutputs")
+        rig.wire.holdResults = true
+        try type("Stalls", into: editor.outputNameFields[0])
+        try pick(loc("patchEditor.copyDefaults"), in: editor.copyPopup)
+        await settle()
+        rig.wire.holdResults = false
+        rig.wire.releaseResults()
+        await assertEventually("the defaults") { self.patchLevels(rig).outputs.first == 0 }
+        let outputs = rig.store.model?.patches.first?.raw["outputs"]?.arrayValue
+        XCTAssertEqual(outputs?.first?["name"]?.stringValue, "Stalls")
+    }
+
     /// Checklist: a show saved with such routing reopens with it; on a machine with fewer device
     /// outputs the missing ones are warned about, not lost. The show routes cue output 1 to device
     /// output 4 and sets device output 5; the virtual device has 2.
@@ -2576,7 +2668,13 @@ final class WorkspaceSettingsTests: XCTestCase {
         let (_, sc) = try await open()
         let window = try XCTUnwrap(sc.window)
         window.contentView?.layoutSubtreeIfNeeded()
-        func fits(_ popup: NSPopUpButton) -> Bool { popup.cell!.cellSize.width <= popup.bounds.width + 0.5 }
+        /// The pop-up's own size is that of its longest item, not of the one it shows.
+        func fits(_ popup: NSPopUpButton) -> Bool {
+            let shown = NSPopUpButton(frame: .zero, pullsDown: false)
+            shown.addItem(withTitle: popup.titleOfSelectedItem ?? "")
+            return shown.cell!.cellSize.width <= popup.bounds.width + 0.5
+        }
+        XCTAssertFalse(sc.patchDevicePopups[0].titleOfSelectedItem?.isEmpty ?? true)
         XCTAssertTrue(fits(sc.patchDevicePopups[0]), "the whole device name shows at the default width")
         let narrow = sc.patchDevicePopups[0].bounds.width
         let editX = sc.patchEditButtons[0].convert(sc.patchEditButtons[0].bounds, to: nil).minX

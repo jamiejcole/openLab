@@ -98,7 +98,7 @@ impl DocCx<'_> {
     /// sound: the one its run plays, though that file is gone or another took its place, or
     /// else its cue's as probed. A Video cue without sound is on no patch and no device.
     pub(super) fn cue_patch(&self, cue: CueId) -> Option<PatchId> {
-        let kind = &self.doc.model.ws().find_cue(cue)?.kind;
+        let kind = &self.doc.cue(cue)?.kind;
         match kind {
             CueKind::Audio { patch, .. } => Some(*patch),
             CueKind::Mic { patch, .. } => *patch,
@@ -252,6 +252,7 @@ impl DocCx<'_> {
         fx.reprobe.append(&mut own.reprobe);
         fx.warnings.append(&mut own.warnings);
         fx.late.append(&mut own.late);
+        fx.began.append(&mut own.began);
         fx.hand_overs.append(&mut own.hand_overs);
     }
 

@@ -21,7 +21,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::suspects::Opens;
-use super::{DocCx, DocId, Engine, PictureReady, Plays, ToStage, same_file};
+use super::{
+    DocCx, DocId, Engine, PictureReady, Pictures, Plays, ToStage, picture_bytes, same_file,
+};
 use openlab_core::CueId;
 use openlab_core::protocol::LogLevel;
 use openlab_core::stage_link::FileId;
@@ -90,6 +92,16 @@ impl Primes {
         }
     }
 
+    /// About how many bytes they take.
+    pub(super) fn bytes(&self) -> impl Iterator<Item = u64> + '_ {
+        (self.by_id.values()).map(|p| super::picture_bytes(p.file.as_ref()))
+    }
+
+    /// Whether any is kept.
+    fn any(&self) -> bool {
+        self.by_id.values().any(|p| !p.dropped)
+    }
+
     /// Whether a prime's open is under way (the next waits for it).
     pub(super) fn opening(&self) -> bool {
         self.by_id.values().any(Primed::opening)
@@ -145,7 +157,48 @@ fn with_id(load: &mut ToStage, id: u64) {
     }
 }
 
+impl Pictures {
+    /// Whether a picture is kept open ahead here.
+    pub(in crate::control) fn has_primes(&self) -> bool {
+        self.primes.any()
+    }
+
+    /// About how many bytes `doc`'s take.
+    pub(in crate::control) fn primed_bytes(&self, doc: DocId) -> u64 {
+        (self.primes.by_id.values().filter(|p| p.doc == doc))
+            .map(|p| picture_bytes(p.file.as_ref()))
+            .sum()
+    }
+
+    /// Primes on the stage host's side, let-go ones still opening included, and of those open
+    /// (tests).
+    pub(in crate::control) fn primes_up(&self) -> (usize, usize) {
+        let up = || self.primes.by_id.values().filter(|p| p.sent);
+        (up().count(), up().filter(|p| p.opened).count())
+    }
+
+    /// Their stage host was ended, with what was opened ahead there.
+    pub(in crate::control) fn forget_primes(&mut self) {
+        self.primes.by_id.clear();
+    }
+
+    /// Their stage host is gone, and with it what was opened ahead there. What was opening may be
+    /// why (named for the count of crashes) and is not opened ahead again.
+    pub(in crate::control) fn lose_primes(&mut self) -> Option<Opens> {
+        let gone = std::mem::take(&mut self.primes.by_id);
+        let opening = gone.into_values().find(Primed::opening)?;
+        self.primes.bar(&opening.load);
+        Some((prime_key(&opening.load)?, opening.file))
+    }
+}
+
 impl Engine {
+    /// Whether the show has every picture it wants open, on a stage host that is up: until then
+    /// nothing is opened ahead for auditions. Asked while turned to the show.
+    pub(in crate::control) fn show_at_rest(&self) -> bool {
+        self.pictures.settled() && !self.pictures.primes.opening() && self.opens_pictures()
+    }
+
     /// The stage host has prime `picture`'s file open (one let go meanwhile is unloaded now).
     /// `false` if it is no prime.
     pub(in crate::control) fn prime_opened(&mut self, picture: u64, file: Option<FileId>) -> bool {
@@ -282,11 +335,9 @@ impl Engine {
             .collect()
     }
 
-    /// Primes on the stage host's side, let-go ones still opening included, and of those open
-    /// (tests).
+    /// See [`Pictures::primes_up`].
     pub(in crate::control) fn primes_up(&self) -> (usize, usize) {
-        let up = || self.pictures.primes.by_id.values().filter(|p| p.sent);
-        (up().count(), up().filter(|p| p.opened).count())
+        self.pictures.primes_up()
     }
 
     /// Opens asked ahead so far (tests).
@@ -296,6 +347,29 @@ impl Engine {
 }
 
 impl DocCx<'_> {
+    /// Of `near`, the next cue whose picture an audition would open, if one opened ahead takes no
+    /// more than `room` bytes: one already auditioning is passed over, as is one that cannot be
+    /// opened. Asked while turned to the auditions in windows.
+    pub(in crate::control) fn next_audition_picture(
+        &self,
+        near: &[CueId],
+        room: u64,
+    ) -> Option<CueId> {
+        let doc = self.doc.id;
+        let held = |cue| (self.eng.pictures.held.iter()).any(|h| h.doc == doc && h.cue == cue);
+        (near.iter().copied())
+            .filter(|cue| !self.has_picture(*cue) && !held(*cue))
+            .find_map(|cue| {
+                let (load, Plays { file, .. }) = self.picture_load(cue, 0).ok()?;
+                let barred = prime_key(&load)
+                    .is_some_and(|key| self.eng.pictures.primes.unprimed.contains(&key));
+                let opens = !barred && self.may_open(&load, file.as_ref()).is_ok();
+                opens.then(|| (cue, picture_bytes(file.as_ref())))
+            })
+            .filter(|(_, bytes)| *bytes <= room)
+            .map(|(cue, _)| cue)
+    }
+
     /// Keeps the pictures of the first `MAX_PICTURE_PRIMES` of `wanted` (the Video cues near the
     /// playheads, most urgent first) open on the stage host from their start, and lets go of
     /// this doc's other primes. One open is asked at a time across every doc (`Control` primes

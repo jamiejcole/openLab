@@ -639,10 +639,14 @@ mod tests {
             "openLab-No-Such-Y",
             "openLab-No-Such-Z",
         );
-        frame(&ctx, x);
-        frame(&ctx, y);
-        assert!(answer(&ctx, x).is_none());
-        assert!(answer(&ctx, y).is_none());
+        // Both finish between two frames, whatever a lookup takes on this machine.
+        for name in [x, y] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(None).unwrap();
+            let faces = shared(&ctx);
+            faces.lock().unwrap().asked.insert(name.to_owned(), rx);
+        }
+        assert_eq!(shared(&ctx).lock().unwrap().asked.len(), MOST_LOOKUPS);
         frame(&ctx, z);
         let faces = shared(&ctx);
         let faces = faces.lock().unwrap();

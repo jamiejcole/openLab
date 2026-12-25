@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, RichText, ScrollArea, TextEdit, Ui, vec2};
 use openlab_core::protocol::PatchLiveLevel;
 use openlab_core::{
     Cue, CueKind, FadeMode, LevelLimits, MAX_CHANNELS, MAX_DB, MAX_DEVICE_OUTPUTS, OutputPatch,
-    SILENCE_DB, TargetType,
+    SILENCE_DB, Target, TargetType,
 };
 
 use super::{Chosen, change, pick, tick_sized, typed};
@@ -85,6 +85,14 @@ fn outputs(store: &Store, cue: &Cue, levels: &Levels) -> u32 {
     patch_of(store, cue).map_or(levels.outputs.len() as u32, |p| p.outputs.len() as u32)
 }
 
+/// The most channels and outputs any cue with sound among `cues` has ([`extent`]).
+fn extent_of(store: &Store, cues: &[Cue]) -> (u32, u32) {
+    cues.iter().fold((0, 0), |(rows, columns), cue| {
+        let (r, c) = extent(store, cue);
+        (rows.max(r), columns.max(c))
+    })
+}
+
 /// The channels and outputs a cue with sound has, or the most any cue with sound in a Group has.
 fn extent(store: &Store, cue: &Cue) -> (u32, u32) {
     let own = Levels::of(&cue.kind)
@@ -92,17 +100,15 @@ fn extent(store: &Store, cue: &Cue) -> (u32, u32) {
         .map_or((0, 0), |l| {
             (channels(store, cue, &l), outputs(store, cue, &l))
         });
-    cue.children().iter().fold(own, |(rows, columns), child| {
-        let (r, c) = extent(store, child);
-        (rows.max(r), columns.max(c))
-    })
+    let inside = extent_of(store, cue.children());
+    (own.0.max(inside.0), own.1.max(inside.1))
 }
 
-fn target<'a>(store: &'a Store, cue: &Cue) -> Option<&'a Cue> {
+fn target<'a>(store: &'a Store, cue: &Cue) -> Option<Target<'a>> {
     match cue.kind {
         CueKind::Fade {
             target: Some(id), ..
-        } => store.cue(id),
+        } => store.target(id),
         _ => None,
     }
 }
@@ -149,12 +155,16 @@ fn shape(store: &Store, cue: &Cue, side: Side, levels: &Levels) -> Shape {
                 inputs: true,
             },
             Some(target) => {
-                let (inputs, outputs) = extent(store, target);
+                let (inputs, outputs) = match target {
+                    Target::Cue(target) => extent(store, target),
+                    Target::List(list) => extent_of(store, &list.cues),
+                };
+                let own = target.cue();
                 Shape {
                     rows: rows.max(inputs).max(if inputs == 0 { 2 } else { 0 }),
                     outputs: columns.max(outputs),
-                    names: names(patch_of(store, target)),
-                    inputs: sounds(store, target),
+                    names: names(own.and_then(|target| patch_of(store, target))),
+                    inputs: own.is_some_and(|target| sounds(store, target)),
                 }
             }
         },
@@ -174,11 +184,11 @@ fn shape(store: &Store, cue: &Cue, side: Side, levels: &Levels) -> Shape {
     }
 }
 
-/// The limits levels are held to. A Fade of a Group moves levels by its own, which the workspace's
+/// The limits levels are held to. A Fade of a Group or a cue list moves levels by its own, which the workspace's
 /// highest level does not limit.
 fn limits(store: &Store, cue: &Cue, side: Side) -> LevelLimits {
     let limits = store.workspace().settings.limits();
-    let group = target(store, cue).is_some_and(|t| matches!(t.kind, CueKind::Group { .. }));
+    let group = target(store, cue).is_some_and(Target::holds_cues);
     if side == Side::Fade && group {
         LevelLimits {
             max_db: MAX_DB,
@@ -562,7 +572,6 @@ fn left(
     let edit_patch = |ui: &mut Ui, view: &mut View<'_>| {
         if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None)
             && let Some(patch) = patch
-            && !view.refuses_settings()
         {
             view.win.settings.open_patch(patch);
         }
@@ -604,7 +613,8 @@ fn left(
             let from = side == Side::Fade
                 && chosen
                     .iter()
-                    .all(|c| target(store, c).is_some_and(|t| sounds(store, t)));
+                    .filter_map(|c| target(store, c).map(Target::cue))
+                    .all(|t| t.is_some_and(|t| sounds(store, t)));
             if side_button(ui, free && from, strings::LEVEL_FROM_TARGET, None) {
                 take_from_target(view, chosen, limits(store, chosen.first(), side));
             }
@@ -653,7 +663,7 @@ fn left(
 fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits) {
     let store = &view.doc.store;
     let commands = chosen.iter().filter_map(|cue| {
-        let target = target(store, cue)?;
+        let target = target(store, cue)?.cue()?;
         let levels = Levels::of(&target.kind).filter(|l| l.side == Side::Cue)?;
         let inputs = channels(store, target, &levels);
         cues::change(&view.win.sent.cue(view.out, cue), |kind| {

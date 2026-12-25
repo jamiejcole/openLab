@@ -479,6 +479,44 @@ fn a_shadow_or_a_bloom_never_takes_the_pictures_own_detail() {
     }
 }
 
+/// A 24 megapixel photo scaled up is worked on ever larger, up to the most there is room for, and
+/// never in one step at half of that; its textures change only now and then on the way.
+#[test]
+fn a_large_photo_scaled_up_never_loses_its_detail_in_one_step() {
+    let native = (6000, 4000);
+    let sharpen = Effect::Sharpen {
+        amount: 1.0,
+        radius: 2.0,
+    };
+    let lists = [
+        (vec![shadow(10.0, 10.0)], 4875),
+        (vec![sharpen], 4500),
+        (vec![blur(BlurShape::Gaussian, 0.0)], 4875),
+    ];
+    for (list, most) in lists {
+        let chain = chain(&list);
+        let (mut width, mut full, mut changes) = (0, (0, 0), 0);
+        for step in 300..=1000 {
+            let scale = f64::from(step) / 1000.0;
+            let landed = [f64::from(native.0) * scale, f64::from(native.1) * scale];
+            let layout = Layout::new(&chain, native, landed, 16_384);
+            let slots = layout.slots().map(|s| layout.size_of(s));
+            let pixels: u64 = slots.map(|(w, h)| u64::from(w) * u64::from(h)).sum();
+            assert!(pixels <= (1 << 26) - 2 * 3840 * 2160, "{list:?} {scale}");
+            let work = Work::new(&Chain::new(&[shadow(1.0, 1.0)], BlendMode::Normal), &layout);
+            let [_, _, now, _] = work.unwrap().picture;
+            assert!(now >= width, "{list:?} at {scale}: {width}, then {now}");
+            // As it is shown, or the largest.
+            let shown = (landed[0].round() as u32).min(most);
+            assert!(now >= shown, "{list:?} at {scale}: {now}, not {shown}");
+            changes += u32::from(layout.size_of(Slot::Full(0)) != full);
+            (width, full) = (now, layout.size_of(Slot::Full(0)));
+        }
+        assert_eq!(width, most, "{list:?}");
+        assert!(changes <= 13, "{list:?}: {changes}");
+    }
+}
+
 /// No texture is wider or higher than the graphics card takes, however long a picture is.
 #[test]
 fn no_texture_is_wider_than_the_card_takes() {

@@ -12,8 +12,8 @@ use std::time::Duration;
 use crate::show::device::{DeviceShow, listed};
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, Request, ServerMessage, TransportAction, WireProblem,
-    WireWarning,
+    ClientMessage, ErrorCode, Outcome, Request, RequestId, ServerMessage, TransportAction,
+    WireProblem, WireWarning,
 };
 use openlab_core::{
     Command, ContinueMode, CueProperty, CueState, Hotkey, MachineSettings, Modifiers, NetworkPatch,
@@ -21,7 +21,9 @@ use openlab_core::{
     WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocId, DocSource, MAX_DOCS, PROBE_WORKERS};
+use openlab_engine::control::{
+    ControlConfig, DocId, DocSource, Inbox, MAX_DOCS, PROBE_WORKERS, reply_channel,
+};
 use uuid::Uuid;
 
 /// The workspace of doc number `n` (n = 0 is the first doc): its own id, the usual patch.
@@ -1549,4 +1551,50 @@ fn carts_in_three_open_shows_share_one_limit_of_loaded_cues() {
         engines.map(|e| e.loaded_count()).sum()
     };
     assert_eq!(loaded(&s), openlab_core::MAX_CART_LOADS);
+}
+
+/// Nobody refuses the app's own stop, but its show may be closed or the engine quit before its turn,
+/// and its connection be gone: what it silenced as it came does not play on unheard.
+#[test]
+fn a_stop_whose_show_goes_before_its_turn_leaves_nothing_playing_unheard() {
+    let sound = wav(&dc(8000, 0.25));
+    let sounds = |n| ws_n(n, vec![audio(1, &sound, 0)]);
+    for quits in [false, true] {
+        let (mut s, docs) = docs_show(sounds(0), vec![sounds(1)]);
+        for doc in &docs {
+            start_in(&mut s, *doc, 1);
+        }
+        s.run(4 * BLOCK);
+        assert_eq!(s.control_mut().mixer_voice_count(), 2);
+        // The replies go nowhere.
+        let sent = |doc, message| Inbox::Conn {
+            doc,
+            message,
+            reply: reply_channel().0,
+        };
+        let id = RequestId(0);
+        let goes = if quits {
+            Inbox::Shutdown
+        } else {
+            let (doc, discard_changes) = (Some(docs[0]), true);
+            sent(
+                None,
+                ClientMessage::Close {
+                    id,
+                    doc,
+                    discard_changes,
+                },
+            )
+        };
+        let action = TransportAction::StopAll;
+        let stop = sent(Some(docs[0]), ClientMessage::Transport { id, action });
+        s.arrive_together(vec![goes, stop]);
+        s.run(8 * BLOCK);
+        let left = usize::from(!quits);
+        assert_eq!(s.control_mut().mixer_voice_count(), left, "quits: {quits}");
+        if !quits {
+            assert_eq!(s.control().doc_ids(), docs[1..]);
+            assert_eq!(state(&s, docs[1], 1), CueState::Running);
+        }
+    }
 }

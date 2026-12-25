@@ -63,6 +63,7 @@ const BLENDS: [&[BlendMode]; 6] = [
 pub fn shown(store: &Store, cue: &Cue) -> bool {
     matches!(cue.kind, CueKind::Fade { .. })
         && cue.kind.target_type().is_cue()
+        && !fade_rate::on_list(store, cue)
         && fade_rate::target(store, cue).is_none_or(|t| t.kind.picture_look().is_some())
 }
 

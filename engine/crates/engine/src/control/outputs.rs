@@ -525,6 +525,7 @@ impl Outputs {
                     self.output_of(*voice)
                 }
                 CommandKind::StopVoice { voice, .. }
+                | CommandKind::HushVoice { voice, .. }
                 | CommandKind::Ramp { voice, .. }
                 | CommandKind::RampSet { voice, .. }
                 | CommandKind::MoveVoice { voice, .. }
@@ -789,6 +790,7 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
             v.effects_within = frames(v.effects_within);
         }
         CommandKind::StopVoice { fade: f, .. }
+        | CommandKind::HushVoice { fade: f, .. }
         | CommandKind::Ramp { fade: f, .. }
         | CommandKind::RampSet { fade: f, .. }
         | CommandKind::SilenceOutputs { fade: f, .. } => fade(f),
@@ -834,6 +836,7 @@ fn dating(kind: &CommandKind) -> Dating {
 fn fade_frames(kind: &mut CommandKind) -> Option<&mut u64> {
     match kind {
         CommandKind::StopVoice { fade, .. }
+        | CommandKind::HushVoice { fade, .. }
         | CommandKind::Ramp { fade, .. }
         | CommandKind::RampSet { fade, .. } => Some(&mut fade.frames),
         CommandKind::ShapedRamp(r) => Some(&mut r.frames),
@@ -845,6 +848,7 @@ pub(super) fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
     match kind {
         CommandKind::StartVoice(v) => Some(v.voice),
         CommandKind::StopVoice { voice, .. }
+        | CommandKind::HushVoice { voice, .. }
         | CommandKind::Ramp { voice, .. }
         | CommandKind::RampSet { voice, .. }
         | CommandKind::MoveVoice { voice, .. }

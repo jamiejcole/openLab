@@ -81,9 +81,11 @@ extension CueListViewController {
     func cartContent(_ node: CueNode, selected: Set<ModelID>) -> CartTileContent {
         let cue = node.cue
         var c = CartTileContent(id: node.id)
-        let shown = shownName(cue)
-        let name = shown.isEmpty ? CueKindStyle.kindLabel(cue.kindType) : shown
-        c.title = [cue.number ?? "", name].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+        c.title = SpokenCue.title(cue, name: shownName(cue))
+        c.spoken = { [weak self, weak node] in
+            guard let self, let node else { return "" }
+            return self.spokenRow(node, asTile: true)
+        }
         c.tint = CueKindStyle.colours[CueKindStyle.shownColour(of: cue, played: store.played.contains(node.id))]?.tint
         if let kind = CueKindStyle.typeStyle(kind: cue.raw["kind"]) {
             c.kindIcon = kind.icon.image(kind.label, compact: true)

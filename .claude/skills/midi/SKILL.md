@@ -13,8 +13,8 @@ File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls
 ## Must not break
 - MIDI never blocks the control thread. Device listing, opening, receiving and sending run on the MIDI thread (`openlab-midi`, `control/midi/io.rs`); the system's input callbacks (CoreMIDI's, midir's elsewhere) only parse and queue. The control thread only `try_send`s.
 - Everything is bounded.
-  - Input: at most 512 received packets wait for the control thread in their own queue (`MAX_MIDI_WAITING`; more are dropped and counted, logged at most once a second) with one inbox wake while any wait, and a turn of the control loop acts on at most 64 messages (`MIDI_EVENTS_PER_TURN`; the rest at the next tick),
-  - 64 events read from one packet, 64 devices a list, 1024 sends waiting (`MAX_SENDS_WAITING`; more fail as a `midi_send_failed` notice).
+  - Input: at most 65,536 received messages wait in the control thread's inbox (`MAX_MIDI_WAITING`; more are dropped and counted, logged at most once a second), carried out in the order they came among all others (skill `engine-control`),
+  - a packet of more than 64 messages is handed over in parts, 64 devices a list, 1024 sends waiting (`MAX_SENDS_WAITING`; more fail as a `midi_send_failed` notice).
   - Garbage bytes never panic (fuzzed: `fuzz/fuzz_targets/midi.rs`, body `fuzz/src/midi_input.rs`, run on stable by core's `tests/fuzz_midi.rs` over `fuzz/midi-seeds`; `parse_midi` is total: running status, real-time bytes inside messages, cut-off and over-long SysEx all handled).
 - A device plugged in after start, or one that comes back, is listed and opened. A name whose device changed between looks is closed and reopened at once.
   - macOS: CoreMIDI tells a process of device changes only through the run loop of the thread that made its first client. So the MIDI thread makes one client at its start (before any other in the process; one System MIDI per process), keeps it for its life and runs its run loop between jobs (waits of at most 50 ms).

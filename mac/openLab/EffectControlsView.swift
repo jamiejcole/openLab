@@ -68,7 +68,7 @@ final class EffectSettingsView: NSView {
     func show(_ shown: Shown?) {
         if key != shown?.key {
             letGo()
-            controls.values.forEach { $0.dropTyped() }
+            for control in controls.values { control.dropTyped() }
             well?.deactivate()
             key = shown?.key
         }
@@ -113,7 +113,7 @@ final class EffectSettingsView: NSView {
     }
 
     private func applyLock() {
-        controls.values.forEach { $0.isLocked = isLocked }
+        for control in controls.values { control.isLocked = isLocked }
         guard let well else { return }
         well.isEnabled = !isLocked && usesColour
         if !well.isEnabled { well.deactivate() }
@@ -132,7 +132,7 @@ final class EffectSettingsView: NSView {
     }
 
     /// Ends the drag under way: what it set stays, and what comes later of the press does nothing.
-    func letGo() { controls.values.forEach { $0.letGo() } }
+    func letGo() { for control in controls.values { control.letGo() } }
 
     /// Takes what is typed in a box, as leaving it does.
     func commitTyping() {
@@ -531,7 +531,7 @@ final class FadeEffectsView: NSView {
     private var cue: String?
     /// Gives a section just made what its controls do for the effect of that id.
     var onMade: ((FadeEffectSection, String) -> Void)?
-    var isLocked = false { didSet { sections.forEach { $0.isLocked = isLocked } } }
+    var isLocked = false { didSet { for section in sections { section.isLocked = isLocked } } }
 
     init() {
         super.init(frame: .zero)
@@ -586,8 +586,8 @@ final class FadeEffectsView: NSView {
         }
     }
 
-    func letGo() { sections.forEach { $0.settings.letGo() } }
-    func commitTyping() { sections.forEach { $0.settings.commitTyping() } }
+    func letGo() { for section in sections { section.settings.letGo() } }
+    func commitTyping() { for section in sections { section.settings.commitTyping() } }
 }
 
 extension CueEffect {

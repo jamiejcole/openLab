@@ -14,13 +14,12 @@ use super::timers::Timer;
 use super::types::{BrokenReason, CueState, RunId};
 
 /// Runtime of a cue that is not idle. Idle cues have no slot.
-// Runs live in one ordered map with an entry per non-idle cue; boxing them would add an
-// allocation per start for no gain.
-#[expect(clippy::large_enum_variant, reason = "few slots, one per non-idle cue")]
+// They live in one ordered map, whose every start and end moves its neighbours: a run is a kilobyte,
+// so it is boxed.
 #[derive(Clone, Debug)]
 pub(super) enum Slot {
     Loaded(Loaded),
-    Active(Run),
+    Active(Box<Run>),
     Broken(BrokenReason),
     /// Its output device was lost while it played or waited: it shows `paused` (as QLab 5
     /// does), but owns no run, voice or stream and has nothing scheduled, so nothing of it can
@@ -467,6 +466,11 @@ impl Run {
 
     pub fn is_group_stopping(&self) -> bool {
         self.group.as_ref().is_some_and(|g| g.stopping)
+    }
+
+    /// Its voice was started and has not ended.
+    pub fn has_voice(&self) -> bool {
+        matches!(self.voice, Voice::Started { .. })
     }
 
     /// The next sample something happens on by itself; `None` while paused or waiting on

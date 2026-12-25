@@ -4,7 +4,9 @@
 //! from here, and why not. The show computer decides; what it is known to refuse is not sent, so
 //! the operator is told at once and nothing asked for while the link is down can happen later.
 
-use openlab_core::protocol::{ClientMessage, ErrorCode, RemoteLink, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, ErrorCode, RemoteLink, RemoteShowState, Request, RequestId, TransportAction,
+};
 use openlab_core::{CollabRight, CollabRights, message_class};
 
 use crate::client::Doc;
@@ -22,7 +24,14 @@ impl Doc {
 
     /// Nor can notes and flags, which View alone allows in another computer's show.
     pub fn notes_locked(&self) -> bool {
-        self.show_mode() || self.lacks(CollabRight::View).is_some()
+        self.show_mode_there() || self.lacks(CollabRight::View).is_some()
+    }
+
+    /// The show is in Show Mode, by its document or by the rights that holds back: the two are told
+    /// one after the other, and what is said between them is to be right too.
+    pub fn show_mode_there(&self) -> bool {
+        let remote = self.store.remote.as_ref();
+        self.show_mode() || remote.is_some_and(|r| r.given.is_some())
     }
 
     /// Why no cue can be edited here; `None`: they can, as ever in a show of ours.
@@ -50,22 +59,22 @@ impl Doc {
             ErrorCode::NeedsEdit => self.edit_refusal() == Some(code),
             ErrorCode::NeedsControl => self.control_refusal() == Some(code),
             ErrorCode::NoAccess => self.lacks(CollabRight::View).is_some(),
-            ErrorCode::ShowModeViewOnly => self.show_mode() && !self.link_down(),
+            ErrorCode::ShowModeViewOnly => self.show_mode_there() && !self.link_down(),
             _ => true,
         }
     }
 
     /// What a refusal can rest on: compared before and after a message.
-    pub(crate) fn standing(&self) -> (bool, bool, Option<CollabRights>) {
-        let rights = self.store.remote.as_ref().map(|r| r.rights);
+    pub(crate) fn standing(&self) -> (bool, bool, Option<(CollabRights, Option<CollabRights>)>) {
+        let rights = self.store.remote.as_ref().map(|r| (r.rights, r.given));
         (self.show_mode(), self.link_down(), rights)
     }
 
-    /// Lets the last refusal go once it is no longer true.
-    pub(crate) fn drop_untrue_refusal(&mut self) {
+    /// The last refusal goes once what it rests on is over, but never before it could be read: who
+    /// pressed has to be told that nothing was done, however soon the link or the right is back.
+    pub(crate) fn note_untrue_refusal(&mut self) {
         if self.refused_for.is_some_and(|code| !self.still_holds(code)) {
-            self.refused = None;
-            self.refused_for = None;
+            self.refusal_over = true;
         }
     }
 
@@ -77,12 +86,14 @@ impl Doc {
             return Some(ErrorCode::HostUnreachable);
         }
         let rights = self.store.remote.as_ref()?.rights;
-        if rights.allows(right) {
+        // Rights told before the mode are no longer in force.
+        let held_back = right != CollabRight::View && self.show_mode_there();
+        if rights.allows(right) && !held_back {
             return None;
         }
         Some(match right {
             CollabRight::View => ErrorCode::NoAccess,
-            _ if self.show_mode() => ErrorCode::ShowModeViewOnly,
+            _ if held_back => ErrorCode::ShowModeViewOnly,
             CollabRight::Edit => ErrorCode::NeedsEdit,
             CollabRight::Control => ErrorCode::NeedsControl,
         })
@@ -107,11 +118,54 @@ impl Doc {
         match message_class(message, self.store.workspace()).right() {
             None => Some(ErrorCode::HostOnly),
             // In Show Mode the notes are locked too, as they are on the show computer.
-            Some(CollabRight::View) if self.show_mode() && is_edit(message) => {
+            Some(CollabRight::View) if self.show_mode_there() && is_edit(message) => {
                 Some(ErrorCode::ShowModeViewOnly)
             }
             Some(right) => self.lacks(right),
         }
+    }
+
+    /// Whether `request` is answered about this show: in another computer's, what is about that
+    /// computer alone is not asked, and this one's own devices are never shown in its place.
+    pub fn answers(&self, request: &Request) -> bool {
+        let asked = ClientMessage::Request {
+            id: RequestId(0),
+            request: request.clone(),
+        };
+        !self.is_remote()
+            || !self.link_down()
+                && message_class(&asked, self.store.workspace())
+                    .right()
+                    .is_some()
+    }
+
+    /// Whether the playhead and the selection move together in this window: by the show's setting
+    /// on the show computer, by this window's own choice elsewhere, while it may run cues.
+    pub fn locks_playhead(&self) -> bool {
+        if self.is_remote() {
+            self.follows_here && self.control_refusal().is_none()
+        } else {
+            self.store.workspace().settings.lock_playhead
+        }
+    }
+
+    /// Following ends with the right to run cues or the link, and has to be chosen again: nothing
+    /// that comes back by itself moves a show's playhead. In Show Mode it rests.
+    pub(crate) fn end_following(&mut self) {
+        // By what was given: Show Mode and the rights in force are told one after the other.
+        let given = |state: &RemoteShowState| state.given.unwrap_or(state.rights).control;
+        if self.link_down() || !self.store.remote.as_ref().is_some_and(given) {
+            self.follows_here = false;
+        }
+    }
+
+    /// Somebody at another computer is on this show, so who has what selected matters.
+    pub fn others_here(&self) -> bool {
+        if self.is_remote() {
+            return !self.link_down();
+        }
+        let guests = self.store.collaboration.iter().flat_map(|c| &c.guests);
+        guests.clone().any(|g| g.address.is_some())
     }
 
     /// Another person can edit this show now, so what is deleted cannot be undone for sure. In
@@ -130,4 +184,9 @@ fn is_edit(message: &ClientMessage) -> bool {
 /// comes as `:/` and its name.
 pub fn file_name(media: &str) -> &str {
     media.strip_prefix(":/").unwrap_or(media)
+}
+
+/// Whether that is a file outside the show folder, of which only the name was told.
+pub fn is_outside(media: &str) -> bool {
+    media.starts_with(":/")
 }

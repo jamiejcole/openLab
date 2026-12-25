@@ -4,18 +4,20 @@
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
-use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty};
+use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Target};
 
 use super::actions::{self, Action};
 use super::files::Wanted;
 use super::inspector;
 use super::keys::Press;
+use super::leave::REMOTE_ANSWER_WAIT;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
-use super::{AfterTyping, App, Purpose, sent, transport};
+use super::{AfterAnswers, AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
+use crate::store::Leaves;
 use crate::{cues, paste, strings};
 
 /// What the window commands of the Window and View menus do to the system's window.
@@ -32,6 +34,11 @@ fn window_command(ctx: &Context, id: ViewportId, action: Action) {
     ctx.send_viewport_cmd_to(id, command);
 }
 
+/// The actions that close workspaces, which end what is typed in the settings too.
+fn leaves(action: Action) -> bool {
+    matches!(action, Action::Close | Action::CloseAll | Action::Quit)
+}
+
 /// How long the clipboard's text may take after it was asked for: a frame, or for a list window,
 /// whose own drawing passes the request on, two, however long another program holds the clipboard;
 /// and this many seconds, however many frames are drawn.
@@ -44,6 +51,18 @@ impl App {
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
+                Do::CopyList(list) => {
+                    self.copy_list(ctx, key, list);
+                }
+                Do::PasteIntoList(list) => {
+                    let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+                    let now = self.now();
+                    if let Some(window) = self.window_mut(key) {
+                        window.paste_properties = None;
+                        window.paste_into = Some((frame, now, list));
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                }
                 Do::ActIn(id, action) => self.in_list_window(ctx, key, id, |app, ctx, key| {
                     app.act(ctx, Some(key), action);
                 }),
@@ -74,15 +93,17 @@ impl App {
                         .client
                         .edit_call(key, Command::SetCartGrid { id: list, grid });
                     if let Some(window) = self.window_mut(key) {
-                        window.grid_asked = Some((call, list));
+                        window.grid_asked = Some((call, list, grid));
                     }
                 }
                 Do::Settings(command) => {
                     self.forget_refusals(key, refused);
                     let whole = sent::whole(&command);
+                    let held = sent::held(&command).then(|| command.clone());
                     if !whole && self.window_mut(key).is_some_and(|w| w.settings_open) {
                         // The settings window covers the footer: it says a refusal itself.
                         let call = self.client.settings_call(key, command, None);
+                        self.hold(key, held, call.clone());
                         self.then(call, move |app, answer| {
                             if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
                                 window.settings.say(crate::strings::failure(&why));
@@ -90,7 +111,6 @@ impl App {
                         });
                         continue;
                     }
-                    let held = whole.then(|| command.clone());
                     let call = self.client.edit_settings(key, command, None);
                     self.hold(key, held, call);
                 }
@@ -112,6 +132,7 @@ impl App {
                     let call = self.client.request(key, request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
+                Do::With(then) => then(self, key),
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
                     refused = true;
@@ -120,12 +141,12 @@ impl App {
                     }
                     self.refuse(key, text);
                 }
-                Do::RefuseHostOnly => {
-                    self.refuses(key, Some(ErrorCode::HostOnly));
-                }
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseCue(cue) => self.choose_cue(key, cue),
+                Do::ShowTarget(target) => self.show_target(key, target),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
+                Do::ListShowFiles => self.list_show_files(key),
+                Do::UseShowFile(file) => self.use_show_file(key, file),
                 Do::Pick(wanted, then) => {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
                     self.pick(wanted, Purpose::Then(then));
@@ -237,7 +258,7 @@ impl App {
         }
     }
 
-    fn say(&mut self, key: DocKey, text: impl Into<String>) {
+    pub(super) fn say(&mut self, key: DocKey, text: impl Into<String>) {
         if let Some(doc) = self.client.doc_mut(key) {
             doc.notice(text);
         }
@@ -344,23 +365,27 @@ impl App {
                     self.client.hotkey(&hotkey, HotkeyPhase::Up, Some(key));
                 }
             }
-            Press::Arrow { down, extend } => self.arrow(key, down, extend),
-            Press::Fold { open, inside } => self.fold(key, open, inside),
+            Press::Arrow { down, extend } => self.arrow(ctx, key, down, extend),
+            Press::Fold { open, inside } => self.fold(ctx, key, open, inside),
             Press::Sequence { next } => {
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_sequence(&doc.store, window.list, next)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_sequence(store, window.list, from, next)
                 });
-                self.playhead(key, to);
             }
             Press::Paste(text) => {
                 // An empty clipboard sends no text: what was asked of it is not of the next paste.
                 let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
                 let now = self.now();
-                let asked = self.window_mut(key).and_then(|w| w.paste_properties.take());
-                if asked.is_some_and(|(at, since)| {
-                    frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT
-                }) {
+                let (asked, into) = self.window_mut(key).map_or((None, None), |w| {
+                    (w.paste_properties.take(), w.paste_into.take())
+                });
+                let current =
+                    |at: u64, since: f64| frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT;
+                if asked.is_some_and(|(at, since)| current(at, since)) {
                     self.paste_properties(key, &text);
+                } else if let Some((.., list)) = into.filter(|(at, since, _)| current(*at, *since))
+                {
+                    self.paste_into(key, list, &text);
                 } else {
                     self.paste(key, &text);
                 }
@@ -368,6 +393,7 @@ impl App {
             Press::PasteProperties(text) => {
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = None;
+                    window.paste_into = None;
                 }
                 self.paste_properties(key, &text);
             }
@@ -435,20 +461,23 @@ impl App {
     /// The operator chose cues: a locked playhead goes to the one chosen last.
     fn choose(&mut self, key: DocKey) {
         let to = self.with(key, |doc, window| {
-            let locked = doc.store.workspace().settings.lock_playhead && !doc.is_remote();
+            let locked = doc.locks_playhead();
             let lead = window.selection.lead()?;
-            // With one move on its way, the next is compared with it and not with where the
-            // playhead still shows: a choice, another and the first again must end on the first.
-            let now = match window.playhead_asked.get(&window.list) {
-                Some((asked, _)) => Some(*asked),
-                None => doc.store.playhead(window.list),
-            };
-            locked.then_some((window.list, (now != Some(lead)).then_some(lead)))
+            // Compared with a move on its way and never with where the playhead shows: a choice,
+            // another and the first again must end on the first, and somebody else's GO may not have
+            // been heard of yet, so the cue shown standing by is asked for too. Where a GO on its way
+            // leads is not known here.
+            let on_its_way = doc.store.head_on_its_way(window.list);
+            let there = on_its_way == Some(Leaves::Known(Some(lead)));
+            locked.then_some((window.list, (!there).then_some(lead)))
         });
         self.leave_list(key);
         // The operator is on the list they choose in, the cue standing by already or not.
-        if let Some((list, _)) = to {
+        if let Some((list, move_to)) = to {
             self.go_to(key, list);
+            if let Some(doc) = self.client.doc_mut(key).filter(|_| move_to.is_none()) {
+                doc.store.head_chosen(list);
+            }
         }
         self.playhead(key, to.and_then(|(_, to)| to));
     }
@@ -484,12 +513,68 @@ impl App {
         }
     }
 
-    fn arrow(&mut self, key: DocKey, down: bool, extend: bool) {
+    /// The cue the playhead of the list shown stands on for the operator: where they put it last,
+    /// or saw it. `None`: something they pressed is on its way and beside other people nobody
+    /// knows, which is said; a step from there is not done, nor a GO after it.
+    fn known_head(&mut self, ctx: &eframe::egui::Context, key: DocKey) -> Option<Leaves> {
+        let now = ctx.input(|i| i.time);
+        let list = self.windows.iter().find(|w| w.key == key)?.list;
+        let doc = self.client.doc_mut(key)?;
+        let head = doc.store.step_from(list, now);
+        if head == Leaves::Unknown && doc.others_here() {
+            doc.store.lose_head(list);
+            doc.not_known();
+            return None;
+        }
+        Some(head)
+    }
+
+    /// Moves the playhead of the list shown a step.
+    fn step(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        key: DocKey,
+        to: impl FnOnce(&crate::store::Store, &super::Window, Option<CueId>) -> Option<CueId>,
+    ) {
+        let Some(head) = self.known_head(ctx, key) else {
+            return;
+        };
+        let to = self.with(key, |doc, window| {
+            let from = match head {
+                Leaves::Known(from) => from,
+                Leaves::Unknown => doc.store.playhead(window.list),
+            };
+            to(&doc.store, window, from)
+        });
+        self.playhead(key, to);
+    }
+
+    /// The cue a step of the selection goes from: the one chosen last or, where the selection and
+    /// the playhead go together, the playhead's, which the selection may not have followed yet.
+    /// `None`: as of [`Self::known_head`].
+    fn lead(&mut self, ctx: &eframe::egui::Context, key: DocKey) -> Option<Option<CueId>> {
+        let (lead, together) = self.with(key, |doc, window| {
+            let lead = window.selection.lead();
+            let on_its_way = doc.store.head_on_its_way(window.list).is_some();
+            let same = on_its_way || lead == doc.store.playhead(window.list);
+            Some((lead, doc.locks_playhead() && same))
+        })?;
+        if !together {
+            return Some(lead);
+        }
+        match self.known_head(ctx, key)? {
+            Leaves::Known(head) => Some(head),
+            Leaves::Unknown => Some(lead),
+        }
+    }
+
+    fn arrow(&mut self, ctx: &eframe::egui::Context, key: DocKey, down: bool, extend: bool) {
+        let Some(lead) = self.lead(ctx, key) else {
+            return;
+        };
         self.with(key, |doc, window| {
             let count = window.rows.all().len();
-            let now = window
-                .selection
-                .lead()
+            let now = lead
                 .and_then(|cue| window.rows.shown(&doc.store, cue))
                 .and_then(|cue| window.rows.index(cue));
             let to = match now {
@@ -512,7 +597,23 @@ impl App {
 
     /// Left and Right on the selected rows, as AppKit's outline takes them: they close or open the
     /// groups among them, and Left on one row that is no open group goes to the group around it.
-    fn fold(&mut self, key: DocKey, open: bool, inside: bool) {
+    fn fold(&mut self, ctx: &eframe::egui::Context, key: DocKey, open: bool, inside: bool) {
+        // Out of a group is a step, too.
+        let out = self.with(key, |_, window| {
+            let mut rows = window.rows.all().iter();
+            let open_group = rows.any(|r| r.is_group && r.open && window.selection.contains(r.cue));
+            (!open && !open_group).then_some(())
+        });
+        if out.is_some() {
+            let Some(lead) = self.lead(ctx, key) else {
+                return;
+            };
+            if let (Some(lead), Some(window)) = (lead, self.window_mut(key))
+                && window.selection.lead() != Some(lead)
+            {
+                window.selection.set(lead);
+            }
+        }
         let moved = self.with(key, |doc, window| {
             let store = &doc.store;
             // A cart draws no rows to open.
@@ -566,13 +667,32 @@ impl App {
         self.choose(key);
     }
 
+    /// Goes to a cue's target: a cue is chosen, a cue list or cart shown as a click on its row in
+    /// the sidebar shows it (no playhead moves). A list window has no inspector: only its list
+    /// changes.
+    fn show_target(&mut self, key: DocKey, target: CueId) {
+        let list = match self.doc(key).and_then(|d| d.store.target(target)) {
+            Some(Target::List(list)) => list.id,
+            Some(Target::Cue(_)) => return self.choose_cue(key, target),
+            None => return,
+        };
+        if let Some(window) = self.window_mut(key) {
+            window.show_list(list);
+            if window.acting_in.is_none() {
+                window.inspect_list(list);
+            }
+        }
+        self.go_to(key, list);
+    }
+
     fn choose_file(&mut self, key: DocKey, cue: CueId) {
         let video = self
             .doc(key)
             .and_then(|d| d.store.cue(cue))
             .map(|c| c.kind.type_name() == "video");
-        if self.refuses_files(key) {
-            return;
+        // The file has to be on that computer, where no dialog of this one looks.
+        if self.doc(key).is_some_and(Doc::is_remote) {
+            return self.choose_show_file(key, cue);
         }
         if let Some(video) = video
             && !self.locked(key)
@@ -650,11 +770,11 @@ impl App {
         true
     }
 
-    /// A file of another computer's show is chosen there: says so.
-    fn refuses_files(&mut self, key: DocKey) -> bool {
+    /// A file of this computer is of no use to another computer's show: says so.
+    fn refuses_dropped(&mut self, key: DocKey) -> bool {
         let remote = self.doc(key).is_some_and(Doc::is_remote);
         if remote {
-            self.refuse_remote(key, strings::collab::FILES.to_owned(), None);
+            self.refuse_remote(key, strings::collab::DROPPED.to_owned(), None);
         }
         remote
     }
@@ -675,7 +795,7 @@ impl App {
         for show in shows {
             self.open(show, None);
         }
-        if media.is_empty() || self.refuses_files(key) || self.locked(key) {
+        if media.is_empty() || self.refuses_dropped(key) || self.locked(key) {
             return;
         }
         let made = self.with(key, |doc, window| {
@@ -742,6 +862,28 @@ impl App {
         }
     }
 
+    /// Pastes at the end of a list, shown or not: nothing is selected by it, as on the Mac.
+    fn paste_into(&mut self, key: DocKey, list: CueListId, text: &str) {
+        if self.locked(key) {
+            return;
+        }
+        let Some(doc) = self.doc(key) else {
+            return;
+        };
+        if cues::is_foreign_files(&doc.store, text) {
+            self.say(key, strings::collab::PASTE_FILES);
+            return;
+        }
+        // The list may have gone while its cues were asked for.
+        if doc.store.list(list).is_none() {
+            return;
+        }
+        match cues::paste(&doc.store, list, &[], text, None) {
+            Some((command, ..)) => self.edit(key, command, None),
+            None => self.say(key, strings::NOTHING_TO_PASTE),
+        }
+    }
+
     /// Asks which properties of the copied cue go onto the selected cues.
     fn paste_properties(&mut self, key: DocKey, text: &str) {
         if self.locked(key) {
@@ -781,9 +923,18 @@ impl App {
 
     fn copy(&mut self, ctx: &Context, key: DocKey) -> bool {
         let selected = self.selected(key);
-        let text = self
-            .doc(key)
-            .and_then(|doc| cues::copy(&doc.store, &selected));
+        self.copy_cues(ctx, key, &selected)
+    }
+
+    fn copy_list(&mut self, ctx: &Context, key: DocKey, list: CueListId) -> bool {
+        let list = self.doc(key).and_then(|doc| doc.store.list(list));
+        let cues: Vec<CueId> =
+            list.map_or_else(Vec::new, |l| l.cues.iter().map(|c| c.id).collect());
+        self.copy_cues(ctx, key, &cues)
+    }
+
+    fn copy_cues(&mut self, ctx: &Context, key: DocKey, cues: &[CueId]) -> bool {
+        let text = self.doc(key).and_then(|doc| cues::copy(&doc.store, cues));
         let copied = text.is_some();
         if let Some(text) = text {
             ctx.copy_text(text);
@@ -791,6 +942,7 @@ impl App {
             // A paste from now on is of these cues, not the one asked for before.
             if let Some(window) = self.window_mut(key) {
                 window.paste_properties = None;
+                window.paste_into = None;
             }
         }
         copied
@@ -903,12 +1055,18 @@ impl App {
     ) -> bool {
         let mut waiting = Vec::new();
         let mut refused = false;
+        let since: Vec<_> = (keys.iter())
+            .filter(|k| self.holds(**k, action))
+            .map(|k| (*k, self.refusals_for(*k, action)))
+            .collect();
         // An action that has had its wait is not asked for another.
         if self.waited {
             for &key in keys {
-                refused |= self.finish_typing(ctx, key);
+                refused |= self.finish_typing(ctx, key) && self.holds(key, action);
             }
-            return refused;
+            // Only drawn so far: the engine has still to answer.
+            let since = std::mem::take(&mut self.typed_since);
+            return refused || self.answers_first(since, of, action);
         }
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
@@ -925,7 +1083,7 @@ impl App {
                     waiting.push(key);
                 }
             }
-            refused |= self.finish_typing(ctx, key);
+            refused |= self.finish_typing(ctx, key) && self.holds(key, action);
         }
         // A refused value stops the action, and says why.
         if refused {
@@ -936,9 +1094,10 @@ impl App {
             return true;
         }
         if waiting.is_empty() {
-            return false;
+            return self.answers_first(since, of, action);
         }
         self.after_typing = Some(AfterTyping {
+            since,
             waiting,
             key: of,
             action,
@@ -952,9 +1111,11 @@ impl App {
     /// why and stays, as the macOS app stops a close once.
     pub(super) fn typed_drawn(&mut self, ctx: &Context, key: DocKey) {
         let mut refused = false;
+        let action = self.after_typing.as_ref().map(|a| a.action);
+        let holds = action.is_none_or(|action| self.holds(key, action));
         if let Some(window) = self.window_mut(key) {
             window.inspector.list_ended();
-            refused = window.settings.ended();
+            refused = window.settings.ended() && holds;
         }
         let open: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
         let Some(after) = &mut self.after_typing else {
@@ -971,18 +1132,109 @@ impl App {
         } else if after.waiting.is_empty()
             && let Some(after) = self.after_typing.take()
         {
-            // At most one wait: what could not be ended does not put the action off again.
-            self.waited = true;
-            self.act(ctx, after.key, after.action);
-            self.waited = false;
+            // At most one drawing: what could not be ended does not put the action off again.
+            self.typed_since = after.since;
+            self.act_typed(ctx, after.key, after.action);
         }
         ctx.request_repaint();
+    }
+
+    /// Carries out an action whose typing has been sent before.
+    fn act_typed(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
+        self.waited = true;
+        self.act(ctx, key, action);
+        self.waited = false;
+    }
+
+    /// Whether what is typed in `key`'s windows can hold `action` back. Another computer's show
+    /// goes on there: its window closes whatever its host says of the last edit, and `leave.rs`
+    /// alone gives the host its time to answer (the Mac's `leave` and `prepareToQuit`).
+    fn holds(&self, key: DocKey, action: Action) -> bool {
+        !leaves(action) || !self.doc(key).is_some_and(Doc::is_remote)
+    }
+
+    /// [`Self::refusals`], and the settings' for what ends the typing there too.
+    fn refusals_for(&self, key: DocKey, action: Action) -> u64 {
+        let settings = self.doc(key).map_or(0, |d| d.settings_refused);
+        self.refusals(key) + if leaves(action) { settings } else { 0 }
+    }
+
+    /// Holds a Save, Close or Quit back until the engine has answered the edits sent before it;
+    /// for good when one was refused `since` its typing was ended, as the Mac's does
+    /// (`commitPendingEdits`). True: it is not to be carried out now.
+    fn answers_first(
+        &mut self,
+        since: Vec<(DocKey, u64)>,
+        key: Option<DocKey>,
+        action: Action,
+    ) -> bool {
+        if !leaves(action) && !matches!(action, Action::Save | Action::SaveAs) {
+            return false;
+        }
+        let refused = |(k, before): &(DocKey, u64)| self.refusals_for(*k, action) > *before;
+        if since.iter().any(refused) {
+            return true;
+        }
+        let (last, at) = (self.client.last_asked(), self.now());
+        let held = &mut self.after_answers;
+        // Asked for again while it waits, it is still one.
+        if let Some(same) = held.iter_mut().find(|h| h.key == key && h.action == action) {
+            same.last = last;
+            return true;
+        }
+        let settings = leaves(action);
+        if !(since.iter()).any(|(k, _)| self.client.edits_out(*k, last, settings)) {
+            return false;
+        }
+        held.push(AfterAnswers {
+            since,
+            last,
+            at,
+            key,
+            action,
+        });
+        true
+    }
+
+    /// Carries out what [`Self::answers_first`] held back, in the order asked for, once its edits
+    /// are answered. One refused drops it, and the refusal is in the workspace's footer.
+    pub(super) fn typed_answered(&mut self, ctx: &Context) {
+        let now = self.now();
+        while let Some(first) = self.after_answers.first() {
+            let out = first.since.iter().any(|(key, _)| {
+                // A Save in another computer's show has no deadline of its own.
+                let gives_up = self.doc(*key).is_some_and(|d| {
+                    d.is_remote() && (d.link_down() || now - first.at >= REMOTE_ANSWER_WAIT)
+                });
+                !gives_up
+                    && self
+                        .client
+                        .edits_out(*key, first.last, leaves(first.action))
+            });
+            if out {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            let after = self.after_answers.remove(0);
+            let gone = after.key.is_some_and(|key| self.doc(key).is_none());
+            // A workspace gone meanwhile has none.
+            let refused = (after.since.iter())
+                .any(|(key, before)| self.refusals_for(*key, after.action) > *before);
+            if !gone && !refused {
+                self.act_typed(ctx, after.key, after.action);
+            }
+        }
     }
 
     /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
     /// True when what was typed was refused.
     fn finish_typing(&mut self, ctx: &Context, key: DocKey) -> bool {
         let mut out = Vec::new();
+        let refusals = |app: &Self| {
+            let window = app.windows.iter().find(|w| w.key == key);
+            window.map_or(0, |w| w.refusals)
+        };
+        let before = refusals(self);
         if let (Some(doc), Some(window)) = (
             self.client.doc(key),
             self.windows.iter_mut().find(|w| w.key == key),
@@ -1001,9 +1253,8 @@ impl App {
             inspector::commit_now(&mut view);
             super::effect_window::commit_now(&mut view);
         }
-        let refused = out.iter().any(|d| matches!(d, Do::Refuse(_)));
         self.carry_out(ctx, key, out);
-        refused
+        refusals(self) > before
     }
 
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
@@ -1163,6 +1414,9 @@ impl App {
                 }
             }
             Action::Paste => {
+                if let Some(window) = self.window_mut(key) {
+                    window.paste_into = None;
+                }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),
                     ViewportCommand::RequestPaste,
@@ -1173,6 +1427,7 @@ impl App {
                 let now = self.now();
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = Some((frame, now));
+                    window.paste_into = None;
                 }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),
@@ -1294,13 +1549,12 @@ impl App {
             }
             Action::PlayheadNext | Action::PlayheadPrevious => {
                 let down = action == Action::PlayheadNext;
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_row(&doc.store, window.list, &window.rows, down)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_row(store, from, &window.rows, down)
                 });
-                self.playhead(key, to);
             }
-            Action::SelectNext => self.arrow(key, true, false),
-            Action::SelectPrevious => self.arrow(key, false, false),
+            Action::SelectNext => self.arrow(ctx, key, true, false),
+            Action::SelectPrevious => self.arrow(ctx, key, false, false),
             Action::ToggleInspector => self.layout(key, |l| l.inspector = !l.inspector),
             Action::ToggleToolbar => self.layout(key, |l| l.toolbar = !l.toolbar),
             // The GO area takes the cue toolbar with it; the toolbar keeps its own toggle.
@@ -1321,6 +1575,19 @@ impl App {
                     };
                 }
             }
+            Action::FollowSelection => {
+                let Some(doc) = self.client.doc_mut(key).filter(|d| d.is_remote()) else {
+                    return;
+                };
+                match doc.control_refusal() {
+                    // Nothing moves until a cue is chosen, or the playhead goes on.
+                    None => doc.follows_here = !doc.follows_here,
+                    Some(code) => {
+                        let text = strings::collab::refused_for(code);
+                        doc.refuse(text, Some(code));
+                    }
+                }
+            }
             _ if self.in_window(key, action) => {}
             _ => {
                 let selected = self.selected(key);
@@ -1332,6 +1599,7 @@ impl App {
                         Some(transport::messages(store, list, &selected, action))
                     })
                     .unwrap_or_default();
+                let messages = self.as_seen(key, messages, ctx.input(|i| i.time));
                 // Previews are stopped with messages of their own: a batch names a cue once.
                 let (previews, rest): (Vec<_>, Vec<_>) = messages
                     .into_iter()
@@ -1344,6 +1612,34 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Beside other people a GO says what its operator saw standing by, as somebody else may have
+    /// moved the playhead, or pressed GO, as they did. One for a cue nobody knows is not sent.
+    fn as_seen(
+        &mut self,
+        key: DocKey,
+        messages: Vec<TransportAction>,
+        now: f64,
+    ) -> Vec<TransportAction> {
+        let Some(doc) = self.client.doc_mut(key) else {
+            return messages;
+        };
+        // With nobody else about there is nothing to mistake.
+        if !doc.others_here() {
+            return messages;
+        }
+        let names = |message| match message {
+            TransportAction::Go { list, audition } => {
+                let go = doc.store.go_seen(list, audition, now);
+                if go.is_none() {
+                    doc.not_known();
+                }
+                go
+            }
+            message => Some(message),
+        };
+        messages.into_iter().filter_map(names).collect()
     }
 
     /// The commands that change only what the window shows.
@@ -1429,7 +1725,7 @@ impl App {
                 Some(())
             });
         if let Some(target) = jump {
-            self.choose_cue(key, target);
+            self.show_target(key, target);
         }
         if let Some(cue) = file_of {
             self.choose_file(key, cue);
@@ -1592,8 +1888,9 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Kind::DeleteList { list, .. } => {
-                if let Some(key) = doc {
+            Kind::DeleteList { list, cut, .. } => {
+                // Nothing copied, nothing cut: the list stays.
+                if let Some(key) = doc.filter(|key| !cut || self.copy_list(ctx, *key, *list)) {
                     let command = Command::RemoveCueList { id: *list };
                     self.edit(key, command, None);
                 }

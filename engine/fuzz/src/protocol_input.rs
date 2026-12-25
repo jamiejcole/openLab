@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use openlab_audio::{MediaError, MixerConfig, Probed};
 use openlab_core::Workspace;
 use openlab_core::protocol::{
-    ClientMessage, DocId, Request, ServerMessage, decode_client, decode_server, encode_client,
-    encode_server,
+    ClientMessage, DocId, Request, ServerMessage, decode_client, decode_server,
+    decode_server_known, encode_client, encode_server,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -99,9 +99,14 @@ fn confine(message: ClientMessage, scratch: &Scratch) -> ClientMessage {
     match message {
         ClientMessage::Request { id, request } => {
             let request = match request {
-                Request::Open { path: p, recovery } => Request::Open {
+                Request::Open {
+                    path: p,
+                    recovery,
+                    standby,
+                } => Request::Open {
                     path: path(&p),
                     recovery,
+                    standby,
                 },
                 Request::SaveAs { path: p } => Request::SaveAs { path: path(&p) },
                 Request::Relink { preview, .. } => Request::Relink {
@@ -161,6 +166,13 @@ fn check_server(m: &ServerMessage) -> Result<(), String> {
     }
 }
 
+/// `message` as text, without the mark that some of its effects could not be read, which is lost
+/// when it is encoded. That loses nothing: an edit with the mark is refused where it is applied,
+/// and before it is passed on to another computer (`Command::damaged_values`).
+fn undamaged(message: &ClientMessage) -> String {
+    format!("{message:?}").replace("damaged: true", "damaged: false")
+}
+
 /// Runs one input. `Err` is a broken invariant; a panic or a hang is a bug the fuzzer finds by
 /// itself.
 pub fn run(data: &[u8]) -> Result<(), String> {
@@ -169,7 +181,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
     for record in data.split(|&b| b == SEPARATOR).take(MAX_RECORDS) {
         let text = String::from_utf8_lossy(record);
         // Servers' messages are decoded by clients (and by tests): never a panic.
-        if let Ok(m) = decode_server(&text) {
+        if let Ok((m, _)) = decode_server_known(&text) {
             let _ = encode_server(&m);
         }
         let Ok(message) = decode_client(&text) else {
@@ -177,7 +189,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
         };
         let encoded = encode_client(&message).map_err(|e| format!("does not encode: {e}"))?;
         match decode_client(&encoded) {
-            Ok(back) if back == message => {}
+            Ok(back) if back == message || undamaged(&back) == undamaged(&message) => {}
             other => return Err(format!("{message:?} came back as {other:?} via {encoded}")),
         }
         let (s, scratch) = match show.as_mut() {

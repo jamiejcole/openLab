@@ -50,7 +50,7 @@ use crate::control::{
 use crate::diag::crash::{self, CrashConfig};
 use crate::diag::run_marker::{self, RunInfo};
 use crate::diag::{LogLimits, LogWriter, ShowLog, StatusConfig};
-use crate::net::collab::{Listener, RelayConfig, shown_computer_name};
+use crate::net::collab::{Finder, Lan, Listener, RelayConfig, shown_computer_name};
 use crate::net::{NetError, OscConfig, Relaunch, RelaunchFn, ServerConfig, Stopping, WsServer};
 use crate::persist::{AppDirs, load_machine_settings_checked};
 use crate::platform::{exit, power, relaunch, signals};
@@ -110,6 +110,11 @@ pub struct Options {
     /// only): 0 is one the system picks, which the show log says.
     #[cfg(feature = "test-support")]
     pub collaboration_port: Option<u16>,
+    /// Shows are announced and found on the loopback alone, on this UDP port
+    /// (`--collaboration-finder`; test-support builds only). With a `collaboration_port` and
+    /// without this they are not: test engines run side by side.
+    #[cfg(feature = "test-support")]
+    pub collaboration_finder: Option<u16>,
     /// Play on the virtual device instead of the host's (`--virtual-device`; test-support
     /// builds only).
     #[cfg(feature = "test-support")]
@@ -127,6 +132,11 @@ pub struct Options {
     /// the engine starts with no output device, and `restore_device` plugs it in.
     #[cfg(feature = "test-support")]
     pub virtual_unplugged: bool,
+    /// News waits (`--virtual-news FILE`; test-support builds only): a `runtime` message whose `seq` is
+    /// above the number in FILE is held until the number reaches it, and every broadcast behind it.
+    /// None is held while there is no such file.
+    #[cfg(feature = "test-support")]
+    pub virtual_news: Option<PathBuf>,
 }
 
 /// This run's `engine.json` once written: shared by the run, the thread that marks it stopping
@@ -638,12 +648,23 @@ fn run_with(
         }
         config.guests = Some(collaboration.guests.clone());
         config.joins_shows = true;
+        #[cfg(feature = "test-support")]
+        let lan = match (options.collaboration_finder, options.collaboration_port) {
+            (Some(port), _) => Some(Lan::loopback(port)),
+            (None, Some(_)) => None,
+            (None, None) => Some(Lan::default()),
+        };
+        #[cfg(not(feature = "test-support"))]
+        let lan = Some(Lan::default());
+        config.finder = lan.map(|lan| Arc::new(Finder::new(inbox_tx.clone(), lan)));
     }
     let net_config = ServerConfig {
         osc,
         relaunch,
         joins: collaboration.as_ref().map(Collaboration::relay),
         stopping: stopping.clone(),
+        #[cfg(feature = "test-support")]
+        news_up_to: options.virtual_news.clone(),
         ..ServerConfig::default()
     };
     let server = WsServer::start(inbox_tx.clone(), outbound, net_config)?;
@@ -653,7 +674,7 @@ fn run_with(
         let loopback = options.collaboration_port.is_some();
         #[cfg(not(feature = "test-support"))]
         let loopback = false;
-        collaboration.serve(&inbox_tx, &server, loopback);
+        collaboration.serve(&inbox_tx, &server, config.finder.clone(), loopback);
     }
     let control = Control::empty(
         ctl,
@@ -785,6 +806,7 @@ fn open_at_start(
                         request: Request::Open {
                             path: path.to_string_lossy().into_owned(),
                             recovery: None,
+                            standby: None,
                         },
                     },
                     reply,
@@ -850,10 +872,18 @@ impl Collaboration {
     }
 
     /// Has the control loop's link listen when it says so. `loopback`: for this computer alone.
-    fn serve(&self, inbox: &crossbeam_channel::Sender<Inbox>, server: &WsServer, loopback: bool) {
+    /// `finder` announces the shows then.
+    fn serve(
+        &self,
+        inbox: &crossbeam_channel::Sender<Inbox>,
+        server: &WsServer,
+        finder: Option<Arc<Finder>>,
+        loopback: bool,
+    ) {
         let door = GuestDoor::new(&self.guests, inbox.clone());
         let (key_file, name) = (self.key_file.clone(), self.name.clone());
         let mut listener = door.listener_config(key_file, name, server.broadcasts());
+        listener.finder = finder;
         if loopback {
             listener.bind = std::net::Ipv4Addr::LOCALHOST.into();
         }

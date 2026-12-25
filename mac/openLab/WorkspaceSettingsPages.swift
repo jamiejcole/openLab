@@ -34,6 +34,15 @@ enum SettingsPage: String, CaseIterable {
         }
     }
 
+    /// The whole page is about the computer the show is on, and no part of the show: another computer cannot
+    /// use it.
+    var isTheComputers: Bool {
+        switch self {
+        case .workspaceTemplates, .videoDevices, .osc, .collaboration: return true
+        default: return false
+        }
+    }
+
     var category: SettingsCategory {
         switch self {
         case .general: return .general

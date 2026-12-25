@@ -7,6 +7,7 @@
 mod about;
 pub mod actions;
 mod alarm;
+mod ask_strip;
 mod audio_inputs;
 mod awaited;
 pub mod carry;
@@ -43,13 +44,17 @@ pub mod preferences;
 mod press;
 mod qlab_import;
 pub mod questions;
+pub mod remote_stills;
 mod remote_strip;
 mod row_menu;
 pub mod self_check;
 pub mod sent;
 pub mod settings;
+mod show_files;
 mod show_tools;
 mod sidebar;
+mod spoken;
+mod stand_back;
 pub mod status;
 pub mod svg;
 pub mod templates;
@@ -74,6 +79,7 @@ use eframe::egui::{
     self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
 };
 use openlab_core::CueId;
+use openlab_core::protocol::Request;
 
 use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
 use crate::prefs::Prefs;
@@ -127,6 +133,18 @@ struct AfterTyping {
     waiting: Vec<DocKey>,
     key: Option<DocKey>,
     action: Action,
+    /// How many refusals each workspace had before its typing was ended.
+    since: Vec<(DocKey, u64)>,
+}
+
+/// A Save, Close or Quit held back until the engine has answered what was typed before it.
+struct AfterAnswers {
+    since: Vec<(DocKey, u64)>,
+    /// The last message it waits for, and when it was asked for.
+    last: u64,
+    at: f64,
+    key: Option<DocKey>,
+    action: Action,
 }
 
 pub struct App {
@@ -142,6 +160,8 @@ pub struct App {
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
     alarm: Option<alarm::Shown>,
+    /// The alarm shown that a screen reader has been told of.
+    alarm_told: Option<alarm::Shown>,
     /// Notes that could not be stored, until the operator puts each away.
     notes_notices: Vec<notes_notice::Notice>,
     /// Those of them that are in no file either.
@@ -149,6 +169,9 @@ pub struct App {
     leaving: Option<Leaving>,
     /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
     after_typing: Option<AfterTyping>,
+    after_answers: Vec<AfterAnswers>,
+    /// What [`AfterTyping::since`] was, while its action is carried out.
+    typed_since: Vec<(DocKey, u64)>,
     /// The action being carried out has had its wait for what was typed.
     waited: bool,
     /// The session is over: the windows close.
@@ -212,6 +235,7 @@ pub struct App {
     quit_since: Option<f64>,
     /// Why another computer's show closed here by itself, until it is dismissed.
     remote_ended: Option<alarm::Shown>,
+    told: stand_back::Told,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
     /// opening skip an open cue.
     modifiers: egui::Modifiers,
@@ -243,10 +267,13 @@ impl App {
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
+            alarm_told: None,
             notes_notices: Vec::new(),
             notes_unkept: Vec::new(),
             leaving: None,
             after_typing: None,
+            after_answers: Vec::new(),
+            typed_since: Vec::new(),
             waited: false,
             ended: false,
             fitted: false,
@@ -282,6 +309,7 @@ impl App {
             leaving_remotes: Vec::new(),
             quit_since: None,
             remote_ended: None,
+            told: stand_back::Told::default(),
             modifiers: egui::Modifiers::default(),
         }
     }
@@ -453,10 +481,12 @@ impl App {
             self.focus(ctx, key);
         }
         self.follow_templates();
+        self.typed_answered(ctx);
         self.open_cues_next();
         self.restored();
         self.leave_next(ctx);
         self.note_open_files();
+        self.tell_stages();
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -826,7 +856,8 @@ impl App {
         let Some(key) = self.windows.get(at).map(|w| w.key) else {
             return;
         };
-        let now = self.now();
+        // The frame's own time: what is shown for a while is timed by the frames that show it.
+        let now = ctx.input(|i| i.time);
         let typing = ctx.text_edit_focused();
         let doing = self.doing(at);
         let question = doing.question;
@@ -835,7 +866,7 @@ impl App {
         self.note_modifiers(&ctx);
 
         let mut out = Vec::new();
-        let (presses, main_front) = {
+        let (presses, main_front, tell) = {
             let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
                 return;
             };
@@ -849,18 +880,19 @@ impl App {
             if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
+            let tell = window.selection_to_tell(doc);
             let front = tool_window::Front::Main {
                 typing,
                 list: !window.inspector.has_keys(&ctx),
             };
             let (place, _) = front.place(doing).unwrap_or_default();
+            // Drawn inside this window, the settings' Import sheet has the keys it would have in its own.
+            let sheet = ctx.embed_viewports() && window.settings.import.is_some();
             let place = Place {
+                sheet: place.sheet || sheet,
                 page_takes_new: ctx.embed_viewports()
                     && window.settings_open
-                    && matches!(
-                        window.settings_page,
-                        settings::Page::Video | settings::Page::VideoOutputs
-                    ),
+                    && window.settings_page.takes_new(),
                 ..place
             };
             // Windows drawn inside this one share its input: a list window clicked last has the keys.
@@ -875,8 +907,14 @@ impl App {
             } else {
                 keys::take(&ctx, Some(doc), place)
             };
-            (presses, focused.then_some(front))
+            (presses, focused.then_some(front), tell)
         };
+        if let Some(cues) = tell {
+            let call = self.client.request(key, Request::SetSelection { cues });
+            if let Some(window) = self.windows.get_mut(at) {
+                window.telling = Some(call);
+            }
+        }
         self.go_with_pick(key);
         self.carry_out(&ctx, key, out);
         if focused && !ctx.embed_viewports() {
@@ -919,7 +957,24 @@ impl App {
         } else {
             None
         };
+        // Import's menu names them as it opens.
+        let others = self
+            .windows
+            .get(at)
+            .is_some_and(|w| w.settings_open)
+            .then(|| {
+                let others = self.client.docs().iter();
+                others
+                    .filter(|d| d.key != key && !d.is_remote())
+                    .map(|d| (d.key, d.name().to_owned()))
+                    .collect()
+            });
+        // Every workspace's status window floats over this one too.
+        let statuses: Vec<egui::Rect> = (self.windows.iter())
+            .filter_map(|w| w.status.float_rect.filter(|_| w.warnings_open))
+            .collect();
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
+            window.settings.others = others.unwrap_or_default();
             window.asking = question;
             controls::set_asking(&ctx, question);
             window.tool_has_keys = false;
@@ -942,9 +997,25 @@ impl App {
                 .iter()
                 .copied()
                 .chain(status)
+                .chain(statuses.iter().copied())
                 .collect();
             let alarm = self.alarm.as_ref().or(self.remote_ended.as_ref());
             window::show(ui, &mut view, alarm);
+            // The card is over every window; the one in front tells of it, once.
+            if alarm.is_none() {
+                self.alarm_told = None;
+            }
+            let news = match alarm {
+                None => spoken::Alarm::None,
+                Some(a)
+                    if focused && self.alarm_told.as_ref() != Some(a) && spoken::listens(ui) =>
+                {
+                    self.alarm_told = Some(a.clone());
+                    spoken::Alarm::New(format!("{}. {}", a.headline, a.text))
+                }
+                Some(_) => spoken::Alarm::Told,
+            };
+            spoken::notices(ui, &doc.store, &mut view.win.spoken, view.bound, news);
             if hosts_preferences {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),
@@ -1016,6 +1087,9 @@ impl App {
             self.prefs.set_ask_open_cue(own.ask_open_cue);
         }
         self.carry_out(&ctx, key, out);
+        if let Some(doc) = self.client.doc_mut(key) {
+            doc.store.heads_drawn(ctx.input(|i| i.time));
+        }
         if ends_typing {
             self.typed_drawn(&ctx, key);
         }
@@ -1235,6 +1309,7 @@ impl eframe::App for App {
             let ctx = ui.ctx().clone();
             self.connect_window(&ctx);
             self.let_go();
+            self.tell_stages();
             window_icon::keep();
             return;
         }
@@ -1273,6 +1348,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.connect_window(&ctx);
         self.let_go();
+        self.tell_stages();
         window_icon::keep();
     }
 

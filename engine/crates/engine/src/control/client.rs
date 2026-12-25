@@ -51,11 +51,6 @@ impl Control {
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
         };
-        if !matches!(msg, Inbox::Osc(_))
-            && let Some(stopped) = self.stops(&msg)
-        {
-            self.void_midi(stopped);
-        }
         match msg {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
@@ -161,12 +156,21 @@ impl Control {
                 }
                 self.eng.set_app(false, None);
             }
-            Inbox::Guest(mail) => self.eng.guests.mail(mail),
+            Inbox::Guest(mail) => self.guest_mail(mail),
             Inbox::Hosts(mail) => self.host_mail(mail),
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
             }
-            Inbox::Osc(msg) => return self.handle(*msg),
+            Inbox::Osc {
+                doc,
+                message,
+                reply: to,
+            } => {
+                self.eng.by_console = true;
+                let flow = self.client(Addr::Doc(Some(doc)), message, &to);
+                self.eng.by_console = false;
+                return flow;
+            }
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue
@@ -386,6 +390,7 @@ impl Control {
                         None => no_doc(message, to),
                     };
                     self.push_doc_video_outputs(doc);
+                    self.selections_again(doc);
                     flow
                 }
                 message => match self.cx_of(doc) {
@@ -468,10 +473,15 @@ impl Control {
                 Request::SetDefaultTemplate { name } => {
                     self.set_default_template(name.as_deref(), id, to);
                 }
-                Request::Open { path, recovery } => self.open_doc(
+                Request::Open {
+                    path,
+                    recovery,
+                    standby,
+                } => self.open_doc(
                     DocSource::Open {
                         path: PathBuf::from(path),
                         recovery,
+                        standby: standby.map(|s| *s),
                     },
                     id,
                     to,
@@ -480,11 +490,13 @@ impl Control {
                     workspace_id,
                     path_hash,
                     modified_ms,
+                    standby,
                 } => self.open_doc(
                     DocSource::Recovery {
                         workspace_id,
                         path_hash,
                         modified_ms,
+                        standby: standby.map(|s| *s),
                     },
                     id,
                     to,
@@ -629,7 +641,10 @@ impl Control {
                 request @ (Request::Collaboration
                 | Request::SetSharing { .. }
                 | Request::SetGuestRights { .. }
-                | Request::ForgetGuest { .. }) => {
+                | Request::ForgetGuest { .. }
+                | Request::SetAskFirst { .. }
+                | Request::SetSelection { .. }
+                | Request::AnswerGuest { .. }) => {
                     let doc = match from {
                         Addr::Doc(doc) => doc,
                         Addr::App => None,
@@ -639,10 +654,12 @@ impl Control {
                     }
                     fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                 }
-                // The network layer takes `join_show` if this engine joins shows.
+                // The network layer takes `join_show` and `cancel_join` if this engine joins shows.
                 request @ (Request::JoinShow { .. }
+                | Request::CancelJoin { .. }
                 | Request::ListHosts
-                | Request::ForgetHost { .. }) => {
+                | Request::ForgetHost { .. }
+                | Request::FindShows) => {
                     if !self.hosts_request(id, &request, to) {
                         fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                     }
@@ -734,9 +751,16 @@ impl Control {
                 phase,
             } => {
                 let hotkey = openlab_core::Hotkey { key, modifiers };
+                let mark = |d: &super::Doc| (d.id, d.model.engine().head_rev());
+                let marks: Vec<_> = self.docs.iter().map(mark).collect();
                 match phase {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
                     HotkeyPhase::Up => self.hotkey_released(&hotkey),
+                }
+                for (doc, mark) in marks {
+                    if let Some(mut cx) = self.cx_of(doc) {
+                        cx.hotkey_pressed(mark);
+                    }
                 }
                 reply(to, self.acted(id));
             }
@@ -857,19 +881,16 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
-                self.transport(action, now);
-                reply(
-                    to,
-                    ServerMessage::Result {
-                        id,
-                        outcome: Outcome::Ok(OkBody {
-                            revision: None,
-                            data: Some(ResultData::Transport {
-                                seq: self.doc.runtime_seq,
-                            }),
+                let outcome = match self.press(who, action, now) {
+                    Ok(()) => Outcome::Ok(OkBody {
+                        revision: None,
+                        data: Some(ResultData::Transport {
+                            seq: self.doc.runtime_seq,
                         }),
-                    },
-                );
+                    }),
+                    Err(refused) => Outcome::Error(refused),
+                };
+                reply(to, ServerMessage::Result { id, outcome });
             }
             ClientMessage::Command {
                 id,
@@ -939,6 +960,10 @@ impl DocCx<'_> {
                 // A step that removes a stage in use is refused as the command would be; it
                 // stays on the stack for once the cue is done.
                 if let Some(e) = step.and_then(|c| self.stage_removal_refused(c)) {
+                    // Beside others nobody waits behind it.
+                    if self.doc.history.give_up(who, undo) {
+                        self.document();
+                    }
                     reply(to, refused(id, &e));
                     return Flow::Continue;
                 }
@@ -958,6 +983,10 @@ impl DocCx<'_> {
                         } else if done.stepped {
                             // Nothing of the step fitted: it is done with all the same.
                             self.document();
+                        }
+                        if let Some(e) = &done.refused {
+                            reply(to, refused(id, e));
+                            return Flow::Continue;
                         }
                         self.tell_left_out(undo, &done);
                         let revision = done.changed.then_some(self.doc.revision);
@@ -1009,15 +1038,18 @@ impl DocCx<'_> {
                 Request::SetAlwaysAudition { on } => {
                     if self.doc.always_audition != on {
                         self.doc.always_audition = on;
+                        self.eng.audition_ahead_due();
                         self.doc.warnings_dirty = true;
                         self.document();
                     }
                     reply(to, ok(id, None));
                 }
-                Request::SetAuditionWindows { open } => match self.set_audition_windows(open) {
-                    Ok(()) => reply(to, ok(id, None)),
-                    Err(e) => reply(to, failed(id, e)),
-                },
+                Request::SetAuditionWindows { open, every } => {
+                    match self.set_audition_windows(open, every) {
+                        Ok(()) => reply(to, ok(id, None)),
+                        Err(e) => reply(to, failed(id, e)),
+                    }
+                }
                 Request::SetMidiCapture { on: true } if self.doc.show_mode => {
                     // A wait in a running show would swallow the next GO a desk sends.
                     let message = "a MIDI message cannot be captured in Show Mode";
@@ -1112,6 +1144,16 @@ impl DocCx<'_> {
                     end,
                     buckets,
                 } => self.waveform(id, cue, (start, end, buckets), to),
+                // For guests, whose requests `Control::do_read` carries out.
+                Request::ListShowFiles { .. } => {
+                    let why = "files are chosen on this computer with its own dialog";
+                    fail(to, id, ErrorCode::Unsupported, why);
+                }
+                // Nor does it need a small picture of a file it can open.
+                Request::CueStill { .. } => {
+                    let why = "the file is on this computer";
+                    fail(to, id, ErrorCode::Unsupported, why);
+                }
                 // Saves come through [`Control::save`], which knows the other docs.
                 request => self.doc_request(id, request, to, Default::default()),
             },

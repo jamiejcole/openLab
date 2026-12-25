@@ -49,8 +49,10 @@ pub(crate) use keys::{answered as key_answered, record as record_key};
 pub(crate) use stage_editor::take_canvas_keys;
 
 use self::drafts::Drafts;
+use super::App;
 use super::controls::{self, Button, Segment};
 use super::questions::{self, Kind, Reply};
+use super::stand_back::Asks;
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Answer;
@@ -118,6 +120,14 @@ impl Page {
             Self::MidiOutputs => words::PAGE_MIDI_OUTPUTS,
             Self::Audition => words::PAGE_AUDITION,
         }
+    }
+
+    /// Whether the whole page is about the computer the show is on: another one is only told that.
+    pub fn is_the_computers(self) -> bool {
+        matches!(
+            self,
+            Self::SavedTemplates | Self::VideoDevices | Self::Osc | Self::Collaboration
+        )
     }
 
     /// The category it is listed under.
@@ -231,6 +241,15 @@ fn take_adapters(ui: &eframe::egui::Ui, state: &mut State) {
 pub struct State {
     /// The page whose answers were last asked for: they are asked again when another is shown.
     asked: Option<Page>,
+    /// They are asked for again on the same page, whose line stays.
+    stale: bool,
+    /// How many of them are on their way.
+    asking: u32,
+    /// The three seconds in which another computer's show was last asked where it plays: it does
+    /// not say so by itself.
+    asked_at: Option<u64>,
+    /// Another computer's show could not be edited when this was last drawn.
+    locked: bool,
     /// What is being typed in its fields, until typing ends.
     draft: Drafts,
     /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
@@ -259,9 +278,9 @@ pub struct State {
     /// The open stage editors, one a stage, the one opened last at the end.
     editors: Vec<stage_editor::Editor>,
     /// The dialog that edits an output route, while it is up.
-    route_dialog: Option<route_dialog::Dialog>,
+    pub(in crate::ui) route_dialog: Option<route_dialog::Dialog>,
     /// The question whether to delete a stage cues are on, while it is up.
-    deleting: Option<(StageId, Kind)>,
+    pub(in crate::ui) deleting: Option<(StageId, Kind)>,
     /// This window was closed with something typed in it: it is drawn once more, for that to be
     /// kept.
     closing: Option<Which>,
@@ -286,6 +305,8 @@ pub struct State {
     /// this thread, since a folder of thousands of backups on a slow disk takes a while.
     pub(super) backups_size: Option<u64>,
     pub(super) backups_reading: Option<std::sync::mpsc::Receiver<u64>>,
+    /// The MIDI patches as last drawn: what was said of them goes when one changes.
+    midi_shown: Vec<openlab_core::MidiPatch>,
     /// The stage or route whose row on the Video pages is selected.
     video_row: Option<uuid::Uuid>,
     /// An empty stage just added, whose editor opens once the engine has it.
@@ -301,6 +322,8 @@ pub struct State {
     /// The field of a box just ticked takes the keys on its next drawing.
     start_focus: Option<usize>,
     pub import: Option<transfer::Import>,
+    /// This computer's other open workspaces, which Import can take settings from.
+    pub(crate) others: Vec<(crate::client::DocKey, String)>,
     /// A settings file being read or written.
     pub job: Option<transfer::Job>,
     /// The window is to be brought to the front when next drawn.
@@ -311,9 +334,17 @@ pub struct State {
     pub machine: Option<Machine>,
     /// Find Missing Files is open.
     pub missing: Option<crate::ui::missing_files::State>,
+    /// A file of another computer's show is being chosen, and what was asked for that so far.
+    pub show_files: Option<crate::ui::show_files::State>,
+    pub show_files_asked: u64,
     pub overrides_open: bool,
     /// Why the engine gives no answer about who may join (it was started without that).
     collab_unavailable: Option<String>,
+    /// What was asked with the page's boxes, the two above the computers and each computer's rights,
+    /// and is not known to be in what is shown yet.
+    collab_asked: collaboration::Asked,
+    /// The last refusal on that page.
+    collab_refused: Option<collaboration::Refused>,
 }
 
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.
@@ -448,9 +479,21 @@ impl State {
         self.key_refusal = None;
     }
 
-    /// The page's answers are asked for again when it is next drawn.
+    /// The page's answers are asked for again when it is next drawn. What was said there stays: a
+    /// refusal is often why.
     pub fn refresh(&mut self) {
-        self.asked = None;
+        self.stale = true;
+    }
+
+    /// Whether what is asked for page `page` is to be asked for now.
+    fn asks(&mut self, page: Page) -> bool {
+        let stale = std::mem::take(&mut self.stale);
+        let new = self.asked != Some(page);
+        if new {
+            self.asked = Some(page);
+            self.clear_line();
+        }
+        new || stale
     }
 
     /// Opens the patch's editor, or brings it to the front. The settings window stays as it is.
@@ -487,6 +530,11 @@ impl State {
 
     fn editor_mut(&mut self, stage: StageId) -> Option<&mut stage_editor::Editor> {
         self.editors.iter_mut().find(|e| e.stage == stage)
+    }
+
+    /// A stage editor's size dialog is up.
+    pub(in crate::ui) fn resizes_stage(&self) -> bool {
+        self.editors.iter().any(|e| e.resize.is_some())
     }
 
     /// An undo or redo was sent.
@@ -578,8 +626,41 @@ fn follow_devices(ctx: &egui::Context, view: &mut View<'_>) {
     }
 }
 
+/// Asks another computer's show now and then where its patches and routes are, while that shows.
+fn follow_elsewhere(ctx: &egui::Context, view: &mut View<'_>) {
+    let settings = &view.win.settings;
+    let page = view.win.settings_open.then_some(view.win.settings_page);
+    let patches = page == Some(Page::Audio) || settings.patch.is_some();
+    let routes =
+        matches!(page, Some(Page::Video | Page::VideoOutputs)) || !settings.editors.is_empty();
+    if !view.doc.is_remote() || !(patches || routes) || !view.bound {
+        view.win.settings.asked_at = None;
+        return;
+    }
+    let now = Some((ctx.input(|i| i.time) / 3.0) as u64);
+    // An answer that takes long is waited for, not asked for again.
+    if settings.asking > 0 || settings.asked_at == now || view.doc.link_down() {
+        return;
+    }
+    view.win.settings.asked_at = now;
+    ctx.request_repaint_after(std::time::Duration::from_secs(3));
+    if patches {
+        mappings(view);
+    }
+    if routes {
+        route_displays(view);
+    }
+}
+
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     follow_devices(ctx, view);
+    follow_elsewhere(ctx, view);
+    let locked = view.doc.is_remote() && view.doc.edit_refusal().is_some();
+    if std::mem::replace(&mut view.win.settings.locked, locked) && !locked {
+        // What was refused for that is no longer so, and what the pages show may be old.
+        view.win.settings.problem = None;
+        view.win.settings.refresh();
+    }
     view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.
@@ -590,12 +671,13 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     if !view.win.settings_open {
         view.win.settings.capture = None;
         // The dialogs go with the settings window; the patch and stage editors stand without it.
+        view.win.settings.import = None;
+        transfer::poll(ctx, view);
         view.win.settings.route_dialog = None;
         view.win.settings.deleting = None;
         if view.win.settings.patch.is_none() {
             view.win.settings.asked = None;
-        } else if view.win.settings.asked != Some(Page::Audio) {
-            view.win.settings.asked = Some(Page::Audio);
+        } else if view.win.settings.asks(Page::Audio) {
             ask_for(view, Page::Audio);
         }
         patch_editor::window(ctx, view);
@@ -613,7 +695,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             view.win.settings_open = false;
         }
     });
-    view.win.settings_open &= open;
+    // Under a sheet the window does not close, as on the Mac.
+    let sheet = view.win.settings.import.is_some();
+    view.win.settings_open &= open || sheet;
     if last || !view.win.settings_open {
         view.win.settings_open = !view.win.settings.goes(which);
     }
@@ -623,7 +707,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);
     route_dialog::window(ctx, view);
-    transfer::window(ctx, view);
+    transfer::poll(ctx, view);
 }
 
 /// The window's whole inside, under its title bar: the macOS app lays its window out from its
@@ -705,9 +789,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
         }
         top = bar.bottom() + GAP;
     }
-    if view.win.settings.asked != Some(view.win.settings_page) {
-        view.win.settings.asked = Some(view.win.settings_page);
-        view.win.settings.clear_line();
+    if view.win.settings.asks(view.win.settings_page) {
         ask_for(view, view.win.settings_page);
     }
     let holder = Rect::from_min_max(pos2(pages.left(), top), pages.max);
@@ -717,21 +799,30 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     ScrollArea::vertical()
         .id_salt(("settings page", view.win.settings_page))
         .auto_shrink(false)
-        .show(&mut page_ui, |ui| show(ui, view));
+        .show(&mut page_ui, |ui| {
+            // Inside what scrolls, so that it still does.
+            let theirs = view.doc.is_remote() && view.win.settings_page.is_the_computers();
+            if theirs || view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
+            show(ui, view);
+        });
     let done = bottom_row(ui, view, bottom, whole, typing);
     if view.win.settings.import.is_some() {
         transfer::sheet(ui, view, whole);
     }
-    if view.win.settings.route_dialog.is_some() || view.win.settings.deleting.is_some() {
+    if view.win.settings.deleting.is_some() {
+        crate::ui::spoken::blocker(ui, Asks::DeleteStage, whole);
+    }
+    if view.win.settings.route_dialog.is_some() {
         // Under what stands over the window: a press on it brings the dialog to the front.
-        let id = ui.make_persistent_id("settings blocker");
-        let behind = ui.interact(whole, id, Sense::click_and_drag());
+        let behind = crate::ui::spoken::blocker(ui, Asks::Route, whole);
         if behind.is_pointer_button_down_on() {
             to_front(ui.ctx(), view.win.key.0, Which::of(Tool::RouteEditor));
         }
     }
     if let Some((stage, question)) = view.win.settings.deleting.take() {
-        match questions::sheet(ui.ctx(), whole, &question) {
+        match questions::sheet(ui.ctx(), Asks::DeleteStage, whole, &question) {
             None => view.win.settings.deleting = Some((stage, question)),
             Some(Reply::Yes) => set(view, Command::RemoveStage { id: stage }),
             Some(_) => {}
@@ -792,8 +883,10 @@ fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typin
         let done_width = done_button.fitting(ui).x;
         let left = ui.cursor().left();
         let message_room = (bottom.right() - done_width - GAP - left).max(0.0);
-        let message = view.win.settings.problem.clone().unwrap_or_default();
-        message_line(ui, view, &message, message_room);
+        match (view.win.settings.problem.clone(), elsewhere_note(view)) {
+            (None, Some(note)) => line_in(ui, note, message_room, view.look.label_dim),
+            (problem, _) => message_line(ui, view, &problem.unwrap_or_default(), message_room),
+        }
         ui.add_space((bottom.right() - done_width - ui.cursor().left()).max(0.0));
         done = done_button.show(ui).clicked();
     });
@@ -806,15 +899,50 @@ fn bottom_row(ui: &mut Ui, view: &mut View<'_>, bottom: Rect, whole: Rect, typin
 
 /// What a page last said (a refusal, a file written): red, in the small font, two lines at most.
 fn message_line(ui: &mut Ui, view: &View<'_>, text: &str, width: f32) {
+    line_in(ui, text, width, view.look.red);
+}
+
+/// Why something on the page is off in another computer's show; nothing in a show of ours.
+fn elsewhere_note(view: &View<'_>) -> Option<&'static str> {
+    use strings::collab;
+    if !view.doc.is_remote() {
+        return None;
+    }
+    let page = view.win.settings_page;
+    if page.is_the_computers() {
+        return Some(collab::SETTINGS_PAGE_THEIRS);
+    }
+    if let Some(code) = view.doc.edit_refusal() {
+        return Some(collab::settings_locked(code));
+    }
+    match page {
+        Page::General => Some(collab::SETTINGS_DISK_THEIRS),
+        Page::OscControls | Page::MidiControls => Some(collab::SETTINGS_CAPTURE_THEIRS),
+        Page::Audio | Page::AudioInputs | Page::MidiOutputs | Page::Network => {
+            Some(collab::SETTINGS_DEVICES_THEIRS)
+        }
+        Page::Video | Page::VideoOutputs => Some(collab::SETTINGS_DISPLAYS_THEIRS),
+        _ => None,
+    }
+}
+
+/// Greys what is chosen on the computer the show is on, when that is another one.
+pub(super) fn off_elsewhere(ui: &mut Ui, view: &View<'_>) {
+    if view.doc.is_remote() {
+        ui.disable();
+    }
+}
+
+fn line_in(ui: &mut Ui, text: &str, width: f32, colour: egui::Color32) {
     let font = controls::font(controls::Size::Small);
-    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, view.look.red, width);
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, colour, width);
     job.wrap.max_rows = 2;
     job.wrap.break_anywhere = false;
     let galley = ui.painter().layout_job(job);
     let (rect, response) = ui.allocate_exact_size(vec2(width, BOTTOM_ROW), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
     let at = pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, view.look.red);
+    ui.painter().galley(at, galley, colour);
 }
 
 fn show(ui: &mut Ui, view: &mut View<'_>) {
@@ -864,6 +992,9 @@ fn saved_templates(ui: &mut Ui, view: &mut View<'_>) {
 
 /// Asks the engine for what a page shows of this machine.
 fn ask_for(view: &mut View<'_>, page: Page) {
+    if view.doc.is_remote() && (page.is_the_computers() || page == Page::Network) {
+        return;
+    }
     match page {
         Page::Audio => {
             devices(view);
@@ -939,6 +1070,30 @@ pub(super) fn mappings(view: &mut View<'_>) {
 }
 
 pub(super) fn route_displays(view: &mut View<'_>) {
+    // Another computer's are kept with its show, as ours come there by themselves.
+    if view.doc.is_remote() {
+        if !view.doc.answers(&Request::ListRouteDisplays) {
+            return;
+        }
+        view.win.settings.asking += 1;
+        let keep = |app: &mut App, key, answer: Answer| {
+            let Some(window) = app.window_mut(key) else {
+                return;
+            };
+            window.settings.asking = window.settings.asking.saturating_sub(1);
+            if let Ok(body) = answer
+                && let Some(ResultData::RouteDisplays { routes, stages }) = body.data
+            {
+                window.settings.route_displays = Some((routes.clone(), stages.clone()));
+                if let Some(doc) = app.client.doc_mut(key) {
+                    (doc.store.routes, doc.store.stages) = (routes, stages);
+                }
+            }
+        };
+        view.out
+            .push(Do::Ask(Request::ListRouteDisplays, Box::new(keep)));
+        return;
+    }
     ask(view, Request::ListRouteDisplays, |state, data| {
         if let ResultData::RouteDisplays { routes, stages } = data {
             state.route_displays = Some((routes, stages));
@@ -952,12 +1107,17 @@ pub(super) fn ask(
     request: Request,
     then: impl FnOnce(&mut State, ResultData) + 'static,
 ) {
+    if !view.doc.answers(&request) {
+        return;
+    }
+    view.win.settings.asking += 1;
     view.out.push(Do::Ask(
         request,
         Box::new(move |app, key, answer: Answer| {
             let Some(window) = app.window_mut(key) else {
                 return;
             };
+            window.settings.asking = window.settings.asking.saturating_sub(1);
             match answer {
                 Ok(body) => {
                     if let Some(data) = body.data {
@@ -1004,6 +1164,19 @@ pub(super) fn text(
     field(ui, state, name, shown, width, egui::Align::Min)
 }
 
+/// A patch's name field: [`text`] that says untitled, faintly, while it is empty.
+pub(super) fn patch_name(
+    ui: &mut Ui,
+    state: &mut State,
+    name: &str,
+    shown: &str,
+    width: f32,
+) -> Option<String> {
+    let (align, size) = (egui::Align::Min, controls::Size::Regular);
+    let hint = crate::strings::settings::UNTITLED_PATCH;
+    hinted_in(ui, &mut state.draft, name, shown, width, align, size, hint)
+}
+
 /// [`text`] with its words placed as `align` says (a number's at the right, as AppKit's).
 pub(super) fn field(
     ui: &mut Ui,
@@ -1048,12 +1221,27 @@ pub(super) fn field_in(
     align: egui::Align,
     size: controls::Size,
 ) -> Option<String> {
+    hinted_in(ui, draft, name, shown, width, align, size, "")
+}
+
+/// [`field_in`] with faint words shown while it is empty.
+#[allow(clippy::too_many_arguments)]
+fn hinted_in(
+    ui: &mut Ui,
+    draft: &mut Drafts,
+    name: &str,
+    shown: &str,
+    width: f32,
+    align: egui::Align,
+    size: controls::Size,
+    hint: &str,
+) -> Option<String> {
     let id = ui.make_persistent_id(name);
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         draft.drop_text(id);
     }
     let mut text = draft.text(id, shown);
-    let response = appkit_field(ui, &mut text, id, width, align, size);
+    let response = appkit_field(ui, &mut text, id, width, align, size, hint);
     named(&response, name, &text);
     draft.drawn(&response, text, shown)
 }
@@ -1067,7 +1255,7 @@ fn live_field(
     align: egui::Align,
 ) -> Response {
     let id = ui.make_persistent_id(name);
-    let response = appkit_field(ui, text, id, width, align, controls::Size::Regular);
+    let response = appkit_field(ui, text, id, width, align, controls::Size::Regular, "");
     named(&response, name, text);
     response
 }
@@ -1120,6 +1308,7 @@ fn appkit_field(
     width: f32,
     align: egui::Align,
     size: controls::Size,
+    hint: &str,
 ) -> Response {
     let look = view_look(ui);
     let height = size.field_height();
@@ -1141,6 +1330,7 @@ fn appkit_field(
             .frame(egui::Frame::NONE)
             .font(controls::font(size))
             .text_color(colour)
+            .hint_text(egui::RichText::new(hint).color(look.dim))
             .align(egui::Align2([align, egui::Align::Min]))
             .margin(egui::Vec2::ZERO),
     );
@@ -1159,6 +1349,22 @@ pub(super) fn tick_of(on: bool) -> controls::Tick {
 
 fn view_look(ui: &Ui) -> super::theme::Look {
     super::theme::Look::from(ui)
+}
+
+/// Ctrl+N pressed for a page that adds with it.
+fn new_pressed(ui: &Ui) -> bool {
+    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
+    ui.is_enabled() && ui.input_mut(|i| i.consume_shortcut(&shortcut))
+}
+
+impl Page {
+    /// Whether Ctrl+N adds a row there, as Command-N on the Mac.
+    pub(crate) fn takes_new(self) -> bool {
+        matches!(
+            self,
+            Self::Video | Self::VideoOutputs | Self::AudioInputs | Self::MidiOutputs
+        )
+    }
 }
 
 /// A number typed in a field: `None` until typing ends with a number in `range`; anything else
@@ -1356,6 +1562,14 @@ pub(super) fn dropped_at(
     from: usize,
     along: Along,
 ) -> Option<usize> {
+    let gap = dropped_gap(ui, grip, rows, along)?;
+    // A gap after the row itself is one place fewer once it is taken out.
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
+
+/// [`dropped_at`] as the gap it is let go in: before the row of that index, or after the last.
+pub(super) fn dropped_gap(ui: &Ui, grip: &Response, rows: &[Rect], along: Along) -> Option<usize> {
     if !(grip.dragged() || grip.drag_stopped()) || rows.is_empty() {
         return None;
     }
@@ -1385,9 +1599,7 @@ pub(super) fn dropped_at(
         ui.painter().rect_filled(line, 0, look.accent);
         return None;
     }
-    // A gap after the row itself is one place fewer once it is taken out.
-    let to = if gap > from { gap - 1 } else { gap };
-    (to != from).then_some(to)
+    Some(gap)
 }
 
 /// A list's border, as AppKit's bezel-bordered scroll view: a one-point line round `rect`.
@@ -1450,6 +1662,7 @@ mod tests {
                     80.0,
                     egui::Align::Min,
                     controls::Size::Regular,
+                    "",
                 );
             });
         });

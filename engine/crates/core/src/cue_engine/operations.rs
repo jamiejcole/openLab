@@ -140,7 +140,7 @@ impl CueEngine {
         new.pre_wait_total = pre_wait_total;
         new.voice = voice;
         new.started = at;
-        new.started_in = super::group::ancestors(cx.ws, cue).first().copied();
+        new.started_in = self.parent_of(cx.ws, cue);
         // A statically broken cue does not start, but keeps its timing as a disarmed cue does,
         // so its auto-continue fires on schedule (user decision).
         let route = self.take_route(cue, voice, route);
@@ -148,7 +148,7 @@ impl CueEngine {
             self.warn_refused(cue, route, cx);
             new.static_broken = true;
         }
-        self.slots.insert(cue, Slot::Active(new));
+        self.slots.insert(cue, Slot::Active(Box::new(new)));
         self.started.push(cue);
         self.report(cue, before, at, cx);
         if self.played.insert(cue) {
@@ -199,7 +199,7 @@ impl CueEngine {
     /// A list set to auto-load does so for whichever cue it is.
     pub(super) fn auto_load_at_playhead(&mut self, list: CueListId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(next) = self.playhead(list).and_then(|id| ws.find_cue(id)) else {
+        let Some(next) = self.playhead(list).and_then(|id| self.cue_in(ws, id)) else {
             return;
         };
         let whole_list = (ws.cue_lists.iter()).any(|l| l.id == list && l.settings.auto_load);
@@ -251,8 +251,9 @@ impl CueEngine {
             // A group whose children are fading out ends when the last of them has stopped.
             // Only during its action: a group that has not reached it (pre-wait) stops at once,
             // so its pending action can never start children after the stop.
-            Some(Slot::Active(run @ Run { group: Some(_), .. }))
-                if frames > 0
+            Some(Slot::Active(run))
+                if run.group.is_some()
+                    && frames > 0
                     && busy_children
                     && run.paused_at.is_none()
                     && matches!(run.phase, Phase::Action { .. }) =>

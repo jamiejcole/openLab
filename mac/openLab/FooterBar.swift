@@ -160,16 +160,14 @@ final class FooterBar: NSView {
         ])
     }
 
-    /// The footer of a window on another computer's show: `rights` in words, and the mode switch and the
-    /// settings off, which are that computer's.
+    /// The footer of a window on another computer's show: `rights` in words, and the mode switch off,
+    /// which is that computer's.
     func showRemote(_ rights: String) {
         rightsLabel.stringValue = rights
         rightsLabel.toolTip = rights
         rightsLabel.isHidden = false
         modeSwitch.isEnabled = false
         modeSwitch.toolTip = loc("collab.refused.host_only")
-        settingsButton.isEnabled = false
-        settingsButton.toolTip = loc("collab.refused.host_only")
     }
 
     /// The cue count text; the plural forms are separate strings (the app has no stringsdict).
@@ -329,12 +327,18 @@ final class FooterBar: NSView {
 
     /// Reflects the window's mode in the switch and the indicator (also when set from the menu).
     func setShowMode(_ on: Bool) {
+        isShowMode = on
         modeSwitch.selectedSegment = on ? 1 : 0
     }
+    /// The window's mode, which the switch goes back to when a press on it is not taken.
+    private var isShowMode = false
 
     @objc private func settingsClicked() { onSettings?() }
 
-    @objc private func modeChanged() { onModeChange?(modeSwitch.selectedSegment == 1) }
+    @objc private func modeChanged() {
+        guard !isUnderQuestion else { return setShowMode(isShowMode) }
+        onModeChange?(modeSwitch.selectedSegment == 1)
+    }
 
     @objc private func toggled(_ sender: NSButton) {
         // A click changes the state through the cell, past `FooterToggle.state`'s setter.

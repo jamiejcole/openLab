@@ -36,6 +36,12 @@ impl PictureLook {
             || (self.picture_effects.iter()).any(|e| e.on && e.kind().is_some())
     }
 
+    /// Whether it has an effect switched on that reads a pixel's surroundings.
+    pub fn reads_around(&self) -> bool {
+        let reads = |k: EffectKind| k.reads_around();
+        (self.picture_effects.iter()).any(|e| e.on && e.kind().is_some_and(reads))
+    }
+
     /// Whether both have the same effects in the same order, whatever their values and
     /// switches: the ramps of the one then go on in the other (`stage_link`'s `geometry`).
     pub fn same_effects(&self, other: &Self) -> bool {
@@ -76,8 +82,7 @@ pub enum BlendMode {
     Color,
     Luminosity,
     /// What a file or a command holds that is none of these; validation makes it `normal` with
-    /// a warning. Never written.
-    #[serde(skip_serializing)]
+    /// a warning. Written as a name that reads back as this, so writing never fails.
     Invalid,
 }
 

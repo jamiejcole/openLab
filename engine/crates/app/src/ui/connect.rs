@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! File > Connect to Show (NET-06), laid out as the macOS app's window: the address of a computer
-//! that shares a show, the code it displays the first time, and below them the computers joined
-//! before, which need no code. When that computer shares several shows it asks which. Why it
+//! File > Connect to Show (NET-06), laid out as the macOS app's window: the shows other computers
+//! announce on the network, the address of the one chosen or any other, the code it displays the
+//! first time, and below them the computers joined before, which need no code. The engine looks
+//! for shows only while this window asks. When that computer shares several shows it asks which. Why it
 //! could not join is said in the window. It is a window of its own, not a dialog: nothing here
 //! waits for an answer from another computer, or holds the keys of a show that runs beside it.
 
@@ -12,21 +13,28 @@ use eframe::egui::{
 };
 use openlab_core::CollabHost;
 use openlab_core::protocol::{DocId, ErrorCode, Request, ResultData, SharedShow};
-use openlab_core::{CollabAddress, CollabCode, CollabKey, WorkspaceId};
+use openlab_core::{
+    CollabAddress, CollabCode, CollabKey, FindState, FoundShow, ShowTag, WorkspaceId,
+};
 
 use super::actions::Action;
 use super::controls::{self, Button, Size};
 use super::keys::{self, Place, Press};
 use super::theme::{Look, semibold};
 use super::{App, window_icon};
-use crate::client::{Answer, Failure};
+use crate::client::{Answer, Call, Failure};
 use crate::strings::{self, collab as words};
 
-const SIZE: egui::Vec2 = vec2(460.0, 460.0);
-const LEAST: egui::Vec2 = vec2(420.0, 440.0);
+const SIZE: egui::Vec2 = vec2(460.0, 568.0);
+const LEAST: egui::Vec2 = vec2(420.0, 548.0);
 const LABELS: f32 = 64.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 36.0;
+/// The list of shows found: two rows and half of a third in their frame, so that more are seen
+/// to follow. It keeps this height, so that the fields under it never move.
+const FOUND: f32 = 2.5 * ROW + 2.0;
+/// How often the engine is asked what it has found, seconds.
+const LOOK_EVERY: f64 = 1.0;
 /// The least the list of computers keeps, and what stands under it.
 const LIST_LEAST: f32 = 80.0;
 const UNDER_LIST: f32 = 34.0;
@@ -39,6 +47,14 @@ pub struct State {
     pub address: String,
     pub code: String,
     focus: Option<Field>,
+    /// The shows found on the network, how the search goes, and the one chosen by
+    /// its tag and address, for as long as that is the address typed.
+    pub found: Vec<FoundShow>,
+    pub find: FindState,
+    picked: Option<(ShowTag, String)>,
+    /// When the engine is asked next, on the window's clock, and whether it still is.
+    pub look_at: f64,
+    looking: bool,
     /// The computers joined before, and the one selected.
     pub hosts: Vec<CollabHost>,
     selected: Option<CollabKey>,
@@ -49,6 +65,8 @@ pub struct State {
     pub message: Option<(String, bool)>,
     /// A computer is being asked.
     pub busy: bool,
+    /// The asking under way.
+    call: Option<Call>,
     /// Counts the asking and the closing: an answer to one asked before the window was closed is
     /// known as such.
     attempt: u64,
@@ -76,7 +94,18 @@ impl State {
         self.attempt += 1;
         self.open = false;
         self.busy = false;
+        self.call = None;
+        self.picked = None;
+        self.take_found(Vec::new(), FindState::Looking);
         self.forget_typed();
+    }
+
+    /// What was found by now. The show chosen stays so for as long as it is at that address: at
+    /// another it may be somebody else's. The address of one that is gone stays, as if typed.
+    pub fn take_found(&mut self, found: Vec<FoundShow>, state: FindState) {
+        (self.picked).take_if(|picked| !found.iter().any(|show| is_entry(show, picked)));
+        self.found = found;
+        self.find = state;
     }
 }
 
@@ -86,7 +115,10 @@ enum Asked {
         address: String,
         code: Option<CollabCode>,
         workspace: Option<WorkspaceId>,
+        found: Option<ShowTag>,
     },
+    /// Give up the one under way.
+    GiveUp,
     Forget(CollabKey),
 }
 
@@ -105,6 +137,42 @@ impl App {
         self.read_hosts();
     }
 
+    /// Asks the engine what it has found, which also has it go on looking.
+    fn look_for_shows(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.time);
+        let state = &mut self.connect;
+        if now < state.look_at {
+            let left = state.look_at - now;
+            if let Ok(left) = std::time::Duration::try_from_secs_f64(left) {
+                ctx.request_repaint_after(left);
+            }
+            return;
+        }
+        if !self.client.is_connected() {
+            state.take_found(Vec::new(), FindState::Looking);
+            return;
+        }
+        // One at a time, however slow the engine is.
+        if std::mem::replace(&mut state.looking, true) {
+            return;
+        }
+        state.look_at = now + LOOK_EVERY;
+        let call = self.client.app_request(Request::FindShows);
+        self.then(call, |app, answer| {
+            app.connect.looking = false;
+            if !app.connect.open {
+                return;
+            }
+            match answer.map(|body| body.data) {
+                Ok(Some(ResultData::FoundShows { shows, state })) => {
+                    app.connect.take_found(shows, state);
+                }
+                // An engine that cannot search.
+                _ => app.connect.take_found(Vec::new(), FindState::Unavailable),
+            }
+        });
+    }
+
     fn read_hosts(&mut self) {
         let call = self.client.app_request(Request::ListHosts);
         self.then(call, |app, answer| {
@@ -119,6 +187,7 @@ impl App {
         if !self.connect.open {
             return;
         }
+        self.look_for_shows(ctx);
         let id = ViewportId::from_hash_of("connect to show");
         let builder = window_icon::builder()
             .with_title(words::CONNECT_TITLE)
@@ -162,6 +231,7 @@ impl App {
             }
         }
         if close {
+            self.give_up_joining();
             self.connect.close();
             return;
         }
@@ -170,7 +240,9 @@ impl App {
                 address,
                 code,
                 workspace,
-            }) => self.join(address, code, workspace),
+                found,
+            }) => self.join(address, code, workspace, found),
+            Some(Asked::GiveUp) => self.give_up_joining(),
             Some(Asked::Forget(key)) => {
                 let call = self.client.app_request(Request::ForgetHost { key });
                 self.then(call, |app, answer| {
@@ -184,7 +256,21 @@ impl App {
         }
     }
 
-    fn join(&mut self, address: String, code: Option<CollabCode>, workspace: Option<WorkspaceId>) {
+    /// The engine stops asking, and the show computer's operator is asked no more. The answer
+    /// to the join says so.
+    fn give_up_joining(&mut self) {
+        if let Some(join) = self.connect.call.take().and_then(|call| call.id()) {
+            let _ = self.client.app_request(Request::CancelJoin { join });
+        }
+    }
+
+    fn join(
+        &mut self,
+        address: String,
+        code: Option<CollabCode>,
+        workspace: Option<WorkspaceId>,
+        found: Option<ShowTag>,
+    ) {
         self.connect.busy = true;
         self.connect.attempt += 1;
         let mine = self.connect.attempt;
@@ -194,7 +280,9 @@ impl App {
             address,
             code,
             workspace,
+            found,
         });
+        self.connect.call = Some(call.clone());
         self.then(call, move |app, answer| {
             let wanted = app.connect.attempt == mine;
             app.join_answered(answer, wanted, &asked);
@@ -206,11 +294,22 @@ impl App {
             Ok(body) => body.data,
             Err(failure) if wanted => {
                 self.connect.busy = false;
+                self.connect.call = None;
+                if failure.code() == Some(ErrorCode::Cancelled) {
+                    self.connect.message = None;
+                    return;
+                }
                 self.connect.say(reason(&failure, address));
                 // The code is what is wrong or missing: the caret goes there.
                 if matches!(
                     failure.code(),
-                    Some(ErrorCode::WrongCode | ErrorCode::CodeNeeded | ErrorCode::HostChanged)
+                    Some(
+                        ErrorCode::WrongCode
+                            | ErrorCode::CodeNeeded
+                            | ErrorCode::HostChanged
+                            | ErrorCode::NotLetIn
+                            | ErrorCode::NobodyAnswered
+                    )
                 ) {
                     self.connect.focus = Some(Field::Code);
                 }
@@ -225,13 +324,17 @@ impl App {
             Some(ResultData::SharedShows { shows }) if wanted => {
                 let state = &mut self.connect;
                 state.busy = false;
+                state.call = None;
                 state.shows = shows;
                 state.chosen = 0;
                 state.code.clear();
                 state.message = Some((words::SEVERAL.to_owned(), false));
                 self.read_hosts();
             }
-            _ if wanted => self.connect.busy = false,
+            _ if wanted => {
+                self.connect.busy = false;
+                self.connect.call = None;
+            }
             _ => {}
         }
     }
@@ -273,6 +376,11 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
     ui.label(RichText::new(words::LEAD).font(small).color(look.label_dim));
     ui.add_space(4.0);
     let free = !state.busy;
+    heading(ui, look, words::FOUND);
+    if let Some(join) = found(ui, look, state, free) {
+        asked = Some(join);
+    }
+    ui.add_space(4.0);
     let before = state.address.clone();
     let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui, f32)| {
         ui.horizontal(|ui| {
@@ -310,6 +418,7 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
     // Another address is another computer: its shows are not the ones listed.
     if state.address != before {
         state.shows.clear();
+        state.picked = None;
     }
     // The place of the menu is kept while it is not there: nothing under the fields moves as it
     // comes.
@@ -329,6 +438,9 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
             state.chosen = chosen;
         });
     }
+    if let Some(host) = state.call.as_ref().and_then(Call::waits_for) {
+        state.message = Some((words::waiting(&host), false));
+    }
     if let Some((text, failed)) = &state.message {
         let ink = if *failed { look.red } else { look.label };
         ui.label(RichText::new(text).size(12.0).color(ink));
@@ -345,19 +457,22 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
             };
             let on = ready && free && !state.address.trim().is_empty();
             enter &= on;
-            let go = ui.add_enabled_ui(on, |ui| Button::new(name).default_button(true).show(ui));
-            if go.inner.clicked() || enter {
-                asked = join_typed(state);
+            if state.busy {
+                if Button::new(words::GIVE_UP).show(ui).clicked() {
+                    asked = Some(Asked::GiveUp);
+                }
+            } else {
+                let go =
+                    ui.add_enabled_ui(on, |ui| Button::new(name).default_button(true).show(ui));
+                if go.inner.clicked() || enter {
+                    asked = join_typed(state);
+                }
             }
             close = Button::new(words::CLOSE).show(ui).clicked();
         });
     });
     ui.add_space(4.0);
-    ui.label(
-        RichText::new(words::RECENT)
-            .font(semibold(12.0))
-            .color(look.label_dim),
-    );
+    heading(ui, look, words::RECENT);
     let height = (ui.available_height() - UNDER_LIST).max(LIST_LEAST);
     let (list, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     super::status::bezel(ui.painter(), list, look);
@@ -397,7 +512,122 @@ fn join_typed(state: &mut State) -> Option<Asked> {
         address,
         code: code.filter(|_| chosen.is_none()),
         workspace: chosen,
+        found: (state.picked.clone().filter(|_| chosen.is_none())).map(|(tag, _)| tag),
     })
+}
+
+fn heading(ui: &mut Ui, look: &Look, text: &str) {
+    let text = RichText::new(text).font(semibold(12.0));
+    ui.label(text.color(look.label_dim));
+}
+
+fn is_entry(show: &FoundShow, (tag, address): &(ShowTag, String)) -> bool {
+    show.tag == *tag && show.address == *address
+}
+
+/// The shows found on the network: a click chooses one, a double click joins it when no code is
+/// missing. With none, how the search goes.
+fn found(ui: &mut Ui, look: &Look, state: &mut State, free: bool) -> Option<Asked> {
+    let size = vec2(ui.available_width(), FOUND);
+    let (list, _) = ui.allocate_exact_size(size, Sense::hover());
+    super::status::bezel(ui.painter(), list, look);
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
+    if !free {
+        ui.disable();
+    }
+    if state.found.is_empty() {
+        let size = match state.find {
+            FindState::NothingFound => 11.0,
+            _ => 13.0,
+        };
+        let text = words::finding(state.find).to_owned();
+        let room = list.shrink2(vec2(12.0, 4.0));
+        let font = FontId::proportional(size);
+        let lines = ui
+            .painter()
+            .layout(text, font, look.label_dim, room.width());
+        ui.put(
+            egui::Rect::from_center_size(room.center(), lines.size()),
+            egui::Label::new(lines),
+        );
+        return None;
+    }
+    let mut chosen = None;
+    ScrollArea::vertical()
+        .id_salt("shows found")
+        .auto_shrink(false)
+        .show(&mut ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for show in &state.found {
+                let on = state.picked.as_ref().is_some_and(|p| is_entry(show, p));
+                let row = Row {
+                    // Its show's own, so that a click under way stays on it as others come and go.
+                    id: ui.scope_id().with((&show.tag, &show.address)),
+                    title: &show.name,
+                    detail: &words::found_detail(show),
+                    note: words::found_note(show),
+                    spoken: &words::found_spoken(show),
+                };
+                let response = row.show(ui, look, on);
+                if response.clicked() {
+                    chosen = Some((show.clone(), response.double_clicked()));
+                }
+            }
+        });
+    let (show, double) = chosen?;
+    state.shows.clear();
+    state.message = None;
+    state.selected = None;
+    state.address.clone_from(&show.address);
+    state.picked = Some((show.tag, show.address));
+    if show.known {
+        state.code.clear();
+    } else {
+        state.focus = Some(Field::Code);
+    }
+    let ready = show.known || !state.code.trim().is_empty();
+    (double && ready).then(|| join_typed(state)).flatten()
+}
+
+/// A row of either list: a title over a line about it, with a short note at that line's end.
+struct Row<'a> {
+    id: egui::Id,
+    title: &'a str,
+    detail: &'a str,
+    note: Option<&'a str>,
+    spoken: &'a str,
+}
+
+impl Row<'_> {
+    fn show(&self, ui: &mut Ui, look: &Look, on: bool) -> egui::Response {
+        let size = vec2(ui.available_width(), ROW);
+        let (_, rect) = ui.allocate_space(size);
+        let response = ui.interact(rect, self.id, Sense::click());
+        let enabled = ui.is_enabled();
+        response.widget_info(|| WidgetInfo::selected(Role::ListItem, enabled, on, self.spoken));
+        let (main, sub) = if on {
+            ui.painter().rect_filled(rect, 0, look.selection);
+            (look.on_selection, look.on_selection)
+        } else {
+            (look.label, look.label_dim)
+        };
+        let cell = rect.shrink2(vec2(8.0, 3.0));
+        let (top, mut bottom) = cell.split_top_bottom_at_y(cell.top() + 17.0);
+        let painter = ui.painter();
+        super::cue_list::clipped(painter, top, 0.0, self.title, &semibold(13.0), main);
+        let small = FontId::proportional(11.0);
+        if let Some(note) = self.note {
+            let note = painter.layout_no_wrap(note.to_owned(), small.clone(), sub);
+            let at = egui::pos2(
+                bottom.right() - note.size().x,
+                bottom.center().y - note.size().y / 2.0,
+            );
+            bottom.set_right(at.x - GAP);
+            painter.galley(at, note, sub);
+        }
+        super::cue_list::clipped(painter, bottom, 0.0, self.detail, &small, sub);
+        response
+    }
 }
 
 /// The computers joined before: a click selects one, a double click joins it again.
@@ -415,25 +645,15 @@ fn recents(ui: &mut Ui, look: &Look, state: &mut State) -> Option<Asked> {
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for host in &state.hosts {
-                let size = vec2(ui.available_width(), ROW);
-                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 let on = state.selected.as_ref() == Some(&host.key);
-                let enabled = ui.is_enabled();
-                response.widget_info(|| {
-                    WidgetInfo::selected(Role::ListItem, enabled, on, host.name.as_str())
-                });
-                let (main, sub) = if on {
-                    ui.painter().rect_filled(rect, 0, look.selection);
-                    (look.on_selection, look.on_selection)
-                } else {
-                    (look.label, look.label_dim)
+                let row = Row {
+                    id: ui.scope_id().with(&host.key),
+                    title: &host.name,
+                    detail: &host.address,
+                    note: None,
+                    spoken: &host.name,
                 };
-                let cell = rect.shrink2(vec2(8.0, 3.0));
-                let (top, bottom) = cell.split_top_bottom_at_y(cell.top() + 17.0);
-                let painter = ui.painter();
-                super::cue_list::clipped(painter, top, 0.0, &host.name, &semibold(13.0), main);
-                let small = FontId::proportional(11.0);
-                super::cue_list::clipped(painter, bottom, 0.0, &host.address, &small, sub);
+                let response = row.show(ui, look, on);
                 if response.clicked() {
                     state.selected = Some(host.key.clone());
                 }
@@ -441,10 +661,12 @@ fn recents(ui: &mut Ui, look: &Look, state: &mut State) -> Option<Asked> {
                     state.shows.clear();
                     state.code.clear();
                     state.address.clone_from(&host.address);
+                    state.picked = None;
                     asked = Some(Asked::Join {
                         address: host.address.clone(),
                         code: None,
                         workspace: None,
+                        found: None,
                     });
                 }
             }

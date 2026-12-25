@@ -15,10 +15,12 @@ mod effects;
 mod event;
 mod fade;
 mod feedback;
+mod find;
 mod go;
 mod group;
 mod level;
 mod list_start;
+mod list_target;
 mod live_levels;
 mod operations;
 mod others;
@@ -34,6 +36,8 @@ mod second;
 mod seek;
 mod send;
 mod shape;
+mod slot_index;
+mod slots;
 mod tails;
 mod time;
 mod timers;
@@ -51,6 +55,7 @@ pub use level::{
     EDIT_RAMP_SECONDS, LevelParam, LevelRamp, curve_shape, db_to_gain, ramp_gain, ramp_value,
 };
 pub use list_start::MAX_CART_LOADS;
+pub use list_target::{ListAct, ListActCame};
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 pub use tails::TAIL_LIMIT_SECONDS;
@@ -87,7 +92,7 @@ pub struct CueEngine {
     limits: LevelLimits,
     config: EngineConfig,
     /// Ordered maps so every scan, and so the order of actions, is deterministic.
-    slots: BTreeMap<CueId, Slot>,
+    slots: slots::Slots,
     playheads: BTreeMap<CueListId, Playhead>,
     last_go: Option<SampleTime>,
     /// When double-GO protection ends, while it is in force (reported as `GoProtection`).
@@ -104,10 +109,13 @@ pub struct CueEngine {
     played: BTreeSet<CueId>,
     /// Each Playlist group's next child, as last reported (`playlist_mark.rs`).
     playlist_marks: BTreeMap<CueId, CueId>,
+    marks_near: playlist_mark::MarksNear,
     /// Output patches' live levels, set by Fade cues aimed at them (`patch_fade.rs`).
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
+    /// The number of the last change of any playhead.
+    head_rev: u64,
     /// The playheads somebody moved in the last call, and who (`event.rs`).
     moved_by: BTreeMap<CueListId, PlayheadMove>,
     /// The cues the incoming event under way has started, or stopped by a list's second trigger
@@ -120,6 +128,8 @@ pub struct CueEngine {
     /// Some voice may play at a duck gain other than 1.0: `sync_ducks` has work while this is
     /// set or a duck is in force, and costs nothing otherwise.
     duck_live: bool,
+    /// The volume limits every voice was last given its duck gain within.
+    duck_limits: LevelLimits,
     /// Stops of many cues under way (`with_ducks_held`), and the ducks that ended in them, to be
     /// undone at their end: `(sample, ramp frames)`.
     duck_held: u32,
@@ -137,6 +147,8 @@ pub struct CueEngine {
     continued: BTreeSet<CueId>,
     /// Arm/Disarm cue changes made in this call (see `Action::SetArmed`).
     armed: BTreeMap<CueId, bool>,
+    /// The same for the lists they are aimed at (`Action::SetListArmed`).
+    armed_lists: BTreeMap<CueListId, bool>,
     /// Temporary targets set by Target cues, by the cue that acts on them (QLab 5 manual
     /// p. 686): runtime only, never in the model or the file; a reset of the cue or Reset All
     /// drops one, and a reopened show starts with none.
@@ -197,6 +209,13 @@ pub struct CueEngine {
     /// handled at (a zero-length voice ends on its start sample) could otherwise carry a cycle
     /// into call after call at one `now`, each with a fresh budget.
     spent: (SampleTime, usize),
+    /// The same for the starts and loads of whole lists by cues (`list_target.rs`).
+    list_starts: (SampleTime, usize),
+    /// What those of the last call came to, for the show log.
+    list_acts: Vec<ListAct>,
+    /// How many cues a cart may load, and as an audition (`set_cart_room`).
+    cart_room: list_target::CartRoom,
+    audition_cart_room: usize,
     /// The outline every call checks for a missed `model_changed` (see `shape.rs`).
     shape: shape::Shape,
     /// The edit cross-check (see [`CueEngine::set_edit_cross_check`]); `None` when off.
@@ -258,7 +277,7 @@ impl CueEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             config,
-            slots: BTreeMap::new(),
+            slots: slots::Slots::default(),
             playheads: BTreeMap::new(),
             last_go: None,
             go_protect_until: None,
@@ -268,18 +287,26 @@ impl CueEngine {
             random_cycles: BTreeMap::new(),
             played: BTreeSet::new(),
             playlist_marks: BTreeMap::new(),
+            marks_near: playlist_mark::MarksNear::default(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
+            head_rev: config.heads_from,
             moved_by: BTreeMap::new(),
             event: None,
             cart_left: 0,
             list_ducks: BTreeMap::new(),
             duck_live: false,
+            duck_limits: LevelLimits::default(),
             duck_held: 0,
             duck_owed: Vec::new(),
             ended_ahead: BTreeMap::new(),
             continued: BTreeSet::new(),
             armed: BTreeMap::new(),
+            armed_lists: BTreeMap::new(),
+            list_starts: (0, 0),
+            list_acts: Vec::new(),
+            cart_room: list_target::CartRoom::default(),
+            audition_cart_room: MAX_CART_LOADS,
             temp_targets: BTreeMap::new(),
             temp_target_changes: 0,
             problems: broken::Problems::default(),
@@ -416,6 +443,7 @@ impl CueEngine {
         }
         self.last_now = now;
         self.moved_by.clear();
+        self.list_acts.clear();
         self.ended_ahead.retain(|_, (end, _)| *end > now);
         // Whole-tree passes (the chain limit, following edits) only after `model_changed`, so a
         // Tick on a big show costs nothing extra. Without the signal the workspace's outline is
@@ -496,17 +524,19 @@ impl CueEngine {
             self.follow_fade_preview(&mut cx);
         }
         self.send_preview_points(&mut cx);
+        if let Some(begin) = self.side.as_mut().and_then(|s| s.begin.take()) {
+            self.begin(begin, &mut cx);
+        }
         self.apply(input, &mut cx);
         self.drain(&mut cx);
         self.advance(&mut cx);
         self.settle_groups(&mut cx);
-        self.sync_ducks(&mut cx);
+        self.sync_ducks(follow_edits, &mut cx);
         if self.side.is_none() {
             self.sync_playlist_marks(marks_edit, &mut cx);
         } else {
             // Marks, and what they go by, are the show's.
-            self.lengths_changed.clear();
-            self.loaded_now.clear();
+            self.skip_marks();
             self.forget_failed(ws);
         }
         // Last: whatever this call went on to do, its protection is judged on the call's horizon.
@@ -528,7 +558,8 @@ impl CueEngine {
         if self.go_protect_until.is_some() {
             self.go_protect_until = Some(now);
         }
-        for slot in self.slots.values_mut() {
+        let mut walk = self.slots.walk(|_, _| true);
+        while let Some((_, slot)) = walk.next() {
             let Slot::Active(run) = slot else { continue };
             run.committed = run.committed.min(now);
             run.paused_on_old_clock |= run.paused_at.is_some_and(|at| at > now);
@@ -575,17 +606,19 @@ impl CueEngine {
 
     /// The earliest sample at which a timer of a cue expires or a tail is over, if any.
     pub fn next_deadline(&self) -> Option<SampleTime> {
-        self.slots
-            .values()
-            .filter_map(|slot| match slot {
-                Slot::Active(run) => run.next_deadline(),
-                Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
-            })
+        (self.slots.next_deadline().into_iter())
+            .map(|(at, _)| at)
             .chain(self.next_preview_end())
             .chain(self.next_preview_point())
             .chain(self.next_tail_end())
             .chain(self.awake().and_then(Self::next_deadline))
             .min()
+    }
+
+    /// Whether what is kept of all runs together (their deadlines in order, which run in which group,
+    /// ...) is what a look at each of them gives: the reference, for tests.
+    pub fn runs_match(&self) -> bool {
+        self.slots.index_matches() && self.awake().is_none_or(Self::runs_match)
     }
 
     /// Whether a `Tick` at `now` has a deadline to carry out: the control loop's wake rule. A
@@ -629,12 +662,7 @@ impl CueEngine {
             .map(|(id, slot)| (*id, slot.state()))
             .collect();
         let groups = self.problems_below();
-        for id in self
-            .broken_cues()
-            .into_iter()
-            .map(|(id, _)| id)
-            .chain(groups)
-        {
+        for id in self.cues_with_problems().chain(groups) {
             all.entry(id).or_insert(CueState::Broken);
         }
         all.into_iter()
@@ -680,12 +708,12 @@ impl CueEngine {
     /// its action (QLab check Q2: it runs on to that child's nominal end with no busy child).
     pub fn is_halted(&self, cue: CueId) -> bool {
         matches!(
-            self.slots.get(&cue),
-            Some(Slot::Active(Run {
+            self.slots.run(&cue),
+            Some(Run {
                 group: Some(GroupRun { halt: Some(_), .. }),
                 phase: Phase::Action { .. },
                 ..
-            }))
+            })
         )
     }
 

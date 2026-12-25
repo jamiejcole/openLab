@@ -581,6 +581,145 @@ fn effects_out_of_range_are_refused_on_every_path_that_carries_them() {
     }
 }
 
+/// A command that holds effects which could not be read whole says so before it is passed on, on
+/// every path, in the words applying it would use: written again it would no longer show.
+#[test]
+fn damaged_effects_are_known_before_a_command_is_passed_on() {
+    let mut ws = workspace(cues_with(&vec![eq(1)].into()));
+    for at in [OUTPUT, DEVICE] {
+        let value = vec![eq(1)].into();
+        ws.apply(of_patch(PatchProperty::Effects { at, value }))
+            .unwrap();
+    }
+    let damaged = || read(json!(["no effect"]));
+    let at = || Position {
+        list: list_id(1),
+        parent: None,
+        index: 0,
+    };
+    let holding = |n: u128, id: u128, effects: Effects| {
+        let mut cue = ws.find_cue(cue_id(n)).unwrap().clone();
+        put(&mut cue.kind, effects);
+        cue.id = cue_id(id);
+        cue
+    };
+    let commands = |effects: &dyn Fn() -> Effects| {
+        let mut commands = Vec::new();
+        for n in 10..=13 {
+            let kind = holding(n, n, effects()).kind;
+            let added = holding(n, 90, effects());
+            commands.extend([
+                set(n, CueProperty::Kind { value: kind }),
+                Command::AddCue {
+                    at: at(),
+                    cue: added.clone(),
+                    auto_number: false,
+                },
+                Command::Paste {
+                    at: at(),
+                    cues: vec![
+                        holding(n, 91, Effects::default()),
+                        cue(98, group(vec![added])),
+                    ],
+                },
+            ]);
+        }
+        for list in [Medium::Sound, Medium::Picture] {
+            let value = effects();
+            commands.push(set(12, CueProperty::Effects { list, value }));
+        }
+        let property = CueProperty::Effects {
+            list: Medium::Sound,
+            value: effects(),
+        };
+        commands.push(Command::BatchSet {
+            ids: vec![cue_id(10), cue_id(11)],
+            property,
+        });
+        let mut picture = holding(12, 92, Effects::default());
+        let CueKind::Video { picture: look, .. } = &mut picture.kind else {
+            panic!("a Video cue");
+        };
+        look.picture_effects = effects();
+        commands.push(Command::AddCue {
+            at: at(),
+            cue: picture,
+            auto_number: false,
+        });
+        let chain = || OutputChain {
+            channels: 1,
+            effects: effects(),
+        };
+        let mut added = patch(2, 1);
+        added.outputs[0].chain = chain();
+        let outputs = added.outputs.clone();
+        let devices = vec![DeviceOutputLevel {
+            device_output: 5,
+            level_db: 0.0,
+            mute: false,
+            solo: false,
+            chain: chain(),
+        }];
+        let mut by_device = patch(3, 1);
+        by_device.device_outputs = devices.clone();
+        for patch in [added, by_device] {
+            commands.push(Command::AddPatch { index: 0, patch });
+        }
+        commands.push(of_patch(PatchProperty::Outputs { value: outputs }));
+        commands.push(of_patch(PatchProperty::DeviceOutputs { value: devices }));
+        for at in [OUTPUT, DEVICE] {
+            let value = effects();
+            commands.push(of_patch(PatchProperty::Effects { at, value }));
+        }
+        commands
+    };
+    let bad = commands(&damaged);
+    for command in commands(&Effects::default) {
+        assert_eq!(command.damaged_values(), None, "{command:?}");
+    }
+    for command in bad {
+        let batch = Command::Transaction {
+            commands: vec![
+                set(10, CueProperty::Flagged { value: true }),
+                command.clone(),
+            ],
+        };
+        for command in [command, batch] {
+            let said = command.damaged_values().expect("known").to_string();
+            assert!(said.contains("its effects are not valid"), "{said}");
+            let refusal = ws.clone().apply(command.clone()).unwrap_err().to_string();
+            assert_eq!(said, refusal, "{command:?}");
+        }
+    }
+    // Those applying says otherwise of, or that `prepare` gives other ids.
+    let template = Box::new(holding(10, 90, damaged()));
+    let property = || CueProperty::Effects {
+        list: Medium::Sound,
+        value: damaged(),
+    };
+    for command in [
+        Command::PasteClipboard {
+            at: at(),
+            cues: vec![holding(10, 90, damaged())],
+            source_dir: None,
+        },
+        Command::SetCueTemplate {
+            kind: "audio".into(),
+            template: Some(template),
+        },
+        Command::SetCueTemplateProperty {
+            kind: "audio".into(),
+            property: property(),
+        },
+        Command::SetCueListProperty {
+            id: list_id(1),
+            property: property(),
+        },
+    ] {
+        assert!(command.damaged_values().is_some_and(|e| refused(&e)));
+    }
+}
+
 fn refused(error: &CommandError) -> bool {
     match error {
         CommandError::InvalidCue(_) | CommandError::InvalidModel(_) => true,

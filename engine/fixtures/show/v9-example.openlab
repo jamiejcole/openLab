@@ -2706,7 +2706,7 @@
           {
             "id": "00000000-0000-0000-0000-0000000000f2",
             "number": "C2",
-            "name": "Cart phone",
+            "name": "Disarm the cart",
             "notes": "",
             "color": "none",
             "second_color": "none",
@@ -2738,7 +2738,8 @@
               "column": 1
             },
             "kind": {
-              "type": "memo"
+              "type": "disarm",
+              "target": "00000000-0000-0000-0000-0000000000f3"
             }
           }
         ],

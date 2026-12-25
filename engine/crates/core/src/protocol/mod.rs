@@ -11,14 +11,19 @@
 //! bumps [`PROTOCOL_VERSION`]. Times are seconds (f64), never samples.
 
 mod client;
+mod known;
 mod server;
 mod wire;
 
 pub use client::*;
+pub use known::*;
 pub use server::*;
 pub use wire::*;
 
 use serde::{Deserialize, Serialize};
+
+/// The most cues of one person's selection the others are shown.
+pub const MAX_SHOWN_SELECTION: usize = 200;
 
 /// Version a peer sends in `hello` and the engine answers in `welcome`. The engine accepts a
 /// client only on an equal version.
@@ -26,7 +31,11 @@ use serde::{Deserialize, Serialize};
 /// 3: the key map lost `playhead_next` and `playhead_previous` (show-file format 6).
 /// 6: `go`, `go_from`, `start` and `preview` carry `audition`; an engine that ignored it would
 /// start the cue in the show.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// 7: a new computer waits until it is let in (`join_waiting`, `answer_guest`).
+/// 8: a guest asks for the picture of a cue's file (`cue_still`); a GO says what its operator saw
+/// (`go_seen`), for which each change of a playhead has a number (`rev`); `set_guest_rights` names
+/// only the rights it changes.
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// Longest frame the engine reads from a client. Commands and requests are small; a big paste is
 /// well under this. Decoding buffers a frame several times over, so the limit bounds the memory

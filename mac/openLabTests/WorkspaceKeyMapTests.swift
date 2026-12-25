@@ -208,16 +208,19 @@ final class KeyMapPageTests: XCTestCase {
         }
     }
 
-    /// The short action names are one line each in the least window.
-    func testTheShortActionNamesFitOneLineInTheLeastWindow() throws {
+    /// Every action's name is one line in the least window, its cross level with its row.
+    func testEveryActionNameFitsOneLineInTheLeastWindow() throws {
         let window = try XCTUnwrap(sc.window)
         window.setContentSize(window.contentMinSize)
         window.contentView?.layoutSubtreeIfNeeded()
-        for action in [WorkspaceKey.loadSelected, .editPostWait, .toggleFlag] {
+        for action in WorkspaceKey.allCases {
             let words = try XCTUnwrap(sc.keyReasons[action]?.superview as? NSStackView)
             let name = try XCTUnwrap(words.arrangedSubviews.first as? NSTextField)
             let oneLine = try XCTUnwrap(name.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 1000, height: 100))
             XCTAssertLessThanOrEqual(name.frame.height, oneLine.height + 1, "\(name.stringValue) wraps")
+            let clear = try XCTUnwrap(sc.keyClearButtons[action])
+            let capture = try XCTUnwrap(sc.keyCaptureButtons[action])
+            XCTAssertEqual(clear.frame.midY, capture.frame.midY, accuracy: 2, "the cross is level with its row")
         }
     }
 
@@ -230,6 +233,9 @@ final class KeyMapPageTests: XCTestCase {
         let field = try XCTUnwrap(sc.keyFields[.editNotes])
         XCTAssertTrue(sc.window?.firstResponder === field, "the field waits for a key")
         XCTAssertEqual(field.placeholderString, loc("settings.keys.press"))
+        sc.window?.contentView?.layoutSubtreeIfNeeded()
+        let prompt = try XCTUnwrap(field.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 1000, height: 30))
+        XCTAssertLessThanOrEqual(prompt.width, field.frame.width, "the prompt is cut")
         field.keyDown(with: try key("\t", code: 48))
         await assertEventually("Tab is a key here") { self.stored(.editNotes) == "tab" }
         XCTAssertTrue(sc.window?.firstResponder !== field, "the field stopped waiting")
@@ -263,10 +269,14 @@ final class KeyMapPageTests: XCTestCase {
         XCTAssertEqual(stored(.editName), "q")
     }
 
-    /// The clear button is a labelled button beside Capture and takes the key away.
+    /// The clear button is a small cross beside Capture, named for what it does, and takes the key away.
     func testClearButtonRemovesTheKey() async throws {
         let clear = try XCTUnwrap(sc.keyClearButtons[.pauseResumeSelected])
-        XCTAssertEqual(clear.title, loc("settings.keys.clear"))
+        XCTAssertNotNil(clear.image)
+        XCTAssertEqual(clear.imagePosition, .imageOnly)
+        XCTAssertEqual(
+            clear.accessibilityLabel(),
+            String(format: loc("settings.keys.clearKey"), loc(WorkspaceKey.pauseResumeSelected.pageTitleKey)))
         XCTAssertEqual(stored(.pauseResumeSelected), "p")
         clear.performClick(nil)
         await assertEventually { self.rig.store.model?.hotkey(.pauseResumeSelected) == nil }

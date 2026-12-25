@@ -10,9 +10,12 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex, mpsc};
+
 use common::{Rig, cue, cue_id};
-use openlab_app::client::{ClientEvent, Failure};
+use openlab_app::client::{Client, ClientEvent, Failure};
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+use openlab_app::session::Session;
 use openlab_app::supervisor::Alarm;
 use openlab_core::protocol::{ErrorCode, Request, TransportAction, WireCueState};
 use openlab_core::{Command, CueKind, Position};
@@ -86,6 +89,46 @@ fn a_workspace_is_made_edited_played_saved_and_closed() {
     let call = rig.client.close(doc, true);
     rig.worked(&call).unwrap();
     rig.until("it is closed", |r| r.client.docs().is_empty());
+}
+
+/// The app may draw between any two things the session tells it. Told one at a time, no workspace is
+/// ever there with its connection not up: its window would refuse the first edit or GO as if the
+/// engine were gone.
+#[test]
+fn a_workspace_is_never_there_before_its_connection_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (told, news) = mpsc::channel();
+    let (go_on, taken_in) = mpsc::channel::<()>();
+    let turn = Mutex::new((told, taken_in));
+    // The session waits, after each thing it tells, until the app has taken it in.
+    let wake = Arc::new(move || {
+        let turn = turn.lock().unwrap();
+        if turn.0.send(()).is_ok() {
+            let _ = turn.1.recv();
+        }
+    });
+    let session = Session::start(common::launch(dir.path()), wake).unwrap();
+    let mut client = Client::new(session);
+    let mut asked = false;
+    for _ in 0..200 {
+        // An engine that does not come is told of again and again, so this ends too.
+        news.recv().expect("the session says more");
+        client.pump(0.0);
+        for doc in client.docs() {
+            assert!(client.is_bound(doc.key), "there, and not reachable");
+        }
+        if !client.docs().is_empty() {
+            break;
+        }
+        if client.is_connected() && !asked {
+            asked = true;
+            client.new_workspace();
+        }
+        go_on.send(()).unwrap();
+    }
+    assert_eq!(client.docs().len(), 1);
+    drop((go_on, news));
+    client.end(true);
 }
 
 /// The engine is killed while a show plays: an alarm, a new engine, and both windows back, the
@@ -377,4 +420,101 @@ fn a_second_app_never_ends_an_engine_that_closes_its_connections() {
     );
     assert_eq!(read_info(&launch.info_path()).unwrap().pid, info.pid);
     second.client.end(false);
+}
+
+/// An engine as the wire has it: it lists the golden show to the app connection, and to the show's
+/// says `welcome`, then `then`.
+fn stub_engine(dir: &std::path::Path, welcome: serde_json::Value, then: Vec<String>) {
+    use tokio_tungstenite::tungstenite;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let file = dir.join("openLab").join("engine.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let info = serde_json::json!({
+        "pid": 1, "port": listener.local_addr().unwrap().port(), "token": "t", "stopping": false
+    });
+    std::fs::write(file, info.to_string()).unwrap();
+    let app = serde_json::json!({
+        "type": "welcome", "protocol_version": openlab_core::protocol::PROTOCOL_VERSION,
+        "workspaces": [{
+            "doc": 3, "workspace_id": uuid::Uuid::from_u128(7), "name": "Hamlet", "path": null,
+            "dirty": false
+        }]
+    });
+    std::thread::spawn(move || {
+        // Kept to the end: a socket dropped is a connection lost.
+        let mut open = Vec::new();
+        for stream in listener.incoming() {
+            let Ok(mut socket) = tungstenite::accept(stream.unwrap()) else {
+                continue;
+            };
+            let Ok(hello) = socket.read() else { continue };
+            if hello.to_text().unwrap().contains("\"workspace\"") {
+                for text in std::iter::once(&welcome.to_string()).chain(&then) {
+                    let _ = socket.send(tungstenite::Message::text(text.clone()));
+                }
+            } else {
+                let _ = socket.send(tungstenite::Message::text(app.to_string()));
+            }
+            open.push(socket);
+        }
+    });
+}
+
+/// Messages with a value this version has not: a cue state, why a cue broke, a kind of change, of
+/// problem and of cue. Only that part is left out, once told in the log each: the show's window
+/// comes, and every other row, playhead and time in the same message goes on.
+#[test]
+fn a_value_from_another_version_costs_that_part_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let golden = include_str!("../../../fixtures/protocol/server/welcome.json");
+    let mut welcome: serde_json::Value = serde_json::from_str(golden).unwrap();
+    let cue = |n: u128| uuid::Uuid::from_u128(n);
+    let shown = &mut welcome["snapshot"];
+    let list = shown["workspace"]["cue_lists"][0]["id"].clone();
+    shown["cue_states"] = serde_json::json!([
+        { "cue": cue(10), "state": "running" },
+        { "cue": cue(11), "state": "hovering" }
+    ]);
+    shown["workspace"]["cue_lists"][0]["cues"][1]["kind"] =
+        serde_json::json!({ "type": "hologram", "beams": 3 });
+    shown["warnings"] = serde_json::json!([{ "type": "beam_lost", "beam": 1 }]);
+    let runtime = serde_json::json!({ "type": "runtime", "seq": 43, "changes": [
+        { "type": "cue_state", "cue": cue(11), "state": "hovering" },
+        { "type": "beam", "cue": cue(11), "on": true },
+        { "type": "problems", "cue": cue(11), "problems": [{ "type": "beam_missing" }] },
+        { "type": "playhead", "list": list, "cue": cue(10), "rev": 7 },
+        { "type": "cue_state", "cue": cue(10), "state": "broken", "reason": "beam_lost" }
+    ]});
+    let progress = serde_json::json!({ "type": "progress", "items": [], "waits": [
+        { "cue": cue(11), "wait": "beam_wait", "elapsed": 1.0, "remaining": 2.0 },
+        { "cue": cue(10), "wait": "post_wait", "elapsed": 1.0, "remaining": 2.0 }
+    ]});
+    stub_engine(
+        dir.path(),
+        welcome,
+        vec![runtime.to_string(), progress.to_string()],
+    );
+    let launch = openlab_app::processes::EngineLaunch {
+        program: dir.path().join("no engine"),
+        ..common::launch(dir.path())
+    };
+    let mut rig = Rig::starting(launch, dir);
+    rig.until("the show comes and its times move", |r| {
+        let store = r.client.docs().first().map(|d| &d.store);
+        store.is_some_and(|s| s.waits.contains_key(&cue_id(10)))
+    });
+    let store = &rig.client.docs()[0].store;
+    assert_eq!(store.runtime_seq(), 43, "the message was taken, not missed");
+    let state = |n| store.state(cue_id(n)).state;
+    assert_eq!(
+        (state(10), state(11)),
+        (WireCueState::Broken, WireCueState::Broken)
+    );
+    assert_eq!(
+        store.playhead(openlab_core::CueListId(cue(1))),
+        Some(cue_id(10))
+    );
+    let unknown = store.cue(cue_id(11)).expect("the row keeps its place");
+    assert_eq!(unknown.kind, openlab_core::CueKind::Memo);
+    assert_eq!(store.problems(cue_id(11)).len(), 1, "it still reads broken");
 }

@@ -257,7 +257,8 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
             refresh()
             askNext()
         }
-        if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
+        if let presentSheet { return presentSheet(sheet.window) }
+        StandBack.beginSheet(sheet.window, on: window) { [weak self] in self?.dismissChoice() }
     }
 
     private func dismissChoice() {

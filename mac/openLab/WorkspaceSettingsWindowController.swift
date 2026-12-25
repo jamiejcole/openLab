@@ -202,7 +202,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// Which template a new workspace copies; hidden until the engine has said.
     let defaultTemplateLabel = NSTextField(labelWithString: "")
     /// That page is on show in an open window.
-    var showsTemplates: Bool { window?.isVisible == true && shownPage == .workspaceTemplates }
+    var showsTemplates: Bool {
+        window?.isVisible == true && shownPage == .workspaceTemplates && !model.store.isRemote
+    }
 
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     /// The footer's Import and Export buttons, and what they use (`+Transfer`).
@@ -226,6 +228,12 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// How many times the controls were rebuilt (tests: an unchanged status rebuilds nothing).
     private(set) var renderCount = 0
     var lastDrawn: WorkspaceSettingsModel.DisplayState?
+    /// Greys what another computer's show does not allow.
+    private let remoteLock = RemoteLock()
+    /// That show could not be edited when its rights last changed.
+    private var wasLocked = false
+    /// Asks now and then where another computer's patches and routes are, while the window shows.
+    private var following: Task<Void, Never>?
     /// A popup's menu is open: rebuilding its items would close it under the operator's hand.
     private var menuOpen = false
 
@@ -276,6 +284,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         subs.append(store.oscCaptured.sink { [weak self] address in self?.oscCaptured(address) })
         // Show Mode locks the copy-media switch.
         subs.append(store.$showMode.removeDuplicates().sink { [weak self] _ in self?.renderSoon() })
+        subs.append(store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.lockForRights() } })
         // The table is drawn from what the model last read from the engine, whoever asked for it.
         subs.append(model.$patches.sink { [weak self] _ in self?.renderSoon() })
         subs.append(model.$devices.sink { [weak self] _ in self?.renderSoon() })
@@ -294,7 +303,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             })
         // Taller than the pages need by the message row's two lines, which never take the pages' room.
         // Wide enough that Output Routing's scaling choice reads whole beside its guides. Its display
-        // column is then 199 pt with overlay scroll bars and 182 pt with an always-shown (legacy
+        // column is then about 187 pt with overlay scroll bars and 170 pt with an always-shown (legacy
         // 17 pt) one; a display name wider than that is cut with an ellipsis, its whole name in the
         // tooltip (with its size, "Built-in Retina Display (3024 × 1964)" needs 235 pt).
         window.contentMinSize = NSSize(width: 808, height: 710)
@@ -356,7 +365,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for pane in panes { pane.messageLabel.stringValue = "" }
         model.keyRefusal = nil
         render()
-        if shownPage == .workspaceTemplates { onShowTemplates?() }
+        showMessage()
+        if shownPage == .workspaceTemplates, !model.store.isRemote { onShowTemplates?() }
     }
 
     func windowDidResignKey(_ notification: Notification) { endKeyCapture() }
@@ -396,6 +406,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
         templatesPane.inspector.effectWindows.closeAll()
+        following?.cancel()
+        following = nil
         endRouteEditor()
         endOscCapture()
         midiControlsPane.endCapture()
@@ -418,6 +430,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // typed in already keeps it: opening the window again is not leaving the field.
         if !fieldWithCaretIsTyped { window?.makeFirstResponder(nil) }
         if showsTemplates { onShowTemplates?() }
+        if model.store.isRemote { followElsewhere() }
         return Task {
             await model.refresh()
             await videoPane.refresh()
@@ -427,6 +440,37 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             midiControlsPane.render()
             render()
         }
+    }
+
+    /// Another computer says nothing by itself of a device chosen for a patch, or a display for a route.
+    private func followElsewhere() {
+        guard following == nil else { return }
+        following = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if model.store.isLinkDown { continue }
+                await model.refresh()
+                await model.store.refreshVideoOutputs()
+            }
+        }
+    }
+
+    /// The rights in another computer's show, its mode or the link to it changed. What is typed when that locks
+    /// the settings is dropped: it is not sent then, nor when they open again.
+    private func lockForRights() {
+        guard model.store.isRemote else { return }
+        let locked = model.store.editRefusal != nil
+        if locked, let field = fieldWithCaret {
+            if let field = field as? SettingsField { field.dropTyped() } else { field.abortEditing() }
+        }
+        if wasLocked, !locked {
+            // What was refused for that is no longer so, and what is shown may be old.
+            edits.forgetRefusals()
+            rereadSoon()
+        }
+        wasLocked = locked
+        redraw()
     }
 
     private func renderSoon() {
@@ -610,6 +654,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         let forced = lastDrawn == nil
         lastDrawn = state
         renderCount += 1
+        remoteLock.lift(model.store)
         renderOsc(state, forced: forced)
         renderOscAccess()
         renderNetwork(state.network, forced: forced)
@@ -618,13 +663,46 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         renderGeneral()
         renderPatches(forced: forced)
         edits.forgetGoneRows()
-        messageLabel.stringValue = model.message ?? ""
+        lockPages()
+        showMessage()
+    }
+
+    /// Greys what another computer's show does not allow, on the pages drawn here; the panes do their own.
+    private func lockPages() {
+        guard model.store.isRemote else { return }
+        for item in tabs.tabViewItems {
+            guard let page = (item.identifier as? String).flatMap(SettingsPage.init) else { continue }
+            let hasPane = panes.contains { pane in item.view.map { pane.messageLabel.isDescendant(of: $0) } ?? false }
+            if page.isTheComputers {
+                remoteLock.put(model.store, over: item.view, whole: true)
+            } else if !hasPane {
+                remoteLock.put(model.store, over: item.view, open: patchEditButtons)
+            }
+        }
+        let disk: [NSControl] = [
+            autosaveCheck, backupAutoCheck, backupBeforeCheck, rotateCheck, revealBackupsButton, copyMediaCheck,
+        ]
+        let captures: [NSControl] = oscCaptureButtons.values.map { $0 }
+        // A settings file holds devices, displays and passcodes.
+        let files: [NSControl] = [importButton, exportButton]
+        let theirs: [[NSControl]] = [disk, patchDevicePopups, networkInterfacePopups, captures, files]
+        remoteLock.put(model.store, over: nil, theirs: theirs.flatMap { $0 })
+    }
+
+    /// The line at the foot: what was refused last, in red, else why something on the page is off in another
+    /// computer's show.
+    private func showMessage() {
+        let refusal = model.message ?? ""
+        let store = model.store
+        let note = store.isRemote ? shownPage.flatMap { RemoteText.settingsNote($0, refusal: store.editRefusal) } : nil
+        messageLabel.stringValue = refusal.isEmpty ? note ?? "" : refusal
+        messageLabel.textColor = refusal.isEmpty && note != nil ? .secondaryLabelColor : .systemRed
     }
 
     private func renderGeneral() {
         for field in [panicField, goIntervalField, maxLimitField, minLimitField] {
             show(field)
-            field.allow(enabled: field.engineText() != nil)
+            field.allow(enabled: field.engineText() != nil && model.store.editRefusal == nil)
         }
         show(autoNumberField)
         renderSwitches()

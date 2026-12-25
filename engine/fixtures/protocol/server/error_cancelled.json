@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "cancelled",
+  "message": "message",
+  "protocol_version": 8
+}

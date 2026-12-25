@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{
-    ClientMessage, ErrorBody, ErrorCode, RemoteEnd, Request, RequestId, ServerMessage, SharedShow,
-    TransportAction,
+    ClientMessage, ErrorBody, ErrorCode, Mover, RemoteEnd, Request, RequestId, RuntimeChange,
+    ServerMessage, SharedShow, TransportAction,
 };
 use openlab_core::{
-    CollabKey, CollabRights, GuestId, StepName, WorkspaceId, guest_message, may_only_stop,
+    CollabKey, GuestId, GuestRights, StepName, WorkspaceId, guest_message, may_only_stop,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -31,6 +31,10 @@ use super::{GuestConfig, GuestMail};
 /// Messages of one guest whose answers are not taken yet, by what they are.
 const MAX_STARTS: usize = 8;
 const MAX_WAVEFORMS: usize = 2;
+const MAX_LISTS: usize = 1;
+const MAX_SELECTIONS: usize = 1;
+/// The second calls off the first.
+const MAX_STILLS: usize = 2;
 const MAX_OTHERS: usize = 8;
 /// A stop is never refused for these limits. Past this many of a guest's whose answers it has not
 /// read, the next ones are carried out and not answered.
@@ -113,13 +117,37 @@ impl Drop for JoinTicket {
 pub struct Join {
     pub(super) request: JoinRequest,
     answer: oneshot::Sender<JoinAnswer>,
-    _ticket: JoinTicket,
+    /// Told once if somebody has to be asked first.
+    asked: Option<oneshot::Sender<()>>,
+    /// Until it is answered or somebody is asked: then only its link waits, and those are few.
+    ticket: Option<JoinTicket>,
+}
+
+/// The way to the answer to a [`JoinRequest`].
+#[derive(Debug)]
+pub struct Joining {
+    pub answer: oneshot::Receiver<JoinAnswer>,
+    /// The operator is asked whether to let the computer in: the answer can take minutes.
+    pub asked: oneshot::Receiver<()>,
 }
 
 impl Join {
     /// A link gone meanwhile drops the answer, and with it the seat.
     pub(super) fn answer(self, answer: JoinAnswer) {
         let _ = self.answer.send(answer);
+    }
+
+    /// Somebody is asked first.
+    pub(super) fn ask(&mut self) {
+        self.ticket = None;
+        if let Some(asked) = self.asked.take() {
+            let _ = asked.send(());
+        }
+    }
+
+    /// Nobody waits for the answer any more.
+    pub(super) fn is_gone(&self) -> bool {
+        self.answer.is_closed()
     }
 }
 
@@ -148,20 +176,26 @@ impl GuestDoor {
     }
 
     /// Asks to join; the answer comes at the control loop's next turn. An answer dropped unread
-    /// gives the place back.
-    pub fn join(&self, request: JoinRequest) -> oneshot::Receiver<JoinAnswer> {
+    /// gives the place back. One that has to be let in first waits for the operator.
+    pub fn join(&self, request: JoinRequest) -> Joining {
         let (answer, answered) = oneshot::channel();
+        let (asked, is_asked) = oneshot::channel();
+        let joining = Joining {
+            answer: answered,
+            asked: is_asked,
+        };
         let ticket = JoinTicket(Arc::clone(&self.joins));
         if self.joins.fetch_add(1, Ordering::AcqRel) >= MAX_JOINS_WAITING {
             let _ = answer.send(JoinAnswer::Refused(busy()));
-            return answered;
+            return joining;
         }
         let _ = self.inbox.send(Inbox::Guest(GuestMail::Join(Box::new(Join {
             request,
             answer,
-            _ticket: ticket,
+            asked: Some(asked),
+            ticket: Some(ticket),
         }))));
-        answered
+        joining
     }
 }
 
@@ -171,6 +205,12 @@ pub(crate) enum Lane {
     Stop,
     Start,
     Waveform,
+    /// A list of the show folder's files.
+    List,
+    /// Its selection, for the others to see.
+    Selection,
+    /// A piece of a cue's picture.
+    Still,
     Other,
 }
 
@@ -183,6 +223,18 @@ impl Lane {
                 request: Request::Waveform { .. },
                 ..
             } => Self::Waveform,
+            ClientMessage::Request {
+                request: Request::ListShowFiles { .. },
+                ..
+            } => Self::List,
+            ClientMessage::Request {
+                request: Request::SetSelection { .. },
+                ..
+            } => Self::Selection,
+            ClientMessage::Request {
+                request: Request::CueStill { .. },
+                ..
+            } => Self::Still,
             _ => Self::Other,
         }
     }
@@ -192,6 +244,9 @@ impl Lane {
             Self::Stop => usize::MAX,
             Self::Start => MAX_STARTS,
             Self::Waveform => MAX_WAVEFORMS,
+            Self::List => MAX_LISTS,
+            Self::Selection => MAX_SELECTIONS,
+            Self::Still => MAX_STILLS,
             Self::Other => MAX_OTHERS,
         }
     }
@@ -210,8 +265,6 @@ pub(super) struct UndoState {
 #[derive(Debug, Default)]
 pub(super) struct Shared {
     in_flight: Mutex<VecDeque<(RequestId, Lane)>>,
-    /// The stops of the whole show the guest asked for and the control thread has not taken.
-    pub(super) show_stops: Mutex<ShowStops>,
     /// Cues the stops handed in name.
     pub(super) cue_stops: AtomicUsize,
     /// Messages sent: each has its place among the guest's by this.
@@ -223,7 +276,7 @@ pub(super) struct Shared {
 
 /// A stop of everything that plays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ShowStop {
+pub enum ShowStop {
     PauseAll,
     StopAll,
     HardStopAll,
@@ -263,19 +316,6 @@ impl ShowStop {
     }
 }
 
-/// The stops of the whole show one guest asked for since the control thread last looked. They
-/// wait in no queue, so nothing it sent, and no number of them, keeps one out: a kind asked for
-/// more often than does anything is done as often as does.
-#[derive(Debug, Default)]
-pub(super) struct ShowStops {
-    /// Each kind asked for and how often, in the order first asked for.
-    pub(super) asked: Vec<(ShowStop, usize)>,
-    /// Who is to be answered.
-    pub(super) ids: Vec<(ShowStop, RequestId)>,
-    /// The place of the last among the guest's messages: starts sent before it are called off.
-    pub(super) seq: u64,
-}
-
 /// How many cues a stop names.
 pub(super) fn stopped_cues(stop: &TransportAction) -> usize {
     match stop {
@@ -288,7 +328,7 @@ pub(super) fn stopped_cues(stop: &TransportAction) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestNotice {
     /// What it may do from now on.
-    Rights(CollabRights),
+    Rights(GuestRights),
     /// Its place is gone; nothing follows.
     Ended(RemoteEnd),
 }
@@ -320,6 +360,7 @@ pub(super) fn seat(
         shared: Arc::clone(&shared),
     };
     let feed = GuestFeed {
+        id,
         doc,
         shared: Arc::clone(&shared),
         replies,
@@ -393,19 +434,13 @@ impl GuestLine {
             answered
         };
         if let Some(stop) = ShowStop::of(&message) {
-            let mut stops = crate::lock(&self.shared.show_stops);
-            let first = stops.asked.is_empty();
-            match stops.asked.iter_mut().find(|(kind, _)| *kind == stop) {
-                Some((_, times)) => *times = (*times + 1).min(stop.most()),
-                None => stops.asked.push((stop, 1)),
-            }
-            if answered {
-                stops.ids.push((stop, id));
-            }
-            stops.seq = seq;
-            if first {
-                let _ = self.inbox.send(Inbox::Guest(GuestMail::ShowStop));
-            }
+            // Each has its own place among the messages of everybody.
+            let _ = self.inbox.send(Inbox::Guest(GuestMail::ShowStop {
+                guest: self.id,
+                stop,
+                seq,
+                answer: answered.then_some(id),
+            }));
             return Ok(());
         }
         let _ = self.inbox.send(Inbox::Guest(GuestMail::Message {
@@ -427,6 +462,7 @@ impl Drop for GuestLine {
 
 /// Gives what a guest is sent: nothing of the engine's reaches it another way.
 pub struct GuestFeed {
+    id: GuestId,
     doc: DocId,
     shared: Arc<Shared>,
     replies: ReplyRx,
@@ -509,6 +545,21 @@ impl GuestFeed {
             document.can_redo = own.can_redo;
             document.undo_name = own.undo_name;
             document.redo_name = own.redo_name;
+        }
+        if let ServerMessage::Selections { people } = &mut message {
+            people.retain(|p| p.person != self.id.0);
+        }
+        if let ServerMessage::Runtime { changes, .. } = &mut message {
+            for change in changes {
+                if let RuntimeChange::Playhead { by: Some(by), .. } = change {
+                    *by = match *by {
+                        // The show computer's own.
+                        Mover::You => Mover::Person(0),
+                        Mover::Person(id) if id == self.id.0 => Mover::You,
+                        other => other,
+                    };
+                }
+            }
         }
         guest_message(message)
     }

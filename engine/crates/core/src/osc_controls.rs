@@ -31,6 +31,10 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
     "reset",
     "liveFadePreview",
     "toggleLiveFadePreview",
+    "auditionGo",
+    "alwaysAudition",
+    "auditionMonitors",
+    "toggleAuditionMonitors",
     "runningCues",
     "runningOrPausedCues",
     "selectedCues",
@@ -41,13 +45,21 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 
 /// The dictionary's addresses of more than one part, by first part and part count
 /// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`,
-/// `/overrides/{name}`).
+/// `/overrides/{name}`, `/auditionGo/{number}`, the `/toggle` of a switch, and `/listen/...` and
+/// `/ignore/...`, refused).
 pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
     ("playhead", 2),
     ("select", 2),
     ("cue", 3),
     ("cue_id", 3),
     ("overrides", 2),
+    ("auditionGo", 2),
+    ("alwaysAudition", 2),
+    ("auditionMonitors", 2),
+    ("listen", 2),
+    ("listen", 3),
+    ("ignore", 2),
+    ("ignore", 3),
 ];
 
 /// A workspace action a custom OSC address or a workspace MIDI control can run.

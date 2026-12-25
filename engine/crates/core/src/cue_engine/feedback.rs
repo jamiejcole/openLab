@@ -5,7 +5,6 @@
 use crate::cue::{CueKind, GroupMode};
 use crate::model::{CueId, Workspace};
 
-use super::group;
 use super::run::{BrokePaused, DevampWait, Exit, Lost, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::timers::Timer;
@@ -23,7 +22,7 @@ impl CueEngine {
         // Whether the end of a paused run would start a sibling or a runless playlist's next
         // child (looked up before the run is borrowed).
         let paused = matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.paused_at.is_some());
-        let chains = paused && group::chains_siblings(cx.ws, cue);
+        let chains = paused && self.chains_siblings(cx.ws, cue);
         let runless = paused && in_runless_playlist(self, cue, cx.ws);
         // Where the loop a devamp of it leaves ends: as answered, else by the slice under way
         // when it was sent.
@@ -183,9 +182,8 @@ impl CueEngine {
         }
         let before = self.state(cue);
         // A group owns no voice, so no feedback can concern it.
-        let group = cx
-            .ws
-            .find_cue(cue)
+        let group = self
+            .cue_in(cx.ws, cue)
             .is_some_and(|c| matches!(c.kind, CueKind::Group { .. }));
         let current = match self.slots.get(&cue) {
             // Nor a running fade (it owns no voice either).
@@ -382,10 +380,10 @@ fn in_runless_playlist(engine: &CueEngine, cue: CueId, ws: &Workspace) -> bool {
         Some(Slot::Active(run)) => run.started_in,
         _ => None,
     };
-    group::ancestors(ws, cue).first().is_some_and(|parent| {
-        started_in == Some(*parent)
-            && !matches!(engine.slots.get(parent), Some(Slot::Active(_)))
-            && is_playlist(ws, *parent)
+    engine.parent_of(ws, cue).is_some_and(|parent| {
+        started_in == Some(parent)
+            && !matches!(engine.slots.get(&parent), Some(Slot::Active(_)))
+            && is_playlist(engine, ws, parent)
     })
 }
 
@@ -394,15 +392,15 @@ fn in_runless_playlist(engine: &CueEngine, cue: CueId, ws: &Workspace) -> bool {
 /// its child (`follow_through`).
 fn in_playlist(engine: &CueEngine, ws: &Workspace, cue: CueId, started_in: Option<CueId>) -> bool {
     started_in.is_some_and(|g| {
-        is_playlist(ws, g)
+        is_playlist(engine, ws, g)
             && (matches!(engine.slots.get(&g), Some(Slot::Active(_)))
-                || group::ancestors(ws, cue).first() == Some(&g))
+                || engine.parent_of(ws, cue) == Some(g))
     })
 }
 
-fn is_playlist(ws: &Workspace, group: CueId) -> bool {
+fn is_playlist(engine: &CueEngine, ws: &Workspace, group: CueId) -> bool {
     matches!(
-        ws.find_cue(group).map(|g| &g.kind),
+        engine.cue_in(ws, group).map(|g| &g.kind),
         Some(CueKind::Group {
             mode: GroupMode::Playlist { .. },
             ..

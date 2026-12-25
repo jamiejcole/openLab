@@ -92,7 +92,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `flagged`, `armed`, `autoLoad`, `skipIfDisarmed` | same | cue-types 1, 4, 5 |
 | `preWait`, `postWait` | same | cue-types 1 |
 | `continueMode` 0 / 1 / 2 | do not continue / auto-continue / auto-follow | groups-triggers C0-C2 |
-| `cueTargetUniqueID` | the kind's target | cue-types 2-12 |
+| `cueTargetUniqueID` | the kind's target: the cue, else the cue list or cart (the root's groups) with that unique id; in none of them: none, with a `target` note | cue-types 2-12; lists: synthetic archive test |
 | `useHotKey`, `hotKey` (`F53HotKey`: `QLActionKeyKeyCharacter`, `...KeyCode`, `...Shift`, `...Control`, `...Option`, `...Command`, `...Function`, `...NumericPad`, `...CapsLock`) | `triggers.hotkey`, `hotkey_enabled` (on only for a key with `useHotKey` on; a key with it off is kept, switched off; a cue with no key has it off) | groups-triggers H0-H3 |
 | `useWallClock`, `wallHours`, `wallMinutes`, `wallSeconds`, `wallSunday`..`wallSaturday` (missing: on) | `triggers.wall_clock` | groups-triggers W1 (19:30:15, Mon Wed Fri) |
 | `wallClockMode` 1 | `twelve_hour` | assumed: only 0 seen |
@@ -119,7 +119,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `LoadCue` `loadTime` | Load `load_to_time` | cue-types 6 (0.75) |
 | `DevampCue` `devampType` 1 / 2, `fireNextCueAtMomentLoopEnds`, `stopTargetWhenDone` | current slice / looping cue, `start_next_cue`, `stop_target_when_slice_ends` | cue-types 8 |
 | `GotoCue` | Go To (QLab stores no then-go option) | cue-types 9 |
-| `TargetCue` `targetCueNumber` | Target, `new_target` by cue number | cue-types 12 (empty) |
+| `TargetCue` `targetCueNumber` | Target, `new_target` by number: a cue's, else a list's or cart's | cue-types 12 (empty) |
 | `WaitCue` `duration` | Wait | cue-types 13 |
 | `MemoCue` | Memo | cue-types 14 |
 | `OSCCue` (`NetworkCue` accepted) `networkPatchID`, `oscString` | Network: address and arguments split from the text (a quoted string is one argument; a whole number an int, a number with a point a float, else a string) | cue-types 15 (`/cue/1/start`) |
@@ -197,14 +197,14 @@ QLab draws a custom curve as a smooth curve near its points, not through them (a
 Known: where a cue's and a patch's effects stand (`effects`, `videoEffects.effectEntries`, a patch's two lists of objects with `effects`), and that `blendMode.index` 0 is Normal. **Not known:** what one entry looks like (its name, switch and parameter fields, their units), which mode each index is, where a Fade keeps its effect values, how a pair of patch outputs is marked. No fixture has any of it, and QLab documents only its scripting names.
 So nothing of them is converted: every effect is named in a note with its cue or patch, in order, by the first two short texts found in its entry, else its class (`effect_name` in `convert.rs`; built-in test `checklist_18_*`). A Text cue is a placeholder as a whole.
 
-To finish it, save these in QLab 5 with a video licence and an audio one (off-default, all different numbers, so each can be told apart in the file), then run the script below:
+To finish it (waiting for a licensed QLab: an unlicensed one saves no effects, so none of this has been looked at), save these in QLab 5 with a video licence and an audio one (off-default, all different numbers, so each can be told apart in the file), then run the script below:
 1. Blend mode: 24 Video cues, one for each mode in menu order, the mode's name as the cue's name.
 2. One Video cue for each video effect openLab has an equal of (colour controls, exposure, gamma, sepia and one-colour tint, invert, min and max, temperature, green and blue key, shutter as rectangle and ellipse, the three blurs, both sharpenings, bloom, drop shadow): first as added, then a copy with every parameter changed, and choices on each of their values. Note the numbers typed: the file may keep another unit (radians, 0 to 255).
 3. One Video cue with three effects, the middle one switched off; one with an effect openLab lacks.
 4. A Fade of the cue in 3: one parameter ticked in one effect, another set but not ticked; the same Fade made relative, by a negative amount. Then one with nothing of effects, to see what every Fade has.
 5. An Audio, a Mic and a Video cue with two audio effects (one of macOS's own equalisers with one band changed, one plug-in of another maker), the second bypassed; a Fade of the first.
 6. An audio patch with an effect on cue output 2, one on device output 3, and one on a pair: does each list have an entry for every output, and where is the pair.
-macOS's own audio effects have no equal in openLab (their settings are the system's own data), so they are expected to stay notes.
+Whether any audio effect QLab saves can become one of openLab's is open until 5 has been looked at.
 ```python
 import plistlib, sys
 KEYS = ("blendmode", "effect")

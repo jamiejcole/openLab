@@ -164,7 +164,10 @@ fn said(s: &Screen, title: &str) -> String {
     let own = labels
         .filter_map(|l| {
             let rest = l.strip_prefix(title)?;
-            (rest.is_empty() || rest.starts_with(", ")).then(|| rest.replace(", standing by", ""))
+            // What follows a semicolon is what the cue is, whatever it does.
+            let (state, _) = rest.split_once(';')?;
+            (state.is_empty() || state.starts_with(", "))
+                .then(|| state.replace(", standing by", ""))
         })
         .next();
     own.unwrap_or_else(|| panic!("no row for {title}"))
@@ -278,8 +281,9 @@ fn in_headphones(s: &mut Screen) {
 
 fn always(s: &mut Screen, on: bool) {
     s.menu(menu::TOOLS, menu::ALWAYS_AUDITION);
-    s.settle();
-    assert_eq!(s.store().document.always_audition, on);
+    s.until("always audition", |s| {
+        s.store().document.always_audition == on
+    });
 }
 
 /// The footer's words while always audition is on.
@@ -375,9 +379,10 @@ fn flow_3_beside_the_show_the_house_plays_on_and_pause_all_pauses_both() {
     assert!(in_phones > 0.05);
     assert!(plays(&s, RAIN));
     s.key(NONE, Key::OpenBracket);
-    s.settle();
-    assert_eq!(said(&s, RAIN), ", paused");
-    assert_eq!(said(&s, RADIO), ", paused, auditioning");
+    s.until("the house is paused", |s| said(s, RAIN) == ", paused");
+    s.until("and the audition", |s| {
+        said(s, RADIO) == ", paused, auditioning"
+    });
 }
 
 #[test]
@@ -404,8 +409,9 @@ fn flow_5_go_on_an_auditioning_cue_plays_it_from_its_start_in_the_house() {
         s.advance(2.0);
         if paused {
             s.key(NONE, Key::OpenBracket);
-            s.settle();
-            assert_eq!(said(&s, RADIO), ", paused, auditioning");
+            s.until("it is paused", |s| {
+                said(s, RADIO) == ", paused, auditioning"
+            });
         }
         click(&mut s, RADIO);
         s.key(NONE, Key::Space);
@@ -440,9 +446,7 @@ fn flow_6_auditioned_control_cues_leave_a_cue_of_the_show_alone_with_a_notice() 
             "{control}: {now} for {before}"
         );
         assert!(plays(&s, RAIN), "{control}");
-        if control != ANNOUNCEMENT {
-            assert!(notices(&s, "audition_in_show") > told, "{control}");
-        }
+        assert!(notices(&s, "audition_in_show") > told, "{control}");
     }
     let rows = warned(&s, "playing in the show, so the audition left it");
     assert!(
@@ -515,6 +519,21 @@ fn flow_8_with_its_output_gone_an_audition_is_skipped_with_a_notice_naming_the_p
         "the audition output \u{201c}Headphones\u{201d} cannot be used",
     );
     assert!(rows.len() == 1 && rows[0].contains("Radio"), "{rows:?}");
+
+    // A sequence of three is passed over whole, a notice for each.
+    let told = notices(&s, "audition_output_unusable");
+    click(&mut s, THUNDER);
+    s.key(ALT, Key::Space);
+    in_time(&mut s, "a notice for each", |s| {
+        notices(s, "audition_output_unusable") >= told + 2
+    });
+    assert_eq!(s.standby().as_deref(), Some(STOP_RAIN), "past the sequence");
+    let (now, _) = heard(&mut s);
+    assert!((now - before).abs() < 0.001, "nor of these");
+    assert!(plays(&s, RAIN));
+    for row in [THUNDER, DOOR, RADIO] {
+        assert_eq!(said(&s, row), "", "{row}");
+    }
 }
 
 #[test]
@@ -599,14 +618,57 @@ fn flow_10_with_no_outputs_an_audition_runs_its_times_and_sends_nothing() {
             value: openlab_core::ContinueMode::AutoContinue,
         },
     });
+    // A Network cue before it, to a destination that is there to hear it.
+    let desk = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    desk.set_nonblocking(true).unwrap();
+    let destination = openlab_core::NetworkPatchId(uuid(901));
+    s.edit(Command::AddNetworkPatch {
+        index: 0,
+        patch: openlab_core::NetworkPatch {
+            id: destination,
+            name: "Rig".into(),
+            host: "127.0.0.1".into(),
+            port: desk.local_addr().unwrap().port(),
+            protocol: openlab_core::NetworkProtocol::Udp,
+            interface: None,
+        },
+    });
+    click(&mut s, RAIN);
+    s.menu(menu::CUES, &menu::new_cue("network"));
+    s.settle();
+    let network = s.store().workspace().cue_lists[0].cues[1].clone();
+    let mut kind = serde_json::to_value(&network.kind).unwrap();
+    kind["destination"] = serde_json::json!(destination);
+    kind["address"] = "/lights/go".into();
+    for property in [
+        openlab_core::CueProperty::Kind {
+            value: serde_json::from_value(kind).unwrap(),
+        },
+        openlab_core::CueProperty::ContinueMode {
+            value: openlab_core::ContinueMode::AutoContinue,
+        },
+    ] {
+        let id = network.id;
+        s.edit(Command::SetCueProperty { id, property });
+    }
+    let title = openlab_app::cues::title(s.store(), s.store().cue(network.id).unwrap());
+    let mut packet = [0; 64];
+    let mut arrived = || desk.recv(&mut packet).is_ok();
     s.sent();
-    let title = openlab_app::cues::title(s.store(), s.store().cue(made).unwrap());
     click(&mut s, &title);
     s.key(ALT, Key::Space);
     in_time(&mut s, "past the MIDI cue", |s| auditions(s, THUNDER));
     assert_eq!(heard(&mut s).0, 0.0);
     in_time(&mut s, "on its own times", |s| auditions(s, RADIO));
     assert!(s.sent().is_empty(), "nothing went to the desk");
+    assert!(!arrived(), "nor to the lights");
+    // In the show both do.
+    quiet(&mut s);
+    click(&mut s, &title);
+    s.key(NONE, Key::Space);
+    in_time(&mut s, "the lights hear of it", |_| arrived());
+    s.advance(0.2);
+    assert_eq!(s.sent().len(), 1);
 }
 
 #[test]
@@ -652,13 +714,13 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
 {
     let mut s = show();
     let go_hint = |s: &Screen| {
-        let go = strings::action(Action::Go);
-        let node = s.h.get_by_role_and_label(Role::Button, go);
+        let node = s.go_button();
         node.accesskit_node().value().is_some()
     };
-    assert!(!go_hint(&s));
+    assert!(!go_hint(&s) && !go_is_blue(&s));
     always(&mut s, true);
     assert!(go_hint(&s), "the button says it auditions");
+    assert!(go_is_blue(&s));
     let word = |s: &Screen, word: &str| s.drawn_words().iter().any(|w| w.0 == word);
     let go = strings::action(Action::Go);
     assert!(word(&s, strings::GO_TRY) && !word(&s, go), "another word");
@@ -674,6 +736,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     let drawn = s.drawn();
     let (_, at) = drawn.iter().find(|(t, _)| *t == words).expect("whole");
     assert!(at.left() > 0.0 && at.right() < size[0], "{at:?}");
+    assert!(go_is_blue(&s));
     tall(&mut s);
     let warned = warned(&s, "Always audition is on");
     assert_eq!(warned.len(), 1, "{warned:?}");
@@ -700,7 +763,8 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     let osc = osc_to(&mut s);
     click(&mut s, RADIO);
     send(&osc, "/go");
-    in_time(&mut s, "OSC plays in the show", |s| plays(s, RADIO));
+    // The packet comes in its own time, not the device's.
+    s.until("OSC plays in the show", |s| plays(s, RADIO));
     quiet(&mut s);
     midi_row(&mut s, OscControlAction::Go);
     s.plug("Keys", false);
@@ -719,7 +783,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     s.until("closed", |s| s.h.state().windows().is_empty());
     open(&mut s, file);
     assert!(!s.store().document.always_audition);
-    assert!(!go_hint(&s));
+    assert!(!go_hint(&s) && !go_is_blue(&s));
     assert!(word(&s, go) && !word(&s, strings::GO_TRY));
     assert!(!footer(&s, "Headphones"));
     let kept = s.store().workspace().settings.audition.audio;
@@ -728,15 +792,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
 
 /// The workspace listening on a port of its own, and where to send to it.
 fn osc_to(s: &mut Screen) -> (std::net::UdpSocket, u16) {
-    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
-    s.edit(Command::SetWorkspaceSetting {
-        setting: WorkspaceSetting::OscPort { value: port },
-    });
-    let key = s.window().key;
-    s.h.state_mut().client.tell(key, Request::OscState);
-    s.settle();
+    let port = s.osc_port();
     (std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), port)
 }
 
@@ -839,7 +895,8 @@ fn flow_16_audition_rows_of_the_keyboard_osc_and_midi_pages_audition_in_show_mod
                 "OSC preview" => send(&osc, "/try/preview"),
                 _ => s.play("Keys", &[0x90, 60, 100]),
             }
-            in_time(&mut s, way, |s| auditions(s, RADIO));
+            // An OSC packet comes in its own time, not the device's.
+            s.until(way, |s| auditions(s, RADIO));
             only_in_headphones(&mut s, way);
             quiet(&mut s);
         }
@@ -954,14 +1011,16 @@ fn a_preview_pressed_again_during_a_panics_fade_plays() {
 fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_with_no_device() {
     let mut s = show();
     always(&mut s, true);
-    let said = |s: &Screen| {
-        let rows = warned(s, "Always audition is on");
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        rows[0].split_once('\n').unwrap().1.to_owned()
+    // The engine answers a change first and says its warnings after.
+    let says = |s: &mut Screen, words: &str| {
+        s.until(words, |s| {
+            let rows = warned(s, "Always audition is on");
+            matches!(&rows[..], [row] if row.split_once('\n').is_some_and(|r| r.1 == words))
+        });
     };
-    assert_eq!(said(&s), "Still going out in the show: audio.");
+    says(&mut s, "Still going out in the show: audio.");
     in_headphones(&mut s);
-    assert_eq!(said(&s), "Audio goes to \u{201c}Headphones\u{201d}.");
+    says(&mut s, "Audio goes to \u{201c}Headphones\u{201d}.");
     choose(&mut s, words::AUDITION_MIDI, words::AUDITION_OWN_PATCH);
     let network = words::AUDITION_NETWORK;
     choose(&mut s, network, words::AUDITION_OWN_DESTINATION);
@@ -971,7 +1030,7 @@ fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_
     )));
     let heads = "audio goes to \u{201c}Headphones\u{201d}";
     let desk = "Still going out in the show: MIDI, network";
-    assert_eq!(said(&s), format!("{desk}; {heads}."));
+    says(&mut s, &format!("{desk}; {heads}."));
     // A stage of the show is where the audience sees it, chosen or the cue's own.
     let own = openlab_core::Stage::new(openlab_core::StageId(uuid(1)), "Front", 640, 360);
     s.edit(Command::AddStage {
@@ -986,7 +1045,7 @@ fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_
     let kinds = "video, MIDI, network";
     assert!(s.shows(&strings::footer_audition_in_show(kinds, Some("Headphones"))));
     let all = format!("Still going out in the show: {kinds}; {heads}.");
-    assert_eq!(said(&s), all);
+    says(&mut s, &all);
 
     // Everything in the show, in the least window.
     choose(&mut s, words::AUDITION_AUDIO, words::AUDITION_OWN_PATCH);
@@ -1050,7 +1109,10 @@ fn flow_13_a_picture_auditions_in_a_window_and_the_audition_pages_button_opens_i
     in_time(&mut s, "its window opens by itself", open);
     assert!(s.store().auditioning.contains(&made));
     let key = s.window().key;
-    let close = Request::SetAuditionWindows { open: false };
+    let close = Request::SetAuditionWindows {
+        open: false,
+        every: false,
+    };
     s.h.state_mut().client.tell(key, close);
     in_time(&mut s, "closed", |s| !open(s));
     assert!(s.store().auditioning.contains(&made), "the cue runs on");
@@ -1113,13 +1175,14 @@ fn audition_go_waits_for_its_key_to_come_up_where_the_workspace_asks_for_that() 
     s.key_down(NONE, Key::G, false);
     s.settle();
     s.key_down(NONE, Key::G, false);
-    s.settle();
+    s.until("a GO", |s| s.standby().as_deref() != Some(RAIN));
     assert_eq!(s.standby().as_deref(), Some(THUNDER), "one GO");
     s.key(NONE, Key::G);
     s.settle();
     s.key(NONE, Key::G);
-    s.settle();
-    assert_ne!(s.standby().as_deref(), Some(THUNDER), "up, then down again");
+    s.until("up, then down again", |s| {
+        s.standby().as_deref() != Some(THUNDER)
+    });
 }
 
 /// A key map that comes in with a default key a cue here has: the cue keeps it, that action gets
@@ -1131,7 +1194,7 @@ fn an_imported_key_map_leaves_a_cues_hotkey_to_the_cue_and_brings_the_rest() {
     let file = s.dir.path().join("keys.openlabsettings");
     s.picks.borrow_mut().push_back(file.clone());
     s.click(words::EXPORT);
-    s.until("the file", |s| s.shows(words::EXPORTED));
+    s.until("the file", |_| file.is_file());
     let set = |key, value| Command::SetWorkspaceSetting {
         setting: WorkspaceSetting::Hotkey { key, value },
     };
@@ -1147,6 +1210,7 @@ fn an_imported_key_map_leaves_a_cues_hotkey_to_the_cue_and_brings_the_rest() {
     });
     s.picks.borrow_mut().push_back(file);
     s.click(words::IMPORT);
+    s.choose_in_menu(&[words::FROM_FILE]);
     s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
     s.click(words::group(
         openlab_app::ui::settings::transfer::Group::Keys,
@@ -1210,16 +1274,23 @@ fn a_key_let_go_ends_what_it_started_where_audition_go_is_the_same_letter_with_a
         s.key_down(ALT, Key::G, false);
         s.key_up(NONE, Key::G);
         s.frame();
-        s.settle();
-        assert_eq!(s.standby().as_deref(), Some(next));
+        s.until("one GO", |s| s.standby().as_deref() == Some(next));
     }
+}
+
+/// Whether the GO button's face is drawn in the blue of auditions.
+fn go_is_blue(s: &Screen) -> bool {
+    use eframe::egui::Shape;
+    let at = s.window().go_button.center();
+    let blue = openlab_app::ui::theme::Look::of(true).go_audition;
+    s.h.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, Shape::Rect(drawn) if drawn.fill == blue && drawn.rect.contains(at))
+    })
 }
 
 /// The GO button reads as auditioning.
 fn go_auditions(s: &Screen) -> bool {
-    let go = strings::action(Action::Go);
-    let node = s.h.get_by_role_and_label(Role::Button, go);
-    node.accesskit_node().value().is_some()
+    s.go_button().accesskit_node().value().is_some()
 }
 
 /// GO pressed right after Always Audition is ticked, with an engine too busy to have answered,

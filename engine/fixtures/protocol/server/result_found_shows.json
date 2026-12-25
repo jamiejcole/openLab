@@ -1,0 +1,20 @@
+{
+  "type": "result",
+  "id": 3,
+  "ok": {
+    "data": {
+      "type": "found_shows",
+      "shows": [
+        {
+          "tag": "070707070707070707070707070707070707070707070707",
+          "name": "Hamlet",
+          "computer": "Booth",
+          "address": "192.0.2.10",
+          "known": true,
+          "other_version": false
+        }
+      ],
+      "state": "looking"
+    }
+  }
+}

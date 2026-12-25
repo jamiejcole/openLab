@@ -49,7 +49,8 @@ use windows::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, SetEvent, TerminateProcess,
+    CreateEventW, GetCurrentProcess, GetCurrentThread, IDLE_PRIORITY_CLASS, SetEvent,
+    SetPriorityClass, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, TerminateProcess,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
@@ -67,12 +68,13 @@ use crate::host::{
     EffectsEvent, Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent,
     Platform, Presented, Refresh, write_all,
 };
+use crate::load::{CardTimes, target_key};
 use crate::monitor_layout::Frame;
 use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
-use crate::platform::paint::{OnShow, target_key};
+use crate::platform::paint::OnShow;
 use crate::platform::pictures::{self, Shown};
 
 #[cfg(test)]
@@ -99,14 +101,30 @@ pub fn com() -> Result<(), String> {
         .clone()
 }
 
+/// Has everything else go first, on the processor and on the disk: this process makes a picture
+/// that nobody in the show waits for. Refused, it goes on as it is. The process as a whole is
+/// not put in the system's background mode: that also keeps its memory so small that a large
+/// still would be read from the paging file over and over.
+fn give_way() {
+    // SAFETY: plain calls about this process and this thread, whose handles need no closing.
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    }
+}
+
 pub fn run(args: Vec<String>) -> ExitCode {
     match args.as_slice() {
         [] => windowed(),
         [flag, path] if flag == "--probe" => {
             super::print_probe(&probe::probe(std::path::Path::new(path)))
         }
-        [flag, kind, path] if flag == "--frame" => {
-            first_frame::write::<media::Movie>(kind, path, end_now)
+        [flag, kind, path, side @ ..] if flag == "--frame" => {
+            // Made for another computer. Without a side it is this one's own app that waits for it.
+            if !side.is_empty() {
+                give_way();
+            }
+            first_frame::write::<media::Movie>(kind, path, side, end_now)
         }
         #[cfg(feature = "test-support")]
         [flag, rest @ ..] if flag == "--make-test-media" => match testmedia::make(rest) {
@@ -616,6 +634,10 @@ impl Platform for Win {
         self.media.remove(&picture);
     }
 
+    fn graphics_memory(&self) -> Option<u64> {
+        self.gpu.as_ref().ok()?.device().memory()
+    }
+
     fn draws_effects(&self) -> bool {
         self.gpu.as_ref().is_ok_and(Gpu::draws_effects)
     }
@@ -629,6 +651,10 @@ impl Platform for Win {
 
     fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
         (self.gpu.as_mut()).map_or_else(|_| Vec::new(), Gpu::take_effects_events)
+    }
+
+    fn take_card_times(&mut self) -> CardTimes {
+        (self.gpu.as_mut()).map_or_else(|_| CardTimes::default(), |g| g.painter.take_times())
     }
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {

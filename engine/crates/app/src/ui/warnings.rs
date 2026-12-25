@@ -79,7 +79,7 @@ pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
                 )
             })
         };
-        let named = |name: &str| (!name.is_empty()).then(|| name.to_owned());
+        let patch = |name: &str| strings::settings::shown_patch(name).to_owned();
         let found = match item {
             Item::Cue(id) => cue(id),
             Item::List(id) => ws
@@ -91,22 +91,22 @@ pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
                 .patches
                 .iter()
                 .find(|p| p.id == id)
-                .and_then(|p| named(&p.name)),
+                .map(|p| patch(&p.name)),
             Item::NetworkPatch(id) => ws
                 .network_patches
                 .iter()
                 .find(|p| p.id == id)
-                .and_then(|p| named(&p.name)),
+                .map(|p| patch(&p.name)),
             Item::MidiPatch(id) => ws
                 .midi_patches
                 .iter()
                 .find(|p| p.id == id)
-                .and_then(|p| named(&p.name)),
+                .map(|p| patch(&p.name)),
             Item::InputPatch(id) => ws
                 .input_patches
                 .iter()
                 .find(|p| p.id == id)
-                .and_then(|p| named(&p.name)),
+                .map(|p| patch(&p.name)),
             Item::Any(id) => cue(CueId(id))
                 .or_else(|| {
                     ws.cue_lists
@@ -118,25 +118,25 @@ pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
                     ws.patches
                         .iter()
                         .find(|p| p.id.0 == id)
-                        .map(|p| p.name.clone())
+                        .map(|p| patch(&p.name))
                 })
                 .or_else(|| {
                     ws.network_patches
                         .iter()
                         .find(|p| p.id.0 == id)
-                        .map(|p| p.name.clone())
+                        .map(|p| patch(&p.name))
                 })
                 .or_else(|| {
                     ws.midi_patches
                         .iter()
                         .find(|p| p.id.0 == id)
-                        .map(|p| p.name.clone())
+                        .map(|p| patch(&p.name))
                 })
                 .or_else(|| {
                     ws.input_patches
                         .iter()
                         .find(|p| p.id.0 == id)
-                        .map(|p| p.name.clone())
+                        .map(|p| patch(&p.name))
                 })
                 .or_else(|| {
                     ws.stages

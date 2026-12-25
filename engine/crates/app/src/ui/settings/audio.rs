@@ -31,7 +31,7 @@ const LIST_INSET: f32 = 8.0;
 const ROW_GAP: f32 = 6.0;
 const COLUMN_GAP: f32 = 8.0;
 const GRIP: f32 = 14.0;
-const NAME: f32 = 60.0;
+const NAME: f32 = 130.0;
 const EDIT: f32 = 56.0;
 const REMOVE: f32 = 22.0;
 const SCROLLER: f32 = 17.0;
@@ -169,7 +169,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
                 let field = Rect::from_min_size(pos2(x_name, rect.top()), vec2(NAME, row_h));
                 let mut cell = super::part(ui, field, ui.clip_rect());
                 let state = &mut view.win.settings;
-                if let Some(value) = super::text(&mut cell, state, &name, &patch.name, NAME) {
+                if let Some(value) = super::patch_name(&mut cell, state, &name, &patch.name, NAME) {
                     let property = PatchProperty::Name { value };
                     set(
                         view,
@@ -185,7 +185,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
                 let edit = Rect::from_min_size(pos2(x_edit, rect.top()), vec2(EDIT, row_h));
                 let mut cell = super::part(ui, edit, ui.clip_rect());
                 let edit = Button::new(words::PATCH_EDIT).width(EDIT).show(&mut cell);
-                let said = words::patch_edit_for(&patch.name);
+                let said = words::patch_edit_for(words::shown_patch(&patch.name));
                 edit.widget_info(|| {
                     eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, true, &said)
                 });
@@ -354,7 +354,16 @@ pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &Output
         Some(m) => Choice::Device(m.device.clone()),
     };
     let mut chosen = now.clone();
-    let shown = choice_text(&now).to_owned();
+    let mut shown = choice_text(&now).to_owned();
+    if view.doc.is_remote()
+        && now == Choice::System
+        && let Some(name) = playing_on(view, patch.id)
+    {
+        // Which device that is cannot be looked up on this computer.
+        shown = words::system_output_now(name);
+    }
+    super::off_elsewhere(ui, view);
+    let enabled = ui.is_enabled();
     let (response, _) = controls::popup(ui, &shown, Some(width), Size::Regular, false, |ui| {
         if controls::menu_choice(ui, now == Choice::Nothing, words::NO_DEVICE).clicked() {
             chosen = Choice::Nothing;
@@ -371,7 +380,8 @@ pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &Output
     });
     let name = words::row_field(words::COL_DEVICE, at);
     response.widget_info(|| {
-        let mut info = eframe::egui::WidgetInfo::labeled(eframe::egui::Role::ComboBox, true, &name);
+        let mut info =
+            eframe::egui::WidgetInfo::labeled(eframe::egui::Role::ComboBox, enabled, &name);
         info.current_text_value = Some(shown.clone());
         info
     });
@@ -425,6 +435,15 @@ fn mapping_for(
                 system: false,
             })
         }
+    }
+}
+
+/// The device the patch plays on now.
+fn playing_on<'v>(view: &'v View<'_>, patch: PatchId) -> Option<&'v str> {
+    let mut entries = view.win.settings.mappings.as_ref()?.iter();
+    match &entries.find(|e| e.patch == patch)?.resolution {
+        Some(WireResolution::Mapped { device, .. }) if !device.is_empty() => Some(device),
+        _ => None,
     }
 }
 

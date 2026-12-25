@@ -14,27 +14,27 @@
 //! A wake's work is bounded by what it costs: a GO that comes meanwhile waits for it.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, Request, RequestId, ServerMessage, TransportAction,
+    ClientMessage, ErrorCode, OkBody, Outcome, Request, RequestId, ResultData, ServerMessage,
+    TransportAction,
 };
 use openlab_core::{
     CollabRights, CueId, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT, MediaRef,
-    admit, edit_cost, may_only_stop, message_class, release_only_stops,
+    ShowFileKind, admit, edit_cost, may_only_stop, message_class, release_only_stops,
 };
 
 use super::super::docs::folder_of;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
-use super::super::transport::{self, stops_all};
 use super::super::{Control, Doc, DocId, fail, failed};
-use super::seat::{ShowStop, rest_after, stopped_cues};
+use super::seat::{rest_after, stopped_cues};
 use super::stops::{Before, Stopped, before_stop, may_start};
-use super::{Checking, HostClock, Pace};
+use super::{Checking, GuestMail, HostClock, Listing, Pace};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
@@ -60,6 +60,8 @@ const BYTES_PER_MS: usize = 2048;
 const MAX_WAVEFORM_READS: usize = 2;
 /// A look at the disk for an edit's files that takes longer fails the edit.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Nor is a list of its files waited for longer.
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A message waiting for its turn.
 pub(super) struct Waiting {
@@ -86,12 +88,13 @@ pub(super) struct Wake<'a> {
 }
 
 impl<'a> Wake<'a> {
-    pub(super) fn new(clock: &'a HostClock) -> Self {
+    /// `stopped`: when the whole show was stopped ahead of it, whose time counts as this wake's.
+    pub(super) fn new(clock: &'a HostClock, stopped: Option<Instant>) -> Self {
         Self {
             clock,
-            began: clock.now(),
+            began: stopped.unwrap_or_else(|| clock.now()),
             any: false,
-            show_stopped: false,
+            show_stopped: stopped.is_some(),
             starts: STARTS_PER_WAKE,
             worked: false,
         }
@@ -135,49 +138,34 @@ fn started(action: &TransportAction) -> Vec<CueId> {
 }
 
 impl Control {
-    /// Carries out the guests' stops of the whole show, all of them and before anything else.
-    pub(super) fn guest_show_stops(&mut self, wake: &mut Wake<'_>) {
-        // What several ask for at once is done as often as does anything, and answered to each.
-        let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
-        for guest in self.eng.guests.in_turn() {
-            let Some(seat) = self.eng.guests.seat(guest) else {
-                continue;
-            };
-            let stops = std::mem::take(&mut *crate::lock(&seat.shared.show_stops));
-            seat.called_off = seat.called_off.max(stops.seq);
-            let (doc, to) = (seat.doc, seat.to.clone());
-            for (stop, times) in stops.asked {
-                wake.show_stopped = true;
-                let message = ClientMessage::Transport {
-                    id: RequestId(0),
-                    action: stop.action(),
-                };
-                let mut outcome = None;
-                match self.admit_guest_message(guest, message.clone(), u64::MAX) {
-                    Err(refusal) => outcome = Some(Outcome::Error(refusal.into())),
-                    Ok(_) => {
-                        for _ in 0..times {
-                            if done.get(&(doc, stop)).is_some_and(|d| d.0 >= stop.most()) {
-                                break;
-                            }
-                            let (answer, mut answered) = reply_channel();
-                            self.guest_transport(guest, message.clone(), u64::MAX, Some(&answer));
-                            let entry = done.entry((doc, stop)).or_default();
-                            entry.0 += 1;
-                            if let Ok(ServerMessage::Result { outcome, .. }) = answered.try_recv() {
-                                entry.1 = Some(outcome);
-                            }
-                        }
-                    }
-                }
-                let outcome = outcome.or_else(|| done.get(&(doc, stop))?.1.clone());
-                for (_, id) in stops.ids.iter().filter(|(kind, _)| *kind == stop) {
-                    if let Some(outcome) = outcome.clone() {
-                        reply(&to, ServerMessage::Result { id: *id, outcome });
-                    }
-                }
-            }
-        }
+    /// What came from the guests' links. A stop of the whole show is carried out in its place among
+    /// all messages; the rest waits for the guests' turn in the tick.
+    pub(in super::super) fn guest_mail(&mut self, mail: GuestMail) {
+        let GuestMail::ShowStop {
+            guest,
+            stop,
+            seq,
+            answer,
+        } = mail
+        else {
+            return self.eng.guests.mail(mail);
+        };
+        let Some((config, _)) = &self.eng.guests.config else {
+            return;
+        };
+        let began = config.clock.now();
+        self.eng.guests.stopped_from.get_or_insert(began);
+        let Some(seat) = self.eng.guests.seat(guest) else {
+            return;
+        };
+        seat.called_off = seat.called_off.max(seq);
+        let message = ClientMessage::Transport {
+            id: answer.unwrap_or(RequestId(0)),
+            action: stop.action(),
+        };
+        let (unread, _) = reply_channel();
+        let to = answer.is_none().then_some(&unread);
+        self.guest_transport(guest, message, u64::MAX, to);
     }
 
     /// Carries out the stops that wait, each whole and the guests in turn, the one whose stop has
@@ -348,21 +336,21 @@ impl Control {
             return;
         };
         let to = to.unwrap_or(&theirs);
+        let asked = message.clone();
         let message = match self.admit_guest_message(guest, message, age_ms) {
             Ok((message, _)) => message,
-            Err(refusal) => return reply(to, failed(id, refusal.into())),
+            Err(refusal) => {
+                if let ClientMessage::Transport { action, .. } = &asked
+                    && let Some(mut cx) = self.cx_of(doc)
+                {
+                    cx.press_lost(Some(guest), action);
+                }
+                return reply(to, failed(id, refusal.into()));
+            }
         };
         let ClientMessage::Transport { action, .. } = &message else {
             return;
         };
-        if stops_all(action) {
-            // As a stop made here does (`Control::handle`, `runner`).
-            self.void_midi(transport::Stopped::Doc(doc));
-            let stopped = &mut self.eng.guests.stopped;
-            if !stopped.contains(&doc) {
-                stopped.push(doc);
-            }
-        }
         let starts = started(action);
         let released = match action {
             TransportAction::TriggerReleased { cue } => Some(*cue),
@@ -380,9 +368,9 @@ impl Control {
             let starts: Vec<CueId> = (starts.into_iter())
                 .filter(|cue| !engine.state(*cue).is_active())
                 .collect();
-            cx.doc.guest_acts = true;
+            cx.doc.guest_acts = Some(guest);
             cx.client(Some(guest), message, to);
-            cx.doc.guest_acts = false;
+            cx.doc.guest_acts = None;
             let model = &cx.doc.model;
             let index = cx.doc.media.index();
             held.extend(starts.into_iter().filter_map(|cue| {
@@ -399,7 +387,7 @@ impl Control {
     }
 
     /// Where a guest's message is for and where its answer goes.
-    fn sender(
+    pub(super) fn sender(
         &mut self,
         guest: GuestId,
         message: &ClientMessage,
@@ -409,8 +397,8 @@ impl Control {
     }
 
     /// Whether the message may be carried out now, and the files whose place is to be checked.
-    fn admit_guest_message(
-        &mut self,
+    pub(super) fn admit_guest_message(
+        &self,
         guest: GuestId,
         message: ClientMessage,
         age_ms: u64,
@@ -494,8 +482,7 @@ impl Control {
 
     fn ordered_transport(&mut self, guest: GuestId, clock: &HostClock) {
         let next = (self.eng.guests.seat(guest)).and_then(|s| {
-            // Also by a stop of the whole show that came since this wake began.
-            let called_off = s.called_off.max(crate::lock(&s.shared.show_stops).seq);
+            let called_off = s.called_off;
             Some((s.doc, called_off, s.effects.pop_front()?))
         });
         let Some((doc, called_off, waiting)) = next else {
@@ -759,13 +746,118 @@ impl Control {
             }
             Request::Snapshot => {
                 self.pace(guest, now, |p| p.snapshot = after(SNAPSHOT_EVERY));
+                self.selections_again(doc);
                 self.guest_message(guest, doc, message, &to);
             }
-            Request::SequenceSpan { .. } | Request::Waveform { .. } => {
+            Request::ListRouteDisplays => {
+                self.pace(guest, now, |_| {});
+                self.list_route_displays(doc, id, &to);
+            }
+            Request::SequenceSpan { .. }
+            | Request::Waveform { .. }
+            | Request::ListPatchMappings => {
                 self.pace(guest, now, |_| {});
                 self.guest_message(guest, doc, message, &to);
             }
+            Request::ListShowFiles { kind } => {
+                self.pace(guest, now, |_| {});
+                if let Err((code, why)) = self.start_list(guest, doc, id, *kind, now) {
+                    fail(&to, id, code, why);
+                }
+            }
             _ => reply(&to, failed(id, GuestRefusal::HostOnly.into())),
+        }
+    }
+
+    /// Has the files in a doc's show folder listed for a guest, which waits for no more than one
+    /// list at a time (`Lane::List`).
+    fn start_list(
+        &mut self,
+        guest: GuestId,
+        doc: DocId,
+        id: RequestId,
+        kind: ShowFileKind,
+        now: Instant,
+    ) -> Result<(), (ErrorCode, &'static str)> {
+        let show = self.docs.iter().find(|d| d.id == doc);
+        let Some((show, folder)) =
+            show.and_then(|d| Some((d, d.show_path.as_deref().and_then(folder_of)?)))
+        else {
+            let why = "the show was never saved, so it has no folder";
+            return Err((ErrorCode::CommandRefused, why));
+        };
+        let unanswered = (ErrorCode::Io, "the disk with the show does not answer");
+        if show.media.volume_stalled(&folder) {
+            return Err(unanswered);
+        }
+        let inbox = self.eng.inbox.clone();
+        let guests = &mut self.eng.guests;
+        guests.next_ticket += 1;
+        let ticket = guests.next_ticket;
+        let stop = Arc::new(AtomicBool::new(false));
+        let started = guests.config.as_ref().is_some_and(|(_, checks)| {
+            let stop = Arc::clone(&stop);
+            checks.start_list((guest, ticket), folder.clone(), kind, stop, inbox)
+        });
+        let seat = guests.seat(guest).filter(|_| started).ok_or(unanswered)?;
+        seat.listing = Some(Listing {
+            ticket,
+            since: now,
+            id,
+            kind,
+            folder,
+            stop,
+            found: None,
+        });
+        Ok(())
+    }
+
+    /// Answers the lists that are there, or that took too long. A guest gets one only if it may
+    /// still have it.
+    pub(super) fn guest_lists(&mut self, clock: &HostClock) {
+        let now = clock.now();
+        let over = |l: &mut Listing| {
+            l.found.is_some() || now.saturating_duration_since(l.since) >= LIST_TIMEOUT
+        };
+        let done: Vec<(GuestId, DocId, ReplyTx, Listing)> = (self.eng.guests.seats.iter_mut())
+            .filter_map(|s| Some((s.id, s.doc, s.to.clone(), s.listing.take_if(over)?)))
+            .collect();
+        for (guest, doc, to, mut listing) in done {
+            let (id, kind) = (listing.id, listing.kind);
+            let asked = ClientMessage::Request {
+                id,
+                request: Request::ListShowFiles { kind },
+            };
+            if let Err(refusal) = self.admit_guest_message(guest, asked, u64::MAX) {
+                reply(&to, failed(id, refusal.into()));
+                continue;
+            }
+            let folder = (self.docs.iter().find(|d| d.id == doc))
+                .and_then(|d| d.show_path.as_deref().and_then(folder_of));
+            match listing.found.take() {
+                _ if folder.as_ref() != Some(&listing.folder) => {
+                    let why = "the show was saved in another folder meanwhile";
+                    fail(&to, id, ErrorCode::CommandRefused, why);
+                }
+                Some(Some(files)) => reply(
+                    &to,
+                    ServerMessage::Result {
+                        id,
+                        outcome: Outcome::Ok(OkBody {
+                            revision: None,
+                            data: Some(ResultData::ShowFiles(Box::new(files))),
+                        }),
+                    },
+                ),
+                Some(None) => {
+                    let why = "the show folder could not be read";
+                    fail(&to, id, ErrorCode::Io, why);
+                }
+                None => {
+                    let why = "the disk with the show did not answer";
+                    fail(&to, id, ErrorCode::Io, why);
+                }
+            }
         }
     }
 }

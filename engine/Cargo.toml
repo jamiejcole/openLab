@@ -30,6 +30,22 @@ opt-level = 3
 # A join code's 600 000 key-derivation rounds take seconds when not optimised.
 opt-level = 3
 
+# What draws the app's window and reads it for the tests: not optimised, it was most of the time of the app's
+# tests, whose own code and openLab's keep every debug check. Built once, then cached.
+[profile.dev.package]
+accesskit = { opt-level = 2 }
+accesskit_consumer = { opt-level = 2 }
+ecolor = { opt-level = 2 }
+egui = { opt-level = 2 }
+emath = { opt-level = 2 }
+epaint = { opt-level = 2 }
+font-types = { opt-level = 2 }
+harfrust = { opt-level = 2 }
+read-fonts = { opt-level = 2 }
+skrifa = { opt-level = 2 }
+vello_common = { opt-level = 2 }
+vello_cpu = { opt-level = 2 }
+
 [profile.release]
 # Symbolicated backtraces in crash reports without full debug info. Keep panic = "unwind" (the default):
 # the audio callback relies on catch_unwind.

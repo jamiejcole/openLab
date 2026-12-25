@@ -1,5 +1,5 @@
 {
-  "about": "Connect to Show (#949): empty with the computers joined before, the code asked for, a wrong code, another version, no answer, several shows to choose from; the alert when the show closes on the other computer; the launcher's button. Light, the least window.",
+  "about": "Connect to Show (#949): the shows found on the network and the computers joined before, the search with no network and with nothing found, the code asked for, a wrong code, another version, no answer, several shows to choose from; the alert when the show closes on the other computer; the launcher's button. Light, the least window.",
   "show": "Demo",
   "appearance": "light",
   "steps": [
@@ -9,11 +9,23 @@
     {
       "resize": [
         420,
-        440
+        548
       ]
     },
     {
-      "shot": "empty"
+      "shot": "found"
+    },
+    {
+      "find_state": "no_network"
+    },
+    {
+      "shot": "no-network"
+    },
+    {
+      "find_state": "nothing_found"
+    },
+    {
+      "shot": "nothing-found"
     },
     {
       "type": "connect-address",

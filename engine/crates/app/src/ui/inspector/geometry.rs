@@ -25,8 +25,9 @@ use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::first_frames;
 use crate::ui::icons::{self, Icon};
+use crate::ui::remote_stills;
 use crate::ui::theme::Look;
-use crate::ui::window::View;
+use crate::ui::window::{Do, View};
 
 /// The columns' widths, as the macOS app's: fixed, only the preview changes.
 pub const LEFT_W: f32 = 185.0;
@@ -72,6 +73,17 @@ pub fn stage_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
     };
     let stage = store.workspace().stages.iter().find(|s| s.id == id)?;
     Some((stage.width, stage.height))
+}
+
+/// What a preview says of a cue on no stage.
+pub fn no_stage(painter: &egui::Painter, rect: Rect) {
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        strings::NO_STAGE,
+        ctl::font(Size::Small),
+        Color32::LIGHT_GRAY,
+    );
 }
 
 /// The picture's pixel size: a file's as its probe read it; a Text cue's from its font size and
@@ -142,7 +154,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
         Entry::new(width).small().right().high(FIELD_H),
     );
     if f != Field::Layer {
-        scrub::number(ui, view, chosen, &response, |kind, up| {
+        scrub::number(ui, view, chosen, (&response, &name), |kind, up| {
             let mut kind = kind.clone();
             if let Some(g) = geometry::geometry_mut(&mut kind) {
                 *g = f.dragged(g, up);
@@ -505,18 +517,13 @@ fn preview(
     rect: Rect,
     movable: bool,
 ) {
-    let store = &view.doc.store;
+    let doc = view.doc;
+    let store = &doc.store;
     let cue = chosen.first();
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, SURROUND);
     let Some(stage) = stage_size(store, cue) else {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            strings::NO_STAGE,
-            ctl::font(Size::Small),
-            Color32::LIGHT_GRAY,
-        );
+        no_stage(&painter, rect);
         return;
     };
     let (area, fit) = stage_area(rect, stage);
@@ -550,8 +557,8 @@ fn preview(
         }
     }
     let picture = shown_picture(&painter, store, cue, stage);
-    let name = picture_name(view.doc, cue);
-    let inside = inside(&painter, view.doc, cue);
+    let name = picture_name(doc, cue);
+    let inside = inside(&painter, doc, cue, view.out);
     draw(&painter, area, fit, stage, picture, g, &name, &inside);
 }
 
@@ -594,26 +601,32 @@ pub enum Inside<'a> {
     Nothing,
 }
 
-/// What a picture not drawn is called: its cue, and in another computer's show where it is seen.
+/// What a picture not drawn is called: its cue, and in another computer's show its file, whose
+/// place there is not told.
 pub fn picture_name(doc: &Doc, cue: &Cue) -> String {
     match cue.kind.media().filter(|_| doc.is_remote()) {
         Some(media) => {
             let file = crate::collab::file_name(media.as_str());
             let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
-            crate::strings::collab::preview(name)
+            name.to_owned()
         }
         None => crate::cues::label(&doc.store, cue).into_owned(),
     }
 }
 
 /// What `cue`'s picture holds. A file is read only once the engine has read it to be a picture,
-/// and never while the engine reports it missing or a disk not answering.
-pub fn inside<'a>(painter: &egui::Painter, doc: &Doc, cue: &'a Cue) -> Inside<'a> {
+/// and never while the engine reports it missing or a disk not answering. One on another computer
+/// is asked for there, by what goes to `out`.
+pub fn inside<'a>(
+    painter: &egui::Painter,
+    doc: &Doc,
+    cue: &'a Cue,
+    out: &mut Vec<Do>,
+) -> Inside<'a> {
     let store = &doc.store;
     let file = match &cue.kind {
         CueKind::Text { style, .. } => return Inside::Words(style),
-        // Another computer's file is not here, and a file of the same path would be another.
-        CueKind::Video { media, .. } if !doc.is_remote() => media.as_ref().map(MediaRef::as_str),
+        CueKind::Video { media, .. } => media.as_ref().map(MediaRef::as_str),
         _ => None,
     };
     let probe = (store.durations.get(&cue.id)).and_then(|d| d.picture.as_ref());
@@ -623,6 +636,14 @@ pub fn inside<'a>(painter: &egui::Painter, doc: &Doc, cue: &'a Cue) -> Inside<'a
         matches!(w, WireWarning::Notice { code, .. }
             if code == "media_volume_not_responding" || code == "media_watch_stopped")
     });
+    // Another computer's file is not here, and a file of the same path would be another.
+    if doc.is_remote() {
+        let picture = file.zip(probe).and_then(|file| {
+            let kept_back = (missing, stalled);
+            remote_stills::picture(painter.ctx(), doc, cue.id, file, kept_back, out)
+        });
+        return picture.map_or(Inside::Nothing, Inside::Frame);
+    }
     first_frames::picture(
         painter.ctx(),
         egui::Id::unique(("geometry-picture", doc.id)),

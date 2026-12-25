@@ -160,6 +160,7 @@ fn row(
     );
     let shown = scene.grids.contains(&region.id);
     let mut cell = part(ui, centred(grid, GRID, Size::Small.check(), cy), clip);
+    super::off_elsewhere(&mut cell, view);
     let response = cell
         .push_id("grid", |ui| {
             controls::check(ui, super::tick_of(shown), "", Size::Small)

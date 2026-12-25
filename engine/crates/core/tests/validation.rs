@@ -1279,28 +1279,34 @@ fn a_wall_clock_time_out_of_range_or_with_no_day_warns_and_is_switched_off() {
 #[test]
 fn non_finite_osc_float_is_reset_so_the_show_still_saves() {
     // Regression: 1e39 does not fit an f32 and became +inf, which loaded cleanly but
-    // made every save fail.
+    // made every save fail. `null` is how such a number is written.
     let net = CueKind::Network {
         destination: net_id(1),
         address: "/go".into(),
         args: vec![OscArg::Float { value: 1.0 }],
         send: Default::default(),
     };
-    let text =
-        show_text(&workspace(vec![cue(1, net)])).replace("\"value\":1.0}", "\"value\":1e39}");
-    assert!(text.contains("1e39"));
-    let loaded = load_show(&text).unwrap();
-    assert_eq!(
-        loaded.warnings,
-        vec![warning(
-            1,
-            IssueKind::InvalidValue {
-                field: "args.value"
-            }
-        )]
-    );
-    let saved = save_show(&loaded.workspace).unwrap();
-    assert_eq!(load_show(&saved).unwrap().workspace, loaded.workspace);
+    let whole = show_text(&workspace(vec![cue(1, net)]));
+    for number in ["1e39", "-1e39", "null"] {
+        let text = whole.replace("\"value\":1.0}", &format!("\"value\":{number}}}"));
+        assert_ne!(text, whole);
+        let loaded = load_show(&text).unwrap();
+        assert_eq!(
+            loaded.warnings,
+            vec![warning(
+                1,
+                IssueKind::InvalidValue {
+                    field: "args.value"
+                }
+            )]
+        );
+        let CueKind::Network { args, .. } = &loaded.workspace.cue_lists[0].cues[0].kind else {
+            panic!("a Network cue");
+        };
+        assert_eq!(args, &[OscArg::Float { value: 0.0 }]);
+        let saved = save_show(&loaded.workspace).unwrap();
+        assert_eq!(load_show(&saved).unwrap().workspace, loaded.workspace);
+    }
 }
 
 #[test]
@@ -2849,4 +2855,16 @@ fn a_lists_own_settings_are_repaired_on_load_and_absent_ones_are_a_new_lists() {
     }
     let reopened = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
     assert_eq!(reopened.workspace, loaded.workspace);
+}
+
+/// What a message or a file holds may be written out before it is checked: that must never fail.
+#[test]
+fn a_name_nobody_knows_is_written_and_reads_back_as_unknown() {
+    fn there_and_back<T: serde::Serialize + serde::de::DeserializeOwned>() -> T {
+        let read: T = serde_json::from_value("glow".into()).unwrap();
+        serde_json::from_value(serde_json::to_value(read).unwrap()).unwrap()
+    }
+    assert_eq!(there_and_back::<BlendMode>(), BlendMode::Invalid);
+    assert_eq!(there_and_back::<TargetType>(), TargetType::Invalid);
+    assert_eq!(there_and_back::<TextAlign>(), TextAlign::Invalid);
 }

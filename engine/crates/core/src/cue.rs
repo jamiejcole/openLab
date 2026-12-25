@@ -881,8 +881,8 @@ pub enum TargetType {
     Cue,
     Patch,
     /// What a file or a command holds that is neither; validation makes it `cue` with a
-    /// warning. Never written.
-    #[serde(other, skip_serializing)]
+    /// warning. Written as a name that reads back as this, so writing never fails.
+    #[serde(other)]
     Invalid,
 }
 
@@ -951,10 +951,36 @@ pub enum GroupMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OscArg {
-    Int { value: i32 },
-    Float { value: f32 },
-    String { value: String },
-    Bool { value: bool },
+    Int {
+        value: i32,
+    },
+    Float {
+        /// Not a number once what it was read from is not a finite `f32`: refused in a command
+        /// and repaired on load ([`Self::is_damaged`]).
+        #[serde(deserialize_with = "finite_or_nan")]
+        value: f32,
+    },
+    String {
+        value: String,
+    },
+    Bool {
+        value: bool,
+    },
+}
+
+impl OscArg {
+    /// Its number was read from one too large for an `f32`, or from none (`null`, which is how
+    /// such a number is written).
+    pub fn is_damaged(&self) -> bool {
+        matches!(self, Self::Float { value } if !value.is_finite())
+    }
+}
+
+/// An `f32` from any JSON number or `null`. One too large for it would be infinite and written
+/// again as `null`, so both read as the same mark, which reads back from what it is written as.
+fn finite_or_nan<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let value = Option::<f32>::deserialize(deserializer)?;
+    Ok(value.filter(|v| v.is_finite()).unwrap_or(f32::NAN))
 }
 
 /// The v0.0.1 cue kinds. Targets are cue ids, never numbers; `None` = not yet set.

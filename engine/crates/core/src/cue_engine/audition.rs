@@ -14,16 +14,17 @@
 //! The second engine costs nothing while nothing auditions: it sleeps, without the model's
 //! problems, and wakes with the first audition.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::audition::{AuditionOutput, AuditionOutputs, AuditionPatchCues, AuditionVideo};
 use crate::cue::{Cue, CueKind, FadeCurve, FadeSpec, OthersScope};
-use crate::model::{CueId, CueListId, Workspace};
+use crate::model::{CueId, Workspace};
 use crate::tree;
 
 use super::broken::Problems;
 use super::group::{ancestors, descendants};
 use super::level::LevelRamp;
+use super::list_target::{Ask, Begin};
 use super::operations::StopHow;
 use super::others::in_scope;
 use super::preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
@@ -130,8 +131,17 @@ pub(super) struct Side {
     /// The cues the show has started in this call, those over at once too.
     started_in_show: Vec<CueId>,
     pub previewed_in_show: BTreeSet<CueId>,
-    /// The auditioned GoTo cues of this call, with where each puts one of the show's playheads.
-    pub goes_to: Vec<(CueId, CueListId, CueId)>,
+    /// What the auditioned cues of this call ask of the show's playheads, in order.
+    pub asks: Vec<Ask>,
+    /// What one of those starts or loads here, at the next call.
+    pub begin: Option<Begin>,
+}
+
+impl Side {
+    /// The cues with a run in the show.
+    pub(super) fn in_show(&self) -> &BTreeSet<CueId> {
+        &self.in_show
+    }
 }
 
 impl CueEngine {
@@ -285,28 +295,54 @@ impl CueEngine {
             None => Box::new(Self::for_auditions(self.config)),
         };
         side.prepare(self, ws, panic);
-        // The live levels of the output patches and the temporary targets are the show's; an
-        // auditioned cue told to act on them acts on those.
-        self.share(&mut side);
-        let heard = side.run(ws, auditions, now);
-        self.share(&mut side);
-        let goes_to = (side.side.as_mut())
-            .map(|s| std::mem::take(&mut s.goes_to))
-            .unwrap_or_default();
         self.auditions = Some(side);
-        let mut out = self.merge(&before, shown, heard, now);
-        if !goes_to.is_empty() {
-            let mut cx = Ctx::bare(ws, now);
-            for (by, list, cue) in goes_to {
-                self.note_go_to(by, list, ws);
-                self.move_playhead(list, Some(cue), &mut cx);
+        let mut heard = Vec::new();
+        let mut asks = VecDeque::from(self.run_auditions(ws, auditions, now, &mut heard));
+        // Each GO asked for may start a cue that asks for another; how many one sample may have is
+        // limited (`may_start_list`), and the rest by the auditions' chain budget.
+        let mut cx = Ctx::bare(ws, now);
+        while let Some(ask) = asks.pop_front() {
+            if let Some(begin) = self.carry_out(ask, &mut cx) {
+                if let Some(side) = self.auditions.as_mut().and_then(|a| a.side.as_mut()) {
+                    side.begin = Some(begin);
+                }
+                asks.extend(self.run_auditions(ws, Input::Tick, now, &mut heard));
             }
-            out.append(&mut cx.out);
         }
+        let mut out = self.merge(&before, shown, heard, now);
+        out.append(&mut cx.out);
         if let Some(side) = self.auditions.as_deref_mut() {
             side.sleep_if_idle();
         }
         out
+    }
+
+    /// One call of the auditions' engine, its actions added to `heard`; what its cues ask of the
+    /// show.
+    fn run_auditions(
+        &mut self,
+        ws: &Workspace,
+        input: Input,
+        now: SampleTime,
+        heard: &mut Vec<Action>,
+    ) -> Vec<Ask> {
+        let Some(mut side) = self.auditions.take() else {
+            return Vec::new();
+        };
+        // The live levels of the output patches and the temporary targets are the show's; an
+        // auditioned cue told to act on them acts on those.
+        self.share(&mut side);
+        heard.extend(side.run(ws, input, now));
+        self.share(&mut side);
+        // What it armed or disarmed counts for the GOs it asks for.
+        self.armed.clone_from(&side.armed);
+        self.armed_lists.clone_from(&side.armed_lists);
+        for act in std::mem::take(&mut side.list_acts) {
+            self.note_act(act.by, act.list, act.came);
+        }
+        let asks = (side.side.as_mut()).map(|s| std::mem::take(&mut s.asks));
+        self.auditions = Some(side);
+        asks.unwrap_or_default()
     }
 
     /// Swaps what the two engines share.
@@ -462,6 +498,8 @@ impl CueEngine {
             self.reverts.remove(fade);
         }
         self.armed = show.armed.clone();
+        self.armed_lists = show.armed_lists.clone();
+        self.take_cart_room(show.audition_cart_room);
         self.config.lookahead = show.config.lookahead;
         // The fade under way before this call, also one that began while nothing auditioned: a
         // second Panic cuts both.
@@ -589,7 +627,8 @@ impl CueEngine {
         });
     }
 
-    /// The binary does not carry out run `run` of an audition: it is skipped, told as `why`.
+    /// The binary does not carry out run `run` of an audition: it is skipped, or ended if `why` is
+    /// the graphics card, told as `why`.
     pub(super) fn audition_refused(
         &mut self,
         cue: CueId,
@@ -601,7 +640,12 @@ impl CueEngine {
             return;
         }
         let from = cx.out.len();
-        self.action_failed(cue, run, BrokenReason::VoiceRejected, true, cx);
+        // One that is over for the show ends as on a lost device: nothing moves on from it.
+        let (reason, unplayed) = match why {
+            AuditionLimit::Window | AuditionLimit::Room => (BrokenReason::VoiceRejected, true),
+            AuditionLimit::Card => (BrokenReason::DeviceLost, false),
+        };
+        self.action_failed(cue, run, reason, unplayed, cx);
         for action in cx.out.iter_mut().skip(from) {
             if let Action::Warning(warning) = action
                 && matches!(warning, EngineWarning::AuditionFailed { cue: of, .. }
@@ -609,6 +653,31 @@ impl CueEngine {
             {
                 *warning = EngineWarning::AuditionRefused { cue, why };
             }
+        }
+        if why == AuditionLimit::Card {
+            self.end_fades_of(cue, cx);
+        }
+    }
+
+    /// The Fades under way of `cue`, whose audition is over, and of nothing that still plays end
+    /// with it.
+    fn end_fades_of(&mut self, cue: CueId, cx: &mut Ctx) {
+        let plays = |&(target, seq): &(CueId, u64)| {
+            matches!(self.slots.get(&target), Some(Slot::Active(run))
+                if run.seq == seq && !run.is_broken())
+        };
+        let over: Vec<CueId> = (self.slots.iter())
+            .filter(|(_, slot)| match slot {
+                Slot::Active(run) => run.fade.as_ref().is_some_and(|fade| {
+                    fade.targets.iter().any(|(target, _)| *target == cue)
+                        && !fade.targets.iter().any(plays)
+                }),
+                _ => false,
+            })
+            .map(|(fade, _)| *fade)
+            .collect();
+        for fade in over {
+            self.stop_one(fade, StopHow::Cut, cx);
         }
     }
 
@@ -785,6 +854,7 @@ impl CueEngine {
                 | Action::SendMidi { .. }
                 | Action::PatchRamp { .. }
                 | Action::SetArmed { .. }
+                | Action::SetListArmed { .. }
                 | Action::PreviewChanged { .. }
                 | Action::PreviewFading { .. }
                 | Action::TailChanged { .. }

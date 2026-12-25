@@ -1210,6 +1210,7 @@ fn a_shared_file_gone_during_a_save_as_elsewhere_is_heard_by_both_docs() {
         .open_doc(DocSource::Open {
             path: b_show,
             recovery: None,
+            standby: None,
         })
         .unwrap();
     follow(&mut s);
@@ -1334,6 +1335,7 @@ fn a_shared_file_gone_before_the_new_keys_of_a_moved_doc_are_handed_over_is_hear
         .open_doc(DocSource::Open {
             path: b_show,
             recovery: None,
+            standby: None,
         })
         .unwrap();
     follow(&mut s);

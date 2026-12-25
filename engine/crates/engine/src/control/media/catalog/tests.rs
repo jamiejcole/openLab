@@ -125,7 +125,7 @@ fn a_changed_picture_is_changing_until_its_probe_answers_and_probes_tell_their_f
     assert!(cat.probing(key) && !cat.picture_changing(key), "not known");
     let again = answered(&mut cat, print(1));
     assert!(Arc::ptr_eq(&first, &again), "found again");
-    let told: Vec<KeyChange> = cat.take_key_changes();
+    let told = cat.take_key_changes();
     let probed = |c: &&KeyChange| matches!(c, KeyChange::Probed { id, fp, .. } if *id == watch && *fp == print(1));
     assert_eq!(told.iter().filter(probed).count(), 2, "{told:?}");
 
@@ -450,7 +450,7 @@ fn the_watch_follows_the_files_the_catalog_knows() {
     let old = watched.clone();
     cat.reset(None, &ws);
     let changes = cat.take_key_changes();
-    assert_eq!(changes.first(), Some(&KeyChange::Reset));
+    assert_eq!(changes.front(), Some(&KeyChange::Reset));
     watched.clear();
     for c in changes.into_iter().skip(1) {
         let KeyChange::Watch { key, id, path, .. } = c else {
@@ -732,7 +732,7 @@ fn a_reset_from_a_prepared_index_gives_the_catalog_a_reset_gives() {
     assert_eq!(state(&moved), state(&plain));
     let changes = moved.take_key_changes();
     assert_eq!(changes, plain.take_key_changes());
-    assert_eq!(changes.first(), Some(&KeyChange::Reset));
+    assert_eq!(changes.front(), Some(&KeyChange::Reset));
     assert_eq!(moved.take_unresolved(), plain.take_unresolved());
     assert!(plain.answer(plain_late).is_none());
     assert!(moved.answer(moved_late).is_none());
@@ -778,7 +778,7 @@ fn a_file_marked_missing_fails_at_once_and_ignores_its_probe_in_flight() {
     ws.cue_lists[0].cues = vec![c1];
     let (mut cat, rx) = catalog(10_000);
     cat.sync(&ws);
-    let id = match cat.take_key_changes().as_slice() {
+    let id = match cat.take_key_changes().make_contiguous() {
         [KeyChange::Watch { id, .. }] => *id,
         other => panic!("{other:?}"),
     };
@@ -1540,3 +1540,47 @@ fn plan_checks_look_at_the_edit_not_the_show() {
 }
 
 mod volume;
+
+/// A prepared index of a large show costs the control thread little in any one wake: its key
+/// changes are taken as they were built, none copied, with the reset in front, and its probes go
+/// out a wake's share at a time, in order, until every file is asked for.
+#[test]
+fn a_prepared_index_is_taken_as_it_is_and_its_probes_sent_a_share_a_wake() {
+    let (mut ws, template) = template();
+    let files = 2 * PROBES_PER_WAKE + 10;
+    let cues = (0..files).map(|n| {
+        let mut c = template.clone();
+        c.id = CueId(uuid::Uuid::from_u128(5_000 + n as u128));
+        c.number = None;
+        set_media(&mut c, &format!("/abs/{n:04}.wav"), false);
+        c
+    });
+    ws.cue_lists[0].cues = cues.collect();
+    let (mut cat, rx) = catalog(0);
+    let mut indexed = index_workspace(&ws, None);
+    indexed.prepare();
+    let first = |changes: &VecDeque<KeyChange>| {
+        let watch = (changes.iter()).find(|c| matches!(c, KeyChange::Watch { .. }));
+        watch.map(std::ptr::from_ref)
+    };
+    let built = first(&indexed.prepared.as_ref().unwrap().key_changes);
+    drop(cat.reset_indexed(None, indexed));
+    let changes = cat.take_key_changes();
+    assert_eq!(changes.len(), files + 1);
+    assert_eq!(changes.front(), Some(&KeyChange::Reset));
+    assert_eq!(first(&changes), built, "copied");
+
+    assert_eq!(cat.pending(), files, "asked for, sent or not");
+    let mut answered = 0;
+    for share in [PROBES_PER_WAKE, PROBES_PER_WAKE, 10] {
+        let left = files - answered - share;
+        assert_eq!(cat.unsent.len(), left);
+        for _ in 0..share {
+            assert!(cat.answer(answer(&rx)).is_some());
+        }
+        answered += share;
+        assert_eq!(cat.pending(), left);
+        assert!(rx.is_empty(), "no more than its share");
+        cat.send_probes();
+    }
+}

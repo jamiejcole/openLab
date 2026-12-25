@@ -14,8 +14,8 @@ use eframe::egui::{
 use openlab_core::protocol::{Request, RouteEntry, WireCueState};
 use openlab_core::stage_link::{Display, RouteState};
 use openlab_core::{
-    Command, Cue, CueKind, GuideColour, OutputRoute, Partial, Region, RegionId, RouteId,
-    RouteProperty, Stage, StageId,
+    Command, Cue, CueKind, DisplayChoice, GuideColour, OutputRoute, Partial, Region, RegionId,
+    RouteId, RouteProperty, Stage, StageId,
 };
 
 use super::route_dialog::Dialog;
@@ -45,6 +45,10 @@ const FOOT_ROOM: f32 = 24.0;
 const GRIP: f32 = 14.0;
 const NAME: f32 = 90.0;
 const ROUTE_NAME_LEAST: f32 = 74.0;
+/// The name takes what is over `COMFORT_WIDE`, up to this, before the display grows on: the Mac's
+/// `comfortName` and `comfortDisplay`.
+const COMFORT_NAME: f32 = 90.0;
+const COMFORT_WIDE: f32 = 168.0;
 const SIZE: f32 = 72.0;
 const WIDE_LEAST: f32 = 120.0;
 const WIDE_MOST: f32 = 260.0;
@@ -135,8 +139,8 @@ const ROUTE_COLS: [Col; 8] = [
 const DEVICE_COLS: [Col; 4] = [Col::Device, Col::Name, Col::Resolution, Col::Rate];
 
 /// Each column's left edge and width across `width`: what the fixed columns leave goes to the
-/// display (or destinations) column first, up to its most, then to the name, as the macOS app
-/// shares it.
+/// display (or destinations) column up to `COMFORT_WIDE`, to the name up to `COMFORT_NAME`, to the
+/// display up to its most, then to the name again, as the macOS app shares it.
 fn fit(cols: &[Col], width: f32, least_name: f32) -> Vec<(f32, f32)> {
     let wide = cols
         .iter()
@@ -150,7 +154,8 @@ fn fit(cols: &[Col], width: f32, least_name: f32) -> Vec<(f32, f32)> {
     let gaps = COLUMN_GAP * cols.len().saturating_sub(1) as f32;
     let spare = (width - 2.0 * INSET - fixed - gaps).floor();
     let (display, name) = if wide.is_some() {
-        let display = (spare - least_name).clamp(WIDE_LEAST, WIDE_MOST);
+        let kept = least_name.max(COMFORT_NAME.min(spare - COMFORT_WIDE));
+        let display = (spare - kept).clamp(WIDE_LEAST, WIDE_MOST);
         (display, least_name.max(spare - display))
     } else {
         (WIDE_LEAST, least_name.max(spare))
@@ -206,6 +211,7 @@ fn page_top(
         let w = button.fitting(ui).x;
         right = width - w;
         let mut cell = form.cell(ui, right, w, row_h);
+        super::off_elsewhere(&mut cell, view);
         let response = button
             .show(&mut cell)
             .on_hover_text(words::DISPLAYS_SETTINGS_TIP);
@@ -416,7 +422,11 @@ fn remove_button(ui: &mut Ui, rect: Rect, said: &str) -> bool {
 
 /// Opens this computer's display settings.
 fn open_displays_settings(view: &mut View<'_>) {
-    let target = if cfg!(windows) {
+    // A unit test that types and clicks through this page presses its button too: nothing is
+    // to open on the computer it runs on.
+    let target = if cfg!(test) {
+        None
+    } else if cfg!(windows) {
         Some(("explorer", "ms-settings:display"))
     } else if cfg!(target_os = "macos") {
         Some((
@@ -447,12 +457,6 @@ enum NewStage {
     OnRoute(RouteId),
 }
 
-/// Ctrl+N on the page opens its add pull-down, as Command-N does on the Mac.
-fn new_key_pressed(ui: &Ui) -> bool {
-    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
-    ui.input_mut(|i| i.consume_shortcut(&shortcut))
-}
-
 /// The add pull-down is named by what it does, not by its key, and opens when the key was
 /// pressed.
 fn add_key(ui: &Ui, response: &egui::Response, name: &str, title: &str, pressed: bool) {
@@ -467,7 +471,7 @@ fn add_key(ui: &Ui, response: &egui::Response, name: &str, title: &str, pressed:
 }
 
 pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
-    let new_key = new_key_pressed(ui);
+    let new_key = super::new_pressed(ui);
     let look = view.look;
     let doc = view.doc;
     let stages = doc.store.workspace().stages.clone();
@@ -591,7 +595,9 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             }
             // Opens the stage's monitor window, or brings it to the front, as the macOS app's.
             let said = words::monitor_of(&stage.name);
-            if small_button(ui, *monitor, words::MONITOR, &said)
+            let mut here = super::part(ui, *monitor, ui.clip_rect());
+            super::off_elsewhere(&mut here, view);
+            if small_button(&mut here, *monitor, words::MONITOR, &said)
                 .on_hover_text(words::MONITOR_TIP)
                 .clicked()
             {
@@ -725,7 +731,7 @@ enum NewRoute {
 }
 
 pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
-    let new_key = new_key_pressed(ui);
+    let new_key = super::new_pressed(ui);
     let look = view.look;
     let routes = view.doc.store.workspace().routes.clone();
     let displays = view.win.settings.displays.clone().unwrap_or_default();
@@ -828,8 +834,10 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
                 &words::pixel_size(route.width, route.height),
                 look.label,
             );
-            display_popup(ui, view, *display, at, route, entry, &displays);
-            layout_popup(ui, view, at, *layout, route, entry, &displays);
+            let own = own_display(view, entry);
+            let displays = own.as_ref().unwrap_or(&displays);
+            display_popup(ui, view, *display, at, route, entry, displays);
+            layout_popup(ui, view, at, *layout, route, entry, displays);
             guides_cell(ui, view, *guides, route, entry);
             let said = words::edit_named(&route.name);
             if small_button(ui, *edit, words::PATCH_EDIT, &said)
@@ -913,6 +921,22 @@ fn add_route(view: &mut View<'_>, routes: &[OutputRoute], new: NewRoute) {
     view.win.settings.refresh();
 }
 
+/// In another computer's show, whose displays are not listed: the one the route is on there, if
+/// it is connected. `None` in a show of ours.
+fn own_display(view: &View<'_>, entry: Option<&RouteEntry>) -> Option<Vec<Display>> {
+    let connected = |e: &&RouteEntry| !matches!(e.state, Some(RouteState::DisplayMissing { .. }));
+    let chosen = entry.filter(connected).and_then(|e| e.mapping.as_ref());
+    let display = chosen.map(|m| Display {
+        id: m.display.clone(),
+        name: m.name.clone(),
+        width: m.width,
+        height: m.height,
+        fps: 0,
+        main: false,
+    });
+    view.doc.is_remote().then(|| display.into_iter().collect())
+}
+
 /// The display a route is shown on on this computer: none, or one of the displays; a chosen one
 /// not connected now stays listed, marked.
 fn display_popup(
@@ -932,6 +956,8 @@ fn display_popup(
         Some(m) => words::display_absent(&m.name),
     };
     let mut cell = super::part(ui, rect, ui.clip_rect());
+    super::off_elsewhere(&mut cell, view);
+    let enabled = cell.is_enabled();
     let (response, chosen) = controls::popup(
         &mut cell,
         &shown,
@@ -960,7 +986,7 @@ fn display_popup(
     );
     let name = words::row_field(words::COL_DISPLAY, at);
     response.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &name);
         info.current_text_value = Some(shown.clone());
         info
     });
@@ -971,10 +997,25 @@ fn display_popup(
             view,
             Request::SetRouteDisplay {
                 route: route.id,
-                display: chosen,
+                display: chosen.clone(),
                 partial: None,
             },
         );
+        // A layout picked next goes with this display, also before the engine has answered.
+        let listed = view.win.settings.route_displays.as_mut();
+        let entry = listed.and_then(|(all, _)| all.iter_mut().find(|e| e.route == route.id));
+        if let Some(entry) = entry {
+            entry.mapping = displays
+                .iter()
+                .find(|d| Some(&d.id) == chosen.as_ref())
+                .map(|d| DisplayChoice {
+                    display: d.id.clone(),
+                    name: d.name.clone(),
+                    width: d.width,
+                    height: d.height,
+                    partial: None,
+                });
+        }
         super::route_displays(view);
     }
 }
@@ -997,6 +1038,7 @@ fn layout_popup(
     let now = mapping.and_then(|m| m.partial);
     let title = words::layout_title(now);
     let mut cell = super::part(ui, rect, ui.clip_rect());
+    super::off_elsewhere(&mut cell, view);
     let inner = cell.add_enabled_ui(enabled, |ui| {
         controls::popup(ui, &title, Some(rect.width()), Size::Small, true, |ui| {
             let mut chosen = None;
@@ -1117,6 +1159,7 @@ fn guides_cell(
     let check_w = rect.width() - SWATCH - 4.0;
     let at = Rect::from_min_size(rect.min, vec2(check_w, rect.height()));
     let mut cell = super::part(ui, at, ui.clip_rect());
+    super::off_elsewhere(&mut cell, view);
     let laid = cell.allocate_ui_with_layout(
         at.size(),
         egui::Layout::left_to_right(Align::Center),
@@ -1225,8 +1268,8 @@ pub fn devices(ui: &mut Ui, view: &mut View<'_>) {
 mod tests {
     use super::*;
 
-    /// The display column takes what the fixed columns leave first, up to its most, then the name
-    /// the rest, as the macOS app shares the room.
+    /// The name keeps its comfortable width, the display column takes the rest up to its most,
+    /// then the name what is over, as the macOS app shares the room.
     #[test]
     fn the_columns_share_the_room_as_the_macs() {
         let at = |cols: &[Col], width: f32, least: f32| fit(cols, width, least);
@@ -1235,7 +1278,7 @@ mod tests {
         let spare = (700.0 - 2.0 * INSET - fixed).floor();
         assert_eq!(
             routes[3].1,
-            (spare - ROUTE_NAME_LEAST).clamp(WIDE_LEAST, WIDE_MOST)
+            (spare - COMFORT_NAME).clamp(WIDE_LEAST, WIDE_MOST)
         );
         assert_eq!(routes[1].1, spare - routes[3].1);
         // Narrow: both at their least.

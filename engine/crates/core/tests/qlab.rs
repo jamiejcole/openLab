@@ -14,6 +14,8 @@
 //! fail when the folder is missing.
 
 mod common;
+#[path = "common/heap.rs"]
+mod heap;
 
 use std::path::PathBuf;
 
@@ -111,19 +113,18 @@ fn every_truncation_and_corruption_of_a_workspace_archive_is_read_or_refused() {
     let import = read(SEED).unwrap();
     assert_eq!(import.workspace.cues().count(), 5);
     assert_eq!(import.report.unsupported.len(), 1);
-    for len in 0..SEED.len() {
-        assert!(read(&SEED[..len]).is_err(), "truncated at {len}");
-    }
-    for i in 0..SEED.len() {
+    let places: Vec<_> = (0..SEED.len()).collect();
+    on_every_processor(&places, |&at| {
+        assert!(read(&SEED[..at]).is_err(), "truncated at {at}");
         for flip in [0x01, 0xff] {
             let mut bad = SEED.to_vec();
-            bad[i] ^= flip;
+            bad[at] ^= flip;
             if let Ok(import) = read(&bad) {
                 let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
                 load_show(&save_show(&ws).unwrap()).unwrap();
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -147,56 +148,7 @@ fn qlab_errors_say_which_refusal_it_is() {
 
 // ---- Hostile files built in code: bounded work and memory ------------------------------------
 
-/// Counts this thread's heap in use and its peak, so a test can bound what one read allocates
-/// (other tests run on other threads).
-struct Counting;
-
-thread_local! {
-    static HEAP: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-}
-
-fn track(grow: usize, shrink: usize) {
-    let _ = HEAP.try_with(|h| {
-        let (now, peak) = h.get();
-        let now = (now + grow).saturating_sub(shrink);
-        h.set((now, peak.max(now)));
-    });
-}
-
-// SAFETY: every call is passed straight to the system allocator with the caller's own layout
-// and pointer; the counting touches only a thread-local pair of numbers and never allocates.
-unsafe impl std::alloc::GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
-        track(layout.size(), 0);
-        // SAFETY: the caller's contract for `alloc` is passed on unchanged.
-        unsafe { std::alloc::System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
-        track(0, layout.size());
-        // SAFETY: `ptr` came from `alloc` or `realloc` above with this layout.
-        unsafe { std::alloc::System.dealloc(ptr, layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new: usize) -> *mut u8 {
-        track(new, layout.size());
-        // SAFETY: the caller's contract for `realloc` is passed on unchanged.
-        unsafe { std::alloc::System.realloc(ptr, layout, new) }
-    }
-}
-
-#[global_allocator]
-static HEAP_COUNT: Counting = Counting;
-
-/// What `f` allocates at most beyond what this thread held before, in MiB, with its result.
-fn peak_mib<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let start = HEAP.with(|h| {
-        let (now, _) = h.get();
-        h.set((now, now));
-        now
-    });
-    let out = f();
-    let peak = HEAP.with(|h| h.get().1);
-    (out, (peak - start) >> 20)
-}
+use heap::peak_mib;
 
 use common::qlab_archive::{Archive, V, cue as qcue, qlab_file, qlab_file_with};
 
@@ -2315,35 +2267,49 @@ fn a_qlab_lists_own_settings_and_triggers_import() {
     );
 }
 
-/// A cue aimed at a cue list has no target here, and its note says why; one aimed at a cue the file
-/// lacks is told apart from it.
+/// Start, Fade and Target cues aimed at a cue list or a cart keep that target, with no note; one
+/// aimed at what the file lacks has none, and its note says so.
 #[test]
-fn a_cue_aimed_at_a_cue_list_is_noted_as_such_and_not_as_missing_from_the_file() {
+fn cues_aimed_at_a_cue_list_or_a_cart_arrive_with_that_target_and_no_note() {
     let mut cues = Archive::new();
-    let to_list = cues.string("list-1");
-    let a = qcue(
+    let aim = |cues: &mut Archive, class: &str, id: &str, at: &str, more: &[(&str, V)]| {
+        let at = cues.string(at);
+        let mut fields = vec![("cueTargetUniqueID", at)];
+        fields.extend(more.iter().cloned());
+        qcue(cues, class, id, &fields)
+    };
+    let start = aim(&mut cues, "StartCue", "a", "list-1", &[]);
+    let fade = aim(&mut cues, "FadeCue", "b", "list-2", &[]);
+    let lost = aim(&mut cues, "StartCue", "c", "gone", &[]);
+    let number = cues.string("E");
+    let target = aim(
         &mut cues,
-        "StartCue",
+        "TargetCue",
+        "d",
         "a",
-        &[("cueTargetUniqueID", to_list)],
+        &[("targetCueNumber", number)],
     );
-    let to_none = cues.string("gone");
-    let b = qcue(
-        &mut cues,
-        "StartCue",
-        "b",
-        &[("cueTargetUniqueID", to_none)],
-    );
-    let lists = vec![("Main", vec![], vec![a, b]), ("Effects", vec![], vec![])];
+    let effects = vec![("groupMode", V::Int(0)), ("number", number)];
+    let lists = vec![
+        ("Main", vec![], vec![start, fade, lost, target]),
+        ("Effects", effects, vec![]),
+        ("Spots", vec![("groupMode", V::Int(5))], vec![]),
+    ];
     let file = qlab_file_with("targets", Archive::new(), None, cues, lists);
     let import = read(&file).unwrap();
-    let detail = |id: &str| {
-        let notes = &import.report.notes;
-        let note = notes.iter().find(|n| n.qlab_id.as_deref() == Some(id));
-        note.unwrap().detail.clone()
-    };
-    assert!(detail("a").contains("cannot target yet"), "{}", detail("a"));
-    assert!(detail("b").contains("not in the file"), "{}", detail("b"));
+    let notes: Vec<_> = (import.report.notes.iter())
+        .filter(|n| n.kind == QlabNoteKind::Target)
+        .map(|n| (n.qlab_id.clone(), n.detail.contains("not in the file")))
+        .collect();
+    assert_eq!(notes, [(Some("c".to_owned()), true)]);
+    let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+    let list = |n: usize| Some(ws.cue_lists[n].id.as_target());
+    let kinds: Vec<_> = ws.cue_lists[0].cues.iter().map(|c| &c.kind).collect();
+    assert_eq!(kinds[0].target(), list(1));
+    assert_eq!(kinds[1].target(), list(2));
+    assert_eq!(kinds[2].target(), None);
+    assert_eq!(kinds[3].target(), Some(ws.cue_lists[0].cues[0].id));
+    assert_eq!(kinds[3].new_target(), list(1));
 }
 
 /// The fuzz target's seed with effects and blend modes: the file `effects_file` builds.
@@ -2505,12 +2471,76 @@ fn hostile_effects_are_bounded_and_never_a_panic() {
     assert_eq!(refused, QlabError::TooComplex);
     assert!(peak < 32, "{peak} MiB");
     // Damage anywhere in a file with effects.
-    for i in (0..EFFECTS_SEED.len()).step_by(3) {
+    let places: Vec<_> = (0..EFFECTS_SEED.len()).step_by(3).collect();
+    on_every_processor(&places, |&at| {
+        assert!(read(&EFFECTS_SEED[..at]).is_err(), "truncated at {at}");
         let mut bad = EFFECTS_SEED.to_vec();
-        bad[i] ^= if i % 2 == 0 { 0x01 } else { 0xff };
+        bad[at] ^= if at % 2 == 0 { 0x01 } else { 0xff };
         if let Ok(import) = read(&bad) {
             let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
             load_show(&save_show(&ws).unwrap()).unwrap();
         }
-    }
+    });
+}
+
+#[test]
+fn a_note_on_effects_stays_short_whatever_the_file_calls_them() {
+    let huge = "n".repeat(1024 * 1024);
+    let file = one_list(|a| {
+        // A name far down, past what is looked through.
+        let mut deep = a.string("Far Down");
+        for _ in 0..10_000 {
+            deep = a.object("MadeUpDeep", &[("x", deep)]);
+        }
+        // A megabyte for a name, as it is and as a string object; another for a class.
+        let text = a.string(&huge);
+        let boxed = a.object("NSString", &[("NS.string", text)]);
+        let long = a.object("MadeUpLong", &[("x", text), ("y", boxed)]);
+        let class = a.object(&huge, &[]);
+        // What is no text, and texts that are no names.
+        let bytes = a.data(vec![0xff; 64]);
+        let (blank, control) = (a.string("  "), a.string("a\u{7}b"));
+        let odd = a.dict_str(&[
+            ("a", bytes),
+            ("b", V::Real(f64::NAN)),
+            ("c", blank),
+            ("d", control),
+        ]);
+        let mut all = vec![deep, long, class, odd, bytes, V::Int(-1), Archive::null()];
+        all.resize(1000, long);
+        let effects = a.array(&all);
+        let entries = a.object("MadeUpList", &[("effectEntries", effects)]);
+        let field = format!("effect\u{7}{}", &huge[..huge.len() / 2]);
+        let fields = [
+            ("videoEffects", entries),
+            ("effects", effects),
+            (field.as_str(), effects),
+        ];
+        vec![
+            qcue(a, "VideoCue", "video", &fields[..1]),
+            qcue(a, "FadeCue", "fade", &fields),
+        ]
+    });
+    let (import, peak) = peak_mib(|| read(&file).unwrap());
+    assert!(peak < 32, "{peak} MiB");
+    let details = |cue: &str| -> Vec<&str> {
+        (import.report.notes.iter())
+            .filter(|n| n.kind == QlabNoteKind::Effects && n.qlab_id.as_deref() == Some(cue))
+            .map(|n| n.detail.as_str())
+            .collect()
+    };
+    let cut = "n".repeat(48);
+    let none = "one without a readable name";
+    let named = format!(
+        "“MadeUpDeep”, “MadeUpLong”, “{cut}”, {none}, {none}, {none}, {none}, “MadeUpLong” \
+         and 992 more."
+    );
+    let pictures = format!("Its video effects were not kept: {named}");
+    let sounds = format!("Its audio effects were not kept: {named}");
+    let field = format!(
+        "It may fade effects (“effect{}” in QLab's file); that was not kept.",
+        "n".repeat(42)
+    );
+    assert_eq!(details("video"), [pictures.as_str()]);
+    assert_eq!(details("fade"), [&sounds, &pictures, &field]);
 }

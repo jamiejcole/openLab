@@ -187,7 +187,7 @@ extension WorkspaceSettingsWindowController {
         if let presentImportSheet {
             presentImportSheet(sheet.window)
         } else if let window {
-            StandBack.beginSheet(sheet.window, on: window)
+            StandBack.beginSheet(sheet.window, on: window) { [weak self] in self?.endImportSheet() }
         }
     }
 
@@ -213,6 +213,11 @@ extension WorkspaceSettingsWindowController {
     func configureDrop(_ drop: PatchDropView) {
         drop.onDrop = { [weak self] dropped in
             guard let self else { return }
+            // It brings its device or display along, which another computer's show does not take from here.
+            if model.store.isRemote {
+                model.message = loc("collab.refused.host_only")
+                return redraw()
+            }
             act("patch-drop") { [model] in await model.addDropped(dropped) }
         }
         drop.onRefuse = { [weak self] text in self?.model.message = text }

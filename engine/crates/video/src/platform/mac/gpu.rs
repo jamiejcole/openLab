@@ -15,14 +15,18 @@ use objc2_metal::MTLBuffer;
 use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
     MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLGPUFamily, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStorageMode,
     MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
+use openlab_core::video_probe::MAX_VIDEO_PIXELS;
+
 use crate::effects::{self, AreaBytes, ChainBytes};
 use crate::host::{EffectsEvent, Guide, Layer};
+#[cfg(feature = "test-support")]
+use crate::load::target_key;
 use crate::platform::building::Building;
 use crate::platform::paint::{
     self, BlendBytes, Clip, CoveredQuad, Graphics, Item, MeshBytes, OnShow, Painter, QuadBytes,
@@ -44,6 +48,12 @@ impl Device {
         Ok(Self(
             MTLCreateSystemDefaultDevice().ok_or("this computer has no Metal device")?,
         ))
+    }
+
+    /// How many bytes this process may keep on the device before it slows down, as Metal
+    /// recommends.
+    pub fn memory(&self) -> Option<u64> {
+        Some(self.0.recommendedMaxWorkingSetSize()).filter(|bytes| *bytes > 0)
     }
 
     /// Writes the whole of `texture` (`width` x `height`) from `bytes`, rows of `stride` bytes.
@@ -126,6 +136,10 @@ impl Graphics for Device {
         )
     }
 
+    fn times(fence: &Self::Fence) -> Option<(f64, f64)> {
+        Some((fence.GPUStartTime(), fence.GPUEndTime()))
+    }
+
     fn empty(&self, width: usize, height: usize, format: TextureFormat) -> Result<Texture, String> {
         if width == 0 || height == 0 {
             return Err("a texture of no size".into());
@@ -200,14 +214,8 @@ impl Graphics for Device {
     }
 
     fn widest(&self) -> u32 {
-        // By Metal's table of feature sets: every Mac's own graphics, and Apple's from the third
-        // family on.
-        let families = [MTLGPUFamily::Mac2, MTLGPUFamily::Apple3];
-        if (families.into_iter()).any(|f| self.0.supportsFamily(f)) {
-            16_384
-        } else {
-            8192
-        }
+        // By Metal's table of feature sets, for every family a Mac has: the largest picture too.
+        MAX_VIDEO_PIXELS
     }
 
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String> {
@@ -781,7 +789,7 @@ impl Gpu {
             .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
             .ok_or("could not create the probe buffer")?;
         self.painter.draw_on("probe");
-        let shown = (paint::target_key("probe"), (w as u32, h as u32), layers);
+        let shown = (target_key("probe"), (w as u32, h as u32), layers);
         self.prepare(&[shown], pictures);
         let cb = self.draw(&target, layers, guides, see_through, pictures)?;
         let blit = cb
@@ -803,6 +811,7 @@ impl Gpu {
             );
         }
         blit.endEncoding();
+        self.painter.sent(cb.clone());
         cb.commit();
         cb.waitUntilCompleted();
         if let Some(e) = cb.error() {

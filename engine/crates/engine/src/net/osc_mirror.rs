@@ -9,17 +9,18 @@
 //! Besides the model it holds what the OSC queries need that the model does not say: each cue's
 //! run state, the playheads, and which cue list is the active one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use openlab_core::protocol::{
-    Delete, DocumentState, RuntimeChange, Snapshot, Upsert, WireCueState,
+    Delete, DocumentState, RuntimeChange, Snapshot, StageEntry, Upsert, WireCueState,
 };
 use openlab_core::{
     Cue, CueId, CueKind, CueList, CueListId, FillStyle, NetworkFadeType, NetworkNumberType,
-    OscAccess, OscRights, TargetType, Workspace, WorkspaceId,
+    OscAccess, OscRights, StageId, TargetType, Workspace, WorkspaceId,
 };
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::osc::{CueField, OscShow, Target, upper};
 
@@ -51,6 +52,10 @@ pub enum Update {
     Dashboard,
     /// `.../liveFadePreview`: the workspace's live fade preview was switched; ask.
     LiveFadePreview,
+    /// `.../alwaysAudition`: the workspace's always audition was switched; ask.
+    AlwaysAudition,
+    /// `.../auditionMonitors`: the last of the audition windows opened, or one of all closed; ask.
+    AuditionMonitors,
 }
 
 /// How a broadcast met the copy.
@@ -81,6 +86,12 @@ pub struct Mirror {
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
     lengths: HashMap<CueId, f64>,
+    /// Cues running or previewing on the audition outputs.
+    auditioning: HashSet<CueId>,
+    /// The stages whose audition window is open, as the engine last said.
+    windows: HashSet<StageId>,
+    /// Whether the stage host has video output, where one has said.
+    video: Option<bool>,
 }
 
 /// Where a cue sits: its list, the groups around it (outermost first) and its place among its
@@ -112,6 +123,9 @@ impl Mirror {
                 .iter()
                 .filter_map(|m| Some((m.cue, m.duration?)))
                 .collect(),
+            auditioning: snapshot.auditioning.into_iter().collect(),
+            windows: HashSet::new(),
+            video: None,
         }
     }
 
@@ -145,17 +159,25 @@ impl Mirror {
         }
     }
 
+    /// The address of its own the workspace gave `action`.
+    pub fn custom_address(&self, action: openlab_core::OscControlAction) -> Option<String> {
+        let controls = &self.workspace.settings.osc_controls;
+        controls.get(action).map(str::to_owned)
+    }
+
     /// Whether the workspace's show log records the OSC messages the engine receives.
     pub fn logs_osc_in(&self) -> bool {
         self.workspace.settings.log_osc_in
     }
 
-    /// Takes the active list over from the copy this one replaces, if it is the same workspace
-    /// and the list is still there.
-    pub fn inherit_active(&mut self, old: &Mirror) {
+    /// Takes over from the copy this one replaces, if it is the same workspace, what a snapshot
+    /// does not say: the active list, if it is still there, and the audition windows.
+    pub fn inherit(&mut self, old: &Mirror) {
         if old.workspace.id != self.workspace.id {
             return;
         }
+        self.windows.clone_from(&old.windows);
+        self.video = old.video;
         // The engine says the same as it did: what was set ahead of its word stands. It says
         // another: that is newer (its broadcast will be skipped as stale).
         if (self.told.is_none() || self.told == old.told)
@@ -194,7 +216,7 @@ impl Mirror {
                 dashboard = true;
             }
         }
-        if dashboard || self.states != new.states {
+        if dashboard || self.states != new.states || self.auditioning != new.auditioning {
             updates.push(Update::Dashboard);
         }
         updates
@@ -307,6 +329,14 @@ impl Mirror {
                     }
                     push_unique(&mut states, *cue);
                 }
+                RuntimeChange::Auditioning { cue, active } => {
+                    if *active {
+                        self.auditioning.insert(*cue);
+                    } else {
+                        self.auditioning.remove(cue);
+                    }
+                    push_unique(&mut states, *cue);
+                }
                 RuntimeChange::MediaDuration(media) => match media.duration {
                     Some(length) => {
                         self.lengths.insert(media.cue, length);
@@ -316,9 +346,9 @@ impl Mirror {
                     }
                 },
                 // Only a move is news: the insert says what was there.
-                RuntimeChange::Playhead { list, cue, active }
-                    if self.playheads.get(list) != Some(cue) =>
-                {
+                RuntimeChange::Playhead {
+                    list, cue, active, ..
+                } if self.playheads.get(list) != Some(cue) => {
                     self.playheads.insert(*list, *cue);
                     if *active {
                         self.active = Some(*list);
@@ -351,16 +381,45 @@ impl Mirror {
     /// tells (a `document` message does not say what was opened).
     pub fn document(&mut self, document: &DocumentState) -> Applied {
         if document.path == self.document.path {
-            let preview = document.live_fade_preview != self.document.live_fade_preview;
+            let mut updates = Vec::new();
+            if document.live_fade_preview != self.document.live_fade_preview {
+                updates.push(Update::LiveFadePreview);
+            }
+            if document.always_audition != self.document.always_audition {
+                updates.push(Update::AlwaysAudition);
+            }
             self.document = document.clone();
-            Applied::Updates(if preview {
-                vec![Update::LiveFadePreview]
-            } else {
-                Vec::new()
-            })
+            Applied::Updates(updates)
         } else {
             Applied::Resync
         }
+    }
+
+    /// A `video_outputs`: whether there is video output, and which audition windows are open.
+    pub fn video_outputs(&mut self, video: Option<bool>, stages: &[StageEntry]) -> Applied {
+        let before = self.all_windows_open();
+        self.video = video;
+        self.windows = (stages.iter())
+            .filter(|s| s.audition_window)
+            .map(|s| s.stage)
+            .collect();
+        Applied::Updates(if self.all_windows_open() == before {
+            Vec::new()
+        } else {
+            vec![Update::AuditionMonitors]
+        })
+    }
+
+    /// Every stage has its audition window open (none without a stage).
+    fn all_windows_open(&self) -> bool {
+        let stages = &self.workspace.stages;
+        !stages.is_empty() && stages.iter().all(|s| self.windows.contains(&s.id))
+    }
+
+    /// Whether one of `cues`, or of those inside them, is auditioning.
+    fn any_auditioning(&self, cues: &[Cue]) -> bool {
+        !self.auditioning.is_empty()
+            && openlab_core::descendants(cues).any(|c| self.auditioning.contains(&c.id))
     }
 
     /// Drops the active list if an edit removed it.
@@ -652,6 +711,11 @@ impl OscShow for MirrorShow<'_> {
             CueField::IsRunning => json!(is_running(state)),
             CueField::IsPaused => json!(state == Some(WireCueState::Paused)),
             CueField::IsBroken => json!(state == Some(WireCueState::Broken)),
+            CueField::IsAuditioning => json!(self.0.auditioning.contains(&id)),
+            CueField::IsChildAuditioning => match &cue.kind {
+                CueKind::Group { children, .. } => json!(self.0.any_auditioning(children)),
+                _ => return None,
+            },
             CueField::CartPosition => match cue.cart_position {
                 Some(tile) => json!([tile.row, tile.column]),
                 None => json!([0, 0]),
@@ -705,6 +769,17 @@ impl OscShow for MirrorShow<'_> {
                 }
                 _ => return None,
             },
+            CueField::CueTargetNumber | CueField::CueTargetId if !cue.kind.has_target() => {
+                return None;
+            }
+            // One that is gone has no number, and its id is still what the cue is aimed at.
+            CueField::CueTargetNumber => json!(
+                (cue.kind.target())
+                    .and_then(|t| self.0.workspace.target(t))
+                    .and_then(|t| t.number())
+                    .unwrap_or("")
+            ),
+            CueField::CueTargetId => json!(cue.kind.target().map_or("none".to_owned(), upper)),
             geometry => {
                 let CueKind::Video { geometry: g, .. } = &cue.kind else {
                     return None;
@@ -734,12 +809,40 @@ impl OscShow for MirrorShow<'_> {
         self.0.document.live_fade_preview
     }
 
+    fn always_audition(&self) -> bool {
+        self.0.document.always_audition
+    }
+
+    fn audition_windows(&self) -> Option<bool> {
+        // Not told yet, or never: with no stage host the engine would refuse without a word here.
+        (self.0.video == Some(true)).then(|| self.0.all_windows_open())
+    }
+
+    fn list_auditions(&self, list: CueListId) -> bool {
+        (self.0.workspace.cue_lists.iter()).any(|l| l.id == list && self.0.any_auditioning(&l.cues))
+    }
+
     fn osc_control(&self, path: &str) -> Option<openlab_core::OscControlAction> {
         self.0.workspace.settings.osc_controls.action_of(path)
     }
 
     fn osc_capture(&self) -> Option<u64> {
         self.0.document.osc_capture
+    }
+
+    fn new_target(&self, id: CueId, field: CueField, text: &str) -> Option<Option<CueId>> {
+        let ws = &self.0.workspace;
+        let cue = ws.find_cue(id).filter(|c| c.kind.has_target())?;
+        let by_id = field == CueField::CueTargetId;
+        if text.is_empty() || (by_id && text == "none") {
+            return Some(None);
+        }
+        let target = if by_id {
+            ws.target(CueId(Uuid::parse_str(text).ok()?))
+        } else {
+            ws.target_numbered(text)
+        }?;
+        (!openlab_core::target_refused(cue, target)).then_some(Some(target.id()))
     }
 
     fn writable(&self, id: CueId, field: CueField) -> bool {
@@ -1049,6 +1152,7 @@ mod tests {
             playheads: vec![PlayheadEntry {
                 list: list_id(),
                 cue: Some(cue_id(1)),
+                rev: 1,
             }],
             active_list: Some(list_id()),
             previewing: vec![],
@@ -1224,7 +1328,9 @@ mod tests {
         let head = |cue| RuntimeChange::Playhead {
             list: list_id(),
             cue,
+            rev: 1,
             active: true,
+            by: None,
         };
         let moved = |cue| {
             Applied::Updates(vec![
@@ -1293,7 +1399,9 @@ mod tests {
         let head = RuntimeChange::Playhead {
             list: list_id(),
             cue: Some(cue_id(2)),
+            rev: 1,
             active: true,
+            by: None,
         };
         assert_eq!(
             m.runtime(
@@ -1400,7 +1508,9 @@ mod tests {
             &[RuntimeChange::Playhead {
                 list: second,
                 cue: Some(cue_id(20)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
@@ -1431,7 +1541,13 @@ mod tests {
         ws.apply(add.clone()).unwrap();
         let (upserts, deletes) = openlab_core::model_changes(&ws, &add.footprint());
         m.model_changed(1, &upserts, &deletes);
-        let head = |list, cue, active| RuntimeChange::Playhead { list, cue, active };
+        let head = |list, cue, active| RuntimeChange::Playhead {
+            list,
+            cue,
+            rev: 1,
+            active,
+            by: None,
+        };
         m.runtime(1, &[head(new, None, false)]);
         m.runtime(2, &[head(second, Some(cue_id(20)), false)]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
@@ -1614,12 +1730,12 @@ mod tests {
         let mut old = two_lists();
         old.set_active(second);
         let mut new = two_lists();
-        new.inherit_active(&old);
+        new.inherit(&old);
         assert_eq!(MirrorShow(&new).active_list(), Some(second));
         // Another workspace: the first list.
         let mut other = two_lists();
         other.workspace.id = WorkspaceId(Uuid::from_u128(77));
-        other.inherit_active(&old);
+        other.inherit(&old);
         assert_eq!(MirrorShow(&other).active_list(), Some(list_id()));
         old.told = old.active;
         // The snapshot already says the operator went to another list: that one is active (its
@@ -1627,15 +1743,53 @@ mod tests {
         let mut new = two_lists();
         new.active = Some(list_id());
         new.told = new.active;
-        new.inherit_active(&old);
+        new.inherit(&old);
         assert_eq!(MirrorShow(&new).active_list(), Some(list_id()));
         // A playhead a trigger moved meanwhile says nothing.
         let mut new = two_lists();
         new.active = Some(second);
         new.told = new.active;
         new.playheads.insert(list_id(), Some(cue_id(2)));
-        new.inherit_active(&old);
+        new.inherit(&old);
         assert_eq!(MirrorShow(&new).active_list(), Some(second));
+    }
+
+    /// `/auditionMonitors` reads true only with the window of every stage open, as the engine last
+    /// said; listeners are told when that changes, and a new copy of the show keeps it.
+    #[test]
+    fn the_audition_windows_are_open_when_every_stages_is() {
+        let mut m = mirror(1);
+        m.workspace.stages = [1, 2]
+            .map(|n| openlab_core::Stage::new(StageId(Uuid::from_u128(n)), "S", 640, 360))
+            .to_vec();
+        let said = |open: [bool; 2]| -> Vec<StageEntry> {
+            (m.workspace.stages.iter().zip(open))
+                .map(|(s, audition_window)| {
+                    let entry = json!({"stage": s.id, "audition_window": audition_window});
+                    serde_json::from_value(entry).unwrap()
+                })
+                .collect()
+        };
+        let (none, one, both) = (
+            said([false, false]),
+            said([true, false]),
+            said([true, true]),
+        );
+        let told = Applied::Updates(vec![Update::AuditionMonitors]);
+        let quiet = || Applied::Updates(vec![]);
+        assert_eq!(MirrorShow(&m).audition_windows(), None);
+        assert_eq!(m.video_outputs(Some(true), &one), quiet());
+        assert_eq!(MirrorShow(&m).audition_windows(), Some(false));
+        assert_eq!(m.video_outputs(Some(true), &both), told);
+        assert_eq!(m.video_outputs(Some(true), &both), quiet());
+        let mut new = mirror(1);
+        new.workspace.stages.clone_from(&m.workspace.stages);
+        new.inherit(&m);
+        assert_eq!(MirrorShow(&new).audition_windows(), Some(true));
+        assert_eq!(m.video_outputs(Some(true), &none), told);
+        // No video output: there are none to open.
+        assert_eq!(m.video_outputs(Some(false), &none), quiet());
+        assert_eq!(MirrorShow(&m).audition_windows(), None);
     }
 
     /// Duration is read for every cue but Audio and Group and written only for Wait and Fade
@@ -1758,7 +1912,7 @@ mod tests {
             played: vec![],
             playlist_next: vec![],
             warnings: vec![],
-            media_durations: vec![media(1, Some(4.25))],
+            media_durations: vec![media(1, Some(4.25)).into()],
             auditioning: Vec::new(),
         });
         let read = |m: &Mirror, n| MirrorShow(m).cue_property(cue_id(n), CueField::Duration);
@@ -1821,7 +1975,10 @@ mod tests {
             playlist_next: vec![],
             warnings: vec![],
             // A movie of 2 s; a still shown until stopped.
-            media_durations: vec![media(1, Some(2.0), Some(2.0)), media(2, None, None)],
+            media_durations: vec![
+                media(1, Some(2.0), Some(2.0)).into(),
+                media(2, None, None).into(),
+            ],
             auditioning: Vec::new(),
         });
         let read = |m: &Mirror, n| MirrorShow(m).cue_property(cue_id(n), CueField::Duration);
