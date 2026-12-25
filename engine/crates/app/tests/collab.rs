@@ -189,9 +189,17 @@ impl Pair {
             turns += 1;
             assert!(
                 waited < 750 && turns < 1_200,
-                "never came: {what}; Laptop says {:?}",
-                self.laptop.h.state().connect.message
+                "never came: {what}; Laptop says {:?}, its search {:?}",
+                self.laptop.h.state().connect.message,
+                self.laptop.h.state().connect.find
             );
+            // The window asks once a second by its own clock, which goes by the frames drawn, and an
+            // engine that is not asked for 5 s by the real one ends its search. Where a frame takes
+            // long that is always: so it asks every few frames here.
+            let connect = &mut self.laptop.h.state_mut().connect;
+            if turns % 10 == 0 && connect.open {
+                connect.look_at = 0.0;
+            }
             let came = [self.booth.wait(), self.laptop.wait()];
             if came == [false, false] {
                 waited += 1;
