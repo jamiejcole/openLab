@@ -1292,7 +1292,9 @@ proptest! {
         let ((left, seen, hushed), (plain_left, plain_seen, plain)) = (run(Together), run(Unhushed));
         prop_assert_eq!((left, seen), (plain_left, plain_seen));
         prop_assert_eq!(hushed.last(), plain.last());
-        for (k, ((loud, up), (most, all))) in hushed.iter().zip(&plain).enumerate() {
+        // One that rests a wake longer is held to how the other rests.
+        let rest = plain.iter().chain(std::iter::repeat(&plain[plain.len() - 1]));
+        for (k, ((loud, up), (most, all))) in hushed.iter().zip(rest).enumerate() {
             prop_assert!(*loud <= most + 1e-6, "block {}: {} over {}", k, loud, most);
             prop_assert!(up.iter().all(|cue| all.contains(cue)), "block {}: {:?}", k, up);
         }
