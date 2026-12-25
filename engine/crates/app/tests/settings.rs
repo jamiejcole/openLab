@@ -993,7 +993,7 @@ fn a_layout_picked_just_after_a_display_goes_with_that_display() {
         entry.mapping.map(|m| (m.display, m.partial))
     };
     let display = words::row_field(words::COL_DISPLAY, 0);
-    pick(&mut s, &display, &words::display("V1", 1920, 1080));
+    pick(&mut s, &display, &words::display("Virtual V1", 1920, 1080));
     assert_eq!(choice(&mut s), Some(("V1".to_owned(), None)));
     let click = |s: &mut Screen, role, name: &str| {
         let at = s.h.get_by_role_and_label(role, name).rect().center();
@@ -1001,7 +1001,11 @@ fn a_layout_picked_just_after_a_display_goes_with_that_display() {
     };
     let paused = s.pause_engine();
     click(&mut s, Role::ComboBox, &display);
-    click(&mut s, Role::Button, &words::display("V2", 1280, 720));
+    click(
+        &mut s,
+        Role::Button,
+        &words::display("Virtual V2", 1280, 720),
+    );
     click(
         &mut s,
         Role::ComboBox,
