@@ -845,7 +845,7 @@ pub fn mask_title(name: &str) -> String {
     format!("Mask of stage {name}")
 }
 
-pub const STAGE_NO_DISPLAY: &str = "No display on this computer";
+pub const STAGE_NO_DISPLAY: &str = "Shown on no display";
 pub const STAGE_DISPLAY_MISSING: &str = "Its display is not connected";
 pub const STAGE_FAILED: &str = "Cannot be shown";
 

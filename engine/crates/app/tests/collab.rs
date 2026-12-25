@@ -3323,6 +3323,21 @@ fn settings_7_a_device_page_names_the_show_computers_devices_and_offers_none() {
     }
     let store = pair.laptop.store_of(key).unwrap();
     assert!(store.midi_devices.is_none() && store.input_devices.is_none());
+
+    // It would open this computer's display settings.
+    settings(&mut pair.laptop, Page::VideoOutputs);
+    assert!(
+        !pair
+            .laptop
+            .enabled(Role::Button, strings::settings::DISPLAYS_SETTINGS)
+    );
+    // No line speaks of this computer where the show's is meant.
+    for page in Page::ALL {
+        settings(&mut pair.laptop, page);
+        for this in ["this computer", "This computer", "this engine"] {
+            assert!(!pair.laptop.shows(this), "{page:?}: {this}");
+        }
+    }
 }
 
 /// The inspector says nothing of this computer's devices as the show's: the outputs and rate a

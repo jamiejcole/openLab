@@ -590,7 +590,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     func render(forced: Bool = false) {
         remoteLock.lift(store)
         defer {
-            let theirs: [[NSControl]] = [monitorButtons, displayPopups, layoutPopups, guideChecks]
+            let theirs: [[NSControl]] = [
+                monitorButtons, displayPopups, layoutPopups, guideChecks, [displaysButton],
+            ]
             remoteLock.put(
                 store, over: view, theirs: theirs.flatMap { $0 }, open: editButtons, whole: section == .devices)
             for handle in handles { handle.isEnabled = store.model != nil && store.editRefusal == nil }

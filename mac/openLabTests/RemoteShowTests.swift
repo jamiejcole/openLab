@@ -1980,6 +1980,19 @@ final class RemoteShowTests: XCTestCase {
         return wc.settingsWindow
     }
 
+    /// The lines shown in the settings window that speak of this computer, as if the show were on it.
+    private func saysThis(_ sc: WorkspaceSettingsWindowController) -> [String] {
+        func lines(_ view: NSView) -> [String] {
+            if view.isHidden { return [] }
+            return ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap { lines($0) }
+        }
+        let shown = sc.window?.contentView.map { lines($0) } ?? []
+        XCTAssertFalse(shown.isEmpty)
+        return shown.filter { line in
+            ["this mac", "this computer", "this engine"].contains { line.lowercased().contains($0) }
+        }
+    }
+
     /// Types into a field of the settings window; the caret stays in it.
     private func type(_ text: String, _ field: SettingsField, in sc: WorkspaceSettingsWindowController) {
         sc.window?.makeFirstResponder(field)
@@ -2191,6 +2204,12 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNil(host.store.model?.midiPatches.last?.raw["device"]?.stringValue)
         XCTAssertNil(remote.store.midiDevices)
         XCTAssertNil(remote.store.inputDevices)
+        for page in [SettingsPage.midi, .audio, .video, .videoRouting, .videoDevices] {
+            here.show(page: page)
+            XCTAssertEqual(saysThis(here), [], page.rawValue)
+        }
+        await assertEventually("Output Routing is drawn") { here.videoRoutingPane.addPopup.isEnabled }
+        XCTAssertFalse(here.videoRoutingPane.displaysButton.isEnabled, "it opens this Mac's displays")
         XCTAssertFalse(
             laptop.wire.sentOn.contains { doc, message in
                 if case .request(_, .listDevices) = message { return doc != nil }
@@ -2241,6 +2260,10 @@ final class RemoteShowTests: XCTestCase {
         for page in SettingsPage.allCases where page.isTheComputers {
             here.show(page: page)
             XCTAssertEqual(here.messageLabel.stringValue, loc("collab.settings.page"), page.rawValue)
+            XCTAssertEqual(saysThis(here), [], page.rawValue)
+        }
+        for label in [here.oscPortStatus, here.oscTextPortStatus, here.oscAddressesLabel] {
+            XCTAssertEqual(label.stringValue, "", "nothing is known of OSC there")
         }
         XCTAssertFalse(here.oscEnabledCheck.isEnabled)
         XCTAssertFalse(here.oscAddButton.isEnabled)

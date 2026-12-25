@@ -206,6 +206,7 @@ fn page_top(
         let w = button.fitting(ui).x;
         right = width - w;
         let mut cell = form.cell(ui, right, w, row_h);
+        super::off_elsewhere(&mut cell, view);
         let response = button
             .show(&mut cell)
             .on_hover_text(words::DISPLAYS_SETTINGS_TIP);
