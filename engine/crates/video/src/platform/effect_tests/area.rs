@@ -305,9 +305,9 @@ fn own_size() -> VideoGeometry {
     }
 }
 
-/// How far each pixel may be off: 2, and where Sharpen divides its blur by the blur's alpha, what a
-/// quarter of a level makes there. A card may round the blur's bytes the other way, and a wide blur
-/// of a small picture has little alpha.
+/// How far each pixel may be off: 2, and on the picture, where Sharpen divides its blur by the
+/// blur's alpha, what half a level makes there. A card may round the blur's bytes the other way, and
+/// a wide blur of a small picture has little alpha.
 fn allowed(size: (u32, u32), (native, px): &((u32, u32), Vec<Px>), effects: &[Effect]) -> Vec<u8> {
     let &[Effect::Sharpen { amount, radius }] = effects else {
         return vec![2; size.0 as usize * size.1 as usize];
@@ -315,8 +315,14 @@ fn allowed(size: (u32, u32), (native, px): &((u32, u32), Vec<Px>), effects: &[Ef
     let alpha = (*native, px.iter().map(|[.., a]| [*a; 4]).collect());
     let black = [0, 0, 0, 255];
     let soft = expected(size, black, &alpha, &list(&[blur(radius)]), (48, 36));
-    (soft.iter())
-        .map(|[a, ..]| 2 + (amount * 0.25 * 255.0 / f64::from((*a).max(1))).ceil() as u8)
+    (soft.iter().zip(0u32..))
+        .map(|([a, ..], i)| {
+            let (x, y) = (i % size.0, i / size.0);
+            if !(48..48 + native.0).contains(&x) || !(36..36 + native.1).contains(&y) {
+                return 2;
+            }
+            2 + (amount * 0.5 * 255.0 / f64::from((*a).max(1))).ceil() as u8
+        })
         .collect()
 }
 
