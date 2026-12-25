@@ -156,6 +156,9 @@ pub struct Outcome {
     /// The doc each of `inputs` is for (the same length): an un-prefixed `/go` is one input per
     /// open doc.
     pub input_docs: Vec<DocId>,
+    /// The address each of `inputs` came with, as asked and without any prefix, for
+    /// [`Osc::called_off`] (the same length).
+    pub input_asked: Vec<Asking>,
     /// Warnings for the show log (a workspace name that several docs share).
     pub warnings: Vec<String>,
     /// While [`Osc::set_log_received`] is on: the messages that arrived, address and arguments
@@ -173,6 +176,9 @@ pub struct Outcome {
     /// wait.
     pub captured: Vec<(DocId, u64, String)>,
 }
+
+/// The address of a message: as asked, and without any `/workspace/{id}` prefix.
+pub type Asking = (String, String);
 
 impl Outcome {
     /// Each input with the doc it is for.
@@ -246,6 +252,15 @@ fn on_place(address: &Address, args: &[rosc::OscType], custom: impl Fn(&str) -> 
 pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
     let messages = decode_packet(packet).unwrap_or_default();
     messages.iter().any(|message| is_a_stop(message, custom))
+}
+
+/// Whether `message` stops everything in a show; `custom`: a workspace gave its address such an action.
+pub fn stops_everything(message: &OscMessage, custom: impl Fn(&str) -> bool) -> bool {
+    match parse_address(&message.addr).map(|parsed| parsed.address) {
+        Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
+        Some(Address::Other(path)) => custom(&path),
+        _ => false,
+    }
 }
 
 /// As [`holds_a_stop`], of one message.
@@ -709,6 +724,23 @@ impl Osc {
         out
     }
 
+    /// The answer to a message of `peer`'s for `doc` that was not carried out, as everything was
+    /// stopped while it waited.
+    pub fn called_off(
+        &mut self,
+        peer: Peer,
+        now: Duration,
+        doc: DocShow<'_>,
+        (asked, path): &Asking,
+    ) -> Vec<OscMessage> {
+        let mut out = Outcome::default();
+        self.call_reply_bytes = 0;
+        let ask = self.doc_asked(peer, now, (doc.doc, doc.show), asked, path);
+        let why = "not done: everything was stopped first";
+        self.push_reply(&ask, &Reply::error_for(why), &mut out);
+        out.replies
+    }
+
     /// Whether `peer` has the right in one of `docs` to do what `message` does.
     pub fn may_do(&self, peer: Peer, message: &OscMessage, docs: &[DocShow<'_>]) -> bool {
         let Some(address) = parse_address(&message.addr).map(|parsed| parsed.address) else {
@@ -1169,6 +1201,8 @@ impl Osc {
             } else {
                 out.inputs.push(input);
                 out.input_docs.push(doc);
+                out.input_asked
+                    .push((ask.asked.to_owned(), ask.path.to_owned()));
             }
         }
         for reply in &resolved.replies {

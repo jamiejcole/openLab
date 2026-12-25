@@ -143,7 +143,20 @@ impl Control {
             answer,
         } = mail
         else {
-            return self.eng.guests.mail(mail);
+            let place = match &mail {
+                GuestMail::Message { guest, seq, .. } => Some((*guest, *seq)),
+                _ => None,
+            };
+            let stopped = &self.eng.stopped_since;
+            let guests = &mut self.eng.guests;
+            guests.mail(mail);
+            if let Some((guest, seq)) = place
+                && let Some(seat) = guests.seat(guest)
+                && stopped.iter().any(|(doc, _)| *doc == seat.doc)
+            {
+                seat.called_off = seat.called_off.max(seq.saturating_add(1));
+            }
+            return;
         };
         let Some((config, _)) = &self.eng.guests.config else {
             return;
@@ -384,6 +397,21 @@ impl Control {
     }
 
     /// Whether the message may be carried out now, and the files whose place is to be checked.
+    /// The doc everything stops in if `guest` asks for `stop` now; `None`: it is refused.
+    pub(in super::super) fn may_stop_the_show(
+        &self,
+        guest: GuestId,
+        stop: super::ShowStop,
+    ) -> Option<DocId> {
+        let seat = self.eng.guests.seats.iter().find(|s| s.id == guest)?;
+        let message = ClientMessage::Transport {
+            id: RequestId(0),
+            action: stop.action(),
+        };
+        let admitted = self.admit_guest_message(guest, message, u64::MAX);
+        admitted.is_ok().then_some(seat.doc)
+    }
+
     fn admit_guest_message(
         &self,
         guest: GuestId,
@@ -483,6 +511,9 @@ impl Control {
             return;
         };
         if waiting.seq < called_off && may_start(action) {
+            if let Some(mut cx) = self.cx_of(doc) {
+                cx.tell_called_off();
+            }
             return self.call_off(guest, &waiting);
         }
         if let TransportAction::Batch { actions } = action {

@@ -44,7 +44,7 @@ enum Heard {
 
 /// Whether `action` stops the whole show, and is hushed before its turn. A Pause All is not: it would
 /// lose sound on the resume.
-pub(super) fn stops_all(action: &TransportAction) -> bool {
+pub(crate) fn stops_all(action: &TransportAction) -> bool {
     matches!(
         action,
         TransportAction::Panic

@@ -884,6 +884,13 @@ impl Reply {
         Self::new(STATUS_ERROR, None)
     }
 
+    /// An error that says why.
+    pub fn error_for(why: &str) -> Self {
+        let mut reply = Self::error();
+        reply.extra.push(("warning", json!(why)));
+        reply
+    }
+
     pub fn denied() -> Self {
         Self::new(STATUS_DENIED, None)
     }
@@ -928,9 +935,7 @@ impl Resolved {
 
     /// An error reply that says why, for what QLab 5 does and this cannot.
     fn refused(why: &str) -> Self {
-        let mut reply = Reply::error();
-        reply.extra.push(("warning", json!(why)));
-        Self::reply(reply)
+        Self::reply(Reply::error_for(why))
     }
 }
 

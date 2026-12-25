@@ -13,7 +13,7 @@
 //! waits for the answer ([`Actor::run_steps`]): the broadcasts can be behind. A stop does not
 //! ([`Actor::let_stops_by`]).
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdListener, UdpSocket as StdUdp};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
@@ -22,8 +22,8 @@ use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{
-    ClientMessage, DocId, LogLevel, Outcome, Request, RequestId, ServerMessage, TransportAction,
-    WorkspaceInfo,
+    ClientMessage, DocId, ErrorCode, LogLevel, Outcome, Request, RequestId, ServerMessage,
+    TransportAction, WorkspaceInfo,
 };
 use openlab_core::{OscAccess, WorkspaceId, may_only_stop};
 use rosc::{OscMessage, OscType};
@@ -35,12 +35,14 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout
 use super::hub::{Tap, TapSlot};
 use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
+use crate::control::ahead::{CalledOff, StopCounts, called_off};
+use crate::control::hush::stops_all;
 use crate::control::{Inbox, OscLogTicket, OscPlace, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::osc::{
-    DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow,
-    OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, decode_packet,
-    encode_message, holds_a_stop, is_a_stop, named_workspaces, parse_text, slip_encode,
-    split_by_place, upper,
+    Asking, DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput,
+    OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder,
+    decode_packet, encode_message, holds_a_stop, is_a_stop, named_workspaces, parse_address,
+    parse_text, slip_encode, split_by_place, stops_everything, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -163,6 +165,8 @@ pub struct OscConfig {
     /// The Override Controls switches that are off, as the control loop publishes them
     /// ([`crate::osc::OverrideSwitch::bit`]); every listener made from this config shares it.
     pub overrides_off: Arc<AtomicU16>,
+    /// The stops of everything so far, those of the listeners noted as they are sent.
+    pub stops: Arc<StopCounts>,
     /// The window in milliseconds, shared by every listener of the server so a change (the
     /// duplicate-message preference) reaches the running ones. A listener starts with
     /// `duplicate_window` and follows this from the first change to it.
@@ -201,6 +205,7 @@ impl Default for OscConfig {
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
             overrides_off: Arc::default(),
+            stops: Arc::default(),
             window_ms: Arc::new(AtomicU64::new(
                 u64::try_from(crate::osc::DUPLICATE_WINDOW.as_millis()).unwrap_or(100),
             )),
@@ -483,7 +488,12 @@ pub fn start(
         held_tap: VecDeque::new(),
         release_due: false,
         steps: VecDeque::new(),
-        inflight: HashSet::new(),
+        arrived: VecDeque::new(),
+        taken: Taken::default(),
+        inputs: 0,
+        stopped_at: HashMap::new(),
+        own_stops: BTreeMap::new(),
+        inflight: HashMap::new(),
         overrides_waiting: Vec::new(),
         fail_udp_sends: config.fail_udp_sends,
         start: Instant::now(),
@@ -1314,6 +1324,7 @@ struct HeldInput {
     peer: Peer,
     reach: Reach,
     event: Event,
+    taken: Taken,
     /// What it holds in memory, counted against [`MAX_HELD_INPUT_BYTES`].
     bytes: usize,
 }
@@ -1327,6 +1338,16 @@ fn packets_of(event: &Event) -> &[Vec<u8>] {
     }
 }
 
+/// When an input was taken, among the stops of everything: what it starts where everything was stopped
+/// since is called off.
+#[derive(Clone, Default)]
+struct Taken {
+    /// Its place among the inputs of this listener.
+    place: u64,
+    /// The stops of others there had been then, and how many were resets.
+    stops: BTreeMap<DocId, (u64, u64)>,
+}
+
 /// Input on its way to be handled, in order.
 struct Step {
     event: Event,
@@ -1336,6 +1357,7 @@ struct Step {
     at: Instant,
     /// It stops cues, and the peer may.
     stops: bool,
+    taken: Taken,
     ask: Ask,
 }
 
@@ -1417,7 +1439,18 @@ struct Actor {
     release_due: bool,
     /// Input that waits to know where the playheads are ([`Inbox::OscPlaces`]), and what came behind it.
     steps: VecDeque<Step>,
-    inflight: HashSet<RequestId>,
+    /// Input that came while broadcasts waited, with when it was: taken behind them.
+    arrived: VecDeque<(Event, Taken)>,
+    /// Of the input under way.
+    taken: Taken,
+    /// Inputs taken so far.
+    inputs: u64,
+    /// The last stop of everything sent for each doc, and the last reset, by the place of its input;
+    /// and how many of the stops counted in [`OscConfig::stops`] those were.
+    stopped_at: HashMap<DocId, (u64, u64)>,
+    own_stops: BTreeMap<DocId, (u64, u64)>,
+    /// Who waits for the answer, for what may be called off: to be told if it was.
+    inflight: HashMap<RequestId, Option<(Peer, DocId, Asking)>>,
     /// Override sets forwarded and not yet answered, in order: the published state does not
     /// have them yet, and a read or toggle must.
     overrides_waiting: Vec<(RequestId, OverrideSwitch, bool)>,
@@ -1481,6 +1514,20 @@ impl Actor {
             let room = self.steps.len() < MAX_HELD_INPUTS
                 && self.held_input.len() < MAX_HELD_INPUTS
                 && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
+            if tap.is_empty() {
+                // Behind the broadcasts made before it, as from the queues.
+                if room && let Some((event, taken)) = self.arrived.pop_front() {
+                    self.take(event, taken);
+                    continue;
+                }
+            } else {
+                // Following a burst of edits takes long: a stop does not wait for that.
+                while self.arrived.len() < MAX_HELD_INPUTS
+                    && let Ok(event) = udp.try_recv().or_else(|_| events.try_recv())
+                {
+                    self.look_at(event);
+                }
+            }
             tokio::select! {
                 biased;
                 reply = replies.recv() => match reply {
@@ -1527,7 +1574,10 @@ impl Actor {
                 // an un-prefixed message must reach every doc. Past the room for held input it
                 // waits in the queues.
                 event = next_input(&mut udp, &mut events, &mut streak), if room => match event {
-                    Some(event) => self.take(event),
+                    Some(event) => {
+                        let taken = self.take_note();
+                        self.take(event, taken);
+                    }
                     None => return,
                 },
                 _ = ticker.tick() => self.report(),
@@ -1606,7 +1656,11 @@ impl Actor {
                 self.held = Some(message);
             }
             ServerMessage::Result { id, outcome } => {
-                self.inflight.remove(&id);
+                if let Some(Some((peer, doc, asked))) = self.inflight.remove(&id)
+                    && matches!(&outcome, Outcome::Error(why) if why.code == ErrorCode::CommandRefused)
+                {
+                    self.tell_called_off(peer, doc, &asked);
+                }
                 self.overrides_waiting.retain(|w| w.0 != id);
                 let held = self.held.take();
                 let ok = matches!(outcome, Outcome::Ok(_));
@@ -1931,95 +1985,174 @@ impl Actor {
         self.not_ready(reach) || earlier.any(|h| h.peer == peer || h.reach.overlaps(reach))
     }
 
-    /// Input from the queues: handled now, or held while it may reach a doc whose copy is not
-    /// ready (only then is a packet looked at before it is handled).
-    fn take(&mut self, event: Event) {
-        if let Event::TcpData { conn, .. } | Event::TcpFrames { conn, .. } = &event
-            && self.cut.contains(conn)
-        {
+    /// Input that came while broadcasts wait: a stop of everything is carried out, the rest is taken
+    /// once they have been.
+    fn look_at(&mut self, event: Event) {
+        if let Event::TcpOpen { .. } = event {
+            let taken = self.take_note();
+            return self.begin(event, taken);
+        }
+        let Some(event) = self.read(event, true) else {
             return;
+        };
+        let taken = self.take_note();
+        let rest = self.without_stops(event, taken);
+        self.arrived.extend(rest);
+    }
+
+    /// `event` with the frames of a TCP read, decoded in the order they came in (the decoder takes its
+    /// reads in order). `waits`: at the full frame limit, as what waits has the smaller one of a peer that
+    /// may not ask yet applied as it is handled, with the copies of that moment. `None`: from a
+    /// connection that is gone or cut off.
+    fn read(&mut self, event: Event, waits: bool) -> Option<Event> {
+        let (conn, bytes, at) = match event {
+            Event::TcpFrames { conn, .. } if self.cut.contains(&conn) => return None,
+            Event::TcpData { conn, bytes, at } => (conn, bytes, at),
+            event => return Some(event),
+        };
+        if self.cut.contains(&conn) {
+            return None;
         }
-        if !self.any_pending() && self.held_input.is_empty() {
-            return self.begin(event);
-        }
-        let (peer, reach, event) = match event {
-            Event::TcpOpen { .. } | Event::TcpFrames { .. } => return self.begin(event),
-            Event::Datagram { ip, ref bytes, .. } => (Peer::Udp(ip), self.reach_of(bytes), event),
-            Event::TcpClosed { conn, .. } => {
-                let Some(connection) = self.tcp.get(&conn) else {
-                    return self.begin(event);
-                };
-                let peer = Peer::Tcp {
-                    conn,
-                    ip: connection.ip,
-                };
-                (peer, Reach::Docs(Vec::new()), event)
+        let ip = self.tcp.get(&conn)?.ip;
+        let whole = waits || {
+            let ready = self.ready_shows();
+            let peer = Peer::Tcp { conn, ip };
+            self.osc.may_ask_any(peer, &doc_shows(&ready))
+        };
+        let connection = self.tcp.get_mut(&conn)?;
+        connection.last_rx = Instant::now();
+        let frames = (self.osc).read_frames(&mut connection.decoder, &bytes, whole);
+        Some(Event::TcpFrames { conn, frames, at })
+    }
+
+    /// Carries out the stops of everything in `event`, and gives back the rest of it, what came before
+    /// one apart from what came after it. `taken`: when it came.
+    fn without_stops(&mut self, event: Event, mut taken: Taken) -> Vec<(Event, Taken)> {
+        let Some(peer) = self.peer_of(&event) else {
+            return vec![(event, taken)];
+        };
+        match event {
+            Event::Datagram { ref bytes, .. } if self.stops_all_now(peer, bytes) => {
+                self.stop_now(event);
+                Vec::new()
             }
-            Event::TcpData { conn, bytes, at } => {
-                let Some(connection) = self.tcp.get_mut(&conn) else {
-                    return;
+            Event::TcpFrames { conn, frames, at } => {
+                let read = |frames| Event::TcpFrames { conn, frames, at };
+                let (mut parts, mut part) = (Vec::new(), Vec::new());
+                for frame in frames {
+                    if self.stops_all_now(peer, &frame) {
+                        parts.push((read(std::mem::take(&mut part)), taken));
+                        self.stop_now(read(vec![frame]));
+                        taken = self.take_note();
+                    } else {
+                        part.push(frame);
+                    }
+                }
+                parts.push((read(part), taken));
+                parts
+            }
+            event => vec![(event, taken)],
+        }
+    }
+
+    /// Input, in its turn: handled now, or held while it may reach a doc whose copy is not ready (only
+    /// then is a packet looked at before it is handled). `taken`: when it came.
+    fn take(&mut self, event: Event, taken: Taken) {
+        let waits = self.any_pending() || !self.held_input.is_empty();
+        let Some(event) = self.read(event, waits) else {
+            return;
+        };
+        if !waits {
+            return self.begin(event, taken);
+        }
+        let (peer, reach) = match &event {
+            Event::TcpOpen { .. } | Event::TcpData { .. } => return self.begin(event, taken),
+            Event::Datagram { ip, bytes, .. } => (Peer::Udp(*ip), self.reach_of(bytes)),
+            Event::TcpClosed { conn, .. } | Event::TcpFrames { conn, .. } => {
+                let Some(ip) = self.tcp.get(conn).map(|c| c.ip) else {
+                    return self.begin(event, taken);
                 };
-                connection.last_rx = Instant::now();
-                let peer = Peer::Tcp {
-                    conn,
-                    ip: connection.ip,
-                };
-                // Decoded now, in arrival order (the decoder takes its reads in order), so that
-                // what waits is whole frames and the per-connection cap falls between them. At
-                // the full frame limit: the smaller one of a peer that may not ask yet is
-                // applied as the frames are handled, with the copies of that moment. The reach
-                // is read from the frames only when nothing of the peer's waits and it may ask
-                // in a ready copy; otherwise they wait for every copy.
+                let peer = Peer::Tcp { conn: *conn, ip };
+                // The reach is read from the frames only when nothing of the peer's waits and it may
+                // ask in a ready copy; otherwise they wait for every copy.
                 let early = !self.held_input.iter().any(|h| h.peer == peer) && {
                     let ready = self.ready_shows();
                     self.osc.may_ask_any(peer, &doc_shows(&ready))
                 };
-                let Some(connection) = self.tcp.get_mut(&conn) else {
-                    return;
+                let reach = match &event {
+                    Event::TcpFrames { frames, .. } if early => self.reach_of_all(frames),
+                    Event::TcpFrames { .. } => Reach::All,
+                    _ => Reach::Docs(Vec::new()),
                 };
-                let frames = self.osc.read_frames(&mut connection.decoder, &bytes, true);
-                let reach = if early {
-                    self.reach_of_all(&frames)
-                } else {
-                    Reach::All
-                };
-                (peer, reach, Event::TcpFrames { conn, frames, at })
+                (peer, reach)
             }
         };
-        if self.must_wait(peer, &reach, self.held_input.iter()) {
-            let mut event = event;
-            if let Event::TcpFrames { frames, .. } = &mut event {
-                // A read that ended no frame changes nothing when handled.
+        if !self.must_wait(peer, &reach, self.held_input.iter()) {
+            return self.begin(event, taken);
+        }
+        for (event, taken) in self.without_stops(event, taken) {
+            self.hold(peer, reach.clone(), event, taken);
+        }
+    }
+
+    /// Whether `packet` does nothing but stop everything, and `peer` may: that needs no copy of a show
+    /// that is ready, only one that says who may, so it waits for none.
+    fn stops_all_now(&self, peer: Peer, packet: &[u8]) -> bool {
+        if !self.listed || self.docs.iter().any(|d| d.mirror.is_none()) {
+            return false;
+        }
+        let shows = shows(&self.docs);
+        let docs = doc_shows(&shows);
+        let stops = |m: &OscMessage| {
+            stops_everything(m, |path| {
+                shows.iter().any(|(_, show)| {
+                    use openlab_core::OscControlAction::{PanicAll, ResetAll};
+                    matches!(show.osc_control(path), Some(PanicAll | ResetAll))
+                })
+            })
+        };
+        let messages = decode_packet(packet).unwrap_or_default();
+        !messages.is_empty()
+            && (messages.iter()).all(|m| stops(m) && self.osc.may_do(peer, m, &docs))
+    }
+
+    fn stop_now(&mut self, event: Event) {
+        self.taken = self.take_note();
+        self.event(event, false);
+    }
+
+    /// Keeps `event` until the copies it may reach are ready.
+    fn hold(&mut self, peer: Peer, reach: Reach, mut event: Event, taken: Taken) {
+        if let Event::TcpFrames { frames, .. } = &mut event {
+            // A read that ended no frame changes nothing when handled.
+            if frames.is_empty() {
+                return;
+            }
+            let kept = self.frames_within_cap(peer, frames);
+            if kept < frames.len() {
+                frames.truncate(kept);
+                self.listener.inputs_dropped += 1;
+                self.cut_off(peer);
                 if frames.is_empty() {
+                    self.publish();
                     return;
                 }
-                let kept = self.frames_within_cap(peer, frames);
-                if kept < frames.len() {
-                    frames.truncate(kept);
-                    self.listener.inputs_dropped += 1;
-                    self.cut_off(peer);
-                    if frames.is_empty() {
-                        self.publish();
-                        return;
-                    }
-                }
             }
-            let bytes = match &event {
-                Event::Datagram { bytes, .. } | Event::TcpData { bytes, .. } => bytes.len(),
-                Event::TcpFrames { frames, .. } => frames.iter().map(|f| held_cost(f)).sum(),
-                Event::TcpOpen { .. } | Event::TcpClosed { .. } => 0,
-            };
-            self.held_input_bytes = self.held_input_bytes.saturating_add(bytes);
-            self.held_input.push_back(HeldInput {
-                peer,
-                reach,
-                event,
-                bytes,
-            });
-            self.publish();
-        } else {
-            self.begin(event);
         }
+        let bytes = match &event {
+            Event::Datagram { bytes, .. } | Event::TcpData { bytes, .. } => bytes.len(),
+            Event::TcpFrames { frames, .. } => frames.iter().map(|f| held_cost(f)).sum(),
+            Event::TcpOpen { .. } | Event::TcpClosed { .. } => 0,
+        };
+        self.held_input_bytes = self.held_input_bytes.saturating_add(bytes);
+        self.held_input.push_back(HeldInput {
+            peer,
+            reach,
+            event,
+            taken,
+            bytes,
+        });
+        self.publish();
     }
 
     /// How many of `frames`, read from `peer`'s TCP connection, may join what it has waiting:
@@ -2113,7 +2246,7 @@ impl Actor {
                 kept.push_back(held);
             } else {
                 self.held_input_bytes = self.held_input_bytes.saturating_sub(held.bytes);
-                self.begin(held.event);
+                self.begin(held.event, held.taken);
             }
         }
         self.held_input = kept;
@@ -2158,33 +2291,15 @@ impl Actor {
             });
         }
     }
-
-    /// Handles `event`, after the input before it that still waits for the playheads.
-    fn begin(&mut self, event: Event) {
-        let event = match event {
-            Event::TcpData { conn, bytes, at } => {
-                let ready = self.ready_shows();
-                let ip = self.tcp.get(&conn).map(|c| c.ip);
-                let may_ask = ip.is_some_and(|ip| {
-                    let peer = Peer::Tcp { conn, ip };
-                    self.osc.may_ask_any(peer, &doc_shows(&ready))
-                });
-                let Some(connection) = self.tcp.get_mut(&conn) else {
-                    return;
-                };
-                connection.last_rx = Instant::now();
-                let frames = (self.osc).read_frames(&mut connection.decoder, &bytes, may_ask);
-                Event::TcpFrames { conn, frames, at }
-            }
-            event => event,
-        };
-        let steps = self.steps_of(event);
+    /// Handles `event`, `taken` then, after the input before it that still waits for the playheads.
+    fn begin(&mut self, event: Event, taken: Taken) {
+        let steps = self.steps_of(event, &taken);
         self.steps.extend(steps);
         self.run_steps();
     }
 
     /// `event` in as many parts as it has messages that the playheads are asked for ([`split_by_place`]).
-    fn steps_of(&self, event: Event) -> Vec<Step> {
+    fn steps_of(&self, event: Event, taken: &Taken) -> Vec<Step> {
         let stale = match &event {
             Event::Datagram { at, .. }
             | Event::TcpData { at, .. }
@@ -2207,6 +2322,7 @@ impl Actor {
             event,
             stale,
             at: Instant::now(),
+            taken: taken.clone(),
             ask: if ask { Ask::Due } else { Ask::No },
         };
         let custom = |path: &str| {
@@ -2281,8 +2397,13 @@ impl Actor {
                 self.steps.push_front(step);
                 return;
             }
-            self.event(step.event, step.stale);
+            self.step(step);
         }
+    }
+
+    fn step(&mut self, step: Step) {
+        self.taken = step.taken;
+        self.event(step.event, step.stale);
     }
 
     /// Asks the control loop where the playheads of every ready doc are.
@@ -2327,7 +2448,7 @@ impl Actor {
             }
             ahead.push_front((step, shares));
         }
-        let mut dropped = 0u64;
+        let mut dropped = Vec::new();
         for (mut step, shares) in ahead {
             if shares && matches!(step.ask, Ask::Due) {
                 step.ask = match self.may_do(&step.event) {
@@ -2342,24 +2463,112 @@ impl Actor {
                         && (step.stops
                             || !self.not_ready(&self.reach_of_all(packets_of(&step.event)))) =>
                 {
-                    self.event(step.event, step.stale)
+                    self.step(step)
                 }
-                _ if shares && !step.stops => dropped += 1,
+                _ if shares && !step.stops => dropped.push(step.event),
                 _ => self.steps.push_back(step),
             }
         }
         self.steps.extend(rest);
-        if dropped > 0 {
-            self.listener.inputs_dropped += dropped;
-            let _ = self.post(Inbox::Log {
-                level: LogLevel::Warn,
-                message: format!(
-                    "{dropped} OSC messages for GO, the playhead or the selected cue were dropped: a stop came while the engine was too busy to say where the playhead is"
-                ),
-            });
+        if !dropped.is_empty() {
+            self.log_called_off(dropped.len());
+            for event in dropped {
+                self.tell_dropped(&event);
+            }
             self.publish();
         }
         self.run_steps();
+    }
+
+    /// Notes when an input is taken.
+    fn take_note(&mut self) -> Taken {
+        self.inputs += 1;
+        Taken {
+            place: self.inputs,
+            stops: self.others_stops(),
+        }
+    }
+
+    /// The stops of everything so far that this listener did not send.
+    fn others_stops(&self) -> BTreeMap<DocId, (u64, u64)> {
+        let mut stops = self.config.stops.all();
+        for (doc, (all, resets)) in &mut stops {
+            let (own, own_resets) = self.own_stops.get(doc).copied().unwrap_or_default();
+            *all = all.saturating_sub(own);
+            *resets = resets.saturating_sub(own_resets);
+        }
+        stops
+    }
+
+    /// Whether everything in `doc` was stopped since the input under way was taken: `Some(true)` by a
+    /// reset.
+    fn stopped_since(&self, doc: DocId) -> Option<bool> {
+        let (all, reset) = self.stopped_at.get(&doc).copied().unwrap_or_default();
+        let now = (self.others_stops().get(&doc).copied()).unwrap_or_default();
+        let then = self.taken.stops.get(&doc).copied().unwrap_or_default();
+        let place = self.taken.place;
+        (all > place || now.0 > then.0).then_some(reset > place || now.1 > then.1)
+    }
+
+    /// Notes a stop of everything on its way to `doc`.
+    fn note_stop(&mut self, doc: DocId, reset: bool) {
+        self.config.stops.add(doc, reset);
+        let own = self.own_stops.entry(doc).or_default();
+        *own = (own.0 + 1, own.1 + u64::from(reset));
+        let at = self.stopped_at.entry(doc).or_default();
+        at.0 = at.0.max(self.taken.place);
+        if reset {
+            at.1 = at.1.max(self.taken.place);
+        }
+    }
+
+    /// Says once that `count` messages were not carried out, for a stop that came after them.
+    fn log_called_off(&mut self, count: usize) {
+        let dropped = u64::try_from(count).unwrap_or(u64::MAX);
+        self.listener.inputs_dropped += dropped;
+        let message = format!(
+            "{count} OSC message(s) for GO, the playhead or a cue dropped: a stop came while they waited for the engine"
+        );
+        let level = LogLevel::Warn;
+        let _ = self.post(Inbox::Log { level, message });
+    }
+
+    /// Answers a message of `peer`'s that was called off.
+    fn tell_called_off(&mut self, peer: Peer, doc: DocId, asked: &Asking) {
+        let now = self.now();
+        let shows = shows(&self.docs);
+        let docs = doc_shows(&shows);
+        let Some(show) = docs.into_iter().find(|d| d.doc == doc) else {
+            return;
+        };
+        let replies = self.osc.called_off(peer, now, show, asked);
+        self.send_replies(peer, &replies);
+    }
+
+    /// As [`Self::tell_called_off`], for all the messages of `event` and every doc they reach.
+    fn tell_dropped(&mut self, event: &Event) {
+        // Read from the plain-text port, it is never answered.
+        let Some(peer) = self.peer_of(event) else {
+            return;
+        };
+        if matches!(event, Event::Datagram { text: true, .. }) {
+            return;
+        }
+        for packet in packets_of(event) {
+            let docs = match self.reach_of(packet) {
+                Reach::All => self.docs.iter().map(|d| d.doc).collect(),
+                Reach::Docs(docs) => docs,
+            };
+            for message in decode_packet(packet).unwrap_or_default() {
+                let Some(parsed) = parse_address(&message.addr) else {
+                    continue;
+                };
+                let asked = (message.addr, parsed.path);
+                for doc in &docs {
+                    self.tell_called_off(peer, *doc, &asked);
+                }
+            }
+        }
     }
 
     fn peer_of(&self, event: &Event) -> Option<Peer> {
@@ -2463,7 +2672,7 @@ impl Actor {
                     },
                 );
             }
-            // Read into frames in `begin`.
+            // Read into frames in `read`.
             Event::TcpData { .. } => {}
             Event::TcpFrames { conn, frames, at } => {
                 let now = self.now();
@@ -2556,6 +2765,7 @@ impl Actor {
         let OscOutcome {
             inputs,
             input_docs,
+            input_asked,
             warnings,
             received,
             received_more,
@@ -2602,13 +2812,23 @@ impl Actor {
                 });
             }
         }
-        for (doc, input) in input_docs.into_iter().zip(inputs) {
+        for ((doc, asked), input) in input_docs.into_iter().zip(input_asked).zip(inputs) {
+            if let OscInput::Transport(action) = &input
+                && let Some(reset) = self.stopped_since(doc)
+                && let Some(off) = called_off(action, reset)
+            {
+                if off == CalledOff::Refused {
+                    self.log_called_off(1);
+                    self.tell_called_off(peer, doc, &asked);
+                }
+                continue;
+            }
             // What stops cues is wanted however late it is: whatever held it up (the control loop
             // behind) held the show's other input up too.
             if stale && !stops_cues(&input) {
                 self.listener.inputs_dropped += 1;
             } else {
-                self.forward(peer, doc, input);
+                self.forward(peer, doc, input, asked);
             }
         }
         self.send_replies(peer, &replies);
@@ -2638,7 +2858,7 @@ impl Actor {
         }
     }
 
-    fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput) {
+    fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput, asked: Asking) {
         let room =
             (self.config.max_inflight).saturating_mul(1 + usize::from(has_room_kept(&input)));
         if self.inflight.len() >= room {
@@ -2646,7 +2866,10 @@ impl Actor {
             return;
         }
         let id = self.next_id();
-        self.inflight.insert(id);
+        let may_wait = matches!(&input, OscInput::Transport(action)
+            if called_off(action, false) == Some(CalledOff::Refused));
+        self.inflight
+            .insert(id, may_wait.then_some((peer, doc, asked)));
         let ip = match peer {
             Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
         };
@@ -2688,6 +2911,11 @@ impl Actor {
                     super::describe(&message)
                 ),
             });
+        }
+        if let ClientMessage::Transport { action, .. } = &message
+            && stops_all(action)
+        {
+            self.note_stop(doc, matches!(action, TransportAction::ResetAll));
         }
         // To the doc it is for, as on a connection bound to it.
         let sent = self.post(Inbox::Osc {
@@ -2998,6 +3226,10 @@ impl OscServer {
             slot,
             workspaces: Mutex::new(Workspaces::default()),
         })
+    }
+
+    pub(crate) fn stops(&self) -> &StopCounts {
+        &self.config.stops
     }
 
     /// Tells the listeners which Override Controls switches are off.

@@ -6,9 +6,10 @@
 use std::collections::HashSet;
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::TransportAction;
+use openlab_core::protocol::{LogLevel, TransportAction};
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
+use super::ahead::{CALLED_OFF, CalledOff, called_off};
 use super::fire::Fired;
 use super::hush::stops_all;
 use super::voices::Effects;
@@ -25,6 +26,9 @@ enum Press {
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
     pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
+        if self.calls_off(&action).is_some() {
+            return;
+        }
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
         // does not accept (a nested batch among them); a batch from elsewhere is held to it too.
@@ -208,6 +212,33 @@ impl DocCx<'_> {
             }
             _ => openlab_audio::Fade::NONE,
         }
+    }
+}
+
+impl DocCx<'_> {
+    /// Whether everything here was stopped while the message under way waited.
+    pub(super) fn is_stopped_since(&self) -> bool {
+        (self.eng.stopped_since.iter()).any(|(doc, _)| *doc == self.doc.id)
+    }
+
+    /// Whether `action` is called off by a stop of everything that came while it waited; told to the
+    /// log if it would have started something.
+    pub(super) fn calls_off(&mut self, action: &TransportAction) -> Option<CalledOff> {
+        let id = self.doc.id;
+        let (_, reset) = *(self.eng.stopped_since.iter()).find(|(doc, _)| *doc == id)?;
+        let off = called_off(action, reset)?;
+        if off == CalledOff::Refused {
+            self.tell_called_off();
+        }
+        Some(off)
+    }
+
+    pub(super) fn tell_called_off(&mut self) {
+        self.eng.called_off_told += 1;
+        self.log(
+            LogLevel::Info,
+            format!("a GO or start was dropped: {CALLED_OFF}"),
+        );
     }
 }
 

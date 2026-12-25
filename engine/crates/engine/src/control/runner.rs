@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
 use super::ahead::Line;
-use super::hush::Hushed;
 use super::{Control, Flow, Inbox, MAX_WAIT};
 
 impl Control {
@@ -37,7 +36,7 @@ impl Control {
     }
 
     /// Whether a stop of the whole show is heard before its turn.
-    fn hushes(&self) -> bool {
+    pub(super) fn hushes(&self) -> bool {
         #[cfg(feature = "test-support")]
         return self.eng.config.hushes && !self.reads_the_inbox();
         #[cfg(not(feature = "test-support"))]
@@ -83,7 +82,7 @@ pub fn run_clocked(
     mut clock: impl FnMut() -> Duration,
     mut observe: impl FnMut(&mut Control, Wake),
 ) {
-    let mut line = Line::new();
+    let mut line = Line::default();
     loop {
         // Not at all if messages are left from the last wake.
         let wanted = if line.is_empty() {
@@ -94,7 +93,7 @@ pub fn run_clocked(
         let began = Instant::now();
         if line.is_empty() {
             match inbox.recv_timeout(wanted) {
-                Ok(msg) => queue(&mut line, &mut control, msg),
+                Ok(msg) => control.line_up(&mut line, msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -124,8 +123,8 @@ fn handle_arrived(
 ) -> Flow {
     let began = clock();
     take_in(line, control, inbox);
-    while let Some((msg, hushed)) = control.take_next(line) {
-        if control.handle_hushed(msg, hushed) == Flow::Shutdown {
+    while let Some(next) = control.take_next(line) {
+        if control.handle_arrived(next) == Flow::Shutdown {
             return Flow::Shutdown;
         }
         take_in(line, control, inbox);
@@ -147,15 +146,6 @@ fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
         inbox.len()
     };
     for msg in inbox.try_iter().take(most) {
-        queue(line, control, msg);
+        control.line_up(line, msg);
     }
-}
-
-fn queue(line: &mut Line, control: &mut Control, msg: Inbox) {
-    let hushed = if control.hushes() {
-        control.hush(&msg)
-    } else {
-        Hushed::new()
-    };
-    line.push_back((msg, hushed));
 }

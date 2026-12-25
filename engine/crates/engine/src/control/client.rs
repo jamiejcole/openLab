@@ -34,6 +34,7 @@ fn osc_result(
         }),
     }
 }
+use super::ahead::{CALLED_OFF, CalledOff};
 use super::inbox::reply;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
@@ -757,11 +758,16 @@ impl Control {
                 phase,
             } => {
                 let hotkey = openlab_core::Hotkey { key, modifiers };
+                let told = self.eng.called_off_told;
                 match phase {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
                     HotkeyPhase::Up => self.hotkey_released(&hotkey),
                 }
-                reply(to, self.acted(id));
+                if self.eng.called_off_told == told {
+                    reply(to, self.acted(id));
+                } else {
+                    fail(to, id, ErrorCode::CommandRefused, CALLED_OFF);
+                }
             }
             message => return Err(message),
         }
@@ -880,6 +886,10 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
+                if self.calls_off(&action) == Some(CalledOff::Refused) {
+                    fail(to, id, ErrorCode::CommandRefused, CALLED_OFF);
+                    return Flow::Continue;
+                }
                 self.transport(action, now);
                 reply(
                     to,

@@ -29,7 +29,7 @@ use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
     Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OscPlace, OutboundTx, Outgoing,
-    ReplyTx, outbound_channel, runner,
+    ReplyTx, StopCounts, outbound_channel, runner,
 };
 use openlab_engine::net::{
     HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
@@ -6214,7 +6214,7 @@ async fn a_stop_waits_for_no_message_that_waits_for_the_playhead() {
     stranger.send(&msg("/panic", vec![])).await;
     f.udp_send(&msg("/cue/selected/hardStop", vec![])).await;
     f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
-    f.udp_send(&msg("/panic", vec![])).await;
+    f.udp_send(&msg("/cue/2/hardStop", vec![])).await;
     f.control
         .wait_seen("the stops", |seen| {
             seen.iter().filter(|m| is_input(m)).count() == 2
@@ -6229,13 +6229,13 @@ async fn a_stop_waits_for_no_message_that_waits_for_the_playhead() {
     };
     let known = vec![
         TransportAction::HardStop { cue: id(1) },
-        TransportAction::Panic,
+        TransportAction::HardStop { cue: id(2) },
     ];
     assert_eq!(transports(&f), known);
     f.control
         .wait_for("the line in the log", |c| {
             let logs = c.logs.lock().unwrap();
-            logs.iter().any(|l| l.contains("were dropped: a stop came"))
+            logs.iter().any(|l| l.contains("dropped: a stop came"))
         })
         .await;
     // The question of the stop itself is answered.
@@ -6259,6 +6259,172 @@ async fn a_stop_waits_for_no_message_that_waits_for_the_playhead() {
         .await;
     let last = TransportAction::HardStop { cue: id(2) };
     assert_eq!(transports(&f), [known, vec![last]].concat());
+}
+
+/// Everything is stopped, by the app or whoever, while a GO over OSC waits for the answer where the
+/// playhead is: it is never carried out, its sender gets an error, and the log a line. What starts
+/// nothing is done all the same, and so is a GO sent after the stop.
+#[tokio::test]
+async fn a_go_that_waits_while_everything_is_stopped_is_called_off_and_its_sender_told() {
+    let stops = Arc::<StopCounts>::default();
+    let f = fixture_with(test_workspace(), |osc| osc.stops = Arc::clone(&stops)).await;
+    *f.control.places.lock().unwrap() = Some(Vec::new());
+    let answer = async |f: &Fix, stopped: bool| {
+        let waits = |c: &Stand| !c.places.lock().unwrap().as_ref().unwrap().is_empty();
+        f.control.wait_for("the question", waits).await;
+        let question = f.control.places.lock().unwrap().as_mut().unwrap().pop();
+        if stopped {
+            stops.add(DOC, false);
+        }
+        let place = OscPlace {
+            doc: DOC,
+            seq: 0,
+            active: Some(list_id()),
+            playheads: vec![(list_id(), Some(id(1)))],
+        };
+        question.unwrap().send(vec![place]).unwrap();
+    };
+    f.udp_send(&msg("/go", vec![])).await;
+    answer(&f, true).await;
+    let reply = f.udp_recv().await;
+    assert_eq!(reply.addr, "/reply/go");
+    assert_eq!(body(&reply)["status"], "error");
+    f.control
+        .wait_for("the line in the log", |c| {
+            let logs = c.logs.lock().unwrap();
+            logs.iter().any(|l| l.contains("dropped: a stop came"))
+        })
+        .await;
+    assert!(f.control.inputs().is_empty());
+    f.udp_send(&msg("/cue/selected/name", vec![text("kept")]))
+        .await;
+    answer(&f, true).await;
+    f.udp_send(&msg("/go", vec![])).await;
+    answer(&f, false).await;
+    f.control
+        .wait_seen("the name and the GO after the stop", |seen| {
+            let done = seen.iter().filter(|m| is_input(m)).count();
+            done == 2
+                && seen
+                    .iter()
+                    .any(|m| matches!(m, ClientMessage::Command { .. }))
+        })
+        .await;
+}
+
+/// While the show's state is being read anew, so that no other input is handled, a stop of everything
+/// is: it needs none of it. The GO before it is called off, the one after it plays; a stop of one cue
+/// waits, as which cue has the number is not known.
+#[tokio::test]
+async fn a_stop_of_everything_does_not_wait_for_a_workspaces_state_to_be_read() {
+    let f = fixture(test_workspace()).await;
+    let mut tcp = f.tcp().await;
+    f.udp_sync().await;
+    let hold = &f.control.hold;
+    hold.store(true, std::sync::atomic::Ordering::SeqCst);
+    let asked = f.control.snapshot_requests();
+    f.out
+        .send(ServerMessage::ModelChanged {
+            revision: 9,
+            upserts: vec![],
+            deletes: vec![],
+        })
+        .await
+        .unwrap();
+    f.control
+        .wait_for("the resync", |c| c.snapshot_requests() > asked)
+        .await;
+    let actions = |f: &Fix| -> Vec<TransportAction> {
+        let action = |m: ClientMessage| match m {
+            ClientMessage::Transport { action, .. } => Some(action),
+            _ => None,
+        };
+        f.control.inputs().into_iter().filter_map(action).collect()
+    };
+    f.udp_send(&msg("/go", vec![])).await;
+    f.udp_send(&msg("/cue/2/stop", vec![])).await;
+    f.udp_send(&msg("/panic", vec![])).await;
+    f.control
+        .wait_for("the panic", |c| c.inputs().len() == 1)
+        .await;
+    // In one read of a stream too.
+    let read: Vec<u8> = ["/cue/1/start", "/hardStop", "/cue/2/start"]
+        .iter()
+        .flat_map(|addr| slip_encode(&encode_message(&msg(addr, vec![])).unwrap()))
+        .collect();
+    assert!(tcp.try_write_all(&read).await);
+    f.control
+        .wait_for("the hard stop", |c| c.inputs().len() == 2)
+        .await;
+    let stops = [TransportAction::Panic, TransportAction::HardStopAll];
+    assert_eq!(actions(&f), stops);
+    f.control
+        .hold
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    f.control.release();
+    assert_eq!(f.udp_recv().await.addr, "/reply/go");
+    let refused = tcp.recv().await.unwrap();
+    assert_eq!(refused.addr, "/reply/cue/1/start");
+    f.control
+        .wait_for("the start after the stops", |c| c.inputs().len() == 3)
+        .await;
+    let start = TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    };
+    assert_eq!(actions(&f).last(), Some(&start));
+}
+
+/// The same with the real control loop: the app's Esc comes while a GO over OSC waits behind edits.
+#[tokio::test]
+async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
+    let real = RealLoop::start(test_workspace()).await;
+    let transport = |action| ClientMessage::Transport {
+        id: RequestId(7),
+        action,
+    };
+    let (tx, _answers) = openlab_engine::control::reply_channel();
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    let doc = Some(DOC);
+    let move_cue = || ClientMessage::Command {
+        id: RequestId(8),
+        command: Box::new(openlab_core::Command::MoveCue {
+            id: id(2),
+            index: 0,
+        }),
+        coalesce: None,
+    };
+    let go = Inbox::Osc {
+        doc: DOC,
+        message: transport(TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        }),
+        reply: tx.clone(),
+    };
+    let line = (0..500).map(|_| Inbox::Conn {
+        doc,
+        message: move_cue(),
+        reply: tx.clone(),
+    });
+    for waits in line.chain([go]) {
+        real.inbox.send(waits).unwrap();
+    }
+    let (reply, mut answer) = openlab_engine::control::reply_channel();
+    let message = transport(TransportAction::Panic);
+    real.inbox
+        .send(Inbox::Conn {
+            doc,
+            message,
+            reply,
+        })
+        .unwrap();
+    guard("the panic", answer.recv()).await.unwrap();
+    let before = real.snapshot().await;
+    let stands = before.playheads[0].cue;
+    assert_eq!(stands, Some(id(1)), "the GO moved no playhead");
+    assert!(before.cue_states.is_empty(), "{:?}", before.cue_states);
 }
 
 /// A cart first in the list order (moved to the top, added at the top or imported so) is not

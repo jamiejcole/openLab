@@ -259,6 +259,17 @@ impl Guests {
         self.seats.iter_mut().find(|s| s.id == id)
     }
 
+    /// Everything was stopped in these docs: the starts that wait there are called off.
+    pub(super) fn call_off_starts(&mut self, stopped: &super::ahead::Stopped) {
+        for seat in &mut self.seats {
+            if stopped.iter().any(|(doc, _)| *doc == seat.doc)
+                && let Some(last) = seat.effects.back()
+            {
+                seat.called_off = seat.called_off.max(last.seq.saturating_add(1));
+            }
+        }
+    }
+
     /// Takes in what arrived: nothing but queues change.
     pub(super) fn mail(&mut self, mail: GuestMail) {
         match mail {

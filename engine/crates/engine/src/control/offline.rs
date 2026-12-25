@@ -189,11 +189,12 @@ impl OfflineShow {
     #[cfg(feature = "test-support")]
     pub fn arrive_together(&mut self, messages: Vec<Inbox>) {
         self.pump_inbox();
-        let line = messages
-            .into_iter()
-            .map(|msg| (self.control.hush(&msg), msg));
-        for (hushed, msg) in line.collect::<Vec<_>>() {
-            if self.control.handle_hushed(msg, hushed) == super::Flow::Shutdown {
+        let mut line = super::ahead::Line::default();
+        for msg in messages {
+            self.control.line_up(&mut line, msg);
+        }
+        while let Some(next) = self.control.take_next(&mut line) {
+            if self.control.handle_arrived(next) == super::Flow::Shutdown {
                 self.control.shutdown();
                 return;
             }
