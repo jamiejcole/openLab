@@ -80,7 +80,8 @@ pub struct RelayConfig {
     pub silence: Duration,
     /// Writing that makes no progress for this long ends the link.
     pub write_timeout: Duration,
-    /// Before each new try after a link dropped; the last one is for all that follow.
+    /// Before each new try after a link dropped; the last one is for all that follow. A joining
+    /// that is told to wait tries after each of them once.
     pub retry_after: Vec<Duration>,
     /// Tries until the show is given up.
     pub tries: usize,
@@ -469,10 +470,11 @@ impl Shared {
                     // The code is used up: this computer is known there now.
                     way.credential = Credential::Known(host);
                 }
-                // It joined a moment ago, to choose a show say.
-                Err(NoLink { busy: true, .. }) if waited < 2 => {
+                // It joined a moment ago, to choose a show say, or before its engine was started
+                // again: an app closes the window of a show that cannot be joined again.
+                Err(NoLink { busy: true, .. }) if waited < self.config.retry_after.len() => {
+                    sleep(self.config.retry_after(waited)).await;
                     waited += 1;
-                    sleep(self.config.retry_after(0)).await;
                 }
                 Err(no) => return Err(no.error),
             }

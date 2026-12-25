@@ -663,6 +663,44 @@ async fn only_a_link_that_dropped_is_tried_again() {
     }
 }
 
+/// Joined again as an engine that was started anew does, and told to wait: it asks again until it is
+/// let in or truly refused, and not for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_joining_told_to_wait_asks_again_until_it_is_answered_or_the_tries_end() {
+    let known = async || {
+        let here = here(|c| c.retry_after = vec![Duration::from_millis(1); 4]);
+        let host = host().await;
+        here.know(&host);
+        (here, host)
+    };
+    let wait = async |host: &Host, times| {
+        for _ in 0..times {
+            host.refuse(Refusal::Wait).await;
+        }
+    };
+    let (here, host) = known().await;
+    let serve = async {
+        wait(&host, 4).await;
+        host.serve(vec![memo(1)]).await
+    };
+    let (outcome, _line) = tokio::join!(here.join(&host, None), serve);
+    opened(outcome);
+    for (waits, last, told) in [
+        (3, Refusal::CodeNeeded, ErrorCode::CodeNeeded),
+        (3, Refusal::NoAccess, ErrorCode::NoAccess),
+        (4, Refusal::Wait, ErrorCode::HostUnreachable),
+    ] {
+        let (here, host) = known().await;
+        let refuse = async {
+            wait(&host, waits).await;
+            host.refuse(last).await;
+        };
+        let (outcome, ()) = tokio::join!(here.join(&host, None), refuse);
+        assert_eq!(refused(outcome), told);
+        assert!(futures_util::FutureExt::now_or_never(host.socket.accept()).is_none());
+    }
+}
+
 /// The tries end, and the app is told. A link that comes up and drops again and again counts as
 /// one that is down; meanwhile the show is shown as it was, and nothing that is asked is kept.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
