@@ -9,6 +9,7 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - **Space and Esc are never silent** in a remote window: they act there, or the strip says why not.
 - **A path of a remote show is never opened here.** `document.path` is `:/name`, so `CueRowMenu.mediaURL` gives nil for every file of it; do not build a path another way.
 - **A refusal is read, then true.** Who pressed is always told that nothing was done: one whose reason is over goes only after `RemoteStrip.leastShown` (3 s). `refused` sends a `RemoteRefusal` with the code it rests on; on every `rightsChanged` the strip and the list windows drop one that `stillHolds` no longer (Control given, the link back, Show Mode left). One about a single press (too late, a file) stays its 12 s. A refusal for a missing right says to have it ticked on the show computer.
+  - The Collaboration page keeps its refusal as long: a later click that is accepted ends it, but not before `leastShown` (`refusalIsOver`).
 - **While the link is down nothing looks current** (`isLinkDown`, `isStale` on the cue list, cart, masthead and sidebar): dimmed to `RemoteStrip.staleAlpha`, state marks and progress grey (`stateMark`, `durationProgress`), the playhead an outline, the dots of a stopping cue still.
 - Closing a remote window never closes, stops or asks about the host's show.
 

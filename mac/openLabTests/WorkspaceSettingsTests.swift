@@ -82,6 +82,55 @@ final class WorkspaceSettingsTests: XCTestCase {
         return editor
     }
 
+    // MARK: Collaboration
+
+    /// Three quick clicks on the Collaboration page, the middle one a right the engine refuses → the reason stays
+    /// to be read though the last is accepted, and then goes.
+    func testARefusedRightIsReadThoughTheNextClickIsAccepted() async throws {
+        let booth = try await TestEngine.start(collaboration: "Booth")
+        addTeardownBlock { @MainActor in booth.stop() }
+        let rig = try await Rig.open("Demo", on: booth)
+        let sc = WorkspaceSettingsWindowController(store: rig.store)
+        addTeardownBlock { @MainActor in sc.close() }
+        await sc.present().value
+        sc.show(page: .collaboration)
+        let pane = sc.collaborationPane
+        await pane.refresh()
+        var clock: TimeInterval = 0
+        var timers: [(after: TimeInterval, work: @MainActor () -> Void)] = []
+        pane.now = { clock }
+        pane.scheduleClear = { after, work in timers.append((after: after, work: work)) }
+        // A computer the engine does not know: its rights are refused.
+        let unknown = String(repeating: "a", count: 64)
+        func threeClicks() async throws {
+            let news = try ServerMessage.decode(
+                """
+                {"type": "collaboration", "state": {"sharing": false, "ask_first": true, "guests": [
+                {"key": "\(unknown)", "name": "Laptop", "address": "127.0.0.1",
+                "rights": {"view": true, "edit": false, "control": false}}]}}
+                """)
+            XCTAssertEqual(rig.store.receive(news), .applied)
+            pane.askCheck.performClick(nil)
+            try XCTUnwrap(pane.editBoxes.first).performClick(nil)
+            pane.askCheck.performClick(nil)
+            await pane.answered()
+        }
+        try await threeClicks()
+        XCTAssertEqual(pane.refusals, 1)
+        XCTAssertNotEqual(pane.messageLabel.stringValue, "", "the last click took the reason away")
+        let first = try XCTUnwrap(timers.last)
+        XCTAssertEqual(first.after, RemoteStrip.leastShown)
+        // One said meanwhile has its own time.
+        clock = 1
+        try await threeClicks()
+        XCTAssertEqual(pane.refusals, 2)
+        first.work()
+        XCTAssertNotEqual(pane.messageLabel.stringValue, "")
+        clock = 1 + RemoteStrip.leastShown
+        try XCTUnwrap(timers.last).work()
+        XCTAssertEqual(pane.messageLabel.stringValue, "")
+    }
+
     // MARK: Opening
 
     func testTheFooterGearOpensTheSettingsWindowAndReadsTheEngine() async throws {

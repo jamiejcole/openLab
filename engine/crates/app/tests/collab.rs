@@ -833,6 +833,47 @@ fn a_tick_is_kept_by_the_next_one_with_old_news_between_them() {
     assert!(!is_ticked(s, &names[0]));
 }
 
+/// Three quick clicks on rights, the middle one refused → the reason stays to be read though the last
+/// is accepted, and then goes.
+#[test]
+fn a_refused_right_is_read_though_the_next_click_is_accepted() {
+    let mut pair = Pair::joined(false, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let key = s.window().key;
+    // One the engine does not know: its right is refused.
+    let mut now = joiners(s);
+    let mut other = now.guests[0].clone();
+    other.key = serde_json::from_value(serde_json::json!("a".repeat(64))).unwrap();
+    other.name = "Another".into();
+    now.guests.push(other);
+    let client = &mut s.h.state_mut().client;
+    client.doc_mut(key).unwrap().store.set_collaboration(now);
+    s.frame();
+    let click = |s: &mut Screen, right, name| {
+        let name = words::of_computer(right, name);
+        let at = s.by_role(Role::CheckBox, &name).unwrap();
+        s.click_at(at, NONE);
+    };
+    let paused = s.pause_engine();
+    click(s, words::EDIT, "Laptop");
+    click(s, words::EDIT, "Another");
+    drop(paused);
+    s.until("the refusal", |s| s.window().settings.problem.is_some());
+    click(s, words::CONTROL, "Laptop");
+    s.until("all are answered", |s| {
+        let rights = joiners(s).guests[0].rights;
+        rights.edit && rights.control && s.h.state().client.waiting() == 0
+    });
+    s.frame();
+    let said = s.window().settings.problem.clone().expect("the reason");
+    assert!(s.shows(&said));
+    pass(s, 3.0);
+    assert_eq!(s.window().settings.problem, None);
+    assert!(!s.shows(&said));
+}
+
 /// The page changes by itself: a tick being clicked is still that computer's.
 #[test]
 fn a_right_clicked_while_the_code_is_replaced_is_given_and_never_to_a_computer_that_just_joined() {

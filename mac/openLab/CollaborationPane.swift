@@ -67,6 +67,12 @@ final class CollaborationPane: NSObject, SettingsPane {
     private var asked: [Item: Asked] = [:]
     private var clicks = 0
     private(set) var refusals = 0
+    /// When the last refusal was said, on `now`'s clock.
+    private var refusedAt: TimeInterval = 0
+    /// Runs `work` after `delay` seconds on the main queue (a seam: tests fire it by hand).
+    var scheduleClear: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
+    }
     func answered() async { await waitForLast { pending } }
     private var subs: [AnyCancellable] = []
     /// When the code shown stops being good, on `now`'s clock.
@@ -374,15 +380,31 @@ final class CollaborationPane: NSObject, SettingsPane {
             let result = await request(store)
             guard let self else { return }
             if case .failure(let e) = result {
-                refusals += 1
-                messageLabel.stringValue = e.detailText
+                refused(e.detailText)
             } else {
-                messageLabel.stringValue = ""
+                refusalIsOver()
                 // What is there after it, unless a later click on the same asks for that.
                 if let item, asked[item]?.number == number { _ = await store.refreshCollaboration() }
             }
             if let item, asked[item]?.number == number { asked[item] = nil }
             show(store.collaboration)
+        }
+    }
+
+    private func refused(_ text: String) {
+        refusals += 1
+        refusedAt = now()
+        messageLabel.stringValue = text
+    }
+
+    /// A later change was accepted: the last refusal goes, but never before it could be read.
+    private func refusalIsOver() {
+        let mine = refusals
+        let left = RemoteStrip.leastShown - (now() - refusedAt)
+        guard !messageLabel.stringValue.isEmpty, left > 0 else { return messageLabel.stringValue = "" }
+        scheduleClear(left) { [weak self] in
+            // An earlier refusal's time never takes a later one away.
+            if let self, refusals == mine { messageLabel.stringValue = "" }
         }
     }
 

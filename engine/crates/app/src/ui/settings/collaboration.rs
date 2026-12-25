@@ -21,6 +21,7 @@ use super::Form;
 use crate::strings::{self, collab as words};
 use crate::ui::ask_strip;
 use crate::ui::controls::{self, Button, Size, Tick};
+use crate::ui::remote_strip::REFUSAL_LEAST;
 use crate::ui::theme::{Look, fixed, semibold};
 use crate::ui::window::{Do, View};
 
@@ -104,7 +105,45 @@ impl Asked {
     }
 }
 
+/// Why a click was refused. A later one that is accepted ends it, but never before it could be read.
+pub(super) struct Refused {
+    text: String,
+    /// When it was first drawn.
+    since: Option<f64>,
+    over: bool,
+}
+
+impl super::State {
+    fn refused(&mut self, text: String) {
+        self.collab_refused = Some(Refused {
+            text: text.clone(),
+            since: None,
+            over: false,
+        });
+        self.say(text);
+    }
+
+    /// Takes away a refusal that is over and was read. How long it stays yet, if it is over.
+    fn end_refusal(&mut self, now: f64) -> Option<f64> {
+        let shown = self.problem.as_ref();
+        let refused = (self.collab_refused.as_mut()).filter(|r| shown == Some(&r.text))?;
+        let left = REFUSAL_LEAST - (now - *refused.since.get_or_insert(now));
+        if !refused.over {
+            return None;
+        }
+        if left <= 0.0 {
+            self.collab_refused = None;
+            self.problem = None;
+        }
+        Some(left.max(0.0))
+    }
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
+    if let Some(left) = view.win.settings.end_refusal(view.now) {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(left));
+    }
     let look = view.look;
     let state = view.doc.store.collaboration.clone();
     let known = view.win.settings.collab_unavailable.is_none();
@@ -389,7 +428,11 @@ fn words_in(ui: &Ui, rect: Rect, text: &str, said: &str, font: FontId, ink: efra
 
 /// One change, shown at once; a refusal puts it back and is said at the window's foot.
 fn ask(view: &mut View<'_>, request: Request) {
-    view.win.settings.problem = None;
+    let settings = &mut view.win.settings;
+    let refusal = settings.collab_refused.as_ref().map(|r| &r.text);
+    if settings.problem.as_ref() != refusal {
+        settings.problem = None;
+    }
     let click = view.win.settings.collab_asked.note(&request);
     view.out.push(Do::Ask(
         request,
@@ -398,11 +441,14 @@ fn ask(view: &mut View<'_>, request: Request) {
                 return;
             };
             if let Err(why) = answer {
-                window.settings.say(strings::failure(&why));
+                window.settings.refused(strings::failure(&why));
                 if let Some(click) = click {
                     window.settings.collab_asked.done(&click);
                 }
                 return;
+            }
+            if let Some(refused) = &mut window.settings.collab_refused {
+                refused.over = true;
             }
             let Some(click) = click.filter(|c| window.settings.collab_asked.is_last(c)) else {
                 return;

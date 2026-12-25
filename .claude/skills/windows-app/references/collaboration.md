@@ -17,6 +17,7 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 - A cue hotkey pressed with a remote window in front goes to the engine when a show open here uses it too, for a cue, a list or a cart (`App::fires_here`), else it is refused.
 - Notes half typed when a show locks are refused by the gate and kept as any refused notes are (`ui/notes_notice.rs`).
 - A refusal whose reason is over (`Doc::note_untrue_refusal`) stays `REFUSAL_LEAST` (3 s) in all, so that it is read. What a window shows for a while is timed by its frames' time, which a test moves with `pass`.
+  - The Collaboration page keeps its refusal as long (`settings/collaboration.rs`, `Refused`): a later click that is accepted ends it, but not before that.
 - `ui/remote_strip.rs`: the strip under the menu bar, and the last refusal for 12 s; `as_last_seen` draws the list, cart, masthead's texts and sidebar while the link is down (dimmed, with `Look::at_rest` for the state colours); a list window and the inspector's window say it in their own foot. `ui/connect.rs`: the Connect to Show window, one for the app, drawn after the launcher or the workspaces.
   - It asks the engine what shows it has found (`find_shows`) once a second while it is open, which is also what keeps the engine looking; `State::take_found` keeps the chosen show by its tag and address, never by its row or the tag alone, which anybody can repeat.
   - The list of shows found has one height whatever is in it, so the fields under it never move.
