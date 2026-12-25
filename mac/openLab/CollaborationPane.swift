@@ -400,9 +400,12 @@ final class CollaborationPane: NSObject, SettingsPane {
                 messageLabel.stringValue = e.detailText
             } else {
                 messageLabel.stringValue = ""
+                // What is there after it, unless a later click on the same asks for that. A right clicked is
+                // shown until then: the next word can be older than the click.
+                if click != nil || item.map({ asked[$0]?.number == number }) ?? false {
+                    _ = await store.refreshCollaboration()
+                }
                 if let i = clicks.firstIndex(where: { $0.id == click }) { clicks[i].until = now() + Self.clickWait }
-                // What is there after it, unless a later click on the same asks for that.
-                if let item, asked[item]?.number == number { _ = await store.refreshCollaboration() }
             }
             if let item, asked[item]?.number == number { asked[item] = nil }
             show(store.collaboration)
