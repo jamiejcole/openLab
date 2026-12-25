@@ -677,7 +677,7 @@
 "settings.video.note.outputs" = "A stage is a picture Video cues are drawn on; its regions go to output routes.";
 "settings.video.note.routing" = "Output routes take the regions of stages to displays.";
 "settings.video.noRoutes" = "No output routes.";
-"settings.video.note.devices" = "The displays connected to this computer.";
+"settings.video.note.devices" = "The displays connected to the show's computer.";
 "settings.video.noDisplays" = "No displays.";
 "settings.video.resolution" = "%1$@ × %2$@";
 "settings.video.col.resolution" = "Resolution";
@@ -720,7 +720,7 @@
 "settings.video.gone" = "That stage is no longer in the workspace.";
 "settings.video.routeGone" = "That output route is no longer in the workspace.";
 "settings.video.badRouteName" = "An output route needs a name.";
-"settings.video.warn.stageNoDisplay" = "Shown on no display: none of its regions goes to a route with a display on this computer.";
+"settings.video.warn.stageNoDisplay" = "Shown on no display: none of its regions goes to a route that has one.";
 "settings.video.newRoute" = "Add Output Route";
 "settings.video.routeName" = "Output %d";
 "settings.video.addEmpty" = "Empty Stage";
@@ -845,7 +845,7 @@
 "settings.video.removeStage.more" = "%1$@ and %2$d more";
 "settings.video.removeStage.ok" = "Delete";
 "settings.video.inUse" = "“%1$@” cannot be removed while cue %2$@ uses it. Stop the cue first.";
-"settings.video.warn.noDisplay" = "No display on this computer: choose one to show this output.";
+"settings.video.warn.noDisplay" = "Shown on no display: choose one to show this output.";
 "settings.video.warn.missing" = "Its display is not connected: this output is not shown until it is.";
 "settings.video.warn.failed" = "Cannot be shown: %@";
 "warnings.stage" = "Output “%@”";
@@ -959,7 +959,7 @@
 "settings.page.midi" = "MIDI Outputs";
 "settings.page.midiControls" = "MIDI";
 "settings.midi.add" = "Add Patch";
-"settings.midi.note" = "Each patch is a name MIDI cues send to, and the output device it reaches on this Mac.";
+"settings.midi.note" = "Each patch is a name MIDI cues send to, and the output device it reaches on the show's computer.";
 "settings.midi.col.name" = "Name";
 "settings.midi.col.device" = "Output device";
 "settings.midi.noDevice" = "No device";
@@ -1064,12 +1064,12 @@
 "settings.audio.problem.deviceUnusable" = "%1$@ cannot be used: %2$@. Cues that use this patch are silent.";
 "settings.audio.problem.deviceOpening" = "%@ is being opened.";
 "settings.audio.problem.channelsMissing" = "openLab can use %2$ld outputs of %1$@ here (as many as the clock device has); this patch uses output %3$ld.";
-"settings.audio.problem.outputCount" = "The routing on this computer does not match the patch's cue outputs. Pick the device again.";
+"settings.audio.problem.outputCount" = "The routing to its device does not match the patch's cue outputs. Pick the device again.";
 "settings.audio.edit" = "Edit";
 "settings.audio.newPatch" = "New Patch";
 "settings.audio.removePatch" = "Remove";
 "settings.audio.patchName" = "Name";
-"settings.audio.note" = "Each patch sends cues to an audio device on this computer.";
+"settings.audio.note" = "Each patch sends cues to an audio device on the show's computer.";
 "settings.audio.removeHelp" = "Remove this patch";
 "settings.audio.patchInUse" = "%1$@ cannot be removed: cue %2$@ plays through it. Put that cue on another patch first.";
 "settings.audio.notConnected" = "%@ (not connected)";
@@ -2572,7 +2572,7 @@
 "settings.category.collaboration" = "Collaboration";
 "settings.page.collaboration" = "Collaboration";
 "settings.collab.share" = "Let other computers join this show";
-"settings.collab.note" = "Off until it is ticked here, and kept on this Mac, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show.";
+"settings.collab.note" = "Off until it is ticked on the show's computer, and kept there, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show.";
 "settings.collab.askFirst" = "Ask me before a new computer joins";
 "settings.collab.askFirst.note" = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
 "settings.collab.address" = "Address to type there:";

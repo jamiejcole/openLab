@@ -1043,6 +1043,7 @@ final class RemoteShowTests: XCTestCase {
         let (host, remote) = try await joined()
         try laptop.pressSpace()
         await assertEventually { self.refusal(remote) == loc("collab.refused.needs_control") }
+        remote.remoteStrip.now = { ProcessInfo.processInfo.systemUptime + RemoteStrip.leastShown }  // it was read
         try await give(host, edit: false, control: true, seenBy: remote)
         XCTAssertTrue(remote.masthead.goButton.isEnabled)
         XCTAssertEqual(refusal(remote), "")
@@ -1568,10 +1569,40 @@ final class RemoteShowTests: XCTestCase {
         try laptop.pressSpace()
         await assertEventually { self.refusal(remote) == loc("collab.refused.host_unreachable") }
 
+        remote.remoteStrip.now = { ProcessInfo.processInfo.systemUptime + RemoteStrip.leastShown }  // it was read
         try link(remote, up: true)
         XCTAssertEqual(refusal(remote), "")
         XCTAssertEqual(views.map(\.alphaValue), [1, 1, 1, 1])
         XCTAssertEqual(remote.store.stateMark(intro).style.tint, .systemGreen)
+    }
+
+    /// GO pressed as the link is down, and it is back at once: the operator is told that nothing was done, long
+    /// enough to read it, and not for longer than it is so.
+    func testARefusalIsReadBeforeItGoesHoweverSoonItsReasonIsOver() async throws {
+        let (_, remote) = try await joined(control: true)
+        let strip = remote.remoteStrip
+        var clock: TimeInterval = 0
+        var timers: [(after: TimeInterval, work: @MainActor () -> Void)] = []
+        strip.now = { clock }
+        strip.scheduleClear = { after, work in timers.append((after: after, work: work)) }
+        try link(remote, up: false)
+        try laptop.pressSpace()
+        let said = loc("collab.refused.host_unreachable")
+        await assertEventually { self.refusal(remote) == said }
+        clock = 0.5
+        try link(remote, up: true)
+        XCTAssertEqual(refusal(remote), said)
+        let last = try XCTUnwrap(timers.last)
+        XCTAssertEqual(last.after, RemoteStrip.leastShown - 0.5)
+        last.work()
+        XCTAssertEqual(refusal(remote), "")
+        // One said meanwhile has its own time.
+        strip.showRefusal("first", code: .hostUnreachable)
+        strip.refusalIsOver {}
+        let first = try XCTUnwrap(timers.last)
+        strip.showRefusal("second")
+        first.work()
+        XCTAssertEqual(refusal(remote), "second")
     }
 
     func testACrashOfItsOwnEngineDimsTheRemoteWindowUntilTheShowIsJoinedAgain() async throws {
@@ -2085,6 +2116,19 @@ final class RemoteShowTests: XCTestCase {
         return wc.settingsWindow
     }
 
+    /// The lines shown in the settings window that speak of this computer, as if the show were on it.
+    private func saysThis(_ sc: WorkspaceSettingsWindowController) -> [String] {
+        func lines(_ view: NSView) -> [String] {
+            if view.isHidden { return [] }
+            return ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap { lines($0) }
+        }
+        let shown = sc.window?.contentView.map { lines($0) } ?? []
+        XCTAssertFalse(shown.isEmpty)
+        return shown.filter { line in
+            ["this mac", "this computer", "this engine"].contains { line.lowercased().contains($0) }
+        }
+    }
+
     /// Types into a field of the settings window; the caret stays in it.
     private func type(_ text: String, _ field: SettingsField, in sc: WorkspaceSettingsWindowController) {
         sc.window?.makeFirstResponder(field)
@@ -2296,6 +2340,12 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNil(host.store.model?.midiPatches.last?.raw["device"]?.stringValue)
         XCTAssertNil(remote.store.midiDevices)
         XCTAssertNil(remote.store.inputDevices)
+        for page in [SettingsPage.midi, .audio, .video, .videoRouting, .videoDevices] {
+            here.show(page: page)
+            XCTAssertEqual(saysThis(here), [], page.rawValue)
+        }
+        await assertEventually("Output Routing is drawn") { here.videoRoutingPane.addPopup.isEnabled }
+        XCTAssertFalse(here.videoRoutingPane.displaysButton.isEnabled, "it opens this Mac's displays")
         XCTAssertFalse(
             laptop.wire.sentOn.contains { doc, message in
                 if case .request(_, .listDevices) = message { return doc != nil }
@@ -2346,6 +2396,10 @@ final class RemoteShowTests: XCTestCase {
         for page in SettingsPage.allCases where page.isTheComputers {
             here.show(page: page)
             XCTAssertEqual(here.messageLabel.stringValue, loc("collab.settings.page"), page.rawValue)
+            XCTAssertEqual(saysThis(here), [], page.rawValue)
+        }
+        for label in [here.oscPortStatus, here.oscTextPortStatus, here.oscAddressesLabel] {
+            XCTAssertEqual(label.stringValue, "", "nothing is known of OSC there")
         }
         XCTAssertFalse(here.oscEnabledCheck.isEnabled)
         XCTAssertFalse(here.oscAddButton.isEnabled)

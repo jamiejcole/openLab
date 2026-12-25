@@ -343,10 +343,8 @@ pub struct State {
     /// What was asked with the page's two boxes above the computers and is not known to be in what is
     /// shown yet.
     collab_asked: collaboration::Asked,
-    /// Clicks on computers' rights still shown over the engine's word, oldest first, and how many
-    /// there were so far.
-    rights_ticked: Vec<collaboration::Ticked>,
-    rights_tickets: u64,
+    /// The last refusal on that page.
+    collab_refused: Option<collaboration::Refused>,
 }
 
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.

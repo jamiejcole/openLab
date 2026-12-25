@@ -70,11 +70,11 @@ impl Doc {
         (self.show_mode(), self.link_down(), rights)
     }
 
-    /// Lets the last refusal go once it is no longer true.
-    pub(crate) fn drop_untrue_refusal(&mut self) {
+    /// The last refusal goes once what it rests on is over, but never before it could be read: who
+    /// pressed has to be told that nothing was done, however soon the link or the right is back.
+    pub(crate) fn note_untrue_refusal(&mut self) {
         if self.refused_for.is_some_and(|code| !self.still_holds(code)) {
-            self.refused = None;
-            self.refused_for = None;
+            self.refusal_over = true;
         }
     }
 

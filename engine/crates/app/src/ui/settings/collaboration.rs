@@ -8,21 +8,21 @@
 //! engine last said, with what was asked since over it (`Asked`), and nothing here ever comes up
 //! by itself.
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use eframe::egui::{
     Align, FontId, Layout, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{CollaborationState, ErrorCode, GuestEntry, Request};
-use openlab_core::{CollabKey, CollabRights, RightsChange};
+use openlab_core::{CollabRights, RightsChange};
 
 use super::Form;
 use crate::strings::{self, collab as words};
+use crate::ui::ask_strip;
 use crate::ui::controls::{self, Button, Size, Tick};
+use crate::ui::remote_strip::REFUSAL_LEAST;
 use crate::ui::theme::{Look, fixed, semibold};
 use crate::ui::window::{Do, View};
-use crate::ui::{App, ask_strip};
 
 const GAP: f32 = 12.0;
 const LABEL_GAP: f32 = 10.0;
@@ -37,65 +37,110 @@ const COLUMNS: [f32; 6] = [170.0, 150.0, 46.0, 46.0, 56.0, 76.0];
 const COLUMN_GAP: f32 = 10.0;
 const LIST_LEAST: f32 = 180.0;
 
-/// What each click on the boxes above the computers asked for, until the engine refuses it or has
-/// been read again after doing it. An answer can come before the news of the change, and older news
-/// after a click: a box drawn from that would go back. The reading is always answered or fails with
-/// the link, so nothing stays here. (A computer's rights: [`Ticked`].)
+/// What each click on a box asked for, until the engine refuses it or has been read again after doing
+/// it. An answer can come before the news of the change, and older news after a click: a box drawn
+/// from that would go back. The reading is always answered or fails with the link, so nothing stays
+/// here. For show alone: nothing is sent from it.
 #[derive(Default)]
 pub(super) struct Asked {
     count: u64,
-    /// The last click on each thing, by its number.
-    open: BTreeMap<What, (u64, Request)>,
-}
-
-/// What a click is about.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-enum What {
-    Sharing,
-    AskFirst,
+    /// The clicks by their numbers, oldest first: the last on each box above the computers, and
+    /// every one on a computer's rights, as each changes some of them.
+    open: Vec<(u64, Request)>,
 }
 
 impl Asked {
     /// `None`: a request that no box shows.
-    fn note(&mut self, request: &Request) -> Option<(What, u64)> {
-        let what = match request {
-            Request::SetSharing { .. } => What::Sharing,
-            Request::SetAskFirst { .. } => What::AskFirst,
+    fn note(&mut self, request: &Request) -> Option<u64> {
+        match request {
+            Request::SetSharing { .. } => {
+                self.open
+                    .retain(|(_, r)| !matches!(r, Request::SetSharing { .. }));
+            }
+            Request::SetAskFirst { .. } => {
+                self.open
+                    .retain(|(_, r)| !matches!(r, Request::SetAskFirst { .. }));
+            }
+            Request::SetGuestRights { .. } => {}
             _ => return None,
-        };
-        self.count += 1;
-        self.open
-            .insert(what.clone(), (self.count, request.clone()));
-        Some((what, self.count))
-    }
-
-    /// Whether nothing was clicked on the same thing since.
-    fn is_last(&self, (what, number): &(What, u64)) -> bool {
-        self.open.get(what).is_some_and(|(n, _)| n == number)
-    }
-
-    fn done(&mut self, click: &(What, u64)) {
-        if self.is_last(click) {
-            self.open.remove(&click.0);
         }
+        self.count += 1;
+        self.open.push((self.count, request.clone()));
+        Some(self.count)
+    }
+
+    /// Whether the click is shown still: a later one can have taken its place.
+    fn shows(&self, click: u64) -> bool {
+        self.open.iter().any(|(n, _)| *n == click)
+    }
+
+    fn done(&mut self, click: u64) {
+        self.open.retain(|(n, _)| *n != click);
     }
 
     fn sharing(&self) -> Option<bool> {
-        match self.open.get(&What::Sharing) {
-            Some((_, Request::SetSharing { on })) => Some(*on),
+        self.open.iter().find_map(|(_, r)| match r {
+            Request::SetSharing { on } => Some(*on),
             _ => None,
-        }
+        })
     }
 
     fn ask_first(&self) -> Option<bool> {
-        match self.open.get(&What::AskFirst) {
-            Some((_, Request::SetAskFirst { on })) => Some(*on),
+        self.open.iter().find_map(|(_, r)| match r {
+            Request::SetAskFirst { on } => Some(*on),
             _ => None,
+        })
+    }
+
+    /// The rights of `guest` as its boxes show them.
+    fn rights(&self, guest: &GuestEntry) -> CollabRights {
+        let changes = self.open.iter().filter_map(|(_, r)| match r {
+            Request::SetGuestRights { key, rights } if *key == guest.key => Some(rights),
+            _ => None,
+        });
+        changes.fold(guest.rights, |rights, change| change.of(rights))
+    }
+}
+
+/// Why a click was refused. A later one that is accepted ends it, but never before it could be read.
+pub(super) struct Refused {
+    text: String,
+    /// When it was first drawn.
+    since: Option<f64>,
+    over: bool,
+}
+
+impl super::State {
+    fn refused(&mut self, text: String) {
+        self.collab_refused = Some(Refused {
+            text: text.clone(),
+            since: None,
+            over: false,
+        });
+        self.say(text);
+    }
+
+    /// Takes away a refusal that is over and was read. How long it stays yet, if it is over.
+    fn end_refusal(&mut self, now: f64) -> Option<f64> {
+        let shown = self.problem.as_ref();
+        let refused = (self.collab_refused.as_mut()).filter(|r| shown == Some(&r.text))?;
+        let left = REFUSAL_LEAST - (now - *refused.since.get_or_insert(now));
+        if !refused.over {
+            return None;
         }
+        if left <= 0.0 {
+            self.collab_refused = None;
+            self.problem = None;
+        }
+        Some(left.max(0.0))
     }
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
+    if let Some(left) = view.win.settings.end_refusal(view.now) {
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(left));
+    }
     let look = view.look;
     let state = view.doc.store.collaboration.clone();
     let known = view.win.settings.collab_unavailable.is_none();
@@ -299,7 +344,7 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             look.label_dim
         };
         words_in(ui, cell(1, y, LINE), place, place, font, ink);
-        let now = shown(view, guest);
+        let now = view.win.settings.collab_asked.rights(guest);
         let boxes = [
             (words::VIEW, words::VIEW_TIP, now.view),
             (words::EDIT, words::EDIT_TIP, now.edit),
@@ -315,7 +360,8 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &name));
             if response.clicked() {
                 let key = guest.key.clone();
-                change(view, key, clicked(now.view, i, !on));
+                let rights = clicked(now.view, i, !on);
+                ask(view, Request::SetGuestRights { key, rights });
             }
         }
         let button = Button::new(words::FORGET).size(Size::Small);
@@ -375,7 +421,11 @@ fn words_in(ui: &Ui, rect: Rect, text: &str, said: &str, font: FontId, ink: efra
 
 /// One change, shown at once; a refusal puts it back and is said at the window's foot.
 fn ask(view: &mut View<'_>, request: Request) {
-    view.win.settings.problem = None;
+    let settings = &mut view.win.settings;
+    let refusal = settings.collab_refused.as_ref().map(|r| &r.text);
+    if settings.problem.as_ref() != refusal {
+        settings.problem = None;
+    }
     let click = view.win.settings.collab_asked.note(&request);
     view.out.push(Do::Ask(
         request,
@@ -384,74 +434,25 @@ fn ask(view: &mut View<'_>, request: Request) {
                 return;
             };
             if let Err(why) = answer {
-                window.settings.say(strings::failure(&why));
+                window.settings.refused(strings::failure(&why));
                 if let Some(click) = click {
-                    window.settings.collab_asked.done(&click);
+                    window.settings.collab_asked.done(click);
                 }
                 return;
             }
-            let Some(click) = click.filter(|c| window.settings.collab_asked.is_last(c)) else {
+            if let Some(refused) = &mut window.settings.collab_refused {
+                refused.over = true;
+            }
+            let Some(click) = click.filter(|c| window.settings.collab_asked.shows(*c)) else {
                 return;
             };
             // What is there after it: the client keeps the answer in the store.
             let call = app.client.request(key, Request::Collaboration);
             app.then(call, move |app, _| {
                 if let Some(window) = app.window_mut(key) {
-                    window.settings.collab_asked.done(&click);
+                    window.settings.collab_asked.done(click);
                 }
             });
-        }),
-    ));
-}
-
-/// A click on a computer's box, shown until the engine refuses it or has been read again after doing
-/// it, as [`Asked`]. For show alone: nothing is sent from it.
-#[derive(Clone, Debug)]
-pub(super) struct Ticked {
-    key: CollabKey,
-    change: RightsChange,
-    ticket: u64,
-}
-
-/// The rights of `guest` as its boxes show them.
-fn shown(view: &View<'_>, guest: &GuestEntry) -> CollabRights {
-    let ticked = view.win.settings.rights_ticked.iter();
-    let mine = ticked.filter(|t| t.key == guest.key);
-    mine.fold(guest.rights, |rights, t| t.change.of(rights))
-}
-
-fn change(view: &mut View<'_>, key: CollabKey, change: RightsChange) {
-    let state = &mut view.win.settings;
-    state.problem = None;
-    state.rights_tickets += 1;
-    let ticket = state.rights_tickets;
-    state.rights_ticked.push(Ticked {
-        key: key.clone(),
-        change,
-        ticket,
-    });
-    let over = move |app: &mut App, key| {
-        if let Some(window) = app.window_mut(key) {
-            window.settings.rights_ticked.retain(|t| t.ticket != ticket);
-        }
-    };
-    view.out.push(Do::Ask(
-        Request::SetGuestRights {
-            key,
-            rights: change,
-        },
-        Box::new(move |app, key, answer| match answer {
-            // What is there after it: the client keeps the answer in the store.
-            Ok(_) => {
-                let call = app.client.request(key, Request::Collaboration);
-                app.then(call, move |app, _| over(app, key));
-            }
-            Err(why) => {
-                over(app, key);
-                if let Some(window) = app.window_mut(key) {
-                    window.settings.say(strings::failure(&why));
-                }
-            }
         }),
     ));
 }

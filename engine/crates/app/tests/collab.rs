@@ -308,6 +308,52 @@ fn link(s: &mut Screen, link: RemoteLink) {
     s.frame();
 }
 
+/// Draws for `seconds` of the frames' time.
+fn pass(s: &mut Screen, seconds: f64) {
+    let time = |s: &Screen| s.h.ctx.input(|i| i.time);
+    let end = time(s) + seconds;
+    while time(s) <= end {
+        s.frame();
+    }
+}
+
+/// GO pressed as the link is down, and it is back before anything is drawn → the operator is told
+/// that nothing was done, long enough to read it, and not for longer than it is so.
+#[test]
+fn a_refusal_is_read_before_it_goes_however_soon_its_reason_is_over() {
+    let mut pair = Pair::joined(false, true);
+    let laptop = &mut pair.laptop;
+    link(laptop, RemoteLink::Retrying);
+    let key = laptop.window().key;
+    let tell = |s: &mut Screen, link| {
+        let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+        let state = Box::new(RemoteShowState {
+            link,
+            rights: CollabRights {
+                view: true,
+                edit: false,
+                control: link == RemoteLink::Connected,
+            },
+            ..doc.store.remote.clone().unwrap()
+        });
+        doc.receive(ServerMessage::RemoteShow { state });
+    };
+    let action = openlab_core::protocol::TransportAction::Go {
+        list: laptop.window().list,
+        audition: false,
+    };
+    laptop.h.state_mut().client.transport(key, action);
+    tell(laptop, RemoteLink::Connected);
+    laptop.frame();
+    let said = refused(ErrorCode::HostUnreachable);
+    assert_eq!(laptop.strip(), said);
+    pass(laptop, 2.5);
+    assert_eq!(laptop.strip(), said);
+    pass(laptop, 1.0);
+    assert_eq!(laptop.strip(), "");
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+}
+
 /// Where words are drawn, whatever cuts them, and how strongly.
 fn drawn(s: &Screen, words: &str) -> Option<(egui::Rect, u8)> {
     fn find(shape: &egui::Shape, words: &str) -> Option<(egui::Rect, u8)> {
@@ -1032,6 +1078,49 @@ fn a_tick_is_kept_by_the_next_one_with_old_news_between_them() {
     assert!(!is_ticked(s, &names[0]));
 }
 
+/// Three quick clicks on rights, the middle one refused → the reason stays to be read though the last
+/// is accepted, and then goes.
+#[test]
+fn a_refused_right_is_read_though_the_next_click_is_accepted() {
+    let mut pair = Pair::joined(false, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let key = s.window().key;
+    // The last news of the join, which would take the computer below away again.
+    s.until("the next code", |s| joiners(s).code.is_some());
+    // One the engine does not know: its right is refused.
+    let mut now = joiners(s);
+    let mut other = now.guests[0].clone();
+    other.key = serde_json::from_value(serde_json::json!("a".repeat(64))).unwrap();
+    other.name = "Another".into();
+    now.guests.push(other);
+    let client = &mut s.h.state_mut().client;
+    client.doc_mut(key).unwrap().store.set_collaboration(now);
+    s.frame();
+    let click = |s: &mut Screen, right, name| {
+        let name = words::of_computer(right, name);
+        let at = s.by_role(Role::CheckBox, &name).unwrap();
+        s.click_at(at, NONE);
+    };
+    let paused = s.pause_engine();
+    click(s, words::EDIT, "Laptop");
+    click(s, words::EDIT, "Another");
+    drop(paused);
+    s.until("the refusal", |s| s.window().settings.problem.is_some());
+    click(s, words::CONTROL, "Laptop");
+    s.until("all are answered", |s| {
+        let rights = joiners(s).guests[0].rights;
+        rights.edit && rights.control && s.h.state().client.waiting() == 0
+    });
+    s.frame();
+    let said = s.window().settings.problem.clone().expect("the reason");
+    assert!(s.shows(&said));
+    pass(s, 3.0);
+    assert_eq!(s.window().settings.problem, None);
+    assert!(!s.shows(&said));
+}
+
 /// The page changes by itself: a tick being clicked is still that computer's.
 #[test]
 fn a_right_clicked_while_the_code_is_replaced_is_given_and_never_to_a_computer_that_just_joined() {
@@ -1702,7 +1791,8 @@ fn giving_the_missing_right_takes_the_refusal_away_at_once_and_an_event_stays() 
     };
     tick(&mut pair, words::CONTROL);
     pair.until("Control", |_, l| l.doc().control_refusal().is_none());
-    assert_eq!(pair.laptop.doc().refused, None);
+    pass(&mut pair.laptop, 3.0);
+    assert_eq!(pair.laptop.strip(), "");
     assert!(!pair.laptop.shows(&said));
     // What happened to one press is as true as before.
     let late = refused(ErrorCode::TooLate);
@@ -1783,7 +1873,8 @@ fn the_link_back_takes_its_refusal_away_and_the_cues_are_dimmed_only_while_it_is
     assert_eq!(laptop.strip(), refused(ErrorCode::HostUnreachable));
 
     link(laptop, RemoteLink::Connected);
-    assert_eq!(laptop.doc().refused, None);
+    pass(laptop, 3.0);
+    assert_eq!(laptop.strip(), "");
     assert_eq!((strength(laptop), greens(laptop)), (live, 1));
 }
 
@@ -3607,6 +3698,21 @@ fn settings_7_a_device_page_names_the_show_computers_devices_and_offers_none() {
     }
     let store = pair.laptop.store_of(key).unwrap();
     assert!(store.midi_devices.is_none() && store.input_devices.is_none());
+
+    // It would open this computer's display settings.
+    settings(&mut pair.laptop, Page::VideoOutputs);
+    assert!(
+        !pair
+            .laptop
+            .enabled(Role::Button, strings::settings::DISPLAYS_SETTINGS)
+    );
+    // No line speaks of this computer where the show's is meant.
+    for page in Page::ALL {
+        settings(&mut pair.laptop, page);
+        for this in ["this computer", "This computer", "this engine"] {
+            assert!(!pair.laptop.shows(this), "{page:?}: {this}");
+        }
+    }
 }
 
 /// The inspector says nothing of this computer's devices as the show's: the outputs and rate a

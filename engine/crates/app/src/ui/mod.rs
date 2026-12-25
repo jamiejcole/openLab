@@ -856,7 +856,8 @@ impl App {
         let Some(key) = self.windows.get(at).map(|w| w.key) else {
             return;
         };
-        let now = self.now();
+        // The frame's own time: what is shown for a while is timed by the frames that show it.
+        let now = ctx.input(|i| i.time);
         let typing = ctx.text_edit_focused();
         let doing = self.doing(at);
         let question = doing.question;

@@ -100,9 +100,17 @@ extension WorkspaceWindowController {
         }
     }
 
-    /// The rights or the link changed: what was refused for want of them and is not any more is no longer said.
+    /// The rights or the link changed: what was refused for want of them and is not any more is no longer said,
+    /// once it could be read.
     private func dropUntrueRefusals() {
-        if !store.stillHolds(remoteStrip.refusalCode) { remoteStrip.showRefusal("") }
+        if !store.stillHolds(remoteStrip.refusalCode) {
+            remoteStrip.refusalIsOver { [weak self] in self?.dropListRefusals() }
+        } else if !remoteStrip.isRefusalGoing {
+            dropListRefusals()
+        }
+    }
+
+    private func dropListRefusals() {
         for open in listWindows where !store.stillHolds(open.refusalCode) { open.showRefusal("") }
     }
 

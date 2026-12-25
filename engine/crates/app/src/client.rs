@@ -205,8 +205,10 @@ pub struct Doc {
     /// Another computer's show: why the last thing asked of it was not done, and how many such
     /// there have been. The window says it on its strip.
     pub refused: Option<String>,
-    /// What that refusal rests on: it goes once that is over (`Doc::drop_untrue_refusal`).
+    /// What that refusal rests on (`Doc::note_untrue_refusal`).
     pub(crate) refused_for: Option<ErrorCode>,
+    /// That is over: the refusal goes once it could be read.
+    pub(crate) refusal_over: bool,
     pub refused_count: u64,
     /// Another computer's show: the playhead follows what is selected here, and it the playhead,
     /// while Control allows it. Of this window alone, never kept.
@@ -246,6 +248,7 @@ impl Doc {
             heard_ms: None,
             refused: None,
             refused_for: None,
+            refusal_over: false,
             refused_count: 0,
             follows_here: false,
             closing: false,
@@ -261,7 +264,7 @@ impl Doc {
         let before = self.is_remote().then(|| self.standing());
         let applied = self.store.apply(message);
         if before.is_some_and(|b| b != self.standing()) {
-            self.drop_untrue_refusal();
+            self.note_untrue_refusal();
             self.end_following();
         }
         applied
@@ -274,6 +277,7 @@ impl Doc {
         applog::log(&text);
         self.refused = Some(text);
         self.refused_for = code;
+        self.refusal_over = false;
         self.refused_count += 1;
     }
 
@@ -1308,6 +1312,7 @@ impl Client {
                     heard_ms: now_ms(),
                     refused: None,
                     refused_for: None,
+                    refusal_over: false,
                     refused_count: 0,
                     follows_here: false,
                     closing: false,
