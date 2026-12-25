@@ -74,8 +74,15 @@ impl Studio {
     }
 }
 
-/// While it is there, the probe of `slow.png` waits for its other end to go.
-static SLOW: Mutex<Option<crossbeam_channel::Receiver<()>>> = Mutex::new(None);
+/// While one is there for its name, the probe of a file waits for the other end to go.
+static SLOW: Mutex<BTreeMap<&str, crossbeam_channel::Receiver<()>>> = Mutex::new(BTreeMap::new());
+
+/// Holds up the probes of files called `name`, one test's own, until what is given back is dropped.
+fn slow_probe(name: &'static str) -> crossbeam_channel::Sender<()> {
+    let (gate, held) = crossbeam_channel::bounded(0);
+    SLOW.lock().unwrap().insert(name, held);
+    gate
+}
 
 /// What the stage host's probe would say, by the file's name.
 fn probe(path: &Path) -> Result<ProbeReport, MediaError> {
@@ -87,10 +94,8 @@ fn probe(path: &Path) -> Result<ProbeReport, MediaError> {
         fps: 25.0,
         duration: 2.0,
     };
-    if name == "slow.png" {
-        let slow = SLOW.lock().unwrap().clone();
-        let _ = slow.map(|slow| slow.recv());
-    }
+    let slow = SLOW.lock().unwrap().get(name).cloned();
+    let _ = slow.map(|slow| slow.recv());
     // `away.png` is on a disk only the media watch looks at.
     if !path.is_file() && name != "away.png" {
         return Err(MediaError::NotFound(path.to_path_buf()));
@@ -589,8 +594,7 @@ fn a_picture_waits_until_a_changed_file_is_read() {
     let mut p = pictures(&["slow.png"]);
     let mut g = p.view(1);
     let (still, _) = p.whole(&mut g, 1, None).unwrap().unwrap();
-    let (gate, held) = crossbeam_channel::bounded(0);
-    *SLOW.lock().unwrap() = Some(held);
+    let gate = slow_probe("slow.png");
     std::fs::write(p.files.path().join("slow.png"), "z, another picture").unwrap();
     for _ in 0..3 {
         p.r.s.watch_pass();
@@ -601,7 +605,6 @@ fn a_picture_waits_until_a_changed_file_is_read() {
         p.r.s.tick();
     }
     assert!(answers(&mut g).is_empty(), "it is not known yet");
-    *SLOW.lock().unwrap() = None;
     drop(gate);
     let mut told = Vec::new();
     p.until("the new one", |p| {
@@ -622,6 +625,45 @@ fn a_picture_waits_until_a_changed_file_is_read() {
         panic!("{told:?}");
     };
     assert!(new.still != still && !new.pixels.is_empty());
+}
+
+/// A cue's file is cleared and put back by an undo: until it was read again the show computer does
+/// not know what it is, and the guest that asks at once waits for its picture. A file that then
+/// turns out to have none is refused.
+#[test]
+fn a_picture_waits_for_a_file_put_back_by_an_undo() {
+    let mut p = pictures(&["back.png", "hap.mov"]);
+    let mut g = p.view(1);
+    let (still, _) = p.whole(&mut g, 1, None).unwrap().unwrap();
+    let again = |p: &mut Pictures, g: &mut Guest, n, name| {
+        let gate = slow_probe(name);
+        p.r.host_edit(set(n, CueProperty::Media { value: None }));
+        p.r.s.tick();
+        p.r.host_undo();
+        assert!(g.send(piece(n, None, 0), None));
+        for _ in 0..20 {
+            p.r.wait(20);
+            p.r.s.tick();
+        }
+        assert!(answers(g).is_empty(), "it is not known yet");
+        drop(gate);
+        let mut told = Vec::new();
+        p.until("the answer", |p| {
+            p.r.wait(20);
+            told.extend(answers(g));
+            !told.is_empty()
+        });
+        told.remove(0).1
+    };
+    match again(&mut p, &mut g, 1, "back.png") {
+        Outcome::Ok(OkBody {
+            data: Some(ResultData::CueStill(piece)),
+            ..
+        }) => assert_eq!(piece.still, still),
+        other => panic!("{other:?}"),
+    }
+    let none = again(&mut p, &mut g, 2, "hap.mov");
+    assert_eq!(code(none), Err(ErrorCode::Unsupported));
 }
 
 /// A file on a disk the media watch found not answering is not tried.

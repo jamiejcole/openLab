@@ -42,6 +42,9 @@ struct Place {
 struct Shown {
     place: Place,
     probe: ProbeReport,
+    /// The file, or what is known of it, changed since, though it may be as before
+    /// (`Store::file_news`): what was answered meanwhile was of what it was then.
+    news: u64,
     /// Nothing can come of asking: the file is missing, its disk does not answer, or the link is
     /// down.
     held: bool,
@@ -109,6 +112,7 @@ pub fn picture(
             media: media.to_owned(),
         },
         probe: probe.clone(),
+        news: doc.store.file_news(cue),
         held: missing || stalled || doc.link_down(),
         show_mode: doc.show_mode_there(),
     };

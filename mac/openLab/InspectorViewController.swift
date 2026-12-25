@@ -793,7 +793,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         view = root
         subscription = store.changes.sink { [weak self] change in
             switch change {
-            case .reset, .model: MainActor.assumeIsolated { self?.render() }
+            case .reset:
+                MainActor.assumeIsolated {
+                    self?.forgetRemoteStillsAsked()
+                    self?.render()
+                }
+            case .model: MainActor.assumeIsolated { self?.render() }
             case .runtime(let cues, _):
                 MainActor.assumeIsolated {
                     self?.updatePreviewButton()

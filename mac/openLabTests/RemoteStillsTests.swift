@@ -141,6 +141,52 @@ final class RemoteStillsTests: XCTestCase {
         XCTAssertNil(stills.image(of: place(1)))
     }
 
+    /// The cue's file taken away and put back, or a whole new state that may hide just that: the picture is asked
+    /// for again, once, though all is as it was before. An edit of anything else asks for nothing.
+    func testACuesFileThatChangedIsAskedAboutAgain() throws {
+        let still: ModelID = "00000000-0000-0000-0000-0000000000a2"
+        var snapshot = try TestSnapshots.show("Video")
+        let probed = #"{"cue":"\#(still)","picture":{"type":"still","format":"png","width":640,"height":360}}"#
+        snapshot.set("media_durations", .array([try XCTUnwrap(JSONValue.parse(probed))]))
+        let store = try Rig.offline(snapshot).store
+        XCTAssertEqual(
+            store.receive(try ServerMessage.decode(try Fixtures.text("server", "remote_show"))), .applied)
+        let inspector = InspectorViewController(store: store)
+        _ = inspector.view
+        inspector.setSelection([still])
+        inspector.tabView.selectTabViewItem(withIdentifier: "geometry")
+        let first = try XCTUnwrap(inspector.mediaFrameTask, "asked for")
+
+        let list = try XCTUnwrap(store.model?.cueLists.first { $0.cues.contains { $0.id == still } })
+        let index = try XCTUnwrap(list.cues.firstIndex { $0.id == still })
+        func change(_ raw: JSONValue) throws {
+            let cue = try Cue(json: raw)
+            let upsert = Upsert.cue(list: list.id, parent: nil, index: index, cue: cue)
+            let outcome = store.receive(
+                .modelChanged(revision: store.revision + 1, upserts: [upsert], deletes: []))
+            XCTAssertEqual(outcome, .applied)
+        }
+        let whole = list.cues[index].raw
+        var renamed = whole
+        renamed.set("name", .string("Moon"))
+        try change(renamed)
+        XCTAssertEqual(inspector.mediaFrameTask, first, "nothing about its file")
+
+        var kind = try XCTUnwrap(whole["kind"])
+        kind.set("media", .null)
+        var bare = whole
+        bare.set("kind", kind)
+        try change(bare)
+        XCTAssertNil(inspector.mediaFrameTask, "no file")
+        try change(whole)
+        let second = try XCTUnwrap(inspector.mediaFrameTask, "asked for again")
+        XCTAssertNotEqual(second, first)
+
+        let state = JSONValue.object(["type": .string("snapshot"), "snapshot": snapshot])
+        XCTAssertEqual(store.receive(try ServerMessage.decode(try state.text())), .applied)
+        XCTAssertNotEqual(try XCTUnwrap(inspector.mediaFrameTask), second, "a whole new state")
+    }
+
     func testThePicturesKeptAreTheLastUsed() async {
         let (stills, host) = (RemoteStills(), Host("a", width: 2, height: 1))
         for n in 0...RemoteStills.mostKept {

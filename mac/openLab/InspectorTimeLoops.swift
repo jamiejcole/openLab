@@ -142,11 +142,8 @@ extension InspectorViewController {
         if let id = tabViewItem?.identifier as? String { chosenTabs[shownKind] = id }
         tabBar.select(tabViewItem?.identifier as? String)
         updateTimeLoopsActive()
-        if store.isRemote {
-            // Shown again: it is asked about again.
-            geometry.shownMedia = nil
-            fadeGeometry.shownMedia = nil
-        }
+        // Shown again: it is asked about again.
+        forgetRemoteStillsAsked()
         loadGeometryPicture()
     }
 
