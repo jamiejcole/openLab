@@ -309,21 +309,24 @@ fn own_size() -> VideoGeometry {
 /// blur's alpha, what half a level makes there. A card may round the blur's bytes the other way, and
 /// a wide blur of a small picture has little alpha.
 fn allowed(size: (u32, u32), (native, px): &((u32, u32), Vec<Px>), effects: &[Effect]) -> Vec<u8> {
+    let mut by = vec![2; size.0 as usize * size.1 as usize];
     let &[Effect::Sharpen { amount, radius }] = effects else {
-        return vec![2; size.0 as usize * size.1 as usize];
+        return by;
     };
-    let alpha = (*native, px.iter().map(|[.., a]| [*a; 4]).collect());
-    let black = [0, 0, 0, 255];
-    let soft = expected(size, black, &alpha, &list(&[blur(radius)]), (48, 36));
-    (soft.iter().zip(0u32..))
-        .map(|([a, ..], i)| {
-            let (x, y) = (i % size.0, i / size.0);
-            if !(48..48 + native.0).contains(&x) || !(36..36 + native.1).contains(&y) {
-                return 2;
-            }
-            2 + (amount * 0.5 * 255.0 / f64::from((*a).max(1))).ceil() as u8
-        })
-        .collect()
+    let near: Vec<f64> = (0..1 + 4 * radius.ceil() as u32)
+        .map(|d| (-f64::from(d * d) / (2.0 * radius * radius)).exp())
+        .collect();
+    let all = 2.0 * near.iter().sum::<f64>() - 1.0;
+    let weight = |a: u32, b: u32| near.get(a.abs_diff(b) as usize).map_or(0.0, |w| w / all);
+    let places = || (0..native.1).flat_map(|y| (0..native.0).map(move |x| (x, y)));
+    for (x, y) in places() {
+        let alpha: f64 = (places().zip(px))
+            .map(|((i, j), [.., a])| f64::from(*a) * weight(x, i) * weight(y, j))
+            .sum();
+        let more = (amount * 0.5 * 255.0 / alpha.max(1.0)).ceil();
+        by[((y + 36) * size.0 + x + 48) as usize] += more as u8;
+    }
+    by
 }
 
 /// Every one of these effects, small and wide, alone and between others, on a picture partly
