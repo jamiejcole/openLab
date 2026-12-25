@@ -19,9 +19,9 @@ use openlab_core::{
     PatchMapping, PatchOutput, PlayCount, SecondTrigger, SliceMarker, TransportHotkeys, Triggers,
     Workspace, WorkspaceId, WorkspaceSettings,
 };
-use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::watch::WatchMode;
+use openlab_engine::control::{ControlConfig, EpochClock};
 use uuid::Uuid;
 
 pub mod device;
@@ -788,8 +788,9 @@ pub fn statuses(msgs: Vec<ServerMessage>) -> Vec<openlab_core::protocol::SystemS
         .collect()
 }
 
-/// The stage host supervisor's clock, moved by hand: its pings, answer times and restart counts
-/// see only the time a test gives them, never how fast the machine runs.
+/// The clock of a stage host's supervisor and of the engine beside it ([`Self::epoch`]), moved by
+/// hand: pings, answer times, restart counts and log budgets see only the time a test gives them,
+/// never how fast the machine runs.
 pub struct HandClock {
     ms: std::sync::Arc<AtomicU64>,
     pings: std::sync::Arc<AtomicU64>,
@@ -814,6 +815,19 @@ impl HandClock {
         });
         host.pings_sent = Some(std::sync::Arc::clone(&self.pings));
         host.wakes = Some(std::sync::Arc::clone(&self.wakes));
+    }
+
+    /// The epoch clock of an engine beside the supervisors on `hands`: a second begins when a test
+    /// says so. It moves with each of them, since a supervisor pings only once the engine has said
+    /// that it runs, which it does by this clock.
+    pub fn epoch(hands: &[&Self]) -> EpochClock {
+        let hands: Vec<_> = (hands.iter())
+            .map(|h| std::sync::Arc::clone(&h.ms))
+            .collect();
+        EpochClock::new(move || {
+            let moved: u64 = hands.iter().map(|ms| ms.load(Ordering::SeqCst)).sum();
+            1_700_000_000_000 + moved as i64
+        })
     }
 
     /// Moves the clock on by `seconds` and has the supervisor look at it.

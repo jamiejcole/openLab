@@ -16,6 +16,7 @@ use openlab_core::{
     MidiControls, MidiCue, MidiMessageType, MidiOverrides, MidiPatch, MidiPatchId, MidiTrigger,
     MscCommand, OscControlAction, TriggerChannel, VoiceMessage, Workspace,
 };
+use openlab_engine::control::ManualClock;
 use openlab_engine::control::midi::{MAX_MIDI_WAITING, MidiConfig, VirtualMidi};
 use openlab_engine::control::offline::OfflineShow;
 use uuid::Uuid;
@@ -74,6 +75,8 @@ fn midi_show(
     setup(&mut ws);
     let mut c = config(&ws);
     c.midi = MidiConfig::Virtual(midi.clone());
+    // Stands still: a flood is all in one window of the log's allowance, however long it takes.
+    c.clock = ManualClock::new(1_700_000_000_000).clock();
     let mut s = show_with(ws, c);
     assert!(s.wait_for(|c| c.midi_listed().is_some()));
     s.take_outbound();
