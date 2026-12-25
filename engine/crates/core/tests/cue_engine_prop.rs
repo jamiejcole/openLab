@@ -2364,14 +2364,30 @@ impl Run {
         // its end or been skipped for static problems (QLab check P5).
         if self.follow_rule {
             // (A failure before the voice played, `StartFailed`, is a skip: no taint.)
-            if let Input::ActionFailed { cue, .. } = self.input
-                && self.engine.broken_reason(cue).is_some()
+            // A failure that comes after the planned end takes nothing back: what the end started
+            // in this same call is reported before the cue is, so the cue counts as broken from
+            // that report on. One that is not reported broken counts from the start of the call.
+            let failed = match self.input {
+                Input::ActionFailed { cue, .. } if self.engine.broken_reason(cue).is_some() => {
+                    Some(cue)
+                }
+                _ => None,
+            };
+            let breaks = |action: &Action| {
+                matches!(action, Action::StateChanged { cue, state: CueState::Broken, .. }
+                    if Some(*cue) == failed)
+            };
+            if let Some(cue) = failed
+                && !actions.iter().any(breaks)
             {
                 self.tainted.insert(cue);
             }
             if !matches!(self.input, Input::Go { .. }) {
                 let cues = &self.ws.cue_lists[0].cues;
                 for action in &actions {
+                    if breaks(action) {
+                        self.tainted.extend(failed);
+                    }
                     let Action::StateChanged {
                         cue,
                         state: CueState::PreWaiting,
