@@ -249,7 +249,7 @@ pub struct Window {
     /// The clipboard was asked for in this frame, at this time, for Paste Properties.
     pub paste_properties: Option<(u64, f64)>,
     /// The playhead the selection was last brought to.
-    pub(super) followed: Option<CueId>,
+    pub(super) followed: HeadSeen,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
     /// on is not followed, so nothing is selected and the next cue added goes to the end.
     pub(super) head_removed: bool,
@@ -260,6 +260,8 @@ pub struct Window {
     /// there: it is the head from the moment it is asked for, as the engine's answer and its
     /// move may still be on their way when the cue is removed (an add undone at once).
     pub head_asked: HashMap<CueListId, CueId>,
+    /// How often each list's playhead was asked to move in this workspace's windows.
+    head_asks: HashMap<CueListId, u64>,
     /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
     blocked_seen: u64,
     pub flash_until: f64,
@@ -370,7 +372,8 @@ impl Window {
             grid_asked: None,
             grid_refusal: None,
             paste_properties: None,
-            followed: None,
+            followed: HeadSeen::default(),
+            head_asks: HashMap::new(),
             head_removed: false,
             playhead_asked: HashMap::new(),
             head_asked: HashMap::new(),
@@ -422,10 +425,10 @@ impl Window {
         if let Some(head) = removed_head(
             store,
             &self.selection,
-            [store.playhead(self.list), self.followed, asked],
+            [store.playhead(self.list), self.followed.cue, asked],
         ) {
             self.head_removed = true;
-            self.followed = Some(head);
+            self.followed.cue = Some(head);
         }
         self.selection.keep_existing(store);
         let editing_gone = self
@@ -460,7 +463,7 @@ impl Window {
 
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
-        let playhead = store.playhead(self.list);
+        let playhead = self.head_now(store, self.list);
         // Another computer's playhead is the show's: the selection here and it leave each other
         // be, unless this window was told to have them follow each other.
         let locked = doc.locks_playhead();
@@ -468,22 +471,22 @@ impl Window {
             self.placed = true;
             self.head_removed = false;
             self.follow(doc, playhead);
-        } else if self.head_removed && playhead != self.followed {
+        } else if self.head_removed && playhead.cue != self.followed.cue {
             self.head_removed = false;
             self.followed = playhead;
         } else if !self.playhead_asked.contains_key(&self.list)
             && !held
-            && playhead != self.followed
+            && self.followed.is_left_for(playhead)
         {
             if locked {
                 self.follow(doc, playhead);
             } else {
                 self.followed = playhead;
-                self.scroll_to = playhead;
+                self.scroll_to = playhead.cue;
             }
         }
 
-        if self.followed == self.head_asked.get(&self.list).copied() {
+        if self.followed.cue == self.head_asked.get(&self.list).copied() {
             self.head_asked.remove(&self.list);
         }
 
@@ -555,12 +558,20 @@ impl Window {
     /// Notes that `list`'s playhead was asked to go to `cue`, and `call` will answer.
     pub fn ask_playhead(&mut self, list: CueListId, cue: CueId, call: Call) {
         self.head_asked.insert(list, cue);
+        *self.head_asks.entry(list).or_default() += 1;
         self.playhead_asked.insert(list, (cue, call));
     }
 
-    fn follow(&mut self, doc: &Doc, playhead: Option<CueId>) {
+    /// `list`'s playhead as it is now.
+    pub(super) fn head_now(&self, store: &Store, list: CueListId) -> HeadSeen {
+        let (cue, rev) = store.head(list);
+        let asks = self.head_asks.get(&list).copied().unwrap_or_default();
+        HeadSeen { cue, rev, asks }
+    }
+
+    fn follow(&mut self, doc: &Doc, playhead: HeadSeen) {
         self.followed = playhead;
-        match playhead {
+        match playhead.cue {
             Some(cue) => {
                 if !self.selection.contains(cue) {
                     self.selection.set(cue);
@@ -623,7 +634,7 @@ impl Window {
     /// The list just shown keeps the selection it is given, not its playhead's cue.
     pub fn keep_selection(&mut self, doc: &Doc) {
         self.placed = true;
-        self.followed = doc.store.playhead(self.list);
+        self.followed = self.head_now(&doc.store, self.list);
         self.rows.update(&doc.store, self.list);
     }
 
@@ -1000,6 +1011,28 @@ pub fn fit(wanted: egui::Vec2, monitor: Option<egui::Vec2>) -> Option<(egui::Vec
     let size = wanted.min(room).max(MIN_SIZE);
     let corner = ((room - size) * 0.5).max(egui::Vec2::ZERO);
     Some((size, corner.to_pos2()))
+}
+
+/// A list's playhead as a window's selection was last brought to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HeadSeen {
+    pub cue: Option<CueId>,
+    /// The number of the change that put it there.
+    rev: u64,
+    /// How often it had been asked to move here.
+    asks: u64,
+}
+
+impl HeadSeen {
+    /// Whether the playhead has moved since, to where it is `now`. One asked to move here that is on
+    /// the same cue by a later change went and was brought back between two frames: the selection
+    /// that asked is elsewhere. With nothing asked here the selection was not taken from it.
+    pub fn is_left_for(&mut self, now: Self) -> bool {
+        if self.cue == now.cue && self.asks == now.asks {
+            self.rev = now.rev;
+        }
+        self.cue != now.cue || self.rev != now.rev
+    }
 }
 
 /// The first of `heads` that was selected and is gone.
