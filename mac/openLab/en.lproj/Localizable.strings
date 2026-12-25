@@ -2572,7 +2572,7 @@
 "settings.category.collaboration" = "Collaboration";
 "settings.page.collaboration" = "Collaboration";
 "settings.collab.share" = "Let other computers join this show";
-"settings.collab.note" = "Off until it is ticked on the show's computer, and kept there, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show.";
+"settings.collab.note" = "Off until it is ticked. The tick stays on the computer that shares the show, not in the show itself. Share only on a network you trust: a computer with Edit or Control can change or run the show.";
 "settings.collab.askFirst" = "Ask me before a new computer joins";
 "settings.collab.askFirst.note" = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
 "settings.collab.address" = "Address to type there:";

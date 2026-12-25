@@ -14,7 +14,7 @@ use super::controls::{self, Size};
 use super::cue_list;
 use super::keys;
 use super::tool_window::{self, Tool, Which};
-use super::window::{CellEdit, Do, View, Window};
+use super::window::{CellEdit, Do, HeadSeen, View, Window};
 use crate::rows::{Rows, Selection};
 use crate::store::Store;
 use crate::strings;
@@ -51,7 +51,7 @@ pub struct ListWindow {
     /// It is asked for again: it comes to the front when next drawn.
     pub(super) front: bool,
     /// The list's playhead as last seen here.
-    followed: Option<CueId>,
+    followed: HeadSeen,
     /// The playhead's cue was removed while it was selected, as [`Window`]'s.
     head_removed: bool,
 }
@@ -79,7 +79,7 @@ impl ListWindow {
             placed: false,
             dropped: Vec::new(),
             front: false,
-            followed: None,
+            followed: HeadSeen::default(),
             head_removed: false,
         }
     }
@@ -134,10 +134,10 @@ impl ListWindow {
 
     /// Forgets chosen cues that are gone, and notes when the playhead's was among them.
     fn keep_existing(&mut self, store: &Store, asked: Option<CueId>) {
-        let heads = [store.playhead(self.list), self.followed, asked];
+        let heads = [store.playhead(self.list), self.followed.cue, asked];
         if let Some(head) = super::window::removed_head(store, &self.selection, heads) {
             self.head_removed = true;
-            self.followed = Some(head);
+            self.followed.cue = Some(head);
         }
         self.selection.keep_existing(store);
     }
@@ -145,25 +145,26 @@ impl ListWindow {
     /// With the playhead locked to the selection, the selection goes where the list's playhead
     /// moves (a GO, another window's choice), as the workspace window's does; not while a cell is
     /// edited or a move of it is on its way (`asked`), nor past an undone add.
-    fn follow(&mut self, store: &Store, asked: bool, locked: bool) {
-        let head = store.playhead(self.list);
+    fn follow(&mut self, store: &Store, head: HeadSeen, asked: bool, locked: bool) {
         if !self.placed {
             self.placed = true;
             self.head_removed = false;
             self.followed = head;
-            if let Some(cue) = head.filter(|_| self.selection.is_empty()) {
+            if let Some(cue) = head.cue.filter(|_| self.selection.is_empty()) {
                 self.select_head(store, cue);
             }
             return;
         }
-        if head == self.followed || !self.head_removed && (asked || self.editing.is_some()) {
+        if !self.followed.is_left_for(head)
+            || !self.head_removed && (asked || self.editing.is_some())
+        {
             return;
         }
         self.followed = head;
         if std::mem::take(&mut self.head_removed) || !locked {
             return;
         }
-        if let Some(cue) = head {
+        if let Some(cue) = head.cue {
             self.select_head(store, cue);
         }
     }
@@ -199,7 +200,8 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         lw.rows.update(&view.doc.store, lw.list);
         lw.keep_existing(&view.doc.store, view.win.head_asked.get(&lw.list).copied());
         let asked = view.win.playhead_asked.contains_key(&lw.list);
-        lw.follow(&view.doc.store, asked, view.doc.locks_playhead());
+        let head = view.win.head_now(&view.doc.store, lw.list);
+        lw.follow(&view.doc.store, head, asked, view.doc.locks_playhead());
         if lw.select_made(&view.doc.store) {
             view.out.push(Do::ChooseIn(lw.id));
         }
@@ -457,7 +459,7 @@ mod tests {
         window.selection.set(gone);
         window.keep_existing(&store, Some(gone));
         assert!(window.head_removed);
-        assert_eq!(window.followed, Some(gone));
+        assert_eq!(window.followed.cue, Some(gone));
         assert!(window.selection.in_order(&store).is_empty());
     }
 }

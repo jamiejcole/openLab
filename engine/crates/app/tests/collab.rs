@@ -4064,6 +4064,44 @@ fn lock_14_a_step_right_after_a_go_there_is_told_and_starts_nothing() {
     }
 }
 
+/// The playhead stands on 2; a remote window's operator clicks 5 and the show computer's clicks 2
+/// before that window is drawn again → 2 is selected there, in the window clicked in and in the
+/// other one that shows the list, as GO would start 2.
+#[test]
+fn lock_18_a_playhead_away_and_back_between_two_frames_takes_the_selection_back() {
+    for in_list_window in [false, true] {
+        let mut pair = Pair::following();
+        pair.laptop.key(CTRL, Key::L);
+        pair.laptop.click(strings::OPEN_IN_WINDOW);
+        pair.laptop.settle();
+        pair.head_from_booth(2);
+        pair.laptop
+            .until("the news", |l| head(l) == Some(cue_id(2)));
+        let rows = pair.laptop.h.query_all_by_label_contains("5 \u{b7} cue 5");
+        let mut rows: Vec<_> = rows.map(|n| n.rect()).collect();
+        rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        assert_eq!(rows.len(), 2, "the list is in both windows");
+        let at = if in_list_window {
+            rows[1].center()
+        } else {
+            egui::pos2(rows[0].left() + 100.0, rows[0].center().y)
+        };
+        // Nothing is told there while the click's own frames are drawn.
+        let held = pair.laptop.pause_engine();
+        pair.laptop.click_at(at, NONE);
+        drop(held);
+        pair.booth.until("5", |b| head(b) == Some(cue_id(5)));
+        pair.head_from_booth(2);
+        pair.laptop.wait_unframed("the news", |_| true);
+        pair.laptop.settle();
+        assert_eq!(head(&pair.laptop), Some(cue_id(2)));
+        assert_eq!(pair.laptop.selected(), [TWO], "{in_list_window}");
+        let theirs = pair.laptop.window().list_windows[0].selection();
+        let is = |n| theirs.contains(cue_id(n));
+        assert_eq!([2, 5].map(is), [true, false], "{in_list_window}");
+    }
+}
+
 /// A remote window at 4: Reset All and GO at once there → 1 plays, not 4.
 #[test]
 fn lock_15_go_right_after_reset_all_starts_the_first_cue() {

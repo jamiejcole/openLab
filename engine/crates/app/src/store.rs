@@ -974,7 +974,7 @@ impl Store {
     }
 
     /// The playhead of `list`, and the number of the change that put it there.
-    fn head(&self, list: CueListId) -> (Option<CueId>, u64) {
+    pub(crate) fn head(&self, list: CueListId) -> (Option<CueId>, u64) {
         self.playheads.get(&list).copied().unwrap_or_default()
     }
 

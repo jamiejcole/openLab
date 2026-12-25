@@ -336,7 +336,7 @@ pub fn delete_title(cues: usize) -> String {
 // The Collaboration page
 pub const PAGE: &str = "Collaboration";
 pub const SHARE: &str = "Let other computers join this show";
-pub const SHARE_NOTE: &str = "Off until it is ticked on the show's computer, and kept there, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
+pub const SHARE_NOTE: &str = "Off until it is ticked. The tick stays on the computer that shares the show, not in the show itself. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
 pub const ASK_FIRST: &str = "Ask me before a new computer joins";
 pub const ASK_NOTE: &str = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
 pub const PAGE_ADDRESS: &str = "Address to type there:";
