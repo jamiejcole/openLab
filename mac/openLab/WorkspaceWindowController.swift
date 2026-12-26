@@ -356,6 +356,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         cueList.onMove = { [weak self] ids, parent, index in
             Task { await self?.editor.move(ids, to: parent, at: index) }
         }
+        cueList.onCopy = { [weak self] ids, parent, index in
+            let list = self?.cueList.listID
+            Task { await self?.editor.copy(ids, to: parent, at: index, in: list) }
+        }
         cueList.onDropTarget = { [weak self] cues, target in
             Task { await self?.editor.setTarget(of: cues, to: target) }
         }

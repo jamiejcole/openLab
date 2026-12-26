@@ -48,8 +48,10 @@ final class ScenarioRunner {
         /// `"row": "2", "to_row": "4"` the cue's row is dragged onto another's: AppKit's drag session
         /// needs real input, so the outline is fed the calls a session makes, with the drag ending at
         /// `to` (fractions of the target row), and proposes the drop itself. A refused drop is logged.
+        /// `"modifiers": ["option"]` copies the cues; `"held": "name"` takes a shot before the drop.
         case drag(
-            id: String, from: CGPoint, to: CGPoint, modifiers: NSEvent.ModifierFlags, part: Part?, onto: String?)
+            id: String, from: CGPoint, to: CGPoint, modifiers: NSEvent.ModifierFlags, part: Part?, onto: String?,
+            held: String? = nil)
         /// `{"hover": id, "at": [fx, fy]}` (or `"header"`/`"row"` as `drag`, or `"segment": "Wait"`,
         /// fractions of that segment as AppKit lays it out): the pointer rests on the
         /// control. The next shots draw the tooltip text AppKit would show there, as a bubble under the
@@ -364,7 +366,7 @@ final class ScenarioRunner {
         }
         let options: [String: Set<String>] = [
             "click": ["at", "modifiers"], "double_click": ["at", "modifiers"],
-            "drag": ["from", "to", "modifiers", "header", "row", "to_row"],
+            "drag": ["from", "to", "modifiers", "header", "row", "to_row", "held"],
             "hover": ["at", "header", "row", "segment"],
             "shot": ["display", "monitor", "monitor_size"],
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
@@ -447,9 +449,11 @@ final class ScenarioRunner {
             if case .header? = aimed, o["to_row"] != nil {
                 throw Failure("\"to_row\" goes with \"row\", not \"header\"")
             }
+            if o["held"] != nil, onto == nil { throw Failure("\"held\" goes with \"to_row\"") }
             return .drag(
                 id: try string("drag"), from: try point("from", beyond: true),
-                to: try point("to", beyond: true), modifiers: mods, part: aimed, onto: onto)
+                to: try point("to", beyond: true), modifiers: mods, part: aimed, onto: onto,
+                held: o["held"] == nil ? nil : try string("held"))
         case "hover":
             let aimed = try part()
             return .hover(id: try string("hover"), at: try point("at", beyond: aimed != nil), part: aimed)
@@ -1153,9 +1157,9 @@ final class ScenarioRunner {
             }
             await settle()
             note("\(clicks == 2 ? "double_click" : "click") \(id) at \(Self.text(p)): \(hit)")
-        case .drag(let id, _, let to, _, .row(let what)?, let onto?):
-            try await dragRow(id, what, onto: onto, at: to)
-        case .drag(let id, let from, let to, let mods, let part, _):
+        case .drag(let id, _, let to, let mods, .row(let what)?, let onto?, let held):
+            try await dragRow(id, what, onto: onto, at: to, copying: mods.contains(.option), held: held)
+        case .drag(let id, let from, let to, let mods, let part, _, _):
             let (view, rect) = try aim(id, part)
             let column = columnOf(id, part)
             let widthBefore = column?.width
@@ -1991,7 +1995,9 @@ final class ScenarioRunner {
     /// the list's validateDrop and acceptDrop. Pressing the row selects it unless it is selected, and
     /// the dragged cues are the selection's top-level ones. A drop the list refuses is logged, not a
     /// failure.
-    private func dragRow(_ id: String, _ what: String, onto: String, at: CGPoint) async throws {
+    private func dragRow(
+        _ id: String, _ what: String, onto: String, at: CGPoint, copying: Bool, held: String?
+    ) async throws {
         let (view, _) = try aim(id, .row(what))
         let list = wc.cueList
         guard let table = view as? NSOutlineView, table === list.outlineView else {
@@ -2008,9 +2014,18 @@ final class ScenarioRunner {
         }
         let local = NSPoint(x: rect.minX + at.x * rect.width, y: rect.minY + at.y * rect.height)
         let info = StandInDraggingInfo(at: table.convert(local, to: nil), window: window)
+        // Option leaves the copy alone of what a drag allows.
+        if copying { info.draggingSourceOperationMask = .copy }
         let before = describe(list.roots)
         _ = table.draggingEntered(info)
         let operation = table.draggingUpdated(info)
+        if let held {
+            shots += 1
+            let url = out.appendingPathComponent(String(format: "%02d-%@.png", shots, held))
+            try shot(to: url)
+            written.append(url)
+            note("shot \(url.lastPathComponent) (the drag held, \(operation == .copy ? "copying" : "not copying"))")
+        }
         guard !operation.isEmpty else {
             table.draggingExited(info)
             note("drag \(id) row \(what) onto row \(onto): refused, order \(before)")
@@ -2669,7 +2684,7 @@ final class ScenarioRunner {
         case .pasteProperties(let s, _): return "paste_properties \(s)"
         case .cuePrompt(let move): return "cue_prompt \(move ? "move" : "select")"
         case .click(let id, _, _, let n): return "\(n == 2 ? "double_click" : "click") \(id)"
-        case .drag(let id, _, _, _, let part, _): return "drag \(id)\(partText(part))"
+        case .drag(let id, _, _, _, let part, _, _): return "drag \(id)\(partText(part))"
         case .hover(let id, _, let part): return "hover \(id)\(partText(part))"
         case .openMenu(let id, _): return "open_menu \(id)"
         case .menuCommand(let name): return "menu_command \(name)"
@@ -2745,7 +2760,7 @@ private final class StandInDraggingInfo: NSObject, NSDraggingInfo {
         board.clearContents()
     }
     var draggingDestinationWindow: NSWindow? { targetWindow }
-    var draggingSourceOperationMask: NSDragOperation { .every }
+    var draggingSourceOperationMask: NSDragOperation = .every
     var draggingLocation: NSPoint { location }
     var draggedImageLocation: NSPoint { location }
     var draggedImage: NSImage? { nil }
@@ -3039,7 +3054,7 @@ final class ScenarioShotTests: XCTestCase {
               {"shot": "both", "display": ["V1", "V2"]}, {"shot": "one", "display": "V1"}]}
             """)
         XCTAssertEqual(s.steps.count, 10)
-        guard case .drag(_, _, let to, _, let part, _) = s.steps[6] else { return XCTFail("\(s.steps[6])") }
+        guard case .drag(_, _, let to, _, let part, _, _) = s.steps[6] else { return XCTFail("\(s.steps[6])") }
         XCTAssertEqual(part, .header("Name"))
         XCTAssertEqual(to, CGPoint(x: -3, y: 0.5))
         guard case .shot(_, let displays, nil) = s.steps[8] else { return XCTFail("\(s.steps[8])") }
@@ -3334,6 +3349,17 @@ final class ScenarioShotTests: XCTestCase {
         XCTAssertEqual(orders.count, 2, log)
         XCTAssertEqual(orders[0], "1, -, 2, >2.2, >2.3, >2.1", "cue 2.1 now follows 2.3 inside the group")
         XCTAssertEqual(orders[1], "-, 2, >1, >2.2, >2.3, >2.1", "cue 1 became the group's first child")
+    }
+
+    func testADragWithOptionHeldCopiesTheCueAndIsShotBeforeTheDrop() async throws {
+        let log = try await runLog(
+            of: """
+                {"show": "Demo", "steps": [
+                  {"drag": "cue-list", "row": "2.1", "to_row": "2.3", "to": [0.3, 0.9], "modifiers": ["option"],
+                   "held": "held"}]}
+                """)
+        XCTAssertTrue(log.contains("shot 01-held.png (the drag held, copying)"), log)
+        XCTAssertTrue(log.contains("order 1, -, 2, >2.1, >2.2, >2.3, >Door slam"), log)
     }
 
     func testADropOnAnotherCuesTargetCellSetsItsTargetAndDoesNotReorder() async throws {

@@ -4748,6 +4748,43 @@ fn show_mode_narrow_window_overrides() {
     }
 }
 
+/// In Show Mode a Mic cue starts by its own hotkey, and by a Start cue that GO starts, as an Audio
+/// cue does; Esc stops it.
+#[test]
+fn a_mic_cue_starts_by_its_hotkey_and_by_a_start_cue_in_show_mode() {
+    let (mut s, id) = mic_on(2);
+    let mut triggers = s.store().cue(id).unwrap().triggers.clone();
+    triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f6".to_owned(),
+        modifiers: Default::default(),
+    });
+    triggers.hotkey_enabled = true;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Triggers { value: triggers },
+    });
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("start"));
+    s.until("a Start cue", |s| s.row_names().len() == 2);
+    let start = s.window().selection.one().unwrap();
+    s.edit(Command::SetCueProperty {
+        id: start,
+        property: CueProperty::Target { value: Some(id) },
+    });
+    s.until("it can play", |s| s.store().problems(start).is_empty());
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+
+    s.key(NONE, Key::F6);
+    play_until(&mut s, "its hotkey starts it", |s| playing(s, id));
+    s.key(NONE, Key::Escape);
+    play_until(&mut s, "stopped", |s| {
+        s.store().state(id).state == WireCueState::Idle
+    });
+    select_row(&mut s, start);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the Start cue starts it", |s| playing(s, id));
+}
+
 /// Save, reopen, copy and paste: the input patch, channels, first input and levels come back from
 /// the file; a pasted copy keeps them; Paste Properties takes an Audio cue's levels, and offers
 /// its patch but not its rate.
@@ -4827,6 +4864,67 @@ fn save_reopen_copy_and_paste() {
         s.store().cue(id).unwrap().kind.levels().unwrap().master_db == -9.0
     });
     assert_eq!(mic(&s, id).1, 2, "its channels stay");
+}
+
+/// A QLab 5 workspace with Mic cues, brought in from the launcher: the cues are there on the input
+/// patches it had, with their channels, first input and levels, and the I/O tab shows them; what
+/// had to be changed is in the notes.
+#[test]
+fn a_qlab_workspace_with_mic_cues_opens_with_them() {
+    let mut s = Screen::new();
+    plug_input(&mut s, "Desk Interface", 8);
+    let file = s.dir.path().join("mics.qlab5");
+    let made = include_bytes!("../../../fuzz/qlab-seeds/mic-cues.bin");
+    std::fs::write(&file, made).unwrap();
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the choices", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    // Its output patch on a device of this computer.
+    let mut patches = s.h.query_all_by_role(Role::ComboBox);
+    let at = patches.next().unwrap().rect().center();
+    drop(patches);
+    s.click_at(at, NONE);
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.click(words::QLAB_CREATE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.until("the notes", |s| {
+        s.shows(&words::qlab_notes_title("mics.qlab5"))
+    });
+    let told = s.drawn_words();
+    assert!(
+        told.iter()
+            .any(|(text, ..)| text.contains("input channels")),
+        "{told:?}"
+    );
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+
+    let ws = s.store().workspace().clone();
+    let ids = list_cues(&s);
+    let reads: Vec<_> = ids.iter().map(|id| mic(&s, *id)).collect();
+    let patches: Vec<_> = ws.input_patches.iter().map(|p| Some(p.id)).collect();
+    assert_eq!(reads[0], (patches[0], 2, 3));
+    assert_eq!(reads[1].0, patches[1]);
+    assert_eq!(reads[2].0, None, "a patch the workspace does not have");
+    let levels = ws.find_cue(ids[0]).unwrap().kind.levels().unwrap();
+    assert!((levels.master_db + 6.02).abs() < 0.01);
+
+    let first = ids[0];
+    s.advance(1.0);
+    assert_eq!(problem_words(&s, first), Vec::<String>::new());
+    select_row(&mut s, first);
+    tab(&mut s, "I/O");
+    s.until("the I/O tab shows it", |s| {
+        shown_in(s, strings::MIC_CHANNELS) == "2" && shown_in(s, strings::MIC_FROM) == "3"
+    });
+    assert_eq!(
+        shown_in(&s, strings::MIC_INPUT),
+        strings::mic_patch_item("Desk", "Desk Interface")
+    );
 }
 
 // Timecode in (TRG-04, CUE-09; QLab 5 manual pp. 129, 134, 167): the cue list's Timecode tab, a
@@ -4979,8 +5077,11 @@ fn set_a_timecode_trigger_on_a_cue() {
 
 #[test]
 fn turn_on_sync_for_a_cue_list() {
-    let mut s = Screen::workspace();
+    let mut s = Screen::new();
+    plug_input(&mut s, DESK_IN, 2);
     s.plug(TC_IN, false);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
     list_timecode_tab(&mut s);
     assert!(!checked(&s, tc::SYNC));
     let at = s.h.get_by_role_and_label(Role::CheckBox, tc::SYNC).rect();
@@ -4995,7 +5096,7 @@ fn turn_on_sync_for_a_cue_list() {
     assert_eq!(shown_in(&s, tc::SOURCE), TC_IN);
     s.until("the line says it waits", |s| s.shows(tc::NOT_SYNCED));
 
-    // LTC reads an input patch: the MIDI input is not offered, and the MIDI choice is kept.
+    // LTC reads an input patch, chosen there: the MIDI input is not offered, and the MIDI choice is kept.
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Ltc)]);
     assert_eq!(list_timecode(&s).kind, TimecodeKind::Ltc);
     let at = s.h.get_by_role_and_label(Role::ComboBox, tc::SOURCE).rect();
@@ -5003,6 +5104,11 @@ fn turn_on_sync_for_a_cue_list() {
     assert!(s.h.query_by_role_and_label(Role::Button, TC_IN).is_none());
     s.click_at(at.center(), NONE);
     s.settle();
+    let desk = strings::mic_patch_item(DESK_IN, DESK_IN);
+    choose_in(&mut s, tc::SOURCE, &[&desk]);
+    let patch = s.store().workspace().input_patches[0].id;
+    assert_eq!(list_timecode(&s).input_patch, Some(patch));
+    assert_eq!(shown_in(&s, tc::SOURCE), desk);
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Mtc)]);
     assert_eq!(list_timecode(&s).midi_device.as_deref(), Some(TC_IN));
 
@@ -5011,8 +5117,12 @@ fn turn_on_sync_for_a_cue_list() {
     assert_eq!(list_timecode(&s).midi_device, None);
     assert!(s.shows(tc::NO_SOURCE));
 
+    // Each format is offered, the video-speed ones too.
+    for format in TimecodeFormat::ALL.into_iter().rev() {
+        choose_in(&mut s, tc::FORMAT, &[tc::format(format)]);
+        assert_eq!(list_timecode(&s).format, format);
+    }
     choose_in(&mut s, tc::FORMAT, &[tc::format(TimecodeFormat::Fps25)]);
-    assert_eq!(list_timecode(&s).format, TimecodeFormat::Fps25);
     choose_in(&mut s, tc::ON_STOP, &[tc::on_stop(TimecodeStop::Stop)]);
     assert_eq!(list_timecode(&s).on_stop, TimecodeStop::Stop);
 
@@ -6933,6 +7043,102 @@ fn switch_and_organise_carts_and_lists() {
     assert!(delete.accesskit_node().is_disabled());
 }
 
+/// A cart is renamed and opened in a window of its own from its menu in the sidebar: that window
+/// has the tiles, no GO area, and a selection of its own. A Start, a Fade and a Stop cue in the
+/// list are aimed at a cue of the cart by its number, and act on it with the list on screen.
+#[test]
+fn a_cart_is_renamed_and_opened_from_its_menu_and_a_lists_cues_are_aimed_into_it() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bed", 30.0, 1, 1);
+    drop_sound(&mut s, "sting", 30.0, 1, 2);
+    let bed = tile_cue(&s, 1, 1).unwrap().id;
+    s.edit(Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: bed,
+            number: Some("77".into()),
+        }],
+    });
+    let menu = |s: &mut Screen, name: &str, path: &[&str]| {
+        let at = s.h.get_by_role_and_label(Role::ListItem, name).rect();
+        s.right_click_at(at.center());
+        s.choose_in_menu(path);
+    };
+    menu(&mut s, "Cue Cart", &[strings::ROW_EDIT, strings::RENAME]);
+    type_in(&mut s, strings::LIST_NAME, "Spots");
+    s.until("the new name", |s| {
+        s.store().workspace().cue_lists[1].name == "Spots"
+    });
+    assert!(
+        s.h.query_by_role_and_label(Role::ListItem, "Spots")
+            .is_some()
+    );
+
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    let previews = all_at(&s, strings::PREVIEW).len();
+    menu(&mut s, "Spots", &[strings::OPEN_IN_WINDOW]);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+    let sting = tile_title(&s, 1, 2);
+    let tiles = all_at(&s, &strings::start_tile(&sting));
+    assert_eq!(tiles.len(), 2, "its tiles are in both windows");
+    assert_eq!(all_at(&s, strings::PREVIEW).len(), previews, "no GO area");
+    let rows = all_at(&s, &sting);
+    s.click_at(rows.last().unwrap().center(), NONE);
+    s.settle();
+    let there = s.window().list_windows[0].selection();
+    let id = tile_cue(&s, 1, 2).unwrap().id;
+    assert!(there.contains(id) && !there.contains(bed));
+    assert_eq!(s.selected(), [tile_title(&s, 1, 1)], "its own selection");
+    let key = key_of(&s);
+    s.h.state_mut()
+        .window_mut(key)
+        .unwrap()
+        .list_windows
+        .clear();
+    s.settle();
+
+    let main = first_list_name(&s);
+    pick_list(&mut s, &main);
+    assert!(!shown_is_cart(&s));
+    let mut aimed = Vec::new();
+    for kind in ["start", "fade", "stop"] {
+        s.menu(strings::menu::CUES, &strings::menu::new_cue(kind));
+        s.until("the cue", |s| s.row_names().len() == aimed.len() + 1);
+        s.settle();
+        let cue = s.window().selection.one().unwrap();
+        type_in(&mut s, strings::TARGET, "77");
+        assert_eq!(
+            s.store().cue(cue).unwrap().kind.target(),
+            Some(bed),
+            "{kind}"
+        );
+        aimed.push(cue);
+    }
+    let [start, fade, stop] = aimed[..] else {
+        panic!("{aimed:?}")
+    };
+    let kind = openlab_app::cues::change(s.store().cue(fade).unwrap(), |kind| {
+        if let CueKind::Fade { levels, .. } = kind {
+            levels.master_db = Some(-20.0);
+        }
+    });
+    s.edit(kind.unwrap());
+    let go = |s: &mut Screen, cue| {
+        select_row(s, cue);
+        s.key(NONE, Key::Space);
+        s.advance(0.5);
+        s.store().state(bed).state
+    };
+    assert_eq!(go(&mut s, start), WireCueState::Running);
+    assert_eq!(go(&mut s, fade), WireCueState::Fading);
+    go(&mut s, stop);
+    play_until(&mut s, "the Stop cue stopped it", |s| {
+        s.store().state(bed).state == WireCueState::Idle
+    });
+    assert!(!shown_is_cart(&s));
+}
+
 #[test]
 fn tile_size_scrolling_and_narrow_window() {
     let mut s = workspace_at(eframe::egui::vec2(800.0, 828.0));
@@ -7063,6 +7269,69 @@ fn playing_and_looping_cues_in_a_cart() {
     s.advance(5.0);
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
     assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
+}
+
+/// A tile takes its second colour once its cue was started, and Stop, which stops the chosen one
+/// alone, leaves it that; Reset All stops what plays and gives every tile its first colour back.
+#[test]
+fn a_tile_shows_its_second_colour_once_started_until_reset_all() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bed", 30.0, 1, 1);
+    drop_sound(&mut s, "sting", 30.0, 1, 2);
+    let bed = tile_cue(&s, 1, 1).unwrap().id;
+    for property in [
+        CueProperty::Color {
+            value: CueColor::Red,
+        },
+        CueProperty::SecondColor {
+            value: CueColor::Green,
+        },
+    ] {
+        s.edit(Command::SetCueProperty { id: bed, property });
+    }
+    // What the tile is filled with, over its own ground: red or green.
+    let filled = |s: &Screen| {
+        let at = tile(s, 1, 1);
+        let shapes = s.h.output().shapes.iter();
+        let fills: Vec<_> = shapes
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if at.expand(1.0).contains_rect(r.rect)
+                        && r.rect.height() > at.height() * 0.8 =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect();
+        let red = fills.iter().any(|f| f.r() > f.g().saturating_add(20));
+        let green = fills.iter().any(|f| f.g() > f.r().saturating_add(20));
+        assert!(red != green, "{fills:?}");
+        if red { CueColor::Red } else { CueColor::Green }
+    };
+    assert_eq!(filled(&s), CueColor::Red, "not started yet");
+    start_tile(&mut s, 1, 1);
+    start_tile(&mut s, 1, 2);
+    s.advance(0.5);
+    assert_eq!(filled(&s), CueColor::Green);
+
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::S);
+    play_until(&mut s, "Stop stops the chosen tile", |s| {
+        tile_state(s, 1, 1) == WireCueState::Idle
+    });
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    assert_eq!(filled(&s), CueColor::Green, "it was started");
+
+    start_tile(&mut s, 1, 1);
+    s.advance(0.5);
+    s.click(strings::action(openlab_app::ui::actions::Action::ResetAll));
+    play_until(&mut s, "Reset All stops both", |s| {
+        [1, 2].map(|column| tile_state(s, 1, column)) == [WireCueState::Idle; 2]
+    });
+    s.settle();
+    assert_eq!(filled(&s), CueColor::Red);
 }
 
 #[test]
@@ -10198,6 +10467,460 @@ fn a_dragged_cue_type_is_dropped_nowhere() {
     assert_eq!(kinds_shown(&s), [("wait", 0)]);
 }
 
+const ALT: Modifiers = Modifiers::ALT;
+
+fn carry(s: &mut Screen, from: egui::Pos2, to: egui::Pos2, held: bool) {
+    s.carry(from, to, if held { ALT } else { NONE });
+}
+
+fn let_go(s: &mut Screen, at: egui::Pos2, held: bool) {
+    s.let_go(at, if held { ALT } else { NONE });
+}
+
+fn alt_drag(s: &mut Screen, from: egui::Pos2, to: egui::Pos2) {
+    carry(s, from, to, true);
+    let_go(s, to, true);
+}
+
+/// Alt goes down or comes up while the button is held.
+fn alt(s: &mut Screen, held: bool) {
+    s.hold_keys(if held { ALT } else { NONE });
+}
+
+fn copy_badge(s: &Screen) -> bool {
+    s.h.output().platform_output.cursor_icon == egui::CursorIcon::Copy
+}
+
+/// The names of the rows with their depths, top to bottom.
+fn names_shown(s: &Screen) -> Vec<(String, u16)> {
+    let rows = s.window().rows.all().iter();
+    rows.map(|r| (s.store().cue(r.cue).unwrap().name.clone(), r.depth))
+        .collect()
+}
+
+fn named(want: &[(&str, u16)]) -> Vec<(String, u16)> {
+    want.iter().map(|(n, d)| ((*n).to_owned(), *d)).collect()
+}
+
+fn numbered(n: usize) -> String {
+    format!("{n} \u{b7} cue {n}")
+}
+
+/// Picks up what is at `from` with Alt held and holds it near the list's lower edge, over the last
+/// rows in view, until the list has scrolled to its end.
+fn carry_to_the_end(s: &mut Screen, from: egui::Pos2) {
+    let lowest = s.window().rows.all().iter().rev();
+    let lowest = lowest
+        .filter_map(|r| {
+            let cue = s.store().cue(r.cue).unwrap();
+            s.row_drawn(&openlab_app::cues::title(s.store(), cue))
+        })
+        .next()
+        .expect("a row in view");
+    carry(s, from, lowest.center_top(), true);
+    let (mut edge, scrolled) = (lowest.center_top(), s.window().scrolled);
+    while s.window().scrolled == scrolled {
+        edge.y -= 8.0;
+        assert!(edge.y > from.y, "the list scrolls near its edge");
+        for _ in 0..5 {
+            s.point(edge);
+        }
+    }
+    let mut was = -1.0;
+    while s.window().scrolled > was {
+        was = s.window().scrolled;
+        for _ in 0..20 {
+            s.point(edge);
+        }
+    }
+}
+
+/// Just above the lower edge of a row, and just below its upper one.
+fn below(s: &Screen, title: &str) -> egui::Pos2 {
+    s.row(title).center_bottom() - egui::vec2(0.0, 2.0)
+}
+
+fn above(s: &Screen, title: &str) -> egui::Pos2 {
+    s.row(title).center_top() + egui::vec2(0.0, 2.0)
+}
+
+/// C1: a playing cue dropped with Alt held stays and plays on; its copy, idle and with no number,
+/// is where it was let go and is chosen. One undo takes it out, and it is saved with the show.
+#[test]
+fn option_drop_leaves_a_copy() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0; 5]);
+    s.click_at(s.row(&numbered(2)).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    let second = cue_id(2);
+    s.until("cue 2 plays", |s| {
+        s.store().state(second).state == WireCueState::Running
+    });
+    s.click_at(s.row(&numbered(2)).center(), NONE);
+    s.settle();
+    s.clipboard = "kept".into();
+    let to = below(&s, &numbered(4));
+    let from = s.row(&numbered(2)).center();
+    carry(&mut s, from, to, true);
+    assert!(copy_badge(&s));
+    let_go(&mut s, to, true);
+    s.until("the copy", |s| s.window().rows.all().len() == 6);
+    s.settle();
+    let made = s.window().rows.all()[4].cue;
+    let with_copy = named(&[
+        ("cue 1", 0),
+        ("cue 2", 0),
+        ("cue 3", 0),
+        ("cue 4", 0),
+        ("cue 2", 0),
+        ("cue 5", 0),
+    ]);
+    assert_eq!(names_shown(&s), with_copy);
+    assert_eq!(s.store().cue(made).unwrap().number, None);
+    assert_eq!(s.window().selection.one(), Some(made), "the copy is chosen");
+    assert_eq!(s.store().state(made).state, WireCueState::Idle);
+    assert_eq!(s.store().state(second).state, WireCueState::Running);
+    assert_eq!(s.clipboard, "kept");
+    assert!(!copy_badge(&s));
+
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| s.window().rows.all().len() == 5);
+    assert_eq!(s.store().state(second).state, WireCueState::Running);
+    s.key(CTRL | SHIFT, Key::Z);
+    s.until("redone", |s| names_shown(s) == with_copy);
+
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    let file = s.dir.path().join("copied.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::O);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    assert_eq!(names_shown(&s), with_copy);
+}
+
+/// C2: the key as the button comes up decides, whatever it was before; over a Target cell it turns
+/// the target into a copy between the rows.
+#[test]
+fn the_key_decides_at_the_drop() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    // Alt pressed on the way and let go again: a move.
+    let (from, to) = (s.row(&numbered(1)).center(), below(&s, &numbered(3)));
+    carry(&mut s, from, to, false);
+    assert!(!copy_badge(&s));
+    alt(&mut s, true);
+    s.frame();
+    assert!(copy_badge(&s), "the badge comes with the key");
+    alt(&mut s, false);
+    s.frame();
+    assert!(!copy_badge(&s), "and goes with it");
+    let_go(&mut s, to, false);
+    let moved = named(&[("cue 2", 0), ("cue 3", 0), ("cue 1", 0)]);
+    assert_eq!(names_shown(&s), moved);
+    // Held from the start: a copy.
+    let (from, to) = (s.row(&numbered(2)).center(), below(&s, &numbered(3)));
+    alt_drag(&mut s, from, to);
+    let copied = named(&[("cue 2", 0), ("cue 3", 0), ("cue 2", 0), ("cue 1", 0)]);
+    s.until("the copy", |s| names_shown(s) == copied);
+
+    // A Stop cue over a Target cell: a target without the key, a copy with it.
+    let list = s.window().list;
+    let mut stop = common::cue(9, CueKind::Memo);
+    stop.kind = CueKind::Stop { target: None };
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index: 4,
+        },
+        cue: stop,
+        auto_number: false,
+    });
+    let row = |s: &Screen| s.row("cue 9").center();
+    let onto = s.cell(&numbered(3), Field::Target);
+    let aimed = |s: &Screen| s.store().cue(cue_id(9)).unwrap().kind.target();
+    let (from, before) = (row(&s), names_shown(&s));
+    carry(&mut s, from, onto, true);
+    let_go(&mut s, onto, true);
+    s.until("the copy", |s| names_shown(s).len() == before.len() + 1);
+    assert_eq!(aimed(&s), None, "no target was set");
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| names_shown(s) == before);
+    let from = row(&s);
+    carry(&mut s, from, onto, false);
+    let_go(&mut s, onto, false);
+    s.until("the target", |s| aimed(s) == Some(cue_id(3)));
+    assert_eq!(names_shown(&s), before, "nothing moved or was copied");
+}
+
+/// C3: a sound, a Fade of it and a group, dragged past the lower edge so that the list scrolls, are
+/// copied together in list order; the copied Fade acts on the copied sound. Copied alone, a Fade
+/// keeps its target.
+#[test]
+fn a_group_and_what_acts_on_it() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 60]);
+    let list = s.window().list;
+    let add = |s: &mut Screen, n: u128, kind, parent, index| {
+        s.edit(Command::AddCue {
+            at: openlab_core::Position {
+                list,
+                parent,
+                index,
+            },
+            cue: common::cue(n, kind),
+            auto_number: false,
+        });
+    };
+    let file = s.dir.path().join("tone.wav");
+    wav(&file, 5.0);
+    s.drop_files(&[file]);
+    s.until("the sound", |s| s.window().rows.all().len() == 61);
+    let made = &s.store().list(list).unwrap().cues;
+    let made = made
+        .iter()
+        .find(|c| matches!(c.kind, CueKind::Audio { .. }));
+    let sound = made.unwrap().id;
+    let to = |parent, index| openlab_core::Position {
+        list,
+        parent,
+        index,
+    };
+    s.edit(Command::ReparentCue {
+        id: sound,
+        to: to(None, 30),
+    });
+    let workspace = s.store().workspace().clone();
+    let mut fade = openlab_app::cues::new_cue("fade", &workspace, None).unwrap();
+    fade.name = "down".into();
+    let fade_id = fade.id;
+    s.edit(Command::AddCue {
+        at: to(None, 31),
+        cue: fade,
+        auto_number: false,
+    });
+    s.edit(Command::SetCueProperty {
+        id: fade_id,
+        property: CueProperty::Target { value: Some(sound) },
+    });
+    let mut group = openlab_app::cues::new_cue("group", &workspace, None).unwrap();
+    group.name = "act".into();
+    let group_id = group.id;
+    s.edit(Command::AddCue {
+        at: to(None, 32),
+        cue: group,
+        auto_number: false,
+    });
+    add(&mut s, 100, CueKind::Memo, Some(group_id), 0);
+    add(&mut s, 101, CueKind::Memo, Some(group_id), 1);
+    s.until("the children", |s| s.store().cue(cue_id(101)).is_some());
+
+    let middle = s.row(&numbered(1)).center();
+    while s.row_drawn("act").is_none() {
+        s.point(middle);
+        wheel_down(&mut s, middle, 200.0);
+    }
+    let title = title_at(&s, 30);
+    let sound_row = s.row(&title).center();
+    s.click_at(sound_row, NONE);
+    s.click_at(s.row("down").center(), CTRL);
+    s.click_at(s.row("act").center(), CTRL);
+    s.settle();
+    assert_eq!(s.selected().len(), 3);
+
+    carry_to_the_end(&mut s, sound_row);
+    let end = below(&s, &numbered(60));
+    for _ in 0..3 {
+        s.point(end);
+    }
+    let_go(&mut s, end, true);
+    s.until("the copies", |s| {
+        s.store().list(list).unwrap().cues.len() == 66
+    });
+    let cues = &s.store().list(list).unwrap().cues;
+    let made: Vec<_> = cues[63..].to_vec();
+    let names: Vec<&str> = cues.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(made[1].name, "down", "{names:?}");
+    assert_eq!(made[2].name, "act");
+    assert_eq!(made[2].children().len(), 2);
+    assert_eq!(made[1].kind.target(), Some(made[0].id));
+    let kept = |s: &Screen| s.store().cue(fade_id).unwrap().kind.target();
+    assert_eq!(kept(&s), Some(sound));
+    let chosen = s.window().selection.in_order(s.store());
+    assert_eq!(chosen, [made[0].id, made[1].id, made[2].id]);
+
+    // The Fade alone, copied again: still of the first sound.
+    s.edit(Command::SetCueProperty {
+        id: made[1].id,
+        property: CueProperty::Name {
+            value: "last".into(),
+        },
+    });
+    let (from, to) = (s.row("last").center(), below(&s, &numbered(60)));
+    s.click_at(from, NONE);
+    s.settle();
+    alt_drag(&mut s, from, to);
+    s.until("the lone copy", |s| {
+        s.store().list(list).unwrap().cues.len() == 67
+    });
+    let cues = &s.store().list(list).unwrap().cues;
+    let lone = &cues[63];
+    assert_eq!(lone.name, "last");
+    assert_ne!(lone.id, made[1].id);
+    assert_eq!(lone.kind.target(), Some(made[0].id));
+}
+
+/// C4: a copy goes in between the children of an open group, last in a closed one, and a group's
+/// copy into that group, as it was.
+#[test]
+fn into_a_group() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let list = s.window().list;
+    let workspace = s.store().workspace().clone();
+    for (index, (name, children)) in [("open", [10, 11]), ("shut", [20, 21])]
+        .into_iter()
+        .enumerate()
+    {
+        let mut group = openlab_app::cues::new_cue("group", &workspace, None).unwrap();
+        group.name = name.into();
+        let parent = Some(group.id);
+        let at = |parent, index| openlab_core::Position {
+            list,
+            parent,
+            index,
+        };
+        s.edit(Command::AddCue {
+            at: at(None, index + 1),
+            cue: group,
+            auto_number: false,
+        });
+        for (i, n) in children.into_iter().enumerate() {
+            s.edit(Command::AddCue {
+                at: at(parent, i),
+                cue: common::cue(n, CueKind::Memo),
+                auto_number: false,
+            });
+        }
+    }
+    s.click_at(s.row("shut").center(), NONE);
+    s.settle();
+    if s.row_drawn("cue 20").is_some() {
+        s.key(NONE, Key::ArrowLeft);
+    }
+    assert!(s.row_drawn("cue 20").is_none(), "closed");
+    assert!(s.row_drawn("cue 10").is_some(), "open");
+    let count = |s: &Screen| {
+        let index = s.store().index();
+        index.list_order(list).len()
+    };
+    let children = |s: &Screen, name: &str| -> Vec<String> {
+        let cues = &s.store().list(list).unwrap().cues;
+        let group = cues.iter().find(|c| c.name == name).unwrap();
+        let inside = group.children();
+        inside.iter().map(|c| c.name.clone()).collect()
+    };
+    let one = numbered(1);
+    let (from, to) = (s.row(&one).center(), above(&s, "cue 11"));
+    alt_drag(&mut s, from, to);
+    s.until("between the children", |s| {
+        children(s, "open") == ["cue 10", "cue 1", "cue 11"]
+    });
+    let (from, to) = (s.row(&one).center(), s.row("shut").center());
+    alt_drag(&mut s, from, to);
+    s.until("last in the closed one", |s| {
+        children(s, "shut") == ["cue 20", "cue 21", "cue 1"]
+    });
+    // Into itself: refused as a move, a copy as it was with the key.
+    let before = count(&s);
+    let (from, to) = (s.row("open").center(), above(&s, "cue 11"));
+    s.click_at(from, NONE);
+    s.settle();
+    carry(&mut s, from, to, false);
+    let_go(&mut s, to, false);
+    assert_eq!(count(&s), before);
+    alt_drag(&mut s, from, to);
+    s.until("the group in itself", |s| {
+        children(s, "open") == ["cue 10", "cue 1", "open", "cue 11"]
+    });
+    let cues = &s.store().list(list).unwrap().cues;
+    let inside = cues[1].children()[2].children();
+    let inside: Vec<&str> = inside.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(inside, ["cue 10", "cue 1", "cue 11"]);
+}
+
+/// C5: with Alt held nothing is made on a cart's tile, outside the list, after Esc or in Show
+/// Mode, whether it is on as the drag starts or comes on during it.
+#[test]
+fn refused_places() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let list = s.window().list;
+    let before = s.store().revision();
+    let count = |s: &Screen| s.store().list(list).unwrap().cues.len();
+    let from = s.row(&numbered(1)).center();
+    let to = below(&s, &numbered(2));
+    let outside = button(&s, "memo");
+    carry(&mut s, from, outside, true);
+    assert!(!copy_badge(&s));
+    let_go(&mut s, outside, true);
+    assert_eq!(count(&s), 2, "outside the list");
+    carry(&mut s, from, to, true);
+    s.key(NONE, Key::Escape);
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "Esc");
+    // Somebody deleted it meanwhile.
+    s.add_waits(&[3.0]);
+    let third = s.row(&numbered(3)).center();
+    carry(&mut s, third, to, true);
+    s.edit(Command::RemoveCue { id: cue_id(3) });
+    assert!(!copy_badge(&s));
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "the cue is gone");
+    let revision = s.store().revision();
+    assert_ne!(revision, before);
+    // Show Mode comes on during the drag, then is on as one starts.
+    let key = s.window().key;
+    carry(&mut s, from, to, true);
+    for on in [true, false] {
+        let set = Request::SetShowMode { on };
+        s.h.state_mut().client.request(key, set);
+        s.until("Show Mode", |s| s.store().document.show_mode == on);
+    }
+    s.point(to);
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "Show Mode came on");
+    s.h.state_mut()
+        .client
+        .request(key, Request::SetShowMode { on: true });
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    let from = s.row(&numbered(1)).center();
+    let to = below(&s, &numbered(2));
+    carry(&mut s, from, to, true);
+    assert_eq!(s.window().drag, None);
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "Show Mode");
+    assert_eq!(s.store().revision(), revision, "no edit");
+
+    // A cart's tile, on another one.
+    let mut s = with_cart();
+    memo_at(&mut s, 1, 1);
+    let id = tile_cue(&s, 1, 1).unwrap().id;
+    let revision = s.store().revision();
+    let (from, to) = (tile(&s, 1, 1).center(), tile(&s, 2, 2).center());
+    alt_drag(&mut s, from, to);
+    assert_eq!(tile_of(&s, id), Some(at_tile(1, 1)));
+    assert!(tile_cue(&s, 2, 2).is_none());
+    assert_eq!(s.store().revision(), revision);
+}
+
 /// A type dragged out of the toolbox into the list makes a cue there and leaves the toolbox's
 /// order alone.
 #[test]
@@ -10386,6 +11109,49 @@ fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
     s.settle();
     assert!(!s.shows(follow));
     assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+}
+
+/// A GO while cues are dragged moves the playhead, but the drop is still at the row under the
+/// pointer: the list goes after the playhead only once they are let go.
+#[test]
+fn a_go_during_a_drag_leaves_the_drop_where_it_is_shown() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 60]);
+    let first = s.row(&numbered(1)).center();
+    s.click_at(first, NONE);
+    s.settle();
+    carry_to_the_end(&mut s, first);
+    let end = below(&s, &numbered(60));
+    s.point(end);
+    s.key(NONE, Key::Space);
+    s.until("the playhead moved on", |s| {
+        s.store().playhead(s.window().list) == Some(cue_id(2))
+    });
+    let_go(&mut s, end, false);
+    s.until("the drop", |s| names_shown(s)[0].0 != "cue 1");
+    assert_eq!(names_shown(&s)[59].0, "cue 1");
+}
+
+/// A GO given while the button is down on one of several chosen cues, with no drag: letting go does not
+/// put the standby back on that cue, or the next GO would play it again.
+#[test]
+fn a_go_during_a_click_keeps_the_standby_it_moved_to() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0; 8]);
+    s.click_at(s.row(&numbered(3)).center(), NONE);
+    s.settle();
+    s.click_at(s.row(&numbered(5)).center(), SHIFT);
+    s.settle();
+    let at = s.row(&numbered(4)).center();
+    s.h.event(Event::PointerMoved(at));
+    s.h.drag_at(at);
+    s.frame();
+    s.key(NONE, Key::Space);
+    s.until("the GO moved the standby on", |s| {
+        s.standby() == Some(numbered(6))
+    });
+    let_go(&mut s, at, false);
+    assert_eq!(s.standby(), Some(numbered(6)));
 }
 
 /// A drag scrolls the list only from inside it, near an edge: one begun at the toolbar above it

@@ -135,6 +135,8 @@ pub const MAX_LINES: usize = 10_000;
 /// bounded), killed and reaped on drop: a failed assertion does not leave it running.
 pub struct Engine {
     pub child: Child,
+    /// Its command line's options, to tell engines apart by.
+    options: String,
     lines: mpsc::Receiver<String>,
     pub seen: Vec<String>,
 }
@@ -142,6 +144,8 @@ pub struct Engine {
 impl Engine {
     /// Spawns `command` with stdin and stderr piped.
     pub fn spawn(command: &mut Command) -> Self {
+        let options: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        let options = options.join(" ");
         let mut child = command
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
@@ -158,6 +162,7 @@ impl Engine {
         });
         Self {
             child,
+            options,
             lines,
             seen: Vec::new(),
         }
@@ -217,8 +222,43 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// How it is as a test fails, for the test's output: whether it runs, what its threads do, and
+    /// what it logged last.
+    #[allow(clippy::print_stdout)]
+    fn tell(&mut self) {
+        self.seen.extend(self.lines.try_iter());
+        let state = match self.child.try_wait() {
+            Ok(Some(status)) => format!("ended: {status}"),
+            Ok(None) => format!("runs{}", threads_of(self.child.id())),
+            Err(e) => e.to_string(),
+        };
+        println!("engine {}: {state}", self.options);
+        for line in self.seen.iter().skip(self.seen.len().saturating_sub(12)) {
+            println!("  {line}");
+        }
+    }
+}
+
+/// Each thread of a process with the state the system has it in: one that stands still for a tool's
+/// sake (a sanitizer's) looks otherwise than one that waits. Linux alone tells.
+fn threads_of(process: u32) -> String {
+    let Ok(threads) = fs::read_dir(format!("/proc/{process}/task")) else {
+        return String::new();
+    };
+    let told = threads.filter_map(|thread| {
+        let status = fs::read_to_string(thread.ok()?.path().join("status")).ok()?;
+        let of = |key| status.lines().find_map(|l| l.strip_prefix(key));
+        Some(format!("{} {}", of("Name:")?.trim(), of("State:")?.trim()))
+    });
+    format!(": {}", told.collect::<Vec<_>>().join(", "))
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.tell();
+        }
         // Already reaped after a clean stop: kill then fails harmlessly.
         let _ = self.child.kill();
         let _ = self.child.wait();

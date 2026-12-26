@@ -1047,7 +1047,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         outlineView.registerForDraggedTypes([
             Self.dragType, SidebarViewController.listDragType, CueToolbarView.dragType, .fileURL,
         ])
-        outlineView.setDraggingSourceOperationMask(.move, forLocal: true)
+        outlineView.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         outlineView.target = self
         outlineView.action = #selector(clicked)
         outlineView.doubleAction = #selector(doubleClicked)
@@ -1177,6 +1177,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             if isEditLocked { cancelCellEdit() }
             cartGrid.isLocked = isEditLocked
             guard isEditLocked != oldValue else { return }
+            isCopyEnded = true
             refresh(Set(nodes.keys), columns: ["target"])
         }
     }
@@ -1204,7 +1205,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     var onMove: (([ModelID], ModelID?, Int) -> Void)?
     /// A validated drop on a Target cell: the cues to set, and the cue, cue list or cart they now target.
     var onDropTarget: (([ModelID], ModelID) -> Void)?
-    var dragged: [CueNode] = []
+    /// A validated drop with Option held: copies of the cues go before child `index` of the parent (nil: top
+    /// level).
+    var onCopy: (([ModelID], ModelID?, Int) -> Void)?
+    /// The list's own cues being dragged.
+    var dragged: [CueNode] = [] {
+        didSet { isCopyEnded = false }
+    }
+    /// Editing was locked since the drag began: the drag copies nothing any more, unlocked again or not.
+    private var isCopyEnded = false
     static let dragType = NSPasteboard.PasteboardType("dev.openlab.cue-id")
 
     /// Select Next / Previous: selects the visible row `delta` rows from the last selected one (from
@@ -2083,13 +2092,31 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         /// These cues now target that one; the order is left alone.
         case setTarget([ModelID], ModelID)
         case move([ModelID], ModelID?, Int)
+        /// Copies of these cues go there; they stay.
+        case copy([ModelID], ModelID?, Int)
+    }
+
+    /// Whether the dragged cues are copied, not moved: Option is held, which leaves the copy alone of what
+    /// the drag allows.
+    private static func copies(_ info: NSDraggingInfo) -> Bool {
+        info.draggingSourceOperationMask.intersection([.copy, .move]) == .copy
     }
 
     /// What dropping `dragged` does, or nil to refuse it. Only a drop on a row's Target cell sets a target
     /// (QLab 5, manual p. 94, and 5.0's change log: it makes a target hard to change by accident while
     /// reordering); where no target can be set, or anywhere else on the row, it reorders as ever.
-    func cueDrop(_ dragged: [CueNode], item: Any?, index: Int, inTargetColumn: Bool) -> CueDrop? {
+    /// When they are copied (`copying`) it is never a target, a group may go into itself, and only the cues
+    /// still in the list shown count.
+    func cueDrop(
+        _ dragged: [CueNode], item: Any?, index: Int, inTargetColumn: Bool, copying: Bool = false
+    ) -> CueDrop? {
         guard !isEditLocked, !dragged.isEmpty else { return nil }
+        if copying {
+            let left = dragged.map(\.id).filter { nodes[$0] != nil }
+            guard !isCopyEnded, !showsCart, !left.isEmpty else { return nil }
+            let target = dropTarget(item, index)
+            return .copy(left, target.parent?.id, target.index)
+        }
         if inTargetColumn, index == NSOutlineViewDropOnItemIndex, let node = item as? CueNode,
             let set = CueEditor.targetDrop(dragged.map(\.cue), onto: node.cue)
         {
@@ -2104,6 +2131,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         switch drop {
         case .setTarget(let cues, let target): onDropTarget?(cues, target)
         case .move(let ids, let parent, let at): onMove?(ids, parent, at)
+        case .copy(let ids, let parent, let at): onCopy?(ids, parent, at)
         }
     }
 
@@ -2220,7 +2248,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             refusedDrag = info.draggingSequenceNumber
             return []
         }
-        showTargetOutline(targetOutlineFor(dragged, at: outlineView.convert(info.draggingLocation, from: nil)))
+        let copying = Self.copies(info)
+        let point = outlineView.convert(info.draggingLocation, from: nil)
+        showTargetOutline(copying ? nil : targetOutlineFor(dragged, at: point))
         if !files.isEmpty {
             guard let plan = fileDropPlan(files, item: item, index: index, inTargetColumn: overTargetColumn(info))
             else { return [] }
@@ -2229,12 +2259,17 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             }
             return .copy
         }
-        switch cueDrop(dragged, item: item, index: index, inTargetColumn: overTargetColumn(info)) {
+        switch cueDrop(
+            dragged, item: item, index: index, inTargetColumn: overTargetColumn(info), copying: copying)
+        {
         case nil: return []
         case .setTarget?: return .move  // the row stays highlighted: the drop is on it, not between rows
         case .move(_, let parent, let at)?:
             outlineView.setDropItem(parent.flatMap { nodes[$0] }, dropChildIndex: at)
             return .move
+        case .copy(_, let parent, let at)?:
+            outlineView.setDropItem(parent.flatMap { nodes[$0] }, dropChildIndex: at)
+            return .copy
         }
     }
 
@@ -2262,9 +2297,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             onFileDrop?(plan, Self.skipped(files, plan))
             return true
         }
-        guard let drop = cueDrop(dragged, item: item, index: index, inTargetColumn: overTargetColumn(info)) else {
-            return false
-        }
+        guard
+            let drop = cueDrop(
+                dragged, item: item, index: index, inTargetColumn: overTargetColumn(info), copying: Self.copies(info))
+        else { return false }
         perform(drop)
         return true
     }

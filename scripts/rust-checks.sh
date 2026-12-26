@@ -64,6 +64,16 @@ tests() {
   return "$status"
 }
 
+# The Windows app's flows that play a movie. A name that matches no test would pass unseen.
+movie_flows() {
+  local names=(a_video_cue a_movie_) name list
+  list=$(cargo test --locked -p openlab-app --test flows -- --list --format terse)
+  for name in "${names[@]}"; do
+    grep -q "^$name" <<<"$list" || { echo "no flow is called $name...: see movie_flows in scripts/rust-checks.sh" >&2; return 1; }
+  done
+  tests -p openlab-app --test flows -- "${names[@]}"
+}
+
 first_part() { case "${VIDEO_PART:-1/1}" in 1/*) ;; *) return 1 ;; esac; }
 
 # The openlab-video crate's tests, or with VIDEO_PART=n/of every of-th test of `video_cues` from the n-th
@@ -112,13 +122,13 @@ case "${1:-}" in
     video_tests
     first_part || exit 0
     # The Windows app's tests that need the stage host built just above, beside the engine: CI's `rust` job
-    # has none, so they skip there. On Windows only the flow that plays a movie, which must run; a hosted
-    # macOS VM decodes its movie in hardware that is not reliable, so there it may record a skip.
+    # has none, so they skip there. On Windows only the flows that play a movie, which must run; a hosted
+    # macOS VM decodes a movie in hardware that is not reliable, so there it may record a skip.
     if [ "$(uname)" = Darwin ]; then
       OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test inspector --test settings
-      tests -p openlab-app --test flows a_video_cue
+      movie_flows
     else
-      OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test flows a_video_cue
+      OPENLAB_REQUIRE_STAGE=1 movie_flows
     fi
     ;;
   fuzz-lint)

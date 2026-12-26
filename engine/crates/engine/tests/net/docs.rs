@@ -10,6 +10,7 @@
 use std::thread;
 use std::time::Duration;
 
+use crate::common::HANG as GUARD;
 use crate::show::{config, cue, id, mixer_config, workspace};
 use futures_util::{SinkExt, StreamExt};
 use openlab_audio::Mixer;
@@ -22,8 +23,6 @@ use openlab_engine::control::{Backend, Control, OUTBOUND_CAPACITY, outbound_chan
 use openlab_engine::net::{ServerConfig, WsServer};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
-
-const GUARD: Duration = Duration::from_secs(20);
 
 type Client = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -231,7 +230,8 @@ fn run(f: impl std::future::Future<Output = ()>) {
         .build()
         .unwrap()
         .block_on(async {
-            tokio::time::timeout(Duration::from_secs(120), f)
+            // Several waits, each with the guard to itself.
+            tokio::time::timeout(5 * GUARD, f)
                 .await
                 .expect("hang: the session over the wire did not finish");
         });

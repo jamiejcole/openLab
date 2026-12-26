@@ -130,6 +130,7 @@
 "edit.error.notAPicture" = "A Video cue plays a movie or a still image, not a sound file.";
 "edit.error.notASound" = "An Audio cue plays a sound file, not a movie or an image.";
 "edit.error.replaceBusy" = "The file of a cue that is running, paused or fading cannot be replaced. Stop it first.";
+"edit.error.tooMuchToCopy" = "That is too much to copy at once. Copy fewer cues at a time.";
 "edit.error.refused" = "That change was not made: %@";
 "edit.error.notConnected" = "That change was not made: openLab cannot reach the engine.";
 

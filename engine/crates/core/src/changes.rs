@@ -603,9 +603,19 @@ impl Workspace {
                 Delete::Route { id } => self.routes.retain(|r| r.id != *id),
             }
         }
-        // Where the cues of the container last looked up are, while nothing has moved since.
+        // Where the cues of the container last looked up are, while nothing outside it has moved since.
         let mut near: Option<Container> = None;
+        // Cues put in side by side, as a paste sends them, held back to go in together.
+        let mut run: Option<Run> = None;
+        let mut held = HeldIds::default();
         for upsert in upserts {
+            // Whatever does not go on with the run sees the workspace with the run's cues in.
+            if let Some(run) = &mut run
+                && run.goes_on(upsert, &mut held)
+            {
+                continue;
+            }
+            self.put_in(run.take())?;
             if !matches!(upsert, Upsert::Cue { .. }) {
                 near = None;
             }
@@ -623,25 +633,36 @@ impl Workspace {
                     // New values for a cue that stays where it is, as most edits send, however many
                     // cues they change: nothing is looked for or moved.
                     if let Ok(place) = &place
-                        && let Some(held) = self
+                        && let Some(there) = self
                             .cues_in(place)
                             .and_then(|cues| cues.get_mut(index))
-                            .filter(|held| held.id == cue.id)
+                            .filter(|there| there.id == cue.id)
                     {
                         place.check_depth(cue)?;
-                        *held = (**cue).clone();
+                        *there = (**cue).clone();
+                        held.add(cue);
                         near = Some(place.clone());
                         continue;
                     }
-                    let place = if take_cue(self, cue.id).is_some() {
+                    // A message of one cue looks for it; of more, in the ids, collected once.
+                    let may_be_there = upserts.len() == 1 || held.of(self).contains(&cue.id);
+                    let place = if may_be_there && take_cue(self, cue.id).is_some() {
                         self.find_container(of)?
                     } else {
                         place?
                     };
                     place.check_depth(cue)?;
                     let cues = self.cues_in(&place).ok_or(ApplyChangesError::NoParent)?;
-                    crate::tree::insert_all(cues, index, vec![(**cue).clone()])
-                        .map_err(|_| ApplyChangesError::BadIndex)?;
+                    if index > cues.len() {
+                        return Err(ApplyChangesError::BadIndex);
+                    }
+                    held.add(cue);
+                    near = Some(place.clone());
+                    run = Some(Run {
+                        place,
+                        at: index,
+                        cues: vec![(**cue).clone()],
+                    });
                 }
                 Upsert::CueList {
                     id,
@@ -697,7 +718,15 @@ impl Workspace {
                 }
             }
         }
-        Ok(())
+        self.put_in(run)
+    }
+
+    fn put_in(&mut self, run: Option<Run>) -> Result<(), ApplyChangesError> {
+        let Some(Run { place, at, cues }) = run else {
+            return Ok(());
+        };
+        let into = self.cues_in(&place).ok_or(ApplyChangesError::NoParent)?;
+        crate::tree::insert_all(into, at, cues).map_err(|_| ApplyChangesError::BadIndex)
     }
 
     fn find_container(
@@ -742,6 +771,60 @@ impl Container {
     }
 }
 
+/// New cues that go side by side from `at` on in the container `place`.
+struct Run {
+    place: Container,
+    at: usize,
+    cues: Vec<Cue>,
+}
+
+impl Run {
+    /// Takes the cue of `upsert` if it is new, sound and goes right behind the run's last.
+    fn goes_on(&mut self, upsert: &Upsert, held: &mut HeldIds) -> bool {
+        let Upsert::Cue {
+            list,
+            parent,
+            index,
+            cue,
+        } = upsert
+        else {
+            return false;
+        };
+        let next = self.at.checked_add(self.cues.len());
+        let goes_on = self.place.of == (*list, *parent)
+            && usize::try_from(*index).ok() == next
+            && (held.0.as_ref()).is_some_and(|ids| !ids.contains(&cue.id))
+            && self.place.check_depth(cue).is_ok();
+        if goes_on {
+            held.add(cue);
+            self.cues.push((**cue).clone());
+        }
+        goes_on
+    }
+}
+
+/// The ids of the workspace's cues, collected when first asked for, so that a new cue need not be looked
+/// for in the whole show. Ids are only added: one that is not here is in no cue, one that is here may be.
+#[derive(Default)]
+struct HeldIds(Option<HashSet<CueId>>);
+
+impl HeldIds {
+    fn of(&mut self, workspace: &Workspace) -> &HashSet<CueId> {
+        self.0.get_or_insert_with(|| {
+            let ids: HashSet<_> = workspace.cues().map(|cue| cue.id).collect();
+            crate::tree::looked_at(ids.len());
+            ids
+        })
+    }
+
+    fn add(&mut self, cue: &Cue) {
+        if let Some(ids) = &mut self.0 {
+            let cues = crate::tree::descendants(std::slice::from_ref(cue));
+            ids.extend(cues.map(|cue| cue.id));
+        }
+    }
+}
+
 fn insert_at<T>(items: &mut Vec<T>, index: u64, item: T) -> Result<(), ApplyChangesError> {
     let index = usize::try_from(index).map_err(|_| ApplyChangesError::BadIndex)?;
     if index > items.len() {
@@ -756,4 +839,139 @@ fn take_cue(ws: &mut Workspace, id: CueId) -> Option<Cue> {
     let (parents, index) = path.split()?;
     let cues = crate::tree::container_mut(ws, path.list, parents)?;
     crate::tree::take(cues, index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::command::{Position, blank_cue};
+    use crate::cue::GroupMode;
+    use crate::model::WorkspaceId;
+    use uuid::Uuid;
+
+    const LIST: CueListId = CueListId(Uuid::from_u128(1));
+
+    fn id(n: usize) -> CueId {
+        CueId(Uuid::from_u128(n as u128))
+    }
+
+    fn cue(n: usize) -> Cue {
+        blank_cue(id(n))
+    }
+
+    fn group(n: usize, children: Vec<Cue>) -> Cue {
+        let mode = GroupMode::Timeline;
+        Cue {
+            kind: CueKind::Group { mode, children },
+            ..cue(n)
+        }
+    }
+
+    fn show(cues: Vec<Cue>) -> Workspace {
+        let (patch, network) = (Uuid::from_u128(1), Uuid::from_u128(1));
+        let id = WorkspaceId(Uuid::from_u128(1));
+        let mut ws = Workspace::new_empty(id, LIST, PatchId(patch), NetworkPatchId(network));
+        ws.cue_lists[0].cues = cues;
+        ws
+    }
+
+    /// Cues pasted into the middle of a list, and into a group in it, in a show of as many: a copy that
+    /// follows looks at and moves a few times as many cues as there are, not their number squared.
+    #[test]
+    fn a_copy_follows_a_paste_of_many_cues_in_proportion_to_them() {
+        let work = |n: usize, parent: Option<CueId>| {
+            let inside = (n + 1..=n + n / 2).map(cue).collect();
+            let mut cues: Vec<_> = (1..=n / 2).map(cue).collect();
+            cues.insert(n / 4, group(n, inside));
+            let mut ws = show(cues);
+            let mut copy = ws.clone();
+            let paste = Command::Paste {
+                at: Position {
+                    list: LIST,
+                    parent,
+                    index: 5,
+                },
+                cues: (2 * n..3 * n).map(cue).collect(),
+            };
+            let footprint = paste.footprint();
+            ws.apply(paste).unwrap();
+            let (upserts, deletes) = model_changes(&ws, &footprint);
+            assert_eq!(upserts.len(), n);
+            crate::tree::LOOKED_AT.set(0);
+            copy.apply_changes(&upserts, &deletes).unwrap();
+            assert_eq!(copy, ws);
+            crate::tree::LOOKED_AT.get()
+        };
+        for (n, in_group) in [(200, false), (800, false), (200, true), (800, true)] {
+            let looked_at = work(n, in_group.then(|| id(n)));
+            assert!(looked_at <= 6 * n, "{n} cues: {looked_at} looked at");
+        }
+    }
+
+    /// Whatever comes together does what it does one after the other, in a refused message too: cues side
+    /// by side, one that is there already (in the list, in a group, among the new ones, inside a new
+    /// group), one too deep, one past the end or in no group.
+    #[test]
+    fn cues_put_in_together_end_up_as_one_after_the_other() {
+        let put = |parent: Option<usize>, index, cue| Upsert::Cue {
+            list: LIST,
+            parent: parent.map(id),
+            index,
+            cue: Box::new(cue),
+        };
+        let was = show(vec![cue(1), group(2, vec![cue(3), cue(4)]), cue(5)]);
+        let deep =
+            (0..crate::MAX_GROUP_DEPTH).fold(cue(30), |inside, n| group(31 + n, vec![inside]));
+        let grid = |upserts: Vec<Upsert>, right| {
+            let mut together = was.clone();
+            let mut apart = was.clone();
+            let went = together.apply_changes(&upserts, &[]);
+            let one_by_one = upserts
+                .iter()
+                .try_for_each(|upsert| apart.apply_changes(std::slice::from_ref(upsert), &[]));
+            assert_eq!((went, one_by_one), (right, right));
+            assert_eq!(together, apart);
+        };
+        let new = || vec![put(None, 1, cue(10)), put(None, 2, cue(11))];
+        let and = |more: Vec<Upsert>| [new(), more].concat();
+        grid(and(vec![put(None, 3, cue(12))]), Ok(()));
+        grid(
+            and(vec![put(None, 3, cue(5)), put(None, 4, cue(1))]),
+            Ok(()),
+        );
+        grid(
+            and(vec![put(None, 3, cue(3)), put(None, 4, cue(12))]),
+            Ok(()),
+        );
+        grid(and(vec![put(None, 3, cue(10))]), Ok(()));
+        grid(
+            and(vec![put(None, 2, cue(12)), put(None, 1, cue(13))]),
+            Ok(()),
+        );
+        let inside = vec![put(Some(2), 1, cue(12)), put(Some(2), 2, cue(13))];
+        grid(and(inside), Ok(()));
+        // A group that is new, one that is given other cues, and those cues again elsewhere.
+        let filled = put(None, 3, group(20, vec![cue(21)]));
+        grid(and(vec![filled.clone(), put(None, 4, cue(21))]), Ok(()));
+        grid(and(vec![filled, put(Some(20), 1, cue(22))]), Ok(()));
+        let given = put(None, 3, group(2, vec![cue(23)]));
+        grid(and(vec![given, put(None, 4, cue(23))]), Ok(()));
+        grid(
+            and(vec![put(None, 3, deep)]),
+            Err(ApplyChangesError::TooDeep),
+        );
+        grid(
+            and(vec![put(None, 9, cue(12))]),
+            Err(ApplyChangesError::BadIndex),
+        );
+        grid(
+            and(vec![put(Some(77), 0, cue(12))]),
+            Err(ApplyChangesError::NoParent),
+        );
+        // The first of its kind in a place that is not there.
+        grid(
+            vec![put(Some(1), 0, cue(12))],
+            Err(ApplyChangesError::NoParent),
+        );
+    }
 }

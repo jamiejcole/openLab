@@ -1239,6 +1239,192 @@ fn a_cue_playing_on_the_host_plays_in_the_remote_window_and_each_selects_alone()
     assert_eq!(pair.laptop.doc().refused, None);
 }
 
+/// How full an output's meter bar in the Levels tab is, from 0 (empty) to 1.
+fn meter(s: &Screen) -> f64 {
+    let bar = s.h.query_all_by_label_contains("Meter, output 1").next();
+    let bar = bar.expect("a meter").accesskit_node();
+    bar.numeric_value().unwrap_or(-1.0)
+}
+
+/// Turns the wheel by `points` with the pointer at `over`.
+fn wheel(s: &mut Screen, over: Pos2, points: f32) {
+    s.point(over);
+    for (dy, phase) in [
+        (points, egui::TouchPhase::Move),
+        (0.0, egui::TouchPhase::End),
+    ] {
+        s.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, dy),
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    s.settle();
+}
+
+/// One cue plays, one loops and one is paused in a long list when Laptop joins → both
+/// windows have the same rows, states, times, meters and waveforms, and go on alike; each scrolls
+/// and selects alone.
+#[test]
+fn a_show_joined_while_it_plays_has_the_same_rows_states_times_meters_and_waveforms() {
+    const SHOWN: [Field; 5] = [
+        Field::Number,
+        Field::Name,
+        Field::PreWait,
+        Field::Duration,
+        Field::PostWait,
+    ];
+    let mut pair = Pair::new();
+    let booth = &mut pair.booth;
+    let folder = booth.dir.path().join("Sound");
+    std::fs::create_dir_all(&folder).unwrap();
+    let files = [("Bed.wav", 60.0), ("Loop.wav", 2.0), ("Held.wav", 60.0)].map(|(name, long)| {
+        let file = folder.join(name);
+        wav(&file, long);
+        file
+    });
+    booth.drop_files(&files);
+    booth.until("the lengths", |s| s.store().durations.len() == 3);
+    let of = |s: &Screen, file: &str| {
+        let cues = &s.store().workspace().cue_lists[0].cues;
+        let named = |c: &&openlab_core::Cue| match &c.kind {
+            CueKind::Audio { media: Some(m), .. } => m.as_str().ends_with(file),
+            _ => false,
+        };
+        cues.iter().find(named).unwrap().clone()
+    };
+    let [bed, looped, held] = ["Bed.wav", "Loop.wav", "Held.wav"].map(|f| of(booth, f));
+    let endless = openlab_app::cues::change(&looped, |kind| {
+        if let CueKind::Audio {
+            last_slice_play_count,
+            ..
+        } = kind
+        {
+            *last_slice_play_count = openlab_core::PlayCount::Endless;
+        }
+    });
+    booth.edit(endless.unwrap());
+    booth.add_waits(&[1.0; 30]);
+    let click = |s: &mut Screen, cue: &openlab_core::Cue| {
+        let title = openlab_app::cues::title(s.store(), cue);
+        let at = s.row(&title).center();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    for cue in [&bed, &looped, &held] {
+        click(booth, cue);
+        booth.key(NONE, Key::Space);
+        booth.advance(0.5);
+    }
+    click(booth, &held);
+    booth.key(NONE, Key::P);
+    booth.advance(3.0);
+    let state = |s: &Screen, cue: &openlab_core::Cue| s.store().state(cue.id).state;
+    let states = [
+        WireCueState::Running,
+        WireCueState::Running,
+        WireCueState::Paused,
+    ];
+    let all = |s: &Screen| [&bed, &looped, &held].map(|c| state(s, c));
+    assert_eq!(all(booth), states);
+    booth.h.set_size(egui::vec2(1100.0, 760.0));
+    booth.settle();
+    let first = booth.row_names()[0].clone();
+    let over = booth.row(&first).center();
+    wheel(booth, over, -30.0);
+    assert_ne!(booth.row_drawn(&first).map(|r| r.center()), Some(over));
+
+    let mut pair = pair.join(false, false);
+    pair.laptop.h.set_size(egui::vec2(1100.0, 760.0));
+    pair.laptop.settle();
+    pair.until("the same states", |b, l| {
+        all(b) == states && all(l) == states
+    });
+    assert_eq!(pair.laptop.row_names(), pair.booth.row_names());
+    let titles = [&bed, &looped, &held].map(|c| openlab_app::cues::title(pair.booth.store(), c));
+    let row = |s: &Screen, title: &str| SHOWN.map(|field| s.cell_words(title, field));
+    let mut before = Vec::new();
+    for _ in 0..2 {
+        pair.booth.advance(0.7);
+        // Each has the same words in the rows, the times that count among them.
+        pair.until("the same rows", |b, l| {
+            titles.iter().all(|t| row(b, t) == row(l, t))
+        });
+        let now: Vec<_> = titles.iter().map(|t| row(&pair.laptop, t)).collect();
+        if !before.is_empty() {
+            assert_ne!(now[0], before[0], "it counts");
+            assert_ne!(now[1], before[1], "the loop too");
+            assert_eq!(now[2], before[2], "a paused time stands still");
+        }
+        before = now;
+    }
+
+    // The waveform and the meter of the cue that plays, in both.
+    for s in [&mut pair.booth, &mut pair.laptop] {
+        select(s, bed.id);
+        s.click("Timing & Loops");
+    }
+    pair.until("its waves in both", |b, l| waves(b) && waves(l));
+    let drawn = [&pair.booth, &pair.laptop].map(|s| {
+        let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+        wave_columns(s, wave)
+    });
+    assert_eq!(drawn[0], drawn[1], "the same waves");
+    for s in [&mut pair.booth, &mut pair.laptop] {
+        s.click("Levels");
+        s.settle();
+    }
+    let peak = |s: &Screen| {
+        let cues = &s.store().meters.cues;
+        cues.iter()
+            .find(|m| m.cue == bed.id)
+            .and_then(|m| m.peaks.first().copied())
+    };
+    let mut seen = [false, false];
+    for _ in 0..50 {
+        pair.booth.advance(0.1);
+        pair.until("the news", |_, l| peak(l).is_some());
+        for (seen, s) in seen.iter_mut().zip([&pair.booth, &pair.laptop]) {
+            *seen |= meter(s) > 0.3;
+        }
+        if seen == [true, true] {
+            break;
+        }
+    }
+    assert_eq!(seen, [true, true], "the meter moves in both");
+    let (here, there) = (peak(&pair.booth), peak(&pair.laptop));
+    assert!((here.unwrap() - there.unwrap()).abs() < 0.05);
+
+    // Laptop's list is scrolled down and a cue chosen there: Booth's stays as it is.
+    let place = pair.booth.row(&titles[0]);
+    let chosen = pair.booth.selected();
+    let over = pair.laptop.row(&titles[0]).center();
+    for _ in 0..40 {
+        wheel(&mut pair.laptop, over, -30.0);
+    }
+    assert_eq!(pair.laptop.row_drawn(&titles[0]), None, "scrolled away");
+    let names = pair.laptop.row_names();
+    let drawn = |name: &&String| pair.laptop.row_drawn(name).is_some();
+    let last = names.iter().rev().filter(drawn).nth(3).unwrap().clone();
+    let at = pair.laptop.row(&last).center();
+    pair.laptop.click_at(at, NONE);
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert_eq!(pair.laptop.selected(), std::slice::from_ref(&last));
+    assert_eq!(pair.booth.selected(), chosen);
+    assert_eq!(pair.booth.row(&titles[0]), place);
+    // Nor does Booth's move Laptop's.
+    let place = pair.laptop.row(&last);
+    wheel(&mut pair.booth, over, 60.0);
+    assert!(pair.booth.row_drawn(&first).is_some(), "back at the top");
+    pair.laptop.settle();
+    assert_eq!(pair.laptop.row(&last), place);
+    assert_eq!(all(&pair.laptop), states, "it plays on");
+}
+
 #[test]
 fn renaming_space_and_esc_with_view_only_are_refused_with_the_reason_and_a_flag_and_notes_are_taken()
  {
@@ -1688,6 +1874,36 @@ fn a_remote_shows_lists_are_put_in_order_only_with_edit() {
     pair.until("the new order in both", |b, l| {
         order(l) == [second, first] && order(b) == [second, first]
     });
+}
+
+/// C5: a cue of another computer's show dragged with Alt held: with View only it is not picked up,
+/// with Edit its copy is in both.
+#[test]
+fn a_remote_shows_cue_is_copied_by_a_drag_only_with_edit() {
+    let mut pair = Pair::joined(false, false);
+    let count = |s: &Screen| s.store().list(s.window().list).unwrap().cues.len();
+    let before = count(&pair.booth);
+    let from = pair.laptop.row(ONE).center();
+    let to = pair.laptop.row(TWO).center_bottom() - egui::vec2(0.0, 2.0);
+    pair.laptop.carry(from, to, Modifiers::ALT);
+    assert_eq!(pair.laptop.window().drag, None);
+    pair.laptop.let_go(to, Modifiers::ALT);
+    pair.booth.settle();
+    assert_eq!((count(&pair.booth), count(&pair.laptop)), (before, before));
+
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+    let edit = words::of_computer(words::EDIT, "Laptop");
+    let at = pair.booth.by_role(Role::CheckBox, &edit).unwrap();
+    pair.booth.click_at(at, NONE);
+    pair.until("Edit", |_, l| l.doc().edit_refusal().is_none());
+    pair.laptop.carry(from, to, Modifiers::ALT);
+    pair.laptop.let_go(to, Modifiers::ALT);
+    pair.until("the copy in both", |b, l| {
+        count(b) == before + 1 && count(l) == before + 1
+    });
+    let list = pair.booth.window().list;
+    assert_eq!(pair.booth.store().list(list).unwrap().cues[2].name, "cue 1");
 }
 
 /// With the link down the sidebar's pointer on the list GO is on is an outline, as the cue list's.

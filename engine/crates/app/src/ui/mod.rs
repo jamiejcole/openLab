@@ -928,11 +928,14 @@ impl App {
                 return;
             };
             window.note_refusals(&ctx, doc);
-            // A drag or an open menu works on the selected cues, as typing does.
+            // A drag or an open menu works on the selected cues, as typing does. A drag still does in
+            // the frame of its release: a list scrolled then would take the drop to another row.
+            // (A plain click does not: held there, the click would take the standby back from a GO just given.)
             let recording = doing.recording || doing.capture;
+            let dragging = window.drag.is_some() || window.new_drag.is_some();
             let held = typing
                 || recording
-                || ctx.input(|i| i.pointer.any_down())
+                || ctx.input(|i| i.pointer.any_down() || (dragging && i.pointer.any_released()))
                 || egui::Popup::is_any_open(&ctx);
             window.app_busy = held || app_busy;
             if window.sync(doc, held, now) {
