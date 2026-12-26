@@ -32,30 +32,39 @@ pub struct Now {
     pub seen: bool,
 }
 
-/// Decides which presses are held back, each from what the system has at that moment. All it remembers is that a
-/// press was held, so that its key-up is too; the next press starts afresh, so a key-up that got lost (the
-/// lock screen has it) costs nothing.
+/// A key kept down repeats, first after a second at most: a press this soon (ms) after one that was held, with no
+/// key-up between them, is that key still down.
+const REPEATS_WITHIN: u32 = 1100;
+
+/// Decides which presses are held back, each from what the system has at that moment. All it remembers is when a
+/// press was last held, so that its key-up and its repeats are too: Ctrl let go before Esc must not make a panic of
+/// the Esc still down. A key-up that got lost (the lock screen has it) costs no more than that time.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter {
-    tab_held: bool,
-    esc_held: bool,
+    tab_held: Option<u32>,
+    esc_held: Option<u32>,
 }
 
 impl Filter {
-    /// Whether this press (`down`) or key-up is to be held back. `now` is asked only for a press that could be.
-    pub fn holds(&mut self, key: u32, down: bool, now: impl FnOnce() -> Now) -> bool {
+    /// Whether this press (`down`) or key-up is to be held back, `at` this time (ms, which may wrap round). `now` is
+    /// asked only for a press that could be.
+    pub fn holds(&mut self, key: u32, down: bool, at: u32, now: impl FnOnce() -> Now) -> bool {
         let held = match key {
             TAB => &mut self.tab_held,
             ESC => &mut self.esc_held,
             _ => return false,
         };
         if !down {
-            return std::mem::take(held);
+            return held.take().is_some();
+        }
+        if held.is_some_and(|last| at.wrapping_sub(last) < REPEATS_WITHIN) {
+            *held = Some(at);
+            return true;
         }
         let now = now();
         let hold = now.front && switches_away(key, now);
         // A key the system has down is to come up for it, or it would take it for stuck.
-        *held = hold && !now.seen;
+        *held = (hold && !now.seen).then_some(at);
         hold
     }
 }
@@ -113,7 +122,7 @@ mod hook {
 
     thread_local! {
         /// The hook thread's own: the system calls the hook on the thread that put it in.
-        static FILTER: Cell<Filter> = const { Cell::new(Filter { tab_held: false, esc_held: false }) };
+        static FILTER: Cell<Filter> = const { Cell::new(Filter { tab_held: None, esc_held: None }) };
     }
 
     #[derive(Debug, Default)]
@@ -213,7 +222,8 @@ mod hook {
             // SAFETY: with this code `data` points at the key's structure, valid for the call.
             let key = unsafe { *(data.0 as *const KBDLLHOOKSTRUCT) };
             let mut filter = FILTER.get();
-            let holds = filter.holds(key.vkCode, !key.flags.contains(LLKHF_UP), || Now {
+            let down = !key.flags.contains(LLKHF_UP);
+            let holds = filter.holds(key.vkCode, down, key.time, || Now {
                 front: in_front(),
                 alt: key.flags.contains(LLKHF_ALTDOWN),
                 ctrl: is_down(VK_CONTROL),
@@ -276,11 +286,11 @@ mod tests {
     const WIN: Now = Now { win: true, ..NONE };
 
     fn press(filter: &mut Filter, key: u32, now: Now) -> bool {
-        filter.holds(key, true, || now)
+        filter.holds(key, true, 0, || now)
     }
 
     fn up(filter: &mut Filter, key: u32) -> bool {
-        filter.holds(key, false, || panic!("asked of a key-up"))
+        filter.holds(key, false, 0, || panic!("asked of a key-up"))
     }
 
     #[test]
@@ -357,9 +367,30 @@ mod tests {
         for (key, with) in [(ESC, CTRL), (ESC, ALT), (TAB, ALT), (TAB, WIN)] {
             let mut filter = Filter::default();
             assert!(press(&mut filter, key, with));
-            // Its key-up got lost, or its modifier is up already: at once, not after a while.
-            assert!(!press(&mut filter, key, NONE), "{key:#x}");
+            assert!(up(&mut filter, key));
+            assert!(!press(&mut filter, key, NONE), "at once: {key:#x}");
             assert!(!up(&mut filter, key), "{key:#x}");
+        }
+    }
+
+    /// The modifier let go first, the key still down repeats as a plain one: Esc would be a panic.
+    #[test]
+    fn a_held_key_that_repeats_without_its_modifier_stays_held() {
+        for (key, with) in [(ESC, CTRL), (ESC, ALT), (TAB, ALT), (TAB, WIN)] {
+            let mut filter = Filter::default();
+            // The time wraps round on the way.
+            let start = u32::MAX - 700;
+            assert!(filter.holds(key, true, start, || with));
+            for repeat in 0..60 {
+                let at = start.wrapping_add(1000 + 33 * repeat);
+                assert!(filter.holds(key, true, at, || NONE), "{key:#x} {repeat}");
+            }
+            assert!(up(&mut filter, key));
+            assert!(!press(&mut filter, key, NONE), "{key:#x}");
+            // Its key-up lost: held for no longer than a repeat takes.
+            assert!(!up(&mut filter, key));
+            assert!(filter.holds(key, true, 5000, || with));
+            assert!(!filter.holds(key, true, 5000 + REPEATS_WITHIN, || NONE));
         }
     }
 }
