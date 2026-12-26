@@ -14,7 +14,7 @@ use openlab_core::protocol::{
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueContainer, CueId, CueKind, CueProperty, GroupMode,
-    Position, RowSize, Target,
+    Position, RowSize, Target, Workspace,
 };
 
 use super::carry::{self, Cargo};
@@ -233,7 +233,8 @@ fn has_hours(store: &Store, list: openlab_core::CueListId) -> bool {
         .unwrap_or_default();
     while let Some(cue) = stack.pop() {
         stack.extend(cue.children());
-        let resting = resting_shown(cue, store.durations.get(&cue.id)).unwrap_or(0.0);
+        let resting =
+            resting_shown(store.workspace(), cue, store.durations.get(&cue.id)).unwrap_or(0.0);
         if cue.pre_wait.max(cues::post_wait(store, cue)).max(resting) >= HOUR {
             return true;
         }
@@ -854,7 +855,11 @@ fn shown_state(store: &Store, cue: CueId) -> WireCueState {
 /// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
 /// Text cue, a Timecode cue, a Mic cue with no duration, a Video cue showing a still), as the Mac's
 /// (CueListViewController.swift:2524); none for a file not yet read.
-pub(super) fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
+pub(super) fn resting_shown(
+    workspace: &Workspace,
+    cue: &Cue,
+    media: Option<&CueMediaDuration>,
+) -> Option<f64> {
     let still = match cue.kind {
         CueKind::Text { .. } | CueKind::Timecode { .. } | CueKind::Mic { .. } => true,
         CueKind::Video { .. } => media
@@ -862,7 +867,7 @@ pub(super) fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Opti
             .is_some_and(|p| matches!(p, ProbeReport::Still { .. })),
         _ => false,
     };
-    cues::duration(cue, media).or(still.then_some(0.0))
+    cues::duration(workspace, cue, media).or(still.then_some(0.0))
 }
 
 /// The time a Duration cell shows, and how much of the cue is gone.
@@ -873,7 +878,7 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
         #[allow(clippy::cast_possible_truncation)]
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
-    let resting = resting_shown(cue, store.durations.get(&cue.id));
+    let resting = resting_shown(store.workspace(), cue, store.durations.get(&cue.id));
     // Effects that ring on: the cell stands where the cue ended.
     if store.is_ringing(cue.id) {
         return match store.tail_stand(cue.id) {
@@ -929,7 +934,8 @@ fn loaded_stand(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, Opti
     } else {
         p.position.map_or(0.0, |position| position - start)
     };
-    let length = cues::duration(cue, store.durations.get(&cue.id)).filter(|l| *l > 0.0);
+    let length =
+        cues::duration(store.workspace(), cue, store.durations.get(&cue.id)).filter(|l| *l > 0.0);
     (at > 0.0).then(|| (length.map_or(at, |l| at.min(l)), length))
 }
 
@@ -2318,14 +2324,14 @@ mod tests {
             NetworkPatchId(id(4)),
         );
         let made = |kind: &str| crate::cues::new_cue(kind, &workspace, None).unwrap();
-        assert_eq!(resting_shown(&made("text"), None), Some(0.0));
+        assert_eq!(resting_shown(&workspace, &made("text"), None), Some(0.0));
         let mut timecode = made("timecode");
         if let CueKind::Timecode { end_frame, .. } = &mut timecode.kind {
             *end_frame = None;
         }
-        assert_eq!(resting_shown(&timecode, None), Some(0.0));
+        assert_eq!(resting_shown(&workspace, &timecode, None), Some(0.0));
         let video = made("video");
-        assert_eq!(resting_shown(&video, None), None);
+        assert_eq!(resting_shown(&workspace, &video, None), None);
         let read = |picture| CueMediaDuration {
             cue: video.id,
             file: None,
@@ -2342,11 +2348,11 @@ mod tests {
             width: 4,
             height: 4,
         });
-        assert_eq!(resting_shown(&video, Some(&still)), Some(0.0));
+        assert_eq!(resting_shown(&workspace, &video, Some(&still)), Some(0.0));
         assert_eq!(
-            resting_shown(&video, Some(&read(ProbeReport::Missing))),
+            resting_shown(&workspace, &video, Some(&read(ProbeReport::Missing))),
             None
         );
-        assert_eq!(resting_shown(&made("audio"), None), None);
+        assert_eq!(resting_shown(&workspace, &made("audio"), None), None);
     }
 }

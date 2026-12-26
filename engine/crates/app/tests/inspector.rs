@@ -2875,7 +2875,7 @@ fn midi_controller_fade_over_time() {
     // With the fade off one message goes out and the cue has no duration.
     select_first(&mut s);
     press(&mut s, Role::CheckBox, strings::MIDI_FADE);
-    assert!(openlab_app::cues::duration(cue(&s), None).is_none());
+    assert!(openlab_app::cues::duration(s.store().workspace(), cue(&s), None).is_none());
     press(&mut s, Role::Button, strings::MIDI_SEND);
     assert_eq!(messages(&mut s), [vec![0xB0, 7, 0]]);
 }
