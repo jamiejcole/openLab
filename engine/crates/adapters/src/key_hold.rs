@@ -1,112 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The keys that switch away from openLab, held in Show Mode: Alt+Tab, Alt+Esc, Ctrl+Esc and the
-//! Windows key, with all it starts (Windows+Tab), while one of this process's windows is in front.
+//! The keys that switch away from openLab, held in Show Mode while one of this process's windows is in
+//! front: Alt+Tab, Alt+Esc, Ctrl+Esc and Windows+Tab.
 //!
-//! Which keys those are is decided by [`Filter`], which is pure. The rest is Windows': a low-level
+//! Which presses those are is decided by [`Filter`], which is pure. The rest is Windows': a low-level
 //! keyboard hook sees every key on the computer before any program does, so a slow one delays them
 //! all, GO and Esc included, and the system drops one that is too slow without saying so. It
 //! therefore has a thread of its own that does nothing else, and takes no lock, allocates nothing and
-//! writes nothing. Every other key goes on untouched. Task Manager's key (Ctrl+Shift+Esc),
-//! Ctrl+Alt+Del and Alt+F4 are never held, and the hook ends with the process however it ends.
+//! writes nothing. Every other key goes on untouched.
+//!
+//! No modifier is ever held, the Windows key included: the system would not know it is down, and a key
+//! pressed with it would reach openLab as a plain one (Windows+L as the hotkey L, Windows+Space as GO).
+//! So the Windows key still opens Start. Task Manager's key (Ctrl+Shift+Esc), Ctrl+Alt+Del and Alt+F4 are
+//! never held either, and the hook ends with the process however it ends.
 
 /// Virtual-key codes of the keys looked at.
 const TAB: u32 = 0x09;
 const ESC: u32 = 0x1B;
-const LEFT_WIN: u32 = 0x5B;
-const RIGHT_WIN: u32 = 0x5C;
-/// In the order of [`Filter::keys`].
-const LOOKED_AT: [u32; 4] = [TAB, ESC, LEFT_WIN, RIGHT_WIN];
 
-/// A key held down repeats at least this often, in milliseconds: the longest wait before the first
-/// repeat a keyboard can be set to is a second.
-const REPEATS_WITHIN: u32 = 1100;
-
-/// The modifiers down as a key goes down.
+/// What the system has as a key goes down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Mods {
+pub struct Now {
+    /// A window of this process is in front.
+    pub front: bool,
     pub alt: bool,
     pub ctrl: bool,
     pub shift: bool,
+    /// Either Windows key.
+    pub win: bool,
+    /// The key itself is down already: an earlier press of it went on to the system.
+    pub seen: bool,
 }
 
-/// What became of a key's last press, until it comes up.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Press {
-    #[default]
-    Up,
-    /// It went on to the system.
-    Passed,
-    /// It was held back, last at this time in milliseconds.
-    Held(u32),
-}
-
-/// Decides which keys are held back. A key-up is held only when its press was, so that the system never
-/// takes a key for held down, or let go, that is not.
+/// Decides which presses are held back, each from what the system has at that moment. All it remembers is that a
+/// press was held, so that its key-up is too; the next press starts afresh, so a key-up that got lost (the
+/// lock screen has it) costs nothing.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter {
-    keys: [Press; LOOKED_AT.len()],
+    tab_held: bool,
+    esc_held: bool,
 }
 
 impl Filter {
-    /// `down`: whether the key of this code is down as the hook goes in. The system saw that press, so it
-    /// is to see its repeats and its key-up.
-    pub fn new(down: impl Fn(u32) -> bool) -> Self {
-        Self {
-            keys: LOOKED_AT.map(|key| if down(key) { Press::Passed } else { Press::Up }),
-        }
-    }
-
-    /// Whether this is a key any of whose presses can be held. Asked first: nothing else is looked at for
-    /// any other key.
-    pub fn looks_at(key: u32) -> bool {
-        LOOKED_AT.contains(&key)
-    }
-
-    /// Whether this press (`down`) or key-up at `time` (milliseconds) is to be held back. `now`, asked only for
-    /// a press that could be, tells whether the keys are held now (a window of this process in front) and the
-    /// modifiers down.
-    pub fn holds(
-        &mut self,
-        key: u32,
-        down: bool,
-        time: u32,
-        now: impl FnOnce() -> (bool, Mods),
-    ) -> bool {
-        let at = LOOKED_AT.iter().position(|k| *k == key);
-        let Some(press) = at.and_then(|at| self.keys.get_mut(at)) else {
-            return false;
+    /// Whether this press (`down`) or key-up is to be held back. `now` is asked only for a press that could be.
+    pub fn holds(&mut self, key: u32, down: bool, now: impl FnOnce() -> Now) -> bool {
+        let held = match key {
+            TAB => &mut self.tab_held,
+            ESC => &mut self.esc_held,
+            _ => return false,
         };
         if !down {
-            return matches!(std::mem::take(press), Press::Held(_));
+            return std::mem::take(held);
         }
-        let hold = match *press {
-            Press::Passed => false,
-            // The rest of a held press, whatever was let go of since: with Ctrl up first, the Esc of
-            // Ctrl+Esc is no panic. Only for so long, as a key-up can be lost (the lock screen has it),
-            // and an Esc by itself is never to be held.
-            Press::Held(last) if time.wrapping_sub(last) <= REPEATS_WITHIN => true,
-            Press::Held(_) | Press::Up => {
-                let (front, mods) = now();
-                front && switches_away(key, mods)
-            }
-        };
-        *press = if hold {
-            Press::Held(time)
-        } else {
-            Press::Passed
-        };
+        let now = now();
+        let hold = now.front && switches_away(key, now);
+        // A key the system has down is to come up for it, or it would take it for stuck.
+        *held = hold && !now.seen;
         hold
     }
 }
 
 /// Whether the system takes this press to switch programs or to open Start.
-fn switches_away(key: u32, mods: Mods) -> bool {
+fn switches_away(key: u32, now: Now) -> bool {
     match key {
-        TAB => mods.alt,
+        TAB => now.alt || now.win,
         // Not Ctrl+Shift+Esc (Task Manager), and never Esc by itself (panic).
-        ESC => (mods.alt && !mods.ctrl) || (mods.ctrl && !mods.alt && !mods.shift),
-        LEFT_WIN | RIGHT_WIN => true,
+        ESC => (now.alt && !now.ctrl) || (now.ctrl && !now.alt && !now.shift),
         _ => false,
     }
 }
@@ -141,18 +100,20 @@ mod hook {
         GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
         THREAD_PRIORITY_HIGHEST,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_SHIFT};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_RWIN, VK_SHIFT,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION,
         KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_UP, MSG, PM_NOREMOVE, PeekMessageW,
         PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_QUIT,
     };
 
-    use super::{Filter, Mods};
+    use super::{Filter, Now};
 
     thread_local! {
         /// The hook thread's own: the system calls the hook on the thread that put it in.
-        static FILTER: Cell<Filter> = const { Cell::new(Filter { keys: [super::Press::Up; 4] }) };
+        static FILTER: Cell<Filter> = const { Cell::new(Filter { tab_held: false, esc_held: false }) };
     }
 
     #[derive(Debug, Default)]
@@ -208,7 +169,6 @@ mod hook {
         // A computer busy with something else must not make the hook late. Refused, it is the usual priority.
         // SAFETY: the pseudo handle of this thread, which needs no closing.
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
-        FILTER.set(Filter::new(is_down));
         // SAFETY: this program's own module, which stays loaded.
         let module = unsafe { GetModuleHandleW(None) }?;
         // SAFETY: `on_key` has the signature a hook of this kind is called with, is in `module`, and lives as
@@ -224,10 +184,11 @@ mod hook {
         Ok(())
     }
 
-    /// Whether the key is down as the system has it.
-    fn is_down(key: u32) -> bool {
+    /// Whether the key is down as the system has it: before the press the hook is asked about, and without
+    /// any that was held back.
+    fn is_down(key: VIRTUAL_KEY) -> bool {
         // SAFETY: takes a plain number and gives one back.
-        i32::try_from(key).is_ok_and(|key| unsafe { GetAsyncKeyState(key) } < 0)
+        unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
     }
 
     /// Whether the window in front is one of this process.
@@ -246,26 +207,23 @@ mod hook {
     }
 
     /// The hook. What it asks the system for is read at once and waits for no other program; it asks only for a
-    /// press of one of the few keys looked at.
+    /// press of Tab or Esc.
     unsafe extern "system" fn on_key(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 {
             // SAFETY: with this code `data` points at the key's structure, valid for the call.
             let key = unsafe { *(data.0 as *const KBDLLHOOKSTRUCT) };
-            if Filter::looks_at(key.vkCode) {
-                let down = !key.flags.contains(LLKHF_UP);
-                let mut filter = FILTER.get();
-                let holds = filter.holds(key.vkCode, down, key.time, || {
-                    let mods = Mods {
-                        alt: key.flags.contains(LLKHF_ALTDOWN),
-                        ctrl: is_down(u32::from(VK_CONTROL.0)),
-                        shift: is_down(u32::from(VK_SHIFT.0)),
-                    };
-                    (in_front(), mods)
-                });
-                FILTER.set(filter);
-                if holds {
-                    return LRESULT(1);
-                }
+            let mut filter = FILTER.get();
+            let holds = filter.holds(key.vkCode, !key.flags.contains(LLKHF_UP), || Now {
+                front: in_front(),
+                alt: key.flags.contains(LLKHF_ALTDOWN),
+                ctrl: is_down(VK_CONTROL),
+                shift: is_down(VK_SHIFT),
+                win: is_down(VK_LWIN) || is_down(VK_RWIN),
+                seen: u16::try_from(key.vkCode).is_ok_and(|key| is_down(VIRTUAL_KEY(key))),
+            });
+            FILTER.set(filter);
+            if holds {
+                return LRESULT(1);
             }
         }
         // SAFETY: passes on what the system gave; the first argument is ignored.
@@ -299,40 +257,46 @@ mod tests {
     use super::*;
 
     const SPACE: u32 = 0x20;
+    const LETTER_L: u32 = 0x4C;
     const F4: u32 = 0x73;
-    const NONE: Mods = Mods {
+    const LEFT_WIN: u32 = 0x5B;
+    const RIGHT_WIN: u32 = 0x5C;
+    /// Shift, Ctrl and Alt, as a hook is told them: each side has a code of its own.
+    const MODIFIERS: std::ops::RangeInclusive<u32> = 0xA0..=0xA5;
+    const NONE: Now = Now {
+        front: true,
         alt: false,
         ctrl: false,
         shift: false,
+        win: false,
+        seen: false,
     };
-    const ALT: Mods = Mods { alt: true, ..NONE };
-    const CTRL: Mods = Mods { ctrl: true, ..NONE };
+    const ALT: Now = Now { alt: true, ..NONE };
+    const CTRL: Now = Now { ctrl: true, ..NONE };
+    const WIN: Now = Now { win: true, ..NONE };
 
-    fn press(filter: &mut Filter, key: u32, time: u32, mods: Mods) -> bool {
-        filter.holds(key, true, time, || (true, mods))
+    fn press(filter: &mut Filter, key: u32, now: Now) -> bool {
+        filter.holds(key, true, || now)
     }
 
     fn up(filter: &mut Filter, key: u32) -> bool {
-        filter.holds(key, false, 0, || panic!("asked of a key-up"))
+        filter.holds(key, false, || panic!("asked of a key-up"))
     }
 
     #[test]
     fn the_keys_that_switch_away_are_held_and_no_other() {
-        let shift = |mods: Mods| Mods {
-            shift: true,
-            ..mods
-        };
-        let both = Mods { ctrl: true, ..ALT };
-        for (key, mods, held) in [
+        let shift = |now: Now| Now { shift: true, ..now };
+        let both = Now { ctrl: true, ..ALT };
+        for (key, now, held) in [
             (TAB, ALT, true),
             (TAB, shift(ALT), true),
             (TAB, both, true),
+            (TAB, WIN, true),
             (ESC, ALT, true),
             (ESC, CTRL, true),
-            (LEFT_WIN, NONE, true),
-            (RIGHT_WIN, NONE, true),
             // Panic, Task Manager, and what the app's windows do with Tab.
             (ESC, NONE, false),
+            (ESC, WIN, false),
             (ESC, shift(NONE), false),
             (ESC, shift(CTRL), false),
             (ESC, both, false),
@@ -344,44 +308,58 @@ mod tests {
             (F4, ALT, false),
         ] {
             let mut filter = Filter::default();
-            assert_eq!(press(&mut filter, key, 0, mods), held, "{key:#x} {mods:?}");
-            assert_eq!(up(&mut filter, key), held, "its key-up: {key:#x} {mods:?}");
+            assert_eq!(press(&mut filter, key, now), held, "{key:#x} {now:?}");
+            assert_eq!(up(&mut filter, key), held, "its key-up: {key:#x} {now:?}");
+        }
+    }
+
+    /// Held back, the Windows key would be unknown to the system, and Windows+L would reach openLab as the
+    /// hotkey L, Windows+Space as GO.
+    #[test]
+    fn no_modifier_is_held_so_a_key_pressed_with_the_windows_key_is_no_plain_one() {
+        let mut filter = Filter::default();
+        for key in MODIFIERS.chain([LEFT_WIN, RIGHT_WIN]) {
+            for now in [NONE, ALT, CTRL, WIN] {
+                assert!(!press(&mut filter, key, now), "{key:#x} {now:?}");
+                assert!(!up(&mut filter, key), "{key:#x}");
+            }
+        }
+        for key in [LETTER_L, SPACE] {
+            assert!(!press(&mut filter, key, WIN), "the system's own to take");
+            assert!(!up(&mut filter, key));
         }
     }
 
     #[test]
     fn with_another_program_in_front_nothing_is_held() {
+        let behind = |now: Now| Now {
+            front: false,
+            ..now
+        };
         let mut filter = Filter::default();
-        for key in LOOKED_AT {
-            assert!(!filter.holds(key, true, 0, || (false, ALT)));
-            // openLab came to the front meanwhile: the system saw the press, so it sees the rest.
-            assert!(!press(&mut filter, key, 500, ALT));
+        for (key, now) in [(TAB, ALT), (TAB, WIN), (ESC, ALT), (ESC, CTRL)] {
+            assert!(!press(&mut filter, key, behind(now)));
             assert!(!up(&mut filter, key));
-            assert!(press(&mut filter, key, 600, ALT));
         }
     }
 
     #[test]
-    fn a_key_down_as_the_hook_goes_in_is_let_go_as_the_system_expects() {
-        let mut filter = Filter::new(|key| key == LEFT_WIN);
-        assert!(!press(&mut filter, LEFT_WIN, 0, NONE));
-        assert!(!up(&mut filter, LEFT_WIN));
-        assert!(press(&mut filter, LEFT_WIN, 10, NONE));
-        assert!(up(&mut filter, LEFT_WIN));
+    fn a_press_the_system_saw_comes_up_for_it_too() {
+        let mut filter = Filter::default();
+        assert!(!press(&mut filter, TAB, NONE));
+        // Tab still down and repeating as Alt goes down: no switching, but the system has Tab down.
+        assert!(press(&mut filter, TAB, Now { seen: true, ..ALT }));
+        assert!(!up(&mut filter, TAB));
     }
 
     #[test]
-    fn the_rest_of_a_held_ctrl_esc_is_no_panic_but_the_next_esc_is() {
-        let mut filter = Filter::default();
-        assert!(press(&mut filter, ESC, u32::MAX - 100, CTRL));
-        // Ctrl is up, Esc still down and repeating, over the clock's turn.
-        assert!(press(&mut filter, ESC, 400, NONE));
-        assert!(press(&mut filter, ESC, 433, NONE));
-        assert!(up(&mut filter, ESC));
-        assert!(!press(&mut filter, ESC, 440, NONE));
-        assert!(!up(&mut filter, ESC));
-        // Its key-up was lost: a later Esc is a press of its own.
-        assert!(press(&mut filter, ESC, 1000, CTRL));
-        assert!(!press(&mut filter, ESC, 1000 + REPEATS_WITHIN + 1, NONE));
+    fn a_plain_esc_or_tab_passes_whatever_was_held_before_it() {
+        for (key, with) in [(ESC, CTRL), (ESC, ALT), (TAB, ALT), (TAB, WIN)] {
+            let mut filter = Filter::default();
+            assert!(press(&mut filter, key, with));
+            // Its key-up got lost, or its modifier is up already: at once, not after a while.
+            assert!(!press(&mut filter, key, NONE), "{key:#x}");
+            assert!(!up(&mut filter, key), "{key:#x}");
+        }
     }
 }

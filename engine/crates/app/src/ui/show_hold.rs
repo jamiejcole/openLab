@@ -149,7 +149,7 @@ impl App {
 mod tests {
     use super::*;
 
-    /// The macOS app decides the same: `ShowHoldTests`.
+    /// The macOS app decides the same: `AppControllerTests`.
     #[test]
     fn the_keys_and_the_pace_are_held_for_shows_of_this_computer_alone() {
         let show = |show_mode, running| Show {
