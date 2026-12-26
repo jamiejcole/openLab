@@ -307,7 +307,7 @@ extension CueEditor {
     var clipboardCue: Cue? {
         guard let text = pasteboard.string(forType: Self.pasteType), let first = Self.decodeClipboard(text)?.first
         else { return nil }
-        return try? Cue(json: first)
+        return (try? Cue(json: first))?.typed(store.model?.networkMessageTypes ?? [:])
     }
 
     /// Sets the `ticked` properties of `source` on `cues` (those still in the show) as one undo step.
