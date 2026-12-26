@@ -175,8 +175,16 @@ impl CueEngine {
             look.extend(tree.ancestors(cue));
         }
         look.extend(std::mem::take(&mut self.loaded_now));
-        for cue in std::mem::take(&mut self.reported) {
-            look.insert(cue);
+        let mut reported = std::mem::take(&mut self.reported);
+        reported.sort_unstable();
+        reported.dedup();
+        for cue in reported {
+            // Most are no playlist, and have no mark to lose.
+            if self.playlist_marks.contains_key(&cue)
+                || tree.locate(ws, cue).is_some_and(is_playlist)
+            {
+                look.insert(cue);
+            }
             look.extend(tree.ancestors(cue));
         }
         let mut changed = Vec::new();

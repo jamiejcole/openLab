@@ -312,6 +312,11 @@ impl CueEngine {
         if tree.has_duplicates() || self.slots.len() <= list.cues.len() {
             return self.slots.keys().copied().collect();
         }
+        // The same cues either way: a look at each run costs less than one at each cue of the list.
+        if self.slots.len() / 2 <= list.cues.len() {
+            let mine = |cue: &&CueId| tree.list_of(**cue) == Some(list.id);
+            return self.slots.keys().filter(mine).copied().collect();
+        }
         let cues = tree.list_order(list.id).into_iter();
         cues.filter(|c| self.slots.contains_key(c)).collect()
     }
