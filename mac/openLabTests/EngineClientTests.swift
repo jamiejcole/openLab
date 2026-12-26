@@ -747,7 +747,12 @@ final class EngineClientTests: XCTestCase {
     /// app (`--watch-stdin`), never relaunching it; the shows open on its first start only.
     func testTheTestEngineArgumentsNeverRelaunchTheApp() {
         let o = TestEngineOptions(clock: .stepped, appSupport: URL(fileURLWithPath: "/tmp/s"), open: ["/a.openlab"])
-        XCTAssertEqual(o.engineArguments, ["--virtual-device", "stepped", "--app-support", "/tmp/s", "--watch-stdin", "--virtual-clock", "/tmp/s/ahead"])
+        XCTAssertEqual(
+            o.engineArguments,
+            [
+                "--virtual-device", "stepped", "--app-support", "/tmp/s", "--watch-stdin", "--virtual-clock",
+                "/tmp/s/ahead",
+            ])
         XCTAssertEqual(o.openArguments, ["--open", "/a.openlab"])
         XCTAssertFalse((o.engineArguments + o.openArguments).contains("--relaunch-app"))
     }
