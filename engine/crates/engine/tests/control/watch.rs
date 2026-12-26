@@ -29,7 +29,7 @@ use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::watch::{FakeFs, WatchConfig, WatchMode};
 use openlab_engine::control::{ControlConfig, Inbox, ManualClock};
 
-const WAIT: Duration = Duration::from_secs(30);
+use crate::common::HANG as WAIT;
 
 /// A config whose watch runs on `fs`, passes on the test thread.
 fn manual(ws: &Workspace, fs: &FakeFs) -> ControlConfig {

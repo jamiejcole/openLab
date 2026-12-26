@@ -31,8 +31,10 @@ use openlab_engine::control::{
 
 use super::{BLOCK, RATE, mixer_config};
 
-/// How long the driver waits for the device thread or a disk worker before failing the test.
-const WAIT: Duration = Duration::from_secs(30);
+/// How long the driver waits for the device thread or a disk worker before failing the test:
+/// as long as `common::HANG`, which not every user of this file has. Under ThreadSanitizer the
+/// whole test process has stood still for 40 s and more.
+const WAIT: Duration = Duration::from_secs(120);
 /// How long a picture's open may take: Apple's media framework has stalled a good file's open
 /// past 10 s on CI's virtual machines.
 const PICTURE_OPEN_WAIT: Duration = Duration::from_secs(180);
