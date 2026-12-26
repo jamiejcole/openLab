@@ -612,7 +612,7 @@ fn performance_budgets() {
             || times_over(MAX_SCALING, &opened[1], &opened[0])
             || times_over(MAX_SCALING, &renamed[1], &renamed[0])
     };
-    gates.again_while(&mut samples, over, round);
+    gates.again_in_full(&mut samples, over, round);
     let (opened, renamed) = samples;
     gates.judge_time("open", limit, &opened[0]);
     println!("  the last one's read+parse, control, probes, snapshot: {phases:.2?}");
@@ -2124,7 +2124,7 @@ fn two_doc_idle(
     let over = |(one, two): &(&mut Vec<Duration>, &mut Vec<Duration>)| {
         times_over(MAX_IDLE_DOC_SCALING, two, one)
     };
-    gates.again_while(&mut (&mut one, &mut two), over, |(one, two)| {
+    gates.again_in_full(&mut (&mut one, &mut two), over, |(one, two)| {
         let (mut alone, _) = open(one_doc_path);
         alone.run(BLOCK * 8);
         one.push(idle_tick(&mut alone));
@@ -2581,7 +2581,7 @@ fn shared_render(gates: &mut Gates) {
     let over = |(one, two): &(Vec<Duration>, Vec<Duration>)| {
         speed.over(&speeds(two)) || times_over(MAX_RENDER_DOC_SCALING, two, one)
     };
-    gates.again_while(&mut samples, over, round);
+    gates.again_in_full(&mut samples, over, round);
     let (one, two) = samples;
     let what = "two docs, 64 voices at 48 kHz";
     gates.judge(what, speed, &speeds(&two));
@@ -2755,7 +2755,7 @@ fn start_budget(gates: &mut Gates) {
                 || Gate::time(STOP_LIMIT).over_time(stops)
                 || times_over(SCALING, goes, small)
         };
-        gates.again_while(&mut took, over, |took| {
+        gates.again_in_full(&mut took, over, |took| {
             one(small, &mut took[0]);
             one(big, &mut took[1]);
         });
@@ -2814,7 +2814,7 @@ fn whole_show_edit_budget(gates: &mut Gates) {
         let mut both = small.iter().zip(big);
         both.any(|(small, big)| times_over(MAX_SCALING, big, small))
     };
-    gates.again_while(&mut times, over, |times| {
+    gates.again_in_full(&mut times, over, |times| {
         for (show, took) in shows.iter().zip(times) {
             run(show, took);
         }

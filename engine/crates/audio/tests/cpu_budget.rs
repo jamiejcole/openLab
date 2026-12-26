@@ -933,6 +933,20 @@ fn a_round_is_taken_again_while_a_gate_of_it_is_over() {
     assert_eq!(samples.0.len(), 3);
     gates.judge_times("ratio", 2.0, &samples.0, &samples.1);
     gates.finish();
+    // A ratio is not let off by one lucky round (a slow base): all are taken, and the bests judged.
+    let slow = || (vec![ms(40)], vec![ms(10)]);
+    let (mut samples, mut round) = (slow(), 0);
+    let mut gates = Gates::new(100, quick);
+    gates.again_in_full(&mut samples, over, |(a, b)| {
+        round += 1;
+        a.push(ms(40));
+        b.push(ms(if round == 1 { 30 } else { 10 }));
+    });
+    assert_eq!(round, 12);
+    assert!(over(&samples));
+    // Under from the start: none.
+    gates.again_in_full(&mut (vec![ms(10)], vec![ms(10)]), over, |_| round += 1);
+    assert_eq!(round, 12);
     // Never under: the rounds one gate may take, then what is left of the run's.
     let mut gates = Gates::new(20, quick);
     let taken = [0; 3].map(|_| {

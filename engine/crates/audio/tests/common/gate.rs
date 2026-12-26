@@ -221,6 +221,20 @@ impl Gates {
         }
     }
 
+    /// [`Self::again_while`] for gates of which one is a ratio: once over, all the rounds are taken
+    /// before it is judged. A burst of load on the smaller side alone makes a ratio look better than
+    /// the code is, so the first round that brings it under proves nothing; the bests of many do.
+    pub fn again_in_full<S>(
+        &mut self,
+        samples: &mut S,
+        over: impl Fn(&S) -> bool,
+        more: impl FnMut(&mut S),
+    ) {
+        if over(samples) {
+            self.again_while(samples, |_| true, more);
+        }
+    }
+
     /// Prints how `samples` stand against `gate`.
     pub fn judge(&mut self, what: &str, gate: Gate, samples: &[f64]) {
         self.note(gate.line(what, samples));
