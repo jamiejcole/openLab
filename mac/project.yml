@@ -91,6 +91,9 @@ targets:
       # Shared with the Rust test of core's `display_name`.
       - path: ../engine/fixtures/display_name.json
         buildPhase: resources
+      # Shared with the Windows app's test of the list of releases.
+      - path: ../engine/fixtures/updates/cases.json
+        buildPhase: resources
       # The shows the tests open on the real engine (each test opens a copy).
       - path: TestShows
         type: folder

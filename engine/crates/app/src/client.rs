@@ -570,6 +570,15 @@ impl Client {
         self.docs.iter().any(|d| d.detached && !d.is_remote()) || !self.unshown.is_empty()
     }
 
+    /// Whether every show that runs on this computer is known here: the engine has told of its workspaces, and
+    /// none waits for its first state. Until then one may be running unseen.
+    pub(crate) fn knows_its_shows(&self) -> bool {
+        self.is_connected()
+            && !self.is_reattaching()
+            && self.opening.is_empty()
+            && self.awaited.is_empty()
+    }
+
     /// Whether `doc`'s own connection is up, so that a command can reach the engine.
     pub fn is_bound(&self, doc: DocKey) -> bool {
         self.doc(doc)
@@ -2037,6 +2046,31 @@ mod tests {
         run(&mut client, "three", Vec::new());
         assert!(client.unshown.contains(&listed));
         assert!(client.lost.is_empty());
+        client.end(false);
+    }
+
+    /// A show whose first state has not come may be running: until then it is not known that none is.
+    #[test]
+    fn a_show_on_its_way_in_is_not_taken_for_none() {
+        // Its session looks for an engine to start.
+        let _starts = crate::processes::tests::no_starts();
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        assert!(!client.knows_its_shows(), "no engine yet");
+        run(&mut client, "one", Vec::new());
+        assert!(client.knows_its_shows());
+        open_tour(&mut client);
+        assert!(!client.knows_its_shows(), "opened, and not listed yet");
+        let listed: WorkspaceInfo = serde_json::from_value(serde_json::json!({
+            "doc": 7, "workspace_id": uuid::Uuid::from_u128(1), "name": "Tour", "path": null,
+            "dirty": false, "from_template": true
+        }))
+        .unwrap();
+        client.app_message(ServerMessage::Workspaces {
+            workspaces: vec![listed],
+        });
+        assert!(client.awaited.is_empty() && !client.opening.is_empty());
+        assert!(!client.knows_its_shows(), "listed, with no state yet");
         client.end(false);
     }
 }

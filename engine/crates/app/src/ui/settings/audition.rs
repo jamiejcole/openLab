@@ -204,7 +204,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                         && first == at
                     {
                         controls::menu_separator(ui);
-                        ui.add_enabled(false, egui::Button::new(heading));
+                        ui.add_enabled(false, controls::menu_item(heading));
                     }
                     let on = *row == line.now;
                     if controls::menu_choice(ui, on, title.as_str()).clicked() && !on {

@@ -104,14 +104,12 @@ pub enum Press {
         open: bool,
         inside: bool,
     },
-    /// The playhead to the next or previous run of cues.
-    Sequence {
-        next: bool,
-    },
     /// Text pasted with no field open: cues, or nothing.
     Paste(String),
     /// Text pasted with Shift held: Paste Properties.
     PasteProperties(String),
+    /// Text pasted into the field being typed in, which takes it.
+    FieldPasted,
     /// The key for the cue whose hotkey is being set; `None`: one that has no name.
     Record(Option<Hotkey>),
 }
@@ -228,7 +226,12 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
                     out.push(Press::Act(Action::Cut));
                     false
                 }
-                Event::Paste(text) if !place.typing && place.clipboard => {
+                // The field takes it: what was asked of the clipboard is answered.
+                Event::Paste(_) if place.typing => {
+                    out.push(Press::FieldPasted);
+                    true
+                }
+                Event::Paste(text) if place.clipboard => {
                     out.push(if shift {
                         Press::PasteProperties(text.clone())
                     } else {
@@ -337,13 +340,11 @@ fn press(
                     | Action::PlayheadNext
                     | Action::PlayheadPrevious
             );
-            // Greyed on the Mac while text is typed (AppDelegate.swift:480, 511): the cues are not
-            // what the caret is in.
-            let not_typing = matches!(
-                action,
-                Action::DeleteNumbers | Action::JumpToTargets | Action::RevertFade
-            );
-            return if place.typing && (not_typing || is_text_command(key, modifiers)) {
+            return if place.typing
+                && (actions::is_off_typing(action)
+                    || is_text_command(key, modifiers)
+                        && !matches!(action, Action::MoveUp | Action::MoveDown))
+            {
                 None
             } else if steps {
                 Some(vec![Press::Act(action)])
@@ -359,8 +360,8 @@ fn press(
         }
         if place.list && types {
             let asked = match key {
-                Key::Equals => Press::Sequence { next: true },
-                Key::Minus => Press::Sequence { next: false },
+                Key::Equals => Press::Act(Action::NextSequence),
+                Key::Minus => Press::Act(Action::PreviousSequence),
                 _ if modifiers.shift && key == Key::Period => Press::Act(Action::OpenGroups),
                 _ if modifiers.shift && key == Key::Comma => Press::Act(Action::CloseGroups),
                 _ => return None,

@@ -169,13 +169,56 @@ pub fn picture_file(
     std::fs::rename(made, path).unwrap();
 }
 
+/// How long an engine told to end is waited for: a bound on a hang, never a timing a test relies on.
+const ENGINE_END: Duration = Duration::from_secs(60);
+
+/// Waits, when dropped, until the engine of this app-support folder has ended. The engine holds its
+/// lock for as long as it lives and writes in the folder until then, so a folder removed under it
+/// stays behind or comes back. Declared before the folder, so it is dropped first.
+pub struct EngineEnded(pub PathBuf);
+
+impl Drop for EngineEnded {
+    fn drop(&mut self) {
+        let lock = self.0.join("openLab").join("engine.lock");
+        let Ok(file) = std::fs::File::options().read(true).write(true).open(lock) else {
+            return;
+        };
+        let (ended, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = file.lock();
+            let _ = ended.send(());
+        });
+        let _ = waited.recv_timeout(ENGINE_END);
+    }
+}
+
+/// Fails the test that leaves its folder behind. Declared after the folder, so it is dropped
+/// after it.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        // Not on Windows, where another program's look at a file can keep it, nor while a failed
+        // test unwinds, where a second panic would abort the run.
+        if cfg!(unix) && !std::thread::panicking() {
+            assert!(
+                !self.0.exists(),
+                "the test left {} behind",
+                self.0.display()
+            );
+        }
+    }
+}
+
 pub struct Rig {
-    pub dir: tempfile::TempDir,
     pub client: Client,
     pub events: Vec<ClientEvent>,
     woken: mpsc::Receiver<()>,
     /// Waits that passed with no message: the client's clock.
     waited: u32,
+    ended: EngineEnded,
+    pub dir: tempfile::TempDir,
+    removed: Removed,
 }
 
 impl Rig {
@@ -191,6 +234,8 @@ impl Rig {
     }
 
     pub fn starting(launch: EngineLaunch, dir: tempfile::TempDir) -> Self {
+        let ended = EngineEnded(dir.path().to_owned());
+        let removed = Removed(dir.path().to_owned());
         let (wake, woken) = mpsc::channel();
         let session = Session::start(
             launch,
@@ -200,7 +245,9 @@ impl Rig {
         )
         .unwrap();
         Self {
+            ended,
             dir,
+            removed,
             client: Client::new(session),
             events: Vec::new(),
             woken,
@@ -326,15 +373,80 @@ impl Drop for Rig {
     }
 }
 
+/// A request without an answer yet: where it goes, and whether the app has given it up.
+type Late = (
+    mpsc::Sender<Result<Vec<u8>, String>>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
+
+/// The list of releases as a test has it: nothing goes online. An app that asks while the test has given no
+/// answer fails the test.
+#[derive(Default)]
+pub struct ReleaseList {
+    /// What each request is given, in turn; `None` leaves it without an answer.
+    pub answers: VecDeque<Option<Result<Vec<u8>, String>>>,
+    /// How often it was asked.
+    pub asked: usize,
+    /// The day it is.
+    pub day: u64,
+    /// The pages opened in the browser.
+    pub opened: Vec<String>,
+    /// Requests without an answer yet, oldest first.
+    late: Vec<Late>,
+}
+
+impl ReleaseList {
+    /// Answers the next request with these tags, the newest first as the list has them.
+    pub fn next(&mut self, tags: &[&str]) {
+        self.answers.push_back(Some(Ok(releases(tags))));
+    }
+
+    /// Answers the last request that was left without one. False when the app has given it up.
+    pub fn answer_late(&mut self, tags: &[&str]) -> bool {
+        let (tell, stop) = self.late.pop().expect("a request without an answer");
+        let _ = tell.send(Ok(releases(tags)));
+        !stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The list of these releases as it is answered.
+pub fn releases(tags: &[&str]) -> Vec<u8> {
+    let one = |tag: &&str| {
+        let early = tag.contains('-');
+        serde_json::json!({"tag_name": tag, "draft": false, "prerelease": early})
+    };
+    serde_json::to_vec(&tags.iter().map(one).collect::<Vec<_>>()).unwrap()
+}
+
+struct StandIn(Rc<RefCell<ReleaseList>>);
+
+impl openlab_app::updates::Releases for StandIn {
+    fn ask(&mut self, _wake: openlab_app::session::Waker) -> openlab_app::updates::Asked {
+        let mut list = self.0.borrow_mut();
+        list.asked += 1;
+        let (tell, answer) = mpsc::channel();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let next = list.answers.pop_front();
+        match next.expect("the app asked for the list of releases, and this test has none") {
+            Some(given) => tell.send(given).unwrap(),
+            None => list.late.push((tell, Arc::clone(&stop))),
+        }
+        openlab_app::updates::Asked { answer, stop }
+    }
+}
+
 /// The app as its user has it: its window drawn headless, pressed and typed into, over the real
 /// engine. Nothing in it waits for a clock: [`Screen::until`] for messages, [`Screen::advance`]
 /// for device time.
 pub struct Screen {
     pub h: Harness<'static, App>,
+    ended: EngineEnded,
     pub dir: tempfile::TempDir,
+    removed: Removed,
     /// What the file dialogs answer, in turn; a dialog with nothing here is cancelled, and one
     /// given an empty path stays up.
     pub picks: Rc<RefCell<VecDeque<PathBuf>>>,
+    pub releases: Rc<RefCell<ReleaseList>>,
     abandoned: bool,
     woken: mpsc::Receiver<()>,
     handed: mpsc::Sender<Vec<PathBuf>>,
@@ -417,6 +529,8 @@ impl Screen {
             let _ = wake.send(());
         });
         let engine = launch.program.clone();
+        let ended = EngineEnded(dir.path().to_owned());
+        let removed = Removed(dir.path().to_owned());
         let session = Session::start(launch, wake.clone()).unwrap();
         let picks: Rc<RefCell<VecDeque<PathBuf>>> = Rc::default();
         let (handed, from_others) = mpsc::channel();
@@ -433,6 +547,8 @@ impl Screen {
         let prefs = Prefs::load(dir.path());
         let ahead = ahead(dir.path());
         let chosen = picks.clone();
+        let releases: Rc<RefCell<ReleaseList>> = Rc::default();
+        let (day, opened, list) = (releases.clone(), releases.clone(), releases.clone());
         let h = builder.build_eframe(move |cc| {
             assert!(ui::theme::install(&cc.egui_ctx), "no font on this machine");
             cc.egui_ctx.set_theme(look.theme);
@@ -447,13 +563,25 @@ impl Screen {
                 picker: picker(chosen),
                 wake,
                 open: Vec::new(),
+                updates: openlab_app::updates::World {
+                    releases: Box::new(StandIn(list)),
+                    day: Box::new(move || day.borrow().day),
+                    open: Box::new(move |page| {
+                        opened.borrow_mut().opened.push(page.to_owned());
+                        Ok(())
+                    }),
+                    own: "0.1.0".into(),
+                },
                 handed: Some(from_others),
             })
         });
         let mut screen = Self {
             h,
+            ended,
             dir,
+            removed,
             picks,
+            releases,
             abandoned: false,
             woken,
             handed,
@@ -1376,6 +1504,67 @@ impl Screen {
         found.unwrap_or_else(|| panic!("the menu has no {item}"))
     }
 
+    /// How an item of the open menu is drawn: its name may be followed by its keys.
+    pub fn menu_row(&self, item: &str) -> MenuRow {
+        let keyed = format!("{item} ");
+        let all = self.h.query_all_by_label_contains(item);
+        let node = all
+            .filter(|n| {
+                let label = n.accesskit_node().label().unwrap_or_default();
+                let layer = self.h.ctx.layer_id_at(n.rect().center());
+                (label == item || label.starts_with(&keyed))
+                    && layer.is_some_and(|l| l.order == egui::Order::Foreground)
+            })
+            .last()
+            .unwrap_or_else(|| panic!("the menu has no {item}"));
+        let row = node.rect();
+        fn flat<'t>(shape: &'t egui::Shape, out: &mut Vec<&'t egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| flat(s, out)),
+                shape => out.push(shape),
+            }
+        }
+        let mut shapes = Vec::new();
+        let drawn = &self.h.output().shapes;
+        drawn.iter().for_each(|c| flat(&c.shape, &mut shapes));
+        // The menu's own ground is drawn after what is under it: what follows is the menu's.
+        let within = |s: &egui::Shape| row.contains(s.visual_bounding_rect().center());
+        let is_name =
+            |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == item);
+        let name = shapes.iter().rposition(|s| is_name(s) && within(s));
+        let name = name.unwrap_or_else(|| panic!("{item} is not drawn"));
+        let is_ground = |s: &egui::Shape| {
+            matches!(s, egui::Shape::Rect(r)
+                if r.rect.contains_rect(row) && r.rect.height() > row.height() + 8.0)
+        };
+        let ground = shapes[..name].iter().rposition(|s| is_ground(s));
+
+        let mut out = MenuRow {
+            row,
+            said: node.accesskit_node().toggled(),
+            fill: egui::Color32::TRANSPARENT,
+            marks: Vec::new(),
+            words: Vec::new(),
+        };
+        let own = &shapes[ground.map_or(0, |i| i + 1)..];
+        for shape in own.iter().filter(|s| within(s)) {
+            let at = shape.visual_bounding_rect();
+            match shape {
+                egui::Shape::Text(t) => {
+                    let ink = t.galley.job.sections.first().map(|s| s.format.color);
+                    let ink = ink.filter(|c| *c != egui::Color32::PLACEHOLDER);
+                    let ink = t.override_text_color.or(ink).unwrap_or(t.fallback_color);
+                    out.words.push((t.galley.text().to_owned(), at, ink));
+                }
+                egui::Shape::Rect(r) if r.rect.width() > row.width() * 0.9 => out.fill = r.fill,
+                egui::Shape::Path(line) if !line.closed => out.marks.push((line.points.len(), at)),
+                egui::Shape::LineSegment { .. } => out.marks.push((2, at)),
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// Chooses an item of the open context menu through its submenus.
     pub fn choose_in_menu(&mut self, path: &[&str]) {
         for item in path {
@@ -1410,7 +1599,12 @@ impl Screen {
     /// The app goes away with no goodbye, as when it is killed. The engine's folder is left.
     pub fn killed(mut self) -> tempfile::TempDir {
         self.abandoned = true;
-        std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap())
+        // Its engine plays on, in the folder handed back: the next app on it waits for that one.
+        let empty = tempfile::tempdir().unwrap();
+        // The paths alone: replacing the guards would drop them, and wait for that engine.
+        empty.path().clone_into(&mut self.ended.0);
+        empty.path().clone_into(&mut self.removed.0);
+        std::mem::replace(&mut self.dir, empty)
     }
 
     /// Another instance of the app was started with these files.
@@ -1669,6 +1863,114 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
 /// A 48 kHz stereo WAV file of a quiet steady level (the self-check's own).
 pub fn wav(path: &Path, seconds: f64) {
     openlab_app::ui::self_check::wav(path, seconds).unwrap();
+}
+
+/// The desktops of a computer in a test, never this one's: Windows keeps each display's picture while the pictures
+/// are off, so all that changes is the switch, the colour and whether a picture's file is there.
+#[derive(Default)]
+pub struct Desktops {
+    pub state: std::sync::Mutex<openlab_adapters::desktop::State>,
+    /// What the system refuses: the colour, the switch.
+    pub refuses: std::sync::Mutex<(bool, bool)>,
+    /// The app's note as it was when the first thing was changed.
+    pub noted: std::sync::Mutex<Option<String>>,
+    pub file: PathBuf,
+    /// Held: the system does not answer.
+    pub hung: std::sync::Mutex<()>,
+}
+
+pub const TEAL: u32 = 0x0080_8000;
+
+impl Desktops {
+    /// Two displays with pictures on a teal ground, and `app` set on them, its note in the test's folder.
+    pub fn stand_in(s: &mut Screen) -> Arc<Self> {
+        let display = |id: &str| openlab_adapters::desktop::Display {
+            id: id.into(),
+            lost: false,
+        };
+        let all = Arc::new(Self {
+            state: std::sync::Mutex::new(openlab_adapters::desktop::State {
+                displays: vec![display("V1"), display("V2")],
+                pictures: true,
+                colour: TEAL,
+            }),
+            file: s.dir.path().join("openLab/desktop-before-black.json"),
+            ..Self::default()
+        });
+        all.start(s);
+        all
+    }
+
+    /// The app started on them.
+    pub fn start(self: &Arc<Self>, s: &mut Screen) {
+        let folder = self.file.parent().unwrap().to_owned();
+        s.h.state_mut().desktop =
+            openlab_app::ui::desktop::Blackout::new(Some(self.clone()), &folder);
+    }
+
+    pub fn shown(&self) -> (bool, u32) {
+        let state = self.state.lock().unwrap();
+        (state.pictures, state.colour)
+    }
+
+    fn note_it(&self) {
+        let mut noted = self.noted.lock().unwrap();
+        if noted.is_none() {
+            *noted = std::fs::read_to_string(&self.file).ok();
+        }
+    }
+}
+
+impl openlab_adapters::desktop::Desktop for Desktops {
+    fn state(&self) -> std::io::Result<openlab_adapters::desktop::State> {
+        drop(self.hung.lock());
+        Ok(self.state.lock().unwrap().clone())
+    }
+
+    fn set_colour(&self, colour: u32) -> std::io::Result<()> {
+        if self.refuses.lock().unwrap().0 {
+            return Err(std::io::Error::other("refused"));
+        }
+        self.note_it();
+        self.state.lock().unwrap().colour = colour;
+        Ok(())
+    }
+
+    fn show_pictures(&self, on: bool) -> std::io::Result<()> {
+        if self.refuses.lock().unwrap().1 {
+            return Err(std::io::Error::other("refused"));
+        }
+        self.note_it();
+        self.state.lock().unwrap().pictures = on;
+        Ok(())
+    }
+}
+
+/// How a menu's item is drawn.
+#[derive(Debug)]
+pub struct MenuRow {
+    pub row: egui::Rect,
+    /// Whether it is checked, as a screen reader is told; none of an item that never is.
+    pub said: Option<egui::accesskit::Toggled>,
+    /// What is under it, clear while nothing is.
+    pub fill: egui::Color32,
+    /// The lines in it, each with how many points it has: a tick has three, a dash two.
+    pub marks: Vec<(usize, egui::Rect)>,
+    /// Its name, then its keys, each in its colour.
+    pub words: Vec<(String, egui::Rect, egui::Color32)>,
+}
+
+impl MenuRow {
+    /// Where its name starts.
+    pub fn name(&self) -> f32 {
+        self.words[0].1.left()
+    }
+
+    /// The points of the mark drawn in the column left of its name; none: 0.
+    pub fn mark(&self) -> usize {
+        let before = |(_, at): &&(usize, egui::Rect)| at.right() < self.name();
+        self.marks.iter().find(before).map_or(0, |m| m.0)
+    }
 }
 
 /// The stage host built beside the test engine, when it is: only the video job builds it.

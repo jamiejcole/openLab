@@ -73,6 +73,10 @@ struct Stored {
     launch: Launch,
     /// Ask before a workspace's open cue runs.
     ask_open_cue: bool,
+    /// Look for a newer version after a start, the day that was last done, and the version left out.
+    tell_updates: bool,
+    update_day: Option<u64>,
+    update_left_out: Option<String>,
     /// Leave the keys that switch to another program to the system in Show Mode: the tick is on at first.
     leave_keys: bool,
     /// The saved workspaces open, in open order, for the next launch.
@@ -81,6 +85,8 @@ struct Stored {
     /// The paste sheet's quick set it opens with, and the properties last pasted.
     paste_default: Option<String>,
     paste_previous: Vec<String>,
+    /// The shows Highlight Related Cues is on in, by id, the last one switched on at the end.
+    highlights: Vec<openlab_core::WorkspaceId>,
 }
 
 #[derive(Debug)]
@@ -148,6 +154,38 @@ impl Prefs {
         }
     }
 
+    /// Look for a newer version after each start: nothing is asked of anyone until it is ticked.
+    pub fn tell_updates(&self) -> bool {
+        self.stored.tell_updates
+    }
+
+    pub fn set_tell_updates(&mut self, tell: bool) {
+        if self.stored.tell_updates != tell {
+            self.stored.tell_updates = tell;
+            self.save();
+        }
+    }
+
+    /// The day the app last looked by itself.
+    pub fn update_day(&self) -> Option<u64> {
+        self.stored.update_day
+    }
+
+    pub fn set_update_day(&mut self, day: u64) {
+        self.stored.update_day = Some(day);
+        self.save();
+    }
+
+    /// The newer version not to be told of again.
+    pub fn update_left_out(&self) -> Option<&str> {
+        self.stored.update_left_out.as_deref()
+    }
+
+    pub fn set_update_left_out(&mut self, version: &str) {
+        self.stored.update_left_out = Some(version.to_owned());
+        self.save();
+    }
+
     /// Keep the keys that switch to another program from doing so in Show Mode.
     pub fn hold_keys(&self) -> bool {
         !self.stored.leave_keys
@@ -203,6 +241,21 @@ impl Prefs {
             self.stored.paste_previous = names;
             self.save();
         }
+    }
+
+    pub fn highlights(&self, show: openlab_core::WorkspaceId) -> bool {
+        self.stored.highlights.contains(&show)
+    }
+
+    pub fn set_highlights(&mut self, show: openlab_core::WorkspaceId, on: bool) {
+        let all = &mut self.stored.highlights;
+        all.retain(|s| *s != show);
+        if on {
+            all.push(show);
+            let over = all.len().saturating_sub(MAX_LAYOUTS);
+            all.drain(..over);
+        }
+        self.save();
     }
 
     pub fn layout(&self, path: Option<&str>) -> Layout {
@@ -267,12 +320,20 @@ mod tests {
         prefs.set_launch(Launch::Restore);
         prefs.set_ask_open_cue(true);
         assert!(again.hold_keys(), "on until unticked");
+        assert!(!again.tell_updates(), "off until ticked");
+        assert_eq!((again.update_day(), again.update_left_out()), (None, None));
+        prefs.set_tell_updates(true);
+        prefs.set_update_day(20_000);
+        prefs.set_update_left_out("0.2.0");
         prefs.set_hold_keys(false);
         prefs.set_open_files(vec!["C:\\Shows\\5.openlab".to_owned()]);
         let again = Prefs::load(dir.path());
         assert_eq!(again.launch(), Launch::Restore);
         assert!(again.ask_open_cue());
         assert!(!again.hold_keys());
+        assert!(again.tell_updates());
+        assert_eq!(again.update_day(), Some(20_000));
+        assert_eq!(again.update_left_out(), Some("0.2.0"));
         assert_eq!(again.open_files(), ["C:\\Shows\\5.openlab"]);
 
         std::fs::write(dir.path().join("openLab/windows-app.json"), b"{\"rec").unwrap();

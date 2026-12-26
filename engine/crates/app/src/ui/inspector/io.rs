@@ -399,16 +399,19 @@ fn stage_popup(
             }
             if at == 0 {
                 ctl::menu_separator(ui);
-                ui.add_enabled(false, egui::Button::new(strings::STAGES_HEADING));
+                ui.add_enabled(false, ctl::menu_item(strings::STAGES_HEADING));
             }
         }
         ctl::menu_separator(ui);
         if ctl::menu_choice(ui, false, strings::STAGE_SETTINGS).clicked() {
             asked = Some(StageChoice::Settings);
         }
-        let text = (ctl::mark_atom(Some(false)), strings::STAGE_ADDED_FOR_CUE);
+        let text = strings::STAGE_ADDED_FOR_CUE;
         ctl::submenu(ui, text, |ui| {
-            if ui.button(strings::settings::ADD_EMPTY_STAGE).clicked() {
+            if ui
+                .add(ctl::menu_item(strings::settings::ADD_EMPTY_STAGE))
+                .clicked()
+            {
                 asked = Some(StageChoice::New(None));
             }
             let routes = &store.workspace().routes;
@@ -416,7 +419,7 @@ fn stage_popup(
                 ctl::menu_separator(ui);
             }
             for route in routes {
-                if ui.button(store.route_title(route)).clicked() {
+                if ui.add(ctl::menu_item(store.route_title(route))).clicked() {
                     asked = Some(StageChoice::New(Some(route.clone())));
                 }
             }

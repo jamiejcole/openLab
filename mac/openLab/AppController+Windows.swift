@@ -60,6 +60,8 @@ extension AppController {
             watchSharing(of: store)
             watchTimecode(of: store)
             watchShowHold(of: store)
+            wc.updateStrip.onChoice = { [weak self] in self?.updates.chosen($0) }
+            wc.show(update: updates.notice?.version)
             wc.onShowTimecodeStatus = { [weak self] in self?.showTimecodeStatus() }
             // Hotkey warnings are logged when the settings arrive, not at the first key press.
             _ = keys(for: store)

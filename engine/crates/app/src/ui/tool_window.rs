@@ -115,7 +115,7 @@ impl Tool {
                 ..Spec::sized(820.0, 480.0, 520.0, 300.0)
             },
             // The macOS window grows from 500 by 330 until its General form fits.
-            Self::Preferences => Spec::sized(509.0, 536.0, 509.0, 536.0),
+            Self::Preferences => Spec::sized(509.0, 626.0, 509.0, 626.0),
             Self::MissingFiles | Self::ShowFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
             Self::Overrides => Spec::fixed(320.0, 240.0),
             Self::About => Spec::fixed(320.0, 240.0),
@@ -879,8 +879,10 @@ pub(crate) mod tests {
                         look: super::super::theme::Look::of(false),
                         bound: true,
                         recent: &[],
-                        copied: false,
+                        copied: None,
                         connect: true,
+                        desktops: (false, false),
+                        answered: true,
                         now: 0.0,
                     };
                     draw(ui, &mut view);

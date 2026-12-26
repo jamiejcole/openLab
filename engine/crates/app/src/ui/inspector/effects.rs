@@ -241,7 +241,7 @@ pub fn add_menu(
                 ctl::menu_rows(ui);
                 ui.set_min_width(menu.width - ui.spacing().menu_margin.sum().x);
                 for &kind in &kinds {
-                    if ui.button(words::kind(kind)).clicked() {
+                    if ui.add(ctl::menu_item(words::kind(kind))).clicked() {
                         picked = Some(kind);
                     }
                 }

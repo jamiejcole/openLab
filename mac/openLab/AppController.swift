@@ -46,6 +46,10 @@ final class AppController {
     var showHold = ShowHold()
     var showHoldSystem: ShowHoldSystem?
 
+    /// This Mac's desktop pictures (nil: left alone, their menu items off), and the change asked for last.
+    var desktop: DesktopBlackout?
+    var desktopChange: Task<Void, Never>?
+
     /// The Connect to Show window, and the alert saying why another computer's show closed, with how it
     /// is put on screen (a seam) (`AppController+Collaboration`).
     var existingConnectWindow: ConnectWindowController?
@@ -54,6 +58,13 @@ final class AppController {
     var endedAlert: FloatingAlert?
     var presentEnded: @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
     var sharingSubs: [ObjectIdentifier: AnyCancellable] = [:]
+
+    /// Whether a newer openLab is out (`UpdateCheck`), and the window somebody asked for: what it says, and how it
+    /// is put on screen (a seam).
+    let updates: UpdateCheck
+    var updateAlert: FloatingAlert?
+    var shownUpdate: UpdateCheck.Says?
+    var presentUpdate: @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
 
     // Seams for tests (no modal loops, no panels, no real recents list or key window).
     /// The questions the app asks; each stands the stage on the display with the menu bar back
@@ -271,8 +282,9 @@ final class AppController {
     init(
         session: EngineSession, supervisor: EngineSupervisor? = nil, scheduler: Scheduler = SystemScheduler(),
         timeout: Double = 5, launchDefaults: UserDefaults? = nil, layoutDefaults: UserDefaults? = nil,
-        showHoldSystem: ShowHoldSystem? = nil
+        showHoldSystem: ShowHoldSystem? = nil, desktop: DesktopBlackout? = nil
     ) {
+        self.desktop = desktop
         self.showHoldSystem = showHoldSystem
         self.launchDefaults = launchDefaults
         self.layoutDefaults = layoutDefaults
@@ -281,6 +293,8 @@ final class AppController {
         self.scheduler = scheduler
         self.timeout = timeout
         backstop = BlackBackstop(scheduler: scheduler)
+        updates = UpdateCheck(preferences: LaunchPreferences(defaults: launchDefaults))
+        bindUpdates()
         // A question of the app's up: the stage and the app's black on the display with the menu bar
         // stand back under the app's windows until it is answered (#708).
         StandBack.shared.changed = { [weak self] asking in self?.questionsChanged(asking) }

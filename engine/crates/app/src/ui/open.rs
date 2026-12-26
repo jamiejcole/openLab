@@ -128,6 +128,8 @@ impl App {
     /// the show: nothing is opened beside them. Files the app was started with open after it.
     pub(super) fn launch(&mut self) {
         self.launched = true;
+        let now = self.now();
+        self.updates.started(now);
         if !self.client.docs().is_empty() || self.client.listed() > 0 {
             applog::log(
                 "launch: the engine already runs workspaces: the launch choice is not applied",

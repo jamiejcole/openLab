@@ -14,6 +14,11 @@ import XCTest
 /// the window, and shots draw the window's view tree offscreen. Nothing here is in the app target.
 @MainActor
 final class ScenarioRunner {
+    nonisolated static let desktopTools = [
+        "black_out_desktops", "restore_desktops", "desktop_by_hand_and_one_lost", "desktop_other_space",
+        "desktop_black_with_no_note",
+    ]
+
     struct Failure: Error, CustomStringConvertible {
         let description: String
         init(_ text: String) { description = text }
@@ -69,6 +74,8 @@ final class ScenarioRunner {
         /// `{"tool": "load_to_time"}`: Tools > Load to Time, which cycles the bar open, to its field, closed.
         /// `{"tool": "find"}`: Edit > Find, the find bar open and its field focused.
         /// `{"tool": "always_audition"}`: Tools > Always Audition, on or off again.
+        /// `{"tool": "black_out_desktops"}`: Tools > Turn Desktops Black, on a stand-in for this Mac's; the others
+        /// of `desktopTools` put back, or change what the stand-in shows.
         case tool(String)
         /// `{"list": "Main"}`: the sidebar's Lists row of that name chosen, as a click on it (its label takes
         /// a scripted press without passing it on).
@@ -78,6 +85,9 @@ final class ScenarioRunner {
         /// the submenus named by `path` open beside it, its items in `steps.log`. `"tile_menu": "2,3"`: the menu of
         /// the shown cart's tile at row 2, column 3 (a cue's or an empty tile's), the same way.
         case contextMenu(row: Bool, name: String, path: [String])
+        /// `{"menu_bar": "Tools"}`: that menu of the menu bar shown open in the next shots, each item on or off as
+        /// the app has it now, its items in `steps.log`. This Mac's desktops are a stand-in's.
+        case menuBar(String)
         /// `{"delete_list": "Main", "answer": "show"}`: the sidebar's Delete for that list. `show`: its
         /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
         /// the question answered so.
@@ -163,6 +173,10 @@ final class ScenarioRunner {
         /// to the window's store: what another computer's link brings (`remote_show`, `collaboration`), which a
         /// run on one engine cannot.
         case receive(String)
+        /// `{"update": "notice"}`: the line that a newer openLab is out, in the workspace's window and at the foot
+        /// of a launcher already in focus; else what the window of the menu item says, drawn
+        /// over the workspace's window.
+        case update(UpdateLook)
         /// `{"find_state": "nothing_found"}`: Connect to Show finds no show any more, and its search is in that
         /// state (`looking`, `nothing_found`, `no_network`, `unavailable`).
         case findState(ShowFindState)
@@ -218,6 +232,8 @@ final class ScenarioRunner {
     /// show in a folder on a volume under /Volumes, `"Name@/Volumes/X"`, is on a disk that is not
     /// answering), `"state"` (ready, starting, failed), a `"size"` for its content and
     /// `"notice": true` for the notice an unreachable recent show raises.
+    enum UpdateLook: String { case notice, looking, newer, newest, unknown }
+
     struct LauncherLook {
         var recents: [String] = []
         var state = "ready"
@@ -245,7 +261,7 @@ final class ScenarioRunner {
         "drop_folder",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
         "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
-        "find_state",
+        "find_state", "menu_bar", "update",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -463,11 +479,13 @@ final class ScenarioRunner {
             return .menuCommand(name)
         case "tool":
             let name = try string("tool")
-            guard ["load_to_time", "find", "always_audition"].contains(name) else {
-                throw Failure("unknown tool \"\(name)\"; known: load_to_time, find, always_audition")
+            let known = ["load_to_time", "find", "always_audition"] + ScenarioRunner.desktopTools
+            guard known.contains(name) else {
+                throw Failure("unknown tool \"\(name)\"; known: \(known.joined(separator: ", "))")
             }
             return .tool(name)
         case "list": return .list(try string("list"))
+        case "menu_bar": return .menuBar(try string("menu_bar"))
         case "list_menu", "row_menu":
             let path = o["path"] as? [String] ?? []
             return .contextMenu(row: kind == "row_menu", name: try string(kind), path: path)
@@ -574,6 +592,11 @@ final class ScenarioRunner {
             }
             let data = try JSONSerialization.data(withJSONObject: message, options: .sortedKeys)
             return .receive(String(decoding: data, as: UTF8.self))
+        case "update":
+            guard let look = UpdateLook(rawValue: try string("update")) else {
+                throw Failure("\"update\" must be \"notice\", \"looking\", \"newer\", \"newest\" or \"unknown\"")
+            }
+            return .update(look)
         case "find_state":
             guard let state = ShowFindState(rawValue: try string("find_state")) else {
                 throw Failure(
@@ -705,6 +728,7 @@ final class ScenarioRunner {
     private var rig: Rig!
     private var wc: WorkspaceWindowController!
     private var app: AppController!
+    private let desktops = DesktopStandIn(DesktopStandIn.two)
     /// The settings window while a step has focused it (the steps then act on it).
     private var focused: NSWindow?
     private var window: NSWindow {
@@ -1009,6 +1033,29 @@ final class ScenarioRunner {
         return scenario.show
     }
 
+    /// Tools > Turn Desktops Black and Put Desktop Pictures Back, and what happens to the desktops between them.
+    private func useDesktops(_ name: String) async throws {
+        note("tool \(name) (the stand-in's desktops)")
+        switch name {
+        case "black_out_desktops", "restore_desktops":
+            let black = name == "black_out_desktops"
+            let action =
+                black
+                ? #selector(AppDelegate.blackOutDesktops(_:)) : #selector(AppDelegate.restoreDesktops(_:))
+            guard await app.chooseDesktops(action) else { throw Failure("the item is off") }
+        case "desktop_by_hand_and_one_lost":
+            desktops.gone = Set([DesktopStandIn.two[1].picture?.path].compactMap { $0 })
+            desktops.connected[0] = DesktopStandIn.display("D1", "Main", "/Pictures/chosen.png")
+        case "desktop_other_space":
+            desktops.go(toSpace: 2, BlackBackstopTests.secondSpace)
+        default:
+            // Space 1 again, with a display there that is black and has no note.
+            desktops.go(toSpace: 1)
+            desktops.connected.append(
+                DesktopDisplay(id: "D3", name: "Side", picture: desktops.connected[0].picture))
+        }
+    }
+
     /// The app's own key handling and transport, for this window only: the controller the app makes
     /// for each workspace window, wired as `AppController` wires it, with no session of its own (Esc's
     /// panic goes to the engine here, as the app's session sends it).
@@ -1026,6 +1073,9 @@ final class ScenarioRunner {
         app.isTextEditing = { [unowned self] in (self.window.firstResponder as? NSText)?.isEditable == true }
         app.isRecordingKey = { [unowned self] in self.window.firstResponder is HotkeyRecorder }
         app.beep = { [unowned self] in self.note("  the app beeped") }
+        if let folder = engine?.folder {
+            app.desktop = desktops.blackout(in: folder, defaults: nil)
+        }
         self.app = app
         wc.onGo = { app.go(store) }
         wc.onPauseAll = { app.run(.pauseAll, on: store) }
@@ -1091,7 +1141,7 @@ final class ScenarioRunner {
         default: (openMenu, openSubmenu, tip) = (nil, nil, nil)
         }
         switch step {
-        case .shot, .advance, .inside, .contextMenu, .deleteList, .confirm: break
+        case .shot, .advance, .inside, .contextMenu, .menuBar, .deleteList, .confirm: break
         default: (contextLevels, alertWindow) = ([], nil)
         }
         switch step {
@@ -1223,6 +1273,8 @@ final class ScenarioRunner {
             } else if name == "always_audition" {
                 _ = await wc.store.setAlwaysAudition(!wc.store.alwaysAudition).value
                 note("tool always_audition: \(wc.store.alwaysAudition ? "on" : "off")")
+            } else if Self.desktopTools.contains(name) {
+                try await useDesktops(name)
             } else {
                 wc.toggleLoadToTime()
                 note("tool load_to_time")
@@ -1280,6 +1332,22 @@ final class ScenarioRunner {
                 current = sub
             }
             (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
+        case .menuBar(let title):
+            await catchUp()
+            let bar = menuBar ?? AppDelegate()
+            bar.appController = app
+            menuBar = bar
+            guard let menu = MainMenu.make().bar.items.compactMap(\.submenu).first(where: { $0.title == title }) else {
+                throw Failure("the menu bar has no \"\(title)\"")
+            }
+            menu.autoenablesItems = false
+            for item in menu.items where item.action != nil && item.submenu == nil {
+                item.isEnabled = bar.validateMenuItem(item)
+            }
+            let items = menu.items.filter { !$0.isHidden }
+            note("menu_bar \(title): \(items.map(Self.menuLine).joined(separator: " | "))")
+            let top = window.contentView?.frame ?? .zero
+            (contextLevels, contextAnchor, alertWindow) = ([items], NSPoint(x: top.minX + 40, y: top.maxY - 4), nil)
         case .confirm(let name, let template):
             contextLevels = []
             let alert: NSAlert
@@ -1779,6 +1847,32 @@ final class ScenarioRunner {
             do { message = try ServerMessage.decode(text) } catch { throw Failure("not a message: \(error)") }
             guard rig.store.receive(message) == .applied else { throw Failure("the store did not take the message") }
             note("receive \(text)")
+        case .update(let look):
+            let updates = app.updates
+            updates.scheduler = ManualScheduler()
+            updates.own = "0.1.0"
+            app.presentUpdate = { _ in }
+            switch look {
+            case .notice:
+                let version = AppVersion("0.2.0")
+                for strip in [wc.updateStrip, launcherWindow?.updateStrip] {
+                    strip?.scheduleSettled = { _, work in work() }
+                }
+                wc.show(update: version)
+                launcherWindow?.show(update: version)
+            case .looking: updates.source = ReleasesStandIn(.late)
+            case .newer: updates.source = ReleasesStandIn(ReleasesStandIn.list("v0.2.0"))
+            case .newest: updates.source = ReleasesStandIn(ReleasesStandIn.list("v0.1.0"))
+            case .unknown: updates.source = ReleasesStandIn(.offline)
+            }
+            if look != .notice {
+                updates.closeWindow()
+                updates.ask()
+                _ = await eventually { look == .looking || updates.says != .looking }
+                guard let w = app.updateAlert?.window else { throw Failure("no window came up") }
+                alertWindow = w
+            }
+            note("update \(look.rawValue)")
         case .findState(let state):
             guard let connect = connectWindow else { throw Failure("Connect to Show is not up: focus it first") }
             findAnswer = FoundShows(shows: [], state: state)
@@ -2654,6 +2748,7 @@ final class ScenarioRunner {
         case .tool(let name): return "tool \(name)"
         case .list(let name): return "list \(name)"
         case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
+        case .menuBar(let title): return "menu_bar \(title)"
         case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
         case .confirm(let name, _): return "confirm \(name)"
         case .removeStage(let name, let answer): return "remove_stage \(name) \(answer)"
@@ -2675,6 +2770,7 @@ final class ScenarioRunner {
         case .choose(let id, let item): return "choose \(id) \(item)"
         case .dropFolder(let files, _, let before): return "drop_folder \(files.count) file(s) before \(before)"
         case .findMissingFiles(let files, _): return "find_missing_files \(files.count) file(s)"
+        case .update(let look): return "update \(look.rawValue)"
         case .receive(let text): return "receive \(text.prefix(60))"
         case .findState(let state): return "find_state \(state.rawValue)"
         }
