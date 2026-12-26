@@ -520,7 +520,8 @@ fn empty_press(
         return;
     }
     response.context_menu(|ui| {
-        let paste = egui::Button::new(strings::action(Action::Paste));
+        super::controls::menu_rows(ui);
+        let paste = super::controls::menu_item(strings::action(Action::Paste));
         if ui
             .add_enabled(editable && view.copied.is_some(), paste)
             .clicked()
@@ -530,7 +531,10 @@ fn empty_press(
             ui.close();
         }
         super::controls::menu_separator(ui);
-        if ui.button(strings::HELP_ITEM).clicked() {
+        if ui
+            .add(super::controls::menu_item(strings::HELP_ITEM))
+            .clicked()
+        {
             let kind = super::questions::Kind::Problem {
                 title: strings::HELP_ITEM,
                 text: strings::NO_HELP.to_owned(),

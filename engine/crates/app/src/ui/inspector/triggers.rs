@@ -877,7 +877,6 @@ fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
     let title = days_shown(chosen);
     let room = ui.available_width().max(60.0);
     let width = popup_width(ui, [title.as_str()], Size::Small).min(room);
-    let look = view.look;
     let line = plan.line(SMALL_LINE);
     let picked = cell_in(ui, line, width, Size::Small.height(), |ui| {
         let (response, picked) = ctl::popup(ui, &title, Some(width), Size::Small, true, |ui| {
@@ -885,15 +884,15 @@ fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             let every = chosen
                 .iter()
                 .all(|c| c.triggers.wall_clock.days == Weekdays::EVERY_DAY);
-            if menu_item(ui, every, strings::CLOCK_EVERY_DAY, &look) {
+            if ctl::menu_choice(ui, every, strings::CLOCK_EVERY_DAY).clicked() {
                 picked = Some(None);
             }
-            ui.separator();
+            ctl::menu_separator(ui);
             for day in MONDAY_FIRST {
                 let on = chosen
                     .iter()
                     .all(|c| c.triggers.wall_clock.days.contains(day));
-                if menu_item(ui, on, strings::weekday_name(day), &look) {
+                if ctl::menu_choice(ui, on, strings::weekday_name(day)).clicked() {
                     picked = Some(Some(day));
                 }
             }
@@ -933,35 +932,6 @@ fn days(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             });
         }
     }
-}
-
-/// A menu item with a tick before it when `on`: whether it was clicked.
-fn menu_item(ui: &mut Ui, on: bool, text: &str, look: &Look) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, look.accent);
-    }
-    if on {
-        ui.painter().text(
-            egui::pos2(rect.left() + 10.0, rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            "\u{2713}",
-            ctl::font(Size::Regular),
-            look.text,
-        );
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + 22.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        ctl::font(Size::Regular),
-        look.text,
-    );
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, on, text));
-    if response.clicked() {
-        ui.close();
-    }
-    response.clicked()
 }
 
 fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {

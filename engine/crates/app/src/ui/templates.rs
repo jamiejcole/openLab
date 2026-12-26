@@ -1517,10 +1517,10 @@ fn tile(
             controls::menu_rows(ui);
             for (at, part) in what.menu(item).into_iter().enumerate() {
                 if at > 0 {
-                    ui.add(egui::Separator::default().spacing(9.0));
+                    controls::menu_separator(ui);
                 }
                 for (text, on, one) in part {
-                    if ui.add_enabled(on, egui::Button::new(text)).clicked() {
+                    if ui.add_enabled(on, controls::menu_item(text)).clicked() {
                         asked = Some(one);
                         ui.close();
                     }

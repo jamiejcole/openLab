@@ -2887,6 +2887,48 @@ fn midi_patch_popup_opens_the_patches_and_adds_one_for_a_device() {
     assert_eq!(popup(&s, strings::MIDI_PATCH), SYNTH);
 }
 
+/// The inspector's pop-ups are drawn as every other menu: a check mark before the chosen name, the
+/// names, headings, commands and submenus under one another, blue only where the pointer is.
+#[test]
+fn a_pop_ups_choice_has_a_check_mark_and_its_items_line_up() {
+    let mut s = Screen::workspace();
+    midi_cue(&mut s, SYNTH);
+    s.click_at(
+        widget(&s, Role::ComboBox, strings::MIDI_PATCH).center(),
+        PLAIN,
+    );
+    s.settle();
+    let chosen = s.menu_row(SYNTH);
+    assert_eq!((chosen.mark(), chosen.fill.a()), (3, 0), "{chosen:?}");
+    for item in [strings::MIDI_EDIT_PATCHES, strings::MIDI_NEW_PATCH] {
+        let row = s.menu_row(item);
+        assert_eq!(row.mark(), 0);
+        assert!(
+            (row.name() - chosen.name()).abs() < 1.5,
+            "{item}: {row:?} {chosen:?}"
+        );
+    }
+    s.point(chosen.row.center());
+    s.settle();
+    let colours = openlab_app::ui::theme::Look::of(true);
+    let blue = colours.selection;
+    assert_eq!(s.menu_row(SYNTH).fill, blue);
+    s.key(PLAIN, Key::Escape);
+
+    press(&mut s, Role::Tab, "Basics");
+    let colour = widget(&s, Role::ComboBox, strings::COLOUR).center();
+    s.click_at(colour, PLAIN);
+    s.settle();
+    let none = s.menu_row(strings::colour(openlab_core::CueColor::None));
+    let red = s.menu_row(strings::colour(openlab_core::CueColor::Red));
+    assert_eq!((none.mark(), red.mark()), (3, 0));
+    assert!((none.name() - red.name()).abs() < 1.5);
+    s.point(red.row.center());
+    s.settle();
+    let red = s.menu_row(strings::colour(openlab_core::CueColor::Red));
+    assert_eq!((red.fill, red.words[0].2), (blue, colours.on_selection));
+}
+
 #[test]
 fn midi_controller_fade_over_time() {
     let mut s = Screen::workspace();

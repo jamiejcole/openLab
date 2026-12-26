@@ -431,6 +431,37 @@ fn a_rows_menu_offers_what_can_be_done() {
     assert_eq!(seconds(&s), [CueColor::None, CueColor::None]);
 }
 
+/// What the chosen cues have is marked in their row's menu: a tick for all, a dash for some,
+/// nothing for none, each said to a screen reader too.
+#[test]
+fn a_rows_menu_marks_what_all_and_some_of_the_chosen_cues_have() {
+    use egui::accesskit::Toggled;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    let into = |s: &mut Screen, path: &[&str]| {
+        s.right_click_at(s.row("1 \u{b7} cue 1").center());
+        s.choose_in_menu(path);
+    };
+    into(&mut s, &[strings::ROW_EDIT, strings::FLAGGED]);
+    s.key(CTRL, Key::A);
+    into(&mut s, &[strings::ROW_EDIT]);
+    let armed = s.menu_row(strings::ARMED);
+    for (item, points, said) in [
+        (strings::ARMED, 3, Some(Toggled::True)),
+        (strings::FLAGGED, 2, Some(Toggled::Mixed)),
+        ("Auto-follow", 0, Some(Toggled::False)),
+        (strings::INSPECTOR_COLOUR, 0, None),
+    ] {
+        let row = s.menu_row(item);
+        assert_eq!(row.mark(), points, "{item}: {row:?}");
+        assert!((row.name() - armed.name()).abs() < 1.5, "{item}: {row:?}");
+        assert_eq!(row.said, said, "{item}");
+    }
+    assert_eq!(s.menu_row(strings::ROW_LOAD).fill.a(), 0);
+}
+
 /// Left and Right on groups, as AppKit's outline takes them, which the macOS app's list is (measured
 /// on one).
 #[test]
@@ -2863,6 +2894,67 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
     assert!(!s.shows(m::SHUFFLE_GROUP) && !s.shows(m::OPEN_TARGET));
 }
 
+/// A ticked item of the menu bar is a check mark in the column before the names, which all start
+/// at one place, on a plain row; blue is the row under the pointer or the keys, its shortcut as
+/// white as its name.
+#[test]
+fn a_ticked_item_has_a_check_mark_and_only_the_row_pointed_at_is_blue() {
+    use openlab_app::ui::theme::Look as Colours;
+    use strings::menu as m;
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let look = Look {
+            theme,
+            ..Look::default()
+        };
+        let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+        s.click("New Workspace");
+        s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+        let colours = Colours::of(theme == egui::Theme::Dark);
+        s.click(m::VIEW);
+        s.settle();
+        let ticked = s.menu_row(m::INSPECTOR);
+        assert_eq!(ticked.mark(), 3, "{ticked:?}");
+        assert_eq!(ticked.fill.a(), 0, "a plain row: {ticked:?}");
+        for (item, points) in [
+            (m::ENTER_FULL_SCREEN, 0),
+            (m::GO_AREA, 3),
+            (m::TOOLBOX, 0),
+            (m::SHOW_MODE, 0),
+        ] {
+            let row = s.menu_row(item);
+            assert_eq!((row.mark(), row.fill.a()), (points, 0), "{item}");
+            assert!((row.name() - ticked.name()).abs() < 1.5, "{item}: {row:?}");
+        }
+        // Checked or not is said as well, and only of what can be.
+        let said = |s: &Screen, item: &str| s.menu_row(item).said;
+        use egui::accesskit::Toggled;
+        assert_eq!(said(&s, m::INSPECTOR), Some(Toggled::True));
+        assert_eq!(said(&s, m::TOOLBOX), Some(Toggled::False));
+        assert_eq!(said(&s, m::SHOW_MODE), None);
+
+        s.point(ticked.row.center());
+        s.settle();
+        let pointed = s.menu_row(m::INSPECTOR);
+        assert_eq!(pointed.mark(), 3);
+        assert_eq!(pointed.fill, colours.selection);
+        assert_eq!(pointed.words.len(), 2, "its name and its keys: {pointed:?}");
+        for (words, _, ink) in &pointed.words {
+            assert_eq!(*ink, colours.on_selection, "{words}");
+        }
+        assert_eq!(s.menu_row(m::GO_AREA).fill.a(), 0);
+
+        // By the keys, the pointer away.
+        s.point(egui::pos2(900.0, 600.0));
+        for _ in 0..3 {
+            s.key(NONE, Key::ArrowDown);
+        }
+        s.settle();
+        let blue = |s: &Screen, item: &str| s.menu_row(item).fill == colours.selection;
+        assert!(blue(&s, m::CUE_TOOLBAR));
+        assert!(!blue(&s, m::INSPECTOR) && !blue(&s, m::GO_AREA));
+    }
+}
+
 /// Every item of the longest menus is in the least window, under the menu bar.
 #[test]
 fn the_view_and_tools_menus_fit_the_least_window() {
@@ -2883,6 +2975,18 @@ fn the_view_and_tools_menus_fit_the_least_window() {
         assert!(item(first).top() >= bar, "{menu}: {:?}", item(first));
         // The menu's own edge is 5 below its last row.
         assert!(item(last).bottom() + 5.0 <= MIN_SIZE.y, "{menu}");
+        // Its names and keys are whole, side by side, inside the window.
+        for name in [first, last, m::SIDEBAR_TAB, m::JUMP_TO_TARGETS] {
+            if s.h.query_by_label_contains(name).is_none() {
+                continue;
+            }
+            let row = s.menu_row(name);
+            assert!(row.row.right() + 6.0 <= MIN_SIZE.x, "{menu}: {row:?}");
+            assert_eq!(row.words[0].0, name);
+            assert!(row.words.iter().all(|w| row.row.contains_rect(w.1)));
+            let apart = row.words.windows(2).all(|w| w[0].1.right() < w[1].1.left());
+            assert!(apart, "{menu}: {row:?}");
+        }
         s.click(menu);
     }
 }
