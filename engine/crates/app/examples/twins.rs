@@ -87,6 +87,8 @@ fn window_size(width: f32, height: f32) -> [f32; 2] {
 
 struct Run<'a> {
     s: Screen,
+    /// The computer's desktops, a stand-in's.
+    desktops: std::sync::Arc<common::Desktops>,
     out: &'a Path,
     shots: usize,
     log: String,
@@ -135,6 +137,7 @@ impl<'a> Run<'a> {
             std::fs::write(file, settings.to_string()).unwrap();
         }
         let mut s = Screen::starting(launch, look, dir);
+        let desktops = common::Desktops::stand_in(&mut s);
         let mut log = String::new();
         match plan["show"].as_str().unwrap_or("new") {
             "new" => {
@@ -152,6 +155,7 @@ impl<'a> Run<'a> {
         s.settle();
         Self {
             s,
+            desktops,
             out,
             shots: 0,
             log,
@@ -182,6 +186,7 @@ impl<'a> Run<'a> {
                 "click",
                 "focus",
                 "tool",
+                "menu_bar",
                 "type",
                 "list",
                 "row_menu",
@@ -272,6 +277,32 @@ impl<'a> Run<'a> {
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
             "tool" if value == "find" => self.act(Action::Find),
             "tool" if value == "always_audition" => self.act(Action::AlwaysAudition),
+            "tool" if value == "black_out_desktops" => {
+                // A menu still open from the step before is closed by its title.
+                if self.s.shows(strings::menu::BLACK_OUT_DESKTOPS) {
+                    self.s.click(strings::menu::TOOLS);
+                }
+                self.menu(strings::menu::TOOLS, strings::menu::BLACK_OUT_DESKTOPS);
+                self.s.until("the desktops are black", |s| {
+                    s.h.state().desktop.can_restore()
+                });
+            }
+            "tool" if value == "restore_desktops" => {
+                self.menu(strings::menu::TOOLS, strings::menu::RESTORE_DESKTOPS);
+                self.s.until("the desktops changed", |s| {
+                    s.h.state().desktop.can_black_out()
+                });
+            }
+            "tool" if value == "desktop_by_hand_and_one_lost" => {
+                // A picture given by hand turns the pictures of all displays on again.
+                let mut state = self.desktops.state.lock().unwrap();
+                state.pictures = true;
+                state.displays[1].lost = true;
+            }
+            "menu_bar" => {
+                self.s.click(value.as_str().unwrap_or(""));
+                self.note(format!("menu bar {value}"));
+            }
             "type" if value == "find-field" => {
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
                 self.s.settle();

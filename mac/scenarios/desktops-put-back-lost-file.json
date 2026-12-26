@@ -1,0 +1,14 @@
+{
+  "about": "Desktop pictures put back in Show Mode after one display was given another picture by hand and the other's file was deleted: the footer names the display, nothing is modal.",
+  "show": "Demo",
+  "steps": [
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"tool": "black_out_desktops"},
+    {"tool": "desktop_by_hand_and_one_lost"},
+    {"tool": "restore_desktops"},
+    {"shot": "put-back"},
+    {"menu_bar": "Tools"},
+    {"shot": "tools-menu"}
+  ]
+}

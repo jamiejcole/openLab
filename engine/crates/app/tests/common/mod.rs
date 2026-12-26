@@ -1746,6 +1746,87 @@ pub fn wav(path: &Path, seconds: f64) {
     openlab_app::ui::self_check::wav(path, seconds).unwrap();
 }
 
+/// The desktops of a computer in a test, never this one's: Windows keeps each display's picture while the pictures
+/// are off, so all that changes is the switch, the colour and whether a picture's file is there.
+#[derive(Default)]
+pub struct Desktops {
+    pub state: std::sync::Mutex<openlab_adapters::desktop::State>,
+    /// What the system refuses: the colour, the switch.
+    pub refuses: std::sync::Mutex<(bool, bool)>,
+    /// The app's note as it was when the first thing was changed.
+    pub noted: std::sync::Mutex<Option<String>>,
+    pub file: PathBuf,
+    /// Held: the system does not answer.
+    pub hung: std::sync::Mutex<()>,
+}
+
+pub const TEAL: u32 = 0x0080_8000;
+
+impl Desktops {
+    /// Two displays with pictures on a teal ground, and `app` set on them, its note in the test's folder.
+    pub fn stand_in(s: &mut Screen) -> Arc<Self> {
+        let display = |id: &str| openlab_adapters::desktop::Display {
+            id: id.into(),
+            lost: false,
+        };
+        let all = Arc::new(Self {
+            state: std::sync::Mutex::new(openlab_adapters::desktop::State {
+                displays: vec![display("V1"), display("V2")],
+                pictures: true,
+                colour: TEAL,
+            }),
+            file: s.dir.path().join("openLab/desktop-before-black.json"),
+            ..Self::default()
+        });
+        all.start(s);
+        all
+    }
+
+    /// The app started on them.
+    pub fn start(self: &Arc<Self>, s: &mut Screen) {
+        let folder = self.file.parent().unwrap().to_owned();
+        s.h.state_mut().desktop =
+            openlab_app::ui::desktop::Blackout::new(Some(self.clone()), &folder);
+    }
+
+    pub fn shown(&self) -> (bool, u32) {
+        let state = self.state.lock().unwrap();
+        (state.pictures, state.colour)
+    }
+
+    fn note_it(&self) {
+        let mut noted = self.noted.lock().unwrap();
+        if noted.is_none() {
+            *noted = std::fs::read_to_string(&self.file).ok();
+        }
+    }
+}
+
+impl openlab_adapters::desktop::Desktop for Desktops {
+    fn state(&self) -> std::io::Result<openlab_adapters::desktop::State> {
+        drop(self.hung.lock());
+        Ok(self.state.lock().unwrap().clone())
+    }
+
+    fn set_colour(&self, colour: u32) -> std::io::Result<()> {
+        if self.refuses.lock().unwrap().0 {
+            return Err(std::io::Error::other("refused"));
+        }
+        self.note_it();
+        self.state.lock().unwrap().colour = colour;
+        Ok(())
+    }
+
+    fn show_pictures(&self, on: bool) -> std::io::Result<()> {
+        if self.refuses.lock().unwrap().1 {
+            return Err(std::io::Error::other("refused"));
+        }
+        self.note_it();
+        self.state.lock().unwrap().pictures = on;
+        Ok(())
+    }
+}
+
 /// The stage host built beside the test engine, when it is: only the video job builds it.
 pub fn stage_host() -> Option<PathBuf> {
     let host =

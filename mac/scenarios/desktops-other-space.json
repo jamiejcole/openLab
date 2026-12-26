@@ -1,0 +1,17 @@
+{
+  "about": "macOS keeps a desktop picture for each Space. Turned black on one, put back on another, where none is black: the footer says where to go and the item stays on. Then a black desktop with nothing noted.",
+  "show": "Demo",
+  "steps": [
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"tool": "black_out_desktops"},
+    {"tool": "desktop_other_space"},
+    {"tool": "restore_desktops"},
+    {"shot": "none-black-here"},
+    {"tool": "desktop_black_with_no_note"},
+    {"tool": "restore_desktops"},
+    {"shot": "black-with-no-note"},
+    {"menu_bar": "Tools"},
+    {"shot": "tools-menu"}
+  ]
+}

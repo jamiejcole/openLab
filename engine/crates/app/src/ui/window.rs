@@ -796,6 +796,8 @@ pub struct View<'a> {
     pub copied: bool,
     /// Connect to Show is on: no show of this computer is in Show Mode.
     pub connect: bool,
+    /// Whether this computer's desktops can be turned black now, and put back.
+    pub desktops: (bool, bool),
     pub now: f64,
 }
 

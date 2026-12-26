@@ -359,7 +359,7 @@ enum MainMenu {
     /// its file search), the Fade tools (take
     /// from target, revert a Fade's changes: Shift-Cmd-R), then Live Fade Preview with Highlight
     /// Related Cues under it, and the audition items (PB-09), whose keys are the workspace key map's
-    /// (put on the items as they are validated).
+    /// (put on the items as they are validated), and this Mac's desktops black and back.
     private static func toolsMenu() -> NSMenu {
         menu(
             "menu.tools",
@@ -391,6 +391,9 @@ enum MainMenu {
                 item("menu.transport.auditionGo", #selector(AppDelegate.auditionGo(_:))),
                 item("menu.transport.auditionPreview", #selector(AppDelegate.auditionPreview(_:))),
                 item("menu.tools.alwaysAudition", #selector(AppDelegate.toggleAlwaysAudition(_:))),
+                .separator(),
+                item("menu.tools.blackOutDesktops", #selector(AppDelegate.blackOutDesktops(_:))),
+                item("menu.tools.restoreDesktops", #selector(AppDelegate.restoreDesktops(_:))),
             ])
     }
 

@@ -51,6 +51,8 @@ pub const DELETE_NUMBERS: &str = "Delete Numbers of Selected Cues";
 pub const REVERT_FADE: &str = "Revert Fade Changes";
 pub const LIVE_FADE_PREVIEW: &str = "Live Fade Preview";
 pub const ALWAYS_AUDITION: &str = "Always Audition";
+pub const BLACK_OUT_DESKTOPS: &str = "Turn Desktops Black";
+pub const RESTORE_DESKTOPS: &str = "Put Desktop Pictures Back";
 pub const JUMP_TO_TARGETS: &str = "Jump to Targets of Selected Cues";
 pub const FIND_MISSING: &str = "Find Missing Files\u{2026}";
 

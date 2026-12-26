@@ -881,6 +881,7 @@ pub(crate) mod tests {
                         recent: &[],
                         copied: false,
                         connect: true,
+                        desktops: (false, false),
                         now: 0.0,
                     };
                     draw(ui, &mut view);

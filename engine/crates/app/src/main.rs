@@ -13,6 +13,7 @@ use openlab_app::instance::{self, Claim};
 use openlab_app::prefs::Prefs;
 use openlab_app::processes::EngineLaunch;
 use openlab_app::session::{Session, Waker};
+use openlab_app::ui::desktop::Blackout;
 use openlab_app::ui::self_check::{self, Checked, Outcome, SelfCheck};
 use openlab_app::ui::{self, App, Setup};
 use openlab_app::{applog, strings};
@@ -89,7 +90,7 @@ fn main() -> ExitCode {
                 Some(folder) => self_check::picker(folder.clone()),
                 None => ui::files::system(),
             };
-            let app = App::new(Setup {
+            let mut app = App::new(Setup {
                 clock: Box::new(openlab_adapters::steady_ms),
                 client: Client::new(session),
                 prefs: Prefs::load(&app_support),
@@ -99,6 +100,12 @@ fn main() -> ExitCode {
                 updates: openlab_app::updates::World::real(),
                 handed: Some(first.handed),
             });
+            if folder.is_none() {
+                app.desktop = Blackout::new(
+                    openlab_adapters::desktop::system(),
+                    &app_support.join("openLab"),
+                );
+            }
             Ok(match folder {
                 Some(folder) => Box::new(Checked {
                     app,
