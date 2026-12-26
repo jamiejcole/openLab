@@ -19,7 +19,7 @@ use openlab_core::{
 use crate::common::{Cable, Engine, cable};
 use crate::session::{
     App, VRATE, Ws, advance_by, elapsed, end, go, guard, ok_call, open_show, rename, request,
-    spawn_virtual_with, three_cue_show,
+    spawn_virtual_with, step, three_cue_show,
 };
 use crate::show::{dc, id, wav};
 
@@ -524,13 +524,16 @@ async fn a_network_that_stalls_and_drops_never_touches_the_show_there() {
 /// whoever is still there is told, and plays its own show on.
 #[tokio::test]
 async fn four_computers_work_on_one_show_and_two_of_them_fail() {
+    step("the show computer starts and shares its show");
     let mut booth = Computer::start("Booth").await;
     let (port, mut code) = booth.share().await;
     let (near, wire, _) = cable(port).await;
     let mut all = Vec::new();
     for n in 0..4 {
+        step(format!("laptop {n} starts"));
         let mut laptop = Computer::start(&format!("Laptop {n}")).await;
         let port = if n == 0 { near } else { port };
+        step(format!("laptop {n} joins"));
         let doc = match laptop.joins(port, code.clone()).await {
             Outcome::Ok(ok) => match ok.data {
                 Some(ResultData::Opened { doc }) => doc,
@@ -539,6 +542,9 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
             Outcome::Error(e) => panic!("{e:?}"),
         };
         let (mut remote, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+        step(format!(
+            "the show computer tells of laptop {n} and has a new code"
+        ));
         let state = loop {
             if let ServerMessage::Collaboration { state } = booth.window.next().await
                 && state.guests.len() == n + 1
@@ -548,6 +554,7 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
                 break state;
             }
         };
+        step(format!("laptop {n} is given every right"));
         let rights = CollabRights::ALL;
         for guest in state.guests.into_iter().filter(|g| g.rights != rights) {
             let key = guest.key;
@@ -563,6 +570,7 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
         all.push((laptop, remote));
     }
 
+    step("all four edit at once");
     let mut work = futures_util::stream::FuturesUnordered::new();
     for (n, (_, remote)) in all.iter_mut().enumerate() {
         work.push(async move {
@@ -574,12 +582,15 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
     }
     while work.next().await.is_some() {}
     drop(work);
+    step("the show computer has every edit");
     let agreed = names(&whole(&mut booth.window).await);
     assert!(agreed[1].ends_with(" 9"), "{agreed:?}");
-    for (_, remote) in &mut all {
+    for (n, (_, remote)) in all.iter_mut().enumerate() {
+        step(format!("laptop {n} has every edit"));
         while names(&whole(remote).await) != agreed {}
     }
 
+    step("laptop 0 stops reading, and laptop 1 crashes after its GO");
     wire.send_replace(Cable::Deaf);
     let (crashed, mut remote) = all.remove(1);
     remote.transport(go()).await;
@@ -587,6 +598,7 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
     booth.advance(VRATE / 10).await;
     let playing = |c: &Ws, n| c.state(n) == Some(WireCueState::Running);
     (booth.window).wait("cue 1", |c| playing(c, 1)).await;
+    step("laptop 2 gives a GO and edits");
     let (_, second) = &mut all[1];
     second.transport(go()).await;
     second.command(rename(3, "still here")).await;
@@ -596,8 +608,11 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
         .await;
     assert_eq!(names(&whole(&mut booth.window).await)[2], "still here");
 
+    step("the show computer quits");
     end(booth.engine);
-    for (laptop, remote) in &mut all[1..] {
+    for (n, (laptop, remote)) in all.iter_mut().enumerate().skip(1) {
+        // Laptop 1 is gone.
+        step(format!("laptop {} is told and plays its own show", n + 1));
         let over = state_when(remote, |s| s.link != RemoteLink::Connected).await;
         let reason = openlab_core::protocol::RemoteEnd::AccessEnded;
         assert_eq!(over.link, RemoteLink::Ended { reason });
