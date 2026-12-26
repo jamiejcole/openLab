@@ -121,6 +121,23 @@ impl Svf {
         *state = [s1, s2];
         self
     }
+
+    /// [`Svf::run`] for two channels, which share what is worked out per frame.
+    pub(super) fn run_pair(mut self, x: &mut [[f64; 2]], states: &mut [[f64; 2]; 2]) -> Svf {
+        let [[mut a1, mut a2], [mut b1, mut b2]] = *states;
+        let mut shape = self.0.now;
+        let mut a = solved(shape);
+        for [l, r] in x {
+            if self.0.moving() {
+                shape = self.0.next();
+                a = solved(shape);
+            }
+            *l = step(*l, shape, a, &mut a1, &mut a2);
+            *r = step(*r, shape, a, &mut b1, &mut b2);
+        }
+        *states = [[a1, a2], [b1, b2]];
+        self
+    }
 }
 
 #[inline]
