@@ -5,7 +5,8 @@
 use super::smoothing::TICK_FRAMES;
 use super::{BuildError, filled};
 
-/// Several lanes of delay sharing one write position.
+/// Several lanes of delay sharing one write position, a frame of all of them side by side: a voice's
+/// channels are in the same few cache lines, which counts when many voices wait for memory.
 pub(super) struct Ring {
     data: Vec<f32>,
     lanes: usize,
@@ -36,7 +37,7 @@ impl Ring {
 
     /// What was written to `lane` `delay` frames ago; 1 is the last frame written.
     #[inline]
-    pub(super) fn read(&self, lane: usize, delay: usize) -> f32 {
+    fn read(&self, lane: usize, delay: usize) -> f32 {
         if delay > self.written || delay > self.frames {
             return 0.0;
         }
@@ -49,39 +50,104 @@ impl Ring {
         self.data.get(i).copied().unwrap_or(0.0)
     }
 
-    /// [`Ring::read`] between two frames, on the cubic through the four nearest ones (Catmull-Rom),
-    /// which keeps the high frequencies a straight line dulls. `delay` is at least 2.
+    /// The frames from `back` frames before the write position on, `n` of them, if they were all
+    /// written and lie in one piece.
     #[inline]
-    pub(super) fn read_smooth(&self, lane: usize, delay: f64) -> f32 {
-        let whole = delay as usize;
-        let t = (delay - whole as f64) as f32;
-        let b = self.read(lane, whole);
-        if t == 0.0 {
-            return b;
+    fn piece(&self, back: usize, n: usize) -> Option<&[f32]> {
+        if back > self.written {
+            return None;
         }
-        let a = self.read(lane, whole.saturating_sub(1));
-        let c = self.read(lane, whole + 1);
-        let d = self.read(lane, whole + 2);
-        let (p, q) = (c - a, 2.0 * a - 5.0 * b + 4.0 * c - d);
-        let r = 3.0 * (b - c) + d - a;
-        b + 0.5 * t * (p + t * (q + t * r))
+        let from = if self.at >= back {
+            self.at - back
+        } else {
+            self.at + self.frames - back
+        };
+        (from + n <= self.frames)
+            .then(|| self.data.get(from * self.lanes..(from + n) * self.lanes))?
     }
 
-    /// Writes one frame, a value per lane.
+    /// The frames that `C` lanes from `lane` on read next where `tap` is, `tap` moving on by a
+    /// frame for each. None of them may be written yet, so there are at most
+    /// [`Tap::readable`]. Between two frames it is on the cubic through the four nearest ones
+    /// (Catmull-Rom), which keeps the high frequencies a straight line dulls.
     #[inline]
-    pub(super) fn write(&mut self, frame: &[f32]) {
-        let start = self.at * self.lanes;
-        if let Some(to) = self.data.get_mut(start..start + self.lanes) {
-            for (to, x) in to.iter_mut().zip(frame) {
-                *to = *x;
+    pub(super) fn read_smooth<const C: usize>(&self, lane: usize, tap: &Tap, to: &mut [[f32; C]]) {
+        let n = to.len();
+        // From the oldest frame needed to the newest: two before the first one read, one after the last.
+        let (oldest, newest) = (tap.whole(1) + 2, tap.whole(n).saturating_sub(n));
+        if newest > self.written {
+            to.fill([0.0; C]);
+            return;
+        }
+        let near = self.piece(oldest, (oldest + 1).saturating_sub(newest.max(1)));
+        if !tap.moving() {
+            let near = near.and_then(|near| near.get(2 * self.lanes..));
+            for (f, to) in to.iter_mut().enumerate() {
+                *to = match near {
+                    Some(near) => frame(near, f * self.lanes + lane),
+                    None => std::array::from_fn(|c| self.read_ahead(lane + c, oldest - 2, f)),
+                };
+            }
+            return;
+        }
+        for (f, to) in to.iter_mut().enumerate() {
+            let delay = tap.after(f + 1);
+            let whole = (delay / PARTS) as usize;
+            let t = (delay % PARTS) as f32 / PARTS as f32;
+            // Oldest first.
+            let [d, c, b, a] = match near {
+                Some(near) => {
+                    let at = (oldest + f - whole - 2) * self.lanes + lane;
+                    [0, 1, 2, 3].map(|k| frame::<C>(near, at + k * self.lanes))
+                }
+                None => [whole + 2, whole + 1, whole, whole - 1]
+                    .map(|delay| std::array::from_fn(|c| self.read_ahead(lane + c, delay, f))),
+            };
+            if t == 0.0 {
+                *to = b;
+                continue;
+            }
+            for ((((to, a), b), c), d) in to.iter_mut().zip(a).zip(b).zip(c).zip(d) {
+                let (p, q) = (c - a, 2.0 * a - 5.0 * b + 4.0 * c - d);
+                let r = 3.0 * (b - c) + d - a;
+                *to = b + 0.5 * t * (p + t * (q + t * r));
             }
         }
-        self.at += 1;
-        if self.at >= self.frames {
-            self.at = 0;
-        }
-        self.written = (self.written + 1).min(self.frames);
     }
+
+    /// What was written to `lane` `delay` frames before the frame `ahead` frames after the next one
+    /// to be written.
+    fn read_ahead(&self, lane: usize, delay: usize, ahead: usize) -> f32 {
+        self.read(lane, delay.saturating_sub(ahead))
+    }
+
+    /// Writes the next frames of `lane`, at most as many as the ring has; [`Ring::advance`] then
+    /// passes them.
+    #[inline]
+    pub(super) fn write(&mut self, lane: usize, from: &[f32]) {
+        let (first, rest) = from.split_at(from.len().min(self.frames - self.at));
+        for (from, at) in [(first, self.at), (rest, 0)] {
+            let to = self.data.get_mut(at * self.lanes + lane..);
+            let to = to.unwrap_or_default().iter_mut().step_by(self.lanes);
+            to.zip(from).for_each(|(to, x)| *to = *x);
+        }
+    }
+
+    /// Moves the write position on by `n` frames.
+    pub(super) fn advance(&mut self, n: usize) {
+        self.at += n;
+        if self.at >= self.frames {
+            self.at -= self.frames;
+        }
+        self.written = (self.written + n).min(self.frames);
+    }
+}
+
+/// The `C` samples of `near` from `at` on.
+#[inline]
+fn frame<const C: usize>(near: &[f32], at: usize) -> [f32; C] {
+    let frame = near.get(at..at + C).and_then(|x| x.first_chunk());
+    frame.copied().unwrap_or([0.0; C])
 }
 
 /// Delay lines written and read many frames at a time. Each has a stretch of memory to itself, so a
@@ -263,10 +329,6 @@ impl Tap {
         self.target = frames as u32 * PARTS;
     }
 
-    pub(super) fn snap(&mut self) {
-        self.now = self.target;
-    }
-
     pub(super) fn moving(&self) -> bool {
         self.now != self.target
     }
@@ -294,15 +356,17 @@ impl Tap {
         self.now = self.after(n);
     }
 
-    #[inline]
-    pub(super) fn next(&mut self) -> f64 {
-        self.advance(1);
-        f64::from(self.now) / f64::from(PARTS)
-    }
-
     /// The longest delay it has on the way.
     pub(super) fn longest(&self) -> usize {
         self.now.max(self.target).div_ceil(PARTS) as usize
+    }
+
+    /// How many of the next frames [`Ring::read_smooth`] can read before any is written.
+    pub(super) fn readable(&self) -> usize {
+        // On the way it needs the frame after the one it reads as well.
+        self.shortest()
+            .saturating_sub(usize::from(self.moving()))
+            .max(1)
     }
 
     /// The whole frames of the shortest delay it has on the way.

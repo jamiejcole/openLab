@@ -584,6 +584,61 @@ fn a_reverb_at_any_rate_sounds_the_same_in_any_block_size() {
     }
 }
 
+/// The delay works on many frames at once, but reads none before it is written: a short time is
+/// fewer frames than a block, down to two. While the time moves it also reads between frames.
+#[test]
+fn a_delay_at_any_rate_sounds_the_same_in_any_block_size() {
+    for (rate, channels) in [(100, 2), (1_000, 3), (48_000, 1), (48_000, 2)] {
+        let play = |blocks: &[usize]| {
+            let set = [("mix", 100.0), ("feedback", 90.0), ("time", 1.0)];
+            let mut c = chain(rate, channels, EffectKind::Delay, &set);
+            let mut x = noise(0.5, channels * 6 * 3_000);
+            for (i, (part, time)) in (x.chunks_mut(channels * 3_000))
+                .zip([1.0, 3.0, 0.0, 40.0, 1.3, 700.0])
+                .enumerate()
+            {
+                assert!(c.set(0, param(EffectKind::Delay, "time"), time));
+                let crossed = f32::from(u8::from(i % 2 == 1));
+                assert!(c.set(0, param(EffectKind::Delay, "ping_pong"), crossed));
+                run_in(&mut c, part, blocks);
+            }
+            assert_eq!(c.faults(), 0);
+            x
+        };
+        let want = play(&[1]);
+        assert!(peak(&want) > 0.01, "rate {rate}");
+        for blocks in [&[2][..], &[16], &[32], &[64], &[3, 200, 9, 31, 1_024]] {
+            assert!(play(blocks) == want, "rate {rate}, blocks {blocks:?}");
+        }
+    }
+}
+
+/// A band set flat still holds sound: it rings out in full, also where the other channels have none
+/// left, and is left out only then.
+#[test]
+fn an_eq_band_set_flat_rings_out_whatever_the_other_channels_hold() {
+    let play = |channels: usize| {
+        let set = [("freq", 60.0), ("gain", 24.0), ("q", 18.0), ("on", 1.0)]
+            .map(|(name, v)| (format!("band_1.{name}"), v));
+        let set: Vec<_> = set.iter().map(|(name, v)| (name.as_str(), *v)).collect();
+        let mut c = chain(RATE, channels, EffectKind::Eq, &set);
+        // Sound in the first channel only, which stops as the band goes flat.
+        let mut sound = noise(0.5, 4_000);
+        sound.resize(channels * 4_000, 0.0);
+        run_in(&mut c, &mut sound, &[64]);
+        assert!(c.set(0, param(EffectKind::Eq, "band_1.gain"), 0.0));
+        let mut rest = vec![0.0; channels * 8_000];
+        run_in(&mut c, &mut rest, &[64]);
+        rest.truncate(8_000);
+        rest
+    };
+    let want = play(1);
+    assert!(peak(&want[4_000..]) > 1e-4, "it rings");
+    for channels in [2, 3] {
+        assert!(play(channels) == want, "{channels} channels");
+    }
+}
+
 /// Sending any parameter from one end to the other, and back, never makes a step between two samples
 /// larger than the largest there is with the parameter resting at either end times this...
 const STEP_RATIO: f32 = 1.5;
