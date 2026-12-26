@@ -11497,6 +11497,65 @@ fn while_a_dropped_folder_is_read_the_window_works_a_go_plays_and_the_cues_land_
     assert_eq!(listed(&s).len(), 5);
 }
 
+/// A folder read while the operator does `begin`: its cues come, and nothing else has changed.
+fn a_folder_comes_while(begin: impl FnOnce(&mut Screen)) -> Screen {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "b.wav"]);
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    begin(&mut s);
+    drop(release);
+    s.drops_read();
+    assert_eq!(s.store().index().list_order(s.window().list).len(), 4);
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "the choice stays");
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    assert!(s.shows(&strings::folder_read(2)), "it is said");
+    s
+}
+
+/// Types on in the field that has the keys: a space is one, and no GO.
+fn types_on(s: &mut Screen) {
+    s.key_down(NONE, Key::Space, false);
+    s.type_text(" roll");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(!s.store().is_playing(), "a typed space was GO");
+    assert_eq!(listed(s), ["Thunder roll", "a.wav", "b.wav", "cue 2"]);
+}
+
+#[test]
+fn a_dropped_folder_read_while_a_cell_is_typed_in_leaves_the_typing_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        s.key(NONE, Key::Q);
+        s.type_text("Thunder");
+    });
+    types_on(&mut s);
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} Thunder roll"));
+}
+
+#[test]
+fn a_dropped_folder_read_while_the_inspector_is_typed_in_leaves_the_typing_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+        s.click_at(at.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text("Thunder");
+    });
+    types_on(&mut s);
+}
+
+#[test]
+fn a_dropped_folder_read_while_a_menu_is_open_leaves_the_menu_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        s.right_click_at(s.row("1 \u{b7} cue 1").center());
+    });
+    assert!(eframe::egui::Popup::is_any_open(&s.h.ctx), "still open");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+}
+
 /// A disk that never answers: the names decide for loose files, and a folder is left out.
 #[test]
 fn a_drop_on_a_disk_that_does_not_answer_is_not_waited_for_for_ever() {

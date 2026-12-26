@@ -82,8 +82,8 @@ pub(super) struct Reading {
     /// The list window it was dropped on; the workspace window with none.
     window: Option<u64>,
     place: Place,
-    /// What was selected at the drop: the new cues are selected only while that still is, or a GO
-    /// or the operator has moved on, and the playhead would leave the cue that is to be next.
+    /// What was selected at the drop: the new cues are selected only while that still is
+    /// (`Awaited::arrived`).
     selection: Selection,
     /// The files openLab plays by their names, should the disk not answer.
     names: Vec<PathBuf>,
@@ -211,6 +211,7 @@ impl App {
     /// Makes cues of the drops that have been read, and of those waited for long enough.
     pub(super) fn take_drops(&mut self, ctx: &Context) {
         let now = self.now();
+        let busy = !self.drops.is_empty() && self.is_operator_busy(ctx);
         for mut drop in std::mem::take(&mut self.drops) {
             // Its workspace was closed.
             if self.client.doc(drop.key).is_none() {
@@ -226,19 +227,20 @@ impl App {
                     ctx.request_repaint_after(again);
                     self.drops.push(drop);
                 }
-                Step::Read(dropped) => self.add_dropped(&drop, &dropped, false),
+                Step::Read(dropped) => self.add_dropped(&drop, &dropped, false, busy),
                 Step::Unanswered => {
                     applog::log("a disk did not answer for a drop: its names were taken");
                     let dropped = Dropped::by_names(&drop.names, MAX_DROPPED);
-                    self.add_dropped(&drop, &dropped, drop.long);
+                    self.add_dropped(&drop, &dropped, drop.long, busy);
                 }
             }
         }
     }
 
     /// Makes the cues of a drop at its place and says what was left out. `unanswered`: what may be a
-    /// folder was, as its disk did not answer.
-    fn add_dropped(&mut self, drop: &Reading, dropped: &Dropped, unanswered: bool) {
+    /// folder was, as its disk did not answer. `busy`: the operator types or the like, so the cues
+    /// will not be chosen.
+    fn add_dropped(&mut self, drop: &Reading, dropped: &Dropped, unanswered: bool, busy: bool) {
         let key = drop.key;
         if self.locked(key) {
             return;
@@ -264,10 +266,8 @@ impl App {
                 }));
             }
             let added = cues::add_files(store, &dropped.files, at, place.tile);
-            if let Ok(added) = &added
-                && window.selection == drop.selection
-            {
-                window.awaited.made = added.cues.clone();
+            if let Ok(added) = &added {
+                window.awaited.dropped = Some((added.cues.clone(), drop.selection.clone()));
             }
             Some(added)
         });
@@ -292,8 +292,9 @@ impl App {
                 } else if dropped.cut {
                     said.push(strings::FOLDER_CUT.to_owned());
                 }
-                // The footer still says that the folder is being read.
-                if said.is_empty() && drop.said {
+                // The footer still says that the folder is being read, or nothing else shows that
+                // its cues came.
+                if said.is_empty() && (drop.said || drop.folders && busy) {
                     said.push(strings::folder_read(made));
                 }
                 if !said.is_empty() {

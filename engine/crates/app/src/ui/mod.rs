@@ -888,6 +888,7 @@ impl App {
         let typing = ctx.text_edit_focused();
         let doing = self.doing(at);
         let question = doing.question;
+        let app_busy = self.is_operator_busy(&ctx);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.held.window(focused);
         self.note_modifiers(&ctx);
@@ -904,6 +905,7 @@ impl App {
                 || recording
                 || ctx.input(|i| i.pointer.any_down())
                 || egui::Popup::is_any_open(&ctx);
+            window.app_busy = held || app_busy;
             if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
@@ -1193,6 +1195,13 @@ impl App {
             recording: window.inspector.recording.is_some(),
             capture: window.settings.capture.is_some(),
         }
+    }
+
+    /// Whether the operator types, has a menu open, holds the button or sets a key, in any window.
+    fn is_operator_busy(&self, ctx: &Context) -> bool {
+        typing::is_busy(ctx)
+            || (self.windows.iter())
+                .any(|w| w.inspector.recording.is_some() || w.settings.capture.is_some())
     }
 
     /// Every open workspace's timecode rows, in window order.
