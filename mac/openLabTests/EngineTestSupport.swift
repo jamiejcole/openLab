@@ -650,6 +650,7 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         autoreleasepool {
             for window in NSApp.windows where isNew(window) { suspects.append(Suspect(test: test, window: window)) }
         }
+        closeShownAgain()
         suspects.removeAll { $0.window == nil }
         for suspect in suspects { suspect.testsSince += 1 }
         // Two tests of a fast class last well under a second, which a reply still on its way (a request
@@ -659,6 +660,7 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         // so the last tests of a run are checked too.
         for suspect in suspects where suspect.testsSince > 2 {
             while suspect.window != nil && ProcessInfo.processInfo.systemUptime - suspect.since < Self.leakGrace {
+                closeShownAgain()
                 autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)) }
             }
             guard let window = suspect.window else { continue }
@@ -667,6 +669,15 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
                     + " and \(Int(Self.leakGrace)) s later")
         }
         suspects.removeAll { $0.testsSince > 2 }
+    }
+
+    /// The app of a finished test lives until its last request is answered, or fails as its engine goes. Told by
+    /// then that its show is closed, it shows its launcher, already closed, once more, and a window on screen
+    /// is held by AppKit for good.
+    @MainActor private func closeShownAgain() {
+        autoreleasepool {
+            for suspect in suspects where suspect.window?.isVisible == true { suspect.window?.close() }
+        }
     }
 
     /// A window a finished test left alive, held weakly.
