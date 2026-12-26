@@ -13,6 +13,7 @@ use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::cue_list::kind_icon;
+use crate::ui::format::Of;
 use crate::ui::icons;
 use crate::ui::styled_text::Draw;
 use crate::ui::theme;
@@ -261,7 +262,7 @@ pub fn notes(
                 view,
                 chosen,
                 field,
-                super::words::Of::Notes,
+                Of::Notes,
                 &draw,
                 |ui, edit, id, _| {
                     let edit = edit

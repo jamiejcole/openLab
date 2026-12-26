@@ -13,11 +13,12 @@ use openlab_core::{
     MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
 };
 
-use super::words::{self, Of};
+use super::words;
 use super::{Chosen, Entry, change, entry, pick_sized, send_as_typed};
 use crate::store::Store;
 use crate::styled::Words;
 use crate::ui::controls::{self as ctl, Size};
+use crate::ui::format::Of;
 use crate::ui::styled_text::Draw;
 use crate::ui::theme::Look;
 use crate::ui::window::View;
@@ -171,7 +172,11 @@ fn editor(
     });
     // The words are on the stage as they are typed.
     if typed.inner.changed() {
-        let join = format!("text-typing:{}", chosen.key);
+        // Words typed are one step, a style given to some of them another.
+        let join = match view.win.inspector.styled_step.take() {
+            Some(name) => name.map(|name| format!("{name}:{}", chosen.key)),
+            None => Some(format!("text-typing:{}", chosen.key)),
+        };
         send_as_typed(view, chosen, strings::TEXT_FIELD, join, |cue, words| {
             Of::Cue.command(cue, words)
         });

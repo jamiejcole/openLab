@@ -25,6 +25,7 @@ mod find;
 pub mod first_frames;
 mod font_book;
 mod footer;
+pub mod format;
 mod help;
 mod icons;
 pub mod inspector;

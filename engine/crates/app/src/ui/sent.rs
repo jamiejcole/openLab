@@ -274,8 +274,19 @@ const PATH: &str = "path";
 const CURVE: &str = "fade_curve";
 /// The kind fields that go whole though each edit is of a part: a level typed, then a fader
 /// dragged before the engine answers, must not take the typed one back.
-/// A Text cue's words and their styles go together: what is typed next is typed into both.
-const WHOLE: [&str; 6] = [CURVE, "levels", "patch_levels", "slices", "text", "runs"];
+/// A Text cue's words and their styles go together: what is typed next is typed into both; and a
+/// second Bigger steps on from the size the first asked for.
+const WHOLE: [&str; 9] = [
+    CURVE,
+    "levels",
+    "patch_levels",
+    "slices",
+    "text",
+    "runs",
+    "font",
+    "font_size",
+    "text_colour",
+];
 
 /// The parts of a path the edit sets, and the cue; none for an edit of anything more.
 fn path_parts(command: &Command) -> Option<(CueId, &Map<String, Value>)> {

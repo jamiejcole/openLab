@@ -91,6 +91,25 @@ pub fn book(ctx: &egui::Context) -> Option<Arc<OnceLock<Book>>> {
     None
 }
 
+/// Whether what `font` is can be said now: it is of a family known on every computer, or the
+/// fonts have been read through (a thread does, from the first time this is asked).
+pub fn known(ctx: &egui::Context, font: &str) -> bool {
+    super::font_book::is_known(font) || book(ctx).is_some()
+}
+
+/// The face `font` is drawn in.
+pub fn found<'b>(book: &'b Book, font: &str) -> Option<&'b super::font_book::Face> {
+    book.find(stage_name(font))
+}
+
+/// Whether `font` is bold and italic; none where it is not known.
+pub fn traits(ctx: &egui::Context, font: &str) -> Option<(bool, bool)> {
+    let read = book(ctx);
+    let none = Book::default();
+    let book = read.as_ref().and_then(|b| b.get()).unwrap_or(&none);
+    book.traits(stage_name(font))
+}
+
 /// The face of `font`'s family that is bold and italic as `of` makes it from what `font` is;
 /// `font` where that is itself, none where there is no such face or it is not known yet.
 pub fn sibling(
@@ -98,8 +117,9 @@ pub fn sibling(
     font: &str,
     of: impl Fn((bool, bool)) -> (bool, bool),
 ) -> Option<String> {
-    let book = book(ctx)?;
-    let book = book.get()?;
+    let read = book(ctx);
+    let none = Book::default();
+    let book = read.as_ref().and_then(|b| b.get()).unwrap_or(&none);
     let name = stage_name(font);
     let now = book.traits(name)?;
     let to = of(now);

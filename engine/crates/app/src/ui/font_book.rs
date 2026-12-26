@@ -62,6 +62,11 @@ fn known(name: &str) -> Option<([&'static str; 4], usize)> {
         .find_map(|family| Some((*family, family.iter().position(|n| *n == name)?)))
 }
 
+/// Whether the family of `name` is known on every computer.
+pub fn is_known(name: &str) -> bool {
+    known(name).is_some()
+}
+
 impl Book {
     /// Every face in the font files of `dirs` and the folders directly inside them.
     pub fn read(dirs: &[PathBuf]) -> Self {

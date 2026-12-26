@@ -8,6 +8,7 @@ use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Positio
 
 use super::actions::{self, Action};
 use super::files::Wanted;
+use super::format::Ask;
 use super::inspector::{self, basics::cue_file};
 use super::keys::Press;
 use super::leave::REMOTE_ANSWER_WAIT;
@@ -66,10 +67,10 @@ impl App {
                     self.forget_refusals(key, refused);
                     self.edit(key, command, coalesce);
                 }
-                Do::Notes(command, cue, text) => {
+                Do::Notes(command, cue, text, visit) => {
                     self.forget_refusals(key, refused);
                     let command = self.as_sent(key, command);
-                    let call = self.client.edit_call(key, command.clone());
+                    let call = self.client.edit_joined(key, command.clone(), visit);
                     self.hold(key, Some(command), call.clone());
                     self.then(call, move |app, answer| {
                         if let Err(why) = answer {
@@ -1459,7 +1460,17 @@ impl App {
                     && let Some(field) = super::typing::left_for_menu(ctx)
                 {
                     ctx.memory_mut(|m| m.request_focus(field));
+                    super::format::paste_plain(ctx);
                     self.ask_paste(ctx, key, Some(PasteFor::Field));
+                }
+            }
+            Action::Format(item) => {
+                if !self.in_show_mode(key)
+                    && let Some(field) = super::typing::left_for_menu(ctx)
+                    && let Some(window) = self.window_mut(key)
+                {
+                    window.inspector.ask_format_in(field, Ask::Item(item));
+                    ctx.request_repaint();
                 }
             }
             Action::ShuffleGroup => {

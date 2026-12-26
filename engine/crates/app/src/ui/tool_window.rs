@@ -49,6 +49,9 @@ pub enum Tool {
     TemplateRename,
     /// An effect's editor.
     Effect,
+    /// Edit > Format's windows, for the words typed in the workspace's.
+    Fonts,
+    Colours,
 }
 
 /// How a window opens: its inside the first time, the least it can be made, and whether the
@@ -126,6 +129,8 @@ impl Tool {
             Self::TemplateChooser | Self::TemplateManager => {
                 Spec::sized(634.0, 470.0, 440.0, 320.0).floating()
             }
+            Self::Fonts => Spec::sized(460.0, 280.0, 380.0, 200.0).floating(),
+            Self::Colours => Spec::fixed(260.0, 290.0).floating(),
             // As high as what it says, which its caller gives.
             Self::TemplateRename => Spec::fixed(390.0, 88.0).floating(),
             // Each kind of effect gives its own.

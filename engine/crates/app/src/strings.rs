@@ -19,6 +19,7 @@ use crate::ui::inspector::Tab;
 pub mod collab;
 pub mod desktop;
 pub mod effects;
+pub mod format;
 pub mod menu;
 pub mod problems;
 pub mod settings;
@@ -417,6 +418,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Paste => "Paste",
         Action::PasteProperties => "Paste Properties\u{2026}",
         Action::PasteMatchStyle => menu::PASTE_MATCH_STYLE,
+        Action::Format(item) => format_item(item),
         Action::Delete => "Delete",
         Action::Connect => collab::CONNECT_TITLE,
         Action::SelectAll => "Select All",
@@ -1118,6 +1120,24 @@ pub fn font_missing(font: &str) -> String {
 }
 pub const LINE_SPACING: &str = "Line Spacing:";
 pub const TEXT_PREVIEW: &str = "Preview:";
+/// An item of Edit > Format.
+pub const fn format_item(item: crate::ui::format::Format) -> &'static str {
+    use crate::ui::format::Format;
+    match item {
+        Format::ShowFonts => format::SHOW_FONTS,
+        Format::Bold => format::BOLD,
+        Format::Italic => format::ITALIC,
+        Format::Underline => format::UNDERLINE,
+        Format::Bigger => format::BIGGER,
+        Format::Smaller => format::SMALLER,
+        Format::ShowColours => format::SHOW_COLOURS,
+        Format::CopyStyle => format::COPY_STYLE,
+        Format::PasteStyle => format::PASTE_STYLE,
+        Format::AlignLeft => format::ALIGN_LEFT,
+        Format::AlignRight => format::ALIGN_RIGHT,
+        Format::AlignCentre => format::ALIGN_CENTRE,
+    }
+}
 pub const TOO_MANY_STYLES: &str =
     "This text has as many styled parts as one can hold, so the style was not changed.";
 pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";

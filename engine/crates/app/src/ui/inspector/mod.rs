@@ -46,6 +46,7 @@ use crate::client::{Doc, DocKey};
 use crate::rows::Selection;
 use crate::store::Store;
 use crate::styled::{Edited, Words};
+use crate::ui::format::{Of, Panels};
 use crate::ui::styled_text::Draw;
 use crate::{cues, lists, strings};
 
@@ -398,6 +399,13 @@ pub struct State {
     chosen: HashMap<&'static str, Tab>,
     kind: &'static str,
     draft: Option<Draft>,
+    /// The styled words typed in last, for Edit > Format and its windows.
+    styled: Option<words::Styled>,
+    /// What Edit > Format asked of a field, done as it is next drawn; and the pass it was asked in.
+    asks: Vec<words::Asked>,
+    /// The words' last change was of their style: the name of its steps, if any.
+    styled_step: Option<Option<&'static str>>,
+    pub panels: Panels,
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
     /// The drag of a Geometry tab's number or picture under way.
@@ -484,6 +492,7 @@ impl State {
     /// Esc: what was typed is thrown away, but for a Text cue's words and the notes beside GO.
     pub fn cancel_typing(&mut self) {
         self.draft.take_if(|d| !d.kept);
+        self.panels.drop_typed();
         self.list_draft = None;
     }
 
@@ -731,7 +740,10 @@ fn send(view: &mut View<'_>, draft: Draft) {
         Ok(commands) => {
             if let Some(command) = cues::all(commands.into_iter().flatten().collect()) {
                 view.out.push(match draft.cues.first() {
-                    Some(cue) if draft.notes => Do::Notes(command, *cue, words.text.clone()),
+                    Some(cue) if draft.notes => {
+                        let visit = view.win.inspector.visit(draft.id);
+                        Do::Notes(command, *cue, words.text.clone(), visit)
+                    }
                     _ => Do::Edit(command, None),
                 });
             }
@@ -746,7 +758,7 @@ fn send_as_typed(
     view: &mut View<'_>,
     chosen: Chosen<'_>,
     name: &str,
-    join: String,
+    join: Option<String>,
     make: impl Fn(&Cue, &Words) -> Option<Command>,
 ) {
     let id = field_id(view.win.inspector.owner, chosen.key, name);
@@ -757,7 +769,7 @@ fn send_as_typed(
     let commands = chosen.iter().filter_map(|cue| make(cue, &words));
     draft.sent = Some(words.clone());
     if let Some(command) = cues::all(commands.collect()) {
-        view.out.push(Do::Edit(command, Some(join)));
+        view.out.push(Do::Edit(command, join));
     }
 }
 
@@ -977,7 +989,7 @@ fn notes_entry(
         view,
         chosen,
         strings::NOTES,
-        words::Of::Notes,
+        Of::Notes,
         &Draw::notes(Size::Regular.font(), ink),
         |ui, edit, id, mixed| {
             let rect = ui.allocate_exact_size(size, egui::Sense::hover()).0;
@@ -1133,6 +1145,7 @@ fn typed_words(
     if response.lost_focus()
         && let Some(draft) = view.win.inspector.draft.take_if(|d| d.id == id)
     {
+        view.win.inspector.leave_words(&draft);
         send(view, draft);
     }
     response

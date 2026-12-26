@@ -226,11 +226,12 @@ impl Plugin for Typing {
                 window.left = None;
             }
         }
-        // Paste and Match Style: every field is plain text, so it is a paste. Where the keyboard
+        // Paste and Match Style: a paste, which brings no styles. Where the keyboard
         // types a character with these keys (AltGr is Ctrl and Alt), it is typed.
         let types = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_))));
         if window.field.is_some() && !types && ctx.input_mut(|i| i.consume_key(PASTE_PLAIN, Key::V))
         {
+            super::format::paste_plain(ctx);
             ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
         }
         // A menu opened over the typing has the keys: none is typed, and its Esc closes it alone.

@@ -65,6 +65,8 @@ pub enum Action {
     PasteProperties,
     /// Text into the field that was typed in as the menu was opened, plain as every field is.
     PasteMatchStyle,
+    /// An item of Edit > Format, for the words the menu was opened from.
+    Format(super::format::Format),
     Delete,
     SelectAll,
 
@@ -309,6 +311,10 @@ pub fn chord_text(action: Action, toolbox: &[&'static str]) -> String {
         Action::Paste => (CTRL, Key::V),
         // Taken by the field it pastes into, and by the list (`keys.rs`), not as commands.
         Action::PasteMatchStyle => (PASTE_PLAIN, Key::V),
+        Action::Format(item) => match super::format::chord(item) {
+            Some(chord) => chord,
+            None => return String::new(),
+        },
         Action::NextSequence => (Modifiers::NONE, Key::Equals),
         Action::PreviousSequence => (Modifiers::NONE, Key::Minus),
         Action::Panic => return "Esc".to_owned(),
@@ -375,6 +381,7 @@ pub fn is_edit(action: Action) -> bool {
             | Action::Paste
             | Action::PasteProperties
             | Action::PasteLevels
+            | Action::Format(_)
             | Action::PasteFadeShape
             | Action::TakeLevels
             | Action::TakeGeometry

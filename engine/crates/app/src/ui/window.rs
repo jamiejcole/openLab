@@ -38,8 +38,8 @@ pub enum Do {
     /// undo step.
     Edit(Command, Option<String>),
     /// The notes typed for cues, the first of them this one: what cannot be stored is kept in a
-    /// file and said.
-    Notes(Command, CueId, String),
+    /// file and said. The edits of one visit to the field have one name, and are one undo step.
+    Notes(Command, CueId, String, Option<String>),
     /// Notes typed for a cue that is gone.
     NotesLost(String),
     /// An edit of the workspace's settings, which Show Mode does not lock.
@@ -998,6 +998,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::list_window::windows(ui.ctx(), view);
     inspector::window(ui.ctx(), view);
     super::effect_window::windows(ui.ctx(), view);
+    super::format::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {

@@ -15,6 +15,7 @@ use crate::store::Store;
 use crate::strings::timecode as words;
 use crate::ui::actions;
 use crate::ui::controls::{self as ctl, Size};
+use crate::ui::format;
 use crate::ui::midi::{self, Wait};
 use crate::ui::theme::Look;
 use crate::ui::window::{Do, View};
@@ -420,7 +421,10 @@ fn is_menu_key(key: &Hotkey) -> bool {
     // The digits belong to the cue types, whatever their order.
     let toolbox = actions::toolbox(&[]);
     m.command && matches!(key.key.as_str(), "x" | "c" | "v")
-        || found.is_some_and(|k| actions::of_key(modifiers, *k, None, &toolbox).is_some())
+        || found.is_some_and(|k| {
+            actions::of_key(modifiers, *k, None, &toolbox).is_some()
+                || format::of_key(*k, modifiers).is_some()
+        })
 }
 
 /// Which face a time of day is shown on: 24 hours, or 12 with am or pm.
