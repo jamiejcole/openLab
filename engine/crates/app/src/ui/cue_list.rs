@@ -460,6 +460,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             let list = matches!(view.win.new_drag, Some(Cargo::List(_)));
             if (view.win.drag.is_some() || view.win.new_drag.is_some())
                 && !list
+                && !has_none_to_copy(ui, view)
                 && carry::drag_at(ui, view.win).is_some_and(|p| rest.contains(p))
             {
                 drop_at = Some(Drop::Place {
@@ -601,11 +602,17 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
         view.win.drag = None;
         return;
     }
-    ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    let copies = carry::copies(ui.ctx());
+    if copies && drop.is_some() {
+        copy_badge(ui, view);
+    } else {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
     drop_line(ui, view, area, drop.as_ref());
     if released {
         view.win.drag = None;
         match drop {
+            Some(Drop::Place { to, .. }) if copies => view.out.push(Do::CopyAt(dragged, to)),
             Some(Drop::Place { to, .. }) => {
                 if let Some(command) = cues::moves(&view.doc.store, &dragged, to) {
                     view.edit(command);
@@ -614,6 +621,25 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
             Some(Drop::Target(command)) => view.edit(*command),
             None => {}
         }
+    }
+}
+
+/// The pointer's plus while a drop would copy. Windows has no such pointer of its own, so it is
+/// drawn beside an arrow.
+fn copy_badge(ui: &Ui, view: &View<'_>) {
+    let ctx = ui.ctx();
+    ctx.set_cursor_icon(CursorIcon::Copy);
+    let Some(at) = carry::drag_at(ui, view.win) else {
+        return;
+    };
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("copy-badge"));
+    let painter = ctx.layer_painter(layer);
+    let centre = at + vec2(16.0, 18.0);
+    painter.circle_filled(centre, 8.0, Color32::WHITE);
+    painter.circle_filled(centre, 7.0, view.look.green);
+    let stroke = Stroke::new(2.0, Color32::WHITE);
+    for arm in [vec2(4.0, 0.0), vec2(0.0, 4.0)] {
+        painter.line_segment([centre - arm, centre + arm], stroke);
     }
 }
 
@@ -1971,6 +1997,14 @@ fn continue_menu(view: &mut View<'_>, cue: &Cue, cell: Rect, asked: bool, respon
         });
 }
 
+/// Whether dragged cues would be copied and none of them is left in the list shown: another list
+/// came up, or they were deleted.
+fn has_none_to_copy(ui: &Ui, view: &View<'_>) -> bool {
+    let dragged = view.win.drag.as_deref();
+    carry::copies(ui.ctx())
+        && dragged.is_some_and(|ids| !cues::any_of(&view.doc.store, view.win.list, ids))
+}
+
 /// Where a drag over this row would put its cues.
 fn drop_on(
     ui: &Ui,
@@ -1992,6 +2026,11 @@ fn drop_on(
     if !rect.contains(p) || !ui.clip_rect().contains(p) {
         return None;
     }
+    if has_none_to_copy(ui, view) {
+        return None;
+    }
+    // A copy is never a target, and may go into the very group it is of.
+    let copies = !new && carry::copies(ui.ctx());
     let store = &view.doc.store;
     let accent = view.look.accent;
     let outline = |area: Rect| {
@@ -2016,7 +2055,8 @@ fn drop_on(
         );
         return Some(Drop::Target(Box::new(command)));
     }
-    if !new && p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
+    let on_target = p.x >= columns.target.0 && p.x < columns.target.1;
+    if !new && !copies && on_target && !dragged.contains(&cue.id) {
         let command = target_drop(store, dragged, cue)?;
         outline(Columns::cell(columns.target, rect));
         return Some(Drop::Target(Box::new(command)));
@@ -2060,7 +2100,7 @@ fn drop_on(
     let Drop::Place { to, line } = &drop else {
         return None;
     };
-    if !new && !cues::can_move(store, dragged, to.parent) {
+    if !new && !copies && !cues::can_move(store, dragged, to.parent) {
         return None;
     }
     if line.is_none() {

@@ -199,10 +199,12 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         let which = Which::part(Tool::List, u128::from(lw.id));
         lw.rows.update(&view.doc.store, lw.list);
         lw.keep_existing(&view.doc.store, view.win.head_asked.get(&lw.list).copied());
-        let asked = view.win.playhead_asked.contains_key(&lw.list);
+        // Scrolled under a drag, the list would take its drop to another row.
+        let dragging = lw.drag.is_some();
+        let asked = view.win.playhead_asked.contains_key(&lw.list) || dragging;
         let head = view.win.head_now(&view.doc.store, lw.list);
         lw.follow(&view.doc.store, head, asked, view.doc.locks_playhead());
-        if lw.select_made(&view.doc.store, view.win.app_busy) {
+        if lw.select_made(&view.doc.store, view.win.app_busy || dragging) {
             view.out.push(Do::ChooseIn(lw.id));
         }
         if lw
@@ -331,6 +333,7 @@ fn settle(view: &mut View<'_>, lw: &mut ListWindow, before: usize) {
     for done in asked {
         match done {
             Do::AddAt { kind, at, tile } => view.out.push(Do::AddAtIn(lw.id, kind, at, tile)),
+            Do::CopyAt(cues, at) => view.out.push(Do::CopyAtIn(lw.id, cues, at)),
             Do::Choose => view.out.push(Do::ChooseIn(lw.id)),
             // A command from the list's menu or keys is about this window's selection.
             Do::Act(action) => view.out.push(Do::ActIn(lw.id, action)),

@@ -6,7 +6,7 @@
 //! carried out of the workspace window, and a window of ours kept over the others covers what is
 //! under it.
 
-use eframe::egui::{Context, Order, Pos2, Rect, Ui};
+use eframe::egui::{Context, Event, Order, PointerButton, Pos2, Rect, Ui};
 
 use openlab_core::CueListId;
 
@@ -81,6 +81,22 @@ pub fn drag_at(ui: &Ui, win: &Window) -> Option<Pos2> {
         .layer_id_at(at)
         .is_some_and(|layer| layer != ui.layer_id() && layer.order != Order::Background);
     (!above).then_some(at)
+}
+
+/// Whether dragged cues are copied, not moved: Alt is held, or was as the button came up.
+pub fn copies(ctx: &Context) -> bool {
+    ctx.input(|i| {
+        let released = i.events.iter().rev().find_map(|event| match event {
+            Event::PointerButton {
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers,
+                ..
+            } => Some(modifiers.alt),
+            _ => None,
+        });
+        released.unwrap_or(i.modifiers.alt)
+    })
 }
 
 /// Whether a window of ours that floats is over `at` of the window being drawn.
