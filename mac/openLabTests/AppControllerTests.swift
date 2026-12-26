@@ -6375,6 +6375,124 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(window.askOpenCueCheck.state, .on)
     }
 
+    /// What the app asked of the system, in place of it: this Mac's Dock and keys stay as they are.
+    @MainActor private final class AskedOfTheSystem {
+        var options: [NSApplication.PresentationOptions] = []
+        var activities = 0
+        lazy var system = ShowHoldSystem(
+            present: { [unowned self] in options.append($0) },
+            begin: { [unowned self] in
+                activities += 1
+                return NSObject()
+            }, end: { [unowned self] _ in activities -= 1 })
+    }
+
+    /// The show of `build` with its cue stopped, asking `AskedOfTheSystem`.
+    private func quietShow() async throws -> (AskedOfTheSystem, WorkspaceWindowController) {
+        let asked = AskedOfTheSystem()
+        app.showHoldSystem = asked.system
+        let wc = try XCTUnwrap(app.windows["1"])
+        // A cue runs since before: only a change is asked for, so what is held already is asked for now.
+        XCTAssertEqual(app.showHold, ShowHold(keys: false, awake: true))
+        asked.system.apply(app.showHold)
+        XCTAssertEqual(asked.activities, 1, "a cue runs")
+        if case .failure(let e) = await wc.store.transport(.hardStopAll) { XCTFail("\(e)") }
+        try await real.advance(seconds: 0.1)
+        await assertEventually("nothing runs") { asked.activities == 0 }
+        return (asked, wc)
+    }
+
+    /// Flow the_tick_in_preferences: Show Mode -> the keyboard stays here; unticked it is given back at once and
+    /// the app is still not slowed down; the choice is kept for the next start; ticked again it stays at once.
+    func testTheTickInPreferences() async throws {
+        let (asked, wc) = try await quietShow()
+        let window = app.preferencesWindow
+        window.reload()
+        XCTAssertEqual(window.holdKeysCheck.state, .on, "on until unticked")
+        XCTAssertTrue(asked.options.isEmpty)
+        await wc.requestShowMode(true)
+        await assertEventually { wc.isShowMode }
+        XCTAssertEqual(asked.options, [ShowHold(keys: true).presentation])
+        XCTAssertEqual(asked.activities, 1)
+        // Command-H does nothing, as a hidden app takes no GO.
+        let delegate = AppDelegate()
+        delegate.appController = app
+        let hide = NSMenuItem(title: "", action: #selector(AppDelegate.hideApp(_:)), keyEquivalent: "h")
+        XCTAssertFalse(delegate.validateMenuItem(hide))
+
+        window.holdKeysCheck.performClick(nil)
+        XCTAssertEqual(asked.options.last, [])
+        XCTAssertTrue(delegate.validateMenuItem(hide))
+        XCTAssertEqual(asked.activities, 1, "the tick is about the keyboard alone")
+        XCTAssertFalse(LaunchPreferences(defaults: app.launchDefaults).holdKeysInShowMode)
+        window.reload()
+        XCTAssertEqual(window.holdKeysCheck.state, .off)
+
+        window.holdKeysCheck.performClick(nil)
+        XCTAssertEqual(asked.options.last, ShowHold(keys: true).presentation)
+        XCTAssertTrue(LaunchPreferences(defaults: app.launchDefaults).holdKeysInShowMode)
+    }
+
+    /// Two workspaces in Show Mode: the keyboard is given back when the last leaves it, and the same as a workspace
+    /// in Show Mode closes with one in Edit Mode still open. Leaving full screen, in which AppKit
+    /// drops what was asked for, it is asked for again, and only while it is wanted.
+    func testTheKeyboardIsGivenBackWithTheLastShowMode() async throws {
+        let (asked, first) = try await quietShow()
+        let doc = try await addWorkspace()
+        let second = try XCTUnwrap(app.windows[doc])
+        for wc in [first, second] {
+            await wc.requestShowMode(true)
+            await assertEventually { wc.isShowMode }
+        }
+        let held = ShowHold(keys: true).presentation
+        XCTAssertEqual(asked.options, [held], "asked for once")
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: first.window)
+        XCTAssertEqual(asked.options, [held, held])
+        await first.requestShowMode(false)
+        await assertEventually { !first.isShowMode }
+        XCTAssertEqual(asked.options.last, held)
+        guard case .success = await app.session.close(doc: doc, discardChanges: true) else { return XCTFail("close") }
+        await assertEventually { self.app.windows[doc] == nil }
+        XCTAssertEqual(asked.options, [held, held, []])
+        XCTAssertEqual(asked.activities, 0)
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: first.window)
+        XCTAssertEqual(asked.options.count, 3)
+    }
+
+    /// When the keyboard and the app's pace are held; the Windows app decides the same.
+    func testWhatIsHeldForWhichShows() {
+        func show(_ mode: Bool, _ running: Bool, remote: Bool = false) -> ShowHold.Show {
+            ShowHold.Show(isRemote: remote, showMode: mode, running: running)
+        }
+        func wanted(_ shows: [ShowHold.Show], tick: Bool = true) -> [Bool] {
+            let hold = ShowHold.wanted(for: shows, tick: tick)
+            return [hold.keys, hold.awake]
+        }
+        XCTAssertEqual(wanted([]), [false, false])
+        XCTAssertEqual(wanted([show(false, false)]), [false, false])
+        XCTAssertEqual(wanted([show(false, true)]), [false, true])
+        XCTAssertEqual(wanted([show(true, false)]), [true, true])
+        XCTAssertEqual(wanted([show(false, false), show(true, false)]), [true, true])
+        XCTAssertEqual(wanted([show(true, false)], tick: false), [false, true])
+        XCTAssertEqual(wanted([show(true, true, remote: true)]), [false, false], "a guest's keys are their own")
+    }
+
+    /// AppKit throws on a combination it does not allow, which would end the app as Show Mode comes on: each fixed
+    /// one is asked of AppKit itself here, and what gets an operator out of trouble is in none.
+    func testTheSystemAllowsEachFixedCombination() {
+        addTeardownBlock { @MainActor in NSApp.presentationOptions = [] }
+        var fixed = [ShowHold.keyOptions, ShowHold().presentation, ShowHold(keys: true).presentation]
+        if #available(macOS 27.0, *) { fixed.append(ShowHold.keyOptionsAndCorners) }
+        for options in fixed {
+            NSApp.presentationOptions = options
+            XCTAssertEqual(NSApp.presentationOptions, options)
+            XCTAssertTrue(
+                options.isDisjoint(with: [.disableForceQuit, .disableSessionTermination, .disableAppleMenu]))
+        }
+        NSApp.presentationOptions = []
+        XCTAssertEqual(NSApp.presentationOptions, [])
+    }
+
     /// An open cue that is disarmed is not started and the footer says so; a stored reference to a cue the
     /// file lacks loads cleared with a warning; the workspace opens either way.
     func testAnOpenCueThatIsDisarmedOrNotInTheFileNeverStopsTheOpen() async throws {

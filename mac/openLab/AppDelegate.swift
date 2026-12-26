@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor var engineSession: EngineSession { engine.0 }
     @MainActor lazy var appController = AppController(
         session: engineSession, supervisor: engine.1, launchDefaults: launch.launchDefaults,
-        layoutDefaults: Self.layoutDefaults)
+        layoutDefaults: Self.layoutDefaults, showHoldSystem: ShowHoldSystem())
 
     /// Where windows remember their layout: the user's settings, except under the test engine (Debug
     /// builds), which must not fill or reorder the real ones.
@@ -149,6 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             NSApp.reply(toApplicationShouldTerminate: ok)
         }
         return .terminateLater
+    }
+
+    /// Hide openLab. Off while the keyboard stays here in Show Mode: a hidden app takes no GO.
+    @MainActor @objc func hideApp(_ sender: Any?) {
+        if !appController.showHold.keys { NSApp.hide(sender) }
     }
 
     @MainActor @objc func newWorkspace(_ sender: Any?) { Task { await appController.newWorkspace() } }
@@ -480,6 +485,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return false
         }
         switch item.action {
+        case #selector(hideApp(_:))?:
+            return !appController.showHold.keys
         case #selector(toggleHighlightRelatedCues(_:))?:
             guard let front = appController.frontController else { return false }
             item.state = front.keyList.highlightRelated ? .on : .off

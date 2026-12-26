@@ -187,6 +187,7 @@ enum AX {
     static let settingsGoIntervalField = "settings-go-interval-field"
     static let settingsCopyMedia = "settings-copy-media"
     static let preferencesAskOpenCue = "preferences-ask-open-cue"
+    static let preferencesHoldKeys = "preferences-hold-keys"
     static let saveCustomize = "save-customize"
     static let saveNewFolder = "save-new-folder"
     static let saveCopyMedia = "save-copy-media"

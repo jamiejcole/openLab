@@ -34,6 +34,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     let duplicateLabel = NSTextField(labelWithString: loc("prefs.general.duplicate"))
     /// Ask before a workspace's open cue runs (QLab 5 keeps it in its General preferences).
     let askOpenCueCheck = NSButton(checkboxWithTitle: loc("prefs.general.askOpenCue"), target: nil, action: nil)
+    /// Keep the keyboard with openLab in Show Mode, and who acts on a change of it.
+    let holdKeysCheck = NSButton(checkboxWithTitle: loc("prefs.general.holdKeys"), target: nil, action: nil)
+    var onHoldKeysChanged: (() -> Void)?
     let generalMessage = PreferencesWindowController.help("")
     /// Sized before its tabs are added: a zero-sized tab view lays its tab strip out at a negative width.
     let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
@@ -220,8 +223,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         askOpenCueCheck.target = self
         askOpenCueCheck.action = #selector(askOpenCueChanged)
         askOpenCueCheck.setAX(AX.preferencesAskOpenCue)
+        holdKeysCheck.target = self
+        holdKeysCheck.action = #selector(holdKeysChanged)
+        holdKeysCheck.setAX(AX.preferencesHoldKeys)
         let grid = Self.formGrid([
             (loc("prefs.launch.label"), Self.cell(launchPopup, [launchHelp])),
+            ("", Self.cell(holdKeysCheck, [Self.help(loc("prefs.general.holdKeys.note"))])),
             ("", Self.cell(askOpenCueCheck, [Self.help(loc("prefs.general.askOpenCue.note"))])),
             (
                 loc("prefs.general.autosave"),
@@ -366,6 +373,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     func reload() {
         launchPopup.selectItem(at: LaunchBehavior.allCases.firstIndex(of: preferences.behavior) ?? 0)
         askOpenCueCheck.state = preferences.askBeforeOpenCue ? .on : .off
+        holdKeysCheck.state = preferences.holdKeysInShowMode ? .on : .off
         renderAudio()
         guard let audio else { return }
         refreshing = Task {
@@ -545,6 +553,11 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
 
     @objc private func askOpenCueChanged() {
         preferences.askBeforeOpenCue = askOpenCueCheck.state == .on
+    }
+
+    @objc private func holdKeysChanged() {
+        preferences.holdKeysInShowMode = holdKeysCheck.state == .on
+        onHoldKeysChanged?()
     }
 
     @objc private func launchChanged() {
