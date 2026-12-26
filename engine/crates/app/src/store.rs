@@ -548,7 +548,7 @@ impl Store {
         elsewhere.map(|l| l.name.as_str())
     }
 
-    /// A cue's problems that keep it from playing.
+    /// A cue's problems: what is wrong with it, found without running it.
     pub fn problems(&self, cue: CueId) -> &[WireProblem] {
         self.problems.get(&cue).map_or(&[], Vec::as_slice)
     }
@@ -560,6 +560,16 @@ impl Store {
 
     pub fn has_broken_child(&self, group: CueId) -> bool {
         self.group_warnings.contains(&group)
+    }
+
+    /// Whether something keeps `cue`, or a cue inside it, from playing. One marked broken only for a
+    /// mistake that takes nothing from what it does ([`WireProblem::lets_play`]) plays.
+    pub fn cannot_play(&self, cue: &Cue) -> bool {
+        self.states
+            .get(&cue.id)
+            .is_some_and(|run| run.state == WireCueState::Broken && run.reason.is_some())
+            || self.problems(cue.id).iter().any(|p| !p.lets_play())
+            || cue.children().iter().any(|c| self.cannot_play(c))
     }
 
     /// The state a cue shows: its run's, else broken when it has problems.
@@ -1128,10 +1138,10 @@ impl Store {
                 self.problems_changed += 1;
                 if problems.is_empty() {
                     self.problems.remove(&cue);
-                    self.forget_refusals(cue);
                 } else {
                     self.problems.insert(cue, problems);
                 }
+                self.forget_refusals(cue);
             }
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, group, warning);
@@ -1236,7 +1246,7 @@ impl Store {
 
     /// A refusal to start a broken cue is past once the cue can play again.
     fn forget_refusals(&mut self, cue: CueId) {
-        let playable = !self.problems.contains_key(&cue)
+        let playable = (self.problems(cue).iter()).all(WireProblem::lets_play)
             && self.states.get(&cue).is_none_or(|run| run.reason.is_none());
         if playable {
             self.runtime_warnings

@@ -5116,7 +5116,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 37;
+const ENGINE_PROBLEM_COUNT: usize = 38;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -5156,6 +5156,7 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::InputUnavailable { .. } => 34,
         CueProblem::InputChannelsMissing { .. } => 35,
         CueProblem::EffectMissing { .. } => 36,
+        CueProblem::ContinueInTimeline => 37,
     }
 }
 
@@ -5198,6 +5199,7 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::InputUnavailable { .. } => 34,
         WireProblem::InputChannelsMissing { .. } => 35,
         WireProblem::EffectMissing { .. } => 36,
+        WireProblem::ContinueInTimeline => 37,
     }
 }
 
@@ -5765,6 +5767,10 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
         ),
         (CueProblem::StartedBroken, WireProblem::StartedBroken),
         (CueProblem::NothingPlays, WireProblem::NothingPlays),
+        (
+            CueProblem::ContinueInTimeline,
+            WireProblem::ContinueInTimeline,
+        ),
         (CueProblem::NoStage, WireProblem::NoStage),
         (CueProblem::NoPatch, WireProblem::NoPatch),
         (
@@ -8249,7 +8255,12 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
             .iter()
             .enumerate()
             .map(|(n, c)| {
-                let sets = worst_problems(&c.kind, media);
+                let mut sets = worst_problems(&c.kind, media);
+                // Any cue right inside a Timeline group can have this one beside its others.
+                (sets.iter_mut())
+                    .filter(|set| !set.contains(&CueProblem::StartedBroken))
+                    .for_each(|set| set.push(CueProblem::ContinueInTimeline));
+                sets.push(vec![CueProblem::ContinueInTimeline]);
                 CueProblems {
                     cue: c.id,
                     problems: sets[n % sets.len()].iter().map(WireProblem::from).collect(),

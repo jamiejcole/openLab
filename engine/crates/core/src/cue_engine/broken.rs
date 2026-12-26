@@ -18,7 +18,9 @@
 //! edit of the lists rebuilds everything), and from the patch
 //! and the network patches (id, host and port: cue facts depend on them). So an edit refreshes, besides the cues it touched and the cues it
 //! added (with a group's descendants), every cue that targets a touched, added or removed cue
-//! (`by_target`); an edit that changes the patches or network patches (any difference) rebuilds everything. Group warnings
+//! (`by_target`); an edit that changes the patches or network patches (any difference) rebuilds everything.
+//! A cue's place counts too: right inside a Timeline group its continue is a problem, so a group
+//! that becomes one, or is one no more, refreshes the cues in it that continue. Group warnings
 //! (`below`) are recounted for the groups around every cue that was added, removed, moved or
 //! changed whether it is shown with problems.
 
@@ -28,7 +30,7 @@ use crate::audition::{
     AuditionOutput, AuditionOutputs, AuditionPatchCues, AuditionRow, AuditionVideo,
 };
 use crate::changes::Footprint;
-use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
+use crate::cue::{ContinueMode, Cue, CueKind, GroupMode, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
 use crate::effects::Medium;
 use crate::mic::InputResolution;
@@ -47,11 +49,12 @@ use super::types::{Action, BrokenReason, CueProblem, MediaStatus, SliceProblem};
 use super::{Ctx, CueEngine};
 
 /// Shown for a cue whose problems were fixed while the run it was started broken with is still
-/// pending: it reports `broken` until that run ends, and the UI needs a reason.
+/// pending: it reports `broken` until that run ends, and the UI needs a reason. Shown alone, also
+/// when a problem that lets the cue play is left: this run plays nothing.
 const STARTED_BROKEN: &[CueProblem] = &[CueProblem::StartedBroken];
 
 /// What the model says about one cue that can have problems.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Facts {
     /// Target problems (at most one).
     target: Option<CueProblem>,
@@ -80,6 +83,8 @@ struct Facts {
     effect_missing: Option<(Medium, EffectId)>,
     /// Fade cues in Path mode whose path has fewer than two points.
     path_too_short: bool,
+    /// The cue is set to continue and lies right inside a Timeline group.
+    continue_in_timeline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -219,6 +224,9 @@ struct ModelFacts {
     /// Every cue's place: its group (for the groups' warnings), its rank (the pre-show list's
     /// order) and whether it is in the workspace.
     tree: CueIndex,
+    /// The Timeline groups: a cue right inside one is marked when it is set to continue. Kept so
+    /// that only an edit that makes a group one, or ends that, looks at the cues inside it.
+    timelines: HashSet<CueId>,
     facts: BTreeMap<CueId, Facts>,
     by_media: HashMap<String, BTreeSet<CueId>>,
     by_patch: HashMap<PatchId, BTreeSet<CueId>>,
@@ -344,6 +352,19 @@ impl Problems {
             !problems.is_empty()
         });
         own
+    }
+
+    /// The cues shown with problems, each once, in no order.
+    fn shown(&self) -> impl Iterator<Item = CueId> + '_ {
+        let started = self.started_broken.iter();
+        (self.current.keys())
+            .chain(started.filter(|cue| !self.current.contains_key(cue)))
+            .copied()
+    }
+
+    /// Whether `cue` has a problem that keeps it from starting.
+    fn stops(&self, cue: CueId) -> bool {
+        (self.current.get(&cue)).is_some_and(|found| found.iter().any(|p| !p.lets_play()))
     }
 
     /// Why nothing can be heard through `patch` now.
@@ -489,11 +510,10 @@ impl CueEngine {
 
     /// The cue's static problems (CUE-06); empty when it has none.
     pub fn problems(&self, cue: CueId) -> &[CueProblem] {
-        match self.problems.current.get(&cue) {
-            Some(p) => p,
-            None if self.problems.started_broken.contains(&cue) => STARTED_BROKEN,
-            None => &[],
+        if self.problems.started_broken.contains(&cue) {
+            return STARTED_BROKEN;
         }
+        self.problems.current.get(&cue).map_or(&[], Vec::as_slice)
     }
 
     /// Every cue shown with static problems and its problems, in workspace order (lists in
@@ -502,10 +522,8 @@ impl CueEngine {
     pub fn broken_cues(&self) -> Vec<(CueId, &[CueProblem])> {
         let mut out: Vec<(CueId, &[CueProblem])> = self
             .problems
-            .current
-            .keys()
-            .chain(&self.problems.started_broken)
-            .map(|id| (*id, self.problems(*id)))
+            .shown()
+            .map(|id| (id, self.problems(id)))
             .collect();
         self.in_workspace_order(&mut out, |(id, _)| *id);
         out
@@ -513,8 +531,7 @@ impl CueEngine {
 
     /// The cues of [`Self::broken_cues`], in no order.
     pub(super) fn cues_with_problems(&self) -> impl Iterator<Item = CueId> + '_ {
-        let p = &self.problems;
-        p.current.keys().chain(&p.started_broken).copied()
+        self.problems.shown()
     }
 
     /// Sorts `cues` as the workspace has them. Ranking every cue of the show is left out where there
@@ -625,11 +642,16 @@ impl CueEngine {
         !(audio || self.video_sounds(cue)) || self.device_back(cue)
     }
 
-    /// Whether the cue has static problems now (it reports `broken` while it has no runtime, and
-    /// does not start).
+    /// Whether the cue is shown with static problems of its own: it reports `broken` while it has
+    /// no runtime. It may play all the same ([`Self::has_problems`]).
+    pub(super) fn shows_problems(&self, cue: CueId) -> bool {
+        self.problems.current.contains_key(&cue) || self.has_problems(cue)
+    }
+
+    /// Whether the cue has static problems now that keep it from starting.
     /// Of an audition: or the output it would go to now cannot be used.
     pub(super) fn has_problems(&self, cue: CueId) -> bool {
-        self.problems.current.contains_key(&cue)
+        self.problems.stops(cue)
             || (self.side.as_ref())
                 .is_some_and(|s| self.output_problem(cue, &s.outputs_now).is_some())
     }
@@ -647,14 +669,18 @@ impl CueEngine {
     }
 
     fn refuses_itself(&mut self, cue: CueId, cx: &mut Ctx) -> bool {
-        if !self.problems.current.contains_key(&cue) {
+        if !self.problems.stops(cue) {
             return false;
         }
         let ws = cx.ws;
+        let tree = self.problems.tree();
+        let in_timeline = (tree.parent(cue))
+            .and_then(|group| self.cue_in(ws, group))
+            .is_some_and(is_timeline);
         let fresh = self
             .cue_in(ws, cue)
             .and_then(|c| {
-                facts_of(
+                let facts = facts_of(
                     c,
                     |t| self.target_in(ws, t),
                     |p| {
@@ -667,7 +693,8 @@ impl CueEngine {
                     |m| ws.midi_patches.iter().find(|x| x.id == m),
                     |i| ws.input_patches.iter().any(|x| x.id == i),
                     |s| ws.stages.iter().any(|x| x.id == s),
-                )
+                );
+                with_continue(facts, c, in_timeline)
             })
             .map(|f| judge(cue, &f, &self.problems))
             .unwrap_or_default();
@@ -676,7 +703,7 @@ impl CueEngine {
             self.problems.pending = Pending::All;
             self.sync_problems(cx);
         }
-        self.problems.current.contains_key(&cue)
+        self.problems.stops(cue)
     }
 
     /// Why an audition of `cue` on `outputs` cannot play where it is sent; `None` for one sent
@@ -864,9 +891,13 @@ impl CueEngine {
             IndexChange::Delta(delta) => delta,
             IndexChange::Rebuilt => return false,
         };
-        // Cues whose own facts are recomputed: those touched or new, then the cues that target
-        // any of them or a cue that is gone.
-        let mut recompute: BTreeSet<CueId> = touched.iter().chain(&delta.fresh).copied().collect();
+        // Cues whose own facts are recomputed: those touched, new or in another place, then the
+        // cues that target any of them or a cue that is gone.
+        let mut recompute: BTreeSet<CueId> = (touched.iter())
+            .chain(&delta.fresh)
+            .chain(&delta.moved)
+            .copied()
+            .collect();
         for id in touched.iter().chain(&delta.fresh).chain(&delta.gone) {
             if let Some(dependents) = model.by_target.get(id) {
                 recompute.extend(dependents.iter().copied());
@@ -876,7 +907,26 @@ impl CueEngine {
         recompute.retain(|id| model.tree.contains(*id));
         for id in &delta.gone {
             model.forget(*id);
+            model.timelines.remove(id);
         }
+        // A group that became a Timeline group, or is one no more, marks or clears the cues in it
+        // that continue. Any other edit of a group leaves them alone, however many they are.
+        let mut inside: Vec<CueId> = Vec::new();
+        for id in &recompute {
+            let Some(cue) = model.tree.locate(ws, *id) else {
+                return false;
+            };
+            let changed = if is_timeline(cue) {
+                model.timelines.insert(*id)
+            } else {
+                model.timelines.remove(id)
+            };
+            if changed {
+                let continues = |c: &&Cue| c.continue_mode != ContinueMode::DoNotContinue;
+                inside.extend(cue.children().iter().filter(continues).map(|c| c.id));
+            }
+        }
+        recompute.extend(inside);
         let mut computed = Vec::with_capacity(recompute.len());
         for id in &recompute {
             let Some(cue) = model.tree.locate(ws, *id) else {
@@ -896,6 +946,9 @@ impl CueEngine {
                 |i| ws.input_patches.iter().any(|x| x.id == i),
                 |s| ws.stages.iter().any(|x| x.id == s),
             );
+            let in_timeline =
+                (model.tree.parent(*id)).is_some_and(|group| model.timelines.contains(&group));
+            let facts = with_continue(facts, cue, in_timeline);
             computed.push((*id, facts, own_refs(cue)));
         }
         for (id, facts, target) in computed {
@@ -987,8 +1040,8 @@ impl CueEngine {
         p.recounting = false;
         p.flips.clear();
         let mut below: BTreeMap<CueId, usize> = BTreeMap::new();
-        for cue in p.current.keys().chain(&p.started_broken) {
-            for group in p.model.tree.ancestors(*cue) {
+        for cue in p.shown() {
+            for group in p.model.tree.ancestors(cue) {
                 let n = below.entry(group).or_default();
                 *n = n.saturating_add(1);
             }
@@ -1049,7 +1102,7 @@ impl CueEngine {
     /// shows (QLab 5: a group shows as broken while a descendant does; G6).
     fn report_group_warning(&mut self, group: CueId, warning: bool, cx: &mut Ctx) {
         cx.out.push(Action::GroupWarningChanged { group, warning });
-        if !self.slots.contains_key(&group) && !self.has_problems(group) {
+        if !self.slots.contains_key(&group) && !self.shows_problems(group) {
             let state = if warning {
                 super::CueState::Broken
             } else {
@@ -1074,6 +1127,7 @@ impl CueEngine {
         let m = &p.model;
         let differs = [
             ("tree", fresh.tree == m.tree),
+            ("timelines", fresh.timelines == m.timelines),
             ("facts", fresh.facts == m.facts),
             ("by_media", fresh.by_media == m.by_media),
             ("by_patch", fresh.by_patch == m.by_patch),
@@ -1106,8 +1160,8 @@ impl CueEngine {
             return Err("the cues' problems differ from a rebuild".to_owned());
         }
         let mut below: BTreeMap<CueId, usize> = BTreeMap::new();
-        for cue in p.current.keys().chain(&p.started_broken) {
-            for group in fresh.tree.ancestors(*cue) {
+        for cue in p.shown() {
+            for group in fresh.tree.ancestors(cue) {
                 let n = below.entry(group).or_default();
                 *n = n.saturating_add(1);
             }
@@ -1327,15 +1381,12 @@ impl CueEngine {
                 .get(&cue)
                 .map(|f| judge(cue, f, p))
                 .unwrap_or_default();
-            let started_broken = new.is_empty()
-                && matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.static_broken);
-            let shown_now: &[CueProblem] = match () {
-                _ if !new.is_empty() => &new,
-                _ if started_broken => STARTED_BROKEN,
-                _ => &[],
-            };
-            // What is shown follows from the stored problems, so nothing else changes either.
-            if self.problems(cue) == shown_now {
+            let started_broken =
+                new.iter().all(CueProblem::lets_play) && self.runs_started_broken(cue);
+            let shown_now: &[CueProblem] = if started_broken { STARTED_BROKEN } else { &new };
+            let same = self.problems(cue) == shown_now;
+            let held = (self.problems.current.get(&cue)).map_or(&[][..], Vec::as_slice);
+            if same && held == new.as_slice() {
                 if let Some(before) = cleared {
                     self.report(cue, before, cx.now, cx);
                 }
@@ -1355,7 +1406,7 @@ impl CueEngine {
                 p.started_broken.remove(&cue);
             }
             let shown = self.problems(cue).to_vec();
-            if self.problems.model.tree.contains(cue) {
+            if !same && self.problems.model.tree.contains(cue) {
                 cx.out.push(Action::ProblemsChanged {
                     cue,
                     problems: shown.clone(),
@@ -1364,7 +1415,7 @@ impl CueEngine {
             if was_shown != !shown.is_empty() {
                 self.note_shown(cue, !shown.is_empty(), cx);
             }
-            if !shown.is_empty()
+            if self.problems.stops(cue)
                 && matches!(self.slots.get(&cue), Some(Slot::Loaded(_)))
                 && let Some(slot) = self.slots.remove(&cue)
             {
@@ -1374,15 +1425,22 @@ impl CueEngine {
         }
     }
 
-    /// A state change was reported: a cue shown as started broken whose run has ended has no
-    /// problem left to show.
-    pub(super) fn settle_problems(&mut self, cue: CueId, state: super::CueState, cx: &mut Ctx) {
-        if state != super::CueState::Broken && self.problems.started_broken.remove(&cue) {
-            cx.out.push(Action::ProblemsChanged {
-                cue,
-                problems: Vec::new(),
-            });
-            self.note_shown(cue, false, cx);
+    /// Whether the cue has a run that was started broken, or broke before its action.
+    fn runs_started_broken(&self, cue: CueId) -> bool {
+        matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.static_broken)
+    }
+
+    /// The cue's runtime may have changed: one shown as started broken whose run has ended shows
+    /// the problems it has left, if any.
+    pub(super) fn settle_problems(&mut self, cue: CueId, cx: &mut Ctx) {
+        if self.problems.started_broken.contains(&cue) && !self.runs_started_broken(cue) {
+            self.problems.started_broken.remove(&cue);
+            let problems = self.problems(cue).to_vec();
+            let shown = !problems.is_empty();
+            cx.out.push(Action::ProblemsChanged { cue, problems });
+            if !shown {
+                self.note_shown(cue, false, cx);
+            }
         }
     }
 }
@@ -1574,6 +1632,10 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
             Some(_) => {}
         }
     }
+    // Last: what keeps the cue from playing comes first.
+    if f.continue_in_timeline {
+        found.push(CueProblem::ContinueInTimeline);
+    }
     found
 }
 
@@ -1617,6 +1679,7 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
         midi_patches: ws.midi_patches.clone(),
         stage_ids: ws.stages.iter().map(|s| s.id).collect(),
         input_patch_ids: ws.input_patches.iter().map(|p| p.id).collect(),
+        timelines: (order.iter().filter(|c| is_timeline(c)).map(|c| c.id)).collect(),
         ..ModelFacts::default()
     };
     for cue in order {
@@ -1629,6 +1692,9 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
             |i| ws.input_patches.iter().any(|x| x.id == i),
             |s| stages.contains(&s),
         );
+        let in_timeline =
+            (out.tree.parent(cue.id)).is_some_and(|group| out.timelines.contains(&group));
+        let facts = with_continue(facts, cue, in_timeline);
         out.set(cue.id, facts, own_refs(cue));
     }
     out
@@ -1801,7 +1867,30 @@ fn own_refs(cue: &Cue) -> Refs {
     [target, cue.kind.new_target()]
 }
 
-/// What the model says about `cue`, or `None` for a kind that cannot have problems. `target_of`
+/// Whether `cue` is a group whose children all start together, whatever their continue modes.
+fn is_timeline(cue: &Cue) -> bool {
+    matches!(
+        cue.kind,
+        CueKind::Group {
+            mode: GroupMode::Timeline,
+            ..
+        }
+    )
+}
+
+/// `facts` of `cue` with what its place adds: a continue nothing comes of, for a cue right inside a
+/// Timeline group (`in_timeline`).
+fn with_continue(facts: Option<Facts>, cue: &Cue, in_timeline: bool) -> Option<Facts> {
+    if !in_timeline || cue.continue_mode == ContinueMode::DoNotContinue {
+        return facts;
+    }
+    Some(Facts {
+        continue_in_timeline: true,
+        ..facts.unwrap_or_default()
+    })
+}
+
+/// What the model says about `cue` itself, or `None` for one with nothing to judge. `target_of`
 /// gives another cue, or a list (`None`: not in the workspace).
 fn facts_of<'w>(
     cue: &Cue,
@@ -2088,5 +2177,6 @@ fn facts_of<'w>(
             nothing_to_fade,
             effect_missing,
             path_too_short,
+            continue_in_timeline: false,
         })
 }

@@ -623,6 +623,7 @@ fn guest_problem(problem: WireProblem) -> WireProblem {
         | WireProblem::MidiSysexInvalid { .. }
         | WireProblem::SlicesUnplayable { .. }
         | WireProblem::NothingPlays
+        | WireProblem::ContinueInTimeline
         | WireProblem::StartedBroken
         | WireProblem::MissingFont { .. }
         | WireProblem::InvalidSize

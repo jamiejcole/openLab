@@ -261,6 +261,9 @@ pub enum WireProblem {
     },
     /// Every slice inside the cue's trims is skipped: no part of its file plays.
     NothingPlays,
+    /// The cue is set to continue right inside a Timeline group, where nothing follows it. It
+    /// still plays.
+    ContinueInTimeline,
     StartedBroken,
     /// A Text cue's font is not on this machine.
     MissingFont {
@@ -314,6 +317,13 @@ pub enum WireProblem {
     NewTargetUnnumbered {
         target: CueId,
     },
+}
+
+impl WireProblem {
+    /// Whether the cue plays in spite of it ([`CueProblem::lets_play`]).
+    pub fn lets_play(&self) -> bool {
+        matches!(self, Self::ContinueInTimeline)
+    }
 }
 
 impl From<&CueProblem> for WireProblem {
@@ -379,6 +389,7 @@ impl From<&CueProblem> for WireProblem {
                 reason: problem_text(reason),
             },
             CueProblem::NothingPlays => Self::NothingPlays,
+            CueProblem::ContinueInTimeline => Self::ContinueInTimeline,
             CueProblem::StartedBroken => Self::StartedBroken,
             CueProblem::MissingFont { font } => Self::MissingFont {
                 font: problem_text(font),

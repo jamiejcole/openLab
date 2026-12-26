@@ -25,6 +25,11 @@ struct WireVariant: Hashable, Sendable, Decodable {
 typealias WireWarning = WireVariant
 typealias WireProblem = WireVariant
 
+extension WireProblem {
+    /// The cue plays in spite of it (core's `lets_play`): a mistake that takes nothing from what it does.
+    var letsPlay: Bool { type == "continue_in_timeline" }
+}
+
 /// A list in an engine message without the items this app cannot read (a cue state or a wait of another
 /// version): one of them must not cost the message, or every row, playhead and time beside it would stand
 /// still while the show runs. What is left out is told in the log, once.

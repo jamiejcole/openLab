@@ -496,7 +496,8 @@ impl MediaStatus {
     }
 }
 
-/// Why a cue cannot run, found without running it (CUE-06, NFR-07). A cue may have several.
+/// What is wrong with a cue, found without running it (CUE-06, NFR-07). A cue may have several.
+/// It does not run while it has one, but for those that let it play ([`CueProblem::lets_play`]).
 /// `Display` gives an English sentence for logs; the UI localises from the variant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CueProblem {
@@ -635,9 +636,21 @@ pub enum CueProblem {
     /// Every slice of an Audio or Video cue's file inside its trims is skipped, so no part of
     /// the file plays (QLab 5 manual pp. 184-185: at least one slice needs a count above zero).
     NothingPlays,
+    /// A cue right inside a Timeline group is set to continue (QLab 5 manual p. 144). All the
+    /// group's cues start together, so nothing follows this one. It still plays
+    /// ([`Self::lets_play`]).
+    ContinueInTimeline,
     /// It was triggered while it had problems, which have been fixed since; the run it started
     /// (its timing, without its action) has not ended yet. Gone when that run ends.
     StartedBroken,
+}
+
+impl CueProblem {
+    /// Whether the cue plays in spite of it: a mistake to put right that takes nothing from what
+    /// the cue does. It is shown as every problem is, and starts as a cue with none.
+    pub fn lets_play(&self) -> bool {
+        matches!(self, Self::ContinueInTimeline)
+    }
 }
 
 /// Why the binary could not plan a cue's slices against its probed file
@@ -795,6 +808,10 @@ impl fmt::Display for CueProblem {
                 write!(f, "its slices cannot be played: {reason}")
             }
             Self::NothingPlays => write!(f, "every slice is skipped, so no part of its file plays"),
+            Self::ContinueInTimeline => write!(
+                f,
+                "is set to continue inside a Timeline group, where nothing follows it"
+            ),
         }
     }
 }

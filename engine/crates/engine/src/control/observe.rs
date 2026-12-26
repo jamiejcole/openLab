@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     DeviceState, DeviceStatus, LogEntry, LogKind, LogLevel, OutputStatus, RuntimeChange,
     ServerMessage, TransportAction, WireCueState,
 };
-use openlab_core::{Cue, CueId, CueListId, CueState, ListActCame};
+use openlab_core::{Cue, CueId, CueListId, ListActCame};
 
 use super::devices::OutputKey;
 use super::wall_clock::Missed;
@@ -53,8 +53,8 @@ struct TriggerWindow {
 /// State of the observers, kept in [`Control`].
 pub(super) struct Observe {
     /// The last state logged per doc and cue (idle cues are forgotten), to tell a start from a
-    /// resume.
-    states: HashMap<(DocId, CueId), WireCueState>,
+    /// resume, and whether it was broken by a failure.
+    states: HashMap<(DocId, CueId), (WireCueState, bool)>,
     status: Option<StatusReporter>,
     /// `log_dropped` already reported to the log.
     seen_log_dropped: u64,
@@ -911,15 +911,20 @@ impl DocCx<'_> {
                 } => {
                     let at = (self.doc.id, *cue);
                     let before = self.eng.observe.states.get(&at).copied();
+                    let (before, had_failed) = (before.map(|b| b.0), before.is_some_and(|b| b.1));
                     if *state == Idle {
                         self.eng.observe.states.remove(&at);
                     } else {
-                        self.eng.observe.states.insert(at, *state);
+                        self.eng
+                            .observe
+                            .states
+                            .insert(at, (*state, *state == Broken && reason.is_some()));
                     }
                     match (*state, before) {
                         // Static problems break a cue without a reason; those are not run-time
-                        // failures and arrive as `problems`.
-                        (Broken, prior) if prior != Some(Broken) => {
+                        // failures and arrive as `problems`. A cue broken by one of those can
+                        // still have played, and fail.
+                        (Broken, _) if reason.is_some() && !had_failed => {
                             if let Some(reason) = reason {
                                 let why = serde_json::to_value(reason)
                                     .ok()
@@ -938,8 +943,7 @@ impl DocCx<'_> {
                         (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => {
                             let engine = self.doc.model.engine();
                             // An audition makes up for nothing.
-                            if !engine.is_auditioning(*cue) || engine.state(*cue) != CueState::Idle
-                            {
+                            if !engine.is_auditioning(*cue) || engine.state(*cue).is_active() {
                                 self.missed_time_made_up(Missed::Cue(*cue));
                             }
                             let label = self.cue_label(*cue);
@@ -951,8 +955,10 @@ impl DocCx<'_> {
                                 None,
                             );
                         }
+                        // A cue shown broken at rest (a problem that lets it play, or one it got
+                        // while it ran; a group, for a cue inside it) ends as broken.
                         (
-                            Idle,
+                            Idle | Broken,
                             Some(PreWaiting | Running | Paused | PostWaiting | Fading | Stopping),
                         ) => {
                             let label = self.cue_label(*cue);

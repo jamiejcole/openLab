@@ -91,7 +91,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `useSecondColor`, `secondColorName` | `second_color` (none when off) | groups-triggers K20 |
 | `flagged`, `armed`, `autoLoad`, `skipIfDisarmed` | same | cue-types 1, 4, 5 |
 | `preWait`, `postWait` | same | cue-types 1 |
-| `continueMode` 0 / 1 / 2 | do not continue / auto-continue / auto-follow | groups-triggers C0-C2 |
+| `continueMode` 0 / 1 / 2 | do not continue / auto-continue / auto-follow (kept in a Timeline group too, where the cue engine marks it) | groups-triggers C0-C2 |
 | `cueTargetUniqueID` | the kind's target: the cue, else the cue list or cart (the root's groups) with that unique id; in none of them: none, with a `target` note | cue-types 2-12; lists: synthetic archive test |
 | `useHotKey`, `hotKey` (`F53HotKey`: `QLActionKeyKeyCharacter`, `...KeyCode`, `...Shift`, `...Control`, `...Option`, `...Command`, `...Function`, `...NumericPad`, `...CapsLock`) | `triggers.hotkey`, `hotkey_enabled` (on only for a key with `useHotKey` on; a key with it off is kept, switched off; a cue with no key has it off) | groups-triggers H0-H3 |
 | `useWallClock`, `wallHours`, `wallMinutes`, `wallSeconds`, `wallSunday`..`wallSaturday` (missing: on) | `triggers.wall_clock` | groups-triggers W1 (19:30:15, Mon Wed Fri) |

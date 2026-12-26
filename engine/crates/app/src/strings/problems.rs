@@ -220,6 +220,10 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             "Every slice is skipped, so no part of the file plays. Give at least one slice a play count above 0."
                 .into()
         }
+        WireProblem::ContinueInTimeline => {
+            "Nothing follows this cue: the cues in a Timeline group all start together. It still plays. Set Continue to \u{201c}Do not continue\u{201d} on the Basics tab."
+                .into()
+        }
         WireProblem::NoNewTarget => {
             "No new target is set: type a cue number in its New Target tab.".into()
         }

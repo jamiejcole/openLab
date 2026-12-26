@@ -454,11 +454,11 @@ impl DocCx<'_> {
             (self.doc.voices).settle_rings(&self.eng.ringing, rendered, &held, &mut fx);
         }
         // A cue broken meanwhile (its picture failed) was told why: its sound's end adds no
-        // notice.
+        // notice. One that still runs with its file missing, or is broken only by a mark, was not.
         let engine = self.doc.model.engine();
         fx.notices.retain(|&(code, _, cue)| {
             !matches!(code, STREAM_FAILED_AHEAD | MOVIE_LOST)
-                || cue.is_none_or(|c| engine.state(c) != CueState::Broken)
+                || cue.is_none_or(|c| engine.state(c) != CueState::Broken || !engine.cannot_play(c))
         });
         let start_limit = seconds_to_samples(STREAM_START_LIMIT.as_secs_f64(), self.eng.rate);
         self.doc.voices.poll_streams(now, start_limit, &mut fx);

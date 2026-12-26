@@ -13891,3 +13891,91 @@ fn a_new_engine_is_told_of_the_file_dialog_that_is_up() {
     s.until("a new engine", |s| s.has_engine_after(old));
     s.until_stages(true);
 }
+
+/// A cue of a Timeline group set to follow: its row and the group's are marked broken, with why in
+/// the tooltip, the inspector and Warnings, and both still play on GO. Set back, or dragged out of
+/// the group, the marks are gone; undone, they are back.
+#[test]
+fn a_continue_in_a_timeline_group_is_marked_and_the_group_plays() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[2.0, 2.0, 2.0]);
+    let (child, last) = ("1 \u{b7} cue 1", "3 \u{b7} cue 3");
+    s.click_at(s.row(child).center(), NONE);
+    s.menu(strings::menu::CUES, "Group");
+    s.key(NONE, Key::Escape);
+    let group = s.selected()[0].clone();
+    let around = s.window().selection.in_order(s.store())[0];
+    let id = cue_id(1);
+    let set = |s: &mut Screen, id, property| s.edit(Command::SetCueProperty { id, property });
+    let timeline = openlab_core::GroupMode::Timeline;
+    set(&mut s, around, CueProperty::GroupMode { value: timeline });
+    let into = s.row(&group).center();
+    s.drag(s.row(child).center(), into);
+    assert_eq!(s.store().cue(around).unwrap().children().len(), 1);
+    // The mark drawn in the row's status column is a broken cue's: its picture in red, white in
+    // the row selected.
+    let marked = |s: &Screen, title: &str| {
+        let row = s.row(title);
+        let column = Rect::from_min_size(row.left_top(), egui::vec2(28.0, row.height()));
+        let red = openlab_app::ui::theme::Look::of(s.h.ctx.global_style().visuals.dark_mode).red;
+        (s.h.output().shapes.iter()).any(|clipped| match &clipped.shape {
+            egui::Shape::Mesh(mesh) => {
+                column.contains(mesh.calc_bounds().center())
+                    && mesh
+                        .vertices
+                        .iter()
+                        .all(|v| v.color == red || v.color == egui::Color32::WHITE)
+            }
+            _ => false,
+        })
+    };
+    assert!(!marked(&s, child) && !marked(&s, &group));
+
+    s.click_at(s.row(child).center(), NONE);
+    s.settle();
+    choose_in(&mut s, strings::CONTINUE, &["Auto-follow"]);
+    s.until("the cue is marked", |s| {
+        s.shows(&format!("{child}, broken"))
+    });
+    s.settle();
+    assert!(s.shows(&format!("{group}, broken")));
+    assert!(marked(&s, child) && marked(&s, &group));
+    let words = problem_words(&s, id);
+    assert_eq!(words.len(), 1);
+    assert!(tip_says(&mut s, id, &words[0]), "the tooltip says why");
+    assert!(tip_says(&mut s, around, strings::BROKEN_INSIDE));
+    assert!(warnings_say(&mut s, &words[0]), "Warnings says why");
+
+    // Marked, it plays, and nothing of it is refused.
+    s.click_at(s.row(&group).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.until("both play", |s| playing(s, id) && playing(s, around));
+    s.advance(3.0);
+    s.until("both have ended", |s| {
+        !playing(s, id) && !playing(s, around)
+    });
+    assert!(
+        s.store()
+            .warnings
+            .iter()
+            .all(|w| !format!("{w:?}").contains("CueBroken"))
+    );
+    s.settle();
+    assert!(marked(&s, child) && marked(&s, &group));
+
+    // Out of the group, back in by undo, and set back.
+    let below = s.row(last).center_bottom() - egui::vec2(0.0, 2.0);
+    s.drag(s.row(child).center(), below);
+    s.until("no mark", |s| s.store().problems(id).is_empty());
+    s.settle();
+    assert!(!marked(&s, child) && !marked(&s, &group));
+    s.key(CTRL, Key::Z);
+    s.until("marked again", |s| !s.store().problems(id).is_empty());
+    s.click_at(s.row(child).center(), NONE);
+    s.settle();
+    choose_in(&mut s, strings::CONTINUE, &["Do not continue"]);
+    s.until("no mark", |s| s.store().problems(id).is_empty());
+    s.settle();
+    assert!(!marked(&s, child) && !marked(&s, &group));
+}

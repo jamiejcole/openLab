@@ -123,7 +123,8 @@ pub fn rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32, f
             });
         }
     });
-    if let Some(problem) = view.doc.store.problems(cue.id).first() {
+    let problem = (view.doc.store.problems(cue.id).iter()).find(|p| !p.lets_play());
+    if let Some(problem) = problem {
         let label = crate::ui::warnings::labeler(&view.doc.store);
         let words = strings::problem(problem, "mic", &label);
         // As the Mac's grid: 3 points under the channel row, and the rule 2 points under it

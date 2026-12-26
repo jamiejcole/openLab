@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use openlab_core::CueId;
 use openlab_core::protocol::{
     DocId, ErrorCode, RecoveryChoice, RecoveryEntryInfo, Request, ResultData, TransportAction,
-    WireCueState,
 };
 
 use super::files::{self, Wanted};
@@ -231,7 +230,7 @@ impl App {
             Some(strings::open_cue_skipped(&number))
         } else if !cue.armed {
             Some(strings::open_cue_disarmed(&number))
-        } else if store.state(id).state == WireCueState::Broken {
+        } else if store.cannot_play(cue) {
             Some(strings::open_cue_broken(&number))
         } else {
             None

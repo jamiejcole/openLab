@@ -15,7 +15,7 @@ A Group is a cue like any other (pre-wait, post-wait, continue, operations, seco
 
 | Mode | On action start | Children's continues | Playhead after GO on the group |
 |---|---|---|---|
-| `Timeline` | every child at `A` | ignored | after the group's continue chain |
+| `Timeline` | every child at `A` | ignored, and marked (`continue_in_timeline`) | after the group's continue chain |
 | `StartFirstAndGoToNext` | first child | apply, chain within the group | after the group's chain |
 | `StartFirstAndEnter` | first child | apply | into the group: after the first child's chain (disarmed: past the group) |
 | `Playlist` | first child (shuffled: first of a pass) | ignored | after the group's chain |
