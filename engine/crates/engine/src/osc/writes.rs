@@ -4,7 +4,7 @@
 //! control loop's own.
 
 use openlab_core::protocol::WireCueState;
-use openlab_core::{CueId, CueKind, CueListId, NetworkFadeType, Workspace};
+use openlab_core::{Cue, CueId, CueKind, CueListId, NetworkFadeType, Workspace};
 use uuid::Uuid;
 
 use super::CueField;
@@ -26,9 +26,11 @@ pub fn new_target(ws: &Workspace, id: CueId, field: CueField, text: &str) -> Opt
 
 /// [`OscShow::writable`](super::OscShow::writable).
 pub fn writable(ws: &Workspace, id: CueId, field: CueField) -> bool {
-    let Some(cue) = ws.find_cue(id) else {
-        return false;
-    };
+    ws.find_cue(id).is_some_and(|cue| takes(cue, field))
+}
+
+/// Whether a cue of `cue`'s kind has `field` to write.
+pub fn takes(cue: &Cue, field: CueField) -> bool {
     match field {
         CueField::Duration => matches!(
             cue.kind,

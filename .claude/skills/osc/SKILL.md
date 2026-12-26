@@ -137,6 +137,10 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/fadeType`, `/fadeFrom`, `/fadeTo`, `/fadeNumberType`, `/fps` | fadeType 0/1/2 (none, 1D, 2D); from and to within 1e9; number type 0 integers, 1 floats; fps whole 1 to 120 | Network cues only (`error` for others): `kind_fields` `fade_type`, `fade_from`, `fade_to`, `number_type`, `fps` (Q1490). Out of range is `error`, refused whole |
 | (no effect) | `fadeFrom`, `fadeTo` on a cue not set to 1D; `fadeNumberType` on one not fading | accepted, nothing changes (`OscShow::writes_take_effect`, judged on the OSC copy of the show, so one sent before the copy shows the fade type is dropped; Q1491) |
 | `/cue/{number}/{property}` | none | reply with current value. Also readable, read-only: `uniqueID`, `isLoaded`, `isRunning`, `isPaused`, `isBroken` (a write is `error`) |
+| `/cue/{number}/type`, `/defaultName`, `/displayName`, `/listName`, `/colorName` (`/live`), `/continueMode`, `/currentDuration`, `/isActionRunning`, `/isOverridden`, `/isTailingOut`, `/isNextInPlaylist`, `/isChildFlagged`, `/hasFileTargets`, `/hasCueTargets`, `/allowsEditingDuration`, `/fileTarget` | read only | from the copy (`property_of`). Colours by QLab's names (`CueColor::shared_name`). `isOverridden`: `is_overridden`, by the engine's switches (Q2060) |
+| `/cue/{number}/actionElapsed`, `/preWaitElapsed`, `/postWaitElapsed` and their `percent...` | read only | from `LatestProgress`: the last `progress` of each doc, noted by the tap beside its queue (never in it: no backlog, no wake), a cue that goes idle taken out. Percent is a share, 0 to 1 (Q2058). No update is sent for them |
+| `/cue/{number}/children`, `/shallow`, `/uniqueIDs`, `/uniqueIDs/shallow` | read only | a group's cues, or a list's or cart's named by id or number, as cue objects; `[]` for other cues (Q2059). Always a heavy query |
+| `/cue/{number}/valuesForKeys` | one JSON list of words, at most `MAX_KEYS_BYTES` | always a read, by any argument, so View; heavy; one look through the show for all its words (`cue_properties`). Unknown words and values the cue lacks are left out (Q354); not a list: `error` |
 | `/cue_id/{ID}/...` | as `/cue/{number}/...` | cue found by id (UUID, upper case) |
 | `/cue/selected/{verb}`, `/cue/playhead/{verb}` | as the verb | cue at the active list's playhead: reads, writes and actions (QLab 5.6.5 measured, Q359) |
 | `/cue/active/{verb}` | as the verb | every running cue: a read answers per cue, a write or action reaches each (Q359) |
@@ -145,7 +149,10 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 Not implemented: level properties, time properties beyond pre-wait, post-wait and duration (a Load cue's time has no address, as in QLab: Q354), `/new`, `/save`, other QLab application and workspace queries.
 
 - A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, since the engine refuses a command without a word to the peer.
-- The addresses are the `WORDS`, `CUE_VERBS` and `SHAPES` tables in `osc/dispatch.rs` (`parse_rest` answers no longer address outside `SHAPES`). Each needs its own table row (first cell the address) in `docs/osc.md`, the user reference: test `every_address_osc_answers_is_in_the_user_reference` fails otherwise, and for a shape without rows in its list; a change to that page runs the engine job.
+- A refused change to a cue's property is counted (`writes_refused`) and named in the 10 s problems warning; refused reads are not, as a remote polls words openLab lacks.
+- A verb may have several words (`children/shallow`). Its first is in core's `OSC_DICTIONARY_DEEP_CUE_WORDS`, so no custom address goes on from it; `/cue/1/x/y` stays free.
+- A pattern's read stops at the target where what it wrote passes `MAX_REPLY_BYTES_PER_CALL`, or past `MAX_VALUES` values (counted `matches_capped`): the rest would be built only to be thrown away, and a GO behind it would wait.
+- The addresses are the `WORDS`, `CUE_VERBS` and `SHAPES` tables in `osc/dispatch.rs` (`parse_rest` answers no longer address outside `SHAPES` but a verb of several words). Each needs its own table row (first cell the address) in `docs/osc.md`, the user reference: test `every_address_osc_answers_is_in_the_user_reference` fails otherwise, and for a shape without rows in its list; a change to that page runs the engine job.
 - Update `docs/osc.md` with any address or user-visible OSC behaviour change.
 
 ### Custom addresses and capture (Workspace Settings, Controls, OSC)

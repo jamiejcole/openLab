@@ -336,6 +336,53 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/cartRows` | read only | A cart's rows. Only a cart answers: name it by its number, by its id (`/cue_id/{id}/cartRows`) or with a pattern. A cue, or a cue list that is not a cart, has none (`error`). Change the grid in the app |
 | `/cue/{number}/cartColumns` | read only | A cart's columns, as `cartRows` |
 
+What a cue is and does, for a remote that shows it. All are read only:
+
+| Address | Reads | Notes |
+|---|---|---|
+| `/cue/{number}/type` | string | the kind of cue (`Audio`, `Fade`, `Group` ...); `Cue List` or `Cart` for one named by its number or id |
+| `/cue/{number}/defaultName` | string | the name the cue has while none is typed: its file's name, the first line of a Text cue, a Timecode cue's start; empty for other cues |
+| `/cue/{number}/displayName` | string | the typed name, else the default one |
+| `/cue/{number}/listName` | string | the same: what the cue list shows |
+| `/cue/{number}/colorName` | string | `none`, `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `magenta`, `crimson`, `peach`, `olive`, `forest`, `sky blue`, `midnight`, `indigo`, `lavender`, `plum`, `berry`, `hot pink` or `gray` |
+| `/cue/{number}/colorName/live` | string | the same colour |
+| `/cue/{number}/continueMode` | 0, 1 or 2 | does not continue, auto-continue, auto-follow |
+| `/cue/{number}/currentDuration` | seconds | as `duration`, and an `error` where that is one |
+| `/cue/{number}/preWaitElapsed` | seconds | how long the pre-wait has run; 0 when it is not running |
+| `/cue/{number}/percentPreWaitElapsed` | 0 to 1 | that as a share of the whole pre-wait |
+| `/cue/{number}/actionElapsed` | seconds | how long the cue's action has run; 0 when it is not running. It stands still while the cue is paused |
+| `/cue/{number}/percentActionElapsed` | 0 to 1 | that as a share of the whole action; 0 where no end is known (an endless loop) |
+| `/cue/{number}/postWaitElapsed` | seconds | how long the post-wait has run; 0 when it is not running |
+| `/cue/{number}/percentPostWaitElapsed` | 0 to 1 | that as a share of the whole post-wait |
+| `/cue/{number}/isActionRunning` | true or false | true while the action itself runs: not in a wait, not paused |
+| `/cue/{number}/isOverridden` | true or false | true while a switch of the Override Controls window holds back what the cue sends (Network, MIDI and Timecode cues) |
+| `/cue/{number}/isTailingOut` | true or false | true while the cue's audio effects still sound after it |
+| `/cue/{number}/isNextInPlaylist` | true or false | true for the cue its playlist group plays next |
+| `/cue/{number}/isChildFlagged` | true or false | whether a cue inside it is flagged, at any depth. Groups, cue lists and carts only |
+| `/cue/{number}/hasFileTargets` | true or false | whether the cue can have a file (Audio and Video cues) |
+| `/cue/{number}/hasCueTargets` | true or false | whether the cue can be aimed at another |
+| `/cue/{number}/allowsEditingDuration` | true or false | whether `duration` can be changed here |
+| `/cue/{number}/fileTarget` | string | the whole path of the cue's file, empty for none. In a show never saved, the path as the show has it. Audio and Video cues only |
+| `/cue/{number}/children` | list | the cues of a group, or of a cue list or cart named by its number or id, each as in `/cueLists`; empty for any other cue |
+| `/cue/{number}/children/shallow` | list | the same without `cues`, what is inside them |
+| `/cue/{number}/children/uniqueIDs` | list | only the `uniqueID` and `cues` of each |
+| `/cue/{number}/children/uniqueIDs/shallow` | list | only the `uniqueID` of each |
+| `/cue/{number}/valuesForKeys` | object | several values at once: see below |
+
+There is no address for the time that is left (QLab 5 has none either): it is `currentDuration` less
+`actionElapsed`. The elapsed values move at most 30 times a second and send no update: ask for them as
+often as you show them.
+
+`valuesForKeys` takes one text, a JSON list of the words above, and answers with an object of their
+values. A word openLab does not know, or that the cue has no value for, is left out. A text that is no
+such list, or longer than 8192 bytes, is an `error`. One message with a pattern is answered with at
+most about 16,000 values: the cues after those are left out.
+
+```
+/cue/12/valuesForKeys '["number","displayName","isRunning","actionElapsed"]'
+    replies {"status":"ok", ..., "data":{"number":"12","displayName":"Rain","isRunning":true,"actionElapsed":3.2}}
+```
+
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
 Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A
 Load cue's load time has no OSC address (as in QLab 5); set it in the app. A Video cue's
@@ -425,7 +472,8 @@ should ask again when it sees `__root__`.
 ## Where openLab differs from QLab 5
 
 - **Only what is listed here is answered.** Levels, slices, `/new`, `/save`, most workspace
-  settings and many queries of QLab 5 are not there yet.
+  settings and many queries of QLab 5 are not there yet. The words under a cue that are left out are
+  [below](#cue-words-of-qlab-5-that-are-left-out).
 - A value out of range is refused whole with an `error` and changes nothing. QLab 5 sets a
   negative duration to 0 (and answers `error`), and takes a string as 0 without a reply.
 - `/cue/{number}/duration` answers `error` for a Group cue; QLab 5 answers the group's length.
@@ -436,3 +484,19 @@ should ask again when it sees `__root__`.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group and Cue List are
   openLab's.
 - A cue has no OSC trigger address of its own; start it by number or id.
+- `defaultName` knows no name for a cue that acts on another (a Fade, a Stop): the app names those after
+  their target, in the computer's language.
+
+### Cue words of QLab 5 that are left out
+
+| Words after `/cue/{number}/` | Why |
+|---|---|
+| `isWarning` | every fault openLab finds in a cue breaks it (`isBroken`); there are no lesser ones |
+| `isPanicking`, `isCrossfadingOut` | the engine tells of a cue that is fading out and stopping, not of what asked for it |
+| `currentCueTarget`, `currentCueTargetID`, `currentCueTargetNumber`, `tempCueTargetID`, `tempCueTargetNumber`, `tempDuration` | the temporary targets and durations of a run are not told to remotes |
+| `go`, `hardPause`, `togglePause`, `panicInTime`, `soloCueInTime`, `loadAt`, `loadActionAt`, `loadFileAt`, `loadAndSetPlayhead`, `startAndAutoloadNext` | actions, not values: only the actions [listed above](#acting-on-a-cue) are answered |
+| `playhead`, `playheadID`, `playbackPosition`, `playbackPositionID`, `parent`, `maxTimeInCueSequence` | where a list's playhead is comes from `/playheadID` and the updates |
+| `secondColorName`, `useSecondColor`, `colorCondition`, `autoLoad`, `skipIfDisarmed`, `secondTriggerAction`, `secondTriggerOnRelease`, `timecodeTrigger`, `fadeAndStopOthers`, `duckOthers` and their settings | openLab has them; not asked for by remotes so far. Set them in the app |
+| the words of slices, audio effects, video effects, output patches, stages, maps, objects, gangs, mutes, Network and MIDI messages, fades and timecode | openLab has most of them in a form of its own; set them in the app |
+| the words of Light, Camera, Script and MIDI File cues | openLab has no such cues |
+

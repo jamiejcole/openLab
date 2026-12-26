@@ -31,10 +31,10 @@ pub use codec::{
 pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS, Turn};
 pub use dispatch::{
     Address, CUE_VERBS, CueField, CueRef, DocShow, Here, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
-    MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
-    OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED,
-    STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_allowed,
-    is_heavy_query, override_message, parse_address, reply_message, resolve, upper,
+    MAX_KEYS_BYTES, MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, MAX_VALUES, Named,
+    OscInput, OscShow, OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES,
+    STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc,
+    is_allowed, is_heavy_query, override_message, parse_address, reply_message, resolve, upper,
 };
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,
@@ -78,6 +78,8 @@ pub struct OscStats {
     pub denied: u64,
     /// Messages answered with an error reply (bad cue, bad argument, unsupported).
     pub rejected: u64,
+    /// Of them, the changes to a cue's property: a wrong value, or a cue that does not take it.
+    pub writes_refused: u64,
     /// Replies not sent: over the per-call cap, or not encodable.
     pub replies_dropped: u64,
     /// Replies not sent to an unauthenticated UDP source that used up its byte budget.
@@ -141,6 +143,8 @@ struct WaitingQuery {
     workspace: openlab_core::WorkspaceId,
     asked: String,
     parsed: Parsed,
+    /// At most the words of a `valuesForKeys`, which are bounded.
+    args: Vec<rosc::OscType>,
     since: Duration,
 }
 
@@ -393,13 +397,20 @@ impl Osc {
         } else if now.saturating_sub(query.since) >= MAX_QUERY_WAIT {
             self.refuse_query(&ask, &mut out);
         } else {
-            self.answer(query.doc, show, &query.parsed, &[], &ask, &mut out);
+            let WaitingQuery { parsed, args, .. } = &query;
+            self.answer(query.doc, show, parsed, args, &ask, &mut out);
         }
         Some((query.peer, out.replies))
     }
 
     /// Puts a heavy query in line, or refuses it if its host or all of them have too many there.
-    fn queue_query(&mut self, doc: DocId, parsed: &Parsed, ask: &Asked<'_>, out: &mut Outcome) {
+    fn queue_query(
+        &mut self,
+        doc: DocId,
+        (parsed, args): (&Parsed, &[rosc::OscType]),
+        ask: &Asked<'_>,
+        out: &mut Outcome,
+    ) {
         let ip = ask.peer.ip();
         let of_host = self.queries.iter().filter(|q| q.peer.ip() == ip).count();
         if of_host >= MAX_QUERIES_WAITING_PER_HOST || self.queries.len() >= MAX_QUERIES_WAITING {
@@ -412,6 +423,7 @@ impl Osc {
             workspace: ask.workspace,
             asked: ask.asked.to_owned(),
             parsed: parsed.clone(),
+            args: args.to_vec(),
             since: ask.now,
         });
     }
@@ -707,6 +719,17 @@ impl Osc {
         why: Option<&str>,
     ) -> Vec<OscMessage> {
         self.stats.rejected += 1;
+        // What goes to the engine about a property is a change of it.
+        let property = parse_address(path).is_some_and(|parsed| {
+            matches!(
+                parsed.address,
+                Address::Cue {
+                    verb: Verb::Field(_),
+                    ..
+                }
+            )
+        });
+        self.stats.writes_refused += u64::from(property);
         let reply = why.map_or_else(Reply::error, Reply::error_for);
         self.late_reply(peer, now, doc, (asked, path), &reply)
     }
@@ -1203,7 +1226,7 @@ impl Osc {
             match self.heavy {
                 HeavyQueries::Answered => {}
                 HeavyQueries::Waiting => {
-                    self.queue_query(doc, parsed, &ask, out);
+                    self.queue_query(doc, (parsed, args), &ask, out);
                     return false;
                 }
                 HeavyQueries::Ignored => return false,
@@ -1240,6 +1263,10 @@ impl Osc {
                 out.input_asked
                     .push((ask.asked.to_owned(), ask.path.to_owned()));
             }
+        }
+        let writes = matches!(&parsed.address, Address::Cue { verb, .. } if verb.writes(args));
+        if writes && resolved.replies.iter().any(|r| r.status == STATUS_ERROR) {
+            self.stats.writes_refused += 1;
         }
         for reply in &resolved.replies {
             if reply.status == STATUS_ERROR {

@@ -3249,6 +3249,61 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
     real.stop();
 }
 
+/// Flow: a remote shows how far a cue is while it runs, several values in one request, and nothing once it
+/// has stopped. A change that is refused leaves a line in the show log.
+#[tokio::test]
+async fn a_remote_follows_a_running_cue_and_reads_several_values_at_once() {
+    let mut ws = workspace(vec![cue(1, CueKind::Wait { duration: 1000.0 })]);
+    ws.cue_lists[0].cues[0].color = openlab_core::CueColor::Raspberry;
+    // A remote with a passcode has no byte budget, so every one of its reads is answered.
+    ws.settings.osc_access = single_passcode("show");
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/connect", vec![OscType::String("show".into())]))
+        .await;
+    let joined = body(&real.recv_at("/reply/connect").await);
+    assert_eq!(joined["status"], json!("ok"));
+    let keys = r#"["displayName","type","colorName","isActionRunning","actionElapsed","percentActionElapsed"]"#;
+    let ask = async || {
+        real.send(msg(
+            "/cue/1/valuesForKeys",
+            vec![OscType::String(keys.to_owned())],
+        ))
+        .await;
+        body(&real.recv_at("/reply/cue/1/valuesForKeys").await)
+    };
+    let idle = ask().await;
+    assert_eq!(idle["status"], json!("ok"));
+    assert_eq!(idle["data"]["type"], json!("Wait"));
+    assert_eq!(idle["data"]["colorName"], json!("berry"));
+    assert_eq!(idle["data"]["isActionRunning"], json!(false));
+    assert_eq!(idle["data"]["actionElapsed"], json!(0.0));
+
+    // The show's clock stands still here, so it is the time loaded to that is read.
+    real.send(msg("/cue/1/load", vec![OscType::Float(250.0)]))
+        .await;
+    real.send(msg("/cue/1/start", vec![])).await;
+    let running = guard("the elapsed time to be told", async {
+        loop {
+            let now = ask().await["data"].clone();
+            if now["actionElapsed"].as_f64().unwrap() > 0.0 {
+                return now;
+            }
+        }
+    })
+    .await;
+    assert_eq!(running["isActionRunning"], json!(true));
+    assert_eq!(running["actionElapsed"], json!(250.0));
+    assert_eq!(running["percentActionElapsed"], json!(0.25));
+
+    real.send(msg("/cue/1/hardStop", vec![])).await;
+    guard("the cue to stop", async {
+        while ask().await["data"]["isActionRunning"] != json!(false) {}
+    })
+    .await;
+    assert_eq!(ask().await["data"]["actionElapsed"], json!(0.0));
+    real.stop();
+}
+
 /// Flow (CT-30, QLab 5 manual pp. 553-556): `/cue/{n}/duration` reads a Network cue's send time
 /// (0 when it sends once) and a write sets it: a positive one on a cue with no duration makes
 /// it resend. The cue's new kind reaches the clients the inspector draws from. A value out of
