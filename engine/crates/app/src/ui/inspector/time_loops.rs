@@ -683,7 +683,7 @@ fn picture(
     if view.win.inspector.wave.peaks.is_none() {
         view.win.inspector.wave.peaks = peaks;
     }
-    let broken = !store.problems(cue.id).is_empty();
+    let broken = store.problems(cue.id).iter().any(|p| !p.lets_play());
     for event in &events {
         if let Event::Seek(t) = event
             && !broken

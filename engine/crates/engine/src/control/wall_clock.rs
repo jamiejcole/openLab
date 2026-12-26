@@ -404,7 +404,8 @@ impl DocCx<'_> {
             self.doc.model.ws().find_cue(cue).is_some_and(|c| c.armed),
             {
                 let engine = self.doc.model.engine();
-                engine.broken_reason(cue).is_some() || !engine.problems(cue).is_empty()
+                engine.broken_reason(cue).is_some()
+                    || engine.problems(cue).iter().any(|p| !p.lets_play())
             },
         );
         let (level, message) = if broken {

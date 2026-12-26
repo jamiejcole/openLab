@@ -866,3 +866,30 @@ fn the_log_asks_again_for_what_a_read_missed_and_starts_anew_with_a_new_connecti
     store.set_log((1..=2).map(entry).collect(), 2);
     assert_eq!(newest(&store).as_deref(), Some("record 2"));
 }
+
+/// Told that a cue's file is there again, the refusals to start it are past, though it is still marked
+/// for a continue nothing comes of: that never kept it from playing.
+#[test]
+fn a_refusal_is_past_once_what_is_wrong_lets_the_cue_play() {
+    let (mut held, ..) = small_show();
+    let cue = held.workspace().cue_lists[0].cues[0].id;
+    let problems = |problems| RuntimeChange::Problems { cue, problems };
+    let both = vec![WireProblem::NoMedia, WireProblem::ContinueInTimeline];
+    let warning = WireWarning::CueBroken { cue };
+    runtime(
+        &mut held,
+        vec![problems(both), RuntimeChange::Warning { warning }],
+    );
+    let plays = |held: &Store| !held.cannot_play(held.cue(cue).unwrap());
+    let rows = |held: &Store| openlab_app::ui::warnings::rows(held)[0].detail.clone();
+    assert!(!plays(&held));
+    assert_eq!(rows(&held).lines().count(), 3, "both, and the refusal");
+    runtime(
+        &mut held,
+        vec![problems(vec![WireProblem::ContinueInTimeline])],
+    );
+    assert!(plays(&held));
+    assert_eq!(held.state(cue).state, WireCueState::Broken);
+    assert!(rows(&held).contains("Timeline group"));
+    assert_eq!(rows(&held).lines().count(), 1);
+}

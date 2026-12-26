@@ -124,7 +124,8 @@ fn timeline_ignores_the_children_continue_modes() {
     assert!(warnings(&go).is_empty());
     let tick = rig.tick(1000);
     assert!(starts(&tick).is_empty());
-    assert_eq!(changes(&tick, 1), vec![(CueState::Idle, 1000)]);
+    // Over, it shows the mark of its children that continue.
+    assert_eq!(changes(&tick, 1), vec![(CueState::Broken, 1000)]);
 }
 
 #[test]
@@ -560,7 +561,8 @@ fn go_on_a_timeline_child_starts_only_that_child_and_moves_to_its_sibling() {
     let tick = rig.tick(1200);
     // It never ran, so it does not auto-follow.
     assert!(changes(&tick, 1).is_empty());
-    assert_eq!(rig.state(1), CueState::Idle);
+    // (10's continue is why it is marked.)
+    assert_eq!(rig.state(1), CueState::Broken);
     assert_eq!(rig.state(2), CueState::Idle);
 }
 
@@ -2773,4 +2775,152 @@ fn the_mark_moves_on_when_a_stop_ends_the_run_of_a_child_with_static_problems() 
         rig.start(30, 1);
         assert_eq!(running_at(&rig.tick(1030), 11), Some(1030), "{stop:?}");
     }
+}
+
+// ----- a continue inside a Timeline group -----
+
+fn vain() -> Vec<CueProblem> {
+    vec![CueProblem::ContinueInTimeline]
+}
+
+#[test]
+fn a_continue_in_a_timeline_group_marks_the_cue_and_the_group_and_the_group_still_plays() {
+    // 10 and 11 continue, 12 does not, the last child follows; 2 is no child of the group.
+    let g = grp(
+        1,
+        TIMELINE,
+        vec![
+            timed(sound(10), 0.0, 0.0, AC),
+            timed(wait(11, 1.0), 0.0, 0.0, AF),
+            wait(12, 1.0),
+            timed(memo(13), 0.0, 0.0, AF),
+        ],
+    );
+    let mut rig = Rig::checked(vec![
+        timed(g, 0.0, 0.0, AF),
+        timed(wait(2, 1.0), 0.0, 0.0, AC),
+    ]);
+    for marked in [10, 11, 13] {
+        assert_eq!(rig.problems(marked), vain(), "{marked}");
+        assert_eq!(rig.state(marked), CueState::Broken, "{marked}");
+    }
+    for clean in [1, 2, 12] {
+        assert!(rig.problems(clean).is_empty(), "{clean}");
+    }
+    assert_eq!(rig.state(1), CueState::Broken);
+    assert!(rig.engine.has_broken_descendant(id(1)));
+    let broken: Vec<CueId> = rig.engine.broken_cues().iter().map(|(c, _)| *c).collect();
+    assert_eq!(broken, [id(10), id(11), id(13)]);
+
+    // GO plays every child at once, sound too; nothing is refused, and nothing is started twice.
+    let go = rig.go(0);
+    assert_eq!(voice_starts(&go), vec![(id(10), 0, 0)]);
+    assert_eq!(running_at(&go, 11), Some(0));
+    assert_eq!(running_at(&go, 12), Some(0));
+    assert_eq!(starts(&go).len(), 5);
+    assert!(warnings(&go).is_empty());
+    assert_eq!(rig.state(10), CueState::Running);
+    let tick = rig.tick(1000);
+    assert!(starts(&tick).is_empty(), "11's follow starts nothing");
+    assert_eq!(changes(&tick, 11), vec![(CueState::Broken, 1000)]);
+    // The group goes on to its own follow when its last child ends, and shows its mark again.
+    let end = rig.ended(1500, 10, 1500);
+    assert_eq!(changes(&end, 1), vec![(CueState::Broken, 1500)]);
+    assert_eq!(running_at(&end, 2), Some(1500));
+}
+
+#[test]
+fn a_continue_counts_only_right_inside_a_timeline_group() {
+    // In a Timeline group: a group that continues (20) is marked, not what continues inside it
+    // (21), whose Start First group follows it. In a playlist a continue marks nothing.
+    let inner = grp(
+        20,
+        GO_NEXT,
+        vec![timed(memo(21), 0.0, 0.0, AC), timed(memo(22), 0.0, 0.0, AF)],
+    );
+    let deep = grp(30, TIMELINE, vec![timed(memo(31), 0.0, 0.0, AC)]);
+    let outer = grp(1, TIMELINE, vec![timed(inner, 0.0, 0.0, AC), deep]);
+    let songs = grp(
+        2,
+        playlist(false, false),
+        vec![timed(memo(40), 0.0, 0.0, AF), memo(41)],
+    );
+    let rig = Rig::checked(vec![outer, songs]);
+    for marked in [20, 31] {
+        assert_eq!(rig.problems(marked), vain(), "{marked}");
+    }
+    for clean in [1, 2, 21, 22, 30, 40, 41] {
+        assert!(rig.problems(clean).is_empty(), "{clean}");
+    }
+    let groups = rig.engine.groups_with_problems();
+    assert_eq!(groups, [id(1), id(30)]);
+    assert_eq!(rig.state(2), CueState::Idle);
+}
+
+#[test]
+fn a_disarmed_cue_that_continues_in_a_timeline_group_is_marked_and_an_only_child_too() {
+    let mut off = timed(sound(10), 0.0, 0.0, AC);
+    off.armed = false;
+    let mut gone = timed(sound(11), 0.0, 0.0, AF);
+    gone.armed = false;
+    gone.skip_if_disarmed = true;
+    let only = grp(2, TIMELINE, vec![timed(memo(20), 0.0, 0.0, AF)]);
+    let mut rig = Rig::checked(vec![grp(1, TIMELINE, vec![off, gone, memo(12)]), only]);
+    for marked in [10, 11, 20] {
+        assert_eq!(rig.problems(marked), vain(), "{marked}");
+    }
+    let go = rig.go(0);
+    assert!(voice_starts(&go).is_empty(), "disarmed as ever");
+    assert_eq!(running_at(&go, 12), Some(0));
+    assert!(warnings(&go).is_empty());
+}
+
+#[test]
+fn a_marked_cue_loads_starts_alone_and_is_refused_only_for_what_stops_it() {
+    let child = timed(sound(10), 0.0, 0.0, AC);
+    let mut rig = Rig::checked(vec![grp(1, TIMELINE, vec![child, memo(11)])]);
+    // Loaded, it stays loaded and starts from there.
+    rig.at(
+        10,
+        Input::Load {
+            cue: id(10),
+            time: 0.0,
+        },
+    );
+    assert_eq!(rig.state(10), CueState::Loaded);
+    let on = rig.start(20, 10);
+    assert_eq!(voice_starts(&on), vec![(id(10), 20, 0)]);
+    assert!(warnings(&on).is_empty());
+    rig.ended(100, 10, 100);
+    assert_eq!(rig.state(10), CueState::Broken);
+
+    // Its file gone it does not play, and says that first.
+    let file = MediaRef::new("media/a.wav");
+    if let CueKind::Audio { media, .. } = &mut rig.find_mut(10).kind {
+        *media = Some(file.clone());
+    }
+    let told = |status| Input::MediaStatus {
+        media: file.clone(),
+        status,
+    };
+    rig.at(200, told(MediaStatus::Missing));
+    let missing = CueProblem::MediaMissing {
+        media: file.clone(),
+    };
+    assert_eq!(
+        rig.problems(10),
+        vec![missing, CueProblem::ContinueInTimeline]
+    );
+    let refused = rig.go(300);
+    assert!(voice_starts(&refused).is_empty());
+    assert!(
+        warnings(&refused)
+            .iter()
+            .any(|w| matches!(w, EngineWarning::CueBroken { cue } if *cue == id(10)))
+    );
+    // Found again, the mark that is left keeps nothing from playing.
+    rig.at(400, told(MediaStatus::Available));
+    assert_eq!(rig.problems(10), vain());
+    let again = rig.start(5000, 10);
+    assert_eq!(voice_starts(&again), vec![(id(10), 5000, 0)]);
 }

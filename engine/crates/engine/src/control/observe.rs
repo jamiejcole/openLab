@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     DeviceState, DeviceStatus, LogEntry, LogKind, LogLevel, OutputStatus, RuntimeChange,
     ServerMessage, TransportAction, WireCueState,
 };
-use openlab_core::{Cue, CueId, CueListId, CueState, ListActCame};
+use openlab_core::{Cue, CueId, CueListId, ListActCame};
 
 use super::devices::OutputKey;
 use super::wall_clock::Missed;
@@ -938,8 +938,7 @@ impl DocCx<'_> {
                         (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => {
                             let engine = self.doc.model.engine();
                             // An audition makes up for nothing.
-                            if !engine.is_auditioning(*cue) || engine.state(*cue) != CueState::Idle
-                            {
+                            if !engine.is_auditioning(*cue) || engine.state(*cue).is_active() {
                                 self.missed_time_made_up(Missed::Cue(*cue));
                             }
                             let label = self.cue_label(*cue);

@@ -2391,6 +2391,11 @@ fn the_open_cue_box_is_ticked_first_then_takes_a_number_and_unticking_keeps_the_
 /// A workspace whose open cue is cue 1 (a wait), saved and closed: the launcher is back.
 fn saved_with_open_cue(s: &mut Screen, file: &std::path::Path) {
     s.add_waits(&[30.0]);
+    saved_with_open_cue_1(s, file);
+}
+
+/// [`saved_with_open_cue`], cue 1 being there already.
+fn saved_with_open_cue_1(s: &mut Screen, file: &std::path::Path) {
     let key = s.window().key;
     let setting = openlab_core::WorkspaceSetting::OpenCue {
         on: true,
@@ -5057,4 +5062,38 @@ fn the_stages_stand_back_until_the_last_of_two_questions_is_answered() {
     s.until("the stage's window covers", |s| {
         said(s, "covers its display again")
     });
+}
+
+/// A pre-show Timeline group with a cue set to continue in it is marked broken and plays: as the open
+/// cue it still starts by itself, and as the close cue it is still offered.
+#[test]
+fn an_open_cue_marked_only_for_a_continue_in_it_still_starts() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("marked.openlab");
+    let mut follows = common::cue(2, CueKind::Wait { duration: 30.0 });
+    follows.continue_mode = openlab_core::ContinueMode::AutoFollow;
+    let kind = CueKind::Group {
+        mode: openlab_core::GroupMode::Timeline,
+        children: vec![follows],
+    };
+    let at = openlab_core::Position {
+        list: s.window().list,
+        parent: None,
+        index: 0,
+    };
+    s.edit(Command::AddCue {
+        at,
+        cue: common::cue(1, kind),
+        auto_number: true,
+    });
+    saved_with_open_cue_1(&mut s, &file);
+
+    s.open_recent("marked");
+    s.until("the open cue plays", |s| {
+        !s.h.state().windows().is_empty() && open_cue_state(s) == WireCueState::Running
+    });
+    assert_eq!(s.store().problems(cue_id(2)).len(), 1);
+    assert!(!notices(&s).contains(&strings::open_cue_broken("1")));
+    let store = s.store();
+    assert!(!store.cannot_play(store.cue(cue_id(1)).unwrap()));
 }

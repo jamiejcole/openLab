@@ -1529,7 +1529,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         settleHeads()
         // A refusal to start a broken cue is past once the cue can play again: a later break
         // counts its own refusals afresh. The show log keeps every one.
-        let playable = cues.filter { problems[$0] == nil && cueStates[$0]?.reason == nil }
+        let playable = cues.filter {
+            (problems[$0] ?? []).allSatisfy(\.letsPlay) && cueStates[$0]?.reason == nil
+        }
         if !playable.isEmpty {
             let before = runtimeWarnings.count
             runtimeWarnings.removeAll { w in

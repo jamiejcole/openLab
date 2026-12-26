@@ -2731,3 +2731,32 @@ fn effects_of_many_buses_that_share_a_list_are_all_counted() {
         "{notes:?}"
     );
 }
+
+/// A child of a QLab Timeline group that continues keeps its mode when it is converted and is marked
+/// for it, and so is one in a show opened from its file.
+#[test]
+fn a_continue_in_a_timeline_group_is_kept_and_marked_after_an_import_and_a_load() {
+    let file = one_list(|a| {
+        let children = [
+            memo(a, "follows", &[("continueMode", V::Int(2))]),
+            memo(a, "last", &[]),
+        ];
+        let children = a.array(&children);
+        let fields = [("groupMode", V::Int(3)), ("cues", children)];
+        vec![qcue(a, "GroupCue", "g", &fields)]
+    });
+    let import = read(&file).unwrap();
+    let (ws, warnings) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let group = &ws.cue_lists[0].cues[0];
+    let child = &group.children()[0];
+    assert_eq!(child.continue_mode, ContinueMode::AutoFollow);
+    let opened = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+    assert_eq!(opened.workspace, ws);
+    let mut engine = openlab_core::CueEngine::new(EngineConfig::new(48_000, 0, 1).unwrap());
+    engine.handle(&opened.workspace, openlab_core::Input::Tick, 0);
+    let marked = vec![CueProblem::ContinueInTimeline];
+    assert_eq!(engine.broken_cues(), [(child.id, marked.as_slice())]);
+    assert_eq!(engine.groups_with_problems(), [group.id]);
+}

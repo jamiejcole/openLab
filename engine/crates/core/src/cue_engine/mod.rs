@@ -704,7 +704,7 @@ impl CueEngine {
     pub fn state(&self, cue: CueId) -> CueState {
         match self.slots.get(&cue) {
             Some(slot) => slot.state(),
-            None if self.has_problems(cue) || self.has_broken_descendant(cue) => CueState::Broken,
+            None if self.shows_problems(cue) || self.has_broken_descendant(cue) => CueState::Broken,
             None => CueState::Idle,
         }
     }

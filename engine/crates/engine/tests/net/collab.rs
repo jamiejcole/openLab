@@ -7,13 +7,13 @@
 
 use futures_util::StreamExt as _;
 use openlab_core::protocol::{
-    ClientMessage, DocId, ErrorCode, GuestEntry, LogLevel, OkBody, Outcome, RemoteLink,
-    RemoteShowState, Request, RequestId, ResultData, ServerMessage, Snapshot, TransportAction,
-    WireCueState, WorkspaceInfo,
+    ClientMessage, CueProblems, DocId, ErrorCode, GuestEntry, LogLevel, OkBody, Outcome,
+    RemoteLink, RemoteShowState, Request, RequestId, ResultData, RuntimeChange, ServerMessage,
+    Snapshot, TransportAction, WireCueState, WireProblem, WorkspaceInfo,
 };
 use openlab_core::{
-    CollabCode, CollabRights, Command, CueProperty, FoundShow, MediaRef, ShowFileKind,
-    guest_message,
+    CollabCode, CollabRights, Command, ContinueMode, CueKind, CueProperty, FoundShow, GroupMode,
+    MediaRef, Position, ShowFileKind, guest_message,
 };
 
 use crate::common::{Cable, Engine, cable};
@@ -916,4 +916,98 @@ async fn a_new_computer_is_let_in_by_the_operator_there() {
     quiet(&laptop);
     end(booth.engine);
     end(laptop.engine);
+}
+
+/// A cue put into a Timeline group with its continue on is marked, with the group, on both computers,
+/// whoever made the edit; the group plays all its cues all the same; an undo ends the marks.
+#[tokio::test]
+async fn a_continue_in_a_timeline_group_is_marked_on_both_computers_and_plays() {
+    let (mut booth, _laptop, mut remote, _) = two().await;
+    let group = id(10);
+    let list = whole(&mut remote).await.workspace.cue_lists[0].id;
+    let into = |parent, index| Position {
+        list,
+        parent,
+        index,
+    };
+    let kind = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: Vec::new(),
+    };
+    let edits = [
+        Command::AddCue {
+            at: into(None, 0),
+            cue: crate::show::cue(10, kind),
+            auto_number: false,
+        },
+        Command::SetCueProperty {
+            id: id(1),
+            property: CueProperty::ContinueMode {
+                value: ContinueMode::AutoFollow,
+            },
+        },
+        Command::ReparentCue {
+            id: id(2),
+            to: into(Some(group), 0),
+        },
+    ];
+    for edit in edits {
+        let done = remote.command(edit).await;
+        assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+    }
+    let clean = whole(&mut remote).await;
+    assert!(clean.problems.is_empty() && clean.group_warnings.is_empty());
+
+    // Dragged in from the other computer: told to both, and in a snapshot of either.
+    let from = [remote.seen.len(), booth.window.seen.len()];
+    let drag = Command::ReparentCue {
+        id: id(1),
+        to: into(Some(group), 0),
+    };
+    let done = remote.command(drag).await;
+    assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+    let marked = CueProblems {
+        cue: id(1),
+        problems: vec![WireProblem::ContinueInTimeline],
+    };
+    for (ws, from) in [&mut remote, &mut booth.window].into_iter().zip(from) {
+        let told = |ws: &Ws, is: &dyn Fn(&RuntimeChange) -> bool| {
+            ws.seen[from..].iter().any(|m| match m {
+                ServerMessage::Runtime { changes, .. } => changes.iter().any(is),
+                _ => false,
+            })
+        };
+        ws.wait("the marks", |ws| {
+            told(ws, &|c| {
+                matches!(c, RuntimeChange::Problems { cue, problems }
+                    if *cue == marked.cue && *problems == marked.problems)
+            }) && told(ws, &|c| {
+                matches!(c, RuntimeChange::GroupWarning { group: g, warning: true } if *g == group)
+            })
+        })
+        .await;
+        let now = whole(ws).await;
+        assert_eq!(now.problems, std::slice::from_ref(&marked));
+        assert_eq!(now.group_warnings, [group]);
+    }
+
+    // Started from there, the group and every cue in it play, the marked one too.
+    remote
+        .transport(TransportAction::Start {
+            cue: group,
+            audition: false,
+        })
+        .await;
+    booth.advance(VRATE / 10).await;
+    for ws in [&mut remote, &mut booth.window] {
+        let on = |c: &Ws| [1, 2, 10].map(|n| c.state(n)) == [Some(WireCueState::Running); 3];
+        ws.wait("the group plays", on).await;
+        assert_eq!(ws.state(3), None);
+    }
+
+    ok_call(&mut remote, |id| ClientMessage::Undo { id }).await;
+    for ws in [&mut remote, &mut booth.window] {
+        let now = whole(ws).await;
+        assert!(now.problems.is_empty() && now.group_warnings.is_empty());
+    }
 }
