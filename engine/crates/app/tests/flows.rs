@@ -10860,6 +10860,28 @@ fn a_go_during_a_drag_leaves_the_drop_where_it_is_shown() {
     assert_eq!(names_shown(&s)[59].0, "cue 1");
 }
 
+/// A GO given while the button is down on one of several chosen cues, with no drag: letting go does not
+/// put the standby back on that cue, or the next GO would play it again.
+#[test]
+fn a_go_during_a_click_keeps_the_standby_it_moved_to() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0; 8]);
+    s.click_at(s.row(&numbered(3)).center(), NONE);
+    s.settle();
+    s.click_at(s.row(&numbered(5)).center(), SHIFT);
+    s.settle();
+    let at = s.row(&numbered(4)).center();
+    s.h.event(Event::PointerMoved(at));
+    s.h.drag_at(at);
+    s.frame();
+    s.key(NONE, Key::Space);
+    s.until("the GO moved the standby on", |s| {
+        s.standby() == Some(numbered(6))
+    });
+    let_go(&mut s, at, false);
+    assert_eq!(s.standby(), Some(numbered(6)));
+}
+
 /// A drag scrolls the list only from inside it, near an edge: one begun at the toolbar above it
 /// leaves it where it is.
 #[test]
