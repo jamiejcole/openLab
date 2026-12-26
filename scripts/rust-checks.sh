@@ -112,13 +112,13 @@ case "${1:-}" in
     video_tests
     first_part || exit 0
     # The Windows app's tests that need the stage host built just above, beside the engine: CI's `rust` job
-    # has none, so they skip there. On Windows only the flow that plays a movie, which must run; a hosted
-    # macOS VM decodes its movie in hardware that is not reliable, so there it may record a skip.
+    # has none, so they skip there. On Windows only the flows that play a movie, which must run; a hosted
+    # macOS VM decodes a movie in hardware that is not reliable, so there it may record a skip.
     if [ "$(uname)" = Darwin ]; then
       OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test inspector --test settings
-      tests -p openlab-app --test flows a_video_cue
+      tests -p openlab-app --test flows -- a_video_cue a_movie_
     else
-      OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test flows a_video_cue
+      OPENLAB_REQUIRE_STAGE=1 tests -p openlab-app --test flows -- a_video_cue a_movie_
     fi
     ;;
   fuzz-lint)

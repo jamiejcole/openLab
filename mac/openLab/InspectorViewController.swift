@@ -298,7 +298,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
     }
 
-    /// Locked, but for the shown cues' notes and flag: what View alone allows in another computer's show.
+    /// Locked, but for the shown cues' notes and flag, and the waveform is read: what View alone allows in
+    /// another computer's show.
     var notesOpen = false {
         didSet { if notesOpen != oldValue, isLocked { applyLock() } }
     }
@@ -1603,6 +1604,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         videoFx.isLocked = isLocked
         fadeVideoFx.isLocked = isLocked
         effectWindows.isLocked = isLocked
+        timeLoops.readsLocked = notesOpen
         timeLoops.isLocked = isLocked
         batchLoops.isLocked = isLocked
         geometry.isLocked = isLocked

@@ -4748,6 +4748,43 @@ fn show_mode_narrow_window_overrides() {
     }
 }
 
+/// In Show Mode a Mic cue starts by its own hotkey, and by a Start cue that GO starts, as an Audio
+/// cue does; Esc stops it.
+#[test]
+fn a_mic_cue_starts_by_its_hotkey_and_by_a_start_cue_in_show_mode() {
+    let (mut s, id) = mic_on(2);
+    let mut triggers = s.store().cue(id).unwrap().triggers.clone();
+    triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f6".to_owned(),
+        modifiers: Default::default(),
+    });
+    triggers.hotkey_enabled = true;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Triggers { value: triggers },
+    });
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("start"));
+    s.until("a Start cue", |s| s.row_names().len() == 2);
+    let start = s.window().selection.one().unwrap();
+    s.edit(Command::SetCueProperty {
+        id: start,
+        property: CueProperty::Target { value: Some(id) },
+    });
+    s.until("it can play", |s| s.store().problems(start).is_empty());
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+
+    s.key(NONE, Key::F6);
+    play_until(&mut s, "its hotkey starts it", |s| playing(s, id));
+    s.key(NONE, Key::Escape);
+    play_until(&mut s, "stopped", |s| {
+        s.store().state(id).state == WireCueState::Idle
+    });
+    select_row(&mut s, start);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the Start cue starts it", |s| playing(s, id));
+}
+
 /// Save, reopen, copy and paste: the input patch, channels, first input and levels come back from
 /// the file; a pasted copy keeps them; Paste Properties takes an Audio cue's levels, and offers
 /// its patch but not its rate.
@@ -4827,6 +4864,67 @@ fn save_reopen_copy_and_paste() {
         s.store().cue(id).unwrap().kind.levels().unwrap().master_db == -9.0
     });
     assert_eq!(mic(&s, id).1, 2, "its channels stay");
+}
+
+/// A QLab 5 workspace with Mic cues, brought in from the launcher: the cues are there on the input
+/// patches it had, with their channels, first input and levels, and the I/O tab shows them; what
+/// had to be changed is in the notes.
+#[test]
+fn a_qlab_workspace_with_mic_cues_opens_with_them() {
+    let mut s = Screen::new();
+    plug_input(&mut s, "Desk Interface", 8);
+    let file = s.dir.path().join("mics.qlab5");
+    let made = include_bytes!("../../../fuzz/qlab-seeds/mic-cues.bin");
+    std::fs::write(&file, made).unwrap();
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the choices", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    // Its output patch on a device of this computer.
+    let mut patches = s.h.query_all_by_role(Role::ComboBox);
+    let at = patches.next().unwrap().rect().center();
+    drop(patches);
+    s.click_at(at, NONE);
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.click(words::QLAB_CREATE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.until("the notes", |s| {
+        s.shows(&words::qlab_notes_title("mics.qlab5"))
+    });
+    let told = s.drawn_words();
+    assert!(
+        told.iter()
+            .any(|(text, ..)| text.contains("input channels")),
+        "{told:?}"
+    );
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+
+    let ws = s.store().workspace().clone();
+    let ids = list_cues(&s);
+    let reads: Vec<_> = ids.iter().map(|id| mic(&s, *id)).collect();
+    let patches: Vec<_> = ws.input_patches.iter().map(|p| Some(p.id)).collect();
+    assert_eq!(reads[0], (patches[0], 2, 3));
+    assert_eq!(reads[1].0, patches[1]);
+    assert_eq!(reads[2].0, None, "a patch the workspace does not have");
+    let levels = ws.find_cue(ids[0]).unwrap().kind.levels().unwrap();
+    assert!((levels.master_db + 6.02).abs() < 0.01);
+
+    let first = ids[0];
+    s.advance(1.0);
+    assert_eq!(problem_words(&s, first), Vec::<String>::new());
+    select_row(&mut s, first);
+    tab(&mut s, "I/O");
+    s.until("the I/O tab shows it", |s| {
+        shown_in(s, strings::MIC_CHANNELS) == "2" && shown_in(s, strings::MIC_FROM) == "3"
+    });
+    assert_eq!(
+        shown_in(&s, strings::MIC_INPUT),
+        strings::mic_patch_item("Desk", "Desk Interface")
+    );
 }
 
 // Timecode in (TRG-04, CUE-09; QLab 5 manual pp. 129, 134, 167): the cue list's Timecode tab, a
@@ -4979,8 +5077,11 @@ fn set_a_timecode_trigger_on_a_cue() {
 
 #[test]
 fn turn_on_sync_for_a_cue_list() {
-    let mut s = Screen::workspace();
+    let mut s = Screen::new();
+    plug_input(&mut s, DESK_IN, 2);
     s.plug(TC_IN, false);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
     list_timecode_tab(&mut s);
     assert!(!checked(&s, tc::SYNC));
     let at = s.h.get_by_role_and_label(Role::CheckBox, tc::SYNC).rect();
@@ -4995,7 +5096,7 @@ fn turn_on_sync_for_a_cue_list() {
     assert_eq!(shown_in(&s, tc::SOURCE), TC_IN);
     s.until("the line says it waits", |s| s.shows(tc::NOT_SYNCED));
 
-    // LTC reads an input patch: the MIDI input is not offered, and the MIDI choice is kept.
+    // LTC reads an input patch, chosen there: the MIDI input is not offered, and the MIDI choice is kept.
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Ltc)]);
     assert_eq!(list_timecode(&s).kind, TimecodeKind::Ltc);
     let at = s.h.get_by_role_and_label(Role::ComboBox, tc::SOURCE).rect();
@@ -5003,6 +5104,11 @@ fn turn_on_sync_for_a_cue_list() {
     assert!(s.h.query_by_role_and_label(Role::Button, TC_IN).is_none());
     s.click_at(at.center(), NONE);
     s.settle();
+    let desk = strings::mic_patch_item(DESK_IN, DESK_IN);
+    choose_in(&mut s, tc::SOURCE, &[&desk]);
+    let patch = s.store().workspace().input_patches[0].id;
+    assert_eq!(list_timecode(&s).input_patch, Some(patch));
+    assert_eq!(shown_in(&s, tc::SOURCE), desk);
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Mtc)]);
     assert_eq!(list_timecode(&s).midi_device.as_deref(), Some(TC_IN));
 
@@ -5011,8 +5117,12 @@ fn turn_on_sync_for_a_cue_list() {
     assert_eq!(list_timecode(&s).midi_device, None);
     assert!(s.shows(tc::NO_SOURCE));
 
+    // Each format is offered, the video-speed ones too.
+    for format in TimecodeFormat::ALL.into_iter().rev() {
+        choose_in(&mut s, tc::FORMAT, &[tc::format(format)]);
+        assert_eq!(list_timecode(&s).format, format);
+    }
     choose_in(&mut s, tc::FORMAT, &[tc::format(TimecodeFormat::Fps25)]);
-    assert_eq!(list_timecode(&s).format, TimecodeFormat::Fps25);
     choose_in(&mut s, tc::ON_STOP, &[tc::on_stop(TimecodeStop::Stop)]);
     assert_eq!(list_timecode(&s).on_stop, TimecodeStop::Stop);
 
@@ -6933,6 +7043,102 @@ fn switch_and_organise_carts_and_lists() {
     assert!(delete.accesskit_node().is_disabled());
 }
 
+/// A cart is renamed and opened in a window of its own from its menu in the sidebar: that window
+/// has the tiles, no GO area, and a selection of its own. A Start, a Fade and a Stop cue in the
+/// list are aimed at a cue of the cart by its number, and act on it with the list on screen.
+#[test]
+fn a_cart_is_renamed_and_opened_from_its_menu_and_a_lists_cues_are_aimed_into_it() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bed", 30.0, 1, 1);
+    drop_sound(&mut s, "sting", 30.0, 1, 2);
+    let bed = tile_cue(&s, 1, 1).unwrap().id;
+    s.edit(Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: bed,
+            number: Some("77".into()),
+        }],
+    });
+    let menu = |s: &mut Screen, name: &str, path: &[&str]| {
+        let at = s.h.get_by_role_and_label(Role::ListItem, name).rect();
+        s.right_click_at(at.center());
+        s.choose_in_menu(path);
+    };
+    menu(&mut s, "Cue Cart", &[strings::ROW_EDIT, strings::RENAME]);
+    type_in(&mut s, strings::LIST_NAME, "Spots");
+    s.until("the new name", |s| {
+        s.store().workspace().cue_lists[1].name == "Spots"
+    });
+    assert!(
+        s.h.query_by_role_and_label(Role::ListItem, "Spots")
+            .is_some()
+    );
+
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    let previews = all_at(&s, strings::PREVIEW).len();
+    menu(&mut s, "Spots", &[strings::OPEN_IN_WINDOW]);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+    let sting = tile_title(&s, 1, 2);
+    let tiles = all_at(&s, &strings::start_tile(&sting));
+    assert_eq!(tiles.len(), 2, "its tiles are in both windows");
+    assert_eq!(all_at(&s, strings::PREVIEW).len(), previews, "no GO area");
+    let rows = all_at(&s, &sting);
+    s.click_at(rows.last().unwrap().center(), NONE);
+    s.settle();
+    let there = s.window().list_windows[0].selection();
+    let id = tile_cue(&s, 1, 2).unwrap().id;
+    assert!(there.contains(id) && !there.contains(bed));
+    assert_eq!(s.selected(), [tile_title(&s, 1, 1)], "its own selection");
+    let key = key_of(&s);
+    s.h.state_mut()
+        .window_mut(key)
+        .unwrap()
+        .list_windows
+        .clear();
+    s.settle();
+
+    let main = first_list_name(&s);
+    pick_list(&mut s, &main);
+    assert!(!shown_is_cart(&s));
+    let mut aimed = Vec::new();
+    for kind in ["start", "fade", "stop"] {
+        s.menu(strings::menu::CUES, &strings::menu::new_cue(kind));
+        s.until("the cue", |s| s.row_names().len() == aimed.len() + 1);
+        s.settle();
+        let cue = s.window().selection.one().unwrap();
+        type_in(&mut s, strings::TARGET, "77");
+        assert_eq!(
+            s.store().cue(cue).unwrap().kind.target(),
+            Some(bed),
+            "{kind}"
+        );
+        aimed.push(cue);
+    }
+    let [start, fade, stop] = aimed[..] else {
+        panic!("{aimed:?}")
+    };
+    let kind = openlab_app::cues::change(s.store().cue(fade).unwrap(), |kind| {
+        if let CueKind::Fade { levels, .. } = kind {
+            levels.master_db = Some(-20.0);
+        }
+    });
+    s.edit(kind.unwrap());
+    let go = |s: &mut Screen, cue| {
+        select_row(s, cue);
+        s.key(NONE, Key::Space);
+        s.advance(0.5);
+        s.store().state(bed).state
+    };
+    assert_eq!(go(&mut s, start), WireCueState::Running);
+    assert_eq!(go(&mut s, fade), WireCueState::Fading);
+    go(&mut s, stop);
+    play_until(&mut s, "the Stop cue stopped it", |s| {
+        s.store().state(bed).state == WireCueState::Idle
+    });
+    assert!(!shown_is_cart(&s));
+}
+
 #[test]
 fn tile_size_scrolling_and_narrow_window() {
     let mut s = workspace_at(eframe::egui::vec2(800.0, 828.0));
@@ -7063,6 +7269,69 @@ fn playing_and_looping_cues_in_a_cart() {
     s.advance(5.0);
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
     assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
+}
+
+/// A tile takes its second colour once its cue was started, and Stop, which stops the chosen one
+/// alone, leaves it that; Reset All stops what plays and gives every tile its first colour back.
+#[test]
+fn a_tile_shows_its_second_colour_once_started_until_reset_all() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bed", 30.0, 1, 1);
+    drop_sound(&mut s, "sting", 30.0, 1, 2);
+    let bed = tile_cue(&s, 1, 1).unwrap().id;
+    for property in [
+        CueProperty::Color {
+            value: CueColor::Red,
+        },
+        CueProperty::SecondColor {
+            value: CueColor::Green,
+        },
+    ] {
+        s.edit(Command::SetCueProperty { id: bed, property });
+    }
+    // What the tile is filled with, over its own ground: red or green.
+    let filled = |s: &Screen| {
+        let at = tile(s, 1, 1);
+        let shapes = s.h.output().shapes.iter();
+        let fills: Vec<_> = shapes
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if at.expand(1.0).contains_rect(r.rect)
+                        && r.rect.height() > at.height() * 0.8 =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect();
+        let red = fills.iter().any(|f| f.r() > f.g().saturating_add(20));
+        let green = fills.iter().any(|f| f.g() > f.r().saturating_add(20));
+        assert!(red != green, "{fills:?}");
+        if red { CueColor::Red } else { CueColor::Green }
+    };
+    assert_eq!(filled(&s), CueColor::Red, "not started yet");
+    start_tile(&mut s, 1, 1);
+    start_tile(&mut s, 1, 2);
+    s.advance(0.5);
+    assert_eq!(filled(&s), CueColor::Green);
+
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::S);
+    play_until(&mut s, "Stop stops the chosen tile", |s| {
+        tile_state(s, 1, 1) == WireCueState::Idle
+    });
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    assert_eq!(filled(&s), CueColor::Green, "it was started");
+
+    start_tile(&mut s, 1, 1);
+    s.advance(0.5);
+    s.click(strings::action(openlab_app::ui::actions::Action::ResetAll));
+    play_until(&mut s, "Reset All stops both", |s| {
+        [1, 2].map(|column| tile_state(s, 1, column)) == [WireCueState::Idle; 2]
+    });
+    s.settle();
+    assert_eq!(filled(&s), CueColor::Red);
 }
 
 #[test]

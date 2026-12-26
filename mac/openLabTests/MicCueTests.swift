@@ -707,6 +707,35 @@ final class MicCueTests: XCTestCase {
         }
     }
 
+    /// A Mic cue in Show Mode starts by its hotkey, and by a Start cue that GO fires.
+    func testAMicCueStartsByItsHotkeyAndByAStartCueInShowMode() async throws {
+        let id = try await micOn()
+        guard
+            case .success = await store.send(
+                command: .setProperty(id, .triggers(hotkey: KeyChord("k").hotkeyJSON, enabled: true)))
+        else { return XCTFail("hotkey") }
+        let start = try await add(.start)
+        guard case .success = await store.send(command: .setProperty(start, .target(id))) else {
+            return XCTFail("target")
+        }
+        wc.setShowMode(true)
+        await soon("Show Mode") { self.wc.isShowMode && self.store.showMode }
+        wc.window?.makeFirstResponder(wc.cueList.outlineView)
+        let key = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
+        XCTAssertNil(app.handleKeyDown(key), "the hotkey is taken")
+        app.handleKeyUp(key)
+        await soon("the hotkey starts it") { self.running(id) }
+        await app.perform(.stopAll).value
+        await soon("stopped", advancing: 0.5) { !self.running(id) }
+        wc.cueList.selectAsUser([start])
+        await sync()
+        try await go()
+        await soon("the Start cue starts it") { self.running(id) }
+    }
+
     /// At the least window the Levels tab's second input row is drawn whole, not cut off under the
     /// tab's edge: the faders give up height before the boxes lose theirs.
     func testLevelsTabAtTheLeastWindowShowsBothInputRows() async throws {
@@ -798,6 +827,11 @@ final class MicCueTests: XCTestCase {
         XCTAssertEqual(kind(copy), before, "the copy keeps them")
         // Paste Cue Properties from an Audio cue.
         let audio = try await add(.audio)
+        var levels = try XCTUnwrap(kind(audio)?["levels"])
+        levels.set("master_db", .double(-9))
+        guard case .success = await store.send(command: .setProperty(audio, .kindFields(["levels": levels])))
+        else { return XCTFail("the Audio cue's own levels") }
+        await soon("-9 dB") { self.kind(audio)?["levels"]?["master_db"]?.doubleValue == -9 }
         let source = try XCTUnwrap(store.model?.cue(audio))
         let mic = try XCTUnwrap(store.model?.cue(id))
         let offered = PasteProperty.offered(from: source, to: [mic], model: store.model).flatMap(\.properties)
@@ -806,7 +840,7 @@ final class MicCueTests: XCTestCase {
         XCTAssertFalse(offered.contains(.rate), "a Mic cue has no rate")
         await wc.editor.pasteProperties([.levels], from: source, onto: [id])
         await soon("the Audio cue's levels") {
-            self.kind(id)?["levels"]?["master_db"] == source.raw["kind"]?["levels"]?["master_db"]
+            self.kind(id)?["levels"]?["master_db"]?.doubleValue == -9
                 && self.kind(id)?["channels"] == .int(2)
         }
     }
