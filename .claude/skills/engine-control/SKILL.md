@@ -119,6 +119,7 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - Settings, cue list, patch and network patch edits add those upserts/deletes first (a reordered collection sends every item at its final index), tell the engine with `model_changed()` (patches decide which cues are broken; lists own playheads) and call `sync_patches`.
 - Coalescing: `History::execute_coalescing`; a key over 128 bytes is `bad_request`.
 - `Workspace::apply_changes` is the reference client; property tests assert mirror == engine workspace after random command/undo/redo sequences.
+  - It and `BatchSet` cost by the cues named: many cues are found in one walk (`tree::find_paths`), never one by one with `find_path`, and one that stays where it is is replaced in place. Adding many cues to a copy still costs by their square.
 
 ## Time and wake
 - `block` = frames per device callback, the largest of the devices that play (offline: step size). **`now = master clock + block`** is the earliest sample a command can still hit. `EngineConfig::lookahead = block`, so a call commits deadlines in `now .. now + block` and no voice start is scheduled beyond it.
@@ -365,6 +366,7 @@ Every timed gate (these, the soak's and `cpu_budget.rs`'s) goes through `engine/
 | A list disarmed by a cue in a show of 10,550 cues, and the GO after it | < 12 ms |
 | GO on 4,200 cues (each kind of group, chains; Memos, Waits, Audio cues), one message (`start_budget`) | < 400 ms and < 9x a quarter of them; Pause All, Resume All, Panic, Stop All of them < 120 ms |
 | A Stop All over OSC behind 64 of the app's edits of 200 cues each (`stop_behind_edits_budget`) | < 60 ms |
+| Every cue of a show edited at once, following it in a copy, its undo, and taking the cues out: 4 times the cues (`whole_show_edit_budget`) | < 12 times the time |
 | A stop of one cue in the middle of long work, 10,000 cues and 200 sounds (`stops_behind_budget`), also behind 2,000 waiting commands | the mixer told < 12 ms; 50 such stops < 100 ms together; longest wake < 50 ms |
 | A Panic in the middle of a GO of 1,000 cues that pause and resume 64 sounds in turn (`many_cues_budget`) | all hushed < 12 ms; the GO done and stopped < 500 ms |
 | 64 stereo fading cues, 512-frame blocks | >= 10x real time; two docs <= 1.25x slower than one |

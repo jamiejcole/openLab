@@ -375,3 +375,50 @@ fn a_client_refuses_changes_that_do_not_fit() {
             .is_ok()
     );
 }
+
+/// Cues at every depth of two lists, named in no order and one twice, are edited together and put back; a
+/// copy follows both. With one there is not among them nothing changes, and the error says which.
+#[test]
+fn many_cues_wherever_they_are_are_edited_and_put_back_together() {
+    let group = |n, children| {
+        let mode = GroupMode::Timeline;
+        cue(n, CueKind::Group { mode, children })
+    };
+    let deep = group(5, vec![cue(6, CueKind::Memo), cue(7, CueKind::Memo)]);
+    let first = group(2, vec![cue(3, CueKind::Memo), deep, cue(8, CueKind::Memo)]);
+    let mut ws = workspace([vec![cue(1, CueKind::Memo), first], memos(9..=10)].concat());
+    let mut second = ws.cue_lists[0].clone();
+    second.id = list_id(2);
+    second.cues = vec![group(11, memos(12..=13)), cue(14, CueKind::Memo)];
+    ws.cue_lists.push(second);
+    let (was, mut mirror, mut history) = (ws.clone(), ws.clone(), History::default());
+    let edit = |ids: &[u128]| Command::BatchSet {
+        ids: ids.iter().copied().map(cue_id).collect(),
+        property: CueProperty::Name {
+            value: "same".into(),
+        },
+    };
+
+    let ids = [14, 7, 2, 10, 13, 6, 7, 1, 8];
+    step(&mut ws, &mut mirror, &mut history, edit(&ids));
+    for cue in ws.cues() {
+        let named = ids.iter().any(|n| cue_id(*n) == cue.id);
+        assert_eq!(cue.name == "same", named, "{:?}", cue.id);
+    }
+    undo_redo(&mut ws, &mut mirror, &mut history, true);
+    assert_eq!(ws, was);
+
+    let refused = history.execute(&mut ws, edit(&[14, 7, 99, 1]));
+    let source = Box::new(CommandError::CueNotFound(cue_id(99)));
+    assert_eq!(
+        refused,
+        Err(CommandError::InTransaction { index: 2, source })
+    );
+    assert_eq!(ws, was);
+
+    // A group and cues in it and elsewhere are gone at once.
+    let gone = [7, 5, 13, 1, 99].map(|n| Delete::Cue { id: cue_id(n) });
+    mirror.apply_changes(&[], &gone).unwrap();
+    let left: Vec<_> = mirror.cues().map(|cue| cue.id).collect();
+    assert_eq!(left, [2, 3, 8, 9, 10, 11, 12, 14].map(cue_id));
+}

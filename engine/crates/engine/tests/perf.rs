@@ -627,6 +627,7 @@ fn performance_budgets() {
     stop_flood_budget(&mut gates);
     list_round_budget(&mut gates);
     stop_behind_edits_budget(&mut gates);
+    whole_show_edit_budget(&mut gates);
     start_budget(&mut gates);
     many_cues_budget(&mut gates);
     stops_behind_budget(&mut gates);
@@ -2606,6 +2607,49 @@ fn start_budget(gates: &mut Gates) {
         gates.judge_times(&times, SCALING, &goes, &small);
         let stop = format!("{what}, its dearest stop");
         gates.judge_time(&stop, Gate::time(STOP_LIMIT), &stops);
+    }
+}
+
+/// Every cue of a show selected and edited: the edit, following it in a copy as the OSC side does, its
+/// undo, and taking the cues out of a copy each cost in proportion to the cues. While the first is made no
+/// GO is, and none over OSC while the copy follows.
+fn whole_show_edit_budget(gates: &mut Gates) {
+    use openlab_core::{History, model_changes, protocol::Delete};
+    let times = [1, 4].map(|k| {
+        let show = scaled_workspace(k);
+        let ids: Vec<_> = show.cues().map(|cue| cue.id).collect();
+        let runs = [(); RUNS].map(|()| {
+            let (mut ws, mut copy, mut history) = (show.clone(), show.clone(), History::default());
+            let edit = Command::BatchSet {
+                ids: ids.clone(),
+                property: CueProperty::Flagged { value: true },
+            };
+            let footprint = edit.footprint();
+            let start = Instant::now();
+            history.execute(&mut ws, edit).unwrap();
+            let edited = start.elapsed();
+            let (upserts, deletes) = model_changes(&ws, &footprint);
+            let start = Instant::now();
+            copy.apply_changes(&upserts, &deletes).unwrap();
+            let followed = start.elapsed();
+            assert_eq!(copy, ws);
+            let start = Instant::now();
+            history.undo(&mut ws).unwrap();
+            let undone = start.elapsed();
+            assert_eq!(ws, show);
+            let all: Vec<_> = ids.iter().map(|id| Delete::Cue { id: *id }).collect();
+            let start = Instant::now();
+            copy.apply_changes(&[], &all).unwrap();
+            [edited, followed, undone, start.elapsed()]
+        });
+        [0, 1, 2, 3].map(|step| runs.map(|run| run[step]))
+    });
+    for (step, what) in ["edit", "copy following it", "undo", "copy losing them"]
+        .into_iter()
+        .enumerate()
+    {
+        let what = format!("4x the cues all edited, the {what}");
+        gates.judge_times(&what, MAX_SCALING, &times[1][step], &times[0][step]);
     }
 }
 

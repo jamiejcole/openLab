@@ -12,7 +12,7 @@ use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
 use crate::picture::BlendMode;
 use crate::playback_rate::{FadeRate, hold_rate};
-use crate::tree::{cue_at, cue_at_mut, find_path};
+use crate::tree::{CuePath, cue_at, cue_at_mut, find_path, find_paths};
 use crate::validate::{
     IssueKind, MAX_NETWORK_ADDRESS_BYTES, MAX_NETWORK_ARGS, MAX_NETWORK_STRING_BYTES,
     subtree_issues,
@@ -481,10 +481,21 @@ pub(super) fn set_property(
     restoring: bool,
 ) -> Result<Inverse, CommandError> {
     let path = find_path(ws, id).ok_or(CommandError::CueNotFound(id))?;
-    let cue = cue_at(ws, &path).ok_or(CommandError::Internal)?;
+    set_property_at(ws, &path, id, property, restoring)
+}
+
+/// [`set_property`] of the cue `id`, which is at `path`. It stays there.
+pub(super) fn set_property_at(
+    ws: &mut Workspace,
+    path: &CuePath,
+    id: CueId,
+    property: CueProperty,
+    restoring: bool,
+) -> Result<Inverse, CommandError> {
+    let cue = cue_at(ws, path).ok_or(CommandError::Internal)?;
     // A cart's cues never continue (QLab 5 manual p. 136).
     if matches!(&property, CueProperty::ContinueMode { value } if *value != ContinueMode::DoNotContinue)
-        && super::cart::on_cart(ws, &path)
+        && super::cart::on_cart(ws, path)
     {
         return Err(CommandError::ContinueInCart(id));
     }
@@ -621,7 +632,7 @@ pub(super) fn set_property(
     if !restoring {
         check_network_value(cue, &property)?;
     }
-    let cue = cue_at_mut(ws, &path).ok_or(CommandError::Internal)?;
+    let cue = cue_at_mut(ws, path).ok_or(CommandError::Internal)?;
     if !property.write(cue) {
         return Err(CommandError::Internal);
     }
@@ -669,8 +680,10 @@ pub(super) fn batch_set(
     restoring: bool,
 ) -> Result<Inverse, CommandError> {
     let mut undo_steps: Vec<Inverse> = Vec::with_capacity(ids.len());
+    let paths = find_paths(ws, ids.iter().copied());
     for (index, id) in ids.into_iter().enumerate() {
-        match set_property(ws, id, property.clone(), restoring) {
+        let path = paths.get(&id).ok_or(CommandError::CueNotFound(id));
+        match path.and_then(|path| set_property_at(ws, path, id, property.clone(), restoring)) {
             Ok(inverse) => undo_steps.push(inverse),
             Err(error) => {
                 // Each inverse is a plain write of a value the cue held, so it cannot be
