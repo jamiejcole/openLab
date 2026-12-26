@@ -9170,6 +9170,12 @@ final class ToolbarDrag: NSObject, @MainActor NSDraggingInfo {
         draggingPasteboard.writeObjects([item])
         super.init()
     }
+    /// Files and folders as Finder drags them.
+    convenience init(files: [URL], at location: NSPoint = .zero) {
+        self.init(NSPasteboardItem(), at: location)
+        draggingPasteboard.clearContents()
+        draggingPasteboard.writeObjects(files.map { $0 as NSURL })
+    }
     var draggingDestinationWindow: NSWindow? { nil }
     var draggingSourceOperationMask: NSDragOperation { .copy }
     var draggedImageLocation: NSPoint { .zero }

@@ -21,6 +21,7 @@ final class CueEditingTests: XCTestCase {
         let editor = CueEditor(store: h.store, cueList: h.vc)
         let log = SendLog(h.rig)
         editor.notify = { log.notices.append($0) }
+        editor.footnote = { log.notices.append($0) }
         return (h, editor, log)
     }
 

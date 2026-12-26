@@ -56,8 +56,8 @@ final class CueClipboardTests: XCTestCase {
 
     /// The disk is not asked anything while files are dragged (a share that has stopped answering would hold
     /// GO at each move of the mouse): the name decides. At the drop folders are looked for away from the main
-    /// thread, left out and counted; a disk that does not answer in time does not lose the drop.
-    func testAFolderNamedLikeASoundIsLeftOutAtTheDropAndADeadDiskDoesNotHoldIt() async throws {
+    /// thread and read; a disk that does not answer in time does not lose the drop.
+    func testAFolderNamedLikeASoundIsReadAtTheDropAndADeadDiskDoesNotHoldIt() async throws {
         let (h, editor, log) = try await harness()
         let files = try tempFiles(["a.wav"], directories: ["Stems.wav"])
         // As a drag names a folder it has not looked at: no slash at the end.
@@ -65,18 +65,32 @@ final class CueClipboardTests: XCTestCase {
         XCTAssertEqual(
             h.vc.fileDropPlan([files[0], folder], item: nil, index: 0), .insert([files[0], folder], nil, 0),
             "nothing on the disk is looked at during the drag")
+        try FileManager.default.copyItem(at: files[0], to: files[1].appendingPathComponent("stem.wav"))
         let ids = await editor.addFiles([files[0], folder], parent: nil, index: 0)
-        XCTAssertEqual(ids.count, 1, "the sound alone")
-        XCTAssertEqual(log.notices, [loc("edit.drop.skipped.one").replacingOccurrences(of: "%d", with: "1")])
+        XCTAssertEqual(ids.count, 2, "the sound, and the one in the folder")
+        XCTAssertEqual(log.notices, [])
 
         let waits = ManualScheduler()
-        editor.folderFinder.scheduler = waits
-        editor.folderFinder.run = { _, _ in }  // the disk never answers
+        editor.dropReader.scheduler = waits
+        editor.dropReader.run = { _ in }  // the disk never answers
         let drop = Task { await editor.addFiles([files[0]], parent: nil, index: 0) }
         await assertEventually { await waits.waitingCount == 1 }
         await waits.fire()
         let kept = await drop.value
         XCTAssertEqual(kept.count, 1)
+
+        // A folder, which a sleeping disk takes a while to read: said after a moment, then given up.
+        let before = h.vc.roots.count
+        let late = Task { await editor.addFiles([files[0], files[1]], parent: nil, index: 0) }
+        await assertEventually { await waits.waitingCount == 1 }
+        await waits.fire()
+        await assertEventually { log.notices == [loc("edit.drop.reading")] }
+        await assertEventually { await waits.waitingCount == 1 }
+        await waits.fire()
+        let named = await late.value
+        XCTAssertEqual(named.count, 1, "the loose file")
+        XCTAssertEqual(log.notices.last, loc("edit.drop.unanswered"))
+        await assertEventually { h.vc.roots.count == before + 1 }
     }
 
     func testFileDropPlan() async throws {
@@ -101,12 +115,11 @@ final class CueClipboardTests: XCTestCase {
         let plan = try XCTUnwrap(h.vc.fileDropPlan(files, item: nil, index: 0))
         XCTAssertEqual(plan, .insert([files[0], files[2]], nil, 0))
         XCTAssertEqual(CueListViewController.skipped(files, plan), 1)
-        // A folder named like an audio file is skipped too, not a reason to refuse the drop.
+        // A folder comes along, to be read once dropped.
         let mixed = try tempFiles(["c.wav"], directories: ["Stems.wav"])
         let folderPlan = try XCTUnwrap(h.vc.fileDropPlan(mixed, item: nil, index: 0))
-        XCTAssertEqual(folderPlan, .insert([mixed[0]], nil, 0))
-        XCTAssertEqual(CueListViewController.skipped(mixed, folderPlan), 1)
-        XCTAssertNil(h.vc.fileDropPlan([mixed[1]], item: nil, index: 0))
+        XCTAssertEqual(folderPlan, .insert(mixed, nil, 0))
+        XCTAssertEqual(CueListViewController.skipped(mixed, folderPlan), 0)
         XCTAssertEqual(
             String(format: loc("edit.drop.skipped.one"), 1),
             "1 dropped file was not a sound, movie or image and was left out.")
@@ -524,5 +537,294 @@ extension XCTestCase {
         let wav = try Data(contentsOf: demo)
         for n in names { try (n.hasSuffix(".wav") ? wav : Data()).write(to: dir.appendingPathComponent(n)) }
         return (names + directories).map { dir.appendingPathComponent($0) }
+    }
+}
+
+/// Folders dropped from Finder, on the whole app and the real engine: each test is one flow, the drop made as
+/// AppKit makes it, and what the list and the footer then show.
+@MainActor
+final class FolderDropTests: ListWindowHarness {
+    /// A folder holding `files` (a `.wav` plays), each folder on the way made.
+    private func folder(_ name: String, _ files: [String]) throws -> URL {
+        let folder = real.folder.appendingPathComponent("\(UUID().uuidString)/\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (n, file) in files.enumerated() {
+            let url = folder.appendingPathComponent(file)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if file.hasSuffix(".wav") {
+                try writeWAV(url, seconds: 0.5 + Double(n) / 10)
+            } else {
+                try Data("not a sound".utf8).write(to: url)
+            }
+        }
+        return folder
+    }
+
+    /// Drops `urls` as a drag from Finder let go there; false when the list refuses it.
+    @discardableResult
+    private func drop(_ urls: [URL], in parent: ModelID? = nil, at index: Int, point: NSPoint = .zero) -> Bool {
+        let view = wc.cueList
+        let info = ToolbarDrag(files: urls, at: point)
+        let item = parent.flatMap { view.node($0) }
+        let shown = view.outlineView(
+            view.outlineView, validateDrop: info, proposedItem: item, proposedChildIndex: index)
+        guard shown != [] else { return false }
+        return view.outlineView(view.outlineView, acceptDrop: info, item: item, childIndex: index)
+    }
+
+    private func names(_ cues: [Cue]) -> [String] {
+        cues.map { (($0.raw["kind"]?["media"]?.stringValue ?? $0.name) as NSString).lastPathComponent }
+    }
+    private var top: [Cue] { store.model?.cueLists.first { $0.id == list }?.cues ?? [] }
+    private var said: String { wc.footer.noticeLabel.stringValue }
+
+    /// The names of the selected rows, as they are drawn.
+    private func selectedRows() -> [String] {
+        let view = wc.cueList
+        return view.outlineView.selectedRowIndexes.compactMap { row in
+            (view.outlineView.item(atRow: row) as? CueNode).flatMap { try? nameText(view, $0.id) }
+        }
+    }
+
+    /// The look at the disk held until `release`, as a drive that does not answer holds it.
+    private final class HeldDisk {
+        private var work: [@Sendable () -> Void] = []
+        var isAsked: Bool { !work.isEmpty }
+        func hold(_ one: @escaping @Sendable () -> Void) { work.append(one) }
+        func release() {
+            for one in work { DispatchQueue.global().async(execute: one) }
+            work = []
+        }
+    }
+
+    private func holdDisk() -> HeldDisk {
+        let held = HeldDisk()
+        wc.editor.dropReader.scheduler = ManualScheduler()
+        wc.editor.dropReader.run = { held.hold($0) }
+        return held
+    }
+
+    func testAFolderDroppedBetweenTwoCuesMakesACueOfEachFileThatPlays() async throws {
+        let before = top.map(\.id)
+        let sounds = try folder("Sounds", ["10 rain.wav", "2 door.wav", "1 wind.wav", "poster.png", "notes.txt"])
+        XCTAssertTrue(drop([sounds], at: 1))
+        let made = ["1 wind.wav", "2 door.wav", "10 rain.wav", "poster.png"]
+        await assertEventually { self.top.count == before.count + 4 }
+        XCTAssertEqual(names(Array(top[1...4])), made)
+        XCTAssertEqual([top[0].id] + top.dropFirst(5).map(\.id), before, "between the two cues")
+        await assertEventually { self.selectedRows() == made }
+        await assertEventually { self.said == String(format: loc("edit.drop.skipped.one"), 1) }
+        XCTAssertNil(wc.window?.attachedSheet, "nothing comes up over the list")
+    }
+
+    func testOneUndoTakesADroppedFoldersCuesAwayAndOneRedoBringsThemBack() async throws {
+        let before = top.map(\.id)
+        drop([try folder("Sounds", ["a.wav", "b.wav", "c.wav"])], at: 1)
+        await assertEventually { self.top.count == before.count + 3 }
+        let with = top.map(\.id)
+        await wc.editor.undo()
+        await assertEventually { self.top.map(\.id) == before }
+        await wc.editor.redo()
+        await assertEventually { self.top.map(\.id) == with }
+    }
+
+    func testAFolderAndLooseFilesDroppedTogetherAreOneSortedRun() async throws {
+        let before = top.count
+        let loose = try folder("Loose", ["wind.wav", "applause.wav"])
+        let bells = try folder("Bells", ["2.wav", "10.wav"])
+        drop([loose.appendingPathComponent("wind.wav"), bells, loose.appendingPathComponent("applause.wav")], at: 1)
+        await assertEventually { self.top.count == before + 4 }
+        XCTAssertEqual(names(Array(top[1...4])), ["applause.wav", "2.wav", "10.wav", "wind.wav"])
+    }
+
+    func testTheFilesOfFoldersInADroppedFolderComeTooAndLinksPackagesAndHiddenFilesDoNot() async throws {
+        let before = top.count
+        let show = try folder(
+            "Show",
+            ["Act 2/a.wav", "Act 10/b.wav", "Act 2/Rain/c.wav", ".d.wav", "Player.app/Contents/e.wav", "z.wav"])
+        let files = FileManager.default
+        let link = { (name: String, to: String) in
+            try files.createSymbolicLink(
+                at: show.appendingPathComponent(name), withDestinationURL: show.appendingPathComponent(to))
+        }
+        try link("linked", "Act 2")
+        try link("link.wav", "z.wav")
+        let alias = try show.appendingPathComponent("z.wav").bookmarkData(options: .suitableForBookmarkFile)
+        try URL.writeBookmarkData(alias, to: show.appendingPathComponent("alias.wav"))
+        drop([show], at: 1)
+        await assertEventually { self.top.count == before + 4 }
+        XCTAssertEqual(names(Array(top[1...4])), ["a.wav", "c.wav", "b.wav", "z.wav"])
+        // Two symbolic links, an alias and a package.
+        await assertEventually { self.said == String(format: loc("edit.drop.skipped"), 4) }
+    }
+
+    func testADroppedFolderWithNothingPlayableMakesNoCueAndSaysSo() async throws {
+        let before = top.count
+        for files in [[], ["notes.txt"]] {
+            wc.footer.showNotice("", error: false)
+            XCTAssertTrue(drop([try folder("Papers", files)], at: 1))
+            await assertEventually { self.said == loc("edit.drop.emptyFolder") }
+            XCTAssertEqual(top.count, before)
+            XCTAssertNil(wc.window?.attachedSheet)
+        }
+    }
+
+    func testAFolderDroppedIntoAGroupAndOnACartIsAsLooseFilesThere() async throws {
+        let sounds = try folder("Sounds", ["b.wav", "a.wav"])
+        let kids = { self.store.model?.cue(self.group)?.children ?? [] }
+        let before = kids().count
+        drop([sounds], in: group, at: NSOutlineViewDropOnItemIndex)
+        await assertEventually { kids().count == before + 2 }
+        XCTAssertEqual(names(Array(kids().suffix(2))), ["a.wav", "b.wav"])
+
+        wc.sidebar.newCartButton.performClick(nil)
+        await assertEventually { self.store.model?.cueLists.contains { $0.isCart } == true }
+        let cart = try XCTUnwrap(store.model?.cueLists.first { $0.isCart })
+        wc.cueList.showList(cart.id)
+        let grid = wc.cueList.cartGrid
+        await assertEventually { grid.tiles.count == 16 }
+        XCTAssertTrue(grid.drop(.files([sounds]), at: CartPosition(row: 2, column: 2)))
+        let onCart = { self.store.model?.cueLists.first { $0.id == cart.id }?.cues ?? [] }
+        await assertEventually { onCart().count == 2 }
+        XCTAssertEqual(names(onCart()), ["a.wav", "b.wav"])
+        XCTAssertEqual(
+            onCart().map(\.cartPosition), [CartPosition(row: 2, column: 2), CartPosition(row: 1, column: 1)])
+    }
+
+    func testWhileADroppedFolderIsReadTheWindowWorksAGoPlaysAndTheCuesLandInTheirPlace() async throws {
+        wc.cueList.selectAsUser([intro])
+        await assertEventually { self.store.playheads[self.list] == self.intro }
+        let before = top.map(\.id)
+        let sounds = try folder("Sounds", ["a.wav", "b.wav"])
+        let disk = holdDisk()
+        drop([sounds], at: 1)
+        await assertEventually { disk.isAsked }
+        wc.masthead.goButton.performClick(nil)
+        await advanceUntil("the first cue plays, the next stands by") {
+            self.store.cueStates[self.intro]?.state == .running && self.store.playheads[self.list] == self.fade
+        }
+        await assertEventually { self.wc.cueList.selectedIDs() == [self.fade] }
+        disk.release()
+        await assertEventually { self.top.count == before.count + 2 }
+        XCTAssertEqual(names(Array(top[1...2])), ["a.wav", "b.wav"], "where they were dropped")
+        XCTAssertEqual(top[3].id, fade)
+        try await real.advance(seconds: 0.05)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [fade], "what is next stays next")
+        XCTAssertEqual(store.playheads[list], fade)
+
+        // Show Mode comes on meanwhile: nothing is made.
+        let second = holdDisk()
+        drop([sounds], at: 1)
+        await assertEventually { second.isAsked }
+        await wc.requestShowMode(true)
+        await assertEventually { self.wc.isShowMode }
+        second.release()
+        await read(wc.editor.dropReader)
+        XCTAssertEqual(top.count, before.count + 2)
+    }
+
+    /// A second drop while the first is read is one of its own; a workspace closed meanwhile takes its drop
+    /// with it.
+    func testASecondDropAndACloseWhileAFolderIsRead() async throws {
+        let before = top.count
+        let sounds = try folder("Sounds", ["a.wav", "b.wav"])
+        let disk = holdDisk()
+        drop([sounds], at: 1)
+        drop([sounds.appendingPathComponent("b.wav")], at: 1)
+        await assertEventually { self.wc.editor.dropReader.reading == 2 }
+        disk.release()
+        await assertEventually { self.top.count == before + 3 }
+        XCTAssertEqual(Set(names(Array(top[1...3]))), ["a.wav", "b.wav"])
+        XCTAssertEqual(top[4].id, fade, "both before the cue they were dropped before")
+
+        let last = holdDisk()
+        let editor = wc.editor
+        drop([sounds], at: 1)
+        await assertEventually { last.isAsked }
+        alerts.saveChoices = [.dontSave]
+        let closed = await app.closeWorkspace(try XCTUnwrap(app.windows.keys.first))
+        XCTAssertTrue(closed)
+        last.release()
+        await read(editor.dropReader)
+        XCTAssertTrue(app.windows.isEmpty)
+    }
+
+    /// Until what `reader` was asked has come back and been taken in.
+    private func read(_ reader: DropReader) async {
+        await assertEventually { reader.reading == 0 }
+        try? await real.advance(seconds: 0)
+    }
+
+    func testPastTheMostCuesOfOneDropTheFooterSaysHowManyWereLeftOut() async throws {
+        let most = DroppedFiles.Limits().files
+        let before = top.count
+        let many = try folder("Many", [])
+        for n in 0..<most + 3 { try Data().write(to: many.appendingPathComponent("\(n).wav")) }
+        drop([many], at: 1)
+        await assertEventually { self.top.count == before + most }
+        XCTAssertEqual(names([top[most]]), ["\(most - 1).wav"])
+        await assertEventually { self.said == String(format: loc("edit.drop.over"), most, 3) }
+    }
+
+    func testInShowModeADroppedFolderMakesNothing() async throws {
+        let sounds = try folder("Sounds", ["a.wav"])
+        await wc.requestShowMode(true)
+        await assertEventually { self.wc.isShowMode }
+        XCTAssertFalse(drop([sounds], at: 1))
+    }
+
+    /// One file is wanted there, so a folder is refused as it was; beside it, on the row, it makes cues.
+    func testAFolderOnTheTargetCellOfASoundCueIsRefused() async throws {
+        let view = wc.cueList
+        view.outlineView.expandItem(nil, expandChildren: true)
+        let sounds = try folder("Sounds", ["a.wav"])
+        let row = view.outlineView.row(forItem: try XCTUnwrap(view.node(intro)))
+        XCTAssertEqual(store.model?.cue(intro)?.takesFile, true)
+        let middle = { (column: String) -> NSPoint in
+            let at = view.outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier(column))
+            let cell = view.outlineView.frameOfCell(atColumn: at, row: row)
+            return view.outlineView.convert(NSPoint(x: cell.midX, y: cell.midY), to: nil)
+        }
+        let on = NSOutlineViewDropOnItemIndex
+        XCTAssertFalse(drop([sounds], in: intro, at: on, point: middle("target")))
+        let before = top.count
+        XCTAssertTrue(drop([sounds], in: intro, at: on, point: middle("name")))
+        await assertEventually { self.top.count == before + 1 }
+        XCTAssertEqual(names([top[1]]), ["a.wav"], "after the cue it was dropped on")
+    }
+
+    /// The bounds of the walk, on real folders.
+    func testEachLimitEndsTheReadingOfAFolderAndSaysSo() throws {
+        let show = try folder("Show", ["1.wav", "2.wav", "3.wav", "in/deep/4.wav"])
+        func read(_ change: (inout DroppedFiles.Limits) -> Void) throws -> DroppedFiles {
+            var limits = DroppedFiles.Limits()
+            change(&limits)
+            return try XCTUnwrap(DroppedFiles.read([show], limits: limits, stopped: { false }) { _ in })
+        }
+        let most = try read { $0.files = 2 }
+        XCTAssertEqual(most.files.map(\.lastPathComponent), ["1.wav", "2.wav"])
+        XCTAssertEqual(most.over, 2)
+        XCTAssertFalse(most.cut)
+        let shallow = try read { $0.depth = 1 }
+        XCTAssertEqual(shallow.files.count, 3)
+        XCTAssertTrue(shallow.cut)
+        let deep = try read { $0.depth = 2 }
+        XCTAssertEqual(deep.files.count, 4)
+        XCTAssertFalse(deep.cut)
+        let few = try read { $0.entries = 2 }
+        XCTAssertLessThanOrEqual(few.files.count, 2)
+        XCTAssertTrue(few.cut)
+        let none = try read { $0.seconds = 0 }
+        XCTAssertEqual(none.files, [])
+        XCTAssertTrue(none.cut)
+        XCTAssertNil(DroppedFiles.read([show], stopped: { true }) { _ in })
+        // A folder nobody may read is said, and the others are taken.
+        let shut = show.appendingPathComponent("in")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: shut.path)
+        let part = try read { _ in }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.path)
+        XCTAssertEqual(part.files.count, 3)
+        XCTAssertTrue(part.cut)
     }
 }

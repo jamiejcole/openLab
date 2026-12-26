@@ -38,6 +38,9 @@ final class CueEditor {
     var commitPending: () async -> Bool = { true }
     /// Tells the operator why an edit was refused (a sheet in the app; recorded by tests).
     var notify: (String) -> Void = { _ in NSSound.beep() }
+    /// Tells the operator something about a dropped folder in the footer: it is read after the drop, and a sheet
+    /// that comes up by itself would take the GO key.
+    var footnote: (String) -> Void = { _ in NSSound.beep() }
     /// A Target typed in the list that cannot be set: said where the inspector says it for its own field
     /// (never a sheet), the cell going back to what the cue holds.
     var refuseTarget: (String) -> Void = { _ in NSSound.beep() }
@@ -48,8 +51,10 @@ final class CueEditor {
     /// is called when the engine has answered.
     var trackPending: (Command, ModelID) -> () -> Void = { _, _ in {} }
 
-    /// Finds the folders among dropped files, off the main thread.
+    /// Finds out whether a file dropped on or chosen for a cue is a folder, off the main thread.
     let folderFinder = FileReachChecker()
+    /// Reads what was dropped on the list, folders and all, off the main thread.
+    let dropReader = DropReader()
 
     init(store: WorkspaceStore, cueList: CueListViewController) {
         folderFinder.exists = {
@@ -578,8 +583,9 @@ final class CueEditor {
     var canUndo: Bool { !isLocked() && store.document?.canUndo == true }
     var canRedo: Bool { !isLocked() && store.document?.canRedo == true }
 
-    /// True when the engine took the edit; otherwise tells the operator.
-    func report(_ result: Result<OkBody, EngineError>) -> Bool {
+    /// True when the engine took the edit; otherwise tells the operator (`say`; nil: as `notify` does).
+    func report(_ result: Result<OkBody, EngineError>, _ say: ((String) -> Void)? = nil) -> Bool {
+        let notify = say ?? notify
         switch result {
         case .success: return true
         case .failure(let error):

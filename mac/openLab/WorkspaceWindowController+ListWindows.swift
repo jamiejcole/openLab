@@ -125,6 +125,7 @@ extension WorkspaceWindowController {
         }
         list.onEditedCueGone = { [weak self] in self?.showNotice(loc("cuelist.edit.cueGone")) }
         editor.notify = { [weak self] message in self?.showNotice(message) }
+        editor.footnote = { [weak self] in self?.quietNotice($0, error: false) }
         editor.refuseTarget = { [weak self] message in self?.showNotice(message) }
         editor.notesNotSaved = { [weak self] notice in self?.showNotesNotice(notice) }
         editor.confirmFinalDelete = { [weak self, weak made] cues in

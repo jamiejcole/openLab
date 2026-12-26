@@ -339,6 +339,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         editor.confirmFinalDelete = { [weak self] cues in await self?.confirmFinalDelete(cues: cues) ?? false }
         editor.commitPending = { [weak self] in await self?.commitPendingEdits() ?? true }
         editor.notify = { [weak self] message in self?.showNotice(message) }
+        editor.footnote = { [weak self] in self?.quietNotice($0, error: false) }
         // Where the operator can see it: the inspector's message line, or a sheet when the inspector is hidden.
         editor.refuseTarget = { [weak self] message in
             guard let self else { return }
