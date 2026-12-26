@@ -26,7 +26,7 @@ const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 [--app-support DIR] [--watch-stdin] [--relaunch-app APP] [--collaboration NAME] \
 [--collaboration-port PORT] [--collaboration-finder PORT] [--virtual-device stepped|realtime] [--virtual-unplugged] [--virtual-displays ID:WxH,...] \
-[--virtual-osc] [--virtual-news FILE]";
+[--virtual-osc] [--virtual-news FILE] [--virtual-clock FILE]";
 
 /// The exit status of a usage error (the convention of `getopt` tools: 2, not 1, which is a
 /// failed run).
@@ -99,6 +99,13 @@ fn mode(args: &[String]) -> Mode {
             "--virtual-news" => match rest.next() {
                 Some(file) if !file.is_empty() && !file.starts_with('-') => {
                     options.virtual_news = Some(file.into())
+                }
+                _ => return Mode::Usage,
+            },
+            #[cfg(feature = "test-support")]
+            "--virtual-clock" => match rest.next() {
+                Some(file) if !file.is_empty() && !file.starts_with('-') => {
+                    options.virtual_clock = Some(file.into())
                 }
                 _ => return Mode::Usage,
             },

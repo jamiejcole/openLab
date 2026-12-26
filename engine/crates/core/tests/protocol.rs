@@ -36,6 +36,7 @@ fn workspace(cues: Vec<Cue>) -> Workspace {
 
 enum Sample {
     Client(ClientMessage),
+    Timed(ClientMessage, Timing),
     Server(Box<ServerMessage>),
 }
 
@@ -43,6 +44,7 @@ impl Sample {
     fn encode(&self) -> String {
         match self {
             Self::Client(m) => encode_client_pretty(m).unwrap(),
+            Self::Timed(m, timing) => encode_client_timed_pretty(m, *timing).unwrap(),
             Self::Server(m) => encode_server_pretty(m).unwrap(),
         }
     }
@@ -936,7 +938,7 @@ fn fixtures() -> Vec<(String, Sample)> {
     let mut out: Vec<(String, Sample)> = Vec::new();
     let mut add = |name: &str, sample: Sample| {
         let dir = match sample {
-            Sample::Client(_) => "client",
+            Sample::Client(_) | Sample::Timed(..) => "client",
             Sample::Server(_) => "server",
         };
         out.push((format!("{dir}/{name}"), sample));
@@ -1734,6 +1736,35 @@ fn fixtures() -> Vec<(String, Sample)> {
             },
             phase: HotkeyPhase::Up,
         }),
+    );
+    let timing = Timing {
+        sent_ms: 86_400_000,
+        until_ms: 86_410_000,
+    };
+    add(
+        "transport_go_timed",
+        Sample::Timed(
+            ClientMessage::Transport {
+                id: rid(75),
+                action: TransportAction::Go {
+                    list: list_id(1),
+                    audition: false,
+                },
+            },
+            timing,
+        ),
+    );
+    add(
+        "hotkey_timed",
+        Sample::Timed(
+            ClientMessage::Hotkey {
+                id: rid(76),
+                key: "f5".into(),
+                modifiers: Modifiers::default(),
+                phase: HotkeyPhase::Down,
+            },
+            timing,
+        ),
     );
     add("goodbye", client(ClientMessage::Goodbye { shutdown: true }));
 
@@ -3734,6 +3765,13 @@ fn every_fixture_decodes_and_re_encodes_byte_for_byte() {
                 assert!(!wire.contains('\n'), "{name}: wire frames are compact");
                 assert_eq!(decode_client(&wire).unwrap(), expected, "{name}");
             }
+            Sample::Timed(message, timing) => {
+                let expected = (message, Some(timing));
+                assert_eq!(decode_client_timed(&text).unwrap(), expected, "{name}");
+                let wire = encode_client_timed(&expected.0, expected.1).unwrap();
+                assert!(!wire.contains('\n'), "{name}: wire frames are compact");
+                assert_eq!(decode_client_timed(&wire).unwrap(), expected, "{name}");
+            }
             Sample::Server(expected) => {
                 let decoded = decode_server(&text).unwrap();
                 assert_eq!(decoded, *expected, "{name}");
@@ -3793,7 +3831,7 @@ fn every_message_type_and_variant_has_a_fixture() {
     for (name, sample) in fixtures() {
         // The hand-written `type_name` tables say what serde writes as the frame's "type".
         let (json, type_name) = match &sample {
-            Sample::Client(m) => {
+            Sample::Client(m) | Sample::Timed(m, _) => {
                 client_types.insert(m.type_name());
                 (serde_json::to_value(m).unwrap(), m.type_name())
             }
@@ -5267,7 +5305,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 37;
+const ERROR_CODE_COUNT: usize = 38;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -5307,6 +5345,7 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::Cancelled => 34,
         ErrorCode::AlreadyStarted => 35,
         ErrorCode::GoOutdated => 36,
+        ErrorCode::Overdue => 37,
     }
 }
 
@@ -5864,6 +5903,7 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::Cancelled,
         ErrorCode::AlreadyStarted,
         ErrorCode::GoOutdated,
+        ErrorCode::Overdue,
     ]
 }
 
@@ -8700,7 +8740,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
     let mut messages: Vec<ClientMessage> = fixtures()
         .into_iter()
         .filter_map(|(_, sample)| match sample {
-            Sample::Client(message) => Some(message),
+            Sample::Client(message) | Sample::Timed(message, _) => Some(message),
             Sample::Server(_) => None,
         })
         .collect();
@@ -8818,4 +8858,79 @@ fn a_guest_may_send_only_what_is_listed_here() {
     }
     let listed: BTreeSet<String> = allowed.keys().map(|k| (*k).to_owned()).collect();
     assert_eq!(seen, listed, "every line of the list has a sample");
+}
+
+#[test]
+fn a_press_says_until_when_it_is_waited_for() {
+    let go = r#"{"type":"transport","id":1,"action":{"type":"panic"}"#;
+    let timed = |rest: &str| decode_client_timed(&format!("{go}{rest}}}"));
+    assert_eq!(timed("").unwrap().1, None);
+    assert_eq!(timed(r#","timing":null"#).unwrap().1, None);
+    let timing = Timing {
+        sent_ms: 5,
+        until_ms: u64::MAX,
+    };
+    let given = format!(r#","timing":{{"sent_ms":5,"until_ms":{}}}"#, u64::MAX);
+    assert_eq!(timed(&given).unwrap().1, Some(timing));
+    // One that cannot be read is no press without an end.
+    for bad in ["7", r#"{"sent_ms":5}"#, r#"{"sent_ms":-5,"until_ms":1}"#] {
+        let refused = timed(&format!(r#","timing":{bad}"#));
+        assert!(matches!(refused, Err(ProtocolError::Malformed(_))), "{bad}");
+    }
+    // Only a press has one.
+    let undo = r#"{"type":"undo","id":1,"timing":7}"#;
+    assert_eq!(decode_client_timed(undo).unwrap().1, None);
+    let undo = decode_client(undo).unwrap();
+    let wire = encode_client_timed(&undo, Some(timing)).unwrap();
+    assert_eq!(wire, encode_client(&undo).unwrap());
+}
+
+/// What starts or moves something on is not done late; what ends something always is.
+#[test]
+fn what_a_late_press_may_still_do() {
+    let (list, cue) = (list_id(1), cue_id(1));
+    let mut held = memo(1);
+    held.second_trigger_on_release = true;
+    let mut ws = workspace(vec![held]);
+    use TransportAction as T;
+    let audition = false;
+    let go = T::Go { list, audition };
+    for action in [
+        go.clone(),
+        T::Start { cue, audition },
+        T::Load { cue, at: 0.0 },
+        T::Resume { cue },
+        T::ResumeAll,
+        T::Batch {
+            actions: vec![T::Panic, go],
+        },
+    ] {
+        assert!(expires(&action, &ws), "{action:?}");
+    }
+    for action in [
+        T::Panic,
+        T::Stop {
+            cue,
+            fade_out: None,
+        },
+        T::Pause { cue },
+        T::PauseAll,
+        T::Reset { cue },
+        T::ResetAll,
+        T::Batch {
+            actions: vec![T::Panic, T::ResetAll],
+        },
+    ] {
+        assert!(!expires(&action, &ws), "{action:?}");
+    }
+    // Letting go of a key: by what the cue does then.
+    let release = T::TriggerReleased { cue };
+    for (action, late) in [
+        (SecondTrigger::Stop, false),
+        (SecondTrigger::Panic, false),
+        (SecondTrigger::HardStopAndRestart, true),
+    ] {
+        ws.cue_lists[0].cues[0].second_trigger = action;
+        assert_eq!(expires(&release, &ws), late, "{action:?}");
+    }
 }

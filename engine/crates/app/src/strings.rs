@@ -132,6 +132,9 @@ pub fn failure(failure: &Failure) -> String {
             ErrorCode::ShowFileTooNew => {
                 "It was saved by a newer version of openLab. Update openLab, then open it again."
             }
+            ErrorCode::Overdue => {
+                "Not done: the engine was held up and got to it too late. Try again."
+            }
             // The engine says why in words meant to be read.
             ErrorCode::CommandRefused => return problems::refusal(&body.message),
             _ => {

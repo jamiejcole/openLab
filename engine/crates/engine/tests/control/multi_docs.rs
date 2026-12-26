@@ -1570,6 +1570,7 @@ fn a_stop_whose_show_goes_before_its_turn_leaves_nothing_playing_unheard() {
         let sent = |doc, message| Inbox::Conn {
             doc,
             message,
+            timing: None,
             reply: reply_channel().0,
         };
         let id = RequestId(0);

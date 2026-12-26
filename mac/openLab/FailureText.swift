@@ -15,7 +15,7 @@ enum FailureText {
 
     /// The cases the words differ on.
     enum Kind: String {
-        case tooNew, damaged, notFound, unreadable, alreadyOpen, busy, notConnected, timeout, other
+        case tooNew, damaged, notFound, unreadable, alreadyOpen, busy, notConnected, timeout, overdue, other
     }
 
     static func kind(_ e: EngineError) -> Kind {
@@ -30,6 +30,7 @@ enum FailureText {
             case .io: return .unreadable
             case .alreadyOpen: return .alreadyOpen
             case .commandRefused: return .busy
+            case .overdue: return .overdue
             default: return .other
             }
         default: return .other

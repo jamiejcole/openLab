@@ -128,9 +128,12 @@ enum EngineMode: Equatable {
         /// The UDP port on the loopback by which the test engines that share it find each other's shows; nil: this
         /// one finds none and announces none.
         var finder: UInt16?
+        /// Milliseconds this test engine dates presses ahead of the computer's clock, once this file is there.
+        var ahead: URL { appSupport.appendingPathComponent("ahead") }
 
         var engineArguments: [String] {
             ["--virtual-device", clock.rawValue, "--app-support", appSupport.path, "--watch-stdin"]
+                + ["--virtual-clock", ahead.path]
                 + (displays.map { ["--virtual-displays", $0] } ?? []) + (osc ? ["--virtual-osc"] : [])
                 + (collaboration.map { ["--collaboration", $0, "--collaboration-port", "0"] } ?? [])
                 + (finder.map { ["--collaboration-finder", "\($0)"] } ?? [])

@@ -208,7 +208,7 @@ struct Window {
 impl Window {
     fn ask(&mut self, make: impl FnOnce(RequestId) -> ClientMessage) -> u64 {
         self.next += 1;
-        self.show.ask(make(RequestId(self.next)), &self.to);
+        self.show.ask(make(RequestId(self.next)), None, &self.to);
         self.next
     }
 
@@ -915,6 +915,39 @@ async fn esc_overtakes_what_waits_for_a_show_computer_that_does_not_read() {
     assert!(edits < 8, "it waited for {edits} edits");
     let sent = sent.expect("dated");
     assert!((49_000..50_000 + 60_000).contains(&sent), "{sent}");
+    here.left_alone();
+}
+
+/// A press that lay here unread, as this computer stood still, is dated when the app sent it: the show
+/// computer sees how old it is. One the app has given up on goes nowhere, but for a stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_read_late_here_is_as_old_as_it_is() {
+    let (here, host) = (here(|_| {}), host().await);
+    let (mut window, mut line) = here.joined(&host).await;
+    let steady = openlab_adapters::steady_ms().unwrap();
+    let pressed = |id, action, ago| {
+        let sent_ms = steady - ago;
+        let timing = Timing {
+            sent_ms,
+            until_ms: sent_ms + 10_000,
+        };
+        let id = RequestId(id);
+        let message = ClientMessage::Transport { id, action };
+        window.show.ask(message, Some(timing), &window.to);
+    };
+    pressed(1, go(), 30_000);
+    pressed(2, TransportAction::StopAll, 30_000);
+    pressed(3, go(), 5000);
+    pressed(4, go(), 0);
+    assert_eq!(window.answer().await, (1, Err(ErrorCode::Overdue)));
+    let mut dates = Vec::new();
+    for wanted in [TransportAction::StopAll, go(), go()] {
+        let (message, sent) = guard("a message", line.message()).await.unwrap();
+        assert!(matches!(&message, ClientMessage::Transport { action, .. } if *action == wanted));
+        dates.push(sent.expect("dated"));
+    }
+    let apart = dates[2] - dates[1];
+    assert!((4990..6000).contains(&apart), "{dates:?}");
     here.left_alone();
 }
 

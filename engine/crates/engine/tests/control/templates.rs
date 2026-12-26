@@ -1195,6 +1195,7 @@ fn ask_from(r: &mut Rig, from: Option<DocId>, request: Request) -> Outcome {
         Some(doc) => openlab_engine::control::Inbox::Conn {
             doc: Some(doc),
             message,
+            timing: None,
             reply,
         },
         None => openlab_engine::control::Inbox::Client { message, reply },
@@ -1277,6 +1278,7 @@ fn a_held_file_is_refused_to_every_request_that_would_touch_it() {
                     .handle(openlab_engine::control::Inbox::Conn {
                         doc: Some(other),
                         message,
+                        timing: None,
                         reply,
                     });
                 assert!(r.s.wait_for(|_| writer.entered.load(Ordering::SeqCst)));
@@ -1426,6 +1428,7 @@ fn a_stalled_templates_folder_holds_up_nobody_else() {
                     command: Box::new(Command::RenameWorkspace { name: "x".into() }),
                     coalesce: None,
                 },
+                timing: None,
                 reply,
             });
         let autosaves = r.env.dirs.recovery_dir();
@@ -1640,6 +1643,7 @@ fn a_quit_removes_an_untouched_copys_recovery_file_and_a_signal_keeps_it() {
             r.s.deliver(Inbox::Conn {
                 doc: None,
                 message: ClientMessage::Goodbye { shutdown: true },
+                timing: None,
                 reply: tx,
             })
         } else {

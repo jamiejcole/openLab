@@ -27,3 +27,4 @@ This is the one description of the rule for both apps. It uses the Mac's names; 
 - A show on another computer waits for nothing: its presses, its panic too, go on its one connection as they are made.
 - A press called off answers its `Call` with `Failure::CalledOff`: a log line, nothing in the footer.
 - `transport_quiet` is for the cues that start as a workspace opens or closes.
+- Each press says until when it is waited for (`EngineClient.timing`, `SteadyClock`; `docs/protocol.md`, `timing`): its deadline, or sooner when the connection would be closed before that, less 50 ms as timers are not exact. After that the engine does not start it. So no path may tell the operator that a press failed before that time while the engine can still read it.

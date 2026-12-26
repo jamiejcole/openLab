@@ -58,8 +58,9 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertGreaterThan(files.count, 30)
         for file in files {
             let data = try Data(contentsOf: file)
-            let message = try JSONDecoder().decode(ClientMessage.self, from: data)
-            let encoded = try JSONEncoder().encode(message)
+            let timed = try JSONDecoder().decode(TimedMessage.self, from: data)
+            let message = timed.message
+            let encoded = Data(try message.text(timing: timed.timing).utf8)
             let a = try JSONSerialization.jsonObject(with: data) as? NSDictionary
             let b = try JSONSerialization.jsonObject(with: encoded) as? NSDictionary
             XCTAssertEqual(a, b, file.lastPathComponent)

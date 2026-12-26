@@ -82,7 +82,7 @@ impl DocCx<'_> {
             } => {
                 let go = self.go_seen((who, list), (cue, rev), pending, audition);
                 if go.is_err() {
-                    self.keep_unsure(who, &as_sent);
+                    self.keep_unsure(who, Some(&as_sent));
                 }
                 go?
             }
@@ -207,17 +207,17 @@ impl DocCx<'_> {
         }
     }
 
-    /// `action` of `who`'s was refused before it came to be carried out.
-    pub(super) fn press_lost(&mut self, who: Editor, action: &TransportAction) {
+    /// `action` of `who`'s, or a cue hotkey (`None`), was refused before it came to be carried out.
+    pub(super) fn press_lost(&mut self, who: Editor, action: Option<&TransportAction>) {
         self.doc.own_moves.next(who);
         self.keep_unsure(who, action);
     }
 
     /// `who`'s last request, `action`, was refused: what they press before they hear of it is for a
     /// cue nobody can name.
-    fn keep_unsure(&mut self, who: Editor, action: &TransportAction) {
+    fn keep_unsure(&mut self, who: Editor, action: Option<&TransportAction>) {
         let lists = match action {
-            T::GoSeen { list, .. } | T::SetPlayhead { list, .. } => vec![*list],
+            Some(T::GoSeen { list, .. } | T::SetPlayhead { list, .. }) => vec![*list],
             _ => self.doc.model.ws().cue_lists.iter().map(|l| l.id).collect(),
         };
         let own = &mut self.doc.own_moves;

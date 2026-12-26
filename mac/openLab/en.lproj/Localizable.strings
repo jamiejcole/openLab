@@ -2007,6 +2007,7 @@
 "error.common.busy" = "openLab is busy with another workspace, or too many are open. Wait a moment or close one, then try again.";
 "error.common.notConnected" = "openLab cannot reach its engine right now. Wait for it to restart, then try again.";
 "error.common.timeout" = "The engine did not answer in time. Try again in a moment.";
+"error.common.overdue" = "Not done: the engine was held up and got to it too late. Try again.";
 "error.common.other" = "Something unexpected went wrong. Try again; if it keeps happening, check the log.";
 "engine.alarm.autosaves.one" = "1 autosaved workspace can be restored.";
 "warning.cue.untitled" = "%@ cue";

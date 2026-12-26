@@ -52,6 +52,7 @@ mod observe;
 pub mod offline;
 mod output_chains;
 mod outputs;
+mod overdue;
 mod patches;
 mod picture_sound;
 mod pictures;
@@ -116,6 +117,7 @@ pub use netout::{
     Destination, LINK_QUEUE, LookupThreads, NetAnswer, NetTransport, SystemTransport, Transport,
 };
 pub use outputs::MAX_OUTPUTS;
+pub use overdue::SteadyClock;
 pub use transport::transport_input;
 pub use wake::{stall_floor, wake_frames};
 
@@ -304,6 +306,8 @@ pub struct ControlConfig {
     /// them, nor one stepped forward bring one early. The system's; a stepped virtual device
     /// sets its own time; tests inject one.
     pub autosave_clock: media::ProbeClock,
+    /// The clock an app's presses say their time by ([`overdue`]); tests inject one.
+    pub steady_clock: SteadyClock,
     /// Which volume a media path is on, for probe scheduling (tests inject one; the media
     /// watch's `bucket_of` by default).
     pub probe_volume: Option<fn(&std::path::Path) -> String>,
@@ -412,6 +416,7 @@ impl ControlConfig {
             probe_clock: media::ProbeClock::system(),
             stall_clock: media::ProbeClock::system(),
             autosave_clock: media::ProbeClock::system(),
+            steady_clock: SteadyClock::system(),
             probe_volume: None,
             show_log: crate::diag::ShowLog::default(),
             status: None,
@@ -637,6 +642,7 @@ struct Engine {
     stopped_since: ahead::Stopped,
     called_off_told: u64,
     called_off: crate::diag::health::Throttle,
+    overdue: crate::diag::health::Throttle,
     /// The next doc's id; never reused.
     next_doc: u64,
     /// Docs open (log lines name their doc while there are several).
@@ -834,6 +840,9 @@ struct Doc {
     movers: seen::Movers,
     /// What everybody's own last requests did to the playheads.
     own_moves: seen::OwnMoves,
+    /// Starts the app sent before then, on the steady clock, are not carried out: their operator had yet to
+    /// be told that something they had asked for before was not done, or was only done then.
+    told_ms: u64,
     /// What the show computer's window has selected, and what the others were told (NET-06).
     selections: guests::selections::Selections,
     /// Lists whose trigger was told to clash with a workspace control, once each.
@@ -1089,6 +1098,7 @@ impl Control {
             stopped_since: ahead::Stopped::new(),
             called_off_told: 0,
             called_off: Default::default(),
+            overdue: Default::default(),
             next_doc: 0,
             open_docs: 0,
             primes: std::collections::BTreeMap::new(),
@@ -1652,6 +1662,7 @@ impl Doc {
             mover: None,
             movers: seen::Movers::default(),
             own_moves: seen::OwnMoves::default(),
+            told_ms: 0,
             selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),

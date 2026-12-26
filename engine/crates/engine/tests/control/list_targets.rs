@@ -1129,6 +1129,7 @@ fn a_stop_an_edit_and_a_go_behind_a_large_list_end_as_one_at_a_time() {
             let conn = |message| Inbox::Conn {
                 doc,
                 message,
+                timing: None,
                 reply: reply_channel().0,
             };
             s.arrive_together(rest.clone().map(conn).into());

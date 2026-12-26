@@ -90,6 +90,7 @@ fn main() -> ExitCode {
                 None => ui::files::system(),
             };
             let app = App::new(Setup {
+                clock: Box::new(openlab_adapters::steady_ms),
                 client: Client::new(session),
                 prefs: Prefs::load(&app_support),
                 picker,

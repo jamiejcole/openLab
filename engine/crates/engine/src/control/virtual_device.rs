@@ -1270,6 +1270,7 @@ mod tests {
                 id: RequestId(id),
                 request,
             },
+            timing: None,
             reply,
         };
         (msg, rx)

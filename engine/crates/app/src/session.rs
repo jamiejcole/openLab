@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt as _, StreamExt as _};
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorCode, MAX_SERVER_FRAME_BYTES, PROTOCOL_VERSION, ProtocolError,
-    RequestId, ServerMessage, decode_server_known, encode_client,
+    RequestId, ServerMessage, Timing, decode_server_known, encode_client, encode_client_timed,
 };
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -52,6 +52,7 @@ enum Order {
         conn: ConnId,
         epoch: u64,
         message: Box<ClientMessage>,
+        timing: Option<Timing>,
     },
     /// Drop the socket and connect again: the engine stopped answering on it.
     Reset(ConnId),
@@ -170,11 +171,12 @@ impl Session {
 
     /// Sends on the connection's `epoch`th socket; dropped if that one is gone (its requests have
     /// failed by then), so nothing meant for a moment that passed is ever sent late.
-    pub fn send(&self, conn: ConnId, epoch: u64, message: ClientMessage) {
+    pub fn send(&self, conn: ConnId, epoch: u64, message: ClientMessage, timing: Option<Timing>) {
         self.order(Order::Send {
             conn,
             epoch,
             message: Box::new(message),
+            timing,
         });
     }
 
@@ -205,6 +207,7 @@ enum ToConn {
     Send {
         epoch: u64,
         message: Box<ClientMessage>,
+        timing: Option<Timing>,
     },
     Reset,
     Goodbye {
@@ -248,9 +251,9 @@ async fn run(launch: EngineLaunch, mut inbox: mpsc::UnboundedReceiver<Order>, ou
                 Some(Order::Open { conn, doc, token }) => {
                     conns.insert(conn, spawn(conn, Some((doc, token))));
                 }
-                Some(Order::Send { conn, epoch, message }) => {
+                Some(Order::Send { conn, epoch, message, timing }) => {
                     if let Some((tx, _)) = conns.get(&conn) {
-                        let _ = tx.send(ToConn::Send { epoch, message });
+                        let _ = tx.send(ToConn::Send { epoch, message, timing });
                     }
                 }
                 Some(Order::Reset(conn)) => {
@@ -486,8 +489,8 @@ impl Connection {
                             return End::Goodbye;
                         }
                     }
-                    Some(ToConn::Send { epoch, message }) => {
-                        if epoch == self.epoch && !self.send(socket, &message).await {
+                    Some(ToConn::Send { epoch, message, timing }) => {
+                        if epoch == self.epoch && !self.send(socket, &message, timing).await {
                             return End::Failed(LinkFailure::Lost);
                         }
                     }
@@ -503,8 +506,13 @@ impl Connection {
         }
     }
 
-    async fn send(&self, socket: &mut Socket, message: &ClientMessage) -> bool {
-        match encode_client(message) {
+    async fn send(
+        &self,
+        socket: &mut Socket,
+        message: &ClientMessage,
+        timing: Option<Timing>,
+    ) -> bool {
+        match encode_client_timed(message, timing) {
             Ok(text) => socket.send(Message::text(text)).await.is_ok(),
             Err(e) => {
                 if let Some(id) = request_id(message) {

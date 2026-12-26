@@ -356,7 +356,7 @@ impl Control {
                 if let ClientMessage::Transport { action, .. } = &asked
                     && let Some(mut cx) = self.cx_of(doc)
                 {
-                    cx.press_lost(Some(guest), action);
+                    cx.press_lost(Some(guest), Some(action));
                 }
                 return reply(to, failed(id, refusal.into()));
             }

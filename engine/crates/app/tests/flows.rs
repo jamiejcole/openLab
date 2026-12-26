@@ -13712,3 +13712,44 @@ fn a_new_engine_is_told_of_the_file_dialog_that_is_up() {
     s.until("a new engine", |s| s.has_engine_after(old));
     s.until_stages(true);
 }
+
+/// The engine stands still and GO gets no answer: the window says so after ten seconds. The engine back at work
+/// starts nothing for that press and nobody is told of it twice; GO pressed again plays one cue.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_go_said_to_have_got_no_answer_does_not_play_once_the_engine_is_back() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "c"], 30.0);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 3);
+    let cues: Vec<_> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    let first = s.row("1 \u{b7} a.wav").center();
+    s.click_at(first, NONE);
+    s.settle();
+    let before = notices(&s);
+    let paused = s.pause_engine();
+    s.key_unanswered(NONE, Key::Space);
+    s.frame();
+    assert_eq!(notices(&s), before, "it is waited for");
+    s.pass(10);
+    s.until("no answer", |s| notices(s) == before + 1);
+    s.h.get_by_label_contains("did not answer in time");
+    drop(paused);
+    s.settle();
+    s.advance(0.5);
+    let active = |s: &Screen| -> Vec<_> {
+        (cues.iter().copied())
+            .filter(|cue| s.store().state(*cue).state != WireCueState::Idle)
+            .collect()
+    };
+    assert_eq!(active(&s), [], "it was said not to be done");
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} a.wav"));
+    assert_eq!(notices(&s), before + 1, "said once");
+
+    s.key(NONE, Key::Space);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(active(&s), [cues[0]]);
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} b.wav"));
+    assert_eq!(notices(&s), before + 1);
+}

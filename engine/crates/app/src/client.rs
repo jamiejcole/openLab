@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorBody, ErrorCode, MAX_BATCH_ACTIONS, OkBody, Outcome, RecoveryChoice,
-    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, Standby, TransportAction,
-    WaveformChannel, WorkspaceInfo,
+    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, Standby, Timing,
+    TransportAction, WaveformChannel, WorkspaceInfo,
 };
 use openlab_core::{Command, CueId, CueListId};
 
@@ -439,6 +439,8 @@ struct DocRequest {
 
 pub struct Client {
     session: Session,
+    /// Set by [`Client::times_are_steady`].
+    steady: bool,
     docs: Vec<Doc>,
     /// Connections whose first `welcome` has not come, with their workspace as last listed.
     opening: HashMap<ConnId, WorkspaceInfo>,
@@ -479,6 +481,7 @@ impl Client {
     pub fn new(session: Session) -> Self {
         Self {
             session,
+            steady: false,
             docs: Vec::new(),
             opening: HashMap::new(),
             unshown: Vec::new(),
@@ -971,6 +974,7 @@ impl Client {
         } else {
             None
         };
+        let timing = self.timing(conn);
         given.call.0.borrow_mut().id = Some(id);
         self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(
@@ -993,8 +997,43 @@ impl Client {
         if request_id(&message) != Some(id) {
             applog::log(&format!("request {} was sent without its id", id.0));
         }
-        self.session.send(conn, epoch, message);
+        self.session.send(conn, epoch, message, timing);
         true
+    }
+
+    /// Until when who sends something on `conn` now waits for its answer: then they are told that there was
+    /// none, or sooner, if by then the connection is given up. `None`: `pump` is not given times that the
+    /// engine can read.
+    fn timing(&self, conn: ConnId) -> Option<Timing> {
+        if !self.steady {
+            return None;
+        }
+        let mut until = self.now + REQUEST_WAIT;
+        if let Some(state) = self.conns.get(&conn) {
+            let mut runs_out: Vec<f64> = (self.pending.iter())
+                .filter(|((c, _), _)| *c == conn)
+                .filter_map(|(_, p)| p.deadline)
+                .collect();
+            runs_out.sort_by(f64::total_cmp);
+            let gives_up = match DEAD_AFTER.saturating_sub(state.timeouts) {
+                0 => Some(0.0),
+                more => runs_out.get(more as usize - 1).copied(),
+            };
+            if let Some(at) = gives_up {
+                until = until.min(at.max(state.heard + REQUEST_WAIT));
+            }
+        }
+        let ms = |seconds: f64| (seconds * 1000.0).round() as u64;
+        Some(Timing {
+            sent_ms: ms(self.now),
+            until_ms: ms(until),
+        })
+    }
+
+    /// The times `pump` is given are of the computer's steady clock ([`openlab_adapters::steady_ms`]), so
+    /// the engine can go by them.
+    pub fn times_are_steady(&mut self) {
+        self.steady = true;
     }
 
     /// Whether `id`, sent on `conn`, is not answered yet.

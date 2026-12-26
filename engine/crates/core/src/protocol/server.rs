@@ -1226,6 +1226,9 @@ pub enum ErrorCode {
     ShowModeViewOnly,
     /// A start or a playhead move that took over a second to arrive.
     TooLate,
+    /// What would start something had its turn after its `timing` said that nobody waits for it any
+    /// more: it was not done.
+    Overdue,
     /// `go_seen`: a GO was for that cue since it was seen to stand by; nothing starts.
     AlreadyStarted,
     /// `go_seen`: the cue seen to stand by cannot be gone to any more, or it is not known what

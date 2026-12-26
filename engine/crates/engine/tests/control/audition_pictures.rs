@@ -923,6 +923,7 @@ fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
                         id: openlab_core::protocol::RequestId(0),
                         action: action.clone(),
                     },
+                    timing: None,
                     reply: reply_channel().0,
                 })
                 .collect(),
@@ -2051,6 +2052,7 @@ impl Rig {
                 id: openlab_core::protocol::RequestId(0),
                 action,
             },
+            timing: None,
             reply: reply_channel().0,
         });
         self.s.arrive_together(arrive.into());

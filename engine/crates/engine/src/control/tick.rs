@@ -31,6 +31,7 @@ impl Control {
         self.inputs_tick();
         self.report_lost_midi();
         self.eng.report_called_off();
+        self.eng.report_overdue();
         self.open_outputs();
         self.route_mixer_events();
         self.route_effect_events();

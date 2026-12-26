@@ -16,6 +16,7 @@ The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `
 - Every snapshot fits one frame: the engine keeps each workspace within `MAX_WORKSPACE_WEIGHT` (skill `edit-commands`, its size limits), so no accepted workspace is one an app cannot connect to.
 - A pre-auth peer cannot make the engine buffer large data (16 KiB cap before `hello`).
 - A frame that cannot be read does not close the connection (32 in a row do).
+- The `timing` of a press goes on with it to the control loop, which judges it: a frame may lie in the socket or the inbox for long (skill `engine-control`).
 - Every refusal is counted and logged at a bounded rate, so a UI that cannot connect can be diagnosed.
 
 ## Shape

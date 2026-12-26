@@ -124,6 +124,19 @@ pub enum ClientMessage {
     },
 }
 
+/// When an app sent a `transport` action or a `hotkey`, and until when it waits for the answer; then its
+/// operator is told that there was none. Sent beside the message's own fields, as `timing`. What would
+/// start something is not carried out after `until_ms`, or it would play beside what the operator has
+/// pressed since.
+///
+/// Milliseconds on the computer's steady clock, which its programs share and which counts while it
+/// sleeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timing {
+    pub sent_ms: u64,
+    pub until_ms: u64,
+}
+
 /// What the operator does at the transport. Each maps to one cue-engine `Input`
 /// (the mapping is in `control/transport.rs`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1386,6 +1399,30 @@ pub fn decode_client(text: &str) -> Result<ClientMessage, ProtocolError> {
     Ok(message)
 }
 
+/// As [`decode_client`], with the `timing` of a `transport` action or a `hotkey`; absent: it is carried out
+/// whenever its turn comes.
+pub fn decode_client_timed(text: &str) -> Result<(ClientMessage, Option<Timing>), ProtocolError> {
+    #[derive(Deserialize)]
+    struct Timed {
+        #[serde(default)]
+        timing: Option<Timing>,
+    }
+    let message = decode_client(text)?;
+    if !has_timing(&message) {
+        return Ok((message, None));
+    }
+    let timed: Timed =
+        serde_json::from_str(text).map_err(|e| ProtocolError::Malformed(e.to_string()))?;
+    Ok((message, timed.timing))
+}
+
+fn has_timing(message: &ClientMessage) -> bool {
+    matches!(
+        message,
+        ClientMessage::Transport { .. } | ClientMessage::Hotkey { .. }
+    )
+}
+
 /// The request id of a frame [`decode_client`] refused, if it still has a string `type` and a
 /// `u64` `id`. Only those two fields are read (the rest is skipped), so a hostile frame costs no
 /// more than a decode.
@@ -1416,6 +1453,34 @@ pub fn decode_hello(text: &str) -> Result<ClientMessage, ProtocolError> {
 pub fn encode_client(message: &ClientMessage) -> Result<String, ProtocolError> {
     message.validate()?;
     encode(message, MAX_CLIENT_FRAME_BYTES)
+}
+
+#[derive(Serialize)]
+struct Timed<'a> {
+    #[serde(flatten)]
+    message: &'a ClientMessage,
+    timing: Timing,
+}
+
+/// As [`encode_client`], with the `timing` if `message` is one that has it.
+pub fn encode_client_timed(
+    message: &ClientMessage,
+    timing: Option<Timing>,
+) -> Result<String, ProtocolError> {
+    let Some(timing) = timing.filter(|_| has_timing(message)) else {
+        return encode_client(message);
+    };
+    message.validate()?;
+    encode(&Timed { message, timing }, MAX_CLIENT_FRAME_BYTES)
+}
+
+/// The golden-fixture form of [`encode_client_timed`].
+pub fn encode_client_timed_pretty(
+    message: &ClientMessage,
+    timing: Timing,
+) -> Result<String, ProtocolError> {
+    message.validate()?;
+    encode_pretty(&Timed { message, timing })
 }
 
 /// The golden-fixture form: pretty, with a trailing newline.

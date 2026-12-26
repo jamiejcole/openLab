@@ -137,6 +137,10 @@ pub struct Options {
     /// None is held while there is no such file.
     #[cfg(feature = "test-support")]
     pub virtual_news: Option<PathBuf>,
+    /// The clock presses are dated by is ahead by the milliseconds in FILE (`--virtual-clock FILE`;
+    /// test-support builds only).
+    #[cfg(feature = "test-support")]
+    pub virtual_clock: Option<PathBuf>,
 }
 
 /// This run's `engine.json` once written: shared by the run, the thread that marks it stopping
@@ -658,6 +662,10 @@ fn run_with(
         let lan = Some(Lan::default());
         config.finder = lan.map(|lan| Arc::new(Finder::new(inbox_tx.clone(), lan)));
     }
+    #[cfg(feature = "test-support")]
+    if let Some(file) = &options.virtual_clock {
+        config.steady_clock = crate::control::SteadyClock::ahead_by(file.clone());
+    }
     let net_config = ServerConfig {
         osc,
         relaunch,
@@ -809,6 +817,7 @@ fn open_at_start(
                             standby: None,
                         },
                     },
+                    timing: None,
                     reply,
                 });
                 if sent.is_err() {

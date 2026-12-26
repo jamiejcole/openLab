@@ -1634,6 +1634,7 @@ impl Actor {
                 id,
                 request: Request::Snapshot,
             },
+            timing: None,
             reply: self.reply_tx.clone(),
         })
         .is_ok()

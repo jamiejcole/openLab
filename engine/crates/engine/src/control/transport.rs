@@ -316,12 +316,18 @@ impl Control {
     }
 
     /// App-scope hotkey release: the release (`trigger_released`) of every cue and list of every doc
-    /// with this hotkey (a cue whose second trigger is not on release ignores it).
-    pub fn hotkey_released(&mut self, hotkey: &openlab_core::Hotkey) {
+    /// with this hotkey (a cue whose second trigger is not on release ignores it), those that `goes` says.
+    pub fn hotkey_released(
+        &mut self,
+        hotkey: &openlab_core::Hotkey,
+        goes: impl Fn(&TransportAction, &Workspace) -> bool,
+    ) {
         self.each_doc(|cx| {
             let now = cx.now();
             let ws = cx.doc.model.ws();
-            let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            let (mut lists, mut cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            lists.retain(|list| goes(&TransportAction::ListTriggerReleased { list: *list }, ws));
+            cues.retain(|cue| goes(&TransportAction::TriggerReleased { cue: *cue }, ws));
             // Whoever pressed it is here.
             let before = cx.moves(Some(Mover::You));
             cx.fire(

@@ -510,6 +510,7 @@ fn a_slow_save_of_one_show_does_not_hold_up_another_shows_final_write() {
                 path: env.show_path().to_string_lossy().into_owned(),
             },
         },
+        timing: None,
         reply: tx,
     });
     entered.recv().unwrap();
@@ -560,6 +561,7 @@ fn a_show_whose_save_is_stuck_still_gets_its_final_recovery_write() {
                 path: env.show_path().to_string_lossy().into_owned(),
             },
         },
+        timing: None,
         reply: tx,
     });
     entered.recv().unwrap();
@@ -687,6 +689,7 @@ fn an_older_autosave_in_flight_at_shutdown_is_superseded_by_the_final_write() {
             }),
             coalesce: None,
         },
+        timing: None,
         reply: tx,
     });
     assert!(matches!(

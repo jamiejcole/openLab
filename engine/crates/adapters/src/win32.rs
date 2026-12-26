@@ -16,7 +16,9 @@ use windows::Win32::Networking::WinSock::{
     AF_INET, AF_UNSPEC, IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF,
     IpDadStateDeprecated, IpDadStatePreferred, SOCKADDR_IN, SOCKET, WSAGetLastError, setsockopt,
 };
-use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTimePrecise;
+use windows::Win32::System::WindowsProgramming::{
+    QueryInterruptTimePrecise, QueryUnbiasedInterruptTimePrecise,
+};
 
 use crate::{Adapter, Ipv4};
 
@@ -158,6 +160,12 @@ pub fn time_awake() -> Duration {
     let ticks = unsafe { QueryUnbiasedInterruptTimePrecise() };
     // In units of 100 ns.
     Duration::from_micros(ticks / 10) + Duration::from_nanos(ticks % 10 * 100)
+}
+
+/// How long the computer has been on, asleep or not, in milliseconds.
+pub fn steady_ms() -> u64 {
+    // SAFETY: takes nothing and gives back a plain number, in units of 100 ns.
+    unsafe { QueryInterruptTimePrecise() / 10_000 }
 }
 
 #[cfg(test)]

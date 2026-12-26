@@ -1031,6 +1031,7 @@ fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
                 id: RequestId(1),
                 request: sharing,
             },
+            timing: None,
             reply: reply.clone(),
         })
         .unwrap();

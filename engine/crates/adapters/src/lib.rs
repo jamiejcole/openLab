@@ -5,7 +5,8 @@
 //! is pure, and works on every system; only reading the list and pinning a socket are
 //! Windows'. Both talk to the system and may wait on it: neither is for a thread that draws,
 //! runs the show or renders audio. [`time_awake`], the one other thing the engine asks of
-//! Windows alone, never waits.
+//! Windows alone, never waits, and nor does [`steady_ms`], a clock the app and the engine share on
+//! every system.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -14,6 +15,39 @@ use std::net::{IpAddr, Ipv4Addr};
 mod win32;
 #[cfg(windows)]
 pub use win32::{send_by, time_awake};
+
+/// Milliseconds on the computer's own steady clock: every program reads the same time on it, nobody can
+/// set it, and it counts while the computer sleeps. `None`: this system has none.
+pub fn steady_ms() -> Option<u64> {
+    #[cfg(windows)]
+    return Some(win32::steady_ms());
+    #[cfg(not(windows))]
+    unix::steady_ms()
+}
+
+#[cfg(not(windows))]
+mod unix {
+    #[cfg(target_os = "macos")]
+    pub fn steady_ms() -> Option<u64> {
+        /// `CLOCK_MONOTONIC_RAW`, which goes on in a sleep.
+        const CLOCK: i32 = 4;
+        unsafe extern "C" {
+            fn clock_gettime_nsec_np(clock: i32) -> u64;
+        }
+        // SAFETY: takes a plain number and gives one back; 0 is its error.
+        let ns = unsafe { clock_gettime_nsec_np(CLOCK) };
+        (ns > 0).then_some(ns / 1_000_000)
+    }
+
+    /// The time since the computer started, sleep counted (`CLOCK_BOOTTIME`), as the kernel tells it.
+    #[cfg(not(target_os = "macos"))]
+    pub fn steady_ms() -> Option<u64> {
+        let text = std::fs::read_to_string("/proc/uptime").ok()?;
+        let (seconds, part) = text.split_whitespace().next()?.split_once('.')?;
+        let hundredths = part.get(..2)?.parse::<u64>().ok()?;
+        (seconds.parse::<u64>().ok()?.checked_mul(1000)?).checked_add(hundredths * 10)
+    }
+}
 
 /// One IPv4 address of an adapter, with the length of its subnet's prefix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,6 +176,18 @@ fn same_subnet(own: &Ipv4, to: Ipv4Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one clock both sides of a connection go by: another program reads the same time on it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_steady_clock_goes_on() {
+        let first = steady_ms().unwrap();
+        assert!(first > 0);
+        let on = (0..100_000_000)
+            .filter_map(|_| steady_ms())
+            .find(|t| *t != first);
+        assert!(on.is_some_and(|t| t > first && t < first + 60_000));
+    }
 
     fn adapter(name: &str, index: u32, up: bool, addresses: &[([u8; 4], u8)]) -> Adapter {
         Adapter {

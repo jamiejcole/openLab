@@ -287,30 +287,7 @@ pub fn admit(mut message: ClientMessage, cx: &GuestCx<'_>) -> Result<Admitted, G
 pub fn message_class(message: &ClientMessage, workspace: &Workspace) -> GuestClass {
     match message {
         ClientMessage::Command { command, .. } => command_class(command),
-        ClientMessage::Transport {
-            action: TransportAction::TriggerReleased { cue },
-            ..
-        } => match workspace.find_cue(*cue) {
-            Some(cue) if cue.second_trigger_on_release && !release_only_stops(cue) => {
-                GuestClass::Run
-            }
-            // Nothing happens, or the cue stops.
-            _ => GuestClass::Stop,
-        },
-        // A list's or cart's the same way, by its own settings.
-        ClientMessage::Transport {
-            action: TransportAction::ListTriggerReleased { list },
-            ..
-        } => match workspace.cue_lists.iter().find(|l| l.id == *list) {
-            Some(list)
-                if list.settings.second_trigger_on_release
-                    && !list.settings.release_only_stops() =>
-            {
-                GuestClass::Run
-            }
-            _ => GuestClass::Stop,
-        },
-        ClientMessage::Transport { action, .. } => transport_class(action),
+        ClientMessage::Transport { action, .. } => action_class(action, workspace),
         // The guest's own steps: each person has a history of their own.
         ClientMessage::Undo { .. } | ClientMessage::Redo { .. } => GuestClass::Edit,
         ClientMessage::Request { request, .. } => request_class(request),
@@ -321,6 +298,42 @@ pub fn message_class(message: &ClientMessage, workspace: &Workspace) -> GuestCla
         ClientMessage::Goodbye { shutdown: true }
         | ClientMessage::Hello { .. }
         | ClientMessage::Close { .. } => GuestClass::HostOnly,
+    }
+}
+
+fn action_class(action: &TransportAction, workspace: &Workspace) -> GuestClass {
+    match action {
+        TransportAction::TriggerReleased { cue } => match workspace.find_cue(*cue) {
+            Some(cue) if cue.second_trigger_on_release && !release_only_stops(cue) => {
+                GuestClass::Run
+            }
+            // Nothing happens, or the cue stops.
+            _ => GuestClass::Stop,
+        },
+        // A list's or cart's the same way, by its own settings.
+        TransportAction::ListTriggerReleased { list } => {
+            match workspace.cue_lists.iter().find(|l| l.id == *list) {
+                Some(list)
+                    if list.settings.second_trigger_on_release
+                        && !list.settings.release_only_stops() =>
+                {
+                    GuestClass::Run
+                }
+                _ => GuestClass::Stop,
+            }
+        }
+        action => transport_class(action),
+    }
+}
+
+/// Whether `action` is not carried out once its sender was told that nobody answered
+/// ([`Timing`](crate::protocol::Timing)): all that starts, loads or moves on something, and the playhead
+/// moves. What stops, pauses or resets is better late than never. Of a batch, whether any item is.
+pub fn expires(action: &TransportAction, workspace: &Workspace) -> bool {
+    match action {
+        TransportAction::Reset { .. } | TransportAction::ResetAll => false,
+        TransportAction::Batch { actions } => actions.iter().any(|a| expires(a, workspace)),
+        action => action_class(action, workspace) == GuestClass::Run,
     }
 }
 

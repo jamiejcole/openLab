@@ -1061,6 +1061,7 @@ fn backlog_budget(gates: &mut Gates) {
                 tx.send(Inbox::Conn {
                     doc,
                     message,
+                    timing: None,
                     reply,
                 })
                 .unwrap();
@@ -1088,6 +1089,7 @@ fn backlog_budget(gates: &mut Gates) {
                     .send(Inbox::Conn {
                         doc,
                         message,
+                        timing: None,
                         reply,
                     })
                     .unwrap();
@@ -1167,6 +1169,7 @@ fn stop_flood_budget(gates: &mut Gates) {
             tx.send(Inbox::Conn {
                 doc,
                 message,
+                timing: None,
                 reply,
             })
             .unwrap();
@@ -2646,6 +2649,7 @@ fn stop_behind_edits_budget(gates: &mut Gates) {
                     let edit = Inbox::Conn {
                         doc,
                         message,
+                        timing: None,
                         reply,
                     };
                     tx.send(edit).unwrap();

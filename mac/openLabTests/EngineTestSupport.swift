@@ -462,6 +462,13 @@ final class TestEngine {
         }
     }
 
+    /// The steady clock presses are dated by is `ms` further on, for the engine.
+    func pass(_ ms: UInt64) throws {
+        let file = support.appendingPathComponent("ahead")
+        let before = (try? String(contentsOf: file, encoding: .utf8)).flatMap(UInt64.init) ?? 0
+        try String(before + ms).write(to: file, atomically: true, encoding: .utf8)
+    }
+
     /// Ends the engine as a crash does: SIGKILL, its `engine.json` left behind.
     func kill() {
         if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
@@ -937,6 +944,8 @@ final class WireTap: EngineTransport {
     private let inner = WebSocketTransport()
     /// Every message the app sent, with the doc of the connection it went on (nil: an app connection).
     private(set) var sentOn: [(doc: ModelID?, message: ClientMessage)] = []
+    /// The last one as the engine was sent it.
+    private(set) var lastText = ""
     /// Every message the app sent, in order.
     var sent: [ClientMessage] { sentOn.map(\.message) }
     /// The commands sent, in order.
@@ -1022,6 +1031,7 @@ final class WireTap: EngineTransport {
         guard let m = try? JSONDecoder().decode(ClientMessage.self, from: Data(text.utf8)) else { return }
         if case .hello(let h) = m { c.doc = h.workspace }
         sentOn.append((c.doc, m))
+        if case .hello = m {} else { lastText = text }
         sentBy.append((c, m))
     }
 

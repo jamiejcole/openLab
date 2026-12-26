@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use openlab_audio::{MediaError, MixerConfig, Probed};
 use openlab_core::Workspace;
 use openlab_core::protocol::{
-    ClientMessage, DocId, Request, ServerMessage, decode_client, decode_server,
-    decode_server_known, encode_client, encode_server,
+    ClientMessage, DocId, Request, ServerMessage, decode_client, decode_client_timed,
+    decode_server, decode_server_known, encode_client, encode_server,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -184,7 +184,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
         if let Ok((m, _)) = decode_server_known(&text) {
             let _ = encode_server(&m);
         }
-        let Ok(message) = decode_client(&text) else {
+        let Ok((message, _)) = decode_client_timed(&text) else {
             continue;
         };
         let encoded = encode_client(&message).map_err(|e| format!("does not encode: {e}"))?;

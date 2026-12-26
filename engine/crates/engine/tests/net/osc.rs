@@ -243,6 +243,7 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                         id,
                         request: Request::Snapshot,
                     },
+                timing: None,
                 reply,
             } => {
                 let ws = c.workspace.lock().unwrap().clone().unwrap();
@@ -272,6 +273,7 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                         id,
                         request: Request::Snapshot,
                     },
+                timing: None,
                 reply,
             } => {
                 c.seen.lock().unwrap().push(ClientMessage::Request {
@@ -6397,6 +6399,7 @@ fn busy(real: &RealLoop) {
             .send(Inbox::Conn {
                 doc,
                 message,
+                timing: None,
                 reply,
             })
             .unwrap();
@@ -6747,6 +6750,7 @@ async fn behind_edits(last: ClientMessage) -> RealLoop {
             .send(Inbox::Conn {
                 doc,
                 message,
+                timing: None,
                 reply,
             })
             .unwrap();
@@ -6853,6 +6857,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
     let line = (0..500).map(|_| Inbox::Conn {
         doc,
         message: move_cue(),
+        timing: None,
         reply: tx.clone(),
     });
     for waits in line.chain([go]) {
@@ -6864,6 +6869,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
         .send(Inbox::Conn {
             doc,
             message,
+            timing: None,
             reply,
         })
         .unwrap();

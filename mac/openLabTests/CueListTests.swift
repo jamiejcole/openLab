@@ -2087,6 +2087,40 @@ final class PlayheadFlowTests: XCTestCase {
         }
     }
 
+    /// The engine stands still and a GO gets no answer: the operator is told so after ten seconds. The engine back
+    /// at work starts nothing for that press and nobody is told of it twice; GO pressed again plays one cue.
+    func testAGoSaidToHaveGotNoAnswerDoesNotPlayOnceTheEngineIsBack() async throws {
+        try await readyToFire()
+        let waits = ManualScheduler()
+        var ahead: UInt64 = 0
+        store.client.requestScheduler = waits
+        store.client.clock = { SteadyClock.milliseconds() + ahead }
+        defer { store.client.requestScheduler = SystemScheduler() }
+        let told = { self.store.logEntries.filter { $0.message.contains(loc("error.common.timeout")) }.count }
+        let errors = { self.store.logEntries.filter { $0.level == .error }.count }
+        let before = errors()
+        XCTAssertEqual(kill(engine.pid, SIGSTOP), 0)
+        try press(" ", code: 49)
+        await assertEventually { self.goes() == 1 }
+        await assertEventually { await waits.waitingCount == 1 }
+        ahead = 10_000
+        try engine.pass(ahead)
+        await waits.fire()
+        await assertEventually("the operator is told") { told() == 1 }
+        XCTAssertEqual(kill(engine.pid, SIGCONT), 0)
+        await sync()
+        try await assertNothingPlays("it was said not to be done")
+        try await assertAllOn(cues[0])
+        XCTAssertEqual(errors(), before + 1, "said once")
+
+        try await space()
+        await assertEventually { self.running(self.cues[0]) }
+        try await assertAllOn(cues[1])
+        XCTAssertFalse(running(cues[1]))
+        XCTAssertFalse(store.played.contains(cues[1]))
+        XCTAssertEqual(errors(), before + 1)
+    }
+
     /// With an alert up no answer is seen until it is closed: the panic behind the GO goes out in the press.
     func testEscWithAnAlertUpSendsThePanicBehindAnUnansweredGoAtOnce() async throws {
         try await readyToFire()

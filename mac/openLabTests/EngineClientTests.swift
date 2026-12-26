@@ -340,6 +340,8 @@ final class EngineClientTests: XCTestCase {
     /// so the connection stays, and with it what the engine has yet to read; one silent as long again goes.
     func testRequestsThatRunOutTogetherKeepTheConnectionOfAnEngineThatStillAnswers() async throws {
         let (stub, rig) = try await stubRig()
+        var now: UInt64 = 1_000_000
+        rig.client.clock = { now }
         _ = await rig.connect()
         stub.holdResults = true
         let ends = Counter()
@@ -370,14 +372,85 @@ final class EngineClientTests: XCTestCase {
 
         // The same again, and no answer after it.
         await sendTwo()
+        now += 1000
         try await stub.roundTrip(rig.client)
+        now += 9000
         await assertEventually { await rig.requestScheduler.waitingCount == 3 }
         await rig.requestScheduler.fire()
         await assertEventually { ends.count == 4 }
         await assertEventually { await rig.requestScheduler.waitingCount == 1 }
         XCTAssertEqual(rig.client.state, .connected)
+        // Ten seconds after its last answer, not ten more.
+        let left = await rig.requestScheduler.requested.last
+        XCTAssertEqual(left, 1)
         await rig.requestScheduler.fire()
         await assertEventually("an engine that went silent is given up on") { rig.client.state != .connected }
+    }
+
+    /// An engine hangs right after an answer that came while the app was looking whether it still gives any: the
+    /// look ends with that answer, and the next one is ten seconds after it.
+    func testAHangRightAfterAnAnswerIsNoticedTenSecondsAfterIt() async throws {
+        let (stub, rig) = try await stubRig()
+        var now: UInt64 = 1_000_000
+        rig.client.clock = { now }
+        _ = await rig.connect()
+        stub.holdResults = true
+        let ends = Counter()
+        func sendTwo() async {
+            let read = stub.received.count
+            for _ in 0..<2 { rig.client.sendNow({ .undo(id: $0) }, completion: { _ in ends.count += 1 }) }
+            await assertEventually { stub.received.count == read + 2 }
+        }
+        await sendTwo()
+        now += 6000
+        try await stub.roundTrip(rig.client)
+        await assertEventually { await rig.requestScheduler.waitingCount == 3 }
+        now += 4000
+        await rig.requestScheduler.fire()
+        await assertEventually { ends.count == 2 }
+        await assertEventually { await rig.requestScheduler.requested.last == 6 }
+        let first = await rig.requestScheduler.requested.count
+        // Its last answer, while that look goes on; then nothing.
+        try await stub.roundTrip(rig.client)
+        await sendTwo()
+        now += 10_000
+        await assertEventually { await rig.requestScheduler.waitingCount == 4 }
+        await rig.requestScheduler.fire()
+        await assertEventually("given up at once: it has answered nothing for ten seconds") {
+            rig.client.state != .connected
+        }
+        let asked = await rig.requestScheduler.requested.count
+        XCTAssertEqual(asked, first + 3, "no other look")
+        XCTAssertEqual(ends.count, 4)
+    }
+
+    /// What a press says of how long it is waited for: ten seconds, or until the connection is given up for
+    /// the requests that ran out before it, which tells the operator the same.
+    func testAPressSaysUntilWhenItIsWaitedFor() async throws {
+        let engine = try await TestEngine.shared()
+        let tap = WireTap()
+        let client = EngineClient(
+            transport: tap, infoProvider: { EngineConnectionInfo.load(from: engine.infoURL) },
+            requestScheduler: ManualScheduler())
+        var now: UInt64 = 1_000_000
+        client.clock = { now }
+        client.start()
+        await assertEventually { client.state == .connected }
+        tap.holdResults = true
+        defer { client.stop() }
+        func waits() throws -> UInt64 {
+            client.sendNow({ .transport(id: $0, .panic) }, completion: { _ in })
+            let sent = try JSONDecoder().decode(TimedMessage.self, from: Data(tap.lastText.utf8))
+            let timing = try XCTUnwrap(sent.timing)
+            XCTAssertEqual(timing.sentMs, now)
+            return timing.untilMs - now
+        }
+        XCTAssertEqual(try waits(), 9950)
+        now += 4000
+        XCTAssertEqual(try waits(), 9950)
+        now += 3000
+        // Those two run out in seven seconds.
+        XCTAssertEqual(try waits(), 6950)
     }
 
     func testUndecodableResultFailsItsRequestAndFreesTheSnapshotGate() async throws {
@@ -674,7 +747,7 @@ final class EngineClientTests: XCTestCase {
     /// app (`--watch-stdin`), never relaunching it; the shows open on its first start only.
     func testTheTestEngineArgumentsNeverRelaunchTheApp() {
         let o = TestEngineOptions(clock: .stepped, appSupport: URL(fileURLWithPath: "/tmp/s"), open: ["/a.openlab"])
-        XCTAssertEqual(o.engineArguments, ["--virtual-device", "stepped", "--app-support", "/tmp/s", "--watch-stdin"])
+        XCTAssertEqual(o.engineArguments, ["--virtual-device", "stepped", "--app-support", "/tmp/s", "--watch-stdin", "--virtual-clock", "/tmp/s/ahead"])
         XCTAssertEqual(o.openArguments, ["--open", "/a.openlab"])
         XCTAssertFalse((o.engineArguments + o.openArguments).contains("--relaunch-app"))
     }

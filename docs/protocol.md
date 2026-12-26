@@ -107,6 +107,13 @@ Each action becomes one cue-engine input (mapping in `control/transport.rs`; sem
   - An empty or longer list, another action (a nested `batch` included) or a repeated cue makes the frame `bad_request`, nothing done. A cue not in the workspace gets `unknown_cue` and the other items still run. One `result` for the batch.
   - `panic_cue` items are one press: a cue fading only because an earlier item panicked its group or children is not pressed again.
 
+**`timing { sent_ms, until_ms }`** (optional, beside the fields of `transport` and `hotkey`; fixtures `transport_go_timed`, `hotkey_timed`): when the app sent it, and when it stops waiting for the answer and tells the operator that there was none, so that they may press again. Milliseconds on the computer's steady clock (`openlab_adapters::steady_ms`: macOS `CLOCK_MONOTONIC_RAW`, Windows the interrupt time), which both ends of this loopback connection read: a changed wall clock and an engine started anew do not matter, and it counts while the computer sleeps.
+- From `until_ms` on the engine does not carry out what starts, loads, resumes, previews or moves a playhead: `overdue`, and nothing happened. It is judged as the message has its turn, however long it waited. The key let go of (`trigger_released`, `list_trigger_released`, a `hotkey` up) counts by what it does then.
+- What stops, pauses or resets (`panic`, `stop_all`, `reset`, `reset_all`, `stop_preview`, a release that only stops) is carried out however late. Of an overdue `batch` the items that stop are, the others not, and the answer is `overdue`; of a `hotkey` up, the releases that only stop.
+- What was sent before the operator could know that another was overdue is refused with it (`overdue`), if it would start or move something: a `go` was for the cue that the playhead move before it was to put there. The same after a late `reset` or `reset_all`.
+- Without the field (OSC, MIDI, an older app) or the clock an action is carried out whenever its turn comes. Edits, undo and requests have no such end. One that cannot be read is `bad_request`.
+- On a connection to another computer's show the engine here refuses what it reads after `until_ms`, and dates the rest by `sent_ms` for the show computer, which has its own limit (`too_late`, "Collaboration").
+
 The `result` of a transport action means accepted and handed to the cue engine. What happened shows in `runtime` (states, playhead, warnings such as `go_ignored`, `trigger_ignored`).
 
 ### Requests
@@ -394,6 +401,7 @@ A template is an ordinary show file, `<name>.openlab`, in the Templates folder b
 - `bad_request`, `unknown_message`: the frame was rejected; after `welcome` the connection stays open unless the frame was over the limit. A bad `hello` or an over-limit frame ends it.
 - `command_refused`: the engine refused a valid message (validation, limit, busy). Nothing changed.
 - `not_found`, `already_open`, `unsaved_changes`, `io`, `bad_show_file`, `unsupported`, `internal`.
+- `overdue`: a start or playhead move had its turn only after its sender had stopped waiting for it (`timing`, "Transport actions"). It was not done.
 - `already_exists`: a template of that name is there already ("Workspace templates").
 - `show_file_too_new`: `open` or `open_recovery` of a show file saved by a newer openLab than this one reads; nothing opened. Any other file the engine cannot load is `bad_show_file`.
 - `not_qlab_workspace`, `qlab_too_old`, `qlab_too_new`: `inspect_qlab` and `import_qlab` refusals ("Opening and closing workspaces").

@@ -475,6 +475,8 @@ extension ErrorCode {
     static let showModeViewOnly: ErrorCode = "show_mode_view_only"
     /// A start or playhead move took over a second to arrive.
     static let tooLate: ErrorCode = "too_late"
+    /// It had its turn after this app had stopped waiting for it, and would have started something.
+    static let overdue: ErrorCode = "overdue"
     static let fileOutsideShow: ErrorCode = "file_outside_show"
     // `joinShow` is refused.
     static let hostUnreachable: ErrorCode = "host_unreachable"
