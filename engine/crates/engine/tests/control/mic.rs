@@ -1480,14 +1480,15 @@ fn a_paused_mic_cue_resumes_with_its_input_as_it_is_then() {
 
 /// Different input and output devices: an output device at another rate than the input's
 /// plays the Mic cue resampled to its rate (QLab 5 manual p. 187): at the input's pitch,
-/// smooth, with nothing dropped or repeated.
+/// smooth, with nothing dropped or repeated, and no later after a minute of an input clock that
+/// runs fast than at the start.
 #[test]
 fn different_input_and_output_devices_at_different_rates() {
     use crate::show::device::{DeviceShow, listed, listed_at};
     const OTHER_RATE: u32 = RATE * 3 / 2;
     let inputs = VirtualInputs::default();
-    inputs.plug(DEVICE, 1);
-    let mut ws = workspace(vec![mic(1, Some(1), 1, 1)]);
+    inputs.plug(DEVICE, 2);
+    let mut ws = workspace(vec![mic(1, Some(1), 2, 1)]);
     ws.input_patches = vec![input_patch(1, DEVICE)];
     let mut c = openlab_engine::control::ControlConfig::new(RATE, BLOCK);
     c.seed = 7;
@@ -1522,18 +1523,42 @@ fn different_input_and_output_devices_at_different_rates() {
         audition: false,
     });
     let freq = 200.0;
-    let mut written = 0u64;
-    for _ in 0..(4 * SECOND / BLOCK) {
-        let callback: Vec<f32> = (0..BLOCK)
-            .map(|k| {
-                let t = (written + k) as f64 / f64::from(RATE);
-                (2.0 * std::f64::consts::PI * freq * t).sin() as f32
-            })
-            .collect();
-        assert!(inputs.write(DEVICE, &callback));
-        written += BLOCK;
-        s.step();
+    let g = db_to_gain(MASTER_DB);
+    // The input's clock is 300 parts per million fast. Channel 1 is a sine, channel 2 counts the
+    // input's frames: what plays shows how far behind the output is.
+    let (mut written, mut due) = (0u64, 0.0f64);
+    let mut means = Vec::new();
+    for _ in 0..30 {
+        let (mut sum, blocks) = (0.0, 2 * SECOND / BLOCK);
+        for _ in 0..blocks {
+            due += BLOCK as f64 * (1.0 + 300.0 / 1e6);
+            while due >= BLOCK as f64 {
+                due -= BLOCK as f64;
+                let callback: Vec<f32> = (written..written + BLOCK)
+                    .flat_map(|n| {
+                        let t = n as f64 / f64::from(RATE);
+                        let sine = (2.0 * std::f64::consts::PI * freq * t).sin() as f32;
+                        [sine, (n as f64 / COUNTER_SCALE) as f32]
+                    })
+                    .collect();
+                assert!(inputs.write(DEVICE, &callback));
+                written += BLOCK;
+            }
+            s.step();
+            let newest = s.device_channel("fake:2", 1).last().copied().unwrap_or(0.0);
+            sum += written as f64 - f64::from(newest / g) * COUNTER_SCALE;
+        }
+        means.push(sum / blocks as f64);
     }
+    // The first 10 s are the correction learning the drift.
+    let settled = &means[5..];
+    let high = settled.iter().copied().fold(f64::MIN, f64::max);
+    let low = settled.iter().copied().fold(f64::MAX, f64::min);
+    let block = BLOCK as usize;
+    assert!(
+        low > 0.0 && high <= bound(block) && high - low <= swing(block),
+        "{means:?}"
+    );
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
     let out = s.device_channel("fake:2", 0);
     let last = &out[out.len() - OTHER_RATE as usize..];
@@ -1543,7 +1568,6 @@ fn different_input_and_output_devices_at_different_rates() {
         .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
         .count();
     assert!(crossings.abs_diff(400) <= 2, "{crossings} crossings");
-    let g = db_to_gain(MASTER_DB);
     let most = g * (2.0 * std::f64::consts::PI * freq / f64::from(OTHER_RATE)) as f32 * 1.02;
     for w in last.windows(2) {
         assert!(
@@ -1564,7 +1588,11 @@ fn different_input_and_output_devices_at_different_rates() {
         .into_iter()
         .map(|e| e.message)
         .collect();
-    assert!(!log.iter().any(|l| l.contains("dropped")), "{log:?}");
+    assert!(
+        !log.iter()
+            .any(|l| l.contains("frames dropped") || l.contains("Mic cues can follow")),
+        "{log:?}"
+    );
 }
 
 /// Different input and output devices: an input that delivers nothing for a moment leaves its
