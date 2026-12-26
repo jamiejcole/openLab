@@ -26,9 +26,9 @@ const HIGH_CUT: usize = 2;
 const PING_PONG: usize = 3;
 const MIX: usize = 4;
 
-/// How fast the read position moves while the time changes: the echoes sound up to a fifth higher
-/// or an octave lower meanwhile.
-const TAP_SPEED: f64 = 0.5;
+/// How fast the read position moves while the time changes, in eighths of a frame per frame: the
+/// echoes sound up to a fifth higher or an octave lower meanwhile.
+const TAP_SPEED: u32 = 4;
 
 pub(super) struct Delay {
     rate: f64,

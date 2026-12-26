@@ -189,7 +189,7 @@ A voice carries at most one chain (`effects/`, below). Tests: `tests/mixer.rs` f
 - **How long:** until `Chain::is_quiet`, asked on the chain's own ticks only. A tail still sounding 59 s after the input's end fades out over 0.5 s.
 - **Pause:** the declicked sound goes into the chain, then silence: echoes die away at the frozen gains, after which the voice costs nothing (`Inserts::idle`) and a resume resets the chain. A resume before that plays on over them. A stop while echoes sound finishes the voice at once and fades them (the declick at least).
 - **Room:** a start leaves `FREE_SLOTS` (8, or a quarter of a small pool) free by fading the oldest tails over the de-zipper. Only a burst of more starts than that cuts a tail short on the sample. `PoolFull` means that every slot plays.
-- **Cost gate:** `EFFECTS_BUDGET` is 30 % of one core per mixer, in millionths of a core, priced per effect by `frame_cost` (measured with every value moving on a 2.1 GHz Xeon; bypassed effects count).
+- **Cost gate:** `EFFECTS_BUDGET` is 30 % of one core per mixer, in millionths of a core, priced per effect by `frame_cost` (measured with every value moving on a 2.1 GHz Xeon; bypassed effects count). The reverb now costs about half of what it did when it was priced; the price stays, as 48 of them took more than a 64-frame block on a slow Intel Mac.
   - At 48 kHz on stereo voices: 48 reverbs, 56 EQs, 21 of EQ + compressor + reverb.
   - Below 48 frames a block the budget shrinks in proportion (two thirds at 32, a third at 16), or as many voices starting on one sample over a full budget of tails make that block late. It follows the longer of the last two callbacks, so a device opened again with another block size has its budget at once (`effects_budget`).
   - Above it `admit_effects` answers `EffectsRefused::Budget`: the cue plays dry and the control thread says so. Admit when the voice starts, not when a cue is primed: an admitted chain holds its share, played or not.
@@ -225,6 +225,8 @@ A patch's cue output or device output, or a pair of neighbours, has one chain fo
 - An EQ bell's gain scales what goes into its filter, never what comes out: a filter holds sound, and scaling that on a change of Q or gain is a loud burst. Cut-off frequencies also move no faster than their period allows. Any new filter setting goes through `eq_changes_never_burst`.
 - `is_quiet` adds up the delays of the effects in use, and counts afresh when that sum falls (an effect went out, a delay got shorter): a later effect may still hold sound. At its 60 s limit the tail may still sound: the mixer fades it before that.
 - The reverb runs one network per pair of channels, so a channel is never heard in another pair.
+  - It takes up to a tick of frames through each stage together, at about half the cost of frame by frame, and never more than its shortest line holds (`Reverb::at_once`): a stage reads only what was written before. A shorter line or a new stage must go into that limit.
+  - Its delay lines (`Lanes`) lie one after another in memory, not interleaved as the delay's `Ring`: 48 reverbs do not fit the processor's caches, and a read should wait for its own lane only.
 
 ## Reference files
 - `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `RampPatch`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.

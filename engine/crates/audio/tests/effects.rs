@@ -546,6 +546,44 @@ fn the_block_size_changes_nothing() {
     }
 }
 
+/// The reverb works on many frames at once, but never on more than its shortest line holds: at the
+/// lowest rates that is less than a block, and changes with the room's size.
+#[test]
+fn a_reverb_at_any_rate_sounds_the_same_in_any_block_size() {
+    for rate in [100, 1_000, 8_000, 44_100] {
+        let play = |blocks: &[usize]| {
+            let mut c = chain(rate, 3, EffectKind::Reverb, &[("mix", 100.0)]);
+            let mut x = noise(0.5, 3 * 5 * 4_000);
+            for (part, (size, pre_delay)) in x.chunks_mut(3 * 4_000).zip([
+                (50.0, 20.0),
+                (0.0, 200.0),
+                (100.0, 0.0),
+                // The other way before it is there.
+                (0.0, 100.0),
+                (30.0, 7.0),
+            ]) {
+                assert!(c.set(0, param(EffectKind::Reverb, "size"), size));
+                assert!(c.set(0, param(EffectKind::Reverb, "pre_delay"), pre_delay));
+                run_in(&mut c, part, blocks);
+            }
+            assert_eq!(c.faults(), 0);
+            x
+        };
+        let want = play(&[1]);
+        assert!(peak(&want) > 0.01, "rate {rate}");
+        for blocks in [
+            &[2][..],
+            &[16],
+            &[32],
+            &[64],
+            &[512],
+            &[3, 200, 9, 31, 1_024],
+        ] {
+            assert!(play(blocks) == want, "rate {rate}, blocks {blocks:?}");
+        }
+    }
+}
+
 /// Sending any parameter from one end to the other, and back, never makes a step between two samples
 /// larger than the largest there is with the parameter resting at either end times this...
 const STEP_RATIO: f32 = 1.5;
