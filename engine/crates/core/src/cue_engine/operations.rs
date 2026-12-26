@@ -95,7 +95,13 @@ impl CueEngine {
         let until = at.saturating_add(pre_wait_left);
         let seq = self.next_seq;
         self.next_seq = self.next_seq.saturating_add(1);
-        let group = matches!(model.kind, CueKind::Group { .. }).then(GroupRun::default);
+        let group = matches!(model.kind, CueKind::Group { .. }).then(|| GroupRun {
+            aim: match self.slots.get(&cue) {
+                Some(Slot::Loaded(loaded)) => loaded.aim.clone(),
+                _ => None,
+            },
+            ..GroupRun::default()
+        });
         if group.is_some() {
             // A new run of the group waits only on its own tree: a child started on its own
             // while the group was idle and dragged out since does not hold it.
@@ -462,6 +468,7 @@ impl CueEngine {
                 pre_wait_total: pre_wait,
                 voice,
                 seek: None,
+                aim: None,
             }),
         );
         self.loaded_now.push(cue);

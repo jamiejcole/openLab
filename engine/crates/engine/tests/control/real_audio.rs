@@ -3210,6 +3210,148 @@ fn devamp_and_load_to_time_with_a_skipped_slice() {
     );
 }
 
+/// Flow: a playlist is loaded to a time by Load to Time or a Load cue, then GO. What
+/// sounds on the GO's sample is the frame of the child the time falls in, with no gap and no late
+/// start, and the rest follows as ever. The rows show the group and that child as far in as they are.
+#[test]
+fn a_playlist_loaded_to_a_time_sounds_from_there_on_the_go() {
+    // The children play the file's first, second and third second, so a frame heard names its child.
+    let path = index_wav(3 * R48 as usize);
+    let part = |n: u128, second: u32| {
+        let mut c = audio(n, &path, 0);
+        if let CueKind::Audio {
+            start_time,
+            end_time,
+            ..
+        } = &mut c.kind
+        {
+            *start_time = second.into();
+            *end_time = Some((second + 1).into());
+        }
+        c
+    };
+    let kids = || vec![part(21, 0), part(22, 1), part(23, 2)];
+    let nested = || {
+        let inner = group(11, playlist(false, false), vec![part(21, 0), part(22, 1)]);
+        vec![inner, part(23, 2)]
+    };
+    let vamp = || {
+        let vamp = with_counts(part(22, 1), &[], PlayCount::Endless);
+        vec![part(21, 0), vamp]
+    };
+    let by_app = |s: &mut OfflineShow, at: f64| {
+        s.transport(TransportAction::Load { cue: id(10), at });
+    };
+    let by_cue = |s: &mut OfflineShow, _: f64| {
+        crate::show::start(s, 12);
+    };
+    type How<'a> = &'a dyn Fn(&mut OfflineShow, f64);
+    type Case<'a> = (
+        &'a str,
+        Vec<Cue>,
+        f64,
+        How<'a>,
+        &'a [(usize, usize)],
+        u128,
+        f64,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "in the first",
+            kids(),
+            0.25,
+            &by_app,
+            &[(12_000, 144_000)],
+            21,
+            0.25,
+        ),
+        (
+            "in the second",
+            kids(),
+            1.25,
+            &by_app,
+            &[(60_000, 144_000)],
+            22,
+            0.25,
+        ),
+        (
+            "at a join",
+            kids(),
+            2.0,
+            &by_app,
+            &[(96_000, 144_000)],
+            23,
+            0.0,
+        ),
+        (
+            "a Load cue",
+            kids(),
+            1.25,
+            &by_cue,
+            &[(60_000, 144_000)],
+            22,
+            0.25,
+        ),
+        (
+            "nested",
+            nested(),
+            1.25,
+            &by_app,
+            &[(60_000, 144_000)],
+            22,
+            0.25,
+        ),
+        (
+            "endless",
+            vamp(),
+            3.25,
+            &by_app,
+            &[(60_000, 96_000), (48_000, 96_000)],
+            22,
+            2.25,
+        ),
+    ];
+    for (what, kids, time, load, ranges, child, into) in cases {
+        let ranges: Vec<_> = ranges.iter().map(|(from, to)| *from..*to).collect();
+        let to_time = cue(
+            12,
+            CueKind::Load {
+                target: Some(id(10)),
+                load_to_time: time,
+            },
+        );
+        let mut s = app_show(&[group(10, playlist(false, false), kids), to_time], R48);
+        load(&mut s, time);
+        s.run(2 * B);
+        let ready = state(&s, child) == CueState::Loaded;
+        s.take_outbound();
+        let at = crate::show::start(&mut s, 10) as usize;
+        s.run(u64::from(R48) / 4);
+        let told: Vec<_> = (s.take_outbound().into_iter())
+            .filter_map(|m| match m {
+                ServerMessage::Progress { items, .. } => Some(items),
+                _ => None,
+            })
+            .collect();
+        let items = told.last().expect("progress");
+        let row = |n: u128| items.iter().find(|i| i.cue == id(n)).expect("a row");
+        let since = row(10).elapsed - time;
+        assert!((0.0..=0.25).contains(&since), "{what}: {items:?}");
+        close(row(child).elapsed, into + since, 2e-3, what);
+        if let Some(left) = row(child).remaining {
+            close(left, 1.0 - into - since, 2e-3, what);
+        }
+        s.run(3 * u64::from(R48));
+        assert_heard(&s, at, &ranges, what);
+        if what != "endless" {
+            assert_plays(&s, at, &ranges, what);
+            assert_eq!(state(&s, 10), CueState::Idle, "{what}");
+        }
+        assert!(ready, "{what}: loaded before the GO");
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
 /// Flow: save and reopen. A slice skipped and a slice looping until devamped are written apart,
 /// and the reopened show holds them as before.
 #[test]
