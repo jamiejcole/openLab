@@ -456,7 +456,7 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
         .count();
     controls::menu_rows(ui);
     let item = |ui: &mut Ui, title: &str, on: bool| {
-        let clicked = ui.add_enabled(on, egui::Button::new(title)).clicked();
+        let clicked = ui.add_enabled(on, controls::menu_item(title)).clicked();
         if clicked {
             ui.close();
         }
@@ -464,7 +464,6 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
     };
     item(ui, name, false);
     controls::submenu(ui, strings::ROW_EDIT, |ui| {
-        controls::menu_rows(ui);
         if item(ui, strings::RENAME, editable) {
             ask(view, Kind::RenameList { list }, name.to_owned());
         }

@@ -953,28 +953,23 @@ fn fade_shape(ui: &mut Ui, now: &Seen, events: &mut Vec<Event>) {
     }
     let width = popup_width(ui, items.iter().copied(), Size::Regular);
     let locked = shape.is_none_or(|s| s.lock);
-    let look = Look::from(&*ui);
     let (response, picked) = ctl::popup(ui, shown, Some(width), Size::Regular, false, |ui| {
-        // The menu as wide as the button, inside its own margins.
-        let width = width - 12.0;
-        ui.set_min_width(width);
-        ui.spacing_mut().item_spacing.y = 0.0;
         let mut picked = None;
-        if fade_item(ui, width, shown == linear, linear, &look) {
+        if ctl::menu_choice(ui, shown == linear, linear).clicked() {
             picked = Some(FadeItem::Linear);
         }
-        if shapes && fade_item(ui, width, shown == custom, custom, &look) {
+        if shapes && ctl::menu_choice(ui, shown == custom, custom).clicked() {
             picked = Some(FadeItem::Custom);
         }
         if let Some(curve) = stored {
             let name = strings::fade_curve(curve);
-            if fade_item(ui, width, shown == name, name, &look) {
+            if ctl::menu_choice(ui, shown == name, name).clicked() {
                 picked = Some(FadeItem::Stored);
             }
         }
         if shapes {
-            ui.separator();
-            if fade_item(ui, width, locked, strings::FADES_TO_TRIMS, &look) {
+            ctl::menu_separator(ui);
+            if ctl::menu_choice(ui, locked, strings::FADES_TO_TRIMS).clicked() {
                 picked = Some(FadeItem::Lock);
             }
         }
@@ -1013,41 +1008,6 @@ enum FadeItem {
     Custom,
     Stored,
     Lock,
-}
-
-/// A menu item with a tick while it is the one shown (or, for the lock, while it is on).
-fn fade_item(ui: &mut Ui, width: f32, on: bool, text: &str, look: &Look) -> bool {
-    let width = width.max(ctl::text_width(ui, text, Size::Regular) + 30.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 3.0, look.accent);
-    }
-    let ink = if response.hovered() {
-        egui::Color32::WHITE
-    } else {
-        look.text
-    };
-    if on {
-        ui.painter().text(
-            egui::pos2(rect.left() + 10.0, rect.center().y),
-            egui::Align2::CENTER_CENTER,
-            "\u{2713}",
-            ctl::font(Size::Regular),
-            ink,
-        );
-    }
-    ui.painter().text(
-        egui::pos2(rect.left() + 22.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        ctl::font(Size::Regular),
-        ink,
-    );
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::MenuItem, true, on, text));
-    if response.clicked() {
-        ui.close();
-    }
-    response.clicked()
 }
 
 /// What the picture and the buttons asked for, done.

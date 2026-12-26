@@ -3257,6 +3257,15 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
             value: Some(MediaRef::new(missing.to_str().unwrap())),
         },
     };
+    // The menu's item is there to choose only while a file is missing.
+    let offered = |s: &mut Screen| {
+        s.click(strings::menu::TOOLS);
+        let item = s.h.get_by_label_contains(strings::menu::FIND_MISSING);
+        let on = !item.accesskit_node().is_disabled();
+        s.click(strings::menu::TOOLS);
+        on
+    };
+    assert!(!offered(&mut s));
     s.h.state_mut().client.edit(key, set, None);
     s.until("the missing file", |s| {
         s.store()
@@ -3264,6 +3273,7 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
             .iter()
             .any(|p| matches!(p, openlab_core::protocol::WireProblem::MediaMissing { .. }))
     });
+    assert!(offered(&mut s));
     s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
     s.picks.borrow_mut().push_back(found.clone());
     s.click(strings::MISSING_CHOOSE);
@@ -3284,6 +3294,7 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
     // Close puts the window away, as the Mac's.
     s.click(strings::MISSING_CLOSE);
     assert!(!s.shows(strings::MISSING_CHOOSE));
+    assert!(!offered(&mut s));
 }
 
 /// A stage's missing mask is found and relinked as a cue's file is: the Warnings row leads to the

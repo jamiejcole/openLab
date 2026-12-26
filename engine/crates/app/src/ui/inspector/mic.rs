@@ -5,7 +5,7 @@
 //! with the inputs its device has, and the cue's problem in words while it is broken. The output
 //! patch rows under the rule are the Audio cue's.
 
-use eframe::egui::{self, RichText, Role, Ui, WidgetInfo};
+use eframe::egui::{self, Role, Ui, WidgetInfo};
 use openlab_core::{Command, Crosspoint, Cue, CueKind, InputDevice, InputPatch, InputPatchId};
 
 use super::io::{row, value};
@@ -195,31 +195,31 @@ fn input_popup(
             }
         }
         if !items.is_empty() {
-            ui.separator();
+            ctl::menu_separator(ui);
         }
         if ctl::menu_choice(ui, current.is_none(), strings::IO_PATCH_NONE).clicked()
             && current.is_some()
         {
             chose = Some(Chose::Patch(None));
         }
-        ui.separator();
-        if ui.button(strings::MIC_SETTINGS).clicked() {
+        ctl::menu_separator(ui);
+        if ui.add(ctl::menu_item(strings::MIC_SETTINGS)).clicked() {
             chose = Some(Chose::Settings);
         }
         ctl::submenu(ui, strings::MIC_NEW_PATCH, |ui| {
             for device in offered {
-                if ui.button(inputs::title(device, devices)).clicked() {
+                if ui
+                    .add(ctl::menu_item(inputs::title(device, devices)))
+                    .clicked()
+                {
                     chose = Some(Chose::New(device.clone()));
                     ui.close();
                 }
             }
         });
         if gone {
-            ui.separator();
-            ui.add_enabled(
-                false,
-                egui::Button::new(RichText::new(strings::MIC_PATCH_GONE)),
-            );
+            ctl::menu_separator(ui);
+            ui.add_enabled(false, ctl::menu_item(strings::MIC_PATCH_GONE));
         }
         chose
     });

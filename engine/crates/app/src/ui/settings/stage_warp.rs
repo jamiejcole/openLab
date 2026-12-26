@@ -451,8 +451,14 @@ pub fn tools(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scen
         cell.disable();
     }
     let (response, picked) = controls::popup(&mut cell, "", Some(gear), Size::Small, true, |ui| {
-        let link = ui.button(words::WARP_LINK).clicked().then_some(true);
-        let unlink = ui.button(words::WARP_UNLINK).clicked().then_some(false);
+        let link = ui
+            .add(controls::menu_item(words::WARP_LINK))
+            .clicked()
+            .then_some(true);
+        let unlink = ui
+            .add(controls::menu_item(words::WARP_UNLINK))
+            .clicked()
+            .then_some(false);
         link.or(unlink)
     });
     name_popup(&response, words::WARP_LINKS, "");

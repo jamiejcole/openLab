@@ -336,7 +336,7 @@ fn copy_popup(
         true,
         |ui| {
             let mut picked = None;
-            if ui.button(words::COPY_DEFAULTS).clicked() {
+            if ui.add(controls::menu_item(words::COPY_DEFAULTS)).clicked() {
                 picked = Some(CopyFrom::Defaults);
             }
             if !others.is_empty() {
@@ -344,7 +344,9 @@ fn copy_popup(
             }
             for (id, name) in &others {
                 if ui
-                    .button(words::copy_from(words::shown_patch(name)))
+                    .add(controls::menu_item(words::copy_from(words::shown_patch(
+                        name,
+                    ))))
                     .clicked()
                 {
                     picked = Some(CopyFrom::Patch(*id));

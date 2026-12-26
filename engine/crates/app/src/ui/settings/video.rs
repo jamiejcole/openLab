@@ -489,16 +489,22 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             true,
             |ui| {
                 let mut chosen = None;
-                if ui.button(words::ADD_EMPTY_STAGE).clicked() {
+                if ui
+                    .add(controls::menu_item(words::ADD_EMPTY_STAGE))
+                    .clicked()
+                {
                     chosen = Some(NewStage::Empty);
                 }
                 if !routes.is_empty() {
                     controls::menu_separator(ui);
-                    ui.add_enabled(false, egui::Button::new(words::ADD_STAGE_ON_ROUTE));
+                    ui.add_enabled(false, controls::menu_item(words::ADD_STAGE_ON_ROUTE));
                 }
                 for route in &routes {
                     if ui
-                        .button(format!("   {}", doc.store.route_title(route)))
+                        .add(controls::menu_item(format!(
+                            "   {}",
+                            doc.store.route_title(route)
+                        )))
                         .clicked()
                     {
                         chosen = Some(NewStage::OnRoute(route.id));
@@ -756,18 +762,18 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             |ui| {
                 let mut chosen = None;
                 if !displays.is_empty() {
-                    ui.add_enabled(false, egui::Button::new(words::ADD_ROUTE_ON));
+                    ui.add_enabled(false, controls::menu_item(words::ADD_ROUTE_ON));
                 }
                 for d in &displays {
                     let text = format!("   {}", words::display(&d.name, d.width, d.height));
-                    if ui.button(text).clicked() {
+                    if ui.add(controls::menu_item(text)).clicked() {
                         chosen = Some(NewRoute::On(d.clone()));
                     }
                 }
                 if !displays.is_empty() {
                     controls::menu_separator(ui);
                 }
-                if ui.button(words::ADD_ROUTE_NONE).clicked() {
+                if ui.add(controls::menu_item(words::ADD_ROUTE_NONE)).clicked() {
                     chosen = Some(NewRoute::Nowhere);
                 }
                 if chosen.is_some() {
@@ -1060,16 +1066,11 @@ fn layout_popup(
             ];
             for (header, layouts) in groups {
                 controls::menu_separator(ui);
-                ui.add_enabled(false, egui::Button::new(header));
+                ui.add_enabled(false, controls::menu_item(header));
                 for (columns, rows) in layouts {
                     let whole = (columns, rows, None);
-                    let title = (
-                        controls::mark_atom(Some(false)),
-                        layout_icon(Some(whole)),
-                        words::layout_name(columns, rows),
-                    );
+                    let title = (layout_icon(Some(whole)), words::layout_name(columns, rows));
                     controls::submenu(ui, title, |ui| {
-                        controls::menu_rows(ui);
                         for index in 0..columns * rows {
                             let part = Partial {
                                 columns,
@@ -1108,12 +1109,7 @@ fn layout_popup(
 
 /// A layout's or a part's item: a tick for the one in use, then its picture and its name.
 fn layout_item(ui: &mut Ui, on: bool, of: Option<LayoutPicture>, name: &str) -> egui::Response {
-    let item = (
-        controls::mark_atom(Some(on)),
-        layout_icon(of),
-        name.to_owned(),
-    );
-    ui.add(egui::Button::new(item))
+    controls::menu_choice(ui, on, (layout_icon(of), name.to_owned()))
 }
 
 /// A split display's columns and rows, and the part of it that is filled.
