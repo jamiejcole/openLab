@@ -22,7 +22,7 @@
 //! closing another doc, shutdown), and both protocols and several clients
 //! at once seeing the same show.
 
-use crate::common::{ENGINE, Engine, text};
+use crate::common::{ENGINE, Engine, HANG as GUARD, text};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::thread::{self, JoinHandle};
@@ -49,12 +49,11 @@ use tokio::net::{TcpStream, UdpSocket};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-const GUARD: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_secs(30);
 /// 20 ms waits that make up [`SETTLE`] when counted instead of timed.
 const SETTLE_WAITS: u32 = 1_500;
 
-async fn guard<F: std::future::Future>(what: &str, f: F) -> F::Output {
+pub(crate) async fn guard<F: std::future::Future>(what: &str, f: F) -> F::Output {
     match tokio::time::timeout(GUARD, f).await {
         Ok(out) => out,
         Err(_) => panic!("hang: {what} took longer than {GUARD:?}"),
