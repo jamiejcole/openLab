@@ -7,25 +7,21 @@
 //! own fallback is drawn.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, FontId};
 
+use super::font_book::Book;
+
 /// Faces kept at once; past it the one drawn longest ago is let go.
-pub const MOST_FACES: usize = 8;
+/// More than the texts in view name at once (each is drawn in a few at most), or what is let go
+/// of for one text would be read again for the other, every frame.
+pub const MOST_FACES: usize = 32;
 /// Names remembered as missing; past it the list starts again.
 const MOST_MISSING: usize = 256;
 /// Lookups running at once; another waits for a later frame.
 const MOST_LOOKUPS: usize = 2;
-/// Font files read through for one name.
-const MOST_FILES: usize = 5000;
-/// Faces of one collection file looked at.
-const MOST_IN_COLLECTION: u32 = 64;
-/// The largest name table read, in bytes.
-const MOST_NAME_TABLE: u32 = 1 << 20;
 /// The largest font file loaded, in bytes.
 const MOST_FILE: u64 = 64 << 20;
 
@@ -40,6 +36,10 @@ struct Faces {
     missing: HashSet<String>,
     /// Lookups under way, by font name.
     asked: HashMap<String, mpsc::Receiver<Option<Loaded>>>,
+    /// This computer's fonts, read through once, by the first thread that needs them.
+    book: Arc<OnceLock<Book>>,
+    /// A thread reads them for [`book`].
+    reading: bool,
 }
 
 /// A face read from its file.
@@ -62,6 +62,53 @@ pub fn set_base(ctx: &egui::Context, base: &FontDefinitions) {
     let faces = shared(ctx);
     let mut faces = faces.lock().unwrap_or_else(PoisonError::into_inner);
     faces.base = Some(Arc::new(base.clone()));
+}
+
+/// This computer's fonts, or none while they are read through, which a thread does the first time
+/// they are asked for; it asks for a frame when it is done.
+pub fn book(ctx: &egui::Context) -> Option<Arc<OnceLock<Book>>> {
+    let faces = shared(ctx);
+    let mut faces = faces.lock().unwrap_or_else(PoisonError::into_inner);
+    if faces.book.get().is_some() {
+        return Some(Arc::clone(&faces.book));
+    }
+    if !faces.reading {
+        faces.reading = true;
+        let book = Arc::clone(&faces.book);
+        let waker = ctx.clone();
+        let started = std::thread::Builder::new()
+            .name("font list".into())
+            .spawn(move || {
+                book.get_or_init(|| Book::read(&font_dirs()));
+                waker.request_repaint();
+            });
+        if let Err(e) = started {
+            crate::applog::log(&format!("font: no thread to list the fonts: {e}"));
+            // Nothing to choose from is better than waiting for ever.
+            let _ = faces.book.set(Book::default());
+        }
+    }
+    None
+}
+
+/// The face of `font`'s family that is bold and italic as `of` makes it from what `font` is;
+/// `font` where that is itself, none where there is no such face or it is not known yet.
+pub fn sibling(
+    ctx: &egui::Context,
+    font: &str,
+    of: impl Fn((bool, bool)) -> (bool, bool),
+) -> Option<String> {
+    let book = book(ctx)?;
+    let book = book.get()?;
+    let name = stage_name(font);
+    let now = book.traits(name)?;
+    let to = of(now);
+    if to == now {
+        return Some(font.to_owned());
+    }
+    // In the name it is stored by, which the Mac knows too.
+    book.sibling(font, to.0, to.1)
+        .or_else(|| book.sibling(name, to.0, to.1))
 }
 
 /// The face the stage draws a Text cue's `font` in when it lacks it: Windows' own Segoe UI on
@@ -89,14 +136,14 @@ fn family_of(font: &str) -> String {
 }
 
 /// A Text cue's `font` at `size`: the font itself once it is loaded; until then, and where this
-/// machine has none, the stage's fallback. Never reads a file on the calling thread.
-pub fn face(ctx: &egui::Context, font: &str, size: f32) -> FontId {
-    face_and_lines(ctx, font, size).0
+/// machine has none, the stage's fallback. Never reads a file on the calling thread. With it,
+/// where its lines fall on the stage (none: as egui lays them out, as for the fallback).
+pub fn face_and_lines(ctx: &egui::Context, font: &str, size: f32) -> (FontId, Option<Lines>) {
+    loaded(ctx, font, size).unwrap_or_else(|| (fallback(size), None))
 }
 
-/// [`face`], and where its lines fall on the stage (none: as egui lays them out, as for the
-/// fallback).
-pub fn face_and_lines(ctx: &egui::Context, font: &str, size: f32) -> (FontId, Option<Lines>) {
+/// `font` itself, once it is loaded; none until then, and where this machine has none.
+pub fn loaded(ctx: &egui::Context, font: &str, size: f32) -> Option<(FontId, Option<Lines>)> {
     let name = stage_name(font).to_owned();
     let family = family_of(&name);
     let installed = ctx.fonts(|f| {
@@ -115,17 +162,17 @@ pub fn face_and_lines(ctx: &egui::Context, font: &str, size: f32) -> (FontId, Op
         faces.kept.push(entry);
         if installed {
             let lines = faces.kept.last().and_then(|k| k.2.lines);
-            return (FontId::new(size, FontFamily::Name(family.into())), lines);
+            return Some((FontId::new(size, FontFamily::Name(family.into())), lines));
         }
-        return (fallback(size), None);
+        return None;
     }
     if faces.missing.contains(&name) {
-        return (fallback(size), None);
+        return None;
     }
     if !faces.asked.contains_key(&name) && faces.asked.len() < MOST_LOOKUPS {
         faces.ask(ctx, name);
     }
-    (fallback(size), None)
+    None
 }
 
 impl Faces {
@@ -179,10 +226,12 @@ impl Faces {
         let (tx, rx) = mpsc::channel();
         let wanted = name.clone();
         let waker = ctx.clone();
+        let book = Arc::clone(&self.book);
         let started = std::thread::Builder::new()
             .name("font lookup".into())
             .spawn(move || {
-                let found = look_up(&font_dirs(), &wanted);
+                let book = book.get_or_init(|| Book::read(&font_dirs()));
+                let found = look_up(book, &wanted);
                 // The receiver may be gone with its window; nothing waits then.
                 let _ = tx.send(found);
                 waker.request_repaint();
@@ -249,57 +298,10 @@ fn font_dirs() -> Vec<PathBuf> {
     found
 }
 
-/// The font files in `dirs` and the folders directly inside them, at most [`MOST_FILES`].
-fn font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let is_font_file = |p: &Path| {
-        p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-            matches!(
-                e.to_ascii_lowercase().as_str(),
-                "ttf" | "otf" | "ttc" | "otc"
-            )
-        })
-    };
-    let mut files = Vec::new();
-    let mut inner = Vec::new();
-    for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                inner.push(path);
-            } else if is_font_file(&path) {
-                files.push(path);
-            }
-        }
-    }
-    for dir in inner {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        files.extend(
-            entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| is_font_file(p)),
-        );
-    }
-    files.truncate(MOST_FILES);
-    files
-}
-
-/// The face named `wanted` among the font files in `dirs`, read and checked as egui parses it.
-fn look_up(dirs: &[PathBuf], wanted: &str) -> Option<Loaded> {
-    for path in font_files(dirs) {
-        let Ok(mut file) = File::open(&path) else {
-            continue;
-        };
-        if let Some(index) = face_index(&mut file, wanted) {
-            return load(&path, index);
-        }
-    }
-    None
+/// The face named `wanted` in this computer's fonts, read and checked as egui parses it.
+fn look_up(book: &Book, wanted: &str) -> Option<Loaded> {
+    let face = book.find(wanted)?;
+    load(&face.path, face.index)
 }
 
 /// The face at `index` of the file at `path`, if it is a font egui can draw: egui stops the
@@ -392,196 +394,15 @@ fn parses(blob: &Arc<dyn AsRef<[u8]> + Send + Sync>, index: u32) -> bool {
         && read_fonts::model::Font::new(Arc::clone(blob), index).is_some()
 }
 
-fn read_at<R: Read + Seek>(r: &mut R, at: u64, len: usize) -> Option<Vec<u8>> {
-    r.seek(SeekFrom::Start(at)).ok()?;
-    let mut buf = vec![0; len];
-    r.read_exact(&mut buf).ok()?;
-    Some(buf)
-}
-
-fn u16_at(b: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(
-        b.get(at..at.checked_add(2)?)?.try_into().ok()?,
-    ))
-}
-
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(
-        b.get(at..at.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-
-/// Which face of a font file (0 for a single font) has `wanted` as its PostScript name. Reads
-/// only the headers and name tables.
-fn face_index<R: Read + Seek>(r: &mut R, wanted: &str) -> Option<u32> {
-    let head = read_at(r, 0, 12)?;
-    let starts: Vec<u64> = if head.get(..4)? == b"ttcf" {
-        let count = u32_at(&head, 8)?.min(MOST_IN_COLLECTION);
-        let table = read_at(r, 12, usize::try_from(count).ok()?.checked_mul(4)?)?;
-        (0..count)
-            .filter_map(|i| u32_at(&table, usize::try_from(i).ok()?.checked_mul(4)?))
-            .map(u64::from)
-            .collect()
-    } else {
-        vec![0]
-    };
-    starts
-        .into_iter()
-        .zip(0_u32..)
-        .find_map(|(at, index)| (postscript_name(r, at)? == wanted).then_some(index))
-}
-
-/// The PostScript name (name 6) of the face whose table directory starts at `at`.
-fn postscript_name<R: Read + Seek>(r: &mut R, at: u64) -> Option<String> {
-    let head = read_at(r, at, 12)?;
-    if !matches!(head.get(..4)?, [0, 1, 0, 0] | b"true" | b"OTTO") {
-        return None;
-    }
-    let tables = usize::from(u16_at(&head, 4)?);
-    let dir = read_at(r, at.checked_add(12)?, tables.checked_mul(16)?)?;
-    let (records, _) = dir.as_chunks::<16>();
-    let (offset, length) = records
-        .iter()
-        .find(|rec| rec.starts_with(b"name"))
-        .and_then(|rec| Some((u32_at(rec, 8)?, u32_at(rec, 12)?)))?;
-    let table = read_at(
-        r,
-        u64::from(offset),
-        usize::try_from(length.min(MOST_NAME_TABLE)).ok()?,
-    )?;
-    name_six(&table)
-}
-
-/// Name 6 in a name table: UTF-16 on the Unicode and Windows platforms, one byte a character on
-/// the Mac's.
-fn name_six(table: &[u8]) -> Option<String> {
-    let count = usize::from(u16_at(table, 2)?);
-    let strings = usize::from(u16_at(table, 4)?);
-    for i in 0..count {
-        let Some(at) = i.checked_mul(12).and_then(|o| o.checked_add(6)) else {
-            break;
-        };
-        let (Some(platform), Some(id), Some(len), Some(offset)) = (
-            u16_at(table, at),
-            u16_at(table, at + 6),
-            u16_at(table, at + 8),
-            u16_at(table, at + 10),
-        ) else {
-            break;
-        };
-        if id != 6 {
-            continue;
-        }
-        let start = strings.checked_add(usize::from(offset))?;
-        let Some(bytes) = table.get(start..start.checked_add(usize::from(len))?) else {
-            continue;
-        };
-        let text = match platform {
-            0 | 3 => {
-                let units: Vec<u16> = bytes
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|p| u16::from_be_bytes(*p))
-                    .collect();
-                String::from_utf16(&units).ok()
-            }
-            1 => bytes
-                .is_ascii()
-                .then(|| bytes.iter().map(|&b| char::from(b)).collect()),
-            _ => None,
-        };
-        if let Some(text) = text {
-            return Some(text);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
-
-    /// A font file's bytes with one face whose name table holds `name` as name 6 on the Windows
-    /// platform; no other table.
-    fn named(name: &str) -> Vec<u8> {
-        let units: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
-        let mut table = Vec::new();
-        table.extend(0_u16.to_be_bytes()); // format
-        table.extend(1_u16.to_be_bytes()); // count
-        table.extend(18_u16.to_be_bytes()); // strings start
-        for v in [3_u16, 1, 0x409, 6, u16::try_from(units.len()).unwrap(), 0] {
-            table.extend(v.to_be_bytes());
-        }
-        table.extend(&units);
-        let mut file = Vec::new();
-        file.extend([0, 1, 0, 0]);
-        file.extend(1_u16.to_be_bytes());
-        file.extend([0; 6]);
-        file.extend(b"name");
-        file.extend(0_u32.to_be_bytes());
-        file.extend(28_u32.to_be_bytes());
-        file.extend(u32::try_from(table.len()).unwrap().to_be_bytes());
-        file.extend(table);
-        file
-    }
-
-    #[test]
-    fn a_face_is_found_by_its_postscript_name() {
-        let file = named("Arial-BoldMT");
-        assert_eq!(face_index(&mut Cursor::new(&file), "Arial-BoldMT"), Some(0));
-        assert_eq!(face_index(&mut Cursor::new(&file), "ArialMT"), None);
-    }
-
-    #[test]
-    fn a_collection_names_the_face_that_matches() {
-        let one = named("First");
-        let two = named("Second");
-        // A collection header, then the two faces with their table offsets moved past it.
-        let header = 12 + 8;
-        let mut file = Vec::new();
-        file.extend(b"ttcf");
-        file.extend([0, 1, 0, 0]);
-        file.extend(2_u32.to_be_bytes());
-        file.extend(u32::try_from(header).unwrap().to_be_bytes());
-        file.extend(u32::try_from(header + one.len()).unwrap().to_be_bytes());
-        for (face, at) in [(&one, header), (&two, header + one.len())] {
-            let mut face = face.clone();
-            let moved = 28 + at;
-            face.splice(20..24, u32::try_from(moved).unwrap().to_be_bytes());
-            file.extend(face);
-        }
-        assert_eq!(face_index(&mut Cursor::new(&file), "Second"), Some(1));
-    }
-
-    /// Cut or damaged files are passed over, never a panic.
-    #[test]
-    fn a_damaged_file_names_no_face() {
-        let file = named("Arial-BoldMT");
-        for end in 0..file.len() {
-            assert_eq!(
-                face_index(&mut Cursor::new(&file[..end]), "Arial-BoldMT"),
-                None
-            );
-        }
-        let mut huge = file.clone();
-        huge.splice(4..6, u16::MAX.to_be_bytes());
-        assert_eq!(face_index(&mut Cursor::new(&huge), "Arial-BoldMT"), None);
-        let mut far = file.clone();
-        far.splice(20..24, u32::MAX.to_be_bytes());
-        assert_eq!(face_index(&mut Cursor::new(&far), "Arial-BoldMT"), None);
-        assert_eq!(
-            face_index(&mut Cursor::new(b"ttcf\0\0\0\0\xff\xff\xff\xff"), "x"),
-            None
-        );
-    }
 
     /// Runs one frame and returns the face `font` is drawn in.
     fn frame(ctx: &egui::Context, font: &str) -> FontId {
         let mut got = None;
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            got = Some(face(ui.ctx(), font, 30.0));
+            got = Some(face_and_lines(ui.ctx(), font, 30.0).0);
         });
         out.textures_delta.clear();
         got.unwrap()

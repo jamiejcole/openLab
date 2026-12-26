@@ -46,6 +46,7 @@ use crate::client::{Doc, DocKey};
 use crate::rows::Selection;
 use crate::store::Store;
 use crate::styled::{Edited, Words};
+use crate::ui::styled_text::Draw;
 use crate::{cues, lists, strings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -970,13 +971,14 @@ fn notes_entry(
     size: egui::Vec2,
 ) -> egui::Response {
     let look = view.look;
+    let ink = ctl::ink(&look, ui.is_enabled());
     words::field(
         ui,
         view,
         chosen,
         strings::NOTES,
         words::Of::Notes,
-        None,
+        &Draw::notes(Size::Regular.font(), ink),
         |ui, edit, id, mixed| {
             let rect = ui.allocate_exact_size(size, egui::Sense::hover()).0;
             let focused = ui.memory(|m| m.has_focus(id));
@@ -991,7 +993,6 @@ fn notes_entry(
                 .desired_rows(1)
                 .frame(Frame::NONE)
                 .font(font.clone())
-                .text_color(ctl::ink(&look, ui.is_enabled()))
                 .hint_text(RichText::new(hint).font(font).color(look.faint))
                 .margin(egui::Vec2::ZERO);
             let inner = rect.shrink2(egui::vec2(8.0, 5.0));

@@ -14,6 +14,7 @@ use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::cue_list::kind_icon;
 use crate::ui::icons;
+use crate::ui::styled_text::Draw;
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
 use crate::{strings, times};
@@ -245,6 +246,12 @@ pub fn notes(
     height: f32,
     field: &str,
 ) -> egui::Response {
+    let font = egui::FontSelection::Default.resolve(ui.style());
+    let visuals = ui.visuals();
+    let ink = visuals
+        .override_text_color
+        .unwrap_or_else(|| visuals.widgets.inactive.text_color());
+    let draw = Draw::notes(font.size, ink);
     let shown = egui::ScrollArea::vertical()
         .id_salt(("notes", ui.scope_id()))
         .max_height(height)
@@ -255,7 +262,7 @@ pub fn notes(
                 chosen,
                 field,
                 super::words::Of::Notes,
-                None,
+                &draw,
                 |ui, edit, id, _| {
                     let edit = edit
                         .hint_text(strings::NOTES)

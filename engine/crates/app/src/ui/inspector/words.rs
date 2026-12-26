@@ -17,11 +17,9 @@ use super::{Chosen, Commit, Field, typed_words};
 use crate::cues;
 use crate::styled::{Edited, Words};
 use crate::ui::actions::Action;
+use crate::ui::styled_text::Draw;
 use crate::ui::window::{Do, View};
 use openlab_core::{Command, Cue, CueKind, CueProperty};
-
-/// Lays the words out to be drawn.
-type Layouter<'l> = &'l mut dyn FnMut(&Ui, &dyn TextBuffer, f32) -> Arc<Galley>;
 
 /// Whose words they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +75,7 @@ pub(super) fn field(
     chosen: Chosen<'_>,
     name: &str,
     of: Of,
-    layouter: Option<Layouter<'_>>,
+    draw: &Draw,
     add: impl FnOnce(&mut Ui, TextEdit<'_>, Id, bool) -> Response,
 ) -> Response {
     // With the edits the engine has not answered: a field gone back to at once is typed into as
@@ -105,7 +103,7 @@ pub(super) fn field(
         field,
         of.commit(),
         |ui, view, typing, id| {
-            edit(ui, view, typing, id, of, layouter, |ui, edit| {
+            edit(ui, view, typing, id, of, draw, |ui, edit| {
                 add(ui, edit, id, mixed)
             })
         },
@@ -118,7 +116,7 @@ fn edit(
     typing: &mut Edited,
     id: Id,
     of: Of,
-    layouter: Option<Layouter<'_>>,
+    draw: &Draw,
     add: impl FnOnce(&mut Ui, TextEdit<'_>) -> Response,
 ) -> Response {
     let ctx = ui.ctx().clone();
@@ -149,10 +147,17 @@ fn edit(
         state.clear_undoer();
         state.store(ui.ctx(), id);
     }
-    let mut field = TextEdit::multiline(typing).id(id);
-    if let Some(layouter) = layouter {
-        field = field.layouter(layouter);
-    }
+    // What this frame's input makes of the words is drawn at once, with their styles as the
+    // comparison has them; the next frame has them as they are.
+    let was = typing.words().clone();
+    let mut layouter = |ui: &Ui, text: &dyn TextBuffer, wrap: f32| -> Arc<Galley> {
+        if text.as_str() == was.text {
+            draw.galley(ui, &was, wrap)
+        } else {
+            draw.galley(ui, &was.retyped(text.as_str()), wrap)
+        }
+    };
+    let field = TextEdit::multiline(typing).id(id).layouter(&mut layouter);
     let mut response = add(ui, field);
     typing.settle();
     if take(typing, after) {
