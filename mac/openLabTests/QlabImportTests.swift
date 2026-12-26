@@ -388,10 +388,45 @@ final class QlabImportTests: XCTestCase {
     }
 
     /// A small workspace written by the test builder (committed, unlike the QLab-saved fixtures).
-    private func syntheticFile() -> URL {
+    private func syntheticFile(_ name: String = "outputs-and-notes") -> URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("engine/fixtures/qlab-synthetic/outputs-and-notes.qlab5")
+            .appendingPathComponent("engine/fixtures/qlab-synthetic/\(name).qlab5")
+    }
+
+    /// Issue #1010, X6: a workspace whose Start, Fade and Target cues name a list and a cart: they arrive aimed at them,
+    /// as the Target column shows, and the notes say nothing of it.
+    func testX6CuesThatNameAListAndACartArriveAimedAtThem() async throws {
+        let app = try await startApp()
+        app.pickQlabURL = { self.syntheticFile("list-targets") }
+        app.chooseQlabImport = { report, devices, displays in
+            let c = QlabImportController(report: report, devices: devices, displays: displays)
+            c.window.contentView?.layoutSubtreeIfNeeded()
+            c.createButton.performClick(nil)
+            return c.result
+        }
+        var notes: QlabNotesInfo?
+        app.showQlabNotes = { notes = $0 }
+        await app.newWorkspaceFromQlab()
+        await assertEventually { app.windows.count == 1 }
+        let wc = try XCTUnwrap(app.windows.values.first)
+        await assertEventually { wc.store.model != nil && wc.cueList.roots.count >= 3 }
+        let words = notes?.plainText.replacingOccurrences(of: "list-targets", with: "") ?? ""
+        XCTAssertFalse(words.lowercased().contains("target"), words)
+        let lists = try XCTUnwrap(wc.store.model?.cueLists)
+        XCTAssertEqual(lists.count, 3)
+        let outline = wc.cueList.outlineView
+        func cell(_ row: Int, _ column: String) throws -> CueCell {
+            let at = outline.column(withIdentifier: NSUserInterfaceItemIdentifier(column))
+            return try XCTUnwrap(outline.view(atColumn: at, row: row, makeIfNecessary: true) as? CueCell)
+        }
+        let kinds = wc.cueList.roots.map { $0.cue.raw["kind"] }
+        XCTAssertEqual(kinds[0]?["target"]?.stringValue, lists[1].id.raw)
+        XCTAssertEqual(kinds[1]?["target"]?.stringValue, lists[2].id.raw)
+        XCTAssertEqual(kinds[2]?["new_target"]?.stringValue, lists[1].id.raw)
+        XCTAssertEqual(try cell(0, "target").label.stringValue, "E")
+        XCTAssertEqual(try cell(1, "target").label.stringValue, "S")
+        for row in [0, 2] { XCTAssertTrue(try cell(row, "status").images[1].isHidden, "row \(row) is not broken") }
     }
 
     /// #838 I3, I4 and I5 through the real engine: the report, devices and displays the engine

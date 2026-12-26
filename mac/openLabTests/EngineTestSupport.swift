@@ -971,7 +971,10 @@ final class WireTap: EngineTransport {
     /// what is heard there, which the app's meters (the cue outputs themselves) do not show.
     private(set) var devicePeaks: [ModelID: [Float]] = [:]
 
-    func resetDevicePeaks() { devicePeaks = [:] }
+    /// The loudest peak each cue reported on its cue outputs since `resetDevicePeaks`.
+    private(set) var cuePeaks: [ModelID: [Float]] = [:]
+
+    func resetDevicePeaks() { (devicePeaks, cuePeaks) = ([:], [:]) }
 
     /// Where the engine put each thing fired in a doc's order of events, as its answers name it (`seq`).
     private(set) var places: [(message: ClientMessage, doc: ModelID, seq: UInt64)] = []
@@ -992,14 +995,20 @@ final class WireTap: EngineTransport {
 
     fileprivate func noteMeters(_ text: String) {
         guard let v = JSONValue.parse(text), v["type"]?.stringValue == "meters" else { return }
-        for m in v["outputs"]?.arrayValue ?? [] {
-            guard let patch = m["patch"]?.stringValue else { continue }
-            let peaks = (m["peaks"]?.arrayValue ?? []).map { Float($0.doubleValue ?? 0) }
-            var kept = devicePeaks[ModelID(patch)] ?? []
-            for (i, p) in peaks.enumerated() {
+        func louder(_ m: JSONValue, than kept: [Float]?) -> [Float] {
+            var kept = kept ?? []
+            for (i, p) in (m["peaks"]?.arrayValue ?? []).map({ Float($0.doubleValue ?? 0) }).enumerated() {
                 if i < kept.count { kept[i] = max(kept[i], p) } else { kept.append(p) }
             }
-            devicePeaks[ModelID(patch)] = kept
+            return kept
+        }
+        for m in v["outputs"]?.arrayValue ?? [] {
+            guard let patch = m["patch"]?.stringValue.map({ ModelID($0) }) else { continue }
+            devicePeaks[patch] = louder(m, than: devicePeaks[patch])
+        }
+        for m in v["cues"]?.arrayValue ?? [] {
+            guard let cue = m["cue"]?.stringValue.map({ ModelID($0) }) else { continue }
+            cuePeaks[cue] = louder(m, than: cuePeaks[cue])
         }
     }
 

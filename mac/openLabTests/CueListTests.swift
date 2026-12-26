@@ -5999,12 +5999,14 @@ extension PlayheadFlowTests {
 
     private func put(
         _ kind: NewCueKind, _ name: String, as id: ModelID, in list: ModelID, at index: Int, target: ModelID? = nil,
-        tile: Int64? = nil
+        tile: Int64? = nil, parent: ModelID? = nil
     ) async throws {
         var cue = try XCTUnwrap(kind.cueJSON(id: id, patch: nil, target: target))
         cue.set("name", .string(name))
-        if let tile { cue.set("cart_position", .object(["row": .int(1), "column": .int(tile)])) }
-        await order(.addCue(cue, list: list, parent: nil, index: index))
+        if let tile {
+            cue.set("cart_position", .object(["row": .int((tile - 1) / 15 + 1), "column": .int((tile - 1) % 15 + 1)]))
+        }
+        await order(.addCue(cue, list: list, parent: parent, index: index))
         if kind == .wait { await order(.setProperty(id, .duration(60))) }
     }
 
@@ -6257,6 +6259,669 @@ extension PlayheadFlowTests {
         try await space()
         await assertMarks([(Self.rain, "cue.state.running")])
         XCTAssertEqual(list, main)
+    }
+
+    private static let music: ModelID = "00001010-0000-4000-8000-000000000031"
+    private static let last: ModelID = "00001010-0000-4000-8000-000000000032"
+    private static let spots: ModelID = "00001010-0000-4000-8000-0000000000e2"
+
+    /// Turns Waits into sounds: a minute's tone each, at `db`.
+    private func makeSound(_ ids: ModelID..., db: Double = 0) async throws {
+        let file = engine.folder.appendingPathComponent("tone.wav")
+        if !FileManager.default.fileExists(atPath: file.path) { try writeWAV(file, seconds: 60) }
+        let fresh = try XCTUnwrap(NewCueKind.audio.cueJSON(id: "x", patch: store.model?.patches.first)?["kind"])
+        var levels = try XCTUnwrap(LevelSet(kind: fresh))
+        levels.master = db
+        for id in ids {
+            await order(.setProperty(id, .kind(levels.json(into: fresh))), .setProperty(id, .media(file.path)))
+        }
+        await assertEventually("the sound is read") { ids.allSatisfy { (self.store.problems[$0] ?? []).isEmpty } }
+        try await play(0)
+    }
+
+    /// A Fade of the sound of its target by `db`, over `seconds`.
+    private func makeFade(_ id: ModelID, db: Double, seconds: Double = 2, stops: Bool = false) async {
+        await setFade(id, master: db, outputs: [])
+        await order(
+            .setProperty(id, .duration(seconds)),
+            .setProperty(id, .kindFields(["stop_target_when_done": .bool(stops)])))
+    }
+
+    /// A click on the row of a list in the sidebar.
+    private func show(_ id: ModelID) async {
+        let side = wc.sidebar
+        let row = side.listRows.firstIndex {
+            if case .list(let i) = $0 { return side.lists[i].id == id } else { return false }
+        }
+        side.listTable.selectRowIndexes(row.map { [$0] } ?? [], byExtendingSelection: false)
+        await assertEventually { self.list == id }
+        await sync()
+    }
+
+    /// GO on a cue of the list shown, clicked first.
+    private func fire(_ id: ModelID) async throws {
+        try await standBy(id)
+        try await space()
+    }
+
+    /// Pause (Resume on a paused cue) or Panic on the cue's row in Active Cues.
+    private func pressActive(_ id: ModelID, _ button: KeyPath<ActiveCueCell, ActiveCueButton>) async throws {
+        await assertEventually("in Active Cues") { self.wc.sidebar.activeCues.contains(id) }
+        let row = try XCTUnwrap(wc.sidebar.activeCues.firstIndex(of: id))
+        let cell = wc.sidebar.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true)
+        try XCTUnwrap(cell as? ActiveCueCell)[keyPath: button].performClick(nil)
+        await sync()
+        try await play(0.1)
+    }
+
+    /// Presses the start button of a tile of the cart shown.
+    private func pressTile(_ column: Int) async throws {
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let tile = try XCTUnwrap(wc.cueList.cartGrid.tile(at: CartPosition(row: 1, column: column)))
+        XCTAssertTrue(tile.startButton.accessibilityPerformPress())
+        await sync()
+        try await play(0.1)
+    }
+
+    private func pressKey(_ chars: String, code: UInt16) async throws {
+        XCTAssertNil(app.handleKeyDown(try key(chars, code: code)), "\(chars) is taken")
+        await sync()
+        try await play(0.1)
+    }
+
+    /// The states the rows of the list shown read; nil for idle.
+    private func assertRows(_ wanted: [(id: ModelID, key: String?)], line: UInt = #line) async {
+        for (id, key) in wanted {
+            await assertEventually("\(id): \(key ?? "idle")", line: line) { self.status(id, 1) == key.map { loc($0) } }
+        }
+    }
+
+    /// How loud a cue is on its first output over three tenths of a second, by its meter; 0 while it is silent.
+    private func loud(_ id: ModelID) async throws -> Double {
+        _ = try await heardOnDevice()
+        return Double(wire.cuePeaks[id]?.first ?? 0)
+    }
+
+    /// Each cue sounds `db` from the file's own level.
+    private func assertSounds(_ wanted: [(id: ModelID, db: Double)], line: UInt = #line) async throws {
+        _ = try await heardOnDevice()
+        for (id, db) in wanted {
+            let level = 3000.0 / 32768 * pow(10, db / 20)
+            XCTAssertEqual(
+                Double(wire.cuePeaks[id]?.first ?? 0), level, accuracy: level * 0.08, "\(id) at \(db) dB", line: line)
+        }
+    }
+
+    /// The rows of the Logs page that hold `words`.
+    private func logged(_ words: String) async -> Int {
+        let status = wc.statusWindow
+        await status.present(.logs).value
+        defer { status.window?.close() }
+        return status.logs.visible.filter { $0.message.contains(words) }.count
+    }
+
+    private func assertLogged(_ words: String, _ count: Int, line: UInt = #line) async {
+        await sync()
+        let found = await logged(words)
+        XCTAssertEqual(found, count, words, line: line)
+    }
+
+    private func isWarned(_ cue: ModelID) -> Bool { WarningRows.make(store: store).contains { $0.cue == cue } }
+
+    /// S3, S4, S12: a Start follows a sequence in the list; a cue paused there stays paused; past the last
+    /// cue a Start plays nothing, its continue still runs, the log says why, and nothing is broken.
+    func testS3S4S12ASequenceAPausedCueAndNothingStandingBy() async throws {
+        try await showWithEffects([(.start, "Storm"), (.start, "More"), (.start, "Again")])
+        await order(
+            .setProperty(Self.rain, .continueMode("auto_continue")),
+            .setProperty(Self.act(2), .continueMode("auto_continue")))
+        try await makeSound(Self.rain, Self.thunder)
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, "cue.state.running"), (Self.wind, nil)])
+        try await assertSounds([(Self.rain, 0), (Self.thunder, 0)])
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.wind, "past the sequence")
+        try await pressActive(Self.rain, \.pauseButton)
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.paused"), (Self.wind, "cue.state.running")])
+        await assertEventually("past the end") { self.store.engineHeads[Self.effects] == nil }
+        try await space()
+        await assertEventually("the Start's continue") { self.running(Self.after) }
+        await assertMarks([(Self.rain, "cue.state.paused")])
+        await assertLogged("nothing stands by in cue list \"Effects\"", 1)
+        await assertRows([(Self.act(2), nil)])
+        XCTAssertFalse(isWarned(Self.act(2)))
+    }
+
+    /// S5: double-GO protection guards the hand on GO: two Starts on one GO both act, and one fired by its
+    /// hotkey does not hold up a GO by hand right after it.
+    func testS5TwoStartsOnOneGoAndAGoByHandRightAfterAStart() async throws {
+        try await showWithEffects([(.start, "Storm"), (.start, "More"), (.start, "By key")])
+        try await put(.wait, "Hail", as: Self.last, in: Self.effects, at: 3)
+        await order(
+            .setProperty(Self.act(0), .continueMode("auto_continue")),
+            .setProperty(Self.act(2), .triggers(hotkey: KeyChord("j").hotkeyJSON, enabled: true)),
+            .setWorkspaceNumber("min_go_interval", 1))
+        await assertEventually { self.store.model?.settings["min_go_interval"]?.doubleValue == 1 }
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, "cue.state.running"), (Self.wind, nil)])
+        try await play(1.5)
+        await show(Self.effects)
+        XCTAssertNil(app.handleKeyDown(try key("j", code: 38)))
+        try await space()
+        await assertMarks([(Self.wind, "cue.state.running"), (Self.last, "cue.state.running")])
+    }
+
+    /// S6: a second trigger of the list that stops acts in place of the second GO; a disarmed list does not
+    /// start and the log says so.
+    func testS6TheListsSecondTriggerAndArmedState() async throws {
+        try await showWithEffects([(.start, "Storm"), (.start, "More"), (.start, "Off")])
+        await order(.setCueListProperty(Self.effects, .secondTrigger("stop")))
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running")])
+        try await space()
+        await assertMarks([(Self.rain, nil), (Self.thunder, nil)])
+        await order(.setCueListProperty(Self.effects, .armed(false)))
+        try await space()
+        await assertMarks([(Self.rain, nil), (Self.thunder, nil)])
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.thunder)
+        await assertLogged("is disarmed; it does not start", 1)
+    }
+
+    /// S7: a Start aimed at its own list starts the cue after it, at once or when its pre-wait is over.
+    func testS7AStartAimedAtItsOwnList() async throws {
+        try await showWithEffects([(.start, "Own"), (.start, "Late")])
+        try await put(.wait, "Last", as: Self.last, in: list, at: 3)
+        for act in [Self.act(0), Self.act(1)] { await order(.setProperty(act, .target(list))) }
+        await order(.setProperty(Self.act(1), .preWait(1)))
+        try await space()
+        await assertRows([(Self.act(1), "cue.state.preWaiting"), (Self.after, nil)])
+        XCTAssertEqual(store.engineHeads[list], Self.after)
+        try await play(1)
+        await assertRows([(Self.after, "cue.state.running"), (Self.last, nil)])
+        XCTAssertEqual(store.engineHeads[list], Self.last)
+    }
+
+    /// S8, S9: two lists that start each other: with no waits the rounds are cut and the log says so, with
+    /// waits they go on. Either way the app answers, a sound of a third list has no gap, Panic ends it all, and
+    /// a GO works after Reset All.
+    func testS8S9TwoListsThatStartEachOther() async throws {
+        try await showWithEffects([(.goto, "Back"), (.start, "Over")])
+        let (main, third) = (list, Self.spots)
+        await order(.addCueList(id: third, name: "Third", index: 2))
+        try await put(.wait, "Bed", as: Self.music, in: third, at: 0)
+        try await makeSound(Self.music)
+        func act(_ id: ModelID, _ kind: NewCueKind, _ target: ModelID) async throws {
+            let aimed = try XCTUnwrap(kind.cueJSON(id: id, patch: nil, target: target)?["kind"])
+            await order(.setProperty(id, .kind(aimed)))
+        }
+        try await act(Self.act(0), .goto, Self.rain)
+        try await act(Self.rain, .goto, Self.act(0))
+        try await act(Self.thunder, .start, main)
+        for id in [Self.act(0), Self.rain] { await order(.setProperty(id, .continueMode("auto_continue"))) }
+        for wait in [0.0, 0.5] {
+            for id in [Self.act(1), Self.thunder] { await order(.setProperty(id, .preWait(wait))) }
+            await show(third)
+            try await fire(Self.music)
+            await show(main)
+            try await fire(Self.act(0))
+            func laps() async -> Int { await logged("GO on cue list \"Effects\"") }
+            let before = await laps()
+            for _ in 0..<10 {
+                wire.resetDevicePeaks()
+                try await play(0.3)
+                XCTAssertGreaterThan(wire.cuePeaks[Self.music]?.first ?? 0, 0.08, "no gap")
+            }
+            if wait == 0 {
+                let cut = await logged("Check whether cues start each other")
+                XCTAssertGreaterThan(cut, 0)
+            } else {
+                let gone = await laps() - before
+                XCTAssertTrue((2...4).contains(gone), "a lap a second: \(gone)")
+            }
+            _ = app.handleKeyDown(try key("\u{1B}", code: 53))
+            await sync()
+            try await play(12)
+            let ended = await laps()
+            try await play(2)
+            let later = await laps()
+            XCTAssertEqual(later, ended, "nothing starts after the panic")
+            await assertEventually("nothing plays") { !self.store.cueStates.values.contains { $0.state.isActive } }
+            _ = await app.perform(.resetAll).value
+            try await fire(Self.after)
+            await assertRows([(Self.after, "cue.state.running")])
+            _ = await app.perform(.stopAll).value
+            await assertRows([(Self.after, nil)])
+        }
+    }
+
+    /// S10: with more tiles than can be loaded, a Start aimed at the cart loads as many as it may, starts none,
+    /// leaves the one that plays playing, and the log says how many are left.
+    func testS10AStartOfACartWithMoreTilesThanItMayLoad() async throws {
+        try await showWithEffects([(.start, "Ready")])
+        await order(.addCart(id: Self.spots, name: "Spots", index: 2, grid: CartGrid(rows: 15, columns: 15)))
+        let tiles = (100..<171).map { ModelID("00001010-0000-4000-8000-000000000\($0)") }
+        for (index, tile) in tiles.enumerated() {
+            try await put(.wait, "Tile", as: tile, in: Self.spots, at: index, tile: Int64(index + 1))
+        }
+        await order(.setProperty(Self.act(0), .target(Self.spots)))
+        let main = list
+        await show(Self.spots)
+        try await pressTile(2)
+        await show(main)
+        try await fire(Self.act(0))
+        await assertLogged("6 of its cues were not loaded", 1)
+        func count(_ state: WireCueState) -> Int { tiles.filter { store.cueStates[$0]?.state == state }.count }
+        await assertEventually { count(.loaded) == 64 && count(.running) == 1 }
+        await show(Self.spots)
+        for (tile, key) in [(tiles[0], "spoken.state.loaded"), (tiles[1], "spoken.state.running")] {
+            let node = try XCTUnwrap(wc.cueList.node(tile))
+            XCTAssertTrue(wc.cueList.spokenRow(node, asTile: true).contains(loc(key)), key)
+        }
+    }
+
+    /// S11, P6, P7: a Start on a tile and one in a timeline Group are each one GO on the list; a Load of the cart loads
+    /// its idle tile, and a GoTo aimed at the cart leaves GO where it is.
+    func testS11P6P7AStartOnATileAndInAGroupAndTheCartAsATarget() async throws {
+        try await showWithEffects([(.group, "Both"), (.load, "Tiles"), (.goto, "Cart")])
+        let main = list
+        await order(.addCart(id: Self.spots, name: "Spots", index: 2, grid: CartGrid(rows: 4, columns: 4)))
+        try await put(.start, "Tile", as: Self.music, in: Self.spots, at: 0, target: Self.effects, tile: 1)
+        try await put(.wait, "Bell", as: Self.last, in: Self.spots, at: 1, tile: 2)
+        await order(
+            .setProperty(Self.act(0), .groupMode(type: "timeline", loop: false, shuffle: false)),
+            .setProperty(Self.act(1), .target(Self.spots)), .setProperty(Self.act(2), .target(Self.spots)))
+        try await put(.start, "Inside", as: Self.act(5), in: main, at: 0, target: Self.effects, parent: Self.act(0))
+        await show(Self.spots)
+        try await pressTile(1)
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, nil)])
+        await show(main)
+        try await fire(Self.act(0))
+        await assertMarks([(Self.thunder, "cue.state.running"), (Self.wind, nil)])
+        try await fire(Self.act(1))
+        await assertEventually { self.store.cueStates[Self.last]?.state == .loaded }
+        try await fire(Self.act(2))
+        XCTAssertNil(wc.masthead.goList, "GO stays on Main")
+        XCTAssertEqual(store.engineHeads[main], Self.after)
+        await assertMarks([(Self.wind, nil)])
+        XCTAssertEqual(list, main)
+        await show(Self.spots)
+        let bell = try XCTUnwrap(wc.cueList.node(Self.last))
+        XCTAssertTrue(wc.cueList.spokenRow(bell, asTile: true).contains(loc("spoken.state.loaded")))
+    }
+
+    /// P1, P2: a Stop aimed at the list makes idle at once all that runs there, a paused cue and a Group in its
+    /// pre-wait too, and none of it goes on later. A loaded cue, a cue the list started in Main and the playhead stay.
+    func testP1P2AStopOfAListWithCuesInEveryState() async throws {
+        try await showWithEffects([(.stop, "Quiet")])
+        let main = list
+        let (storm, band) = (Self.act(6), Self.act(7))
+        try await put(.wait, "Music", as: Self.music, in: main, at: 2)
+        try await put(.group, "Storm", as: storm, in: Self.effects, at: 2)
+        try await put(.wait, "Drops", as: Self.act(8), in: Self.effects, at: 0, parent: storm)
+        try await put(.start, "Band", as: band, in: Self.effects, at: 4, target: Self.music)
+        try await put(.wait, "Last", as: Self.last, in: Self.effects, at: 5)
+        await order(
+            .setProperty(storm, .groupMode(type: "timeline", loop: false, shuffle: false)),
+            .setProperty(storm, .preWait(2)), .setProperty(storm, .continueMode("auto_continue")),
+            .setProperty(Self.rain, .continueMode("auto_follow")))
+        try await makeSound(Self.music, Self.rain, Self.thunder)
+        await show(Self.effects)
+        for cue in [Self.rain, Self.thunder, storm, band] { try await fire(cue) }
+        try await pressActive(Self.thunder, \.pauseButton)
+        click(Self.wind)
+        _ = await app.perform(.loadSelected).value
+        try await standBy(Self.last)
+        await show(main)
+        await assertMarks([
+            (Self.rain, "cue.state.running"), (Self.thunder, "cue.state.paused"), (storm, "cue.state.preWaiting"),
+            (Self.wind, "cue.state.loaded"),
+        ])
+        await assertRows([(Self.music, "cue.state.running")])
+        try await fire(Self.act(0))
+        for _ in 0..<2 {
+            await assertMarks([
+                (Self.rain, nil), (Self.thunder, nil), (storm, nil), (Self.wind, "cue.state.loaded"), (Self.last, nil),
+            ])
+            try await assertSounds([(Self.music, 0)])
+            try await play(3)
+        }
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.last)
+    }
+
+    /// P3, D5: a Stop aimed at its own list stops the rest of it and not itself, so the cue after it starts; so does
+    /// a Fade that stops its own list as it ends.
+    func testP3D5AStopAndAFadeAimedAtTheirOwnList() async throws {
+        try await showWithEffects([(.stop, "Clear"), (.fade, "Down")])
+        let (main, stop, fade) = (list, Self.act(0), Self.act(1))
+        try await put(.wait, "Music", as: Self.music, in: main, at: 0)
+        try await put(.wait, "Song", as: Self.last, in: main, at: 1)
+        try await makeSound(Self.music, Self.last)
+        await makeFade(fade, db: -60, stops: true)
+        await order(
+            .setProperty(stop, .target(main)), .setProperty(fade, .target(main)),
+            .setProperty(stop, .continueMode("auto_continue")), .setProperty(fade, .continueMode("auto_follow")))
+        try await put(.wait, "Then", as: Self.act(5), in: main, at: 3)
+        try await fire(Self.music)
+        try await fire(Self.last)
+        await assertRows([(Self.music, "cue.state.running"), (Self.last, "cue.state.running")])
+        try await fire(stop)
+        await assertRows([(Self.music, nil), (Self.last, nil), (Self.act(5), "cue.state.running")])
+
+        try await fire(Self.music)
+        try await fire(fade)
+        try await play(1)
+        await assertRows([(Self.music, "cue.state.running"), (Self.after, nil)])
+        try await play(1)
+        await assertRows([(Self.music, nil), (Self.act(5), nil), (Self.after, "cue.state.running")])
+    }
+
+    /// P4: a Pause aimed at the list holds a looping sound and a cue in its pre-wait, whose times stand, while Main's
+    /// plays on; Resume All goes on from there.
+    func testP4TheTimesOfAPausedListStandAndGoOn() async throws {
+        try await showWithEffects([(.pause, "Hold")])
+        let main = list
+        try await put(.wait, "Music", as: Self.music, in: main, at: 0)
+        try await makeSound(Self.music, Self.rain, Self.thunder)
+        await order(
+            .setProperty(Self.rain, .kindFields(["last_slice_play_count": SlicePlay.endless.json])),
+            .setProperty(Self.thunder, .preWait(4)))
+        await show(Self.effects)
+        try await fire(Self.rain)
+        try await fire(Self.thunder)
+        await show(main)
+        try await fire(Self.music)
+        try await play(1)
+        try await fire(Self.act(0))
+        await assertMarks([(Self.rain, "cue.state.paused"), (Self.thunder, "cue.state.paused")])
+        await show(Self.effects)
+        func times() -> [String?] { [cellText(Self.rain, "duration"), cellText(Self.thunder, "preWait")] }
+        let stood = times()
+        try await play(3)
+        await sync()
+        XCTAssertEqual(times(), stood)
+        try await assertSounds([(Self.music, 0)])
+        let held = try await loud(Self.rain)
+        XCTAssertEqual(held, 0)
+        try await pressKey("]", code: 30)
+        await assertRows([(Self.rain, "cue.state.running"), (Self.thunder, "cue.state.preWaiting")])
+        try await assertSounds([(Self.rain, 0)])
+        await assertEventually { times()[0] != stood[0] && times()[1] != stood[1] }
+        try await play(3)
+        await assertRows([(Self.thunder, "cue.state.running")])
+    }
+
+    /// P5: a Reset aimed at the list makes all of it idle and unloaded, in its first colour, and each cue starts again
+    /// at its saved level and target; the playhead stays.
+    func testP5AResetOfAListPutsItsCuesBack() async throws {
+        try await showWithEffects([(.fade, "Down"), (.target, "Turn"), (.reset, "Fresh")])
+        let main = list
+        try await put(.wait, "Other", as: Self.act(5), in: main, at: 4)
+        try await put(.wait, "Last", as: Self.last, in: Self.effects, at: 3)
+        let aim = try XCTUnwrap(NewCueKind.start.cueJSON(id: "x", patch: nil, target: Self.after)?["kind"])
+        await order(
+            .setNumber(Self.act(5), "55"), .setProperty(Self.thunder, .kind(aim)),
+            .setProperty(Self.act(1), .target(Self.thunder)),
+            .setProperty(Self.act(1), .kindFields(["new_target": .string(Self.act(5).raw)])),
+            .setProperty(Self.rain, .color("red")), .setProperty(Self.rain, .secondColor("green")))
+        try await makeSound(Self.rain)
+        await makeFade(Self.act(0), db: -20)
+        func tint() -> NSColor? {
+            let outline = wc.cueList.outlineView
+            guard let node = wc.cueList.node(Self.rain) else { return nil }
+            return (outline.rowView(atRow: outline.row(forItem: node), makeIfNecessary: true) as? CueRowView)?.tint
+        }
+        await show(Self.effects)
+        try await fire(Self.rain)
+        await assertEventually("its second colour") { tint() == CueKindStyle.colours["green"]?.tint }
+        click(Self.wind)
+        _ = await app.perform(.loadSelected).value
+        try await standBy(Self.last)
+        await show(main)
+        try await fire(Self.act(0))
+        try await fire(Self.act(1))
+        try await play(2)
+        try await assertSounds([(Self.rain, -20)])
+        await assertMarks([(Self.wind, "cue.state.loaded")])
+        try await fire(Self.act(2))
+        await assertMarks([(Self.rain, nil), (Self.wind, nil)])
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.last)
+        await show(Self.effects)
+        await assertEventually("its first colour") { tint() == CueKindStyle.colours["red"]?.tint }
+        try await fire(Self.rain)
+        try await assertSounds([(Self.rain, 0)])
+        try await fire(Self.thunder)
+        await show(main)
+        await assertRows([(Self.after, "cue.state.running"), (Self.act(5), nil)])
+    }
+
+    /// P6: GO on the list plays the cue a Load aimed at the list put at five seconds, from there.
+    func testP6GoOnTheListPlaysTheLoadedCueFromItsPoint() async throws {
+        try await showWithEffects([(.load, "Ready")])
+        try await makeSound(Self.rain)
+        await order(.setProperty(Self.act(0), .loadToTime(5)))
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.loaded"), (Self.thunder, nil)])
+        await show(Self.effects)
+        try await space()
+        await assertRows([(Self.rain, "cue.state.running")])
+        await assertEventually { (5.0..<6.0).contains(self.store.progress[Self.rain]?.position ?? 0) }
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.thunder)
+    }
+
+    /// P8: disarmed by a Disarm, the list does nothing for its own hotkey or a Start, which the log says, while GO on it by
+    /// hand works and what plays there plays on; armed again, its hotkey does.
+    func testP8ADisarmedListsHotkeyAStartAndAGoByHand() async throws {
+        try await showWithEffects([(.disarm, "Safe"), (.start, "Next"), (.arm, "Live")])
+        let main = list
+        await order(
+            .setCueListProperty(Self.effects, .triggers(hotkey: KeyChord("j").hotkeyJSON, enabled: true)))
+        await show(Self.effects)
+        try await space()
+        await show(main)
+        try await fire(Self.act(0))
+        try await space()
+        try await pressKey("j", code: 38)
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, nil)])
+        await assertLogged("is disarmed; it does not start", 2)
+        await show(Self.effects)
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, "cue.state.running")])
+        await show(main)
+        try await fire(Self.act(2))
+        try await pressKey("j", code: 38)
+        await assertMarks([(Self.wind, "cue.state.running")])
+    }
+
+    /// Rain at 0 dB and, in the Group Storm, Drops at -6 dB play in Effects, whose playhead is on Wind, and Music
+    /// plays in Main.
+    private func soundsToFade() async throws -> (main: ModelID, drops: ModelID) {
+        let (main, drops) = (list, Self.act(8))
+        try await put(.wait, "Music", as: Self.music, in: main, at: 0)
+        await order(.removeCue(Self.thunder))
+        try await put(.group, "Storm", as: Self.thunder, in: Self.effects, at: 1)
+        try await put(.wait, "Drops", as: drops, in: Self.effects, at: 0, parent: Self.thunder)
+        await order(.setProperty(Self.thunder, .groupMode(type: "timeline", loop: false, shuffle: false)))
+        try await makeSound(Self.music, Self.rain, Self.wind)
+        try await makeSound(drops, db: -6)
+        try await fire(Self.music)
+        await show(Self.effects)
+        try await fire(Self.rain)
+        try await fire(Self.thunder)
+        await show(main)
+        return (main, drops)
+    }
+
+    /// D1, D2: a Fade of the list moves each sound playing there by its dB, one in a Group too; Main's sound and one
+    /// that starts in the list meanwhile keep their level.
+    func testD1D2AFadeOfAListIsRelativeAndSparesWhatStartsLater() async throws {
+        try await showWithEffects([(.fade, "Down")])
+        let (_, drops) = try await soundsToFade()
+        await makeFade(Self.act(0), db: -20)
+        try await fire(Self.act(0))
+        try await play(0.8)
+        for id in [Self.rain, drops] { await assertEventually { self.store.cueStates[id]?.state == .fading } }
+        await show(Self.effects)
+        try await space()
+        try await play(1.5)
+        try await assertSounds([(Self.rain, -20), (drops, -26), (Self.wind, 0), (Self.music, 0)])
+        for id in [Self.rain, drops, Self.wind] { XCTAssertEqual(store.cueStates[id]?.state, .running) }
+        await assertRows([(Self.rain, "cue.state.running"), (Self.wind, "cue.state.running")])
+    }
+
+    /// D3, D4: a Fade that stops the list as it ends stops a paused cue and one started meanwhile too, which plays at
+    /// its own level till then; the cue after the Fade starts then, and Main's plays on.
+    func testD3D4AFadeThatStopsTheListTakesPausedAndLaterCues() async throws {
+        try await showWithEffects([(.fade, "Down")])
+        let (main, _) = try await soundsToFade()
+        await makeFade(Self.act(0), db: -120, stops: true)
+        await order(.setProperty(Self.act(0), .continueMode("auto_follow")))
+        try await pressActive(Self.rain, \.pauseButton)
+        try await fire(Self.act(0))
+        try await play(0.6)
+        await show(Self.effects)
+        try await space()
+        try await assertSounds([(Self.wind, 0)])
+        await assertRows([
+            (Self.rain, "cue.state.paused"), (Self.thunder, "cue.state.running"), (Self.wind, "cue.state.running"),
+        ])
+        await show(main)
+        await assertRows([(Self.after, nil)])
+        try await play(1)
+        await assertMarks([(Self.rain, nil), (Self.thunder, nil), (Self.wind, nil)])
+        await assertRows([(Self.after, "cue.state.running"), (Self.music, "cue.state.running")])
+    }
+
+    /// D6: paused, the Fade holds the levels and goes on from them; stopped, they stay and nothing stops; Revert puts
+    /// them back.
+    func testD6AFadeOfAListPausedStoppedAndReverted() async throws {
+        try await showWithEffects([(.fade, "Down")])
+        let (_, drops) = try await soundsToFade()
+        let fade = Self.act(0)
+        await makeFade(fade, db: -20, stops: true)
+        try await fire(fade)
+        try await play(0.7)
+        try await pressActive(fade, \.pauseButton)
+        let held = try await loud(Self.rain)
+        XCTAssertTrue((0.012...0.08).contains(held), "part of the way: \(held)")
+        try await play(3)
+        let after = try await loud(Self.rain)
+        XCTAssertEqual(after, held, accuracy: 0.001, "it holds")
+        try await pressActive(fade, \.pauseButton)
+        try await play(0.3)
+        try await pressActive(fade, \.panicButton)
+        let stopped = try await loud(Self.rain)
+        XCTAssertLessThan(stopped, held, "it went on")
+        try await play(3)
+        let still = try await loud(Self.rain)
+        XCTAssertEqual(still, stopped, accuracy: 0.001)
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, "cue.state.running")])
+        wc.cueList.select([fade])
+        await chooseRevert(listDelegate, fade)
+        try await play(0.5)
+        try await assertSounds([(Self.rain, 0), (drops, -6)])
+    }
+
+    /// D7: with nothing playing in the list, a Fade of it runs its time, is in no warning, and the cue after it starts.
+    func testD7AFadeOfAnIdleListRunsItsTime() async throws {
+        try await showWithEffects([(.fade, "Down")])
+        await makeFade(Self.act(0), db: -20)
+        await order(.setProperty(Self.act(0), .continueMode("auto_follow")))
+        try await space()
+        try await play(1)
+        await assertRows([(Self.act(0), "cue.state.running"), (Self.after, nil)])
+        try await play(1.5)
+        await assertRows([(Self.act(0), nil), (Self.after, "cue.state.running")])
+        await assertMarks([(Self.rain, nil)])
+        XCTAssertFalse(isWarned(Self.act(0)))
+    }
+
+    /// X2: copied and pasted in its show, a Start keeps the list; in another show it has no target and is broken, though a
+    /// list there has that number.
+    func testX2ACueAimedAtAListCopiedAndPasted() async throws {
+        try await showWithEffects([(.start, "Storm")])
+        let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-\(UUID().uuidString)"))
+        addTeardownBlock { @MainActor in board.releaseGlobally() }
+        func pasted() async throws -> ModelID {
+            wc.editor.pasteboard = board
+            let before = Set(wc.cueList.roots.map(\.id))
+            await wc.editor.paste()
+            await assertEventually("the copy") { self.wc.cueList.roots.count == before.count + 1 }
+            return try XCTUnwrap(wc.cueList.roots.map(\.id).first { !before.contains($0) })
+        }
+        wc.editor.pasteboard = board
+        let copied = await wc.editor.copySelection()
+        XCTAssertTrue(copied)
+        let here = try await pasted()
+        await assertEventually { self.targetWords(here) == "E" && self.status(here, 1) == nil }
+
+        let first = doc
+        await app.newWorkspace()
+        await assertEventually { self.app.windows.count == 2 }
+        doc = try XCTUnwrap(app.windows.keys.first { $0 != first })
+        await assertEventually { self.store.model != nil && self.wc.cueList.listID != nil }
+        await order(
+            .addCueList(id: Self.spots, name: "Effects", index: 1), .setCueListNumber(id: Self.spots, number: "E"))
+        let there = try await pasted()
+        await assertEventually { self.targetWords(there) == "?" && self.status(there, 1) == loc("cue.state.broken") }
+        XCTAssertNil(store.model?.cue(there)?.raw["kind"]?["target"]?.stringValue)
+    }
+
+    /// X3: each kind of cue that can be aimed at a list and at a cart, saved, closed and opened: aimed as before, with
+    /// nothing to warn of.
+    func testX3EveryPairSavedClosedAndOpened() async throws {
+        let kinds: [NewCueKind] = [.start, .stop, .pause, .load, .reset, .goto, .arm, .disarm, .fade]
+        try await showWithEffects(kinds.map { ($0, $0.rawValue) })
+        let main = list
+        await order(
+            .addCart(id: Self.spots, name: "Spots", index: 2, grid: CartGrid(rows: 4, columns: 4)),
+            .setCueListNumber(id: Self.spots, number: "S"))
+        var wanted = kinds.indices.map { (Self.act($0), "E") }
+        for (index, kind) in kinds.enumerated() {
+            let id = ModelID("00001010-0000-4000-8000-00000000020\(index)")
+            try await put(kind, "\(kind.rawValue) tiles", as: id, in: main, at: index, target: Self.spots)
+            wanted.append((id, "S"))
+        }
+        for fade in [Self.act(8), wanted[17].0] { await setFade(fade, master: -20, outputs: []) }
+        let url = engine.folder.appendingPathComponent("Pairs.openlab")
+        app.pickSaveURL = { _, _ in SaveTarget(url: url) }
+        let saved = await app.saveWorkspace(store)
+        XCTAssertTrue(saved)
+        await assertEventually("nothing is unsaved") { self.store.document?.dirty == false }
+        app.alerts = ScriptedAlerts()
+        let before = store.model?.cueLists.map { $0.cues.map(\.raw) }
+        let closed = await app.closeWorkspace(doc)
+        XCTAssertTrue(closed)
+        await assertEventually { self.app.windows.isEmpty }
+        await app.openWorkspace(url: url)
+        await assertEventually { self.app.windows.count == 1 }
+        doc = try XCTUnwrap(app.windows.keys.first)
+        await assertEventually { self.store.model != nil && self.wc.cueList.listID == main }
+        XCTAssertEqual(store.model?.cueLists.map { $0.cues.map(\.raw) }, before)
+        for (cue, number) in wanted {
+            await assertEventually("\(cue)") { self.targetWords(cue) == number && self.status(cue, 1) == nil }
+            XCTAssertFalse(isWarned(cue), "\(cue)")
+        }
+    }
+
+    /// X4: a Target cue run makes a Start a GO on the list while its cell still shows its saved target; reset, the Start
+    /// starts that one again.
+    func testX4ATargetCueAimsAStartAtTheListUntilItIsReset() async throws {
+        try await showWithEffects([(.target, "Turn"), (.start, "Storm"), (.reset, "Fresh")])
+        let (turn, storm, fresh) = (Self.act(0), Self.act(1), Self.act(2))
+        await order(
+            .setNumber(Self.after, "44"), .setProperty(storm, .target(Self.after)), .setProperty(turn, .target(storm)),
+            .setProperty(turn, .kindFields(["new_target": .string(Self.effects.raw)])),
+            .setProperty(fresh, .target(storm)))
+        await assertEventually { self.status(turn, 1) == nil && self.targetWords(storm) == "44" }
+        try await space()
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, nil)])
+        await assertRows([(Self.after, nil)])
+        XCTAssertEqual(targetWords(storm), "44")
+        try await space()
+        try await fire(storm)
+        await assertRows([(Self.after, "cue.state.running")])
+        await assertMarks([(Self.thunder, nil)])
     }
 }
 
