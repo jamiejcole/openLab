@@ -2392,6 +2392,8 @@
 "desktop.blackOut.failed" = "Desktop not turned black: %@.";
 "desktop.restore.lost" = "Desktop still black, since its picture is gone: %@.";
 "desktop.restore.failed" = "Desktop picture not put back: %@.";
+"desktop.restore.noneBlack" = "No desktop shown now is black. To put back another Space's, go to that Space and choose this again.";
+"desktop.restore.noNote" = "Desktop black with no picture noted for it, so choose one in the system's settings: %@.";
 "desktop.restore.away" = "The displays whose desktop pictures are to be put back are not connected.";
 "cue.auditioning" = "Auditioning";
 "cue.audition.preWaiting" = "Auditioning, pre-waiting";

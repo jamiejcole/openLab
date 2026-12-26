@@ -14,6 +14,11 @@ import XCTest
 /// the window, and shots draw the window's view tree offscreen. Nothing here is in the app target.
 @MainActor
 final class ScenarioRunner {
+    nonisolated static let desktopTools = [
+        "black_out_desktops", "restore_desktops", "desktop_by_hand_and_one_lost", "desktop_other_space",
+        "desktop_black_with_no_note",
+    ]
+
     struct Failure: Error, CustomStringConvertible {
         let description: String
         init(_ text: String) { description = text }
@@ -67,7 +72,8 @@ final class ScenarioRunner {
         /// `{"tool": "load_to_time"}`: Tools > Load to Time, which cycles the bar open, to its field, closed.
         /// `{"tool": "find"}`: Edit > Find, the find bar open and its field focused.
         /// `{"tool": "always_audition"}`: Tools > Always Audition, on or off again.
-        /// `{"tool": "black_out_desktops"}`: Tools > Turn Desktops Black, on a stand-in for this Mac's.
+        /// `{"tool": "black_out_desktops"}`: Tools > Turn Desktops Black, on a stand-in for this Mac's; the others
+        /// of `desktopTools` put back, or change what the stand-in shows.
         case tool(String)
         /// `{"list": "Main"}`: the sidebar's Lists row of that name chosen, as a click on it (its label takes
         /// a scripted press without passing it on).
@@ -457,9 +463,9 @@ final class ScenarioRunner {
             return .menuCommand(name)
         case "tool":
             let name = try string("tool")
-            guard ["load_to_time", "find", "always_audition", "black_out_desktops"].contains(name) else {
-                throw Failure(
-                    "unknown tool \"\(name)\"; known: load_to_time, find, always_audition, black_out_desktops")
+            let known = ["load_to_time", "find", "always_audition"] + ScenarioRunner.desktopTools
+            guard known.contains(name) else {
+                throw Failure("unknown tool \"\(name)\"; known: \(known.joined(separator: ", "))")
             }
             return .tool(name)
         case "list": return .list(try string("list"))
@@ -700,6 +706,7 @@ final class ScenarioRunner {
     private var rig: Rig!
     private var wc: WorkspaceWindowController!
     private var app: AppController!
+    private let desktops = DesktopStandIn(DesktopStandIn.two)
     /// The settings window while a step has focused it (the steps then act on it).
     private var focused: NSWindow?
     private var window: NSWindow {
@@ -1004,6 +1011,29 @@ final class ScenarioRunner {
         return scenario.show
     }
 
+    /// Tools > Turn Desktops Black and Put Desktop Pictures Back, and what happens to the desktops between them.
+    private func useDesktops(_ name: String) async throws {
+        note("tool \(name) (the stand-in's desktops)")
+        switch name {
+        case "black_out_desktops", "restore_desktops":
+            let black = name == "black_out_desktops"
+            let action =
+                black
+                ? #selector(AppDelegate.blackOutDesktops(_:)) : #selector(AppDelegate.restoreDesktops(_:))
+            guard await app.chooseDesktops(action) else { throw Failure("the item is off") }
+        case "desktop_by_hand_and_one_lost":
+            desktops.gone = Set([DesktopStandIn.two[1].picture?.path].compactMap { $0 })
+            desktops.connected[0] = DesktopStandIn.display("D1", "Main", "/Pictures/chosen.png")
+        case "desktop_other_space":
+            desktops.go(toSpace: 2, BlackBackstopTests.secondSpace)
+        default:
+            // Space 1 again, with a display there that is black and has no note.
+            desktops.go(toSpace: 1)
+            desktops.connected.append(
+                DesktopDisplay(id: "D3", name: "Side", picture: desktops.connected[0].picture))
+        }
+    }
+
     /// The app's own key handling and transport, for this window only: the controller the app makes
     /// for each workspace window, wired as `AppController` wires it, with no session of its own (Esc's
     /// panic goes to the engine here, as the app's session sends it).
@@ -1022,7 +1052,7 @@ final class ScenarioRunner {
         app.isRecordingKey = { [unowned self] in self.window.firstResponder is HotkeyRecorder }
         app.beep = { [unowned self] in self.note("  the app beeped") }
         if let folder = engine?.folder {
-            app.desktop = DesktopStandIn(DesktopStandIn.two).blackout(in: folder, defaults: nil)
+            app.desktop = desktops.blackout(in: folder, defaults: nil)
         }
         self.app = app
         wc.onGo = { app.go(store) }
@@ -1221,9 +1251,8 @@ final class ScenarioRunner {
             } else if name == "always_audition" {
                 _ = await wc.store.setAlwaysAudition(!wc.store.alwaysAudition).value
                 note("tool always_audition: \(wc.store.alwaysAudition ? "on" : "off")")
-            } else if name == "black_out_desktops" {
-                await app.chooseDesktops(#selector(AppDelegate.blackOutDesktops(_:)))
-                note("tool black_out_desktops (the stand-in's)")
+            } else if Self.desktopTools.contains(name) {
+                try await useDesktops(name)
             } else {
                 wc.toggleLoadToTime()
                 note("tool load_to_time")

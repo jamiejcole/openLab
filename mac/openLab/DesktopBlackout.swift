@@ -36,24 +36,39 @@ protocol DesktopSystem: Sendable {
     func set(_ picture: DesktopPicture, on display: String) async throws -> String?
 }
 
-/// What one display had before its desktop was turned black.
+/// What one display had before its desktop was turned black. A display may have several: macOS keeps a picture for
+/// each Space of it, gives and sets only that of the Space in front, and does not say which Space that is.
 struct DesktopNote: Codable, Equatable, Sendable {
     var display: String
     var picture: DesktopPicture
-    /// The file the system said the desktop had once it was black, should that not be the one it was given (empty:
-    /// it said none).
-    var black: String?
+    /// How many Spaces were turned black with this picture (none: one): the note goes once each has it back.
+    var count: Int?
+    /// The files the system said a desktop of the display had once it was black, should that not be the one it was
+    /// given (empty: it said none).
+    var names: [String]?
+
+    func isOf(_ picture: DesktopPicture, on display: String) -> Bool {
+        self.display == display && self.picture == picture
+    }
+
+    mutating func know(_ more: [String]) {
+        let all = (names ?? []) + more.filter { names?.contains($0) != true }
+        names = all.isEmpty ? nil : Array(all.suffix(DesktopBlackout.mostSpaces))
+    }
 }
 
 /// Tools > Turn Desktops Black and Put Desktop Pictures Back: what each display had is noted in this Mac's
-/// preferences, and only then changed, so a crash at any moment can still be put right. Nothing is put back by
-/// itself, and the show has no part in it.
+/// preferences, and only then changed, so a crash at any moment can still be put right. A note goes only once its
+/// picture is back (or as the oldest of too many): another picture showing may be another Space's. Nothing is put
+/// back by itself, and the show has no part in it.
 @MainActor
 final class DesktopBlackout {
     nonisolated static let defaultsKey = "desktop-pictures-before-black"
-    /// Displays noted at most, the longest noted given up first, and how large the stored notes may be.
+    /// Pictures noted at most, the longest noted given up first, and how large the stored notes may be.
     nonisolated static let mostNotes = 64
     nonisolated static let mostBytes = 1 << 20
+    /// Spaces counted for one picture at most, and names of the black picture kept; macOS has 16 for a display.
+    nonisolated static let mostSpaces = 32
 
     private let system: DesktopSystem
     private nonisolated(unsafe) let defaults: UserDefaults
@@ -84,32 +99,44 @@ final class DesktopBlackout {
             let displays = try await system.displays()
             guard !displays.isEmpty else { throw DesktopRefusal.noAnswer }
             var next = notes
-            var asks: [DesktopDisplay] = []
-            var added: Set<String> = []
+            var asks: [(display: DesktopDisplay, picture: DesktopPicture)] = []
+            var counted: Set<String> = []
             var unread: [String] = []
-            for display in displays where display.picture?.path != black.path {
-                let old = next.first { $0.display == display.id }
+            var seen: Set<String> = []
+            // One listed twice (mirrored) is one.
+            for display in displays where display.picture?.path != black.path && seen.insert(display.id).inserted {
+                let isOurs = isBlack(display, black)
                 guard let picture = display.picture else {
-                    if old?.black != "" { unread.append(display.name) }
+                    if !isOurs { unread.append(display.name) }
                     continue
                 }
-                asks.append(display)
-                // Black already, by the name the system has for our picture: the first note stays.
-                if let old, old.black == picture.path { continue }
-                next.removeAll { $0.display == display.id }
-                next.append(DesktopNote(display: display.id, picture: picture))
-                added.insert(display.id)
+                asks.append((display, picture))
+                // Black already, by the name the system has for our picture: nothing to note.
+                if isOurs { continue }
+                // Noted already, for another Space: one more of it, and the newest now.
+                let at = next.firstIndex { $0.isOf(picture, on: display.id) }
+                var note = at.map { next.remove(at: $0) } ?? DesktopNote(display: display.id, picture: picture)
+                let count = at == nil ? 0 : note.count ?? 1
+                if count < Self.mostSpaces {
+                    note.count = count + 1
+                    counted.insert(display.id)
+                }
+                next.append(note)
             }
             next = next.suffix(Self.mostNotes)
             guard await keep(next) else { return [loc("desktop.notKept")] }
             var refused: [String] = []
-            for display in asks {
+            for (display, picture) in asks {
                 do {
                     let shown = try await system.set(black, on: display.id)
                     if shown != black.path {
                         engineLog.error("a desktop turned black is said to have another picture")
-                        if let at = next.firstIndex(where: { $0.display == display.id }) {
-                            next[at].black = shown ?? ""
+                        // The picture it had, said still, is no name for black.
+                        if shown != picture.path,
+                            let at = next.lastIndex(where: { $0.isOf(picture, on: display.id) })
+                                ?? next.lastIndex(where: { $0.display == display.id })
+                        {
+                            next[at].know([shown ?? ""])
                             _ = await keep(next)
                         }
                     }
@@ -117,8 +144,8 @@ final class DesktopBlackout {
                     Self.log(error, display.name)
                     refused.append(display.name)
                     // It has its picture still. With no answer that is not known, and the note stays.
-                    if error as? DesktopRefusal != .noAnswer, added.contains(display.id) {
-                        next.removeAll { $0.display == display.id }
+                    if error as? DesktopRefusal != .noAnswer, counted.contains(display.id) {
+                        next = Self.less(next, picture, of: display.id)
                     }
                 }
             }
@@ -127,40 +154,67 @@ final class DesktopBlackout {
         }
     }
 
-    /// Puts back what each connected display had, where its desktop is still black by us. What the operator has
-    /// to be told, if anything.
+    /// Gives each connected display whose desktop is black by us the picture last noted for it, else an older one
+    /// if that file is gone. With two Spaces black the pictures may come back swapped, but none stays black. What
+    /// the operator has to be told, if anything.
     func restore() async -> [String] {
         await work { black in
             let displays = try await system.displays()
             guard !displays.isEmpty else { throw DesktopRefusal.noAnswer }
-            let here = notes.filter { note in displays.contains { $0.id == note.display } }
-            guard !here.isEmpty else { return notes.isEmpty ? [] : [loc("desktop.restore.away")] }
-            var done: Set<String> = []
+            let dark = displays.filter { isBlack($0, black) }
+            guard !dark.isEmpty else {
+                let isHere = notes.contains { note in displays.contains { $0.id == note.display } }
+                return notes.isEmpty ? [] : [loc(isHere ? "desktop.restore.noneBlack" : "desktop.restore.away")]
+            }
             var lost: [String] = []
             var refused: [String] = []
-            for note in here {
-                guard let display = displays.first(where: { $0.id == note.display }) else { continue }
-                let shown = display.picture?.path ?? ""
-                guard shown == black.path || shown == note.black else {
-                    // Another picture was chosen meanwhile.
-                    done.insert(note.display)
-                    continue
-                }
-                do {
-                    _ = try await system.set(note.picture, on: note.display)
-                    done.insert(note.display)
-                } catch {
-                    Self.log(error, display.name)
-                    if error as? DesktopRefusal == .missing {
-                        lost.append(display.name)
-                    } else {
-                        refused.append(display.name)
+            var unnoted: [String] = []
+            var seen: Set<String> = []
+            // One listed twice (mirrored) takes one note, not two.
+            for display in dark where seen.insert(display.id).inserted {
+                let own = notes.filter { $0.display == display.id }
+                if own.isEmpty { unnoted.append(display.name) }
+                var gone = 0
+                tries: for note in own.reversed() {
+                    do {
+                        _ = try await system.set(note.picture, on: display.id)
+                        _ = await keep(Self.less(notes, note.picture, of: display.id))
+                        break tries
+                    } catch {
+                        Self.log(error, display.name)
+                        guard error as? DesktopRefusal == .missing else {
+                            refused.append(display.name)
+                            break tries
+                        }
+                        gone += 1
                     }
                 }
+                if gone > 0, gone == own.count { lost.append(display.name) }
             }
-            _ = await keep(notes.filter { !done.contains($0.display) })
             return Self.said("desktop.restore.lost", lost) + Self.said("desktop.restore.failed", refused)
+                + Self.said("desktop.restore.noNote", unnoted)
         }
+    }
+
+    /// Whether the desktop in front on `display` shows our black, by its file or by a name the system gave for it.
+    private func isBlack(_ display: DesktopDisplay, _ black: DesktopPicture) -> Bool {
+        let shown = display.picture?.path ?? ""
+        return shown == black.path || notes.contains { $0.display == display.id && $0.names?.contains(shown) == true }
+    }
+
+    /// `notes` with one Space less for `picture` of `display`. A note at its last one goes, and the display's newest
+    /// takes over the names it knew our black by, or another Space's black could not be told any more.
+    private static func less(_ notes: [DesktopNote], _ picture: DesktopPicture, of display: String) -> [DesktopNote] {
+        var next = notes
+        guard let at = next.firstIndex(where: { $0.isOf(picture, on: display) }) else { return next }
+        let left = (next[at].count ?? 1) - 1
+        if left > 0 {
+            next[at].count = left
+        } else {
+            let gone = next.remove(at: at)
+            if let newest = next.lastIndex(where: { $0.display == display }) { next[newest].know(gone.names ?? []) }
+        }
+        return next
     }
 
     private func work(_ change: @MainActor (_ black: DesktopPicture) async throws -> [String]) async -> [String] {
@@ -206,8 +260,7 @@ final class DesktopBlackout {
             guard let entry = entry as? [String: Any], let one = try? JSONSerialization.data(withJSONObject: entry),
                 var note = try? JSONDecoder().decode(DesktopNote.self, from: one),
                 !note.display.isEmpty, note.picture.path.hasPrefix("/"),
-                note.picture.path.utf8.count < Int(PATH_MAX), !note.picture.path.contains("\0"),
-                !out.contains(where: { $0.display == note.display })
+                note.picture.path.utf8.count < Int(PATH_MAX), !note.picture.path.contains("\0")
             else { continue }
             if let scaling = note.picture.scaling, NSImageScaling(rawValue: scaling) == nil || scaling > 3 {
                 note.picture.scaling = nil
@@ -215,6 +268,9 @@ final class DesktopBlackout {
             if let fill = note.picture.fill, fill.count != 3 || !fill.allSatisfy({ (0...1).contains($0) }) {
                 note.picture.fill = nil
             }
+            if let count = note.count, !(1...mostSpaces).contains(count) { note.count = nil }
+            if let names = note.names { note.names = Array(names.suffix(mostSpaces)) }
+            if out.contains(where: { $0.isOf(note.picture, on: note.display) }) { continue }
             out.append(note)
         }
         return out

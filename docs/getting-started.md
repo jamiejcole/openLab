@@ -79,7 +79,7 @@ back.
 
 With a projector or a second display, **Tools > Turn Desktops Black** makes the desktop of every display black, so
 that nothing shows behind the pictures, after a panic either. It stays black, also after you quit, until **Tools >
-Put Desktop Pictures Back**.
+Put Desktop Pictures Back**. On a Mac both act on the Space you are in: with several Spaces, choose them on each.
 
 ## Show-day checklist
 

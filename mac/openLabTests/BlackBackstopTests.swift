@@ -1082,7 +1082,8 @@ final class BlackBackstopTests: XCTestCase {
 
 // MARK: The desktops behind the stages
 
-/// This Mac's desktop pictures in a test: never the real ones.
+/// This Mac's desktop pictures in a test: never the real ones. As macOS does, it keeps a picture for each Space of
+/// a display, and gives and sets only those of the Space in front.
 final class DesktopStandIn: DesktopSystem, @unchecked Sendable {
     static let two = [display("D1", "Main", "/Pictures/lake.heic"), display("D2", "Projector", "/Pictures/hill.png")]
 
@@ -1097,6 +1098,8 @@ final class DesktopStandIn: DesktopSystem, @unchecked Sendable {
     private var lostFiles: Set<String> = []
     private var looked: (@Sendable (String) -> Void)?
     private var alias: String?
+    private var space = 1
+    private var behind: [Int: [DesktopDisplay]] = [:]
 
     init(_ displays: [DesktopDisplay]) { held = displays }
 
@@ -1122,6 +1125,14 @@ final class DesktopStandIn: DesktopSystem, @unchecked Sendable {
     var blackName: String? {
         get { lock.withLock { alias } }
         set { lock.withLock { alias = newValue } }
+    }
+    /// Another Space comes to the front, with `pictures` the first time.
+    func go(toSpace next: Int, _ pictures: [DesktopDisplay] = []) {
+        lock.withLock {
+            behind[space] = held
+            held = behind[next] ?? pictures
+            space = next
+        }
     }
     func file(_ id: String) -> String? { connected.first { $0.id == id }?.picture?.path }
     func isBlack(_ id: String) -> Bool { file(id)?.hasSuffix("/black-desktop.png") == true }
@@ -1272,6 +1283,7 @@ extension BlackBackstopTests {
         desktops.gone = []
         await app.chooseDesktops(Self.restore)
         XCTAssertEqual(desktops.connected[1], DesktopStandIn.two[1])
+        XCTAssertEqual(app.desktop?.canRestore, true, "the note of the picture replaced by hand is kept")
     }
 
     /// A display that refuses is named and the others are done; one whose answer never came keeps its note.
@@ -1306,6 +1318,152 @@ extension BlackBackstopTests {
         XCTAssertEqual(wc.footer.noticeLabel.stringValue, loc("desktop.noAnswer"))
     }
 
+    static let secondSpace = [
+        DesktopStandIn.display("D1", "Main", "/Pictures/sea.heic"),
+        DesktopStandIn.display("D2", "Projector", "/Pictures/dune.png"),
+    ]
+
+    /// Black on Space 1 only: Put Back on Space 2 changes nothing there and says where to go; on Space 1 it works.
+    func testPutBackOnAnotherSpaceKeepsTheNotesOfTheBlackOne() async throws {
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        let suite = newSuite()
+        let wc = try await start(desktops, suite: suite)
+        let alerts = ScriptedAlerts()
+        app.alerts = alerts
+        wc.setShowMode(true)
+        await assertEventually { wc.store.document?.showMode == true }
+        await app.chooseDesktops(Self.blackOut)
+        desktops.go(toSpace: 2, Self.secondSpace)
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, Self.secondSpace, "left alone")
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, loc("desktop.restore.noneBlack"))
+        XCTAssertNil(wc.window?.attachedSheet)
+        XCTAssertEqual(alerts.log + alerts.errors, [], "nothing asked, nothing modal")
+
+        app.desktop = desktops.blackout(in: engine.folder, defaults: suite)
+        desktops.go(toSpace: 1)
+        let on = await app.chooseDesktops(Self.restore)
+        XCTAssertTrue(on, "still on for the other Space, after a restart too")
+        XCTAssertEqual(desktops.connected, DesktopStandIn.two)
+        desktops.go(toSpace: 2)
+        XCTAssertEqual(desktops.connected, Self.secondSpace)
+        XCTAssertEqual(app.desktop?.canRestore, false)
+    }
+
+    /// Two Spaces black, the app started anew, both put back in the order they were blacked: which note is which
+    /// Space's cannot be told, so the pictures may be swapped, but none is lost and none stays black. Also when
+    /// the system has names of its own for the black picture, one for each Space.
+    func testTwoBlackSpacesAreBothPutBack() async throws {
+        for named in [false, true] {
+            let suite = newSuite()
+            let desktops = DesktopStandIn(DesktopStandIn.two)
+            if app == nil { _ = try await start(desktops, suite: suite) }
+            app.desktop = desktops.blackout(in: engine.folder, defaults: suite)
+            if named { desktops.blackName = "/Store/1.png" }
+            await app.chooseDesktops(Self.blackOut)
+            desktops.go(toSpace: 2, Self.secondSpace)
+            if named { desktops.blackName = "/Store/2.png" }
+            await app.chooseDesktops(Self.blackOut)
+            await app.chooseDesktops(Self.blackOut)
+            app.desktop = desktops.blackout(in: engine.folder, defaults: suite)
+            desktops.go(toSpace: 1)
+            await app.chooseDesktops(Self.restore)
+            let first = desktops.connected
+            desktops.go(toSpace: 2)
+            let on = await app.chooseDesktops(Self.restore)
+            XCTAssertTrue(on, "a note is left for the second Space")
+            for at in 0...1 {
+                XCTAssertEqual(
+                    Set([first[at], desktops.connected[at]].map { $0.picture?.path }),
+                    Set([DesktopStandIn.two[at], Self.secondSpace[at]].map { $0.picture?.path }))
+            }
+            XCTAssertEqual(app.desktop?.canRestore, false)
+        }
+    }
+
+    /// The same picture on three Spaces, as is usual: noted once and counted, so each gets it back. Also when the
+    /// system has a name of its own for the black of each, and with a refused blackout that must not count.
+    func testOnePictureOnThreeSpacesIsPutBackOnEach() async throws {
+        for named in [false, true] {
+            let suite = newSuite()
+            let desktops = DesktopStandIn(DesktopStandIn.two)
+            if app == nil { _ = try await start(desktops, suite: suite) }
+            app.desktop = desktops.blackout(in: engine.folder, defaults: suite)
+            for space in 1...3 {
+                desktops.go(toSpace: space, DesktopStandIn.two)
+                if named { desktops.blackName = "/Store/\(space).png" }
+                desktops.refusals = ["D1": .refused("no")]
+                await app.chooseDesktops(Self.blackOut)
+                desktops.refusals = [:]
+                await app.chooseDesktops(Self.blackOut)
+                await app.chooseDesktops(Self.blackOut)
+            }
+            XCTAssertEqual(app.desktop?.notes.count, 2)
+            app.desktop = desktops.blackout(in: engine.folder, defaults: suite)
+            for space in 1...3 {
+                desktops.go(toSpace: space)
+                let on = await app.chooseDesktops(Self.restore)
+                XCTAssertTrue(on, "Space \(space)")
+                XCTAssertEqual(desktops.connected, DesktopStandIn.two, "Space \(space)")
+            }
+            XCTAssertEqual(app.desktop?.canRestore, false, "grey after the last one")
+        }
+    }
+
+    /// The newest note's file is gone: the older one is used, and the note kept until its file is back.
+    func testAMissingFileDoesNotHoldUpAnOlderNote() async throws {
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        let wc = try await start(desktops, suite: newSuite())
+        await app.chooseDesktops(Self.blackOut)
+        desktops.go(toSpace: 2, Self.secondSpace)
+        await app.chooseDesktops(Self.blackOut)
+        desktops.gone = ["/Pictures/sea.heic"]
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.file("D1"), "/Pictures/lake.heic")
+        XCTAssertEqual(desktops.file("D2"), "/Pictures/dune.png")
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, "", "nothing is black here")
+        desktops.go(toSpace: 1)
+        await app.chooseDesktops(Self.restore)
+        XCTAssertTrue(desktops.isBlack("D1"))
+        XCTAssertEqual(desktops.file("D2"), "/Pictures/hill.png")
+        XCTAssertEqual(
+            wc.footer.noticeLabel.stringValue, String(format: loc("desktop.restore.lost"), "Main"))
+        desktops.gone = []
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.file("D1"), "/Pictures/sea.heic")
+    }
+
+    /// A desktop black with nothing noted for it (its note was given up) is named, and the others are done.
+    func testABlackDesktopWithNoNoteIsNamed() async throws {
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        let wc = try await start(desktops, suite: newSuite())
+        await app.chooseDesktops(Self.blackOut)
+        let black = try XCTUnwrap(desktops.connected[0].picture)
+        desktops.connected.append(DesktopDisplay(id: "D3", name: "Side", picture: black))
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(Array(desktops.connected.prefix(2)), DesktopStandIn.two)
+        XCTAssertEqual(
+            wc.footer.noticeLabel.stringValue, String(format: loc("desktop.restore.noNote"), "Side"))
+    }
+
+    /// The same display and picture has one note, the newest, and its count is bounded; the number of notes is bounded, the oldest go.
+    func testOnePictureOfADisplayIsNotedOnceAndTheOldestNotesGoFirst() async throws {
+        let desktops = DesktopStandIn([DesktopStandIn.two[0]])
+        _ = try await start(desktops, suite: newSuite())
+        func show(_ path: String) async {
+            desktops.connected = [DesktopStandIn.display("D1", "Main", path)]
+            await app.chooseDesktops(Self.blackOut)
+        }
+        for path in ["/a", "/b", "/a"] { await show(path) }
+        XCTAssertEqual(app.desktop?.notes.map(\.picture.path), ["/b", "/a"])
+        XCTAssertEqual(app.desktop?.notes.map(\.count), [1, 2])
+        for _ in 0..<DesktopBlackout.mostSpaces { await show("/a") }
+        XCTAssertEqual(app.desktop?.notes.last?.count, DesktopBlackout.mostSpaces)
+        for at in 0..<DesktopBlackout.mostNotes { await show("/n\(at)") }
+        XCTAssertEqual(app.desktop?.notes.count, DesktopBlackout.mostNotes)
+        XCTAssertEqual(app.desktop?.notes.first?.picture.path, "/n0")
+    }
+
     /// Stored notes that something else wrote, or damaged: read as far as they make sense, and bounded.
     func testDamagedNotesAreDroppedAndTheirNumberIsBounded() throws {
         XCTAssertEqual(DesktopBlackout.read(Data("{".utf8)), [])
@@ -1317,6 +1475,11 @@ extension BlackBackstopTests {
         ]
         let read = DesktopBlackout.read(try JSONSerialization.data(withJSONObject: bad))
         XCTAssertEqual(read, [DesktopNote(display: "A", picture: DesktopPicture(path: "/a.png"))])
+        for count in [0, -1, DesktopBlackout.mostSpaces + 1, Int.max] {
+            let note: [String: Any] = ["display": "A", "picture": ["path": "/a.png"], "count": count]
+            let read = DesktopBlackout.read(try JSONSerialization.data(withJSONObject: [note]))
+            XCTAssertEqual(read.map { $0.count ?? 1 }, [1], "\(count)")
+        }
         let many = (0..<5000).map { ["display": "D\($0)", "picture": ["path": "/p"]] as [String: Any] }
         let kept = DesktopBlackout.read(try JSONSerialization.data(withJSONObject: many))
         XCTAssertEqual(kept.count, DesktopBlackout.mostNotes)
@@ -1329,6 +1492,9 @@ extension BlackBackstopTests {
         let displays = try await DesktopHelper().displays()
         XCTAssertEqual(displays.map(\.id), BlackBackstop.systemDisplays().map(\.id))
         XCTAssertTrue(displays.allSatisfy { !$0.name.isEmpty })
+        let answer = try await DesktopHelper.read()
+        XCTAssertEqual(
+            answer.policy, NSApplication.ActivationPolicy.prohibited.rawValue, "never in the Dock, never in front")
         XCTAssertNil(AppLaunch.live.desktop)
         _ = try await start()
         let chosen = await app.chooseDesktops(Self.blackOut)
