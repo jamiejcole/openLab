@@ -1508,6 +1508,40 @@ fn a_list_with_its_second_trigger_on_release_plays_while_the_key_is_held() {
     assert_eq!(rig.state(2), CueState::Running);
 }
 
+/// The release stops each cue of the list that runs, on its own or in groups, paused ones too, in one
+/// order, and nothing of another list; a loaded cue stays loaded.
+#[test]
+fn a_release_stops_all_that_runs_in_its_list_and_nothing_else() {
+    let inner = cue(5, group(vec![sound(6), sound(7)]));
+    let own = vec![sound(9), cue(4, group(vec![inner])), sound(3), sound(2)];
+    let mut rig = two_lists(vec![sound(1)], own, |s| {
+        s.second_trigger = ST::Stop;
+        s.second_trigger_on_release = true;
+    });
+    for n in [1, 9, 3, 6] {
+        rig.start(0, n);
+    }
+    rig.at(0, Input::Pause { cue: id(3) });
+    let load = Input::Load {
+        cue: id(2),
+        time: 0.0,
+    };
+    rig.at(0, load);
+    let out = rig.at(500, Input::ListTriggerReleased { list: second() });
+    let idle: Vec<CueId> = (out.iter())
+        .filter_map(|a| match a {
+            Action::StateChanged { cue, state, at } => {
+                assert_eq!((*state, *at), (CueState::Idle, 500));
+                Some(*cue)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(idle, [id(3), id(6), id(9)]);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.state(2), CueState::Loaded);
+}
+
 #[test]
 fn a_started_list_fades_out_the_other_lists_and_not_its_own_cues() {
     let mut rig = two_lists(vec![wait(1, 9.0)], vec![wait(2, 9.0), wait(3, 9.0)], |s| {

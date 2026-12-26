@@ -6,7 +6,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::render::render_one;
+use super::render::{Part, render_one};
 use super::{
     AnyCommand, CommandKind, Event, FinishReason, MAX_OUTPUT_CHANNELS, MAX_PATCHES, Mixer,
     SampleTime, Voice, VoiceId,
@@ -280,6 +280,7 @@ impl Mixer {
                 Stage::Voice(i) => Some(i),
                 _ => None,
             };
+            self.put_back_ramps();
             self.isolate(start, block);
             let end = start + frames.min(out.len() / self.outputs) as u64;
             self.catch_up(end, blamed);
@@ -435,7 +436,8 @@ impl Mixer {
                 .unwrap_or(usize::MAX)
                 .min(block);
             let t0 = v.upto;
-            render_one(v, n, t0, block, patches, move_bus, scratch, outbox);
+            let part = Part::whole(n);
+            render_one(v, part, t0, block, patches, move_bus, scratch, outbox);
         }
     }
 
@@ -705,6 +707,28 @@ mod tests {
         assert_eq!(faulted_events(&mut ctl), [VoiceId(1)]);
         assert_eq!(play(&mut r, 4), [0.0, 0.5]);
         assert_eq!(ctl.faulted_voices(), 1);
+    }
+
+    /// A ramp in the middle of a block that panics takes its own voice alone, and the ramps of the
+    /// other voices that waited for that block apply in the next.
+    #[test]
+    fn a_ramp_that_panics_within_a_block_loses_no_ramp_of_the_others() {
+        let (mut ctl, mut r) = two_voices();
+        r.mixer_mut().panic_apply =
+            Some(|k| matches!(k, CommandKind::Ramp { voice, .. } if *voice == VoiceId(1)));
+        for (voice, after) in [(1, 10), (2, 20), (2, 30)] {
+            let ramp = CommandKind::Ramp {
+                voice: VoiceId(voice),
+                target: GainTarget::Master,
+                gain: if after == 30 { 0.5 } else { 0.1 },
+                fade: Fade::new(1, crate::gain::Curve::Linear),
+            };
+            ctl.send(ctl.samples_rendered() + after, ramp);
+        }
+        fault(&mut r);
+        assert_eq!(faulted_events(&mut ctl), [VoiceId(1)]);
+        assert_eq!(play(&mut r, 4), [0.0, 0.25]);
+        assert_eq!((ctl.faults(), ctl.faulted_voices()), (1, 1));
     }
 
     /// Regression (#319): a panic inside `finish`, after the voice left the pool and before it

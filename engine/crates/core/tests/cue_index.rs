@@ -23,6 +23,25 @@ fn sample() -> Workspace {
     ])
 }
 
+/// What is done to many cues goes by the order of their ids: that of their bytes, on any computer.
+#[test]
+fn ids_are_in_the_order_of_their_bytes() {
+    let one = |at: usize, byte: u8| {
+        CueId(uuid::Uuid::from_bytes(std::array::from_fn(|i| {
+            if i == at { byte } else { 7 }
+        })))
+    };
+    let ids: Vec<CueId> = (0..16)
+        .flat_map(|at| [0, 6, 7, 8, 128, 255].map(|byte| one(at, byte)))
+        .collect();
+    for a in &ids {
+        for b in &ids {
+            let bytes = a.0.as_bytes().cmp(b.0.as_bytes());
+            assert_eq!((a.cmp(b), a.partial_cmp(b)), (bytes, Some(bytes)));
+        }
+    }
+}
+
 fn follow(index: &mut CueIndex, ws: &Workspace, command: &Command) -> IndexDelta {
     let fp = command.footprint();
     let structural: BTreeSet<CueId> = fp

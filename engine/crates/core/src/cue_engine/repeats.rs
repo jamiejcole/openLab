@@ -237,7 +237,11 @@ impl CueEngine {
         target: CueId,
         ws: &Workspace,
     ) -> Option<BTreeSet<CueId>> {
-        let done = self.repeats.acts.get(&(act, target))?;
+        let done = *self.repeats.acts.get(&(act, target))?;
+        Some(self.changed_after(act, done, ws))
+    }
+
+    fn changed_after(&self, act: Act, done: Done, ws: &Workspace) -> BTreeSet<CueId> {
         let mut cues: BTreeSet<CueId> = self.slots.changes(done.seen).iter().copied().collect();
         if let Some(by) = done.by {
             cues.insert(by);
@@ -247,7 +251,7 @@ impl CueEngine {
                 cues.extend(inside.unwrap_or_default());
             }
         }
-        Some(cues)
+        cues
     }
 
     /// Notes that `by` does `act` to `target` now, and gives what [`Self::changed_since`] did before.
@@ -258,6 +262,12 @@ impl CueEngine {
         by: Option<CueId>,
         ws: &Workspace,
     ) -> Option<BTreeSet<CueId>> {
+        let before = self.done_before(act, target, by)?;
+        Some(self.changed_after(act, before, ws))
+    }
+
+    /// Notes that `by` does `act` to `target` now, and gives how it was last done in this call.
+    fn done_before(&mut self, act: Act, target: CueId, by: Option<CueId>) -> Option<Done> {
         if self.problems.tree().has_duplicates() {
             return None;
         }
@@ -270,10 +280,8 @@ impl CueEngine {
             self.repeats.members.clear();
             self.slots.forget_changes();
         }
-        let before = self.changed_since(act, target, ws);
         let seen = self.slots.mark();
-        self.repeats.acts.insert((act, target), Done { seen, by });
-        before
+        self.repeats.acts.insert((act, target), Done { seen, by })
     }
 
     /// The `act` on `target` is done: what it changed itself needs no second look.
@@ -285,14 +293,27 @@ impl CueEngine {
 
     /// What is inside `cue` for an `act` on it to look at, parents before children.
     pub(super) fn inside_for(&mut self, act: Act, cue: CueId, cx: &Ctx) -> Vec<CueId> {
-        match self.act_again(act, cue, None, cx.ws) {
-            None => {
-                let inside = self.inside(cue, cx);
-                self.slots.look(inside.len());
-                inside
-            }
-            Some(changed) => self.in_group(cue, changed),
+        // Nothing is inside, so nothing need be kept of the act: most of the cues of a list that
+        // is stopped are such.
+        if self.runs_no_children(cue) {
+            return Vec::new();
         }
+        let children = self.cue_in(cx.ws, cue).map_or(&[][..], Cue::children);
+        let Some(before) = self.done_before(act, cue, None) else {
+            let inside = self.inside(cue, cx);
+            self.slots.look(inside.len());
+            return inside;
+        };
+        // By the cues inside where more has changed than those, as in a cycle over many groups:
+        // else each act on one group costs what has happened in all the others.
+        let most = self.slots.changes(before.seen).len();
+        let inside = crate::tree::descendants(children).map(|c| c.id);
+        let mut inside: Vec<CueId> = inside.take(most.saturating_add(1)).collect();
+        if before.by.is_some() || inside.len() > most {
+            return self.in_group(cue, self.changed_after(act, before, cx.ws));
+        }
+        inside.retain(|c| self.slots.has_changed(c, before.seen));
+        inside
     }
 
     /// Those of `cues` inside `group`, in the show's order.
