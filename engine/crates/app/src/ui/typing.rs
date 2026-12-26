@@ -108,6 +108,16 @@ pub fn left_for_menu(ctx: &Context) -> Option<Id> {
         .map(|r| r.id)
 }
 
+/// Whether text was typed as the open menu was opened, also where the field went with its typing, as a
+/// cue list's cell does: the cues are not what the caret was in.
+pub fn was_typing(ctx: &Context) -> bool {
+    ctx.plugin_opt::<Typing>().is_some_and(|typing| {
+        let typing = typing.lock();
+        let window = typing.windows.get(&ctx.viewport_id());
+        window.is_some_and(|w| w.left.is_some())
+    })
+}
+
 /// Gives the keys back to the field [`left_for_menu`], what was selected in it selected again, and
 /// `event` with them, as if it were pressed there.
 pub fn send_back(ctx: &Context, field: Id, event: Option<Event>) {

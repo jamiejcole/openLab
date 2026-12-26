@@ -76,7 +76,7 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
     let toolbox = actions::toolbox(&view.doc.store.workspace().settings.toolbox_order);
     let edit = !view.doc.edit_locked();
     let chosen = view.win.selection.lead().is_some();
-    let typing = super::typing::left_for_menu(ui.ctx()).is_some();
+    let typing = super::typing::was_typing(ui.ctx());
     let mut items = Items {
         view,
         typing,
@@ -246,9 +246,9 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::Redo, &redo, edit && can_redo);
     controls::menu_separator(ui);
     let typing = items.typing;
-    let typed = typing && items.view.answered;
     // The field's while it is typed in, once the engine has what was typed: opened again it starts
-    // from that.
+    // from that. Off where the field is gone, as a cue list's cell is: never the cue's instead.
+    let typed = super::typing::left_for_menu(ui.ctx()).is_some() && items.view.answered;
     let text = |cues: Action, field: Action| (cues, if typing { field } else { cues });
     let on = edit && if typing { typed } else { chosen };
     items.item_doing(ui, text(Action::Cut, Action::CutText), words::CUT, on);

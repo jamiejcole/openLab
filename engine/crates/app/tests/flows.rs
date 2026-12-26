@@ -16472,6 +16472,22 @@ fn a_menu_opened_while_a_name_is_typed_leaves_the_selected_cue_alone() {
     s.paste();
     assert_eq!(field_text(&s, "Name"), "Heavy Rain");
     assert_eq!(list_cues(&s).len(), 2, "no cue is pasted");
+
+    // A cell of the list closes as the menu opens: nothing is left to cut from, and not the cue instead.
+    let cues = [m::CUT, m::COPY, m::PASTE, m::DELETE, m::SELECT_ALL];
+    select_row(&mut s, ids[0]);
+    s.key(NONE, Key::N);
+    s.type_text("7");
+    let on = menu_items(&mut s, m::EDIT, &cues);
+    assert!(on.iter().all(|i| !i.1), "typed in the cell: {on:?}");
+    s.until("the number is kept", |s| {
+        s.store()
+            .cue(ids[0])
+            .is_some_and(|c| c.number.as_deref() == Some("7"))
+    });
+    select_row(&mut s, ids[0]);
+    let on = menu_items(&mut s, m::EDIT, &cues);
+    assert!(on.iter().all(|i| i.1), "back in the list: {on:?}");
 }
 
 /// The rows of the open menu that are blue.
