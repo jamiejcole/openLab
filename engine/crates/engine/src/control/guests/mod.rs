@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{
     ClientMessage, CollaborationState, ErrorBody, ErrorCode, GuestEntry, JoinCode, OkBody, Outcome,
@@ -305,6 +305,10 @@ pub(super) struct Guests {
     rest_until: Option<Instant>,
     /// When the first stop of the whole show since the last wake's work was begun.
     stopped_from: Option<Instant>,
+    /// What the messages of everybody else took since the last wake's work.
+    others: Duration,
+    /// An edit or a read was put off to leave the last wake to them: this one does it.
+    put_off: bool,
     /// Who may join, or is joined, changed since the docs' clients were told.
     changed: bool,
 }
@@ -313,6 +317,20 @@ impl Guests {
     /// See [`super::Control::stills_unseen`].
     pub(super) fn stills_unseen(&self) -> usize {
         self.stills.unseen()
+    }
+
+    /// The time, if work of guests may be there to be timed.
+    pub(super) fn now(&self) -> Option<Instant> {
+        let (config, _) = self.config.as_ref()?;
+        (!self.seats.is_empty()).then(|| config.clock.now())
+    }
+
+    /// A message that is no guest's was carried out since `began` ([`Self::now`]).
+    pub(super) fn others_took(&mut self, began: Option<Instant>) {
+        if let (Some(began), Some(now)) = (began, self.now()) {
+            let took = now.saturating_duration_since(began);
+            self.others = self.others.saturating_add(took);
+        }
     }
 
     /// `still`: how a small picture of a file is made; `None`: there is no way here.
@@ -345,6 +363,8 @@ impl Guests {
             turn: None,
             rest_until: None,
             stopped_from: None,
+            others: Duration::ZERO,
+            put_off: false,
             changed: false,
         }
     }
@@ -532,7 +552,10 @@ impl Control {
             return;
         };
         self.review_guests();
-        let mut wake = Wake::new(&clock, self.eng.guests.stopped_from.take());
+        let guests = &mut self.eng.guests;
+        let stopped = guests.stopped_from.take();
+        let others = std::mem::take(&mut guests.others);
+        let mut wake = Wake::new(&clock, stopped, others, guests.put_off);
         let work_first = std::mem::take(&mut self.eng.guests.work_next);
         if work_first {
             self.guest_work(&mut wake);
@@ -544,6 +567,7 @@ impl Control {
         if !work_first {
             self.guest_work(&mut wake);
         }
+        self.eng.guests.put_off = wake.puts_off();
         self.guest_lists(&clock);
         self.guest_selections(&clock);
         self.guest_stills(&clock);

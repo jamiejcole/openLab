@@ -2232,6 +2232,66 @@ fn a_wake_does_one_dear_piece_of_guests_work() {
     assert!(r.active(3) && r.active(4) && !r.active(6));
 }
 
+/// An edit or a read of a guest's is put off when the show computer's own work or stops took much
+/// of the wake already, for one wake and no longer: also when that goes on without end and each
+/// edit costs more than a whole wake's budget.
+#[test]
+fn guests_edits_and_reads_leave_the_wake_of_a_dear_go_alone() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let ask = |id| ClientMessage::Request {
+        id,
+        request: Request::Snapshot,
+    };
+    a.outputs();
+    b.outputs();
+    let step = Arc::clone(&r.time.step_ms);
+    // Whatever is done takes 3 ms: the show computer's GO too.
+    step.store(3, Ordering::Release);
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(|id| edit(id, rename(1, "a")), now));
+    r.s.transport(start_cue(2));
+    r.s.tick();
+    assert!(
+        r.active(2) && r.cue(1).name != "a",
+        "in one wake with the GO"
+    );
+    r.s.transport(start_cue(3));
+    r.s.tick();
+    assert!(r.active(3) && r.cue(1).name == "a", "put off twice");
+    assert_eq!(a.results(), [Ok(())]);
+
+    // Behind stops as behind a GO.
+    r.wait(100);
+    let now = Some(r.door.clock().now_ms());
+    assert!(b.send(transport(TransportAction::HardStop { cue: id(2) }), now));
+    assert!(a.send(|id| edit(id, rename(1, "again")), now));
+    r.s.tick();
+    assert!(!r.active(2) && r.cue(1).name == "a");
+    r.s.tick();
+    assert_eq!(r.cue(1).name, "again");
+    a.outputs();
+    b.outputs();
+
+    // A dear GO in every wake, and edits without end beside the reads: each has its turns.
+    let (mut edits, mut reads) = (0, 0);
+    for wake in 0..60 {
+        r.wait(6000);
+        let now = Some(r.door.clock().now_ms());
+        a.send(|id| edit(id, rename(1, &format!("{wake}"))), now);
+        b.send(ask, now);
+        r.s.transport(start_cue(4));
+        r.s.tick();
+        let (edited, read) = (a.results().len(), b.results().len());
+        assert!(edited + read <= 1, "one a wake");
+        edits += edited;
+        reads += read;
+    }
+    assert!(edits >= 10 && reads >= 10, "{edits} edits, {reads} reads");
+}
+
 /// Every message, request, action and command the protocol has a sample of (and it has one of each
 /// kind there is), from a guest without the right for it: refused by its reason, and nothing of
 /// the show, this computer's settings or its files changes. With every right, what is the show
