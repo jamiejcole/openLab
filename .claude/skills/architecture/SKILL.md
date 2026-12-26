@@ -26,7 +26,7 @@ engine process
 - **The audio thread never blocks.** Rules are in CLAUDE.md; fault confinement is below.
 - **The control thread does no disk I/O and nothing that can hang** (stat, decode, device open, name look-up, socket connect). Helper threads answer through the control inbox.
 - **The primary device's sample counter is the master clock** (another device's commands are translated from it; while the primary is away and another device plays, it runs on the wall clock: skill `devices`). Wake jitter on the control thread must never shift audio.
-- **One engine process holds every open workspace** (limit in REQUIREMENTS §21) sharing the output devices (one mixer each), clock and patch slots.
+- **One engine process holds every open workspace** (at most 8, `MAX_DOCS`) sharing the output devices (one mixer each), clock and patch slots.
 - **Device loss hard-stops every cue on that device and never auto-resumes.** Only the operator's GO restarts them; the other devices play on.
 - **A caught fault is confined to its unit** (voice, patch, output, master, doc, peer) and reported; the show keeps running.
 - **No modal alert for a workspace in Show Mode.** Safety confirmations stay modal.
@@ -115,6 +115,13 @@ audio thread: voice reads ring -> trims/loops/slices -> cue fades -> channel lev
 - Engine crash: the UI raises an unmissable alarm (floating non-modal always-on-top panel, sound, critical Dock bounce). It never takes keyboard focus, so transport keys keep working in windows bound to a live engine. It relaunches the engine and offers recovery.
 - One process widens the crash blast radius: a crash stops every open show. Accepted, as QLab shares its devices, clock and port. Mitigations: no-panic rules, fuzz targets, soak runs, a recovery file per dirty doc.
 - The engine asserts sleep prevention in Show Mode (IOPMAssertion), so it holds while the UI restarts. Details: skill `engine-lifecycle`.
+
+## Targets
+- Slowest computers supported: a dual-core Intel Mac with macOS 12 and low-end Windows 10/11 x64 laptops. There, at least 32 stereo sounds stream from disk at 48 kHz with fades and no dropout; a show of 2,000 cues opens in under 3 s and edits without lag; an open show with nothing running takes under 2 % of the processor.
+- A loaded cue sounds within 10 ms of GO beyond the device's own buffer. Cues started together start on the same sample. Waits, fades and timecode keep to the audio clock within 1 ms.
+- It runs for 24 hours with no growth in memory, no drift and no slowing down. CI simulates that on a virtual clock; the real-time soak (`tests/soak_rt.rs`, ignored) is run by hand on a Mac.
+- No network is ever needed, nothing is reported home, and nothing of ours pops up in Show Mode.
+- A show file means the same on macOS and Windows.
 
 ## Error policy
 - Failures become broken-cue state, warnings or log entries: never a crash, never a modal in Show Mode.

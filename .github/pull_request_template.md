@@ -4,9 +4,6 @@ Closes #
 ## Tasks
 - one line each
 
-## Requirements
-IDs (e.g. AUD-07, NFR-02):
-
 ## Tests
 `PREPUSH PASS <sha>` line (the sha must be the PR head; `scripts/prepush.sh --check` verifies it):
 

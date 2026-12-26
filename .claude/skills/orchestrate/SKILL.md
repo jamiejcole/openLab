@@ -42,7 +42,6 @@ Use `subagent_type: "implementer"`. The brief must be self-contained (it starts 
 
 ```
 Issues: #N (<ID>: title), …
-Requirements: <IDs> (+ any §21 scope limits that apply)
 Skills: <skills the implementer must load, by name>
 Goal: <what done looks like, in behaviour terms>
 Flows: <the issue's acceptance flows (state → action → what the user sees); written before this brief, not by the implementer>
@@ -72,7 +71,7 @@ Never paste large file contents into briefs — point at paths. Agent hand-back 
 ## 5. Land it (PR into `main`)
 Review traffic stays local (implementer report files, reviewer replies, `SendMessage`); GitHub is only the merge gate.
 - Branch named after the tasks (e.g. `engine-lifecycle-fixes`). Push once: `git push origin <worktree-branch>:<task-branch>`.
-- `gh pr create --base main` with the body from `.github/pull_request_template.md`: `Closes #N` for each issue, task IDs + one line each, requirement IDs, the `PREPUSH PASS` line, the review summary and docs-claims lines of the template, QLab rows added. No full review text.
+- `gh pr create --base main` with the body from `.github/pull_request_template.md`: `Closes #N` for each issue, task IDs + one line each, the `PREPUSH PASS` line, the review summary and docs-claims lines of the template, QLab rows added. No full review text.
 - Check CI on the PR at each check-in until it finishes (`gh pr checks N`); fetch job logs only if red (`gh run view <id> --log-failed`). If GitHub reports a conflict, merge `main` into the branch (merge commit, never rebase a pushed branch), re-run `make prepush`, push.
 - Run `scripts/mac-local-gate.sh` on the PR's pushed head: it posts the `mac-local` status, and runs again after every push.
 - Merge only when: CI green, `mac-local` green on the head (the gate runs `make test-mac-local-only` too), no open High, Mediums and Lows fixed or dropped with a line in the PR (CLAUDE.md "Findings policy"). `gh pr merge N --merge --delete-branch --subject "Merge <task IDs>: <summary>"`.
@@ -81,8 +80,7 @@ Review traffic stays local (implementer report files, reviewer replies, `SendMes
 
 ## 6. Track
 - The PR's `Closes #N` closes the issues.
-- Tick a requirement in `REQUIREMENTS.md` when no open issue lists it and every part within the release scope (§21) is implemented and tested. Check with an exact match, not GitHub search (it splits IDs at the hyphen): `gh issue list --state open --limit 500 --json number,body --jq '.[] | select(.body | test("\\bAUD-19\\b")) | .number'` prints nothing. Release sweeps check every requirement the same way.
-- Work found during a batch → a new issue (labels `task`, `area:*`, `size:*`, `model:*`, milestone; a feature issue's Checklist is acceptance flows written by the flows agent, any other issue's is its requirement IDs).
+- Work found during a batch → a new issue (labels `task`, `area:*`, `size:*`, `model:*`, milestone; a feature issue's Checklist is acceptance flows written by the flows agent, any other issue's is its parts).
 - Decisions that change architecture or behaviour go into the matching skill (skill `architecture` for the engine/UI split, threads and errors) in the same commit. A lesson every agent needs becomes a CI or repo check where possible, else one line in `CLAUDE.md`. A user policy decision goes into `CLAUDE.md` in the same session (through a reviewed PR); memory records only that the user decided it and when. Keep `.claude/skills/orchestrate/state.md` current at the end of a session.
 
 ## 7. Talk to the user
@@ -105,4 +103,4 @@ Review traffic stays local (implementer report files, reviewer replies, `SendMes
 5. Then the user check-in (section 7).
 
 ## Standing decisions
-Rules live in `CLAUDE.md`, design in the skills (`.claude/skills/`), scope in `REQUIREMENTS.md` §21. Orchestrator-only: no self-hosted CI runner (user decision 2026-10-28); `main` requires CI Result green and the branch up to date with `main` (2026-10-30).
+Rules live in `CLAUDE.md`, design in the skills (`.claude/skills/`), scope in the issues and milestones. Orchestrator-only: no self-hosted CI runner (user decision 2026-10-28); `main` requires CI Result green and the branch up to date with `main` (2026-10-30).

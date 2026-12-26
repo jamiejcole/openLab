@@ -1,6 +1,6 @@
 # openLab show file format
 
-Status: format version **9** (openLab v0.0.1). Requirements: NFR-40, NFR-32, DOC-03.
+Status: format version **9** (openLab v0.0.1).
 
 An openLab workspace is one UTF-8 JSON text file with the extension **`.openlab`**, meant to be readable and diffable. The Rust model in `engine/crates/core` (`model.rs`, `cue.rs`, `show_file.rs`, `validate.rs`) is the source of truth; `engine/fixtures/show/v9-example.openlab` is the loadable current-version example (every cue kind and group mode).
 

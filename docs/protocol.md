@@ -21,7 +21,7 @@ Types: `openlab-core::protocol` (`engine/crates/core/src/protocol/`) are the sou
 
 ## 2. Connection
 
-The engine holds several open workspaces ("docs"; limit in REQUIREMENTS §21). A doc is named by its `doc` id (`DocId`, u64), handed out in open order from 0 and never reused while the engine runs; a new engine run restarts from 0 with a new token. A connection is **bound** to one doc or is the **app connection**.
+The engine holds several open workspaces ("docs"; at most 8). A doc is named by its `doc` id (`DocId`, u64), handed out in open order from 0 and never reused while the engine runs; a new engine run restarts from 0 with a new token. A connection is **bound** to one doc or is the **app connection**.
 
 1. The client sends `hello { protocol_version, token, client_name, workspace?, pid? }`. `workspace` is a `doc` id and binds the connection; without it the connection is an app connection. `pid` is the client's process id: when an app connection ends without `goodbye`, the engine does not relaunch the app while that process runs, and waits for it to reconnect.
 2. The engine answers `welcome`, or sends `error` and closes: `protocol_version_mismatch` (`error.protocol_version` says what the engine speaks), `bad_token` (wrong token, or any other message came first), `no_workspace` (`workspace` names no open doc; the client must not retry). `hello` decodes for any `protocol_version`, so another version can be told why.
@@ -192,7 +192,7 @@ An engine built with `test-support` and started with `--virtual-device stepped|r
 
 #### Opening and closing workspaces
 
-- **Another doc opens; the others play on.** `new`, `open` and `open_recovery` add a doc (limit in REQUIREMENTS §21). Nothing running stops. The `result` carries `opened { doc }` and nothing else; app connections get a `workspaces` list with the new doc; a connection bound to it (`hello { workspace: doc }`) gets its snapshot, including load-repair and recovery warnings.
+- **Another doc opens; the others play on.** `new`, `open` and `open_recovery` add a doc (at most 8). Nothing running stops. The `result` carries `opened { doc }` and nothing else; app connections get a `workspaces` list with the new doc; a connection bound to it (`hello { workspace: doc }`) gets its snapshot, including load-repair and recovery warnings.
 - **The engine never prompts.** Opening needs no `discard_changes`. `close` over unsaved edits is refused `unsaved_changes` unless `discard_changes: true`; discarding also removes the autosave this doc wrote of the dropped edits, ordered after any autosave write in flight so it is not offered again. The UI asks the operator, then repeats `close` with the flag.
 - **`open_recovery`** opens an autosave from `scan_recovery`, dirty. It binds to its show file (`document.path` set, as `open` with `restore`) when it is the current autosave of that file, newer than the file, and the file still holds this workspace, unused by another doc. Otherwise it is untitled (`document.path` null), with a `recovery_untitled` notice when it named a file that could not be used.
 - **Closing**: the doc's cues stop at once (Panic twice), the requester gets its `result`, then every connection bound to it gets `closed { doc }` and is closed; app connections get `workspaces` without it. A client must not reconnect to a closed doc (`hello` answers `no_workspace`). `close` errors: `unsaved_changes`, `no_workspace` (no such doc, or no `doc` on the app connection).

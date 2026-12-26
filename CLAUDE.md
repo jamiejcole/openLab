@@ -2,11 +2,11 @@
 
 openLab is an open-source (GPLv3-or-later) show-playback system for theatre, a QLab 5 alternative. It runs live shows: **a crash or wrong behaviour can stop a performance.** Correctness beats speed. No human reads the code or reviews PRs: CI checks and an independent review agent are the only gates, so a rule that matters is a check, not a sentence here.
 
-This file is the only copy of every rule below; other files link here instead of restating it. Read the sections of [`REQUIREMENTS.md`](REQUIREMENTS.md) (IDs like `AUD-07`, scope in §21) that your task names (grep; don't read it whole). Load the skills (`.claude/skills/`) for the area you touch, found by their descriptions or named in your brief; they hold the architecture, behaviour and invariants for that area. Open work is GitHub issues and milestones; there is no other tracker.
+This file is the only copy of every rule below; other files link here instead of restating it. Load the skills (`.claude/skills/`) for the area you touch, found by their descriptions or named in your brief; they hold the architecture, behaviour and invariants for that area. Open work is GitHub issues and milestones; there is no other tracker. An ID like `AUD-07` in a comment, test or old issue is a label from a requirements list that is gone; new text uses none.
 
 ## When rules or facts conflict
 1. **Show safety at risk, or your brief asks for something a skill rules out:** stop that task and report to the orchestrator. It decides, fixes the skill in the same PR, or escalates scope, dependency and security questions to the user.
-2. **A doc or skill is stale** (a skill, REQUIREMENTS.md or a contract doc disagrees with the code or with known QLab 5 behaviour): follow the code or QLab, carry on, and report the stale line.
+2. **A doc or skill is stale** (a skill or a contract doc disagrees with the code or with known QLab 5 behaviour): follow the code or QLab, carry on, and report the stale line.
 3. **Unknown QLab behaviour:** never block; see "Behaviour". On a show-safety path, rule 1 applies instead.
 4. **Style and everything else:** proceed and say what you chose in your report.
 
@@ -93,8 +93,8 @@ Owner rule (2026-11-25): Miri is fine to use; running the Mac hard enough for a 
 - The feature freeze ended with 0.1.0 beta 2 (user decision 2026-12-07): features are built in the order of the open release milestones, one milestone at a time. Faults the owner finds and Highs still come first.
 - Work only on assigned issues. Tick an issue's Checklist box when that part is implemented **and tested**; say what is missing for any left open. Report extra work found; don't expand scope. Niche QLab parity not needed for 0.1.0 → the `v0.1.1-beta.1` milestone; what QLab users do every rehearsal (GO, panic, playhead, editing in the list, targeting) is never niche.
 - Fewer, flow-complete batches: an issue closes only when every flow on it passes and, for a change to what the app draws, `ui-qa` reports no open High.
-- Milestone and task IDs (`M5.4`) may appear in issues, PR titles and orchestrator state, never in code, comments, skills or test names (requirement IDs are fine there).
-- Only the orchestrator ticks `REQUIREMENTS.md`, after merge. Notes and decisions go in the issue, the PR or the skill.
+- Milestone and task IDs (`M5.4`) may appear in issues, PR titles and orchestrator state, never in code, comments, skills or test names.
+- Notes and decisions go in the issue, the PR or the skill.
 - Commit with plain `git add` / `git commit`; author is the repo-local identity (`docs/dev-setup.md`); no `Co-authored-by` or AI trailer. Subject: area prefix + imperative, e.g. `core: add continue-mode state transitions`.
 - Never push to `main`, force-push or rebase shared history. Changes reach `main` only through a PR the orchestrator merges after green CI. Implementers and reviewers never push or merge.
 - Comments explain why. Boring over clever; small modules; no speculative abstractions or scaffolding for future features. Match surrounding code.
