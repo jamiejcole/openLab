@@ -79,6 +79,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
   - The report that a sound has ended counts `EACH_END` more: a cycle can come back call after call by sounds that end where they start.
   - Cut, not deferred: a cycle never goes on at later ticks. One that moves time (a wait, a duration) is a timed loop, not a hang; Stop, Reset and Panic end it.
 - A second act of a kind on one target in a call looks only at what has changed since (`act_again` in `repeats.rs`, by the log in `slots.rs`). A new act on many cues goes through it. Whatever an act goes by that is not in the cue's slot must be noted there too (`Slots::note`), and an act that finds nothing to do on a cue must not take it by `get_mut`, which counts as a change.
+  - Where more cues have changed since than are in the group, it asks of those in the group alone (`Slots::has_changed`), so a cycle over many groups does not look at all of them for each. Of a cue whose run is no group's nothing is kept.
 - A start, an end and a report cost what they touch, not the number of cues that run or are in the show (`start_budget` in `tests/perf.rs`).
   - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`; never scan `self.slots` on one. Many triggers at one moment go in one input (`Input::Each`).
 - A cue acting while its own action is under way ignores a trigger back to itself (`TriggerIgnored`).

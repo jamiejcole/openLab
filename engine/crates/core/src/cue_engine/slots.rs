@@ -5,7 +5,7 @@
 //! so that no change can pass the index by. The same notes, in order, are what an act on many cues
 //! goes by when it is done again (`repeats.rs`), and their number what a call has cost (`queue.rs`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Deref;
 
 use crate::model::CueId;
@@ -41,6 +41,9 @@ struct Log {
     changes: Vec<CueId>,
     /// How many of them somebody has seen ([`Slots::mark`]).
     marked: usize,
+    /// Where each cue of the first `placed` changes was last changed ([`Slots::has_changed`]).
+    last: HashMap<CueId, usize>,
+    placed: usize,
     /// How many times a runtime has been changed, what was only looked at counting less.
     work: usize,
 }
@@ -179,8 +182,21 @@ impl Slots {
         self.log.changes.get(from..).unwrap_or_default()
     }
 
+    /// Whether `id` is among the changes from the `from`th on. Each change is put in its place once,
+    /// so asking of a few cues does not cost all that has changed.
+    pub fn has_changed(&mut self, id: &CueId, from: usize) -> bool {
+        let new = self.log.changes.get(self.log.placed..).unwrap_or_default();
+        for (cue, at) in new.iter().zip(self.log.placed..) {
+            self.log.last.insert(*cue, at);
+        }
+        self.log.placed = self.log.changes.len();
+        self.log.last.get(id).is_some_and(|at| *at >= from)
+    }
+
     pub fn forget_changes(&mut self) {
         self.log.changes.clear();
+        self.log.last.clear();
+        self.log.placed = 0;
         self.log.marked = 0;
     }
 

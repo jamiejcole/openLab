@@ -199,7 +199,10 @@ impl CueEngine {
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
     pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
         self.ended_ahead.remove(&cue);
-        let before = self.state(cue);
+        // One look where thousands of cues that run are stopped.
+        let slot = self.slots.get(&cue);
+        let before = slot.map_or_else(|| self.state(cue), Slot::state);
+        let children = !matches!(slot, Some(Slot::Active(run)) if run.group.is_none());
         let now = cx.now;
         let fade_out = match how {
             StopHow::Fade(f) => Some(f),
@@ -207,7 +210,6 @@ impl CueEngine {
         };
         let frames = fade_out.map_or(0, |f| cx.secs(f.duration, &self.config));
         let rate = self.config.sample_rate().get();
-        let children = !self.runs_no_children(cue);
         if children {
             self.release_moved_runs(cue, cx.ws);
         }

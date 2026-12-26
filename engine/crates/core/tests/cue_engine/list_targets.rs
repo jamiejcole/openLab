@@ -854,6 +854,49 @@ fn a_second_act_sees_a_change_right_after_the_first() {
     assert_eq!(rig.state(2), CueState::Idle);
 }
 
+/// An act on a group once more, after more has changed in other groups than there are cues in it,
+/// reaches what began again inside since, and that alone, groups before their cues.
+#[test]
+fn an_act_on_a_group_again_after_acts_on_many_others_finds_what_began_in_it() {
+    let nested = cue(3, group(vec![sound(4), sound(5)]));
+    let mut cues = vec![cue(1, group(vec![sound(2), nested, sound(6)]))];
+    cues.extend((1..=20).map(|g| {
+        let inside = (1..=5).map(|i| sound(100 * g + i)).collect();
+        cue(100 * g, group(inside))
+    }));
+    let all: Vec<CueId> = (workspace(cues.clone()).cues())
+        .filter(|c| c.children().is_empty())
+        .map(|c| c.id)
+        .collect();
+    let mut rig = rig(workspace(cues));
+    let inputs = all.iter().map(|cue| Input::Start { cue: *cue }).collect();
+    rig.at(0, Input::Each { inputs });
+    let pause = |n| Input::Pause { cue: id(n) };
+    let resume = |n| Input::Resume { cue: id(n) };
+    let mut inputs = vec![pause(1)];
+    inputs.extend((1..=20).map(|g| pause(100 * g)));
+    inputs.push(resume(3));
+    inputs.extend((1..=20).map(|g| resume(100 * g)));
+    inputs.push(pause(1));
+    let out = rig.at(10, Input::Each { inputs });
+    let paused: Vec<CueId> = (out.iter())
+        .filter_map(|a| match a {
+            Action::PauseVoice { cue, .. } => Some(*cue),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paused[..4], [id(2), id(4), id(5), id(6)]);
+    assert_eq!(
+        paused[104..],
+        [id(4), id(5)],
+        "the second pause of the group"
+    );
+    for cue in &all {
+        let inside = cue.0.as_u128() < 100;
+        assert_eq!(rig.engine.is_paused(*cue), inside, "{cue}");
+    }
+}
+
 /// A stop that does nothing, disarmed or broken, does not keep a cycle going: it is no stop to be made.
 #[test]
 fn a_disarmed_or_broken_stop_does_not_hold_a_cycle_open() {

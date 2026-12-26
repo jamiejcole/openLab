@@ -72,7 +72,10 @@ impl CueEngine {
             });
             return true;
         }
-        self.as_of(at, cx, |e, cx| e.list_second_trigger(list, option, by, cx));
+        self.as_of(at, cx, |e, cx| {
+            let active = e.active_in(list, true, cx.ws).collect();
+            e.list_second_trigger(list, option, by, active, cx);
+        });
         option != SecondTrigger::HardStopAndRestart
     }
 
@@ -84,15 +87,16 @@ impl CueEngine {
         };
         let settings = &model.settings;
         let option = settings.second_trigger.effective(&CueKind::Memo);
-        if !settings.second_trigger_on_release
-            || option == SecondTrigger::Nothing
-            || !self.list_active(model, true, None, cx.ws)
-        {
+        if !settings.second_trigger_on_release || option == SecondTrigger::Nothing {
+            return;
+        }
+        let active: Vec<_> = self.active_in(model, true, cx.ws).collect();
+        if active.is_empty() {
             return;
         }
         if option == SecondTrigger::HardStopAndRestart {
             // With no protection against a repeat: the press this ends is the GO just made.
-            self.list_second_trigger(model, option, None, cx);
+            self.list_second_trigger(model, option, None, active, cx);
             if self.is_list_armed(model)
                 && !model.is_cart()
                 && let Err(reason) = self.go_on(list, cx.now, Route::Show, cx)
@@ -101,7 +105,7 @@ impl CueEngine {
             }
             return;
         }
-        self.list_second_trigger(model, option, None, cx);
+        self.list_second_trigger(model, option, None, active, cx);
     }
 
     /// Whether a GO on `cue` starts or resumes an action: its own, or one of the cues its continues
@@ -175,27 +179,31 @@ impl CueEngine {
         ws: &'a Workspace,
     ) -> impl Iterator<Item = (CueId, Vec<CueId>)> + 'a {
         let at = ws.cue_lists.iter().position(|l| l.id == list.id);
-        let near = self.runs_near(list).into_iter();
-        near.filter_map(move |cue| {
-            let (of, groups) = self
-                .cue_runs(cue, paused)
-                .then(|| self.place_of(ws, cue))??;
+        // Each runtime is looked at where that is not much more than there are cues in the list.
+        let all = self.slots.len() / 2 <= list.cues.len();
+        let near = (!all).then(|| self.runs_near(list)).into_iter().flatten();
+        let near = near.filter_map(|cue| Some((cue, self.slots.get(&cue)?)));
+        let every = all.then(|| self.slots.iter().map(|(cue, slot)| (*cue, slot)));
+        let some = every.into_iter().flatten().chain(near);
+        some.filter_map(move |(cue, slot)| {
+            let (of, groups) = slot_runs(slot, paused).then(|| self.place_of_run(ws, cue))??;
             (Some(of) == at).then_some((cue, groups))
         })
     }
 
     fn cue_runs(&self, cue: CueId, paused: bool) -> bool {
-        matches!(self.slots.get(&cue), Some(Slot::Active(run))
-            if !run.is_broken() && !run.panicked && (paused || run.paused_at.is_none()))
+        self.slots.get(&cue).is_some_and(|s| slot_runs(s, paused))
     }
 
-    /// The option on every top-level cue of the list with something active in it, but for Start
-    /// cue `by` ([`Self::spared`]). A devamp goes to each cue that loops.
+    /// The option on every top-level cue of the list with something `active` in it
+    /// ([`Self::active_in`]), but for Start cue `by` ([`Self::spared`]). A devamp goes to each cue
+    /// that loops.
     fn list_second_trigger(
         &mut self,
         list: &CueList,
         option: SecondTrigger,
         by: Option<CueId>,
+        active: Vec<(CueId, Vec<CueId>)>,
         cx: &mut Ctx,
     ) {
         if option == SecondTrigger::Devamp {
@@ -223,12 +231,13 @@ impl CueEngine {
         let spared = by.and_then(|by| self.spared(by, cx.ws));
         // The groups around it have no run, so what runs in them is taken cue by cue.
         let around = (spared.and_then(|by| self.place_of(cx.ws, by))).map_or(Vec::new(), |p| p.1);
-        let active: Vec<_> = self.active_in(list, true, cx.ws).collect();
-        let mut running: BTreeSet<CueId> = BTreeSet::new();
-        for (cue, groups) in active.iter().filter(|(cue, _)| Some(*cue) != spared) {
-            let outermost = groups.iter().rev().find(|g| !around.contains(g));
-            running.insert(*outermost.unwrap_or(cue));
-        }
+        let others = active.iter().filter(|(cue, _)| Some(*cue) != spared);
+        let running: BTreeSet<CueId> = others
+            .map(|(cue, groups)| {
+                let outermost = groups.iter().rev().find(|g| !around.contains(g));
+                *outermost.unwrap_or(cue)
+            })
+            .collect();
         for (cue, _) in active {
             self.touch(cue);
         }
@@ -276,7 +285,7 @@ impl CueEngine {
                     && super::others::can_be_stopped(slot)
             })
             .filter_map(|(id, _)| {
-                let (of, groups) = self.place_of(ws, *id)?;
+                let (of, groups) = self.place_of_run(ws, *id)?;
                 (Some(of) != mine).then_some((groups.len(), *id))
             })
             .collect();
@@ -339,4 +348,10 @@ impl CueEngine {
     pub fn cart_cues_not_loaded(&self) -> Option<(CueListId, usize)> {
         self.cart_left.filter(|_| self.worked_out)
     }
+}
+
+/// Whether what has `slot` runs, as a second trigger of its list counts it.
+fn slot_runs(slot: &Slot, paused: bool) -> bool {
+    matches!(slot, Slot::Active(run)
+        if !run.is_broken() && !run.panicked && (paused || run.paused_at.is_none()))
 }
