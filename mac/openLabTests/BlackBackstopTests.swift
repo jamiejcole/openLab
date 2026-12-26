@@ -1079,3 +1079,259 @@ final class BlackBackstopTests: XCTestCase {
         XCTAssertEqual(store.videoOutputs.stages.first { $0.stage == stage1 }?.panicked, true)
     }
 }
+
+// MARK: The desktops behind the stages
+
+/// This Mac's desktop pictures in a test: never the real ones.
+final class DesktopStandIn: DesktopSystem, @unchecked Sendable {
+    static let two = [display("D1", "Main", "/Pictures/lake.heic"), display("D2", "Projector", "/Pictures/hill.png")]
+
+    static func display(_ id: String, _ name: String, _ path: String) -> DesktopDisplay {
+        DesktopDisplay(
+            id: id, name: name, picture: DesktopPicture(path: path, scaling: 3, clips: true, fill: [0.1, 0.2, 0.3]))
+    }
+
+    private let lock = NSLock()
+    private var held: [DesktopDisplay]
+    private var broken: [String: DesktopRefusal] = [:]
+    private var lostFiles: Set<String> = []
+    private var looked: (@Sendable (String) -> Void)?
+    private var alias: String?
+
+    init(_ displays: [DesktopDisplay]) { held = displays }
+
+    var connected: [DesktopDisplay] {
+        get { lock.withLock { held } }
+        set { lock.withLock { held = newValue } }
+    }
+    /// What each display answers instead of taking a picture.
+    var refusals: [String: DesktopRefusal] {
+        get { lock.withLock { broken } }
+        set { lock.withLock { broken = newValue } }
+    }
+    var gone: Set<String> {
+        get { lock.withLock { lostFiles } }
+        set { lock.withLock { lostFiles = newValue } }
+    }
+    /// Called as a display is about to be changed.
+    var willSet: (@Sendable (String) -> Void)? {
+        get { lock.withLock { looked } }
+        set { lock.withLock { looked = newValue } }
+    }
+    /// The name the system has for a black picture, should it not be the file it was given (empty: none).
+    var blackName: String? {
+        get { lock.withLock { alias } }
+        set { lock.withLock { alias = newValue } }
+    }
+    func file(_ id: String) -> String? { connected.first { $0.id == id }?.picture?.path }
+    func isBlack(_ id: String) -> Bool { file(id)?.hasSuffix("/black-desktop.png") == true }
+
+    func displays() async throws -> [DesktopDisplay] { connected }
+
+    func set(_ picture: DesktopPicture, on display: String) async throws -> String? {
+        willSet?(display)
+        if let refusal = refusals[display] { throw refusal }
+        if gone.contains(picture.path) { throw DesktopRefusal.missing }
+        return try lock.withLock {
+            guard let at = held.firstIndex(where: { $0.id == display }) else { throw DesktopRefusal.refused("gone") }
+            var shown = picture
+            if let alias, picture.path.hasSuffix("/black-desktop.png") { shown.path = alias }
+            held[at].picture = shown.path.isEmpty ? nil : shown
+            return held[at].picture?.path
+        }
+    }
+
+    /// The app's own rules over this, with the preferences `defaults` names (nil: some of their own).
+    @MainActor func blackout(in folder: URL, defaults: String?) -> DesktopBlackout {
+        let defaults = UserDefaults(suiteName: defaults ?? "openlab.desktop-stand-in.\(UUID().uuidString)")
+        return DesktopBlackout(system: self, defaults: defaults ?? UserDefaults(), folder: folder)
+    }
+}
+
+extension AppController {
+    /// Tools > the item of `action`, chosen as the menu does it: false while it is greyed.
+    @discardableResult
+    func chooseDesktops(_ action: Selector) async -> Bool {
+        let delegate = AppDelegate()
+        delegate.appController = self
+        guard let item = MainMenu.make().tools.items.first(where: { $0.action == action }),
+            delegate.validateMenuItem(item)
+        else { return false }
+        _ = delegate.perform(action, with: item)
+        await desktopChange?.value
+        return true
+    }
+}
+
+extension BlackBackstopTests {
+    private static let blackOut = #selector(AppDelegate.blackOutDesktops(_:))
+    private static let restore = #selector(AppDelegate.restoreDesktops(_:))
+
+    /// The app with a new workspace, and this Mac's desktops the stand-in's, their notes in `suite`.
+    private func start(_ desktops: DesktopStandIn, suite: String) async throws -> WorkspaceWindowController {
+        let (store, _, _) = try await start()
+        app.desktop = desktops.blackout(in: engine.folder, defaults: suite)
+        app.beep = { XCTFail("beep") }
+        let wc = try XCTUnwrap(app.controllers[ObjectIdentifier(store)])
+        app.keyWindow = { [weak wc] in wc?.window }
+        return wc
+    }
+
+    private func newSuite() -> String {
+        let suite = "openlab.desktop-tests.\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        return suite
+    }
+
+    /// Two displays black, the show untouched; each its own picture back, and the item greys.
+    func testBlackOutAndRestore() async throws {
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        let wc = try await start(desktops, suite: newSuite())
+        let window = try XCTUnwrap(wc.window)
+        let (frame, shown) = (window.frame, window.isVisible)
+        let (dirty, undo) = (wc.store.document?.dirty, wc.store.document?.undoName)
+        let nothingNoted = await app.chooseDesktops(Self.restore)
+        XCTAssertFalse(nothingNoted, "greyed with nothing noted")
+
+        let chosen = await app.chooseDesktops(Self.blackOut)
+        XCTAssertTrue(chosen)
+        XCTAssertTrue(desktops.isBlack("D1") && desktops.isBlack("D2"))
+        let file = try XCTUnwrap(desktops.file("D1"))
+        let picture = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: URL(fileURLWithPath: file))))
+        let colour = try XCTUnwrap(picture.colorAt(x: 128, y: 128)?.usingColorSpace(.deviceRGB))
+        XCTAssertEqual([colour.redComponent, colour.greenComponent, colour.blueComponent], [0, 0, 0])
+        XCTAssertEqual(window.frame, frame)
+        XCTAssertEqual(window.isVisible, shown)
+
+        let back = await app.chooseDesktops(Self.restore)
+        XCTAssertTrue(back)
+        XCTAssertEqual(desktops.connected, DesktopStandIn.two, "each its own picture, laid on as before")
+        let again = await app.chooseDesktops(Self.restore)
+        XCTAssertFalse(again, "greyed once done")
+        XCTAssertEqual(wc.store.document?.dirty, dirty)
+        XCTAssertEqual(wc.store.document?.undoName, undo)
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, "")
+    }
+
+    /// The app dies as the third display is about to turn: what it had is stored by then.
+    func testTwiceAndAfterARestart() async throws {
+        let suite = newSuite()
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        _ = try await start(desktops, suite: suite)
+        await app.chooseDesktops(Self.blackOut)
+        await app.chooseDesktops(Self.blackOut)
+        let third = DesktopStandIn.display("D3", "Side", "/Pictures/tree.png")
+        desktops.connected.append(third)
+        let stored = expectation(description: "noted before it is changed")
+        desktops.willSet = { id in
+            let notes = DesktopBlackout.read(UserDefaults(suiteName: suite)?.data(forKey: DesktopBlackout.defaultsKey))
+            if id == "D3",
+                notes.map(\.picture.path) == ["/Pictures/lake.heic", "/Pictures/hill.png", "/Pictures/tree.png"]
+            {
+                stored.fulfill()
+            }
+        }
+        await app.chooseDesktops(Self.blackOut)
+        await fulfillment(of: [stored], timeout: 5)
+        desktops.willSet = nil
+        XCTAssertTrue(["D1", "D2", "D3"].allSatisfy(desktops.isBlack))
+
+        // The app of the next start, with the projector away: it keeps its note.
+        let projector = desktops.connected.remove(at: 1)
+        app.desktop = desktops.blackout(in: engine.folder, defaults: suite)
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, [DesktopStandIn.two[0], third])
+        desktops.connected.append(projector)
+        let on = await app.chooseDesktops(Self.restore)
+        XCTAssertTrue(on, "still on for the display that was away")
+        XCTAssertEqual(desktops.connected, [DesktopStandIn.two[0], third, DesktopStandIn.two[1]])
+        XCTAssertEqual(app.desktop?.canRestore, false)
+    }
+
+    /// In Show Mode: a picture whose file is gone, and one chosen by hand since.
+    func testWhatCannotBePutBackIsSaid() async throws {
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        let wc = try await start(desktops, suite: newSuite())
+        let alerts = ScriptedAlerts()
+        app.alerts = alerts
+        wc.setShowMode(true)
+        await assertEventually { wc.store.document?.showMode == true }
+        await app.chooseDesktops(Self.blackOut)
+        desktops.gone = ["/Pictures/hill.png"]
+        let chosen = DesktopStandIn.display("D1", "Main", "/Pictures/chosen.png")
+        desktops.connected[0] = chosen
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected[0], chosen, "the picture chosen by hand stays")
+        XCTAssertTrue(desktops.isBlack("D2"))
+        let said = String(format: loc("desktop.restore.lost"), "Projector")
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, said)
+        XCTAssertTrue(wc.store.appNotes.contains { $0.message.contains(said) }, "in the log too")
+        XCTAssertNil(wc.window?.attachedSheet)
+        XCTAssertEqual(alerts.log + alerts.errors, [], "nothing asked, nothing modal")
+        // Its file back, it can still be put back.
+        desktops.gone = []
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected[1], DesktopStandIn.two[1])
+    }
+
+    /// A display that refuses is named and the others are done; one whose answer never came keeps its note.
+    /// A black the system knows by another name is still ours.
+    func testADisplayThatRefusesIsNamedAndTheOthersAreDone() async throws {
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        let wc = try await start(desktops, suite: newSuite())
+        desktops.blackName = "/Store/42.png"
+        desktops.refusals = ["D1": .refused("no")]
+        await app.chooseDesktops(Self.blackOut)
+        XCTAssertEqual(desktops.file("D1"), "/Pictures/lake.heic")
+        XCTAssertEqual(desktops.file("D2"), "/Store/42.png")
+        XCTAssertEqual(
+            wc.footer.noticeLabel.stringValue, String(format: loc("desktop.blackOut.failed"), "Main"))
+        XCTAssertEqual(app.desktop?.notes.map(\.display), ["D2"])
+        desktops.refusals = ["D1": .noAnswer]
+        await app.chooseDesktops(Self.blackOut)
+        XCTAssertEqual(app.desktop?.notes.map(\.picture.path), ["/Pictures/hill.png", "/Pictures/lake.heic"])
+        desktops.refusals = [:]
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, DesktopStandIn.two)
+        desktops.blackName = ""
+        await app.chooseDesktops(Self.blackOut)
+        await app.chooseDesktops(Self.blackOut)
+        XCTAssertEqual(desktops.connected.map(\.picture), [nil, nil])
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, DesktopStandIn.two)
+        // No black picture can be made: nothing is changed.
+        app.desktop = desktops.blackout(in: URL(fileURLWithPath: "/dev/null/none"), defaults: newSuite())
+        await app.chooseDesktops(Self.blackOut)
+        XCTAssertEqual(desktops.connected, DesktopStandIn.two)
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, loc("desktop.noAnswer"))
+    }
+
+    /// Stored notes that something else wrote, or damaged: read as far as they make sense, and bounded.
+    func testDamagedNotesAreDroppedAndTheirNumberIsBounded() throws {
+        XCTAssertEqual(DesktopBlackout.read(Data("{".utf8)), [])
+        XCTAssertEqual(DesktopBlackout.read(Data(count: DesktopBlackout.mostBytes + 1)), [])
+        let good: [String: Any] = ["display": "A", "picture": ["path": "/a.png", "scaling": 99, "fill": [2.0]]]
+        let bad: [Any] = [
+            7, ["display": 3], ["display": "", "picture": ["path": "/a"]], ["display": "B", "picture": ["path": "a"]],
+            ["display": "C", "picture": ["path": "/" + String(repeating: "x", count: 5000)]], good, good,
+        ]
+        let read = DesktopBlackout.read(try JSONSerialization.data(withJSONObject: bad))
+        XCTAssertEqual(read, [DesktopNote(display: "A", picture: DesktopPicture(path: "/a.png"))])
+        let many = (0..<5000).map { ["display": "D\($0)", "picture": ["path": "/p"]] as [String: Any] }
+        let kept = DesktopBlackout.read(try JSONSerialization.data(withJSONObject: many))
+        XCTAssertEqual(kept.count, DesktopBlackout.mostNotes)
+        XCTAssertEqual(kept.last?.display, "D4999")
+    }
+
+    /// The real pictures, only read: by a process of its own, for every screen this Mac has. The app under test is
+    /// given no way to change them.
+    func testTheRealDesktopsAreReadByAProcessOfTheirOwnAndNoTestCanChangeThem() async throws {
+        let displays = try await DesktopHelper().displays()
+        XCTAssertEqual(displays.map(\.id), BlackBackstop.systemDisplays().map(\.id))
+        XCTAssertTrue(displays.allSatisfy { !$0.name.isEmpty })
+        XCTAssertNil(AppLaunch.live.desktop)
+        _ = try await start()
+        let chosen = await app.chooseDesktops(Self.blackOut)
+        XCTAssertFalse(chosen, "greyed where there is no stand-in")
+    }
+}

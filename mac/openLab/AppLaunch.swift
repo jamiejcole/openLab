@@ -57,6 +57,8 @@ struct AppLaunch {
     var terminate: @MainActor () -> Void
     /// Where the launch choice and the files open at quit are kept (nil: nowhere).
     var launchDefaults: UserDefaults? = nil
+    /// This Mac's desktop pictures (nil: left alone).
+    var desktop: DesktopBlackout? = nil
 
     static var live: AppLaunch {
         let mode = EngineMode.fromLaunchArguments()
@@ -73,7 +75,9 @@ struct AppLaunch {
             },
             activation: .live,
             terminate: { NSApp.terminate(nil) },
-            // The test engine (tests and the unit-test host) must not touch the user's preferences.
-            launchDefaults: mode == .real ? .standard : nil)
+            // The test engine (tests and the unit-test host) must not touch the user's preferences or
+            // desktop pictures.
+            launchDefaults: mode == .real ? .standard : nil,
+            desktop: mode == .real ? .live : nil)
     }
 }

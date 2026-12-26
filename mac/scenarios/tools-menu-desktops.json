@@ -1,0 +1,11 @@
+{
+  "about": "Tools at its end: this Mac's desktops turned black and put back. Restoring is off with nothing noted; both stay in Show Mode.",
+  "show": "Demo",
+  "steps": [
+    {"menu_bar": "Tools"},
+    {"shot": "nothing-noted"},
+    {"tool": "black_out_desktops"},
+    {"menu_bar": "Tools"},
+    {"shot": "blacked-out"}
+  ]
+}

@@ -2383,6 +2383,16 @@
 
 /* Audition (PB-09) */
 "menu.tools.alwaysAudition" = "Always Audition";
+"menu.tools.blackOutDesktops" = "Turn Desktops Black";
+"menu.tools.restoreDesktops" = "Put Desktop Pictures Back";
+"desktop.display" = "Display %d";
+"desktop.notKept" = "The desktops are left as they are: their pictures could not be noted first.";
+"desktop.noAnswer" = "The desktop pictures cannot be reached. Try again.";
+"desktop.unread" = "Desktop left as it is, since its picture cannot be told: %@.";
+"desktop.blackOut.failed" = "Desktop not turned black: %@.";
+"desktop.restore.lost" = "Desktop still black, since its picture is gone: %@.";
+"desktop.restore.failed" = "Desktop picture not put back: %@.";
+"desktop.restore.away" = "The displays whose desktop pictures are to be put back are not connected.";
 "cue.auditioning" = "Auditioning";
 "cue.audition.preWaiting" = "Auditioning, pre-waiting";
 "cue.audition.postWaiting" = "Auditioning, post-waiting";

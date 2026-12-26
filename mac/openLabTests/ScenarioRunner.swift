@@ -67,6 +67,7 @@ final class ScenarioRunner {
         /// `{"tool": "load_to_time"}`: Tools > Load to Time, which cycles the bar open, to its field, closed.
         /// `{"tool": "find"}`: Edit > Find, the find bar open and its field focused.
         /// `{"tool": "always_audition"}`: Tools > Always Audition, on or off again.
+        /// `{"tool": "black_out_desktops"}`: Tools > Turn Desktops Black, on a stand-in for this Mac's.
         case tool(String)
         /// `{"list": "Main"}`: the sidebar's Lists row of that name chosen, as a click on it (its label takes
         /// a scripted press without passing it on).
@@ -76,6 +77,9 @@ final class ScenarioRunner {
         /// the submenus named by `path` open beside it, its items in `steps.log`. `"tile_menu": "2,3"`: the menu of
         /// the shown cart's tile at row 2, column 3 (a cue's or an empty tile's), the same way.
         case contextMenu(row: Bool, name: String, path: [String])
+        /// `{"menu_bar": "Tools"}`: that menu of the menu bar shown open in the next shots, each item on or off as
+        /// the app has it now, its items in `steps.log`. This Mac's desktops are a stand-in's.
+        case menuBar(String)
         /// `{"delete_list": "Main", "answer": "show"}`: the sidebar's Delete for that list. `show`: its
         /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
         /// the question answered so.
@@ -238,7 +242,7 @@ final class ScenarioRunner {
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
         "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
-        "find_state",
+        "find_state", "menu_bar",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -453,11 +457,13 @@ final class ScenarioRunner {
             return .menuCommand(name)
         case "tool":
             let name = try string("tool")
-            guard ["load_to_time", "find", "always_audition"].contains(name) else {
-                throw Failure("unknown tool \"\(name)\"; known: load_to_time, find, always_audition")
+            guard ["load_to_time", "find", "always_audition", "black_out_desktops"].contains(name) else {
+                throw Failure(
+                    "unknown tool \"\(name)\"; known: load_to_time, find, always_audition, black_out_desktops")
             }
             return .tool(name)
         case "list": return .list(try string("list"))
+        case "menu_bar": return .menuBar(try string("menu_bar"))
         case "list_menu", "row_menu":
             let path = o["path"] as? [String] ?? []
             return .contextMenu(row: kind == "row_menu", name: try string(kind), path: path)
@@ -1015,6 +1021,9 @@ final class ScenarioRunner {
         app.isTextEditing = { [unowned self] in (self.window.firstResponder as? NSText)?.isEditable == true }
         app.isRecordingKey = { [unowned self] in self.window.firstResponder is HotkeyRecorder }
         app.beep = { [unowned self] in self.note("  the app beeped") }
+        if let folder = engine?.folder {
+            app.desktop = DesktopStandIn(DesktopStandIn.two).blackout(in: folder, defaults: nil)
+        }
         self.app = app
         wc.onGo = { app.go(store) }
         wc.onPauseAll = { app.run(.pauseAll, on: store) }
@@ -1080,7 +1089,7 @@ final class ScenarioRunner {
         default: (openMenu, openSubmenu, tip) = (nil, nil, nil)
         }
         switch step {
-        case .shot, .advance, .inside, .contextMenu, .deleteList, .confirm: break
+        case .shot, .advance, .inside, .contextMenu, .menuBar, .deleteList, .confirm: break
         default: (contextLevels, alertWindow) = ([], nil)
         }
         switch step {
@@ -1212,6 +1221,9 @@ final class ScenarioRunner {
             } else if name == "always_audition" {
                 _ = await wc.store.setAlwaysAudition(!wc.store.alwaysAudition).value
                 note("tool always_audition: \(wc.store.alwaysAudition ? "on" : "off")")
+            } else if name == "black_out_desktops" {
+                await app.chooseDesktops(#selector(AppDelegate.blackOutDesktops(_:)))
+                note("tool black_out_desktops (the stand-in's)")
             } else {
                 wc.toggleLoadToTime()
                 note("tool load_to_time")
@@ -1269,6 +1281,22 @@ final class ScenarioRunner {
                 current = sub
             }
             (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
+        case .menuBar(let title):
+            await catchUp()
+            let bar = menuBar ?? AppDelegate()
+            bar.appController = app
+            menuBar = bar
+            guard let menu = MainMenu.make().bar.items.compactMap(\.submenu).first(where: { $0.title == title }) else {
+                throw Failure("the menu bar has no \"\(title)\"")
+            }
+            menu.autoenablesItems = false
+            for item in menu.items where item.action != nil && item.submenu == nil {
+                item.isEnabled = bar.validateMenuItem(item)
+            }
+            let items = menu.items.filter { !$0.isHidden }
+            note("menu_bar \(title): \(items.map(Self.menuLine).joined(separator: " | "))")
+            let top = window.contentView?.frame ?? .zero
+            (contextLevels, contextAnchor, alertWindow) = ([items], NSPoint(x: top.minX + 40, y: top.maxY - 4), nil)
         case .confirm(let name, let template):
             contextLevels = []
             let alert: NSAlert
@@ -2607,6 +2635,7 @@ final class ScenarioRunner {
         case .tool(let name): return "tool \(name)"
         case .list(let name): return "list \(name)"
         case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
+        case .menuBar(let title): return "menu_bar \(title)"
         case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
         case .confirm(let name, _): return "confirm \(name)"
         case .removeStage(let name, let answer): return "remove_stage \(name) \(answer)"

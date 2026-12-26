@@ -46,6 +46,10 @@ final class AppController {
     var showHold = ShowHold()
     var showHoldSystem: ShowHoldSystem?
 
+    /// This Mac's desktop pictures (nil: left alone, their menu items off), and the change asked for last.
+    var desktop: DesktopBlackout?
+    var desktopChange: Task<Void, Never>?
+
     /// The Connect to Show window, and the alert saying why another computer's show closed, with how it
     /// is put on screen (a seam) (`AppController+Collaboration`).
     var existingConnectWindow: ConnectWindowController?
@@ -271,8 +275,9 @@ final class AppController {
     init(
         session: EngineSession, supervisor: EngineSupervisor? = nil, scheduler: Scheduler = SystemScheduler(),
         timeout: Double = 5, launchDefaults: UserDefaults? = nil, layoutDefaults: UserDefaults? = nil,
-        showHoldSystem: ShowHoldSystem? = nil
+        showHoldSystem: ShowHoldSystem? = nil, desktop: DesktopBlackout? = nil
     ) {
+        self.desktop = desktop
         self.showHoldSystem = showHoldSystem
         self.launchDefaults = launchDefaults
         self.layoutDefaults = layoutDefaults
