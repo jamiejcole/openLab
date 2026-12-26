@@ -39,6 +39,9 @@ final class FooterBar: NSView {
     /// Red words while an output override (network or timecode) is on, so nobody runs a show with
     /// output silently held back. Hidden otherwise.
     let overrideLabel = NSTextField(labelWithString: loc("footer.override"))
+    /// Beside those words while the engine holds OSC back: remotes do nothing. It is never cut away, however
+    /// narrow the window, and says the whole when pointed at.
+    let inputOffMark = NSImageView()
     /// Blue words while always audition is on (PB-09): GO is not heard in the house, and where its sound goes.
     /// They take the cue count's place, so both words stand whole in a narrow window.
     let auditionLabel = NSTextField(labelWithString: "")
@@ -96,6 +99,12 @@ final class FooterBar: NSView {
         overrideLabel.textColor = .systemRed
         overrideLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         overrideLabel.isHidden = true
+        overrideLabel.lineBreakMode = .byTruncatingTail
+        inputOffMark.setAX(AX.footerInputOff)
+        inputOffMark.contentTintColor = .systemRed
+        inputOffMark.setContentCompressionResistancePriority(.required, for: .horizontal)
+        inputOffMark.setContentHuggingPriority(.required, for: .horizontal)
+        inputOffMark.isHidden = true
         overrideLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
         auditionLabel.setAX(AX.footerAudition)
         auditionLabel.textColor = MarkColour.audition
@@ -146,7 +155,7 @@ final class FooterBar: NSView {
         let right = NSStackView(
             views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
         let centre = NSStackView(views: [
-            countLabel, auditionLabel, rightsLabel, alarmButton, overrideLabel, goListLabel, noticeLabel,
+            countLabel, auditionLabel, rightsLabel, alarmButton, inputOffMark, overrideLabel, goListLabel, noticeLabel,
         ])
         let bar = NSStackView(views: [left, centre, right])
         bar.distribution = .equalCentering
@@ -264,11 +273,22 @@ final class FooterBar: NSView {
         let mine = noticeGeneration
         scheduleClear(noticeLifetime) { [weak self] in
             guard let self, self.noticeGeneration == mine else { return }
-            self.noticeLabel.stringValue = ""
-            self.noticeLabel.toolTip = nil
-            self.noticeLabel.textColor = .secondaryLabelColor
+            self.clearNotice()
         }
     }
+
+    private func clearNotice() {
+        noticeLabel.stringValue = ""
+        noticeLabel.toolTip = nil
+        noticeLabel.textColor = .secondaryLabelColor
+    }
+
+    /// Said on entering Show Mode; it goes as soon as it is no longer so.
+    func showInputOffNotice(_ sentence: String) {
+        showNotice(sentence, error: true, tooltip: sentence)
+        inputOffNotice = sentence
+    }
+    private var inputOffNotice: String?
 
     /// Seconds a notice stays up.
     let noticeLifetime: TimeInterval = 60
@@ -308,11 +328,26 @@ final class FooterBar: NSView {
             status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true || midi.anyOutputDisabled
         // An input override has its own words: the show's MIDI or timecode does nothing.
         let timecodeInput = status?.timecodeInputDisabled == true
-        overrideLabel.isHidden = !(connected && (output || midi.anyInputDisabled || timecodeInput))
-        let words = [
-            output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil,
-            timecodeInput ? loc("footer.overrideTimecodeInput") : nil,
-        ]
+        let input = status.map { NetworkInputOverrides($0) } ?? NetworkInputOverrides()
+        let inputOff = connected ? input.sentence : nil
+        inputOffMark.isHidden = inputOff == nil
+        if let inputOff {
+            inputOffMark.image = Icon.outputOverridden.image(inputOff, compact: true)
+            inputOffMark.setAccessibilityLabel(inputOff)
+        }
+        inputOffMark.toolTip = inputOff
+        if let said = inputOffNotice, said != inputOff {
+            if noticeLabel.stringValue == said { clearNotice() }
+            inputOffNotice = nil
+        }
+        overrideLabel.toolTip = inputOff
+        overrideLabel.isHidden = !(connected && (output || midi.anyInputDisabled || timecodeInput || inputOff != nil))
+        // The remotes' first: a narrow window cuts the end.
+        let words: [String?] =
+            input.phrases + [
+                output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil,
+                timecodeInput ? loc("footer.overrideTimecodeInput") : nil,
+            ]
         overrideLabel.stringValue = words.compactMap { $0 }.joined(separator: " · ")
         let text = connected ? Self.alarmText(status) : nil
         alarmButton.isHidden = text == nil

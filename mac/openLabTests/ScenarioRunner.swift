@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Combine
 import XCTest
 
 @testable import openLab
@@ -621,11 +622,11 @@ final class ScenarioRunner {
                 [
                     "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
                     "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
-                    "inspector-window", "effect-window", "timecode-status", "connect", "remote-ended",
+                    "inspector-window", "effect-window", "timecode-status", "connect", "remote-ended", "overrides",
                 ] + Self.templateFocus
             guard known.contains(which) else {
                 throw Failure(
-                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\", \"connect\", \"remote-ended\" or \"sheet\""
+                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\", \"connect\", \"remote-ended\", \"overrides\" or \"sheet\""
                 )
             }
             guard which == "launcher" || Self.templateFocus.contains(which) else {
@@ -859,6 +860,7 @@ final class ScenarioRunner {
     private var qlabNotes: QlabNotesController?
     /// The Connect to Show window, once a step focused it, and what its computers answer.
     private var connectWindow: ConnectWindowController?
+    private var overridesFollow: AnyCancellable?
     private static let hosts = [
         CollabHost(key: String(repeating: "a", count: 64), name: "Booth", address: "192.168.1.20:53100"),
         CollabHost(
@@ -1760,6 +1762,30 @@ final class ScenarioRunner {
                 app.remoteShowEnded("0", show: wc.workspaceName, host: "Booth", reason: .showClosed)
                 guard let w = app.endedAlert?.window else { throw Failure("no alert was raised") }
                 w.appearance = wc.window?.appearance
+                focused = w
+            } else if which == "overrides" {
+                // Override Controls, drawn off screen and kept up to date as if shown. Its network input switches work.
+                let w = app.overrides.drawOffscreen()
+                w.appearance = wc.window?.appearance
+                app.overrides.onNetworkInputChange = { [unowned self] input in
+                    Task {
+                        await self.engine?.request(
+                            .setNetworkInputOverrides(
+                                externalDisabled: input.externalDisabled, localDisabled: input.localDisabled))
+                    }
+                }
+                overridesFollow = rig.store.$status.receive(on: DispatchQueue.main).sink { [unowned self] status in
+                    guard let status else { return }
+                    MainActor.assumeIsolated {
+                        self.app.overrides.sync(
+                            networkDisabled: status.networkOutputDisabled,
+                            timecodeDisabled: status.timecodeOutputDisabled, midi: status.midiOverrides,
+                            timecodeInputDisabled: status.timecodeInputDisabled,
+                            networkInput: NetworkInputOverrides(status))
+                    }
+                }
+                w.setContentSize(w.contentView?.fittingSize ?? w.frame.size)
+                w.contentView?.layoutSubtreeIfNeeded()
                 focused = w
             } else if which == "timecode-status" {
                 // The app's Timecode Status window, drawn off screen and kept up to date as if shown.

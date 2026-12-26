@@ -1173,6 +1173,46 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertTrue(matched, "the new engine has no override, so the switch shows none")
     }
 
+    /// Flow `input_is_on_after_a_restart`: network input off stays off over a close and an open of the show, and is
+    /// on again with a new engine: the footer says nothing and the switches agree.
+    func testInputIsOnAfterARestart() async throws {
+        try await launch()
+        let shows = [try runs.show("Demo", named: "Hamlet"), try runs.show("Second", named: "A")]
+        for path in shows { await app.openWorkspace(url: URL(fileURLWithPath: path)) }
+        await assertEventually { self.app.allWindows.count == 2 && self.hamletStore != nil }
+        app.showOverrideControls()
+        addTeardownBlock { @MainActor in self.app?.overrides.panel?.close() }
+        func shown(off: Bool) async -> Bool {
+            await eventually {
+                try? await self.advance(0.3)
+                let footers = self.app.allWindows.map(\.footer)
+                return !footers.isEmpty && footers.allSatisfy { $0.inputOffMark.isHidden != off }
+                    && self.app.allWindows.allSatisfy { $0.store.status != nil }
+                    && [self.app.overrides.externalInputSwitch, self.app.overrides.localInputSwitch]
+                        .allSatisfy { $0.isEnabled && $0.state == (off ? .off : .on) }
+            }
+        }
+        await app.setNetworkInputOverrides(NetworkInputOverrides(externalDisabled: true, localDisabled: true))
+        let off = await shown(off: true)
+        XCTAssertTrue(off)
+
+        let hamlet = try XCTUnwrap(hamletStore)
+        let closed = await app.closeWorkspace(hamlet)
+        XCTAssertTrue(closed)
+        await assertEventually { self.app.allWindows.count == 1 }
+        await app.openWorkspace(url: URL(fileURLWithPath: shows[0]))
+        await assertEventually { self.app.allWindows.count == 2 }
+        let stillOff = await shown(off: true)
+        XCTAssertTrue(stillOff, "opened again, it says so")
+
+        try await crash()
+        let back = await pump { self.presenter.detail.contains(loc("engine.alarm.back")) }
+        XCTAssertTrue(back)
+        let on = await shown(off: false)
+        XCTAssertTrue(on, "the new engine hears OSC")
+        XCTAssertTrue(app.allWindows.allSatisfy { $0.footer.overrideLabel.isHidden })
+    }
+
     /// An unclean exit before this launch (the last engine was killed with an untitled workspace
     /// autosaved): the new engine's autosave is offered by the alarm, not by a modal, and restored
     /// from it on the operator's word.

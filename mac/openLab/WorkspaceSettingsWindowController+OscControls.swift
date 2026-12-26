@@ -21,7 +21,8 @@ extension WorkspaceSettingsWindowController {
         toAccess.setAX(AX.settingsOscControlsToAccess, label: loc("settings.oscControls.toAccess"))
         toAccess.setContentHuggingPriority(.required, for: .horizontal)
         toAccess.setContentCompressionResistancePriority(.required, for: .horizontal)
-        for label in [intro, access, optional] {
+        oscInputOffLabels[1].setAX("\(AX.settingsOscControls)-input-off")
+        for label in [intro, access, optional, oscInputOffLabels[1]] {
             label.font = .systemFont(ofSize: 12)
             label.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         }
@@ -66,12 +67,12 @@ extension WorkspaceSettingsWindowController {
         grid.column(at: 3).width = 1
         grid.rowAlignment = .firstBaseline
 
-        let page = NSStackView(views: [intro, accessRow, optional, grid])
+        let page = NSStackView(views: [intro, accessRow, oscInputOffLabels[1], optional, grid])
         page.orientation = .vertical
         page.alignment = .leading
         page.spacing = 12
         page.setCustomSpacing(18, after: optional)
-        for v in [intro, accessRow, optional, grid] {
+        for v in [intro, accessRow, oscInputOffLabels[1], optional, grid] {
             v.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
         }
         page.setAX(AX.settingsOscControls)
@@ -117,6 +118,12 @@ extension WorkspaceSettingsWindowController {
         let loaded = model.store.model != nil
         // Entering Show Mode ended the engine's wait: a console's next GO is for the show.
         if model.store.showMode { oscCaptureAction = nil }
+        // Nothing would ever end a wait with all input off.
+        let deaf = model.oscInputOff.hearsNothing
+        if deaf, oscCaptureAction != nil {
+            oscCaptureAction = nil
+            askOscCapture(false)
+        }
         for field in oscControlFields.values {
             show(field)
             field.allow(enabled: loaded)
@@ -125,7 +132,7 @@ extension WorkspaceSettingsWindowController {
             let waiting = oscCaptureAction == action
             button.state = waiting ? .on : .off
             button.title = loc(waiting ? "settings.oscControls.waiting" : "settings.oscControls.capture")
-            button.isEnabled = loaded && !model.store.showMode
+            button.isEnabled = loaded && !model.store.showMode && !deaf
         }
     }
 

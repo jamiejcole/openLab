@@ -723,6 +723,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         isShowMode = on
         applyLocks()
         footer.setShowMode(on)
+        // Said, never asked: the show starts all the same.
+        if on, let off = store.status.flatMap({ NetworkInputOverrides($0).sentence }) {
+            footer.showInputOffNotice(off)
+        }
         for area in Self.hiddenInShowMode { show(area, on ? false : wanted[area] ?? area.shownByDefault) }
         applyMastheadShown()
         refreshMasthead()
