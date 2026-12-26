@@ -2454,6 +2454,12 @@ fn a_workspaces_open_cue_starts_as_it_opens_unless_ctrl_and_alt_are_held() {
     assert_eq!(open_cue_state(&s), WireCueState::Idle);
 }
 
+/// What the system is asked for, as the app asks it: whether the keys are held, and the app not slowed down.
+fn asked(s: &Screen) -> (bool, bool) {
+    let asked = s.h.state().hold.asked();
+    (asked.keys, asked.awake)
+}
+
 fn show_mode(s: &mut Screen, on: bool) {
     let key = s.window().key;
     let client = &mut s.h.state_mut().client;
@@ -2462,22 +2468,45 @@ fn show_mode(s: &mut Screen, on: bool) {
     s.settle();
 }
 
-/// The system is asked not to slow the app down in Show Mode alone. One that refuses changes nothing else, and is
-/// said in the footer once.
+/// Show Mode -> the Preferences tick is on and the keys are held. Unticked: let go at once, the app still not
+/// slowed down, and kept so for the next start. Ticked again: held at once. Edit Mode: nothing is asked.
 #[test]
-fn a_covered_window_is_not_slowed_down_in_show_mode() {
-    use openlab_app::ui::show_hold::Hold;
+fn the_tick_in_preferences() {
     let mut s = Screen::workspace();
+    assert_eq!(asked(&s), (false, false));
     show_mode(&mut s, true);
-    assert!(s.h.state().hold.asked());
+    assert_eq!(asked(&s), (true, true));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the window", |s| s.shows(words::HOLD_KEYS));
+    s.click(words::HOLD_KEYS);
+    assert_eq!(asked(&s), (false, true));
+    assert!(!openlab_app::prefs::Prefs::load(s.dir.path()).hold_keys());
+    s.click(words::HOLD_KEYS);
+    assert_eq!(asked(&s), (true, true));
+    assert!(openlab_app::prefs::Prefs::load(s.dir.path()).hold_keys());
     show_mode(&mut s, false);
-    assert!(!s.h.state().hold.asked());
-    s.h.state_mut().hold = Hold::with(Box::new(|_| Err(std::io::Error::other("no pace"))));
+    assert_eq!(asked(&s), (false, false));
+}
+
+/// The system refuses both: Show Mode is entered all the same, and each refusal is said in the footer, once
+/// however often Show Mode comes on.
+#[test]
+fn a_refused_hold_is_said_once_and_show_mode_comes_on_all_the_same() {
+    use openlab_app::ui::show_hold::Hold;
+    use std::io::Error;
+    let mut s = Screen::workspace();
+    s.h.state_mut().hold = Hold::with(
+        Box::new(|_, _| Err(Error::other("no hook"))),
+        Box::new(|_| Err(Error::other("no pace"))),
+    );
+    for _ in 0..2 {
+        show_mode(&mut s, true);
+        show_mode(&mut s, false);
+    }
     show_mode(&mut s, true);
-    show_mode(&mut s, false);
-    show_mode(&mut s, true);
-    let why = strings::may_be_slowed(&"no pace");
-    assert_eq!(notices(&s).iter().filter(|n| **n == why).count(), 1);
+    let said = |why: String| notices(&s).iter().filter(|n| **n == why).count();
+    assert_eq!(said(strings::keys_not_held(&"no hook")), 1);
+    assert_eq!(said(strings::may_be_slowed(&"no pace")), 1);
 }
 
 #[test]

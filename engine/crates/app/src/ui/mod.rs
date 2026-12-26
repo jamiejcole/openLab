@@ -1044,6 +1044,7 @@ impl App {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),
                     ask_open_cue: self.prefs.ask_open_cue(),
+                    hold_keys: self.prefs.hold_keys(),
                 };
                 preferences::window(&ctx, &mut view, &mut self.preferences);
             }
@@ -1109,6 +1110,7 @@ impl App {
             let own = self.preferences.own;
             self.prefs.set_launch(own.launch);
             self.prefs.set_ask_open_cue(own.ask_open_cue);
+            self.prefs.set_hold_keys(own.hold_keys);
         }
         self.carry_out(&ctx, key, out);
         if let Some(doc) = self.client.doc_mut(key) {

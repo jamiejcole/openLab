@@ -73,6 +73,8 @@ struct Stored {
     launch: Launch,
     /// Ask before a workspace's open cue runs.
     ask_open_cue: bool,
+    /// Leave the keys that switch to another program to the system in Show Mode: the tick is on at first.
+    leave_keys: bool,
     /// The saved workspaces open, in open order, for the next launch.
     open_files: Vec<String>,
     layouts: BTreeMap<String, Layout>,
@@ -142,6 +144,18 @@ impl Prefs {
     pub fn set_ask_open_cue(&mut self, ask: bool) {
         if self.stored.ask_open_cue != ask {
             self.stored.ask_open_cue = ask;
+            self.save();
+        }
+    }
+
+    /// Keep the keys that switch to another program from doing so in Show Mode.
+    pub fn hold_keys(&self) -> bool {
+        !self.stored.leave_keys
+    }
+
+    pub fn set_hold_keys(&mut self, hold: bool) {
+        if self.hold_keys() != hold {
+            self.stored.leave_keys = !hold;
             self.save();
         }
     }
@@ -252,10 +266,13 @@ mod tests {
 
         prefs.set_launch(Launch::Restore);
         prefs.set_ask_open_cue(true);
+        assert!(again.hold_keys(), "on until unticked");
+        prefs.set_hold_keys(false);
         prefs.set_open_files(vec!["C:\\Shows\\5.openlab".to_owned()]);
         let again = Prefs::load(dir.path());
         assert_eq!(again.launch(), Launch::Restore);
         assert!(again.ask_open_cue());
+        assert!(!again.hold_keys());
         assert_eq!(again.open_files(), ["C:\\Shows\\5.openlab"]);
 
         std::fs::write(dir.path().join("openLab/windows-app.json"), b"{\"rec").unwrap();

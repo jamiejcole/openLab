@@ -10,7 +10,7 @@ publish.workspace = true
 workspace = true
 
 # The computer's adapters, the socket option that sends by one, the clock that stands in a sleep,
-# and leaving power throttling.
+# leaving power throttling, and the keyboard hook of Show Mode.
 # Microsoft's own bindings,
 # already in the tree through the stage host.
 [target.'cfg(windows)'.dependencies]
@@ -19,6 +19,9 @@ windows = { version = "0.62.2", default-features = false, features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }

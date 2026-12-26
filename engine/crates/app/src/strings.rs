@@ -1832,6 +1832,11 @@ pub const PAGE_GENERAL: &str = "General";
 // Starting
 pub const NO_HOME: &str = "openLab cannot find the folder for its own files on this computer.";
 
+/// The system refused the hook that keeps the keys here in Show Mode.
+pub fn keys_not_held(error: &dyn std::fmt::Display) -> String {
+    format!("Alt+Tab and the Windows key still switch away in Show Mode: Windows refused ({error})")
+}
+
 /// The system refused to leave the app out of power throttling.
 pub fn may_be_slowed(error: &dyn std::fmt::Display) -> String {
     format!("Windows may slow openLab down while its windows are covered: it refused ({error})")
