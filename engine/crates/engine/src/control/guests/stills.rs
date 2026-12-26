@@ -129,6 +129,11 @@ impl Stills {
         self.said.push((ticket, made));
     }
 
+    /// Answers no turn of the loop has looked at yet.
+    pub(super) fn unseen(&self) -> usize {
+        self.said.len()
+    }
+
     /// What is known of `file`'s picture. `None`: nothing yet, or it has none and is to be tried
     /// again.
     fn known(&mut self, file: &Arc<PictureReady>, now: Instant) -> Option<Known> {
