@@ -96,3 +96,4 @@ Announces the shared shows and lists others' by multicast DNS (`_openlab-show._t
 ## Tests
 Unit tests sit in the modules (`listener.rs` runs both sides over loopback, with an impostor and hostile peers; `relay/tests.rs` plays a show computer that says what no engine would). `share.rs` meets hostile and deaf guests in `tests/control/guests.rs`;
   Two real engines work on one show in `tests/net/collab.rs`, over a network that stalls, drops and repeats (`cable`, `tests/common`), and five at once. The fuzz body `fuzz/src/collab_input.rs` (target `collab`, seeds `fuzz/collab-seeds`) runs on stable in `tests/fuzz_protocol.rs`.
+  The unit tests' waits end by `testing.rs`'s `guard` (120 s), and the limits a test is not about are `LONG`: under the thread sanitizer the whole test process was seen to stand still for 56 s.

@@ -1007,19 +1007,9 @@ mod tests {
 
     use super::super::door::UNPACED;
     use super::super::link::{Credential, Ended, JoinError, Joined, connect};
+    use super::super::testing::{LONG, guard};
     use super::super::wire::MAX_FRAME_BYTES;
     use super::*;
-
-    /// A hang guard: nothing here is timed by it.
-    const GUARD: Duration = Duration::from_secs(60);
-    const LONG: Duration = Duration::from_secs(3600);
-
-    async fn guard<F: Future>(what: &str, f: F) -> F::Output {
-        match timeout(GUARD, f).await {
-            Ok(out) => out,
-            Err(_) => panic!("hang: {what}"),
-        }
-    }
 
     /// The list of admitted computers, in memory.
     #[derive(Default)]
@@ -1088,6 +1078,9 @@ mod tests {
             config.rejoin_after = Duration::ZERO;
             // The clock stands still, so an allowance never comes back.
             config.handshakes = UNPACED;
+            // Not what a test is about unless it says so: a machine that stands still a while.
+            config.hello_timeout = LONG;
+            config.write_timeout = LONG;
             config.retry = Duration::from_millis(10);
             tune(&mut config);
             Self {
@@ -1541,7 +1534,7 @@ mod tests {
         let host = Host::on(|c| {
             c.hello_timeout = Duration::from_millis(500);
             c.ping_interval = Duration::from_millis(20);
-            c.dead_after = GUARD;
+            c.dead_after = LONG;
         })
         .await;
         // What is closed for what it sent, not for being late.
@@ -1627,7 +1620,7 @@ mod tests {
     /// and one that is connected notices nothing.
     #[tokio::test]
     async fn silent_connections_never_keep_a_known_computer_out() {
-        let host = Host::on(|c| c.hello_timeout = LONG).await;
+        let host = Host::on(|_| {}).await;
         let anna = someone();
         let key = host.first_join(&anna).await.host.key;
         let mut ben = host.first_join(&someone()).await;
@@ -1794,26 +1787,28 @@ mod tests {
 
     #[tokio::test]
     async fn quitting_tells_connected_computers_and_waits_for_nobody() {
-        let host = Host::on(|c| {
-            c.hello_timeout = LONG;
-            c.write_timeout = LONG;
-        })
-        .await;
+        let host = Host::on(|_| {}).await;
         let mut anna = host.first_join(&someone()).await;
         let _never_reads = host.first_join(&someone()).await;
         let mut stranger = TcpStream::connect(("127.0.0.1", host.port()))
             .await
             .unwrap();
         assert_eq!(host.listener.state().connected.len(), 2);
-        let listener = host.listener;
-        let stopped = spawn_blocking(move || {
-            listener.stop();
-            listener.state()
-        });
+        let Host {
+            listener, changed, ..
+        } = host;
+        let shared = listener.shared.clone();
+        let stopped = spawn_blocking(move || listener.stop());
         assert!(matches!(ended(&mut anna).await, Ended::Bye(Bye::Off)));
         closed(&mut stranger).await;
-        let state = guard("the listener to stop", stopped).await.unwrap();
-        assert_eq!(state, HostState::default());
+        guard("the listener to stop", stopped).await.unwrap();
+        // On a machine that stood still, `stop` may have given its thread up first.
+        guard("nothing to be shown", async {
+            while *lock(&shared.state) != HostState::default() {
+                changed.notified().await;
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
