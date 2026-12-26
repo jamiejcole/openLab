@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The relay against a show computer the test plays, over the loopback: it says and leaves out
-//! what no engine would. No time is measured; a [`GUARD`] only ends a test that hangs.
+//! what no engine would. No time is measured; a [`guard`] only ends a test that hangs.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,22 +14,12 @@ use tokio_rustls::TlsAcceptor;
 
 use super::super::keys::{Side, new_code, stretch};
 use super::super::link::{Link, host_tls};
-use super::super::testing::{group, id, list, memo, show};
+use super::super::testing::{LONG, group, guard, id, list, memo, show};
 use super::super::wire::{Cut, FromHost, MAX_PART_FRAME_BYTES, Parts};
 use super::super::wires::{Moved, Wires};
 use super::*;
 use crate::control::{ReplyRx, reply_channel};
 use crate::net::hub::{Kind, Registration};
-
-const GUARD: Duration = Duration::from_secs(60);
-const LONG: Duration = Duration::from_secs(3600);
-
-async fn guard<F: Future>(what: &str, f: F) -> F::Output {
-    match timeout(GUARD, f).await {
-        Ok(out) => out,
-        Err(_) => panic!("hang: {what}"),
-    }
-}
 
 /// What a control loop was asked for besides.
 #[derive(Default)]
