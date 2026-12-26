@@ -879,9 +879,10 @@ pub(crate) mod tests {
                         look: super::super::theme::Look::of(false),
                         bound: true,
                         recent: &[],
-                        copied: false,
+                        copied: None,
                         connect: true,
                         desktops: (false, false),
+                        answered: true,
                         now: 0.0,
                     };
                     draw(ui, &mut view);

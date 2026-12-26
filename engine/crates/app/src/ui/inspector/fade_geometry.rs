@@ -42,6 +42,14 @@ pub fn target<'a>(store: &'a Store, cue: &Cue) -> Option<&'a Cue> {
         .filter(|t| geometry::geometry(&t.kind).is_some())
 }
 
+/// The target's picture as it is stored, as one edit.
+pub(super) fn take(view: &mut View<'_>, chosen: Chosen<'_>) {
+    let from = target(&view.doc.store, chosen.first()).and_then(|t| geometry::geometry(&t.kind));
+    if let Some(from) = from.cloned() {
+        edit(view, chosen, None, |f| geometry::take(f, &from));
+    }
+}
+
 fn edit(
     view: &mut View<'_>,
     chosen: Chosen<'_>,
@@ -135,12 +143,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                         .show(ui)
                 })
                 .inner;
-            if take.clicked()
-                && let Some(from) = target(&view.doc.store, chosen.first())
-                    .and_then(|t| geometry::geometry(&t.kind))
-                    .cloned()
-            {
-                edit(view, chosen, None, |f| geometry::take(f, &from));
+            if take.clicked() {
+                self::take(view, chosen);
             }
             ui.min_rect().bottom()
         });

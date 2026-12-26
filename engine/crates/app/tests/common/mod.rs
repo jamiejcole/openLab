@@ -1451,6 +1451,67 @@ impl Screen {
         found.unwrap_or_else(|| panic!("the menu has no {item}"))
     }
 
+    /// How an item of the open menu is drawn: its name may be followed by its keys.
+    pub fn menu_row(&self, item: &str) -> MenuRow {
+        let keyed = format!("{item} ");
+        let all = self.h.query_all_by_label_contains(item);
+        let node = all
+            .filter(|n| {
+                let label = n.accesskit_node().label().unwrap_or_default();
+                let layer = self.h.ctx.layer_id_at(n.rect().center());
+                (label == item || label.starts_with(&keyed))
+                    && layer.is_some_and(|l| l.order == egui::Order::Foreground)
+            })
+            .last()
+            .unwrap_or_else(|| panic!("the menu has no {item}"));
+        let row = node.rect();
+        fn flat<'t>(shape: &'t egui::Shape, out: &mut Vec<&'t egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().for_each(|s| flat(s, out)),
+                shape => out.push(shape),
+            }
+        }
+        let mut shapes = Vec::new();
+        let drawn = &self.h.output().shapes;
+        drawn.iter().for_each(|c| flat(&c.shape, &mut shapes));
+        // The menu's own ground is drawn after what is under it: what follows is the menu's.
+        let within = |s: &egui::Shape| row.contains(s.visual_bounding_rect().center());
+        let is_name =
+            |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text() == item);
+        let name = shapes.iter().rposition(|s| is_name(s) && within(s));
+        let name = name.unwrap_or_else(|| panic!("{item} is not drawn"));
+        let is_ground = |s: &egui::Shape| {
+            matches!(s, egui::Shape::Rect(r)
+                if r.rect.contains_rect(row) && r.rect.height() > row.height() + 8.0)
+        };
+        let ground = shapes[..name].iter().rposition(|s| is_ground(s));
+
+        let mut out = MenuRow {
+            row,
+            said: node.accesskit_node().toggled(),
+            fill: egui::Color32::TRANSPARENT,
+            marks: Vec::new(),
+            words: Vec::new(),
+        };
+        let own = &shapes[ground.map_or(0, |i| i + 1)..];
+        for shape in own.iter().filter(|s| within(s)) {
+            let at = shape.visual_bounding_rect();
+            match shape {
+                egui::Shape::Text(t) => {
+                    let ink = t.galley.job.sections.first().map(|s| s.format.color);
+                    let ink = ink.filter(|c| *c != egui::Color32::PLACEHOLDER);
+                    let ink = t.override_text_color.or(ink).unwrap_or(t.fallback_color);
+                    out.words.push((t.galley.text().to_owned(), at, ink));
+                }
+                egui::Shape::Rect(r) if r.rect.width() > row.width() * 0.9 => out.fill = r.fill,
+                egui::Shape::Path(line) if !line.closed => out.marks.push((line.points.len(), at)),
+                egui::Shape::LineSegment { .. } => out.marks.push((2, at)),
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// Chooses an item of the open context menu through its submenus.
     pub fn choose_in_menu(&mut self, path: &[&str]) {
         for item in path {
@@ -1824,6 +1885,33 @@ impl openlab_adapters::desktop::Desktop for Desktops {
         self.note_it();
         self.state.lock().unwrap().pictures = on;
         Ok(())
+    }
+}
+
+/// How a menu's item is drawn.
+#[derive(Debug)]
+pub struct MenuRow {
+    pub row: egui::Rect,
+    /// Whether it is checked, as a screen reader is told; none of an item that never is.
+    pub said: Option<egui::accesskit::Toggled>,
+    /// What is under it, clear while nothing is.
+    pub fill: egui::Color32,
+    /// The lines in it, each with how many points it has: a tick has three, a dash two.
+    pub marks: Vec<(usize, egui::Rect)>,
+    /// Its name, then its keys, each in its colour.
+    pub words: Vec<(String, egui::Rect, egui::Color32)>,
+}
+
+impl MenuRow {
+    /// Where its name starts.
+    pub fn name(&self) -> f32 {
+        self.words[0].1.left()
+    }
+
+    /// The points of the mark drawn in the column left of its name; none: 0.
+    pub fn mark(&self) -> usize {
+        let before = |(_, at): &&(usize, egui::Rect)| at.right() < self.name();
+        self.marks.iter().find(before).map_or(0, |m| m.0)
     }
 }
 

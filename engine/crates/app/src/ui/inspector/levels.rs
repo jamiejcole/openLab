@@ -659,6 +659,22 @@ fn left(
     }
 }
 
+/// The levels of the one Fade shown can be taken from its target.
+pub(super) fn can_take(store: &Store, cue: &Cue) -> bool {
+    matches!(cue.kind, CueKind::Fade { .. })
+        && fade_side(cue) == Side::Fade
+        && (target(store, cue).and_then(Target::cue)).is_some_and(|t| sounds(store, t))
+}
+
+/// What the button does, for the one Fade shown.
+pub(super) fn take(view: &mut View<'_>, cue: &Cue) {
+    take_from_target(
+        view,
+        Chosen::one(&cue),
+        limits(&view.doc.store, cue, Side::Fade),
+    );
+}
+
 /// Every level of each Fade's target, as it is now.
 fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits) {
     let store = &view.doc.store;

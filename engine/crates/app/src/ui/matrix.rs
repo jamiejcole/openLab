@@ -706,14 +706,12 @@ impl Board<'_> {
             let muted = self.muted(slot);
             let can = self.shown.first().is_some_and(|l| l.can_mute(slot));
             response.context_menu(|ui| {
-                let mut on = muted;
-                if ui
-                    .add_enabled(can, egui::Checkbox::new(&mut on, strings::MUTE))
-                    .clicked()
-                {
-                    events.push(Event::Mute(slot, on));
-                    ui.close();
-                }
+                super::controls::menu_rows(ui);
+                ui.add_enabled_ui(can, |ui| {
+                    if super::controls::menu_choice(ui, muted, strings::MUTE).clicked() {
+                        events.push(Event::Mute(slot, !muted));
+                    }
+                });
             });
         }
     }

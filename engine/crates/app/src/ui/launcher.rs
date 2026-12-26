@@ -345,7 +345,9 @@ pub fn show(
                         chosen = Some(Action::OpenRecent(shown.at));
                     }
                     response.context_menu(|ui| {
-                        if ui.button(strings::LAUNCHER_FORGET).clicked() {
+                        controls::menu_rows(ui);
+                        let forget = controls::menu_item(strings::LAUNCHER_FORGET);
+                        if ui.add(forget).clicked() {
                             chosen = Some(Action::ForgetRecent(shown.at));
                             ui.close();
                         }

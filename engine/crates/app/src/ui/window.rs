@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
 use openlab_core::protocol::{MAX_SHOWN_SELECTION, Request};
-use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId};
+use openlab_core::{CartGrid, CartPosition, Command, Cue, CueId, CueListId};
 
 use super::actions::Action;
 use super::questions::Question;
@@ -103,6 +103,8 @@ pub enum Do {
     ChooseFile(CueId),
     /// Shows a cue's file in this computer's file browser.
     RevealFile(String),
+    /// Opens a file the engine takes as media in the app this computer has for it.
+    OpenFile(String),
     /// Reads the files of another computer's show again, for the window they are chosen in.
     ListShowFiles,
     /// Points that window's cue at this one of them.
@@ -262,6 +264,7 @@ pub struct Window {
     /// The footer has said that the default template could not be copied.
     pub(super) told_template_fallback: bool,
     pub find: super::find::State,
+    pub related: super::related::State,
     pub load_bar: super::load_bar::State,
     /// A list to show as soon as the engine has made it.
     pub show_list_when_made: Option<CueListId>,
@@ -272,10 +275,9 @@ pub struct Window {
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
     /// next changes or another list is shown there.
     pub grid_refusal: Option<GridRefusal>,
-    /// The clipboard was asked for in this frame, at this time, for Paste Properties.
-    pub paste_properties: Option<(u64, f64)>,
-    /// As `paste_properties`, for a paste at the end of this list from its menu in the sidebar.
-    pub paste_into: Option<(u64, f64, CueListId)>,
+    /// The clipboard was asked for in this frame, at this time, for something other than pasting
+    /// its cues beside the selection.
+    pub paste_for: Option<(u64, f64, PasteFor)>,
     /// The playhead the selection was last brought to.
     pub(super) followed: HeadSeen,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
@@ -329,6 +331,19 @@ pub struct Window {
     pub telling: Option<Call>,
     /// It came while a show here was in Show Mode: it opens behind, and takes no keys from it.
     pub behind: bool,
+}
+
+/// What the clipboard is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteFor {
+    /// The sheet that asks which properties.
+    Properties,
+    /// One property, at once.
+    Only(crate::paste::Prop),
+    /// The end of this list, from its menu in the sidebar.
+    List(CueListId),
+    /// The text field the menu was opened from: never the list, should the field have gone.
+    Field,
 }
 
 impl Window {
@@ -399,13 +414,13 @@ impl Window {
             refusals_before: 0,
             told_template_fallback: false,
             find: super::find::State::default(),
+            related: super::related::State::default(),
             load_bar: super::load_bar::State::default(),
             show_list_when_made: None,
             awaited: super::awaited::Awaited::default(),
             grid_asked: None,
             grid_refusal: None,
-            paste_properties: None,
-            paste_into: None,
+            paste_for: None,
             followed: HeadSeen::default(),
             head_asks: HashMap::new(),
             head_removed: false,
@@ -792,12 +807,14 @@ pub struct View<'a> {
     /// Whether the engine can be reached through this window.
     pub bound: bool,
     pub recent: &'a [String],
-    /// Cues were copied by this app since it started.
-    pub copied: bool,
+    /// The first of the cues this app copied last, as Paste Properties reads the clipboard.
+    pub copied: Option<&'a Cue>,
     /// Connect to Show is on: no show of this computer is in Show Mode.
     pub connect: bool,
     /// Whether this computer's desktops can be turned black now, and put back.
     pub desktops: (bool, bool),
+    /// The engine has answered every edit sent: a field opened again shows what was typed in it.
+    pub answered: bool,
     pub now: f64,
 }
 

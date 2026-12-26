@@ -208,6 +208,7 @@ pub fn install(ctx: &egui::Context) -> bool {
     // Where typing ends, first: it can hold a press back, and the rule after it works on the input
     // as the window takes it.
     super::typing::install(ctx);
+    super::menu_highlight::install(ctx);
     // How long and how far a press may go and still act, for every control.
     ctx.add_plugin(super::press::Presses::default());
     ctx.add_plugin(super::spoken::Speech::default());
@@ -280,6 +281,8 @@ pub struct Look {
     /// The system's own colours (`systemGreen` and so on).
     pub green: Color32,
     pub yellow: Color32,
+    /// The system grey, which a related cue's row is tinted with.
+    pub grey: Color32,
     pub red: Color32,
     pub orange: Color32,
     pub blue: Color32,
@@ -330,6 +333,7 @@ impl Look {
                 focus: Color32::from_rgba_unmultiplied(26, 169, 255, 127),
                 green: rgb(48, 209, 88),
                 yellow: rgb(255, 214, 0),
+                grey: rgb(152, 152, 157),
                 red: rgb(255, 66, 69),
                 orange: rgb(255, 146, 48),
                 blue: rgb(0, 145, 255),
@@ -361,6 +365,7 @@ impl Look {
                 focus: Color32::from_rgba_unmultiplied(0, 103, 244, 127),
                 green: rgb(52, 199, 89),
                 yellow: rgb(255, 204, 0),
+                grey: rgb(142, 142, 147),
                 red: rgb(255, 56, 60),
                 orange: rgb(255, 141, 40),
                 blue: rgb(0, 136, 255),

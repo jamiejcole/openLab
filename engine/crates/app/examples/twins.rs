@@ -278,10 +278,7 @@ impl<'a> Run<'a> {
             "tool" if value == "find" => self.act(Action::Find),
             "tool" if value == "always_audition" => self.act(Action::AlwaysAudition),
             "tool" if value == "black_out_desktops" => {
-                // A menu still open from the step before is closed by its title.
-                if self.s.shows(strings::menu::BLACK_OUT_DESKTOPS) {
-                    self.s.click(strings::menu::TOOLS);
-                }
+                self.close_menu();
                 self.menu(strings::menu::TOOLS, strings::menu::BLACK_OUT_DESKTOPS);
                 self.s.until("the desktops are black", |s| {
                     s.h.state().desktop.can_restore()
@@ -300,6 +297,7 @@ impl<'a> Run<'a> {
                 state.displays[1].lost = true;
             }
             "menu_bar" => {
+                self.close_menu();
                 self.s.click(value.as_str().unwrap_or(""));
                 self.note(format!("menu bar {value}"));
             }
@@ -1123,7 +1121,16 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// A menu still open from the step before is put away, as the Mac's runner puts it.
+    fn close_menu(&mut self) {
+        if egui::Popup::is_any_open(&self.s.h.ctx) {
+            self.s.key(Modifiers::NONE, Key::Escape);
+            self.s.settle();
+        }
+    }
+
     fn select(&mut self, value: &Value) {
+        self.close_menu();
         let wanted: Vec<String> = match value {
             Value::Array(items) => items
                 .iter()

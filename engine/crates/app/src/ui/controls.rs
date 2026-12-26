@@ -12,6 +12,7 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use super::menu_highlight;
 use super::theme::Look;
 
 /// AppKit's control sizes.
@@ -842,29 +843,125 @@ fn mark_and_title_in(
     response
 }
 
-/// Sets a menu's rows as close as AppKit's, 21 points apart, so that a long one fits the least
-/// window. Called first in the menu.
+/// Sets a menu's rows as AppKit draws them: 21 points apart, so that a long one fits the least
+/// window, and blue under the pointer or the keys alone. Called first in the menu.
 pub fn menu_rows(ui: &mut Ui) {
+    let look = Look::from(ui);
     let spacing = ui.spacing_mut();
     spacing.item_spacing.y = 0.0;
     spacing.interact_size.y = 21.0;
     spacing.button_padding = vec2(8.0, 2.5);
+    let widgets = &mut ui.visuals_mut().widgets;
+    for row in [&mut widgets.hovered, &mut widgets.active] {
+        row.bg_fill = look.selection;
+        row.weak_bg_fill = look.selection;
+        row.fg_stroke.color = look.on_selection;
+    }
+    // The item whose submenu is open, with the pointer or the keys in that.
+    widgets.open.bg_fill = look.selection_behind;
+    widgets.open.weak_bg_fill = look.selection_behind;
 }
 
-/// The room for a tick before a menu item's words.
-pub const MENU_MARK: f32 = 14.0;
+/// An item of a menu, before it is added to one: a column for its mark, which every menu has as
+/// AppKit's do, so all names start at one place; its words; and its keys at the right.
+pub struct MenuItem<'a> {
+    /// None: an item that is never marked.
+    mark: Option<Tick>,
+    words: eframe::egui::Atoms<'a>,
+    keys: String,
+    opens: bool,
+}
+
+/// An item that is never marked.
+pub fn menu_item<'a>(words: impl eframe::egui::IntoAtoms<'a>) -> MenuItem<'a> {
+    MenuItem {
+        mark: None,
+        words: words.into_atoms(),
+        keys: String::new(),
+        opens: false,
+    }
+}
+
+impl MenuItem<'_> {
+    /// Marked with a tick for all, a dash for some, or not now.
+    pub fn mark(mut self, mark: Tick) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+
+    pub fn keys(mut self, keys: String) -> Self {
+        self.keys = keys;
+        self
+    }
+
+    /// With the arrow of an item that opens a submenu.
+    fn opens(mut self) -> Self {
+        self.opens = true;
+        self
+    }
+}
+
+impl egui::Widget for MenuItem<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        use eframe::egui::containers::menu::SubMenuButton;
+        use eframe::egui::{Button, RichText, accesskit};
+        let Self {
+            mark,
+            words,
+            keys,
+            opens,
+        } = self;
+        let mut said = words.text().unwrap_or_default().into_owned();
+        let mut atoms = words;
+        atoms.push_left(mark_atom(mark.unwrap_or(Tick::Off)));
+        let mut button = Button::new(atoms);
+        let enabled = ui.is_enabled();
+        // One row of the menus is blue, whatever the pointer rests on and the keys are at.
+        let lit = enabled && menu_highlight::is_lit(ui.ctx(), ui.next_auto_id());
+        if !keys.is_empty() {
+            said = format!("{said} {keys}");
+            // Quieter than the name, but on the blue row as white.
+            let keys = RichText::new(keys);
+            button = button.right_text(if lit {
+                keys.color(Look::from(ui).on_selection)
+            } else {
+                keys.weak()
+            });
+        }
+        if opens {
+            button = button.right_text(SubMenuButton::arrow_atom(None));
+        }
+        let resting = ui.visuals().widgets.clone();
+        let widgets = &mut ui.visuals_mut().widgets;
+        let face = if lit {
+            resting.hovered
+        } else {
+            resting.inactive
+        };
+        (widgets.inactive, widgets.hovered, widgets.active) = (face, face, face);
+        let response = ui.add(button);
+        ui.visuals_mut().widgets = resting;
+        response.widget_info(|| match mark {
+            None => WidgetInfo::labeled(Role::Button, enabled, &said),
+            Some(mark) => WidgetInfo::selected(Role::Button, enabled, mark == Tick::On, &said),
+        });
+        if mark == Some(Tick::Mixed) {
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_toggled(accesskit::Toggled::Mixed);
+            });
+        }
+        response
+    }
+}
 
 /// An item of a pop-up's menu, with a tick by the one that is chosen now.
-pub fn menu_choice(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
-    let text = text.into();
-    let item = (mark_atom(Some(on)), text.clone());
-    let response = ui.add(eframe::egui::Button::new(item));
+pub fn menu_choice<'a>(ui: &mut Ui, on: bool, words: impl eframe::egui::IntoAtoms<'a>) -> Response {
+    let mark = if on { Tick::On } else { Tick::Off };
+    let response = ui.add(menu_item(words).mark(mark));
     // Chosen by a key too, which closes no menu of itself.
     if response.clicked() {
         ui.close();
     }
-    let enabled = ui.is_enabled();
-    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &text));
     response
 }
 
@@ -948,20 +1045,27 @@ pub fn menu_separator(ui: &mut Ui) {
     ui.add(eframe::egui::Separator::default().spacing(9.0));
 }
 
-/// The room for a mark, with a tick for all of the cues and a dash for some of them.
-pub fn mark_atom(mark: Option<bool>) -> eframe::egui::Atom<'static> {
-    eframe::egui::Atom::paint(vec2(MENU_MARK, MENU_MARK), move |ui, at| {
-        let (centre, colour) = (at.rect.center(), at.fallback_text_color);
+/// The column of a menu's marks: with the gap after it, names start 26 points in from the menu's
+/// edge, as AppKit's.
+const MENU_MARK: Vec2 = vec2(8.0, 10.0);
+/// How far left of that column's middle AppKit puts the middle of a mark.
+const MARK_LEFT: f32 = 4.5;
+
+/// The mark drawn in its column, in the colour of the item's words.
+fn mark_atom(mark: Tick) -> eframe::egui::Atom<'static> {
+    eframe::egui::Atom::paint(MENU_MARK, move |ui, at| {
+        let centre = at.rect.center() - vec2(MARK_LEFT, 0.0);
+        let stroke = Stroke::new(1.5, at.fallback_text_color);
+        let p = |x: f32, y: f32| centre + vec2(x, y);
         match mark {
-            Some(false) => {}
-            Some(true) => {
-                let font = font(Size::Regular);
-                ui.painter()
-                    .text(centre, Align2::CENTER_CENTER, "\u{2713}", font, colour);
+            Tick::Off => {}
+            Tick::On => {
+                let line = vec![p(-4.2, 0.6), p(-1.4, 4.2), p(4.2, -4.4)];
+                ui.painter().add(Shape::line(line, stroke));
             }
-            None => {
-                let x = centre.x - 4.0..=centre.x + 4.0;
-                ui.painter().hline(x, centre.y, Stroke::new(1.5, colour));
+            Tick::Mixed => {
+                ui.painter()
+                    .line_segment([p(-4.0, 0.0), p(4.0, 0.0)], stroke);
             }
         }
     })
@@ -975,13 +1079,27 @@ pub fn submenu<'a, R>(
     text: impl eframe::egui::IntoAtoms<'a>,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    use eframe::egui::containers::menu::{SubMenu, SubMenuButton};
-    let button = eframe::egui::Button::new(text).right_text(SubMenuButton::arrow_atom(None));
-    let response = ui.add(button);
+    use eframe::egui::containers::menu::{MenuState, SubMenu};
+    let id = SubMenu::id_from_widget_id(ui.next_auto_id());
+    let open = MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    let resting = ui.visuals().widgets.inactive;
+    if open {
+        ui.visuals_mut().widgets.inactive = ui.visuals().widgets.open;
+    }
+    let response = ui.add(menu_item(text).opens());
+    ui.visuals_mut().widgets.inactive = resting;
     let mut anchor = response.clone();
     let rect = response.interact_rect;
     anchor.interact_rect = Rect::from_min_max(pos2(rect.right() - 1.0, rect.top()), rect.max);
-    SubMenu::new().show(ui, &anchor, content).map(|r| r.inner)
+    // The pointer resting on it opens it no more once the keys have gone to another item.
+    if menu_highlight::is_by_keys(ui.ctx()) {
+        anchor.rect = Rect::NOTHING;
+    }
+    let shown = SubMenu::new().show(ui, &anchor, |ui| {
+        menu_rows(ui);
+        content(ui)
+    });
+    shown.map(|r| r.inner)
 }
 
 /// A pop-up button showing `chosen`; a click opens `menu` under it. A pull-down (`pulls_down`)

@@ -29,6 +29,7 @@ pub const TEMPLATES_NEW: &str = "Start From";
 pub const MANAGE_TEMPLATES: &str = "Organize Templates\u{2026}";
 pub const SHOW_FILES: &str = "Show Files";
 pub const COPY_MEDIA: &str = "Copy Media into Show Folder";
+pub const SHOW_WORKSPACE: &str = "Show Workspace in Explorer";
 pub const WORKSPACE_SETTINGS: &str = "Workspace Settings";
 pub const SETTINGS_WINDOW: &str = "Settings Window\u{2026}";
 pub const PREFERENCES: &str = "openLab Preferences\u{2026}";
@@ -38,6 +39,7 @@ pub const CUT: &str = "Cut";
 pub const COPY: &str = "Copy";
 pub const PASTE: &str = "Paste";
 pub const PASTE_PROPERTIES: &str = "Paste Properties\u{2026}";
+pub const PASTE_MATCH_STYLE: &str = "Paste and Match Style";
 pub const DELETE: &str = "Delete";
 pub const SELECT_ALL: &str = "Select All";
 pub const FIND: &str = "Find";
@@ -48,8 +50,16 @@ pub const FIND_PREVIOUS: &str = "Find Previous";
 pub const LOAD_TO_TIME: &str = "Load to Time\u{2026}";
 pub const RENUMBER: &str = "Renumber Selected Cues\u{2026}";
 pub const DELETE_NUMBERS: &str = "Delete Numbers of Selected Cues";
+pub const SHUFFLE_GROUP: &str = "Shuffle Order of Cues in Group";
+pub const OPEN_TARGET: &str = "Open Target File in External Editor";
+pub const EDIT_TEMPLATE: &str = "Edit Cue Template\u{2026}";
+pub const PASTE_LEVELS: &str = "Paste Levels and Outputs";
+pub const PASTE_FADE_SHAPE: &str = "Paste Fade Shape";
+pub const TAKE_LEVELS: &str = "Take Levels from Target";
+pub const TAKE_GEOMETRY: &str = super::TAKE_GEOMETRY;
 pub const REVERT_FADE: &str = "Revert Fade Changes";
 pub const LIVE_FADE_PREVIEW: &str = "Live Fade Preview";
+pub const HIGHLIGHT_RELATED: &str = "Highlight Related Cues";
 pub const ALWAYS_AUDITION: &str = "Always Audition";
 pub const BLACK_OUT_DESKTOPS: &str = "Turn Desktops Black";
 pub const RESTORE_DESKTOPS: &str = "Put Desktop Pictures Back";
@@ -73,6 +83,8 @@ pub const PREVIOUS_TAB: &str = "Select Previous Inspector Tab";
 pub const MOVE_PLAYHEAD_TO_CUE: &str = "Move Playhead to Cue\u{2026}";
 pub const PLAYHEAD_NEXT: &str = "Move Playhead to Next Cue";
 pub const PLAYHEAD_PREVIOUS: &str = "Move Playhead to Previous Cue";
+pub const NEXT_SEQUENCE: &str = "Move Playhead to Next Sequence";
+pub const PREVIOUS_SEQUENCE: &str = "Move Playhead to Previous Sequence";
 pub const MOVE_DOWN: &str = "Move Selected Cues Down";
 pub const MOVE_UP: &str = "Move Selected Cues Up";
 pub const EDIT_MODE: &str = "Enter Edit Mode";
@@ -89,6 +101,11 @@ pub const BRING_ALL: &str = "Bring All to Front";
 pub const ABOUT: &str = "About openLab";
 pub const CRASH_REPORTS: &str = "Show Crash Reports in Explorer";
 pub const LICENCES: &str = "Licences...";
+
+/// "Edit Template for Audio Cues…".
+pub fn edit_template(kind: &str) -> String {
+    format!("Edit Template for {} Cues\u{2026}", super::kind(kind))
+}
 
 /// "New Audio Cue".
 pub fn new_cue(kind: &str) -> String {

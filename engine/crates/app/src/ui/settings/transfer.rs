@@ -91,7 +91,7 @@ pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
 /// What Import brings settings in from: a file, each other open workspace, the app's defaults.
 fn sources(ui: &mut Ui, view: &mut View<'_>) {
     let item = |ui: &mut Ui, text: String| {
-        let response = ui.button(text);
+        let response = ui.add(controls::menu_item(text));
         if response.clicked() {
             ui.close();
         }
@@ -106,7 +106,7 @@ fn sources(ui: &mut Ui, view: &mut View<'_>) {
     controls::menu_separator(ui);
     let others = view.win.settings.others.clone();
     if others.is_empty() {
-        ui.add_enabled(false, egui::Button::new(words::FROM_NONE));
+        ui.add_enabled(false, controls::menu_item(words::FROM_NONE));
     }
     for (other, name) in others {
         let font = controls::font(controls::Size::Regular);

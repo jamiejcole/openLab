@@ -14,9 +14,10 @@ use std::collections::HashMap;
 
 use eframe::egui::{
     Context, Event, Id, Key, Order, Plugin, PointerButton, Pos2, RawInput, Rect, SurrenderFocusOn,
-    Ui, ViewportId,
+    TextEdit, Ui, ViewportCommand, ViewportId, text::CCursorRange,
 };
 
+use super::actions::PASTE_PLAIN;
 use super::controls;
 
 /// The rule, put on the context by [`install`].
@@ -34,6 +35,11 @@ struct Typed {
     field: Option<Id>,
     /// The field's own place where that is more than its text: its frame and scroll bar.
     around: Option<(Id, Rect)>,
+    /// The field whose typing the last press ended, and whether that press is still to come: the
+    /// menu bar's items can go back to it.
+    left: Option<(Id, bool)>,
+    /// What was selected in it: egui keeps only the caret once the keys are gone.
+    selected: Option<CCursorRange>,
     held: Vec<Event>,
     /// The pass the held input belongs to: a window closed and made again starts over.
     pass: u64,
@@ -90,6 +96,45 @@ pub fn own_area(ctx: &Context, field: Id, rect: Rect) {
 pub fn own_scroll(ui: &Ui, field: Id, shown: Rect) {
     let bar = ui.spacing().scroll.allocated_width();
     own_area(ui.ctx(), field, shown.with_max_x(shown.right() + bar));
+}
+
+/// The field the open menu, or the one just chosen from, was opened from: its typing was ended by
+/// the press that opened the menu, and it is still there to type in.
+pub fn left_for_menu(ctx: &Context) -> Option<Id> {
+    let typing = ctx.plugin_opt::<Typing>()?;
+    let (left, _) = typing.lock().windows.get(&ctx.viewport_id())?.left?;
+    ctx.read_response(left)
+        .filter(|r| r.enabled())
+        .map(|r| r.id)
+}
+
+/// Whether text was typed as the open menu was opened, also where the field went with its typing, as a
+/// cue list's cell does: the cues are not what the caret was in.
+pub fn was_typing(ctx: &Context) -> bool {
+    ctx.plugin_opt::<Typing>().is_some_and(|typing| {
+        let typing = typing.lock();
+        let window = typing.windows.get(&ctx.viewport_id());
+        window.is_some_and(|w| w.left.is_some())
+    })
+}
+
+/// Gives the keys back to the field [`left_for_menu`], what was selected in it selected again, and
+/// `event` with them, as if it were pressed there.
+pub fn send_back(ctx: &Context, field: Id, event: Option<Event>) {
+    ctx.memory_mut(|m| m.request_focus(field));
+    if let Some(typing) = ctx.plugin_opt::<Typing>() {
+        let window = ctx.viewport_id();
+        let mut typing = typing.lock();
+        let window = typing.windows.entry(window).or_default();
+        window.held.extend(event);
+        if let Some(range) = window.selected.take()
+            && let Some(mut state) = TextEdit::load_state(ctx, field)
+        {
+            state.cursor.set_char_range(Some(range));
+            TextEdit::store_state(ctx, field, state);
+        }
+    }
+    ctx.request_repaint();
 }
 
 fn is_key(event: &Event) -> bool {
@@ -202,6 +247,23 @@ impl Plugin for Typing {
     fn on_begin_pass(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx();
         let window = self.windows.entry(ctx.viewport_id()).or_default();
+        // Any later press but one on a menu goes elsewhere for good.
+        let pressed = ctx.input(|i| i.events.iter().find_map(press));
+        if let (Some((field, coming)), Some(at)) = (window.left, pressed) {
+            let over = ctx.layer_id_at(at);
+            if coming {
+                window.left = Some((field, false));
+            } else if over.is_none_or(|l| l.order != Order::Foreground) {
+                window.left = None;
+            }
+        }
+        // Paste and Match Style: every field is plain text, so it is a paste. Where the keyboard
+        // types a character with these keys (AltGr is Ctrl and Alt), it is typed.
+        let types = ctx.input(|i| i.events.iter().any(|e| matches!(e, Event::Text(_))));
+        if window.field.is_some() && !types && ctx.input_mut(|i| i.consume_key(PASTE_PLAIN, Key::V))
+        {
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+        }
         // A menu opened over the typing has the keys: none is typed, and its Esc closes it alone.
         if let Some(field) = window.field
             && controls::menu_shown(ctx)
@@ -225,6 +287,8 @@ impl Plugin for Typing {
             && !window.keeps(ctx, field, at)
         {
             ctx.memory_mut(|m| m.surrender_focus(field));
+            window.left = Some((field, true));
+            window.selected = TextEdit::load_state(ctx, field).and_then(|s| s.cursor.char_range());
         }
         // egui would end it on a click of any button, on a menu's row too. A field that took the
         // keys since the window was drawn is not under the rule yet.
@@ -249,6 +313,9 @@ impl Plugin for Typing {
             .text_edit_focused()
             .then(|| ctx.memory(|m| m.focused()))
             .flatten();
+        if window.field.is_some() {
+            window.left = None;
+        }
         window.busy = window.field.is_some()
             || eframe::egui::Popup::is_any_open(ctx)
             || ctx.input(|i| i.pointer.any_down());
@@ -263,7 +330,7 @@ impl Plugin for Typing {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
-    use eframe::egui::{Modifiers, TextEdit, ViewportInfo, pos2, vec2};
+    use eframe::egui::{Modifiers, ViewportInfo, pos2, vec2};
 
     const FIELD: Pos2 = pos2(50.0, 20.0);
     const ELSEWHERE: Pos2 = pos2(150.0, 120.0);

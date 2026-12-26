@@ -6,10 +6,11 @@ use eframe::egui::{self, Align, Layout, Sense, Stroke, TextEdit, Ui, vec2};
 use openlab_core::protocol::WireProblem;
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
-    Command, ContinueMode, Cue, CueColor, CueKind, CueProperty, PatchId, TargetType, TextRun,
+    Command, ContinueMode, Cue, CueColor, CueId, CueKind, CueProperty, PatchId, TargetType, TextRun,
 };
 
 use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick};
+use crate::client::Doc;
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
@@ -334,6 +335,34 @@ pub fn whole_path(store: &Store, media: &str) -> String {
         .and_then(|p| p.rsplit_once('/').map(|(dir, _)| dir.to_owned()))
         .unwrap_or_default();
     openlab_core::resolve(&media.replace('\\', "/"), &dir)
+}
+
+/// The file of a cue on this computer, and whether another app may open it.
+pub struct CueFile {
+    pub path: String,
+    pub opens: bool,
+}
+
+/// The cue's file; none for a cue without one, nor in another computer's show, whose files are
+/// not here.
+pub fn cue_file(doc: &Doc, cue: CueId) -> Option<CueFile> {
+    let store = &doc.store;
+    let media = store.cue(cue)?.kind.media()?.as_str();
+    if media.is_empty() || doc.is_remote() {
+        return None;
+    }
+    // Only a file the engine can play is handed to another app: a show file can name anything,
+    // a program included.
+    let refused = |p: &WireProblem| matches!(p, WireProblem::MediaUnsupported { .. });
+    Some(CueFile {
+        path: whole_path(store, media),
+        opens: !is_missing(store, cue) && !store.problems(cue).iter().any(refused),
+    })
+}
+
+pub fn is_missing(store: &Store, cue: CueId) -> bool {
+    let missing = |p: &WireProblem| matches!(p, WireProblem::MediaMissing { .. });
+    store.problems(cue).iter().any(missing)
 }
 
 /// A file as a cue's row names it: its whole path, or, of another computer's show, what that one
@@ -873,36 +902,13 @@ pub(super) fn colour(
     let (response, _) = ctl::popup(ui, "", Some(40.0), Size::Small, false, |ui| {
         ui.set_min_width(140.0);
         for c in CueColor::ALL {
-            let text = strings::colour(c);
-            let (rect, response) = ui.allocate_exact_size(vec2(140.0, 20.0), Sense::click());
-            if response.hovered() {
-                ui.painter().rect_filled(rect, 3.0, view.look.accent);
-            }
-            if Some(c) == now {
-                ui.painter().text(
-                    egui::pos2(rect.left() + 8.0, rect.center().y),
-                    egui::Align2::CENTER_CENTER,
-                    "\u{2713}",
-                    ctl::font(Size::Regular),
-                    view.look.text,
-                );
-            }
-            let dot = egui::Rect::from_center_size(
-                egui::pos2(rect.left() + 24.0, rect.center().y),
-                vec2(12.0, 12.0),
-            );
-            swatch(ui, dot, c, &view.look);
-            ui.painter().text(
-                egui::pos2(rect.left() + 36.0, rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                text,
-                ctl::font(Size::Regular),
-                view.look.text,
-            );
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-            if response.clicked() {
+            let dot = egui::Atom::paint(vec2(14.0, 12.0), move |ui, at| {
+                let look = theme::Look::from(ui);
+                let dot = egui::Rect::from_center_size(at.rect.center(), vec2(12.0, 12.0));
+                swatch(ui, dot, c, &look);
+            });
+            if ctl::menu_choice(ui, Some(c) == now, (dot, strings::colour(c))).clicked() {
                 picked = Some(c);
-                ui.close();
             }
         }
     });

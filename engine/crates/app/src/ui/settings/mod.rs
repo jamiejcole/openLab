@@ -374,6 +374,16 @@ impl State {
         self.end_capture();
     }
 
+    /// The type whose template the Cue Templates page shows, once one is picked.
+    pub fn template(&self) -> Option<&'static str> {
+        self.template
+    }
+
+    /// The Cue Templates page is to show this type's.
+    pub fn pick_template(&mut self, kind: &'static str) {
+        self.template = Some(kind);
+    }
+
     /// The wait for a key ends with none pressed; what was said of the last one is done with.
     fn end_capture(&mut self) {
         if let Some(key) = self.capture.take() {
