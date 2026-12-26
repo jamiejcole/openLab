@@ -41,8 +41,9 @@ use super::{Checking, GuestMail, HostClock, Listing, Pace, ShowStop};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
-/// An edit or a read is the dearest piece there is: none begins once the wake, with what everybody
-/// else's messages took of it, is this old. It is put off so once, then only [`TIME_PER_WAKE`] counts.
+/// An edit or a read is the dearest piece there is: none begins once the messages of a wake,
+/// everybody else's and the guests' own, took this long (the tick's other steps are not counted).
+/// It is put off so once, then only [`TIME_PER_WAKE`] counts.
 const TIME_BEFORE_WORK: Duration = Duration::from_millis(1);
 /// The most of it whatever the clock says: starts and playhead moves, and cues stopped.
 const STARTS_PER_WAKE: usize = 4;
