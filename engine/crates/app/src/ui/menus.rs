@@ -453,5 +453,8 @@ fn help(ui: &mut Ui, items: &mut Items<'_, '_>) {
     ui.add(egui::Separator::default().spacing(9.0));
     item(items, ui, Action::Licences);
     ui.add(egui::Separator::default().spacing(9.0));
+    let look = Action::LookForUpdate;
+    let on = !items.view.win.update.show_on;
+    items.item(ui, look, strings::action(look), on);
     items.item(ui, Action::About, words::ABOUT, true);
 }

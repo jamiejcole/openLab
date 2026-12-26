@@ -15,7 +15,7 @@ use super::questions::Question;
 use super::theme::Look;
 use super::{
     App, alarm, ask_strip, cue_list, footer, inspector, masthead, menus, remote_strip, settings,
-    sidebar, toolbar,
+    sidebar, toolbar, update_notice,
 };
 use crate::client::{Answer, Call, Doc, DocKey};
 use crate::cues::Field;
@@ -114,6 +114,8 @@ pub enum Do {
     /// Puts a question to the operator. Not in Show Mode, unless the operator asked for it there.
     Question(Question),
     DismissAlarm,
+    /// A button of the notice of a newer version.
+    Update(update_notice::Choice),
 }
 
 /// What to do with the answer to a request of a window.
@@ -316,6 +318,8 @@ pub struct Window {
     pub(super) spoken: super::spoken::Notices,
     /// The computer that waits to be let in, as drawn, and since when (`ask_strip`).
     pub asked: Option<(openlab_core::CollabKey, f64)>,
+    /// What it shows of a newer version.
+    pub update: update_notice::Seen,
     /// What the others on the show were told is selected here, and the telling under way.
     pub told_selection: Option<Vec<CueId>>,
     pub telling: Option<Call>,
@@ -420,6 +424,7 @@ impl Window {
             code_ends: None,
             spoken: super::spoken::Notices::default(),
             asked: None,
+            update: update_notice::Seen::default(),
             told_selection: None,
             telling: None,
             behind: false,
@@ -859,8 +864,19 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .exact_size(ask_strip::HEIGHT)
             .show_separator_line(false)
             .show(ui, |ui| ask_strip::show(ui, view));
+        view.win.update.since = None;
     } else {
         view.win.asked = None;
+        if view.win.update.version.is_some() {
+            Panel::bottom("newer version")
+                .frame(plain)
+                .exact_size(update_notice::HEIGHT)
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    let chosen = update_notice::strip(ui, &look, &mut view.win.update);
+                    view.out.extend(chosen.map(Do::Update));
+                });
+        }
     }
 
     // Little windows open over all but the menu bar, footer and GO area, inspector included.

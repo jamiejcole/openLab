@@ -42,6 +42,8 @@ pub enum Action {
     /// The Timecode Status window, one for the app.
     TimecodeStatus,
     About,
+    /// Asks whether a newer version is out.
+    LookForUpdate,
     Help,
     CrashReports,
     Licences,

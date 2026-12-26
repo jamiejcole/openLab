@@ -67,6 +67,7 @@ mod toolbar;
 mod toolbox;
 pub mod transport;
 mod typing;
+pub mod update_notice;
 pub mod warnings;
 mod waveform;
 pub mod window;
@@ -78,7 +79,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
+    self, CentralPanel, Context, Frame, Panel, UserAttentionType, ViewportCommand, ViewportId,
 };
 use openlab_core::CueId;
 use openlab_core::protocol::Request;
@@ -88,6 +89,7 @@ use crate::prefs::Prefs;
 use crate::recent_check::{Reach, RecentCheck};
 use crate::session::Waker;
 use crate::strings;
+use crate::updates::{Updates, World};
 use actions::Action;
 use files::{Picker, Wanted};
 use keys::{Place, Press};
@@ -243,6 +245,9 @@ pub struct App {
     /// Why another computer's show closed here by itself, until it is dismissed.
     remote_ended: Option<alarm::Shown>,
     told: stand_back::Told,
+    /// Whether a newer version is out, and what the launcher shows of it.
+    pub updates: Updates,
+    launcher_update: update_notice::Seen,
     /// What the system is asked for while a show runs.
     pub hold: show_hold::Hold,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
@@ -261,6 +266,8 @@ pub struct Setup {
     pub picker: Picker,
     pub wake: Waker,
     pub open: Vec<PathBuf>,
+    /// Where a newer version is looked for. Not the real one in a test: that goes online.
+    pub updates: World,
     /// Paths from instances started after this one.
     pub handed: Option<mpsc::Receiver<Vec<PathBuf>>>,
 }
@@ -331,6 +338,8 @@ impl App {
             quit_since: None,
             remote_ended: None,
             told: stand_back::Told::default(),
+            updates: Updates::new(setup.updates),
+            launcher_update: update_notice::Seen::default(),
             hold: show_hold::Hold::default(),
             modifiers: egui::Modifiers::default(),
         }
@@ -514,6 +523,7 @@ impl App {
         self.note_open_files();
         self.tell_stages();
         self.hold_show();
+        self.follow_updates(ctx);
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -737,6 +747,19 @@ impl App {
             known: self.templates.listing.known,
             covered: self.templates.takes_return(),
         };
+        self.launcher_update = self.update_seen(&self.launcher_update);
+        if self.launcher_update.version.is_some() {
+            let seen = &mut self.launcher_update;
+            let choice = Panel::bottom("newer version")
+                .frame(Frame::new())
+                .exact_size(update_notice::HEIGHT)
+                .show_separator_line(false)
+                .show(ui, |ui| update_notice::strip(ui, &look, seen))
+                .inner;
+            if let Some(choice) = choice {
+                self.update_chosen(None, choice);
+            }
+        }
         let mut selected = self.launcher_chosen.clone();
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
@@ -755,6 +778,7 @@ impl App {
             }
             self.ask(ui.ctx(), None);
             self.show_notes_notices(ui.ctx(), None);
+            self.show_update_window(ui.ctx(), None);
         }
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             let files = i.raw.dropped_files.iter();
@@ -1007,7 +1031,9 @@ impl App {
         let statuses: Vec<egui::Rect> = (self.windows.iter())
             .filter_map(|w| w.status.float_rect.filter(|_| w.warnings_open))
             .collect();
+        let update = (self.windows.get(at)).map(|w| self.update_seen(&w.update));
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
+            window.update = update.unwrap_or_default();
             window.settings.others = others.unwrap_or_default();
             window.asking = question;
             controls::set_asking(&ctx, question);
@@ -1053,6 +1079,7 @@ impl App {
             if hosts_preferences {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),
+                    tell_updates: self.prefs.tell_updates(),
                     ask_open_cue: self.prefs.ask_open_cue(),
                     hold_keys: self.prefs.hold_keys(),
                 };
@@ -1119,6 +1146,7 @@ impl App {
         if hosts_preferences {
             let own = self.preferences.own;
             self.prefs.set_launch(own.launch);
+            self.prefs.set_tell_updates(own.tell_updates);
             self.prefs.set_ask_open_cue(own.ask_open_cue);
             self.prefs.set_hold_keys(own.hold_keys);
         }
@@ -1131,6 +1159,7 @@ impl App {
         }
         self.ask(&ctx, Some(key));
         self.show_notes_notices(&ctx, Some(key));
+        self.show_update_window(&ctx, Some(key));
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.ended {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);

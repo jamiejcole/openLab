@@ -96,6 +96,7 @@ fn main() -> ExitCode {
                 picker,
                 wake,
                 open: files,
+                updates: openlab_app::updates::World::real(),
                 handed: Some(first.handed),
             });
             Ok(match folder {

@@ -13,7 +13,7 @@
 //! - [`ui`]: draws it.
 //!
 //! Beside them: [`collab`] (what may be done in another computer's show), [`cues`], [`rows`] and [`times`] (what the list shows and what edits it makes,
-//! pure), [`prefs`] (what this computer remembers) and [`instance`] (one app at a time).
+//! pure), [`updates`] (whether a newer version is out), [`prefs`] (what this computer remembers) and [`instance`] (one app at a time).
 
 pub mod addresses;
 pub mod applog;
@@ -49,3 +49,4 @@ pub mod supervisor;
 pub mod timecode;
 pub mod times;
 pub mod ui;
+pub mod updates;

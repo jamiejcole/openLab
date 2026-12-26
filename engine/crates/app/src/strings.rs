@@ -24,6 +24,7 @@ pub mod settings;
 pub mod spoken;
 pub mod templates;
 pub mod timecode;
+pub mod updates;
 
 pub use problems::{
     Item, Label, named_detail, nothing_to_fade, problem, reason, warning, warning_detail,
@@ -398,6 +399,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Overrides => "Output Overrides",
         Action::TimecodeStatus => menu::TIMECODE_STATUS,
         Action::About => "About openLab",
+        Action::LookForUpdate => updates::LOOK,
         Action::Help => HELP_ITEM,
         Action::CrashReports => menu::CRASH_REPORTS,
         Action::Licences => menu::LICENCES,

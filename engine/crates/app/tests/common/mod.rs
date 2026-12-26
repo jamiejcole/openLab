@@ -326,6 +326,68 @@ impl Drop for Rig {
     }
 }
 
+/// A request without an answer yet: where it goes, and whether the app has given it up.
+type Late = (
+    mpsc::Sender<Result<Vec<u8>, String>>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
+
+/// The list of releases as a test has it: nothing goes online. An app that asks while the test has given no
+/// answer fails the test.
+#[derive(Default)]
+pub struct ReleaseList {
+    /// What each request is given, in turn; `None` leaves it without an answer.
+    pub answers: VecDeque<Option<Result<Vec<u8>, String>>>,
+    /// How often it was asked.
+    pub asked: usize,
+    /// The day it is.
+    pub day: u64,
+    /// The pages opened in the browser.
+    pub opened: Vec<String>,
+    /// Requests without an answer yet, oldest first.
+    late: Vec<Late>,
+}
+
+impl ReleaseList {
+    /// Answers the next request with these tags, the newest first as the list has them.
+    pub fn next(&mut self, tags: &[&str]) {
+        self.answers.push_back(Some(Ok(releases(tags))));
+    }
+
+    /// Answers the last request that was left without one. False when the app has given it up.
+    pub fn answer_late(&mut self, tags: &[&str]) -> bool {
+        let (tell, stop) = self.late.pop().expect("a request without an answer");
+        let _ = tell.send(Ok(releases(tags)));
+        !stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The list of these releases as it is answered.
+pub fn releases(tags: &[&str]) -> Vec<u8> {
+    let one = |tag: &&str| {
+        let early = tag.contains('-');
+        serde_json::json!({"tag_name": tag, "draft": false, "prerelease": early})
+    };
+    serde_json::to_vec(&tags.iter().map(one).collect::<Vec<_>>()).unwrap()
+}
+
+struct StandIn(Rc<RefCell<ReleaseList>>);
+
+impl openlab_app::updates::Releases for StandIn {
+    fn ask(&mut self, _wake: openlab_app::session::Waker) -> openlab_app::updates::Asked {
+        let mut list = self.0.borrow_mut();
+        list.asked += 1;
+        let (tell, answer) = mpsc::channel();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let next = list.answers.pop_front();
+        match next.expect("the app asked for the list of releases, and this test has none") {
+            Some(given) => tell.send(given).unwrap(),
+            None => list.late.push((tell, Arc::clone(&stop))),
+        }
+        openlab_app::updates::Asked { answer, stop }
+    }
+}
+
 /// The app as its user has it: its window drawn headless, pressed and typed into, over the real
 /// engine. Nothing in it waits for a clock: [`Screen::until`] for messages, [`Screen::advance`]
 /// for device time.
@@ -335,6 +397,7 @@ pub struct Screen {
     /// What the file dialogs answer, in turn; a dialog with nothing here is cancelled, and one
     /// given an empty path stays up.
     pub picks: Rc<RefCell<VecDeque<PathBuf>>>,
+    pub releases: Rc<RefCell<ReleaseList>>,
     abandoned: bool,
     woken: mpsc::Receiver<()>,
     handed: mpsc::Sender<Vec<PathBuf>>,
@@ -433,6 +496,8 @@ impl Screen {
         let prefs = Prefs::load(dir.path());
         let ahead = ahead(dir.path());
         let chosen = picks.clone();
+        let releases: Rc<RefCell<ReleaseList>> = Rc::default();
+        let (day, opened, list) = (releases.clone(), releases.clone(), releases.clone());
         let h = builder.build_eframe(move |cc| {
             assert!(ui::theme::install(&cc.egui_ctx), "no font on this machine");
             cc.egui_ctx.set_theme(look.theme);
@@ -447,6 +512,15 @@ impl Screen {
                 picker: picker(chosen),
                 wake,
                 open: Vec::new(),
+                updates: openlab_app::updates::World {
+                    releases: Box::new(StandIn(list)),
+                    day: Box::new(move || day.borrow().day),
+                    open: Box::new(move |page| {
+                        opened.borrow_mut().opened.push(page.to_owned());
+                        Ok(())
+                    }),
+                    own: "0.1.0".into(),
+                },
                 handed: Some(from_others),
             })
         });
@@ -454,6 +528,7 @@ impl Screen {
             h,
             dir,
             picks,
+            releases,
             abandoned: false,
             woken,
             handed,

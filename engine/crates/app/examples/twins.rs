@@ -209,6 +209,7 @@ impl<'a> Run<'a> {
                 "remove_stage",
                 "receive",
                 "find_state",
+                "update",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
@@ -267,6 +268,7 @@ impl<'a> Run<'a> {
             "click" if self.status_step("click", value.as_str().unwrap_or("")) => {}
             "click" => self.click(step, value.as_str().unwrap_or("")),
             "focus" => self.focus(step, value.as_str().unwrap_or("")),
+            "update" => self.update(value.as_str().unwrap_or("")),
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
             "tool" if value == "find" => self.act(Action::Find),
             "tool" if value == "always_audition" => self.act(Action::AlwaysAudition),
@@ -1006,6 +1008,38 @@ impl<'a> Run<'a> {
             self.s.settle();
         }
         at.is_some()
+    }
+
+    /// A newer openLab: the line that one is out, or what the card of the menu item says.
+    fn update(&mut self, look: &str) {
+        use openlab_app::updates::{Found, Version, read};
+        let updates = &mut self.s.h.state_mut().updates;
+        updates.close_window();
+        let answer = match look {
+            "looking" => None,
+            "newest" => Some(Ok(common::releases(&["v0.1.0"]))),
+            "unknown" => Some(Err("offline".to_owned())),
+            _ => Some(Ok(common::releases(&["v0.2.0"]))),
+        };
+        if look == "notice" {
+            let list = common::releases(&["v0.2.0"]);
+            let own = Version::of("0.1.0");
+            if let Ok(Found::Newer(release)) = read(&list, own.as_ref()) {
+                updates.notice = Some(release);
+            }
+            // Past the moment its buttons wait.
+            for _ in 0..120 {
+                self.s.frame();
+            }
+        } else {
+            self.s.releases.borrow_mut().answers.push_back(answer);
+            self.menu(strings::menu::HELP, openlab_app::strings::updates::LOOK);
+            self.s.frame();
+        }
+        if self.focus != "launcher" {
+            self.focus = "workspace".into();
+        }
+        self.note(format!("update {look}"));
     }
 
     fn menu(&mut self, menu: &str, item: &str) {

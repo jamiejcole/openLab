@@ -183,6 +183,7 @@ impl App {
                 }
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.dismiss_alarm(),
+                Do::Update(choice) => self.update_chosen(Some(key), choice),
             }
         }
     }
@@ -1253,6 +1254,7 @@ impl App {
                 return;
             }
             Action::Preferences => return self.preferences.open(ctx, key),
+            Action::LookForUpdate => return self.look_for_update(key),
             Action::TimecodeStatus => return self.timecode_status.open(ctx),
             Action::Launcher => {
                 self.launcher_open = true;
