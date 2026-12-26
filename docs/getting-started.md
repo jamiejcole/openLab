@@ -126,6 +126,9 @@ lists it.
 - Sleep: while a workspace is in Show Mode or a cue plays, the computer stays awake and its display stays on
   (`powercfg /requests` lists openLab while it holds them). Windows does not promise to hold off the screen saver
   as well: turn it off on a show computer.
+- In Show Mode, Alt+Tab, Alt+Esc, Ctrl+Esc and Windows+Tab do nothing while openLab is in front (File >
+  Preferences has the tick). The Windows key by itself still opens Start, which then has the keyboard: click
+  openLab before using GO. Touchpad gestures cannot be held off: turn them off in the Windows settings.
 - If the app ends unexpectedly while the engine keeps playing, the engine starts it again. Windows lets only the
   app in front bring a window forward, so the new window may come up behind others and flash in the taskbar:
   click it before using the keyboard.

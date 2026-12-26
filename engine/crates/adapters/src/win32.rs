@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The Win32 calls: the adapter list, the option that sends a socket's messages by one, and the
-//! time the computer has been awake.
+//! The Win32 calls: the adapter list, the option that sends a socket's messages by one, the
+//! time the computer has been awake, and leaving power throttling.
 
 use std::io;
 use std::os::windows::io::{AsRawSocket, BorrowedSocket};
@@ -15,6 +15,11 @@ use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{
     AF_INET, AF_UNSPEC, IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF,
     IpDadStateDeprecated, IpDadStatePreferred, SOCKADDR_IN, SOCKET, WSAGetLastError, setsockopt,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+    PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
 };
 use windows::Win32::System::WindowsProgramming::{
     QueryInterruptTimePrecise, QueryUnbiasedInterruptTimePrecise,
@@ -168,6 +173,38 @@ pub fn steady_ms() -> u64 {
     unsafe { QueryInterruptTimePrecise() / 10_000 }
 }
 
+/// [`crate::leave_power_throttling`].
+pub(crate) fn leave_power_throttling(on: bool) -> io::Result<()> {
+    if !on {
+        // Nothing named: the system decides about everything again.
+        return set_throttling(0);
+    }
+    let speed = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
+    // Windows 10 does not know the second: there the first alone is asked for.
+    set_throttling(speed | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION)
+        .or_else(|_| set_throttling(speed))
+}
+
+/// Turns off the kinds of throttling in `kinds` for this process; the others are the system's.
+fn set_throttling(kinds: u32) -> io::Result<()> {
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: kinds,
+        StateMask: 0,
+    };
+    // SAFETY: `state` is the structure this class takes, of the size named, and is only read
+    // during the call; the pseudo handle of this process needs no closing.
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            (&raw const state).cast(),
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+    }
+    .map_err(io::Error::from)
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, UdpSocket};
@@ -184,6 +221,12 @@ mod tests {
         assert!(first > Duration::ZERO);
         let on = (0..100_000_000).map(|_| time_awake()).find(|t| *t != first);
         assert!(on.is_some_and(|t| t > first));
+    }
+
+    #[test]
+    fn power_throttling_is_left_and_given_back() {
+        leave_power_throttling(true).unwrap();
+        leave_power_throttling(false).unwrap();
     }
 
     #[test]

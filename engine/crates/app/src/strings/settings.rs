@@ -951,6 +951,8 @@ pub fn launch(choice: crate::prefs::Launch) -> &'static str {
         Launch::Nothing => "Do nothing",
     }
 }
+pub const HOLD_KEYS: &str = "Keep the keyboard on openLab in Show Mode";
+pub const HOLD_KEYS_NOTE: &str = "While a workspace is in Show Mode and openLab is in front, Alt+Tab, Alt+Esc, Ctrl+Esc and Windows+Tab do nothing. The Windows key by itself still opens Start; the mouse, touchpad gestures and Task Manager always work.";
 pub const ASK_OPEN_CUE: &str = "Ask before running a workspace\u{2019}s open cue";
 pub const ASK_OPEN_CUE_NOTE: &str = "A workspace can start a cue when it opens. With this ticked, a question comes first. Holding Ctrl and Alt while opening skips the cue.";
 pub const AUTOSAVE_AFTER: &str = "Autosave after:";

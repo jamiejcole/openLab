@@ -52,6 +52,7 @@ pub mod self_check;
 pub mod sent;
 pub mod settings;
 mod show_files;
+pub mod show_hold;
 mod show_tools;
 mod sidebar;
 mod spoken;
@@ -242,6 +243,8 @@ pub struct App {
     /// Why another computer's show closed here by itself, until it is dismissed.
     remote_ended: Option<alarm::Shown>,
     told: stand_back::Told,
+    /// What the system is asked for while a show runs.
+    pub hold: show_hold::Hold,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
     /// opening skip an open cue.
     modifiers: egui::Modifiers,
@@ -328,6 +331,7 @@ impl App {
             quit_since: None,
             remote_ended: None,
             told: stand_back::Told::default(),
+            hold: show_hold::Hold::default(),
             modifiers: egui::Modifiers::default(),
         }
     }
@@ -509,6 +513,7 @@ impl App {
         self.leave_next(ctx);
         self.note_open_files();
         self.tell_stages();
+        self.hold_show();
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -1049,6 +1054,7 @@ impl App {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),
                     ask_open_cue: self.prefs.ask_open_cue(),
+                    hold_keys: self.prefs.hold_keys(),
                 };
                 preferences::window(&ctx, &mut view, &mut self.preferences);
             }
@@ -1114,6 +1120,7 @@ impl App {
             let own = self.preferences.own;
             self.prefs.set_launch(own.launch);
             self.prefs.set_ask_open_cue(own.ask_open_cue);
+            self.prefs.set_hold_keys(own.hold_keys);
         }
         self.carry_out(&ctx, key, out);
         if let Some(doc) = self.client.doc_mut(key) {
@@ -1385,6 +1392,7 @@ impl eframe::App for App {
         self.connect_window(&ctx);
         self.let_go();
         self.tell_stages();
+        self.hold_show();
         window_icon::keep();
     }
 

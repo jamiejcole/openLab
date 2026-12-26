@@ -2144,6 +2144,8 @@
 "closeCue.disarmed" = "Close cue %@ is disarmed, so it was not offered.";
 "closeCue.broken" = "Close cue %@ is broken, so it was not offered.";
 "closeCue.failed" = "Close cue %1$@ could not be started: %2$@";
+"prefs.general.holdKeys" = "Keep the keyboard on openLab in Show Mode";
+"prefs.general.holdKeys.note" = "While a workspace is in Show Mode and openLab is in front, Command-Tab and Command-H do nothing and the Dock hides until the pointer reaches it. The mouse, Force Quit and Shut Down always work.";
 "prefs.general.askOpenCue" = "Ask before running a workspace’s open cue";
 "prefs.general.askOpenCue.note" = "A workspace can start a cue when it opens. With this ticked, a question comes first. Holding Control and Option while opening skips the cue.";
 "stageEditor.mode" = "What a drag on the canvas does";

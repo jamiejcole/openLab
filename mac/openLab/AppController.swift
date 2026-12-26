@@ -39,6 +39,13 @@ final class AppController {
     /// When each Timecode cue now sending was first seen running (`TimecodeInputOrder`), by row id.
     var outgoingSince: [String: UInt64] = [:]
 
+    /// What each open workspace has to do with the system's hold, by its store, what follows it, what is asked for
+    /// now, and of whom (`ShowHold`; nil: of no one).
+    var shows: [ObjectIdentifier: ShowHold.Show] = [:]
+    var showSubs: [ObjectIdentifier: [AnyCancellable]] = [:]
+    var showHold = ShowHold()
+    var showHoldSystem: ShowHoldSystem?
+
     /// The Connect to Show window, and the alert saying why another computer's show closed, with how it
     /// is put on screen (a seam) (`AppController+Collaboration`).
     var existingConnectWindow: ConnectWindowController?
@@ -254,13 +261,19 @@ final class AppController {
     /// A Save As that copies the media waits, by store, for the copy's end to save again.
     var mediaCopyFollowers: [ObjectIdentifier: AnyCancellable] = [:]
     lazy var aboutWindow = AboutWindowController()
-    lazy var preferencesWindow = PreferencesWindowController(
-        preferences: launchPreferences, audio: AudioPreferencesModel(client: session.appClient))
+    lazy var preferencesWindow: PreferencesWindowController = {
+        let window = PreferencesWindowController(
+            preferences: launchPreferences, audio: AudioPreferencesModel(client: session.appClient))
+        window.onHoldKeysChanged = { [weak self] in self?.syncShowHold() }
+        return window
+    }()
 
     init(
         session: EngineSession, supervisor: EngineSupervisor? = nil, scheduler: Scheduler = SystemScheduler(),
-        timeout: Double = 5, launchDefaults: UserDefaults? = nil, layoutDefaults: UserDefaults? = nil
+        timeout: Double = 5, launchDefaults: UserDefaults? = nil, layoutDefaults: UserDefaults? = nil,
+        showHoldSystem: ShowHoldSystem? = nil
     ) {
+        self.showHoldSystem = showHoldSystem
         self.launchDefaults = launchDefaults
         self.layoutDefaults = layoutDefaults
         self.session = session

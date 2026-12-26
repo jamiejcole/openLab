@@ -2454,6 +2454,61 @@ fn a_workspaces_open_cue_starts_as_it_opens_unless_ctrl_and_alt_are_held() {
     assert_eq!(open_cue_state(&s), WireCueState::Idle);
 }
 
+/// What the system is asked for, as the app asks it: whether the keys are held, and the app not slowed down.
+fn asked(s: &Screen) -> (bool, bool) {
+    let asked = s.h.state().hold.asked();
+    (asked.keys, asked.awake)
+}
+
+fn show_mode(s: &mut Screen, on: bool) {
+    let key = s.window().key;
+    let client = &mut s.h.state_mut().client;
+    client.tell(key, Request::SetShowMode { on });
+    s.until("the mode", |s| s.store().document.show_mode == on);
+    s.settle();
+}
+
+/// Show Mode -> the Preferences tick is on and the keys are held. Unticked: let go at once, the app still not
+/// slowed down, and kept so for the next start. Ticked again: held at once. Edit Mode: nothing is asked.
+#[test]
+fn the_tick_in_preferences() {
+    let mut s = Screen::workspace();
+    assert_eq!(asked(&s), (false, false));
+    show_mode(&mut s, true);
+    assert_eq!(asked(&s), (true, true));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the window", |s| s.shows(words::HOLD_KEYS));
+    s.click(words::HOLD_KEYS);
+    assert_eq!(asked(&s), (false, true));
+    assert!(!openlab_app::prefs::Prefs::load(s.dir.path()).hold_keys());
+    s.click(words::HOLD_KEYS);
+    assert_eq!(asked(&s), (true, true));
+    assert!(openlab_app::prefs::Prefs::load(s.dir.path()).hold_keys());
+    show_mode(&mut s, false);
+    assert_eq!(asked(&s), (false, false));
+}
+
+/// The system refuses both: Show Mode is entered all the same, and each refusal is said in the footer, once
+/// however often Show Mode comes on.
+#[test]
+fn a_refused_hold_is_said_once_and_show_mode_comes_on_all_the_same() {
+    use openlab_app::ui::show_hold::Hold;
+    use std::io::Error;
+    let mut s = Screen::workspace();
+    s.h.state_mut().hold = Hold::with(
+        Box::new(|_, _| Err(Error::other("no hook"))),
+        Box::new(|_| Err(Error::other("no pace"))),
+    );
+    for _ in 0..2 {
+        show_mode(&mut s, true);
+        show_mode(&mut s, false);
+    }
+    show_mode(&mut s, true);
+    let said = |why: String| notices(&s).iter().filter(|n| **n == why).count();
+    assert_eq!(said(strings::keys_not_held(&"no hook")), 1);
+    assert_eq!(said(strings::may_be_slowed(&"no pace")), 1);
+}
+
 #[test]
 fn asked_first_the_open_cue_runs_only_when_run_is_chosen() {
     let mut s = Screen::workspace();
