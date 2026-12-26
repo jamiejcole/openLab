@@ -675,6 +675,16 @@ fn run_with(
         news_up_to: options.virtual_news.clone(),
         ..ServerConfig::default()
     };
+    // Time in a stepped engine is its test's: one that stands still, or starts another engine while
+    // a connection of its waits unread, is not a client that died.
+    #[cfg(feature = "test-support")]
+    let net_config = match &config.virtual_device {
+        Some(vd) if vd.mode() == VirtualMode::Stepped => ServerConfig {
+            dead_after: std::time::Duration::MAX,
+            ..net_config
+        },
+        _ => net_config,
+    };
     let server = WsServer::start(inbox_tx.clone(), outbound, net_config)?;
     config.osc = server.osc_server();
     if let Some(collaboration) = &collaboration {

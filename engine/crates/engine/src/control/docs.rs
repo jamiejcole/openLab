@@ -3501,6 +3501,7 @@ impl Control {
         }
         self.eng.copies.stop_doc(doc);
         let mut closed = self.docs.remove(index);
+        closed.media.leave_budget();
         self.eng.drop_doc_pictures(doc);
         self.eng.drop_audition_pictures(doc);
         self.eng.forget_unplaced(closed.model.ws().id);

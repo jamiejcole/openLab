@@ -106,7 +106,8 @@ jobs:
   checks:
     name: Repo checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    # The check takes about a minute; the checkout with the whole history has taken 4.5 (2026-12-25).
+    timeout-minutes: 15
     # The allowlist checks read issues through the token.
     permissions:
       contents: read
@@ -134,8 +135,9 @@ jobs:
         include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"macOS arm64","os":"macos-26"},{"name":"Windows x64","os":"windows-2025"}]' || '[{"name":"macOS arm64","os":"macos-26"},{"name":"macOS Intel","os":"macos-26-intel"},{"name":"Windows x64","os":"windows-2025"}]') }}
     runs-on: ${{ matrix.os }}
     # Backstop: a hung test fails the job instead of holding the runner for hours (arm64 also
-    # builds and runs the release suite). More than its longest two step limits and the cache's together.
-    timeout-minutes: 115
+    # builds and runs the release suite; Intel's debug step is the longest). More than each runner's
+    # step limits and the cache's together.
+    timeout-minutes: 125
     defaults:
       run:
         working-directory: engine
@@ -159,17 +161,15 @@ jobs:
       - run: ../scripts/rust-checks.sh fmt
       - run: ../scripts/rust-checks.sh clippy
       # Step limits fail a hung test well before the job's backstop (a hung video test once held
-      # the Intel job 33+ min). The same commit took 16 min on one Intel VM and 23 on another, and
-      # two slower ones were cut off at 25 with the video tests still passing one by one (December
-      # 2026); twice the slow time, so a slow VM is not a red run.
+      # the Intel job 33+ min).
       # The video crate's tests run beside this job, on machines of their own: `video-mac` (a hosted
       # macOS VM bears only so many movies opened, #751) and `video-windows`
       # (they need Media Foundation installed and take about 12 minutes).
-      # A slow Intel VM without its cache (a changed Cargo.lock) built for 14.5 minutes and was cut off at 45
-      # after 30.7 minutes of tests, with none hung (2026-12-24; 9 and 22 the day before). The tests have
-      # been made cheaper since, by about a third on Linux; the rest is that build and that VM.
+      # Intel builds the tests for about 20 minutes and runs them for about 45; three runs were cut off at
+      # 60 with no test hung (2026-12-25), so it has 90. Raised, not split in two: each half would build for
+      # itself on one of the few Mac machines.
       - run: ../scripts/rust-checks.sh test-no-video
-        timeout-minutes: 60
+        timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 90 || 60 }}
       # Release builds skip debug-only checks (the cue engine's full model check on every call,
       # debug_assert!s) and optimise differently, so the suite also runs as shipped. In this job
       # rather than a separate one: it reuses the job's checkout, toolchain and cache, and runs on
@@ -180,19 +180,38 @@ jobs:
         # The build alone takes 12 to 19 minutes, and 23 on a slow runner (2026-12-24, no test had failed).
         timeout-minutes: 40
         run: ../scripts/rust-checks.sh test-release-no-video
+
+  # The release-only gates, on the slowest runner (macOS Intel), never on a pull request. A job of their
+  # own, so a long or failed debug suite in `rust` cannot keep them from running. Each step runs even when
+  # one before it failed. No rust-cache: its saved target would take room from the caches pull requests use.
+  rust-gates:
+    name: Release gates (macOS Intel)
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.engine == 'true'
+    runs-on: macos-26-intel
+    # More than the three step limits together; the release build is inside the first two.
+    timeout-minutes: 110
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
       # NFR-23/QA-06: the mixer must render 64 stereo voices with fades at >= 10x real time.
       # Release-only (a debug build is far slower), gated on the slowest runner.
       - name: CPU budget gate
-        if: matrix.os == 'macos-26-intel' && github.event_name != 'pull_request'
+        timeout-minutes: 30
         run: cargo test --release --locked -p openlab-audio --test cpu_budget -- --ignored --nocapture
       # NFR-24/NFR-25 proxies: a 2,000-cue show opens, edits and idles within budget.
       - name: Performance budget gate
-        if: matrix.os == 'macos-26-intel' && github.event_name != 'pull_request'
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
         run: cargo test --release --locked -p openlab-engine --test perf -- --ignored --nocapture
       # NFR-09/QA-05: 24 h of a generated show, run by a random operator, in virtual time on the
       # offline driver (about a minute in release); a ten-minute run is in the normal suite.
       - name: Soak test (24 h virtual)
-        if: matrix.os == 'macos-26-intel' && github.event_name != 'pull_request'
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
         run: cargo test --release --locked -p openlab-engine --test soak -- --ignored --nocapture
 
   # The video crate's tests on macOS, on arm64 in three parts, each on a VM of its own: once the tests have
@@ -208,7 +227,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"macOS arm64","os":"macos-26","part":"1/3"},{"name":"macOS arm64","os":"macos-26","part":"2/3"},{"name":"macOS arm64","os":"macos-26","part":"3/3"}]' || '[{"name":"macOS arm64","os":"macos-26","part":"1/3"},{"name":"macOS arm64","os":"macos-26","part":"2/3"},{"name":"macOS arm64","os":"macos-26","part":"3/3"},{"name":"macOS Intel","os":"macos-26-intel","part":""}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 55
+    # Intel runs the whole suite on one machine: 35 to 46 minutes (2026-12-25).
+    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 80 || 55 }}
     env:
       VIDEO_PART: ${{ matrix.part }}
     defaults:
@@ -219,7 +239,7 @@ jobs:
       - run: rustup toolchain install
       # No rust-cache, as in `video-release`.
       - run: ../scripts/rust-checks.sh test-video
-        timeout-minutes: 45
+        timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 70 || 45 }}
 
   # The video crate's tests, optimised, in parts as in `video-mac`. Not on pull requests (they run the video tests in debug
   # in `video-mac`), to spare a macOS runner per push (owner decision 2026-11-18).
@@ -331,18 +351,25 @@ jobs:
           path: engine/fuzz/artifacts/
 
   # QA-09: AddressSanitizer, ThreadSanitizer and Miri (the undefined-behaviour check; Rust has no UBSan) on a
-  # pinned nightly. Slow, so nightly and on demand only, never on a PR or push.
+  # pinned nightly. Slow, so nightly and on demand only, never on a PR or push. Each runs in parts
+  # (SAN_PART in the Makefile, where each part's tests are chosen), every part a job of its own.
   sanitizers:
-    name: Sanitizers (${{ matrix.check }})
+    name: Sanitizers (${{ matrix.check }} ${{ matrix.part }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    # TSan takes 32-39 min here and ASan 18 (December 2026); Miri took 95-115 and was cut off on slow VMs until
-    # its slowest tests were left out (MIRI_SKIP in the Makefile). A hung test must not hold a runner for the 6 h default.
+    # Whole, each check has run past 2 h (December 2026). The longest parts, on a slow VM, should take about 85
+    # minutes (TSan's control tests and core). A hung test must not hold a runner for the 6 h default.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        check: [sanitize-address, sanitize-thread, miri]
+        check: [sanitize-address, sanitize-thread]
+        part: [control, engine, core, rest]
+        include:
+          - { check: miri, part: collab }
+          - { check: miri, part: histories }
+          - { check: miri, part: still }
+          - { check: miri, part: rest }
     env:
       # Pinned so a nightly regression cannot turn the gate red unprompted; bump deliberately.
       SAN_TOOLCHAIN: nightly-2026-10-15
@@ -352,15 +379,9 @@ jobs:
       # openlab-audio's default `device` feature pulls in cpal, which needs ALSA headers on Linux.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
       - run: rustup toolchain install "$SAN_TOOLCHAIN" --profile minimal -c rust-src -c miri
-      # A hosted runner's cache extract can hang (gtar | unzstd seen stuck 40+ min on macos-26-intel);
-      # give up on the cache and build cold instead of holding the job until its timeout.
-      - uses: Swatinem/rust-cache@v2
-        timeout-minutes: 10
-        continue-on-error: true
-        with:
-          workspaces: engine
-          key: ${{ matrix.check }}
-      - run: make ${{ matrix.check }} SAN_TOOLCHAIN="$SAN_TOOLCHAIN" SAN_TARGET="$SAN_TARGET"
+      # No rust-cache: a build takes minutes, and twelve saved targets would push the caches pull requests
+      # use out of the repo's 10 GB.
+      - run: make ${{ matrix.check }} SAN_PART=${{ matrix.part }} SAN_TOOLCHAIN="$SAN_TOOLCHAIN" SAN_TARGET="$SAN_TARGET"
 
   # Pull request or push: the format lint, and the Release bundle when the build changed; the app tests gate
   # on the dev Mac instead (`mac-local` status, scripts/mac-local-gate.sh). Nightly and on demand: every app
@@ -561,7 +582,7 @@ jobs:
   result:
     name: CI Result
     if: always()
-    needs: [changes, checks, rust, video-mac, video-release, video-windows, cargo-deny, fuzz, sanitizers, mac, windows-package]
+    needs: [changes, checks, rust, rust-gates, video-mac, video-release, video-windows, cargo-deny, fuzz, sanitizers, mac, windows-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

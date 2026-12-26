@@ -3,6 +3,8 @@
 //! Navigation inside the cue tree by index path, so commands can find, take and insert cues
 //! without indexing that could panic.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::cue::{Cue, CueKind};
 use crate::model::{CueId, Workspace};
 
@@ -41,6 +43,59 @@ fn search(cues: &[Cue], id: CueId, path: &mut Vec<usize>) -> bool {
         path.pop();
     }
     false
+}
+
+/// Where each of the cues `ids` is, found in one walk: an edit of many cues that looked for each of them
+/// by itself would take the square of their number.
+pub(crate) fn find_paths(
+    workspace: &Workspace,
+    ids: impl IntoIterator<Item = CueId>,
+) -> HashMap<CueId, CuePath> {
+    let mut wanted: HashSet<CueId> = ids.into_iter().collect();
+    let mut found = HashMap::with_capacity(wanted.len());
+    for (list, l) in workspace.cue_lists.iter().enumerate() {
+        // The cues still to visit at each level, and the place of the one last taken from each.
+        let mut levels = vec![l.cues.iter()];
+        let mut indices: Vec<usize> = Vec::new();
+        while let Some(level) = levels.last_mut() {
+            if wanted.is_empty() {
+                return found;
+            }
+            let Some(cue) = level.next() else {
+                levels.pop();
+                indices.truncate(levels.len());
+                continue;
+            };
+            if indices.len() < levels.len() {
+                indices.push(0);
+            } else if let Some(at) = indices.last_mut() {
+                *at += 1;
+            }
+            if wanted.remove(&cue.id) {
+                let indices = indices.clone();
+                found.insert(cue.id, CuePath { list, indices });
+            }
+            levels.push(cue.children().iter());
+        }
+    }
+    found
+}
+
+/// Removes the cues `gone` names from `cues` and the groups in it, the first there is of each, and takes
+/// them out of `gone`.
+pub(crate) fn remove_all(cues: &mut Vec<Cue>, gone: &mut HashSet<CueId>) {
+    if gone.is_empty() {
+        return;
+    }
+    cues.retain_mut(|cue| {
+        if gone.remove(&cue.id) {
+            return false;
+        }
+        if let CueKind::Group { children, .. } = &mut cue.kind {
+            remove_all(children, gone);
+        }
+        true
+    });
 }
 
 /// The cues directly inside the cue list `list` (no `parents`) or inside the group at `parents`.

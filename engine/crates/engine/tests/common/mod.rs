@@ -126,7 +126,8 @@ pub const ENGINE: &str = env!("CARGO_BIN_EXE_openlab-engine");
 
 /// A hang guard for waits on a spawned engine, not a timing assertion: generous for a slow
 /// host, so an expected line that never comes fails the test instead of hanging it.
-pub const HANG: Duration = Duration::from_secs(30);
+/// Starting beside another engine under ThreadSanitizer has taken over 30 s, where 2 s is usual.
+pub const HANG: Duration = Duration::from_secs(120);
 /// Most stderr lines read while waiting for one thing; an engine that never stops logging fails.
 pub const MAX_LINES: usize = 10_000;
 

@@ -17,7 +17,9 @@ use openlab_core::protocol::{
     RuntimeChange, ServerMessage, TransportAction, WireBrokenReason, WireCueState, WireProblem,
     WireWarning,
 };
-use openlab_core::{Command, ContinueMode, CueKind, CueProblem, CueProperty, CueState, GroupMode};
+use openlab_core::{
+    Command, ContinueMode, Cue, CueKind, CueProblem, CueProperty, CueState, GroupMode,
+};
 use openlab_engine::control::offline::OfflineShow;
 
 #[test]
@@ -452,13 +454,32 @@ fn a_cut_voice_ending_before_a_resume_applies_still_breaks_its_cue() {
 /// damaged.
 #[test]
 fn a_cue_stopped_before_the_cut_its_stream_met_is_told_and_listed_damaged() {
-    let rate = u64::from(RATE);
     let path = wav(&dc(5 * RATE as usize, 0.5));
-    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    stopped_before_the_cut(&path, vec![audio(1, &path, 0)], CueState::Idle);
+}
+
+/// The same of a cue shown broken at rest, for a problem that lets it play.
+#[test]
+fn a_cue_marked_for_its_continue_stopped_before_the_cut_is_told_too() {
+    let path = wav(&dc(5 * RATE as usize, 0.5));
+    let mut child = audio(1, &path, 0);
+    child.continue_mode = ContinueMode::AutoFollow;
+    let kind = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![child],
+    };
+    stopped_before_the_cut(&path, vec![cue(10, kind)], CueState::Broken);
+}
+
+/// GO of `cues`, cue 1 of them on the file at `path`, which is cut ahead of what plays; cue 1 is
+/// stopped before the cut and then rests as `at_rest`.
+fn stopped_before_the_cut(path: &std::path::Path, cues: Vec<Cue>, at_rest: CueState) {
+    let rate = u64::from(RATE);
+    let mut s = show(workspace(cues));
     let t0 = go(&mut s);
     s.run(rate / 4);
     let before = s.control().media_tickets();
-    cut_once_read(&mut s, &path, rate * 7 / 2);
+    cut_once_read(&mut s, path, rate * 7 / 2);
     // The stream meets the cut: the tick's poll asks for the file to be probed again.
     // Each block waits for the disk worker's read-ahead, in real time, so the stream meets the
     // cut by the same played time on a slow machine too.
@@ -476,11 +497,15 @@ fn a_cue_stopped_before_the_cut_its_stream_met_is_told_and_listed_damaged() {
         fade_out: None,
     });
     s.run(BLOCK * 4);
-    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert_eq!(s.control().engine().state(id(1)), at_rest);
     s.settle_media();
     s.run(BLOCK);
     let msgs = s.take_outbound();
-    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let notices: Vec<(&str, &str)> = msgs
         .iter()
         .flat_map(|m| match m {

@@ -1443,3 +1443,24 @@ fn an_auditioned_disarm_and_goto_act_as_usual() {
     }));
     assert_eq!(rig.playhead(), target);
 }
+
+/// A cue marked for a continue nothing comes of auditions and previews as it plays: the mark is no
+/// reason to skip it.
+#[test]
+fn a_cue_marked_for_its_continue_in_a_timeline_group_auditions_and_previews() {
+    let child = timed(sound(10), 0.0, 0.0, AC);
+    let mode = GroupMode::Timeline;
+    let children = vec![child, sound(11)];
+    let mut rig = stage_and_phones(vec![cue(1, CueKind::Group { mode, children })]);
+    assert_eq!(rig.state(10), CueState::Broken);
+    let on = rig.audition(10, 1);
+    assert!(warnings(&on).is_empty(), "{:?}", warnings(&on));
+    assert_eq!(rig.audition_state(10), CueState::Running);
+    assert_eq!(rig.engine.shown_state(id(10)), CueState::Running);
+    rig.audition_ended(500, 10);
+    rig.audition_ended(500, 11);
+    assert_eq!(rig.engine.shown_state(id(10)), CueState::Broken);
+    assert_eq!(rig.engine.shown_state(id(1)), CueState::Broken);
+    let heard = rig.preview(600, 10);
+    assert_eq!(preview_start(&heard).map(|(cue, ..)| cue), Some(id(10)));
+}

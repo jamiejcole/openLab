@@ -7941,6 +7941,82 @@ fn flow_11_a_show_saved_on_the_mac_opens_with_the_same_effects_order_and_values(
     assert_eq!(box_shows(&s, "Band 1 gain"), "-7.5");
     assert_eq!(box_shows(&s, "Band 3 frequency"), "2800");
     assert_eq!(box_shows(&s, "Low cut frequency"), "70.0");
+    close_effect(&mut s, "Equaliser");
+
+    // Warnings names the effect openLab lacks; the cue plays without it.
+    let warning = format!("effect \u{201c}{title}\u{201d} is not one this openLab has");
+    assert!(warnings_say_part(&mut s, &warning));
+    let id = cue_at(&s, row);
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    assert_eq!(run_of(&s, row), WireCueState::Running);
+    let meters = &s.store().meters.cues;
+    let own = meters.iter().find(|m| m.cue == id).expect("its meter");
+    assert!(own.peaks[0] > 0.01, "{:?}", own.peaks);
+
+    // An edit beside it, a save, and the show opened again: every cue's effects are as the Mac saved
+    // them, but the one switched on.
+    choose(&mut s, row);
+    click_tick(&mut s, "Delay on");
+    let mut wanted = effects_saved(saved, "effects");
+    let delay = &mut wanted.get_mut(&id.to_string()).unwrap()[2];
+    assert_eq!(
+        (&delay["kind"], &delay["on"]),
+        (&"delay".into(), &false.into())
+    );
+    delay["on"] = true.into();
+    saved_and_opened(&mut s, "Effects");
+    let now = std::fs::read_to_string(s.dir.path().join("Effects.openlab")).unwrap();
+    assert_eq!(effects_saved(&now, "effects"), wanted);
+    choose(&mut s, row);
+    audio_fx(&mut s);
+    assert!(is_ticked(&s, "Delay on"));
+    assert!(s.h.get_by_label(&rows[4]).accesskit_node().is_disabled());
+    assert!(warnings_say_part(&mut s, &warning));
+}
+
+/// The list of effects each cue of a show file has under `field`, by the cue's id.
+fn effects_saved(file: &str, field: &str) -> std::collections::BTreeMap<String, serde_json::Value> {
+    let show: serde_json::Value = serde_json::from_str(file).unwrap();
+    let show = show.get("workspace").unwrap_or(&show);
+    let mut found = std::collections::BTreeMap::new();
+    for list in show["cue_lists"].as_array().unwrap() {
+        for cue in list["cues"].as_array().unwrap() {
+            if let Some(effects) = cue["kind"].get(field) {
+                found.insert(cue["id"].as_str().unwrap().to_owned(), effects.clone());
+            }
+        }
+    }
+    assert!(!found.is_empty());
+    found
+}
+
+/// Whether some words on the Warnings page hold `part`; the page is then put away.
+fn warnings_say_part(s: &mut Screen, part: &str) -> bool {
+    s.key(CTRL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let said = shows_words(s, part);
+    let key = key_of(s);
+    s.h.state_mut().window_mut(key).unwrap().warnings_open = false;
+    s.settle();
+    said
+}
+
+/// Saves the show, closes it (it may be playing) and opens it again from the launcher.
+fn saved_and_opened(s: &mut Screen, name: &str) {
+    s.key(CTRL, Key::S);
+    s.until("saved", |s| !s.store().document.dirty);
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.advance(0.5);
+    s.until("nothing plays", |s| !s.store().is_playing());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.open_recent(name);
+    s.until("it is open again", |s| {
+        !s.h.state().windows().is_empty() && !s.row_names().is_empty()
+    });
+    s.settle();
 }
 
 #[test]
@@ -11952,6 +12028,109 @@ fn video_flow_14_an_effect_openlab_lacks_is_named_in_its_row_and_kept_by_an_edit
     assert!(saved.contains(name) && saved.contains("a.b"));
 }
 
+/// A show the Mac app saved, its words on a stage set to multiply and given the movie's effects: the
+/// tab shows the same list, order and values, Warnings names the one openLab lacks, the cue runs, and a
+/// save keeps them all. No stage host is needed: what is drawn is the engine's own tests'.
+#[test]
+fn video_flow_14_a_show_saved_on_the_mac_opens_with_the_same_picture_effects_and_blend_mode() {
+    let saved = include_str!("../../../../mac/TestShows/VideoEffects/VideoEffects.openlab");
+    let mut show: serde_json::Value = serde_json::from_str(saved).unwrap();
+    let workspace = if show.get("workspace").is_some() {
+        &mut show["workspace"]
+    } else {
+        &mut show
+    };
+    let cues = workspace["cue_lists"][0]["cues"].as_array_mut().unwrap();
+    let list = cues[GHOST]["kind"]["picture_effects"].clone();
+    cues[TITLE]["kind"]["picture_effects"] = list;
+    cues[TITLE]["kind"]["blend_mode"] = "multiply".into();
+    let saved = show.to_string();
+
+    let mut s = Screen::with(Look::default(), tempfile::tempdir().unwrap());
+    let file = s.dir.path().join("Moved.openlab");
+    std::fs::write(&file, &saved).unwrap();
+    s.hand_over(vec![file.clone()]);
+    s.until("the show", |s| {
+        !s.h.state().windows().is_empty() && s.row_names().len() == 7
+    });
+    s.settle();
+    let name = "A plug-in with a long name from another computer";
+    let as_saved = |s: &mut Screen| {
+        for (row, blend) in [(GHOST, "Screen"), (TITLE, "Multiply")] {
+            video_fx(s, row);
+            assert_eq!(shown_in(s, "Blend:"), blend);
+            let names = ["Colour", "Tint", "Green or Blue Key", name];
+            let tops = names.map(|n| s.h.get_by_role_and_label(Role::ListItem, n).rect().top());
+            assert!(tops.is_sorted(), "{tops:?}");
+            let on = names[..3].iter().map(|n| is_ticked(s, &format!("{n} on")));
+            assert_eq!(on.collect::<Vec<_>>(), [true, true, false]);
+            choose_effect(s, "Colour");
+            assert_eq!(box_shows(s, "Contrast"), "1.50");
+            choose_effect(s, "Tint");
+            assert_eq!(box_shows(s, "Amount"), "0.80");
+            assert!(shows_words(s, "not in this openLab"));
+        }
+        let warning = format!("effect \u{201c}{name}\u{201d} is not one this openLab has");
+        assert!(warnings_say_part(s, &warning));
+    };
+    as_saved(&mut s);
+
+    choose(&mut s, TITLE);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, TITLE), WireCueState::Running);
+    // Something to save that is no effect.
+    s.edit(Command::SetCueProperty {
+        id: cue_at(&s, TITLE),
+        property: CueProperty::Flagged { value: true },
+    });
+    saved_and_opened(&mut s, "Moved");
+    let now = std::fs::read_to_string(&file).unwrap();
+    let field = "picture_effects";
+    assert_eq!(effects_saved(&now, field), effects_saved(&saved, field));
+    as_saved(&mut s);
+}
+
+/// A QLab workspace with effects and blend modes: the import keeps none (how QLab stores one is not
+/// known) and its notes name each with its cue; the cues are there, with Normal and no effects.
+#[test]
+fn video_flow_18_an_imports_effects_and_blend_modes_are_named_in_its_notes() {
+    use strings::settings as words;
+    let mut s = Screen::new();
+    let file = s.dir.path().join("effects.qlab5");
+    let bytes = include_bytes!("../../../fuzz/qlab-seeds/effects.bin");
+    std::fs::write(&file, bytes).unwrap();
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the choices", |s| s.shows(words::QLAB_CREATE));
+    s.click(words::QLAB_CREATE);
+    s.until("the notes", |s| s.shows(words::QLAB_NOTES_DONE));
+    assert!(shows_words(&s, "effects were not kept"));
+    let saved = s.dir.path().join("notes.txt");
+    s.picks.borrow_mut().push_back(saved.clone());
+    s.click(words::QLAB_NOTES_SAVE);
+    s.until("the notes are written", |_| saved.exists());
+    let notes = std::fs::read_to_string(&saved).unwrap();
+    for named in [
+        "\u{201c}Soft Look / unit\u{201d}, \u{201c}Deep Look\u{201d}",
+        "Its audio effects were not kept: \u{201c}Echo\u{201d}.",
+        "patch \u{201c}Main\u{201d} were not kept: \u{201c}Reverb A\u{201d}.",
+        "Its blend mode (number 7 in QLab's file) was not kept, so it is Normal.",
+    ] {
+        assert!(notes.contains(named), "{named} in {notes}");
+    }
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+    let video = (0..s.row_names().len()).find(|row| {
+        let cue = s.store().cue(cue_at(&s, *row)).unwrap();
+        cue.kind.picture_look().is_some()
+    });
+    let video = video.expect("a Video cue");
+    video_fx(&mut s, video);
+    assert_eq!(shown_in(&s, "Blend:"), "Normal");
+    assert!(pictures_of(&s, video).is_empty());
+}
+
 #[test]
 fn a_value_typed_and_not_entered_goes_to_its_own_effect_when_another_or_another_cue_is_chosen() {
     let mut s = pictures(GHOST);
@@ -13752,4 +13931,92 @@ fn a_go_said_to_have_got_no_answer_does_not_play_once_the_engine_is_back() {
     assert_eq!(active(&s), [cues[0]]);
     assert_eq!(s.standby().as_deref(), Some("2 \u{b7} b.wav"));
     assert_eq!(notices(&s), before + 1);
+}
+
+/// A cue of a Timeline group set to follow: its row and the group's are marked broken, with why in
+/// the tooltip, the inspector and Warnings, and both still play on GO. Set back, or dragged out of
+/// the group, the marks are gone; undone, they are back.
+#[test]
+fn a_continue_in_a_timeline_group_is_marked_and_the_group_plays() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[2.0, 2.0, 2.0]);
+    let (child, last) = ("1 \u{b7} cue 1", "3 \u{b7} cue 3");
+    s.click_at(s.row(child).center(), NONE);
+    s.menu(strings::menu::CUES, "Group");
+    s.key(NONE, Key::Escape);
+    let group = s.selected()[0].clone();
+    let around = s.window().selection.in_order(s.store())[0];
+    let id = cue_id(1);
+    let set = |s: &mut Screen, id, property| s.edit(Command::SetCueProperty { id, property });
+    let timeline = openlab_core::GroupMode::Timeline;
+    set(&mut s, around, CueProperty::GroupMode { value: timeline });
+    let into = s.row(&group).center();
+    s.drag(s.row(child).center(), into);
+    assert_eq!(s.store().cue(around).unwrap().children().len(), 1);
+    // The mark drawn in the row's status column is a broken cue's: its picture in red, white in
+    // the row selected.
+    let marked = |s: &Screen, title: &str| {
+        let row = s.row(title);
+        let column = Rect::from_min_size(row.left_top(), egui::vec2(28.0, row.height()));
+        let red = openlab_app::ui::theme::Look::of(s.h.ctx.global_style().visuals.dark_mode).red;
+        (s.h.output().shapes.iter()).any(|clipped| match &clipped.shape {
+            egui::Shape::Mesh(mesh) => {
+                column.contains(mesh.calc_bounds().center())
+                    && mesh
+                        .vertices
+                        .iter()
+                        .all(|v| v.color == red || v.color == egui::Color32::WHITE)
+            }
+            _ => false,
+        })
+    };
+    assert!(!marked(&s, child) && !marked(&s, &group));
+
+    s.click_at(s.row(child).center(), NONE);
+    s.settle();
+    choose_in(&mut s, strings::CONTINUE, &["Auto-follow"]);
+    s.until("the cue is marked", |s| {
+        s.shows(&format!("{child}, broken"))
+    });
+    s.settle();
+    assert!(s.shows(&format!("{group}, broken")));
+    assert!(marked(&s, child) && marked(&s, &group));
+    let words = problem_words(&s, id);
+    assert_eq!(words.len(), 1);
+    assert!(tip_says(&mut s, id, &words[0]), "the tooltip says why");
+    assert!(tip_says(&mut s, around, strings::BROKEN_INSIDE));
+    assert!(warnings_say(&mut s, &words[0]), "Warnings says why");
+
+    // Marked, it plays, and nothing of it is refused.
+    s.click_at(s.row(&group).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.until("both play", |s| playing(s, id) && playing(s, around));
+    s.advance(3.0);
+    s.until("both have ended", |s| {
+        !playing(s, id) && !playing(s, around)
+    });
+    assert!(
+        s.store()
+            .warnings
+            .iter()
+            .all(|w| !format!("{w:?}").contains("CueBroken"))
+    );
+    s.settle();
+    assert!(marked(&s, child) && marked(&s, &group));
+
+    // Out of the group, back in by undo, and set back.
+    let below = s.row(last).center_bottom() - egui::vec2(0.0, 2.0);
+    s.drag(s.row(child).center(), below);
+    s.until("no mark", |s| s.store().problems(id).is_empty());
+    s.settle();
+    assert!(!marked(&s, child) && !marked(&s, &group));
+    s.key(CTRL, Key::Z);
+    s.until("marked again", |s| !s.store().problems(id).is_empty());
+    s.click_at(s.row(child).center(), NONE);
+    s.settle();
+    choose_in(&mut s, strings::CONTINUE, &["Do not continue"]);
+    s.until("no mark", |s| s.store().problems(id).is_empty());
+    s.settle();
+    assert!(!marked(&s, child) && !marked(&s, &group));
 }

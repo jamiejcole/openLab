@@ -8,7 +8,7 @@
 //! differ; [`model_changes`] then reads those cues out of the new workspace. What is emitted is
 //! the size of the footprint, not of the show.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::command::Command;
 use crate::cue::{Cue, CueKind};
@@ -581,11 +581,19 @@ impl Workspace {
         upserts: &[Upsert],
         deletes: &[Delete],
     ) -> Result<(), ApplyChangesError> {
+        // All at once: one after the other, each would look through the show and move what is behind it.
+        let mut gone: HashSet<CueId> = (deletes.iter())
+            .filter_map(|d| match d {
+                Delete::Cue { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        for list in &mut self.cue_lists {
+            crate::tree::remove_all(&mut list.cues, &mut gone);
+        }
         for delete in deletes {
             match delete {
-                Delete::Cue { id } => {
-                    take_cue(self, *id);
-                }
+                Delete::Cue { .. } => {}
                 Delete::CueList { id } => self.cue_lists.retain(|l| l.id != *id),
                 Delete::Patch { id } => self.patches.retain(|p| p.id != *id),
                 Delete::NetworkPatch { id } => self.network_patches.retain(|p| p.id != *id),
@@ -595,7 +603,12 @@ impl Workspace {
                 Delete::Route { id } => self.routes.retain(|r| r.id != *id),
             }
         }
+        // Where the cues of the container last looked up are, while nothing has moved since.
+        let mut near: Option<Container> = None;
         for upsert in upserts {
+            if !matches!(upsert, Upsert::Cue { .. }) {
+                near = None;
+            }
             match upsert {
                 Upsert::Cue {
                     list,
@@ -603,28 +616,30 @@ impl Workspace {
                     index,
                     cue,
                 } => {
-                    take_cue(self, cue.id);
-                    let list_index = self
-                        .cue_lists
-                        .iter()
-                        .position(|l| l.id == *list)
-                        .ok_or(ApplyChangesError::NoList)?;
-                    let parents = match parent {
-                        None => Vec::new(),
-                        Some(parent) => {
-                            crate::tree::find_path(self, *parent)
-                                .filter(|p| p.list == list_index)
-                                .ok_or(ApplyChangesError::NoParent)?
-                                .indices
-                        }
-                    };
-                    let limit = crate::MAX_GROUP_DEPTH.saturating_sub(parents.len());
-                    if crate::tree::height(std::slice::from_ref(&**cue), limit) > limit {
-                        return Err(ApplyChangesError::TooDeep);
-                    }
-                    let cues = crate::tree::container_mut(self, list_index, &parents)
-                        .ok_or(ApplyChangesError::NoParent)?;
                     let index = usize::try_from(*index).map_err(|_| ApplyChangesError::BadIndex)?;
+                    let of = (*list, *parent);
+                    let known = near.take().filter(|c| c.of == of);
+                    let place = known.map_or_else(|| self.find_container(of), Ok);
+                    // New values for a cue that stays where it is, as most edits send, however many
+                    // cues they change: nothing is looked for or moved.
+                    if let Ok(place) = &place
+                        && let Some(held) = self
+                            .cues_in(place)
+                            .and_then(|cues| cues.get_mut(index))
+                            .filter(|held| held.id == cue.id)
+                    {
+                        place.check_depth(cue)?;
+                        *held = (**cue).clone();
+                        near = Some(place.clone());
+                        continue;
+                    }
+                    let place = if take_cue(self, cue.id).is_some() {
+                        self.find_container(of)?
+                    } else {
+                        place?
+                    };
+                    place.check_depth(cue)?;
+                    let cues = self.cues_in(&place).ok_or(ApplyChangesError::NoParent)?;
                     crate::tree::insert_all(cues, index, vec![(**cue).clone()])
                         .map_err(|_| ApplyChangesError::BadIndex)?;
                 }
@@ -681,6 +696,47 @@ impl Workspace {
                     self.settings = (**settings).clone();
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn find_container(
+        &self,
+        of: (CueListId, Option<CueId>),
+    ) -> Result<Container, ApplyChangesError> {
+        let list = (self.cue_lists.iter())
+            .position(|l| l.id == of.0)
+            .ok_or(ApplyChangesError::NoList)?;
+        let parents = match of.1 {
+            None => Vec::new(),
+            Some(parent) => {
+                crate::tree::find_path(self, parent)
+                    .filter(|p| p.list == list)
+                    .ok_or(ApplyChangesError::NoParent)?
+                    .indices
+            }
+        };
+        Ok(Container { of, list, parents })
+    }
+
+    fn cues_in(&mut self, place: &Container) -> Option<&mut Vec<Cue>> {
+        crate::tree::container_mut(self, place.list, &place.parents)
+    }
+}
+
+/// Where the cues of a cue list, or of a group in it, are: the list's place and the group's path.
+#[derive(Clone)]
+struct Container {
+    of: (CueListId, Option<CueId>),
+    list: usize,
+    parents: Vec<usize>,
+}
+
+impl Container {
+    fn check_depth(&self, cue: &Cue) -> Result<(), ApplyChangesError> {
+        let limit = crate::MAX_GROUP_DEPTH.saturating_sub(self.parents.len());
+        if crate::tree::height(std::slice::from_ref(cue), limit) > limit {
+            return Err(ApplyChangesError::TooDeep);
         }
         Ok(())
     }

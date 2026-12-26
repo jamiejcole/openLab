@@ -149,6 +149,8 @@ impl EffectSpec {
 pub(super) struct Params {
     specs: &'static [ParamSpec],
     glides: [Glide; MAX_PARAMS],
+    /// Whether any is on its way.
+    moving: bool,
 }
 
 impl Params {
@@ -158,13 +160,18 @@ impl Params {
         for ((g, p), v) in glides.iter_mut().zip(specs).zip(spec.values) {
             *g = Glide::new(p.clean(v), p.path);
         }
-        Params { specs, glides }
+        Params {
+            specs,
+            glides,
+            moving: false,
+        }
     }
 
     pub(super) fn aim(&mut self, param: usize, value: f32, ticks: u32) -> bool {
         match (self.specs.get(param), self.glides.get_mut(param)) {
             (Some(p), Some(g)) => {
                 g.aim(p.clean(value), ticks);
+                self.moving = true;
                 true
             }
             _ => false,
@@ -172,12 +179,19 @@ impl Params {
     }
 
     pub(super) fn snap(&mut self) {
-        self.glides.iter_mut().for_each(Glide::snap);
+        if std::mem::take(&mut self.moving) {
+            let glides = self.glides.iter_mut().take(self.specs.len());
+            glides.for_each(Glide::snap);
+        }
     }
 
     /// One tick; whether any value moved.
     pub(super) fn tick(&mut self) -> bool {
-        self.glides.iter_mut().fold(false, |any, g| g.tick() | any)
+        if self.moving {
+            let glides = self.glides.iter_mut().take(self.specs.len());
+            self.moving = glides.fold(false, |any, g| g.tick() | any);
+        }
+        self.moving
     }
 
     pub(super) fn value(&self, param: usize) -> f64 {

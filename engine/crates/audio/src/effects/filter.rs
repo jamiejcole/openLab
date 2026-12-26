@@ -27,6 +27,9 @@ fn warped(freq: f64, rate: f64) -> f64 {
     (PI * usable(freq, rate) / rate).tan()
 }
 
+/// Passes everything through.
+pub(super) const OUT: Shape = [1.0, 1.0, 0.0, 1.0, 0.0, 0.0];
+
 pub(super) fn low_pass(freq: f64, q: f64, rate: f64) -> Shape {
     [warped(freq, rate), 1.0 / q, 1.0, 0.0, 0.0, 1.0]
 }
@@ -96,30 +99,105 @@ impl Svf {
         !self.0.moving() && [m0, m1, m2] == [1.0, 0.0, 0.0]
     }
 
-    /// [`Svf::is_out`], or a bell without gain that has rung out.
-    pub(super) fn is_flat(&self, state: &[f64; 2]) -> bool {
+    /// Whether nothing drives it, now and for the rest of the tick (a bell without gain): it passes
+    /// its input through unchanged as soon as it holds nothing.
+    pub(super) fn is_idle(&self) -> bool {
         let [_, _, drive, ..] = self.0.now;
-        self.is_out() || (!self.0.moving() && drive == 0.0 && *state == [0.0; 2])
+        !self.0.moving() && drive == 0.0
     }
 
-    /// Filters one channel's frames; the filter as it is after them (every channel starts from the
-    /// same one).
-    pub(super) fn run(mut self, x: &mut [f64], state: &mut [f64; 2]) -> Svf {
-        let [mut s1, mut s2] = *state;
-        if self.0.moving() {
-            for x in x {
-                let shape = self.0.next();
-                *x = step(*x, shape, solved(shape), &mut s1, &mut s2);
-            }
-        } else {
-            let shape = self.0.now;
-            let a = solved(shape);
-            for x in x {
-                *x = step(*x, shape, a, &mut s1, &mut s2);
-            }
+    /// The frames of `C` channels through two filters, one after the other; the filters as they are
+    /// after them (all channels start from the same ones). `states` holds both numbers of each
+    /// channel's state, for each filter.
+    ///
+    /// The second filter is one frame behind the first, so that the processor works on both at once,
+    /// neither waiting for the other: it takes little longer than one filter would.
+    pub(super) fn run_two<const C: usize>(
+        [a, b]: [&Svf; 2],
+        x: &mut [[f64; C]],
+        states: &mut [[[f64; C]; 2]; 2],
+    ) -> [Shape; 2] {
+        let (mut a, mut b) = (Moment::new(a), Moment::new(b));
+        let [mut first, mut second] = *states;
+        let mut frames = x.iter_mut();
+        let Some(mut last) = frames.next() else {
+            return [a.shape, b.shape];
+        };
+        a.advance();
+        let mut between = a.step(*last, &mut first);
+        for x in frames {
+            b.advance();
+            *last = b.step(between, &mut second);
+            a.advance();
+            between = a.step(*x, &mut first);
+            last = x;
         }
-        *state = [s1, s2];
+        b.advance();
+        *last = b.step(between, &mut second);
+        *states = [first, second];
+        [a.shape, b.shape]
+    }
+
+    /// Moves it on to `shape`, which [`Svf::run_two`] gave.
+    pub(super) fn go_to(&mut self, shape: Shape) {
+        self.0.now = shape;
+    }
+
+    /// Two channels' frames through one filter; the filter as it is after them.
+    pub(super) fn run_pair(mut self, x: &mut [[f64; 2]], states: &mut [[f64; 2]; 2]) -> Svf {
+        let [[mut a1, mut a2], [mut b1, mut b2]] = *states;
+        let mut shape = self.0.now;
+        let mut a = solved(shape);
+        for [l, r] in x {
+            if self.0.moving() {
+                shape = self.0.next();
+                a = solved(shape);
+            }
+            *l = step(*l, shape, a, &mut a1, &mut a2);
+            *r = step(*r, shape, a, &mut b1, &mut b2);
+        }
+        *states = [[a1, a2], [b1, b2]];
         self
+    }
+}
+
+/// A filter on one frame.
+struct Moment {
+    shape: Shape,
+    inc: Shape,
+    solved: [f64; 3],
+    moving: bool,
+}
+
+impl Moment {
+    #[inline]
+    fn new(Svf(lines): &Svf) -> Self {
+        Moment {
+            shape: lines.now,
+            inc: lines.inc,
+            solved: solved(lines.now),
+            moving: lines.moving(),
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self) {
+        if self.moving {
+            for (now, inc) in self.shape.iter_mut().zip(self.inc) {
+                *now += inc;
+            }
+            self.solved = solved(self.shape);
+        }
+    }
+
+    /// [`step`] for `C` channels.
+    #[inline]
+    fn step<const C: usize>(&self, x: [f64; C], [s1, s2]: &mut [[f64; C]; 2]) -> [f64; C] {
+        let mut out = x;
+        for ((x, s1), s2) in out.iter_mut().zip(s1).zip(s2) {
+            *x = step(*x, self.shape, self.solved, s1, s2);
+        }
+        out
     }
 }
 

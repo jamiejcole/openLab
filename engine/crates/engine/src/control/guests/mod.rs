@@ -281,6 +281,11 @@ pub(super) struct Guests {
 }
 
 impl Guests {
+    /// See [`super::Control::stills_unseen`].
+    pub(super) fn stills_unseen(&self) -> usize {
+        self.stills.unseen()
+    }
+
     /// `still`: how a small picture of a file is made; `None`: there is no way here.
     pub(super) fn new(
         config: Option<GuestConfig>,

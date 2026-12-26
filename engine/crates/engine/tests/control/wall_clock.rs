@@ -748,3 +748,47 @@ fn a_second_shared_by_a_list_and_its_standing_cue_starts_the_cue_once() {
     let starts = log.iter().filter(|e| e.kind == LogKind::CueStart);
     assert_eq!(starts.count(), 1, "{log:?}");
 }
+
+/// Flow: cues of a Timeline group set to continue are shown broken and play. One starts at its time
+/// of day, and the log does not say its action did not run; one whose time was slept through stays in
+/// Warnings when it is auditioned, and leaves with a start in the show.
+#[test]
+fn a_cue_marked_for_its_continue_starts_on_time_and_an_audition_makes_up_for_nothing() {
+    let path = tone();
+    let child = |n, second| {
+        let mut c = audio(n, &path, 0);
+        c.continue_mode = openlab_core::ContinueMode::AutoFollow;
+        c.triggers.wall_clock = clocked(9, 0, second);
+        c
+    };
+    let kind = CueKind::Group {
+        mode: openlab_core::GroupMode::Timeline,
+        children: vec![child(1, 0), child(2, 30)],
+    };
+    let now = hms(MONDAY, 8, 59, 59);
+    let (mut s, clock) = clock_show(vec![cue(10, kind)], now);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    at(&mut s, &clock, now + 1, 0);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    let log = wall_clock_log(&s);
+    let fired = log.iter().find(|e| e.cue == Some(id(1))).unwrap();
+    assert_eq!(fired.level, LogLevel::Info, "{fired:?}");
+
+    // Asleep for an hour.
+    at(&mut s, &clock, now + 3600, 0);
+    assert_eq!(notices(&mut s, "wall_clock_missed"), [Some(id(2))]);
+    for (audition, left) in [(true, true), (false, false)] {
+        s.transport(TransportAction::Start {
+            cue: id(2),
+            audition,
+        });
+        s.run(BLOCK);
+        let list = listed(&s.take_outbound());
+        let missed = |w: &WireWarning| matches!(w, WireWarning::Notice { code, .. } if code == "wall_clock_missed");
+        // The list is told as it changes: none told is as it was.
+        let still = list.is_none_or(|l| l.iter().any(missed));
+        assert_eq!(still, left, "audition {audition}");
+        s.transport(TransportAction::HardStop { cue: id(2) });
+        s.run(BLOCK);
+    }
+}

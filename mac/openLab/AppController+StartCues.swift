@@ -79,8 +79,17 @@ extension AppController {
     /// passed over by a GO and by a start; one with problems the engine already reported is broken.
     static func cannotStart(_ cue: ModelID, in store: WorkspaceStore, disarmed: String, broken: String) -> String? {
         if store.model?.cue(cue)?.raw["armed"] == .bool(false) { return disarmed }
-        if store.cueStates[cue]?.state == .broken || store.problems[cue]?.isEmpty == false { return broken }
+        if let found = store.model?.cue(cue), cannotPlay(found, in: store) { return broken }
         return nil
+    }
+
+    /// Whether something keeps `cue`, or a cue inside it, from playing. One marked broken only for a mistake
+    /// that takes nothing from what it does plays.
+    private static func cannotPlay(_ cue: Cue, in store: WorkspaceStore) -> Bool {
+        let run = store.cueStates[cue.id]
+        return run?.state == .broken && run?.reason != nil
+            || !(store.problems[cue.id] ?? []).allSatisfy(\.letsPlay)
+            || cue.children.contains { cannotPlay($0, in: store) }
     }
 
     // MARK: Close cue

@@ -196,11 +196,12 @@ impl Mixer {
         let (dezip, block) = (self.dezip, self.block);
         let Mixer {
             voices,
+            names,
             outbox,
             scratch,
             ..
         } = self;
-        let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
+        let Some(v) = active(voices, names, voice) else {
             return;
         };
         v.stop(t, fade, dezip, block, &mut scratch.vgain, outbox);
@@ -239,11 +240,12 @@ impl Mixer {
                 );
                 let Mixer {
                     voices,
+                    names,
                     outbox,
                     scratch,
                     ..
                 } = self;
-                let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
+                let Some(v) = active(voices, names, voice) else {
                     return;
                 };
                 if v.ringing.is_some() {
@@ -261,8 +263,13 @@ impl Mixer {
                 }
             }
             EffectCommand::Replace { voice, effects } => {
-                let Mixer { voices, outbox, .. } = self;
-                match voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
+                let Mixer {
+                    voices,
+                    names,
+                    outbox,
+                    ..
+                } = self;
+                match active(voices, names, voice) {
                     Some(v) if v.ringing.is_none() || effects.is_none() => {
                         self.crowded |= effects.is_some();
                         v.take_effects(effects, t, dezip, outbox);
@@ -366,11 +373,12 @@ impl Mixer {
             } => {
                 let Mixer {
                     voices,
+                    names,
                     scratch,
                     outbox,
                     ..
                 } = self;
-                if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
+                if let Some(v) = active(voices, names, voice) {
                     let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     v.ramp_gain(
                         target,
@@ -386,11 +394,12 @@ impl Mixer {
             CommandKind::RampSet { voice, gains, fade } => {
                 let Mixer {
                     voices,
+                    names,
                     scratch,
                     outbox,
                     ..
                 } = self;
-                if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
+                if let Some(v) = active(voices, names, voice) {
                     let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     for &(target, gain) in &*gains {
                         v.ramp_gain(
@@ -409,14 +418,12 @@ impl Mixer {
             CommandKind::ShapedRamp(ramp) => {
                 let Mixer {
                     voices,
+                    names,
                     scratch,
                     outbox,
                     ..
                 } = self;
-                if let Some(v) = voices
-                    .iter_mut()
-                    .find(|v| v.is_active() && v.id == ramp.voice)
-                {
+                if let Some(v) = active(voices, names, ramp.voice) {
                     let fade = Fade::new(ramp.frames, Curve::Linear);
                     let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     let slot = if frames > 0 {
@@ -519,8 +526,13 @@ impl Mixer {
                 if known {
                     self.revive_outputs(to, voice, t);
                 }
-                let Mixer { voices, outbox, .. } = self;
-                if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
+                let Mixer {
+                    voices,
+                    names,
+                    outbox,
+                    ..
+                } = self;
+                if let Some(v) = active(voices, names, voice) {
                     v.moves = v.moves.wrapping_add(1);
                     if known {
                         v.move_to(to, dezip);
@@ -542,8 +554,13 @@ impl Mixer {
                 }
             }
             CommandKind::Devamp { voice, stop } => {
-                let Mixer { voices, outbox, .. } = self;
-                match voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
+                let Mixer {
+                    voices,
+                    names,
+                    outbox,
+                    ..
+                } = self;
+                match active(voices, names, voice) {
                     Some(v) => v.request_devamp(stop, t, outbox),
                     // Not started yet or already ended: the engine must not think it worked.
                     None => outbox.emit(Event::DevampIgnored { voice, at: t }),
@@ -554,8 +571,8 @@ impl Mixer {
                 entry,
                 frames,
             } => {
-                let Mixer { voices, .. } = self;
-                if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
+                let Mixer { voices, names, .. } = self;
+                if let Some(v) = active(voices, names, voice) {
                     v.end_at(entry, frames);
                 }
             }
@@ -577,21 +594,16 @@ impl Mixer {
         let (dezip, block) = (self.dezip, self.block);
         let Mixer {
             voices,
+            names,
             outbox,
             scratch,
             ..
         } = self;
-        let Some(k) = voices
-            .iter()
-            .position(|v| v.is_active() && v.id == voice && v.resumable())
-        else {
+        let place = |id| slot_of(voices, names, id);
+        let Some(k) = place(voice).filter(|k| voices.get(*k).is_some_and(Voice::resumable)) else {
             return;
         };
-        let taken = voices
-            .iter()
-            .enumerate()
-            .any(|(i, v)| i != k && v.is_active() && v.id == new_id);
-        if taken {
+        if place(new_id).is_some_and(|i| i != k) {
             outbox.emit(Event::VoiceRejected {
                 voice: new_id,
                 at: t,
@@ -599,13 +611,14 @@ impl Mixer {
             });
             return;
         }
-        if let Some(v) = voices.get_mut(k) {
+        if let (Some(v), Some(name)) = (voices.get_mut(k), names.get_mut(k)) {
+            *name = new_id;
             v.resume(t, new_id, dezip, block, &mut scratch.vgain, outbox);
         }
     }
 
     fn voice_mut(&mut self, id: VoiceId) -> Option<&mut Voice> {
-        self.voices.iter_mut().find(|v| v.is_active() && v.id == id)
+        active(&mut self.voices, &self.names, id)
     }
 
     fn start_voice(&mut self, s: Box<VoiceStart>, t: SampleTime) {
@@ -636,7 +649,12 @@ impl Mixer {
             None
         };
         let show = self.show_voices;
-        let Mixer { voices, outbox, .. } = self;
+        let Mixer {
+            voices,
+            names,
+            outbox,
+            ..
+        } = self;
         let (first, count) = if s.guest {
             (show, voices.len().saturating_sub(show))
         } else {
@@ -659,11 +677,13 @@ impl Mixer {
                 v.finish(t, FinishReason::Stopped, outbox);
             }
         }
-        match (reject, slot.and_then(|k| voices.get_mut(k))) {
-            (None, Some(v)) => {
+        let place = slot.and_then(|k| Some((voices.get_mut(k)?, names.get_mut(k)?)));
+        match (reject, place) {
+            (None, Some((v, name))) => {
                 let mut s = s;
                 let effects = s.effects.take();
                 let (patch, voice) = (usize::from(s.patch), s.voice);
+                *name = voice;
                 v.begin(s, t, &outbox.shared.meters);
                 v.sent = self.applying;
                 if effects.is_some() {
@@ -683,6 +703,29 @@ impl Mixer {
             }
         }
     }
+}
+
+/// The slot of active voice `id`. Its name is looked for in a list of its own: a voice is some
+/// kilobytes, and hundreds of commands may come on one sample.
+pub(super) fn slot_of(voices: &[Voice], names: &[VoiceId], id: VoiceId) -> Option<usize> {
+    // A slot keeps its last name when its voice is gone.
+    let on = |k: &usize| voices.get(*k).is_some_and(|v| v.is_active() && v.id == id);
+    // Eight at a time, each of which is looked at: quicker than asking after every one.
+    for (i, eight) in names.chunks(8).enumerate() {
+        if !eight.iter().fold(false, |any, name| any | (*name == id)) {
+            continue;
+        }
+        let named = eight.iter().enumerate().filter(|(_, name)| **name == id);
+        if let Some(k) = named.map(|(k, _)| 8 * i + k).find(on) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// The active voice `id`.
+fn active<'a>(voices: &'a mut [Voice], names: &[VoiceId], id: VoiceId) -> Option<&'a mut Voice> {
+    slot_of(voices, names, id).and_then(|k| voices.get_mut(k))
 }
 
 /// The patches that can be routed: all but the last, which stays silent.

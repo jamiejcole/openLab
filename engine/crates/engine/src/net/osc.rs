@@ -147,6 +147,9 @@ pub struct OscConfig {
     /// operating system does for a datagram it cannot send (no portable destination makes the
     /// real call fail on every system). They are counted like any other failed send.
     pub fail_udp_sends: u32,
+    /// Test support: the copies fall behind the show for as long as a test says.
+    #[cfg(feature = "test-support")]
+    pub behind: Arc<Behind>,
     /// A TCP connection that has sent nothing for this long, and has not asked for updates, may
     /// be closed to make room when the table is full (a peer that vanished without a FIN or
     /// RST would otherwise hold its slot for good). Connections that are subscribed to
@@ -198,6 +201,8 @@ impl Default for OscConfig {
             max_inflight: 2048,
             write_timeout: Duration::from_secs(10),
             fail_udp_sends: 0,
+            #[cfg(feature = "test-support")]
+            behind: Arc::default(),
             tcp_idle_evict: Duration::from_secs(60),
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
@@ -213,6 +218,16 @@ impl Default for OscConfig {
             serve_osc: true,
         }
     }
+}
+
+/// Test support: while `on`, a listener takes no broadcast, and its input comes as while it follows a
+/// long line of them.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Default)]
+pub struct Behind {
+    pub on: AtomicBool,
+    /// How many inputs were taken by the last look at them while `on`.
+    pub inputs: AtomicU64,
 }
 
 /// The workspaces a listener of a port workspaces set for themselves serves. The server changes
@@ -1530,7 +1545,11 @@ impl Actor {
             }
             let room = self.held_input.len() < MAX_HELD_INPUTS
                 && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
-            if tap.is_empty() && room {
+            #[cfg(feature = "test-support")]
+            let behind = self.config.behind.on.load(Ordering::Acquire);
+            #[cfg(not(feature = "test-support"))]
+            let behind = false;
+            if tap.is_empty() && room && !behind {
                 // Behind the broadcasts made before it, as from the queues.
                 if let Some((event, taken)) = self.arrived.pop_front() {
                     self.arrived_bytes = self.arrived_bytes.saturating_sub(cost_of(&event));
@@ -1545,6 +1564,13 @@ impl Actor {
                 {
                     self.look_at(event);
                 }
+            }
+            #[cfg(feature = "test-support")]
+            if behind {
+                let inputs = &self.config.behind.inputs;
+                inputs.store(self.inputs, Ordering::Release);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                continue;
             }
             tokio::select! {
                 biased;

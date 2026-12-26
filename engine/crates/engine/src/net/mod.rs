@@ -20,6 +20,8 @@ mod stopping;
 mod token;
 mod ws;
 
+#[cfg(feature = "test-support")]
+pub use osc::Behind;
 pub(crate) use osc::access_changed;
 pub use osc::{
     HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,

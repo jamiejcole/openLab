@@ -151,6 +151,7 @@ pub struct App {
     pub client: Client,
     prefs: Prefs,
     picker: Picker,
+    reveal_file: Box<dyn FnMut(String)>,
     wake: Waker,
     windows: Vec<Window>,
     pending: Vec<(Call, AppThen)>,
@@ -268,6 +269,7 @@ impl App {
             client: setup.client,
             prefs: setup.prefs,
             picker: setup.picker,
+            reveal_file: Box::new(inspector::basics::reveal_file),
             wake: setup.wake,
             windows: Vec::new(),
             pending: Vec::new(),
@@ -643,6 +645,11 @@ impl App {
             self.launcher_listed = now;
         }
         listed
+    }
+
+    /// What showing a cue's file in the file browser does (a test notes it and opens nothing).
+    pub fn set_reveal_file(&mut self, reveal: Box<dyn FnMut(String)>) {
+        self.reveal_file = reveal;
     }
 
     /// How the launcher looks at a recent workspace's file (a disk that does not answer, in a

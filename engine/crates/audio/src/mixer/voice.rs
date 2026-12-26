@@ -409,8 +409,8 @@ pub(super) struct Voice {
     /// these are rendered and metered.
     pub(super) width: usize,
     /// Cue outputs whose gains may differ from what a start leaves beyond its width (silent, no
-    /// crosspoint, no ramp) in any input row: what the next start must reset. Only these cost a
-    /// start anything.
+    /// crosspoint, no ramp) in the rows of its `channels`: what the next start must reset. Only
+    /// these cost a start anything.
     used: usize,
     /// Planar `[channel][frame]`, `stride` frames per channel.
     pub(super) input: Vec<f32>,
@@ -821,6 +821,8 @@ impl Voice {
         meters.assign(self.slot, s.voice, self.epoch, true);
         self.id = s.voice;
         self.show = s.show;
+        // The input rows an earlier voice of this slot had; no ramp reaches any other.
+        let rows = self.channels.max(usize::from(s.channels));
         self.channels = usize::from(s.channels);
         self.patch = usize::from(s.patch);
         self.skip = s.skip_frames;
@@ -836,7 +838,13 @@ impl Voice {
         self.blend = None;
         self.fade_in = s.fade_in;
         self.fade_out = s.fade_out;
-        self.envelope = s.envelope;
+        // A shape is two kilobytes: most voices have none, and then none is copied.
+        self.envelope.shape = None;
+        if s.envelope.shape.is_some() {
+            self.envelope.shape = s.envelope.shape;
+        }
+        self.envelope.in_before = s.envelope.in_before;
+        self.envelope.out_after = s.envelope.out_after;
         self.crossfade = s.crossfade;
         self.master.set(sanitize_gain(s.gain));
         self.duck.set(1.0);
@@ -854,15 +862,15 @@ impl Voice {
         self.slip_gap = 0;
         // The start routes its first `width` cue outputs; the rest start silent (gain 0, no
         // crosspoint): a ramp that names one later sets what it plays at, and one never named (a
-        // muted or unlisted output of the cue) is never heard. Only the outputs an
-        // earlier voice of this slot used are reset (in every input row, used or not), so a
-        // start costs its own width, not the mixer's.
+        // muted or unlisted output of the cue) is never heard. Only the outputs and inputs an
+        // earlier voice of this slot used are reset, so a start costs its own size, not the
+        // mixer's.
         let (outs, width) = (self.cue_out.len(), s.cue_outputs.len());
         let reset = self.used.max(width);
         for (o, p) in self.cue_out.iter_mut().enumerate().take(reset) {
             p.set(s.cue_outputs.get(o).map_or(0.0, |g| sanitize_gain(*g)));
         }
-        for (i, row) in self.xp.chunks_mut(outs).enumerate() {
+        for (i, row) in self.xp.chunks_mut(outs).enumerate().take(rows) {
             let given = if i < self.channels {
                 s.crosspoints
                     .get(i * width..(i + 1) * width)
@@ -881,7 +889,7 @@ impl Voice {
             p.set(s.output_trims.get(o).map_or(1.0, |g| sanitize_gain(*g)));
         }
         self.trim.set(sanitize_gain(s.trim));
-        for (i, p) in self.in_gain.iter_mut().enumerate() {
+        for (i, p) in self.in_gain.iter_mut().enumerate().take(rows) {
             p.set(s.inputs.get(i).map_or(1.0, |g| sanitize_gain(*g)));
         }
         self.width = width;
@@ -906,7 +914,9 @@ impl Voice {
         self.moves = 0;
         self.devamp_due = false;
         // Every gain was set above (none still ramps), so no slot is followed.
-        self.fade_shapes.fill(None);
+        for shape in &mut self.fade_shapes {
+            *shape = None;
+        }
         self.start = Some(s);
         self.enter(0);
     }
