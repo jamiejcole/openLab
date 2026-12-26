@@ -351,12 +351,13 @@ final class WholeGlyphLabel: NSTextField {
 
 /// A cell: up to four small images around one label. The first (status) column has five images, each in
 /// a fixed slot (`statusSlots`): playhead (0), state (1), the cue's type icon (4), preview or flag (2, 3).
-/// Duration column: `progress` behind the label.
+/// Duration column: `progress` behind the label. Each column's cell holds only the views it can show, and
+/// places them itself (`layout`), with no constraints: a list that scrolls by a row makes a row's cells and
+/// lays them out within the key press, and constraints cost most of that press.
 final class CueCell: NSTableCellView {
     /// How far in from the cell's right side the text ends, so the group boxes' right edges never cross
     /// it (`GroupBoxes.textInset`).
-    var textInset: CGFloat = 0 { didSet { trailing?.constant = -2 - textInset } }
-    private var trailing: NSLayoutConstraint?
+    var textInset: CGFloat = 0 { didSet { if textInset != oldValue { needsLayout = true } } }
 
     let images = [NSImageView(), NSImageView(), NSImageView(), NSImageView(), NSImageView()]
     /// The state mark of a cue on its way out: a turning cluster of dots over the state's image, which keeps the
@@ -379,10 +380,6 @@ final class CueCell: NSTableCellView {
     /// An Audio cue's button in the Target cell, with or without a file; clicking it calls `onChoose`.
     let chooseButton = NSButton(title: "", target: nil, action: nil)
     var onChoose: (() -> Void)?
-    /// The marks' places and sizes, kept so the list's display size can change them (`apply(_:)`).
-    private var slotConstraints: [(x: NSLayoutConstraint, width: NSLayoutConstraint, height: NSLayoutConstraint)] = []
-    private var iconWidths: [NSLayoutConstraint] = []
-    private var chooseSide: [NSLayoutConstraint] = []
     private(set) var rowSize: RowSize = .medium
 
     /// Draws the cell's text and marks at a display size: the marks keep their slots, scaled with the text.
@@ -391,13 +388,7 @@ final class CueCell: NSTableCellView {
         rowSize = size
         label.font = size.font
         let scale = size.scale
-        for (place, slot) in zip(slotConstraints, Self.statusSlots) {
-            place.x.constant = (slot.x * scale).rounded()
-            place.width.constant = (slot.width * scale).rounded()
-            place.height.constant = size.iconSide
-        }
-        for width in iconWidths { width.constant = size.iconSide }
-        for side in chooseSide { side.constant = size.iconSide }
+        needsLayout = true
         // A mark drawn larger than it is made is scaled up (Medium, the size they are made for, keeps them as they are).
         let scaling: NSImageScaling = scale > 1 ? .scaleProportionallyUpOrDown : .scaleProportionallyDown
         for image in images { image.imageScaling = scaling }
@@ -407,91 +398,103 @@ final class CueCell: NSTableCellView {
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
         self.identifier = identifier
-        progress.frame = bounds
-        progress.autoresizingMask = [.width, .height]
-        addSubview(progress)
         label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        label.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         for image in images { image.imageScaling = .scaleProportionallyDown }
-        if identifier.rawValue == "status" {
-            for slot in Self.statusSlots {
-                let image = images[slot.image]
-                image.translatesAutoresizingMaskIntoConstraints = false
-                addSubview(image)
-                let place = (
-                    x: image.leadingAnchor.constraint(equalTo: leadingAnchor, constant: slot.x),
-                    width: image.widthAnchor.constraint(equalToConstant: slot.width),
-                    height: image.heightAnchor.constraint(equalToConstant: 16)
-                )
-                slotConstraints.append(place)
-                NSLayoutConstraint.activate([
-                    place.x, place.width, place.height, image.centerYAnchor.constraint(equalTo: centerYAnchor),
-                ])
-            }
-            fadingDots.isHidden = true
-            fadingDots.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(fadingDots)
-            placeDots()
-        } else {
-            let views: [NSView] = [images[0], label, images[1], images[2], images[3]]
-            let stack = NSStackView(views: views)
-            stack.spacing = 4
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(stack)
-            // A column dragged to zero width gives the cell zero width: a required trailing inset then
-            // contradicts the stack's own minimum ("Conflicting constraints detected").
-            let trailing = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2)
-            trailing.priority = .defaultHigh
-            self.trailing = trailing
-            NSLayoutConstraint.activate([
-                stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-                trailing,
-                stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            ])
-            for image in images {
-                image.setContentHuggingPriority(.required, for: .horizontal)
-                let width = image.widthAnchor.constraint(equalToConstant: 16)
-                width.isActive = true
-                iconWidths.append(width)
-            }
-        }
         chooseButton.isBordered = false
         chooseButton.imagePosition = .imageOnly
         chooseButton.imageScaling = .scaleProportionallyDown
         chooseButton.isHidden = true
         chooseButton.target = self
         chooseButton.action = #selector(chooseClicked)
-        chooseButton.translatesAutoresizingMaskIntoConstraints = false
-        chooseSide = [chooseButton.widthAnchor, chooseButton.heightAnchor].map { $0.constraint(equalToConstant: 16) }
-        addSubview(chooseButton)
-        NSLayoutConstraint.activate(
-            chooseSide + [
-                chooseButton.centerXAnchor.constraint(equalTo: centerXAnchor),
-                chooseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
-            ])
         chooseButton.setAccessibilityIdentifier("cue-target-choose")
         textField = label
         // Cell state is set on every reuse, so no stale identifier survives.
         switch identifier.rawValue {
         case "status":
+            for slot in Self.statusSlots { addSubview(images[slot.image]) }
+            fadingDots.isHidden = true
+            addSubview(fadingDots)
             images[0].setAccessibilityIdentifier("cue-playhead")
             images[1].setAccessibilityIdentifier("cue-state")
             images[2].setAccessibilityIdentifier("cue-preview")
             images[3].setAccessibilityIdentifier("cue-flag")
             images[4].setAccessibilityIdentifier("cue-type")
         case "continue":
+            addSubview(images[0])
             images[0].setAccessibilityIdentifier("cue-continue")
         case "target":
+            addSubview(label)
+            addSubview(chooseButton)
             label.alignment = .center
-        default: break
+        case "duration":
+            addSubview(progress)
+            addSubview(label)
+        default: addSubview(label)
         }
+    }
+
+    /// How far the text and a lone mark stand in from the cell's sides.
+    private static let margin: CGFloat = 2
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size { needsLayout = true }
+        super.setFrameSize(newSize)
+    }
+
+    #if DEBUG
+        /// How often a cell was filled and laid out, for the test of what one key press costs; not in a Release build.
+        static var fills = 0
+        static var layouts = 0
+    #endif
+
+    override func layout() {
+        super.layout()
+        #if DEBUG
+            Self.layouts += 1
+        #endif
+        let side = rowSize.iconSide
+        switch identifier?.rawValue {
+        case "status":
+            let scale = rowSize.scale
+            for slot in Self.statusSlots {
+                place(
+                    images[slot.image], x: (slot.x * scale).rounded(), width: (slot.width * scale).rounded(),
+                    height: side)
+            }
+            fadingDots.frame = images[dotsSlot].frame
+        case "continue":
+            place(images[0], x: Self.margin, width: side, height: max(0, images[0].intrinsicContentSize.height))
+        default:
+            if progress.superview === self {
+                progress.frame = backingAlignedRect(bounds, options: .alignAllEdgesInward)
+            }
+            if chooseButton.superview === self {
+                place(chooseButton, x: bounds.midX - side / 2, width: side, height: side)
+            }
+            // A column dragged to nothing leaves no room between the margins.
+            let room = max(0, bounds.width - 2 * Self.margin - textInset)
+            place(label, x: Self.margin, width: room, height: label.intrinsicContentSize.height)
+        }
+    }
+
+    /// Puts `view` on the middle line of the cell, on whole pixels.
+    private func place(_ view: NSView, x: CGFloat, width: CGFloat, height: CGFloat) {
+        let rect = NSRect(x: x, y: bounds.midY - height / 2, width: width, height: height)
+        view.frame = backingAlignedRect(view.frame(forAlignmentRect: rect), options: .alignAllEdgesNearest)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     @objc private func chooseClicked() { onChoose?() }
+
+    /// Shows `text` in the label; nil hides it.
+    func show(_ text: String?) {
+        label.isHidden = text == nil
+        guard label.stringValue != text ?? "" else { return }
+        label.stringValue = text ?? ""
+        needsLayout = true
+    }
 
     /// Shows the Target cell's button.
     /// `file`: the cue's file as the show holds it, its tooltip under the label. `copying`: the file is
@@ -527,6 +530,7 @@ final class CueCell: NSTableCellView {
             return
         }
         view.isHidden = false
+        needsLayout = true
         let image = icon.image(label, compact: true)
         // A tinted icon is drawn as a plain image in its colour, and in the selection's text colour on a
         // highlighted row (QLab draws a selected row's marks so). A clear one only keeps its slot.
@@ -545,7 +549,7 @@ final class CueCell: NSTableCellView {
         fadingDots.isHidden = !on
         if on, i != dotsSlot {
             dotsSlot = i
-            placeDots()
+            needsLayout = true
         }
         // The still picture is taken out of the image view, not faded to nothing: an image view that only
         // had its alpha lowered still holds the old mark, and anything that sets its image again (a
@@ -562,20 +566,6 @@ final class CueCell: NSTableCellView {
     /// The dots stand in for the picture of image `dotsSlot`.
     private(set) var showsDots = false
     private(set) var dotsSlot = 1
-    private var dotsPlace: [NSLayoutConstraint] = []
-
-    /// Lays the dots over image `dotsSlot`.
-    private func placeDots() {
-        let slot = images[dotsSlot]
-        NSLayoutConstraint.deactivate(dotsPlace)
-        dotsPlace = [
-            fadingDots.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
-            fadingDots.widthAnchor.constraint(equalTo: slot.widthAnchor),
-            fadingDots.heightAnchor.constraint(equalTo: slot.heightAnchor),
-            fadingDots.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
-        ]
-        NSLayoutConstraint.activate(dotsPlace)
-    }
 
     private func tinted(_ image: NSImage, _ tint: NSColor, _ label: String) -> NSImage {
         TimeHeaderCell.tinted(image, drawnColour(tint), size: image.size, description: label)
@@ -2733,21 +2723,19 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func fill(_ cell: CueCell, column: String, node: CueNode) {
+        #if DEBUG
+            CueCell.fills += 1
+        #endif
         cell.apply(rowSize)
         let cue = node.cue
-        cell.label.stringValue = ""
         cell.label.alphaValue = cue.raw["armed"] == .bool(false) ? 0.5 : 1
         cell.label.textColor = .labelColor
-        cell.label.isHidden = true
         for i in cell.images.indices { cell.setImage(i, icon: nil, label: nil) }
         cell.chooseButton.isHidden = true
         cell.onChoose = nil
-        cell.progress.progress = nil
-        cell.textInset = 0
-        func text(_ s: String) {
-            cell.label.isHidden = false
-            cell.label.stringValue = s
-        }
+        var shown: String?
+        var progress: (fraction: Double, colour: NSColor)?
+        func text(_ s: String) { shown = s }
         switch column {
         case "status":
             // The row draws the pointer at its left edge; this slot keeps the room and the label. A closed group
@@ -2857,13 +2845,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             if seconds == 0 { cell.label.textColor = .secondaryLabelColor }  // zero is dimmed, as in QLab
         case "duration":
             text(durationText(node))
-            cell.progress.progress = durationProgress(node)
+            progress = durationProgress(node)
         case "continue":
             if let mode = cue.raw["continue_mode"]?.stringValue.flatMap({ CueKindStyle.continueModes[$0] }) {
                 cell.setImage(0, icon: mode.icon, label: loc(mode.labelKey))
             }
         default: break
         }
+        cell.show(shown)
+        cell.progress.progress = progress
     }
 
     /// Whether an output override holds back what `cue` sends.

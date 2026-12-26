@@ -161,4 +161,59 @@ final class CueListPerformanceTests: XCTestCase {
         XCTAssertEqual(h.spy.rowsReloaded, 500)
         XCTAssertEqual(h.spy.wholeReloads, 0)
     }
+
+    /// Down, held or pressed again and again, past the last row in view: each press fills and lays out the cells
+    /// of the row that comes into view and the playhead marks of the two rows it moves between, and no more
+    /// however long the list is. The cells place their own text and marks: a constraint in one would bring the
+    /// constraint solver into every press. Counted, not timed.
+    func testADownFillsAndLaysOutOnlyTheRowItBringsIntoView() async throws {
+        func work(_ n: Int) async throws -> (fills: Int, layouts: Int) {
+            let h = try await bigHarness(n)
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered,
+                defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = h.vc.view
+            h.vc.select([try XCTUnwrap(h.visibleIDs().first)])
+            let arrow = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+            let down = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: arrow,
+                    charactersIgnoringModifiers: arrow, isARepeat: true, keyCode: 125))
+            func press() {
+                h.spy.keyDown(with: down)
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+            }
+            for _ in 0..<40 { press() }
+            h.spy.resetCounts()
+            CueCell.fills = 0
+            CueCell.layouts = 0
+            let presses = 40
+            for _ in 0..<presses { press() }
+            XCTAssertEqual(h.spy.selectedRow, 80, "each press moved down a row")
+            XCTAssertEqual(h.spy.rowsReloaded, 0, "no row is loaded again")
+            var held = 0
+            h.spy.enumerateAvailableRowViews { row, _ in
+                for column in 0..<h.spy.numberOfColumns {
+                    guard let cell = row.view(atColumn: column) as? CueCell else { continue }
+                    held += cell.constraints.count
+                }
+            }
+            XCTAssertEqual(held, 0, "the cells hold no constraints")
+            return (CueCell.fills / presses, CueCell.layouts / presses)
+        }
+        let short = try await work(100)
+        let long = try await work(2000)
+        XCTAssertGreaterThan(short.layouts, 0, "new rows are laid out")
+        // A new row's cells (one a column) and the two playhead marks.
+        for one in [short, long] {
+            XCTAssertLessThanOrEqual(one.fills, 8 + 2)
+            XCTAssertLessThanOrEqual(one.layouts, 8 + 2)
+        }
+        XCTAssertEqual(long.fills, short.fills)
+        XCTAssertEqual(long.layouts, short.layouts)
+    }
 }

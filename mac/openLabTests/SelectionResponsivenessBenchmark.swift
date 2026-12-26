@@ -45,7 +45,9 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
     private var observers: [CFRunLoopObserver] = []
     private let signposter = OSSignposter(subsystem: "dev.openlab.bench", category: "selection")
     private var unsettledReports = 0
-    private static func setting(_ name: String) -> String? { ProcessInfo.processInfo.environment["OPENLAB_BENCH_\(name)"] }
+    private static func setting(_ name: String) -> String? {
+        ProcessInfo.processInfo.environment["OPENLAB_BENCH_\(name)"]
+    }
     private let rowCount = setting("ROWS").flatMap { Int($0) } ?? 200
     /// Moves the engine's clock on while cues play.
     private var clock: Task<Void, Never>?
@@ -271,7 +273,7 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         // (c) Down 50 times at about 30 a second, five times.
         var bursts: [[String: Any]] = []
         for b in 0..<(quick ? 1 : 5) {
-            let start = b * 30
+            let start = min(b * 30, max(0, rows.count - 51))
             bursts.append(try await burst(from: start, rows: rows))
         }
         results["burst"] = burstSummary(bursts)
@@ -576,6 +578,22 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
             let s = Self.stats(values)
             out[name] = s
             print("BENCH \(flow) \(Self.line(name, s))")
+        }
+        // Which cue kinds cost most: the median by kind, and by whether the cue before was of another kind.
+        var kinds: [String: [(Double, Double)]] = [:]
+        var before = ""
+        for s in steps {
+            let kind = store.cueByID(s.target)?.kindType ?? "?"
+            let drawn = ((s.highlight ?? s.input) - s.input) * 1000
+            let handled = (s.handled - s.input) * 1000
+            kinds[kind + (kind == before ? "" : ", new kind"), default: []].append((handled, drawn))
+            before = kind
+        }
+        for (kind, times) in kinds.sorted(by: { $0.key < $1.key }) {
+            let handler = Self.stats(times.map(\.0))["median"] ?? 0
+            let drawn = Self.stats(times.map(\.1))["median"] ?? 0
+            let shown = String(format: "n=%d handler %.1f highlight %.1f ms", times.count, handler, drawn)
+            print("BENCH \(flow) onto \(kind): \(shown)")
         }
         return out
     }
