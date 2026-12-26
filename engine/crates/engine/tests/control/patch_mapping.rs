@@ -97,7 +97,7 @@ fn store(s: &mut OfflineShow, patch: PatchId, mapping: PatchMapping) -> Result<(
     }
 }
 
-fn preshow(s: &mut OfflineShow) -> PreshowReport {
+pub(super) fn preshow(s: &mut OfflineShow) -> PreshowReport {
     let id = s.request_id();
     let replies = s.send(ClientMessage::Request {
         id,

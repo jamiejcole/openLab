@@ -829,6 +829,9 @@ fn the_network_input_overrides_are_for_every_doc_and_need_none_open() {
         told
     };
     assert_eq!(set(&mut s, true), [(ids[0], true), (ids[1], true)]);
+    let report = crate::patch_mapping::preshow(&mut s);
+    let held = |w: &WireWarning| matches!(w, WireWarning::Notice { code, .. } if code == "network_input_off");
+    assert!(report.system.iter().any(held), "{:?}", report.system);
     assert_eq!(set(&mut s, false), [(ids[0], false), (ids[1], false)]);
     for doc in ids {
         s.close_doc(doc, false).unwrap();
