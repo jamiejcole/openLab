@@ -1637,6 +1637,43 @@ fn a_guests_stop_never_comes_back_to_stop_a_later_run() {
     );
 }
 
+/// A batch that is too late for what it starts still stops and pauses what it names.
+#[test]
+fn the_stops_of_a_late_batch_are_carried_out_and_its_starts_are_not() {
+    let mut r = rig(vec![long(1), long(2), long(3), long(4)]);
+    let mut g = r.join(1, CONTROL);
+    for n in [1, 2] {
+        start(&mut r.s, n);
+    }
+    let now = Some(r.door.clock().now_ms());
+    r.wait(2000);
+    let batch = |stop, begin| {
+        let actions = vec![stop, start_cue(begin)];
+        |id| ClientMessage::Transport {
+            id,
+            action: TransportAction::Batch { actions },
+        }
+    };
+    assert!(g.send(batch(TransportAction::HardStop { cue: id(1) }, 3), now));
+    assert!(g.send(batch(TransportAction::Pause { cue: id(2) }, 4), None));
+    r.s.tick();
+    assert_eq!(g.results(), [Err(ErrorCode::TooLate); 2]);
+    assert!(!r.sounds_on(1), "its stop was lost");
+    assert_eq!(r.s.control().engine().state(id(2)), CueState::Paused);
+    assert!(!r.active(3) && !r.active(4));
+
+    // Without the right to it nothing of one is done.
+    r.host(Request::SetGuestRights {
+        key: key(1),
+        rights: EDIT.into(),
+    });
+    start(&mut r.s, 1);
+    assert!(g.send(batch(TransportAction::HardStop { cue: id(1) }, 3), now));
+    r.s.tick();
+    assert_eq!(g.results(), [Err(ErrorCode::NeedsControl)]);
+    assert!(r.sounds_on(1) && !r.active(3));
+}
+
 /// A stop of one cue leaves the guest's GO for another alone: the GO is made first, as it was
 /// sent. Only behind an edit is it called off, as nobody knows what it will start.
 #[test]

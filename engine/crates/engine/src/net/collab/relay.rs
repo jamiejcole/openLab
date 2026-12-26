@@ -22,12 +22,13 @@ use crossbeam_channel::Sender;
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorBody, ErrorCode, LogLevel, MAX_SHOWN_SELECTION, OkBody, Outcome,
     PROTOCOL_VERSION, PersonSelection, RemoteEnd, RemoteLink, RemoteShowState, Request, RequestId,
-    ResultData, ServerMessage, SharedShow, Snapshot, Timing, WorkspaceInfo, encode_client,
+    ResultData, ServerMessage, SharedShow, Snapshot, Timing, TransportAction, WorkspaceInfo,
+    encode_client,
 };
 use openlab_core::{
     CollabAddress, CollabCode, CollabHost, CollabKey, CollabRights, GuestClass, GuestRefusal,
     GuestRights, NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, expires, guest_message, message_class,
-    workspace_shown_name,
+    stops_of_late, workspace_shown_name,
 };
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -43,7 +44,7 @@ use super::wire::{
 };
 use crate::control::guests::{ASK_WAIT, MAX_GUESTS};
 use crate::control::hosts::HostMail;
-use crate::control::{Inbox, Outgoing, ReplyTx, reply};
+use crate::control::{Inbox, Outgoing, ReplyTx, reply, reply_channel};
 use crate::lock;
 use crate::net::hub::Hub;
 
@@ -1023,10 +1024,9 @@ impl Show {
                 message: ClientMessage::Transport { id: _, action },
                 asked,
                 overdue: true,
-                ..
+                at,
             } if expires(&action, self.copy.workspace()) => {
-                let why = "it was read here after its sender had stopped waiting";
-                asked.refuse(ErrorCode::Overdue, why);
+                self.overdue(&action, &asked, at);
                 return None;
             }
             FromApp::Ask {
@@ -1037,7 +1037,7 @@ impl Show {
             // Esc in this show's window is for this show; those here have their own.
             ClientMessage::Panic { id } => ClientMessage::Transport {
                 id,
-                action: openlab_core::protocol::TransportAction::Panic,
+                action: TransportAction::Panic,
             },
             message => message,
         };
@@ -1063,6 +1063,26 @@ impl Show {
             asked.refuse(ErrorCode::HostUnreachable, NOT_SENT);
         }
         None
+    }
+
+    /// Answers a start read here after its sender had stopped waiting. The stops beside it in a batch go
+    /// on to the show computer; what keeps them from it is the answer then.
+    fn overdue(&mut self, action: &TransportAction, asked: &Asked, at: Instant) {
+        if let Some(action) = stops_of_late(action) {
+            if !self.up {
+                return asked.refuse(ErrorCode::HostUnreachable, NOT_SENT);
+            }
+            let (to, mut answers) = reply_channel();
+            let id = asked.id;
+            let show = (self.copy.workspace(), self.copy.index());
+            let message = ClientMessage::Transport { id, action };
+            (self.outbox).ask(message, Asked { id, to }, at, show);
+            if let Ok(ServerMessage::Result { outcome, .. }) = answers.try_recv() {
+                return asked.answer(outcome);
+            }
+        }
+        let why = "it was read here after its sender had stopped waiting";
+        asked.refuse(ErrorCode::Overdue, why);
     }
 
     /// The show as it is known here, at once and whatever the link does.

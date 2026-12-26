@@ -919,7 +919,8 @@ async fn esc_overtakes_what_waits_for_a_show_computer_that_does_not_read() {
 }
 
 /// A press that lay here unread, as this computer stood still, is dated when the app sent it: the show
-/// computer sees how old it is. One the app has given up on goes nowhere, but for a stop.
+/// computer sees how old it is. One the app has given up on goes nowhere, but for a stop, also one beside a
+/// start in a batch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_read_late_here_is_as_old_as_it_is() {
     let (here, host) = (here(|_| {}), host().await);
@@ -939,7 +940,19 @@ async fn a_press_read_late_here_is_as_old_as_it_is() {
     pressed(2, TransportAction::StopAll, 30_000);
     pressed(3, go(), 5000);
     pressed(4, go(), 0);
+    let pause = TransportAction::Pause { cue: id(1) };
+    let stop = TransportAction::Stop {
+        cue: id(2),
+        fade_out: None,
+    };
+    let start = TransportAction::Start {
+        cue: id(3),
+        audition: false,
+    };
+    let actions = vec![pause.clone(), start, stop.clone()];
+    pressed(5, TransportAction::Batch { actions }, 30_000);
     assert_eq!(window.answer().await, (1, Err(ErrorCode::Overdue)));
+    assert_eq!(window.answer().await, (5, Err(ErrorCode::Overdue)));
     let mut dates = Vec::new();
     for wanted in [TransportAction::StopAll, go(), go()] {
         let (message, sent) = guard("a message", line.message()).await.unwrap();
@@ -948,6 +961,12 @@ async fn a_press_read_late_here_is_as_old_as_it_is() {
     }
     let apart = dates[2] - dates[1];
     assert!((4990..6000).contains(&apart), "{dates:?}");
+    let (stops, _) = guard("the stops", line.message()).await.unwrap();
+    let actions = vec![pause, stop];
+    assert!(
+        matches!(&stops, ClientMessage::Transport { action, .. } if *action == TransportAction::Batch { actions: actions.clone() }),
+        "{stops:?}"
+    );
     here.left_alone();
 }
 

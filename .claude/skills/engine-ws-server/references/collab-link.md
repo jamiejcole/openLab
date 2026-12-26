@@ -65,7 +65,7 @@ Announces the shared shows and lists others' by multicast DNS (`_openlab-show._t
 - The port is core's `COLLAB_PORT`. Off by default is the caller's: core's `is_shared` says whether an open show is shared.
 - Broadcasts for guests: `WsServer::broadcasts`, handed to `GuestDoor::listener_config`.
 - Joining side: `ServerConfig::joins` (a `RelayConfig`) and `ControlConfig::joins_shows`.
-- What an app asks of a joined show is dated by its `timing` (`ShowHandle::ask`), not by when this engine read it, or a press made before this computer stood still would be new to the show computer. One past its time is refused here (`overdue`) unless it stops something.
+- What an app asks of a joined show is dated by its `timing` (`ShowHandle::ask`), not by when this engine read it, or a press made before this computer stood still would be new to the show computer. One past its time is refused here (`overdue`) unless it only stops something; of a `batch` the stops go on (core `stops_of_late`, which the show computer goes by too for one that is `too_late`).
 - `stop` waits up to `STOP_WAIT` (2 s). `Control::shutdown` runs it beside the final recovery writes, so it is not added to `EXIT_DEADLINE`: that would pass the 25 s after which the app kills the engine.
 - The control loop's side (`control/guests/link.rs`: `People`, `HostLink`, `GuestDoor::listener_config`): skill `engine-control`, "Guests".
 
