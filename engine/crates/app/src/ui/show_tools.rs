@@ -113,7 +113,7 @@ fn switches(ui: &mut Ui, s: &mut Switches) {
     let second = first + COLUMN_GAP;
     let mut form = Form::new(ui);
     let heading = |ui: &mut Ui, form: &mut Form, x: f32, text: &str| {
-        form.words(ui, x, first, text, semibold(HEADING), look.dim)
+        form.words(ui, x, first, text, semibold(HEADING), look.label_dim)
     };
     let h = heading(ui, &mut form, 0.0, words::OVERRIDE_MIDI);
     form.next(h, 0.0);
