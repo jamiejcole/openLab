@@ -5,11 +5,11 @@
 //! nothing to do is greyed.
 
 use eframe::egui::{Button, Ui};
-use openlab_core::protocol::{TransportAction, WireProblem};
+use openlab_core::protocol::TransportAction;
 use openlab_core::{ContinueMode, Cue, CueColor, CueId, CueProperty};
 
 use super::actions::Action;
-use super::inspector::basics::{open_file, whole_path};
+use super::inspector::basics::{cue_file, is_missing};
 use super::window::{Do, View};
 use super::{controls, transport};
 use crate::{cues, strings};
@@ -32,19 +32,9 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     // Panic also silences effects that ring on after their cue.
     let playing =
         store.active().next().is_some() || !store.previewing.is_empty() || store.any_tail();
-    let problems = store.problems(clicked);
-    let missing = problems
-        .iter()
-        .any(|p| matches!(p, WireProblem::MediaMissing { .. }));
-    // Only a file the engine can play is handed to another app: a show file can name anything,
-    // a program included.
-    let refused = problems
-        .iter()
-        .any(|p| matches!(p, WireProblem::MediaUnsupported { .. }));
-    let file = (cue.kind.media())
-        .map(|media| media.as_str())
-        .filter(|media| !missing && !media.is_empty() && !remote)
-        .map(|media| whole_path(store, media));
+    let missing = is_missing(store, clicked);
+    let file = cue_file(view.doc, clicked).filter(|_| !missing);
+    let copied = view.copied.is_some();
     let is_playhead = store.playhead(list) == Some(clicked);
     let title = cues::title(store, cue);
 
@@ -89,12 +79,13 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     if item(ui, strings::ROW_REVEAL_FILE, file.is_some())
         && let Some(file) = &file
     {
-        view.out.push(Do::RevealFile(file.clone()));
+        view.out.push(Do::RevealFile(file.path.clone()));
     }
-    if item(ui, strings::ROW_OPEN_FILE, file.is_some() && !refused)
+    let opens = file.as_ref().is_some_and(|f| f.opens);
+    if item(ui, strings::ROW_OPEN_FILE, opens)
         && let Some(file) = file
     {
-        open_file(file);
+        view.out.push(Do::OpenFile(file.path));
     }
     if item(ui, strings::ROW_FIND_FILE, missing && editable && !remote) {
         view.act(Action::FindMissing);
@@ -103,8 +94,8 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     for (action, on) in [
         (Action::Cut, chosen && editable),
         (Action::Copy, chosen && editable),
-        (Action::Paste, view.copied && editable),
-        (Action::PasteProperties, view.copied && chosen && editable),
+        (Action::Paste, copied && editable),
+        (Action::PasteProperties, copied && chosen && editable),
         (Action::Delete, chosen && editable),
     ] {
         if item(ui, strings::action(action), on) {

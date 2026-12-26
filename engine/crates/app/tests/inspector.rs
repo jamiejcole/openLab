@@ -741,6 +741,64 @@ fn a_fade_takes_its_targets_levels_and_a_click_turns_one_off() {
     assert_eq!(fade(&s).master_db, None);
 }
 
+/// Tools > Take Levels from Target, by the menu and its key: the Levels tab's button, one undo; off
+/// for a cue that is no Fade and in Show Mode.
+#[test]
+fn the_tools_menu_takes_a_fades_levels_from_its_target() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Levels");
+    type_level(&mut s, "Main level", "10");
+    let taken = |s: &Screen| match &row(s, 1).kind {
+        CueKind::Fade { levels, .. } => levels.master_db,
+        _ => panic!("not a fade"),
+    };
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    s.menu(m::TOOLS, m::TAKE_LEVELS);
+    s.until("the target's level", |s| taken(s) == Some(-10.0));
+    undo(&mut s);
+    assert_eq!(taken(&s), None);
+    select(&mut s, &[0]);
+    s.key(CONTROL | Modifiers::SHIFT, Key::T);
+    select(&mut s, &[0, 1]);
+    s.key(CONTROL | Modifiers::SHIFT, Key::T);
+    assert_eq!(taken(&s), None, "one Fade at a time");
+    select(&mut s, &[1]);
+    s.key(CONTROL | Modifiers::SHIFT, Key::T);
+    s.until("its key", |s| taken(s) == Some(-10.0));
+    undo(&mut s);
+    s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.key(CONTROL | Modifiers::SHIFT, Key::T);
+    assert_eq!(taken(&s), None, "a show is not edited");
+}
+
+/// Tools > Take Geometry from Target, by the menu and its key: the Geometry tab's button, one undo.
+#[test]
+fn the_tools_menu_takes_a_fades_geometry_from_its_target() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    press(&mut s, Role::Button, "Layer \u{2212}");
+    fill(&mut s, "Opacity, percent", "40");
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    let before = row(&s, 1).kind.clone();
+    s.menu(m::TOOLS, m::TAKE_GEOMETRY);
+    s.until("the target's picture", |s| row(s, 1).kind != before);
+    let taken = row(&s, 1).kind.clone();
+    undo(&mut s);
+    assert_eq!(row(&s, 1).kind, before);
+    s.key(CONTROL | Modifiers::ALT, Key::V);
+    s.until("its key", |s| row(s, 1).kind == taken);
+    undo(&mut s);
+    press(&mut s, Role::Tab, "Geometry");
+    press(&mut s, Role::Button, strings::TAKE_GEOMETRY);
+    s.until("as the button does", |s| row(s, 1).kind == taken);
+}
+
 /// A Fade's Preview button switches the live preview; it never runs the Fade, which a show would hear.
 #[test]
 fn a_fades_preview_button_switches_the_live_preview_and_runs_nothing() {

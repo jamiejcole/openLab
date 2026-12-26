@@ -46,6 +46,7 @@ pub mod preferences;
 mod press;
 mod qlab_import;
 pub mod questions;
+mod related;
 pub mod remote_stills;
 mod remote_strip;
 mod row_menu;
@@ -81,8 +82,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{
     self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
 };
-use openlab_core::CueId;
 use openlab_core::protocol::Request;
+use openlab_core::{Cue, CueId};
 
 use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
 use crate::prefs::Prefs;
@@ -155,11 +156,12 @@ pub struct App {
     prefs: Prefs,
     picker: Picker,
     reveal_file: Box<dyn FnMut(String)>,
+    open_file: Box<dyn FnMut(String)>,
     wake: Waker,
     windows: Vec<Window>,
     pending: Vec<(Call, AppThen)>,
     /// Help items looking at the disk: what each has to say, if anything.
-    help_looks: Vec<(Option<DocKey>, help::Look)>,
+    help_looks: Vec<help::Look>,
     /// Files and folders dropped, until they have been read and made into cues.
     drops: Vec<dropped::Reading>,
     drop_reader: crate::folder_drop::Reader,
@@ -194,9 +196,9 @@ pub struct App {
     opening: usize,
     /// The keys held down and what each started.
     held: keys::Held,
-    /// Cues were copied by this app since it started. The empty tile's Paste is greyed until
-    /// then: the system's clipboard is not read every frame to know whether it holds cues.
-    copied: bool,
+    /// The first of the cues this app copied last. What pastes a cue is greyed by it, and until
+    /// there is one: the system's clipboard is not read every frame to know whether it holds cues.
+    copied: Option<Box<Cue>>,
     started: Instant,
     clock: Clock,
     /// The launcher is shown beside the open workspaces (Window > Launcher Window).
@@ -281,6 +283,7 @@ impl App {
             prefs: setup.prefs,
             picker: setup.picker,
             reveal_file: Box::new(inspector::basics::reveal_file),
+            open_file: Box::new(inspector::basics::open_file),
             wake: setup.wake,
             windows: Vec::new(),
             pending: Vec::new(),
@@ -305,7 +308,7 @@ impl App {
             bring_forward: None,
             opening: 0,
             held: keys::Held::default(),
-            copied: false,
+            copied: None,
             started: Instant::now(),
             clock: setup.clock,
             launcher_open: false,
@@ -427,7 +430,7 @@ impl App {
                 then(self, answer);
             }
         }
-        self.take_help_looks();
+        self.take_help_looks(ctx);
         self.follow_desktops(ctx);
         self.take_drops(ctx);
         if let Some((dialog, purpose)) = self.dialog.take() {
@@ -469,6 +472,7 @@ impl App {
                 let layout = self.prefs.layout(path.filter(|_| !doc.is_remote()));
                 let mut window = Window::new(doc, layout);
                 window.behind = showing && doc.is_remote();
+                window.related.on = self.prefs.highlights(doc.store.workspace().id);
                 self.windows.push(window);
                 // The workspace that was asked for is what the operator is after.
                 self.launcher_open = false;
@@ -668,6 +672,11 @@ impl App {
     /// What showing a cue's file in the file browser does (a test notes it and opens nothing).
     pub fn set_reveal_file(&mut self, reveal: Box<dyn FnMut(String)>) {
         self.reveal_file = reveal;
+    }
+
+    /// [`Self::set_reveal_file`], for opening one in its own app.
+    pub fn set_open_file(&mut self, open: Box<dyn FnMut(String)>) {
+        self.open_file = open;
     }
 
     /// How the launcher looks at a recent workspace's file (a disk that does not answer, in a
@@ -1028,9 +1037,10 @@ impl App {
                 look: Look::from(ui),
                 bound: self.client.is_bound(key),
                 recent: self.prefs.recent(),
-                copied: self.copied,
+                copied: self.copied.as_deref(),
                 connect: !showing,
                 desktops: (self.desktop.can_black_out(), self.desktop.can_restore()),
+                answered: !self.client.edits_out(key, self.client.last_asked(), true),
                 now,
             };
             let status = (self.timecode_status.float_rect).filter(|_| self.timecode_status.open);

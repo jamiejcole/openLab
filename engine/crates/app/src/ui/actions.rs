@@ -36,6 +36,8 @@ pub enum Action {
     FindNext,
     FindPrevious,
     CopyMedia,
+    /// The show file, in the file browser.
+    ShowWorkspace,
     FindMissing,
     Preferences,
     Overrides,
@@ -61,6 +63,8 @@ pub enum Action {
     Paste,
     /// Chosen properties of the copied cue onto the selected cues.
     PasteProperties,
+    /// Text into the field that was typed in as the menu was opened, plain as every field is.
+    PasteMatchStyle,
     Delete,
     SelectAll,
 
@@ -92,6 +96,21 @@ pub enum Action {
     Renumber,
     DeleteNumbers,
     JumpToTargets,
+    /// The cues in the selected Playlist group, in a new random order.
+    ShuffleGroup,
+    /// The selected cue's file, in the app this computer has for it, and in the file browser.
+    OpenTarget,
+    RevealTarget,
+    /// The settings' template of the selected cue's type.
+    EditTemplate,
+    /// The copied cue's levels, or fade shape, onto the selected cues without the sheet.
+    PasteLevels,
+    PasteFadeShape,
+    /// What the inspector's buttons of a Fade do.
+    TakeLevels,
+    TakeGeometry,
+    /// The cues the selected ones target and are targeted by are drawn grey.
+    HighlightRelated,
     /// What the selected Fades' last runs changed on their targets is put back.
     RevertFade,
     /// Edits of a Fade are heard and seen on its playing target at once.
@@ -114,6 +133,9 @@ pub enum Action {
     SelectPrevious,
     PlayheadNext,
     PlayheadPrevious,
+    /// The playhead to the next or previous run of cues.
+    NextSequence,
+    PreviousSequence,
     MoveUp,
     MoveDown,
     NextTab,
@@ -147,6 +169,13 @@ const CTRL_ALT: Modifiers = Modifiers {
     ..Modifiers::COMMAND
 };
 
+/// Paste and Match Style, with V.
+pub const PASTE_PLAIN: Modifiers = Modifiers {
+    alt: true,
+    shift: true,
+    ..Modifiers::COMMAND
+};
+
 /// The menu commands' keys. Cut, copy and paste come from the system as events of their own;
 /// Ctrl+Shift+V comes as a key, and asks the system for the clipboard.
 const CHORDS: &[(Action, Modifiers, Key)] = &[
@@ -168,6 +197,9 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::SelectAll, CTRL, Key::A),
     (Action::LoadToTime, CTRL, Key::T),
     (Action::JumpToTargets, CTRL_ALT, Key::J),
+    (Action::TakeLevels, CTRL_SHIFT, Key::T),
+    // The Mac's has Control too, which is Ctrl here already.
+    (Action::TakeGeometry, CTRL_ALT, Key::V),
     (Action::RevertFade, CTRL_SHIFT, Key::R),
     (Action::LiveFadePreview, CTRL_SHIFT, Key::P),
     (Action::Overrides, CTRL_SHIFT, Key::O),
@@ -275,6 +307,10 @@ pub fn chord_text(action: Action, toolbox: &[&'static str]) -> String {
         Action::Cut => (CTRL, Key::X),
         Action::Copy => (CTRL, Key::C),
         Action::Paste => (CTRL, Key::V),
+        // Taken by the field it pastes into, and by the list (`keys.rs`), not as commands.
+        Action::PasteMatchStyle => (PASTE_PLAIN, Key::V),
+        Action::NextSequence => (Modifiers::NONE, Key::Equals),
+        Action::PreviousSequence => (Modifiers::NONE, Key::Minus),
         Action::Panic => return "Esc".to_owned(),
         Action::Add(kind) => {
             let at = toolbox.iter().position(|k| *k == kind);
@@ -303,6 +339,7 @@ pub fn key_text(key: Key) -> &'static str {
         Key::ArrowLeft => "Left",
         Key::ArrowRight => "Right",
         Key::Minus => "-",
+        Key::Equals => "=",
         key => key.symbol_or_name(),
     }
 }
@@ -317,6 +354,10 @@ pub fn is_host_only(action: Action) -> bool {
             | Action::EditMode
             | Action::ShowMode
             | Action::CopyMedia
+            | Action::ShowWorkspace
+            | Action::OpenTarget
+            | Action::RevealTarget
+            | Action::EditTemplate
             | Action::FindMissing
             | Action::LiveFadePreview
             | Action::AlwaysAudition
@@ -333,6 +374,12 @@ pub fn is_edit(action: Action) -> bool {
             | Action::Cut
             | Action::Paste
             | Action::PasteProperties
+            | Action::PasteLevels
+            | Action::PasteFadeShape
+            | Action::TakeLevels
+            | Action::TakeGeometry
+            | Action::ShuffleGroup
+            | Action::EditTemplate
             | Action::Delete
             | Action::Add(_)
             | Action::Renumber

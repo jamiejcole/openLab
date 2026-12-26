@@ -81,6 +81,8 @@ struct Stored {
     /// The paste sheet's quick set it opens with, and the properties last pasted.
     paste_default: Option<String>,
     paste_previous: Vec<String>,
+    /// The shows Highlight Related Cues is on in, by id, the last one switched on at the end.
+    highlights: Vec<openlab_core::WorkspaceId>,
 }
 
 #[derive(Debug)]
@@ -203,6 +205,21 @@ impl Prefs {
             self.stored.paste_previous = names;
             self.save();
         }
+    }
+
+    pub fn highlights(&self, show: openlab_core::WorkspaceId) -> bool {
+        self.stored.highlights.contains(&show)
+    }
+
+    pub fn set_highlights(&mut self, show: openlab_core::WorkspaceId, on: bool) {
+        let all = &mut self.stored.highlights;
+        all.retain(|s| *s != show);
+        if on {
+            all.push(show);
+            let over = all.len().saturating_sub(MAX_LAYOUTS);
+            all.drain(..over);
+        }
+        self.save();
     }
 
     pub fn layout(&self, path: Option<&str>) -> Layout {

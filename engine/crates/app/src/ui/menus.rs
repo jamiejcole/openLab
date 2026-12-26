@@ -5,11 +5,15 @@
 //! Exit ends File, Preferences sits above it, About ends Help.
 
 use eframe::egui::{self, Ui};
+use openlab_core::{Cue, CueKind};
 
 use super::actions::{self, Action};
 use super::controls;
+use super::inspector::{self, basics::cue_file};
 use super::settings::Category;
 use super::window::View;
+use crate::cues;
+use crate::paste::Prop;
 use crate::strings;
 use crate::strings::collab;
 use crate::strings::menu as words;
@@ -134,6 +138,13 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     ui.menu_button(words::SHOW_FILES, |ui| {
         controls::menu_rows(ui);
         items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit && ours);
+        ui.add(egui::Separator::default().spacing(9.0));
+        items.item(
+            ui,
+            Action::ShowWorkspace,
+            words::SHOW_WORKSPACE,
+            saved && ours,
+        );
     });
     ui.menu_button(words::TEMPLATES, |ui| templates(ui, items));
     let settings = |ui: &mut Ui| {
@@ -228,6 +239,14 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
         words::PASTE_PROPERTIES,
         edit && chosen,
     );
+    // The press that opened the menu ended the typing: the item goes back to it.
+    let typed = super::typing::left_for_menu(ui.ctx()).is_some() && items.view.answered;
+    items.item(
+        ui,
+        Action::PasteMatchStyle,
+        words::PASTE_MATCH_STYLE,
+        edit && typed,
+    );
     items.item(ui, Action::Delete, words::DELETE, edit && chosen);
     items.item(ui, Action::SelectAll, words::SELECT_ALL, true);
     ui.add(egui::Separator::default().spacing(9.0));
@@ -286,18 +305,63 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         edit && chosen,
     );
     items.item(ui, Action::JumpToTargets, words::JUMP_TO_TARGETS, targeted);
+    let store = &doc.store;
+    let one = items.view.win.selection.one();
+    // There for a Playlist group only; one of fewer than two cues has no order to change.
+    if let Some((_, cues)) = one.and_then(|id| cues::playlist(store, id)) {
+        let on = edit && cues > 1;
+        items.item(ui, Action::ShuffleGroup, words::SHUFFLE_GROUP, on);
+    }
     ui.add(egui::Separator::default().spacing(9.0));
+    // One file at a time.
+    let file = one.and_then(|id| cue_file(doc, id));
+    // There for a cue that plays a file only.
+    if one
+        .and_then(|id| store.cue(id))
+        .is_some_and(|c| c.kind.has_media())
+    {
+        let opens = !doc.show_mode() && file.as_ref().is_some_and(|f| f.opens);
+        items.item(ui, Action::OpenTarget, words::OPEN_TARGET, opens);
+    }
+    items.item(
+        ui,
+        Action::RevealTarget,
+        strings::ROW_REVEAL_FILE,
+        file.is_some(),
+    );
     items.item(
         ui,
         Action::FindMissing,
         words::FIND_MISSING,
         edit && !doc.is_remote(),
     );
+    let selected = items.view.win.selected(doc);
+    let selected: Vec<&Cue> = selected.iter().filter_map(|id| store.cue(*id)).collect();
+    let template = selected.first().map_or_else(
+        || words::EDIT_TEMPLATE.to_owned(),
+        |c| words::edit_template(c.kind.type_name()),
+    );
+    let ours = edit && chosen && !doc.is_remote();
+    items.item(ui, Action::EditTemplate, &template, ours);
+    for (action, title, prop) in [
+        (Action::PasteLevels, words::PASTE_LEVELS, Prop::Levels),
+        (
+            Action::PasteFadeShape,
+            words::PASTE_FADE_SHAPE,
+            Prop::BuiltInFades,
+        ),
+    ] {
+        let takes = |from: &Cue| selected.iter().any(|c| prop.applies(store, from, c));
+        let on = edit && items.view.copied.is_some_and(takes);
+        items.item(ui, action, title, on);
+    }
     ui.add(egui::Separator::default().spacing(9.0));
+    let on = inspector::takes_levels(items.view);
+    items.item(ui, Action::TakeLevels, words::TAKE_LEVELS, on);
+    let on = inspector::takes_geometry(items.view);
+    items.item(ui, Action::TakeGeometry, words::TAKE_GEOMETRY, on);
     // Not an edit: Show Mode keeps it.
-    let fades = (items.view.win.selected(doc).iter())
-        .filter_map(|id| doc.store.cue(*id))
-        .any(|cue| matches!(cue.kind, openlab_core::CueKind::Fade { .. }));
+    let fades = (selected.iter()).any(|cue| matches!(cue.kind, CueKind::Fade { .. }));
     items.item(ui, Action::RevertFade, words::REVERT_FADE, fades && runs);
     ui.add(egui::Separator::default().spacing(9.0));
     let (live, bound) = (
@@ -310,6 +374,14 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         words::LIVE_FADE_PREVIEW,
         live,
         bound,
+    );
+    let grey = items.view.win.related.on;
+    items.ticked(
+        ui,
+        Action::HighlightRelated,
+        words::HIGHLIGHT_RELATED,
+        grey,
+        !doc.show_mode(),
     );
     ui.add(egui::Separator::default().spacing(9.0));
     // In Show Mode too: the button, the footer and Warnings say when it is on. Another computer's
@@ -426,6 +498,8 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         let name = strings::action(Action::FollowSelection);
         items.ticked(ui, Action::FollowSelection, name, doc.follows_here, runs);
     }
+    items.item(ui, Action::NextSequence, words::NEXT_SEQUENCE, runs);
+    items.item(ui, Action::PreviousSequence, words::PREVIOUS_SEQUENCE, runs);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::MoveDown, words::MOVE_DOWN, edit && chosen);
     items.item(ui, Action::MoveUp, words::MOVE_UP, edit && chosen);

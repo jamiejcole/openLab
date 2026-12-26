@@ -2779,6 +2779,7 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::COPY,
                 m::PASTE,
                 m::PASTE_PROPERTIES,
+                m::PASTE_MATCH_STYLE,
                 m::DELETE,
                 m::SELECT_ALL,
                 m::FIND,
@@ -2792,8 +2793,16 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::RENUMBER,
                 m::DELETE_NUMBERS,
                 m::JUMP_TO_TARGETS,
+                strings::ROW_REVEAL_FILE,
                 m::FIND_MISSING,
+                m::EDIT_TEMPLATE,
+                m::PASTE_LEVELS,
+                m::PASTE_FADE_SHAPE,
+                m::TAKE_LEVELS,
+                m::TAKE_GEOMETRY,
+                m::REVERT_FADE,
                 m::LIVE_FADE_PREVIEW,
+                m::HIGHLIGHT_RELATED,
                 strings::action(openlab_app::ui::actions::Action::AuditionGo),
                 strings::action(openlab_app::ui::actions::Action::AuditionPreview),
                 m::ALWAYS_AUDITION,
@@ -2819,6 +2828,8 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::PREVIOUS_TAB,
                 m::PLAYHEAD_NEXT,
                 m::PLAYHEAD_PREVIOUS,
+                m::NEXT_SEQUENCE,
+                m::PREVIOUS_SEQUENCE,
                 m::MOVE_DOWN,
                 m::MOVE_UP,
                 m::EDIT_MODE,
@@ -2847,6 +2858,9 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
         let places: Vec<f32> = found.iter().map(|f| f.0).collect();
         assert!(places.windows(2).all(|w| w[0] < w[1]), "{menu}: {places:?}");
     }
+    // Those for one kind of cue are not there with none selected, as on the Mac.
+    s.click(m::TOOLS);
+    assert!(!s.shows(m::SHUFFLE_GROUP) && !s.shows(m::OPEN_TARGET));
 }
 
 #[test]
@@ -2861,6 +2875,18 @@ fn menu_items_are_off_where_the_mac_turns_them_off() {
     assert!(!on(&mut s, m::VIEW, m::MOVE_UP));
     assert!(!on(&mut s, m::EDIT, "Undo"));
     assert!(on(&mut s, m::EDIT, m::PASTE));
+    for item in [
+        strings::ROW_REVEAL_FILE,
+        m::EDIT_TEMPLATE,
+        m::PASTE_LEVELS,
+        m::PASTE_FADE_SHAPE,
+        m::TAKE_LEVELS,
+        m::TAKE_GEOMETRY,
+    ] {
+        assert!(!on(&mut s, m::TOOLS, item), "{item}");
+    }
+    assert!(!on(&mut s, m::EDIT, m::PASTE_MATCH_STYLE), "no field");
+    assert!(on(&mut s, m::TOOLS, m::HIGHLIGHT_RELATED));
     s.add_waits(&[30.0, 30.0]);
     s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
     assert!(on(&mut s, m::EDIT, m::CUT));
@@ -2882,11 +2908,358 @@ fn menu_items_are_off_where_the_mac_turns_them_off() {
     assert!(!on(&mut s, m::VIEW, m::TOOLBOX));
     assert!(!on(&mut s, m::TOOLS, m::LOAD_TO_TIME));
     assert!(!on(&mut s, m::TOOLS, m::FIND_MISSING));
+    assert!(!on(&mut s, m::TOOLS, &m::edit_template("wait")));
+    assert!(!on(&mut s, m::TOOLS, m::HIGHLIGHT_RELATED));
     assert!(!on(&mut s, m::EDIT, m::PASTE));
+    // The playhead still moves.
+    assert!(on(&mut s, m::VIEW, m::NEXT_SEQUENCE));
     // The GO area, the sidebar, the status and the settings stay.
     assert!(on(&mut s, m::VIEW, m::GO_AREA));
     assert!(on(&mut s, m::WINDOW, m::STATUS));
     assert!(on(&mut s, m::FILE, m::WORKSPACE_SETTINGS));
+}
+
+/// What the app hands to other programs is noted instead: the files shown in the file browser, and
+/// those opened.
+type Asked = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+fn note_files(s: &mut Screen) -> (Asked, Asked) {
+    let (shown, opened) = (Asked::default(), Asked::default());
+    let (show, open) = (shown.clone(), opened.clone());
+    let app = s.h.state_mut();
+    app.set_reveal_file(Box::new(move |file| show.borrow_mut().push(file)));
+    app.set_open_file(Box::new(move |file| open.borrow_mut().push(file)));
+    (shown, opened)
+}
+
+/// File > Show Files > Show Workspace in Explorer: off until the show is saved, then its file is
+/// shown; a file that has gone, and a disk that does not answer, are said.
+#[test]
+fn the_workspaces_file_is_shown_in_the_file_browser() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let (shown, _) = note_files(&mut s);
+    let path = [m::FILE, m::SHOW_FILES, m::SHOW_WORKSPACE];
+    s.menu_path(&path);
+    s.key(NONE, Key::Escape);
+    let file = s.dir.path().join("tour.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    assert!(shown.borrow().is_empty(), "nothing saved to show");
+    s.menu_path(&path);
+    s.until("the file is shown", |_| !shown.borrow().is_empty());
+    assert_eq!(shown.take(), [file.to_str().unwrap()]);
+
+    let (release, start) = stalled(&mut s, file.clone());
+    s.menu_path(&path);
+    let said = strings::show_file_unreachable("tour.openlab");
+    assert!(!s.shows(&said));
+    s.h.input_mut().time = Some(start + openlab_app::recent_check::WAIT + 1.0);
+    s.frame();
+    s.until("the disk is said not to answer", |s| s.shows(&said));
+    s.key(NONE, Key::Enter);
+    drop(release);
+
+    s.h.state_mut()
+        .set_recent_exists(std::sync::Arc::new(|_: &std::path::Path| false));
+    s.menu_path(&path);
+    s.until("the file is said to be gone", |s| {
+        s.shows(&strings::show_file_missing("tour.openlab"))
+    });
+    assert!(shown.borrow().is_empty());
+}
+
+/// Edit > Paste and Match Style: into the field that was typed in as the menu was opened, by the
+/// menu and by its key; the next paste is the list's again.
+#[test]
+fn paste_and_match_style_pastes_into_the_field_the_menu_was_opened_from() {
+    use eframe::egui::ViewportCommand;
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    s.copy();
+    let cues = s.clipboard.clone();
+    let field = |s: &Screen| s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    let asked = |s: &Screen| {
+        let paste = |c: &&ViewportCommand| matches!(c, ViewportCommand::RequestPaste);
+        s.commands.iter().filter(paste).count()
+    };
+    s.click_at(field(&s).center(), NONE);
+    s.key(CTRL, Key::A);
+    s.type_text("Rain");
+    s.menu(m::EDIT, m::PASTE_MATCH_STYLE);
+    assert_eq!(asked(&s), 1);
+    s.clipboard = " falls".to_owned();
+    s.paste();
+    assert_eq!(field_text(&s, "Name"), "Rain falls");
+    s.key(CTRL | SHIFT | Modifiers::ALT, Key::V);
+    assert_eq!(asked(&s), 2, "its key");
+    s.paste();
+    s.key(NONE, Key::Enter);
+    s.until("the name", |s| {
+        s.row_names() == ["1 \u{b7} Rain falls falls"]
+    });
+
+    s.click_at(s.row("1 \u{b7} Rain falls falls").center(), NONE);
+    s.clipboard = cues;
+    s.paste();
+    s.until("the cue is pasted", |s| s.row_names().len() == 2);
+}
+
+/// View > Move Playhead to Next and Previous Sequence: past the cues joined to the one it is at.
+#[test]
+fn the_view_menu_moves_the_playhead_by_sequences() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    s.edit(Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::ContinueMode {
+            value: ContinueMode::AutoContinue,
+        },
+    });
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.until("standby", |s| {
+        s.standby().as_deref() == Some("1 \u{b7} cue 1")
+    });
+    s.menu(m::VIEW, m::NEXT_SEQUENCE);
+    s.until("the next", |s| {
+        s.standby().as_deref() == Some("3 \u{b7} cue 3")
+    });
+    s.menu(m::VIEW, m::PREVIOUS_SEQUENCE);
+    s.until("the first", |s| {
+        s.standby().as_deref() == Some("1 \u{b7} cue 1")
+    });
+    s.key(NONE, Key::Equals);
+    s.until("its key", |s| {
+        s.standby().as_deref() == Some("3 \u{b7} cue 3")
+    });
+}
+
+/// Tools > Shuffle Order of Cues in Group: there for a Playlist group only, always another order,
+/// taken back by one undo; a group of one cue has none.
+#[test]
+fn a_playlists_cues_are_shuffled_into_another_order_in_one_undo() {
+    use openlab_core::{CueContainer, GroupMode};
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    s.key(CTRL, Key::A);
+    s.settle();
+    s.menu(m::CUES, "Group");
+    let group = s.window().selection.one().unwrap();
+    s.click(m::TOOLS);
+    assert!(!s.shows(m::SHUFFLE_GROUP), "not a playlist");
+    s.click(m::TOOLS);
+    let value = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    s.edit(Command::SetCueProperty {
+        id: group,
+        property: CueProperty::GroupMode { value },
+    });
+    let order = |s: &Screen| {
+        let kids = s.store().index().kids(CueContainer::Group(group));
+        kids.to_vec()
+    };
+    assert_eq!(order(&s), [cue_id(1), cue_id(2)]);
+    // Two cues have one other order: each shuffle swaps them.
+    s.menu(m::TOOLS, m::SHUFFLE_GROUP);
+    s.until("the other order", |s| order(s) == [cue_id(2), cue_id(1)]);
+    s.menu(m::TOOLS, m::SHUFFLE_GROUP);
+    s.until("the first order", |s| order(s) == [cue_id(1), cue_id(2)]);
+    s.key(CTRL, Key::Z);
+    s.until("one undo", |s| order(s) == [cue_id(2), cue_id(1)]);
+    s.edit(Command::RemoveCue { id: cue_id(2) });
+    assert!(!menu_items(&mut s, m::TOOLS, &[m::SHUFFLE_GROUP])[0].1);
+}
+
+/// Tools > Open Target File in External Editor and Show Cue's File in Explorer. A file the engine
+/// does not take as media, a program say, is shown and never opened.
+#[test]
+fn the_selected_cues_file_is_opened_and_shown_and_one_that_is_no_media_is_only_shown() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let (shown, opened) = note_files(&mut s);
+    let files = sounds(&s, &["tone"], 1.0);
+    s.drop_files(&files);
+    s.until("its length", |s| !s.store().durations.is_empty());
+    let row = s.row_names()[0].clone();
+    s.click_at(s.row(&row).center(), NONE);
+    s.settle();
+    s.menu(m::TOOLS, m::OPEN_TARGET);
+    assert!(opened.take()[0].ends_with("tone.wav"));
+    s.menu(m::TOOLS, strings::ROW_REVEAL_FILE);
+    assert!(shown.take()[0].ends_with("tone.wav"));
+
+    // Show Mode opens nothing; the file is still shown.
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    let items = [m::OPEN_TARGET, strings::ROW_REVEAL_FILE];
+    let on = |s: &mut Screen| {
+        menu_items(s, m::TOOLS, &items)
+            .iter()
+            .map(|i| i.1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(on(&mut s), [false, true]);
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
+
+    let id = s.window().selection.one().unwrap();
+    let program = s.dir.path().join("setup.exe");
+    std::fs::write(&program, "MZ").unwrap();
+    let media = openlab_core::MediaRef::new(program.to_str().unwrap());
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Media { value: Some(media) },
+    });
+    s.until("it is refused", |s| !s.store().problems(id).is_empty());
+    s.menu(m::TOOLS, m::OPEN_TARGET);
+    assert!(opened.borrow().is_empty(), "{opened:?}");
+    s.key(NONE, Key::Escape);
+    assert_eq!(on(&mut s), [false, true]);
+}
+
+/// Tools > Edit Template for Wait Cues: the settings open at the Cue Templates page, at the first
+/// selected cue's type.
+#[test]
+fn the_template_of_the_selected_cues_type_is_opened() {
+    use openlab_app::ui::settings::Page;
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+    s.menu(m::TOOLS, &m::edit_template("wait"));
+    assert!(s.window().settings_open);
+    assert_eq!(s.window().settings_page, Page::Templates);
+    assert_eq!(s.window().settings.template(), Some("wait"));
+}
+
+/// Tools > Paste Levels and Outputs, and Paste Fade Shape: off until a cue that has them is copied,
+/// then straight onto those selected cues that take them, one undo each.
+#[test]
+fn the_copied_cues_levels_and_fade_shape_are_pasted_without_the_sheet() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b"], 5.0);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 2);
+    s.add_waits(&[1.0]);
+    let ids = list_cues(&s);
+    let loud = openlab_app::cues::change(s.store().cue(ids[0]).unwrap(), |kind| {
+        kind.levels_mut().unwrap().master_db = -9.0;
+        if let CueKind::Audio { fade_in, .. } = kind {
+            fade_in.duration = 2.0;
+        }
+    });
+    s.edit(loud.unwrap());
+    let items = [m::PASTE_LEVELS, m::PASTE_FADE_SHAPE];
+    let on = |s: &mut Screen| {
+        menu_items(s, m::TOOLS, &items)
+            .iter()
+            .map(|i| i.1)
+            .collect::<Vec<_>>()
+    };
+    let got = |s: &Screen| {
+        let kind = &s.store().cue(ids[1]).unwrap().kind;
+        let CueKind::Audio { fade_in, .. } = kind else {
+            panic!("not an Audio cue");
+        };
+        (kind.levels().unwrap().master_db, fade_in.duration)
+    };
+    let plain = got(&s);
+    select_row(&mut s, ids[0]);
+    assert_eq!(on(&mut s), [false, false], "nothing copied");
+    s.copy();
+    select_row(&mut s, ids[2]);
+    assert_eq!(on(&mut s), [false, false], "a Wait takes neither");
+    // The Wait among them is left as it is.
+    select_row(&mut s, ids[1]);
+    let wait = openlab_app::cues::title(s.store(), s.store().cue(ids[2]).unwrap());
+    s.click_at(s.row(&wait).center(), SHIFT);
+    s.settle();
+    assert_eq!(on(&mut s), [true, true]);
+    s.menu(m::TOOLS, m::PASTE_LEVELS);
+    s.paste();
+    s.until("the level", |s| got(s) == (-9.0, plain.1));
+    s.menu(m::TOOLS, m::PASTE_FADE_SHAPE);
+    s.paste();
+    s.until("the fade", |s| got(s) == (-9.0, 2.0));
+    s.key(CTRL, Key::Z);
+    s.until("one undo", |s| got(s) == (-9.0, plain.1));
+    assert_eq!(s.row_names().len(), 3, "no cue is pasted");
+}
+
+/// Tools > Highlight Related Cues: the cues the selected one targets, and those that target it, are
+/// tinted grey in the list; it stays in Show Mode, and is on when the show is opened again.
+#[test]
+fn related_cues_are_drawn_grey_while_highlighted() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+    s.settle();
+    s.menu(m::CUES, &m::new_cue("start"));
+    let start = s.window().selection.one().unwrap();
+    s.edit(Command::SetCueProperty {
+        id: start,
+        property: CueProperty::Target {
+            value: Some(cue_id(2)),
+        },
+    });
+    let grey = openlab_app::ui::theme::Look::of(false)
+        .grey
+        .gamma_multiply(0.4);
+    let dark = openlab_app::ui::theme::Look::of(true)
+        .grey
+        .gamma_multiply(0.4);
+    let tinted = |s: &Screen| -> Vec<openlab_core::CueId> {
+        let rows = s.window().rows.all().to_vec();
+        let is_grey = |at: Rect| {
+            s.h.output().shapes.iter().any(|c| match &c.shape {
+                egui::Shape::Rect(r) => {
+                    (r.fill == grey || r.fill == dark) && at.contains(r.rect.center())
+                }
+                _ => false,
+            })
+        };
+        let title = |id| openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+        let ids = rows.iter().map(|r| r.cue);
+        ids.filter(|id| is_grey(s.row(&title(*id)))).collect()
+    };
+    select_row(&mut s, start);
+    assert!(tinted(&s).is_empty(), "not switched on");
+    s.menu(m::TOOLS, m::HIGHLIGHT_RELATED);
+    assert_eq!(tinted(&s), [cue_id(2)], "what it targets");
+    select_row(&mut s, cue_id(2));
+    assert_eq!(tinted(&s), [start], "what targets it");
+    select_row(&mut s, cue_id(3));
+    assert!(tinted(&s).is_empty());
+    select_row(&mut s, cue_id(2));
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    assert_eq!(tinted(&s), [start], "a show keeps it");
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
+
+    let file = s.dir.path().join("related.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.open_recent("related");
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    s.until("its cues", |s| s.row_names().len() == 4);
+    select_row(&mut s, start);
+    assert_eq!(tinted(&s), [cue_id(2)], "kept for the show");
+    s.menu(m::TOOLS, m::HIGHLIGHT_RELATED);
+    assert!(tinted(&s).is_empty());
 }
 
 #[test]

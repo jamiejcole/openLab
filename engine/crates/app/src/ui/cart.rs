@@ -521,7 +521,10 @@ fn empty_press(
     }
     response.context_menu(|ui| {
         let paste = egui::Button::new(strings::action(Action::Paste));
-        if ui.add_enabled(editable && view.copied, paste).clicked() {
+        if ui
+            .add_enabled(editable && view.copied.is_some(), paste)
+            .clicked()
+        {
             view.win.chosen_tile = Some(tile);
             view.act(Action::Paste);
             ui.close();

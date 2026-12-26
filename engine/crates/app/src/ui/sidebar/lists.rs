@@ -477,7 +477,11 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
     if item(ui, strings::action(Action::Copy), count > 0) {
         view.out.push(Do::CopyList(list));
     }
-    if item(ui, strings::action(Action::Paste), view.copied && editable) {
+    if item(
+        ui,
+        strings::action(Action::Paste),
+        view.copied.is_some() && editable,
+    ) {
         view.out.push(Do::PasteIntoList(list));
     }
     // A list has no cue properties of its own to paste onto.

@@ -228,6 +228,43 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
     tabs
 }
 
+/// The one Fade the workspace window's inspector shows, free to edit, if `can` be done with it.
+fn shown_fade(view: &View<'_>, can: fn(&Store, &Cue) -> bool) -> Option<Cue> {
+    // A list window's cues are not the inspector's.
+    if view.doc.edit_locked() || view.win.acting_in.is_some() || view.win.inspected_list().is_some()
+    {
+        return None;
+    }
+    let cue = view.doc.store.cue(view.win.selection.one()?)?;
+    can(&view.doc.store, cue).then(|| cue.clone())
+}
+
+/// Tools > Take Levels from Target and Take Geometry from Target: the Fade's own buttons.
+pub fn takes_levels(view: &View<'_>) -> bool {
+    shown_fade(view, levels::can_take).is_some()
+}
+
+pub fn takes_geometry(view: &View<'_>) -> bool {
+    shown_fade(view, |store, cue| {
+        fade_geometry::target(store, cue).is_some()
+    })
+    .is_some()
+}
+
+pub fn take_levels(view: &mut View<'_>) {
+    if let Some(cue) = shown_fade(view, levels::can_take) {
+        levels::take(view, &cue);
+    }
+}
+
+pub fn take_geometry(view: &mut View<'_>) {
+    if let Some(cue) = shown_fade(view, |store, cue| {
+        fade_geometry::target(store, cue).is_some()
+    }) {
+        fade_geometry::take(view, Chosen::one(&&cue));
+    }
+}
+
 /// What is being typed, until it is sent.
 struct Draft {
     id: Id,

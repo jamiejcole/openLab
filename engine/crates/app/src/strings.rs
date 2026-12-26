@@ -394,6 +394,7 @@ pub fn action(action: Action) -> &'static str {
         Action::ManageTemplates => menu::MANAGE_TEMPLATES,
         Action::ListTemplates | Action::TemplateReturn => menu::TEMPLATES,
         Action::CopyMedia => "Copy Media into Show Folder",
+        Action::ShowWorkspace => menu::SHOW_WORKSPACE,
         Action::FindMissing => "Find Missing Files...",
         Action::Preferences => "Preferences...",
         Action::Overrides => "Output Overrides",
@@ -415,6 +416,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Copy => "Copy",
         Action::Paste => "Paste",
         Action::PasteProperties => "Paste Properties\u{2026}",
+        Action::PasteMatchStyle => menu::PASTE_MATCH_STYLE,
         Action::Delete => "Delete",
         Action::Connect => collab::CONNECT_TITLE,
         Action::SelectAll => "Select All",
@@ -439,6 +441,15 @@ pub fn action(action: Action) -> &'static str {
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",
         Action::JumpToTargets => "Go to Target",
+        Action::ShuffleGroup => menu::SHUFFLE_GROUP,
+        Action::OpenTarget => menu::OPEN_TARGET,
+        Action::RevealTarget => ROW_REVEAL_FILE,
+        Action::EditTemplate => menu::EDIT_TEMPLATE,
+        Action::PasteLevels => menu::PASTE_LEVELS,
+        Action::PasteFadeShape => menu::PASTE_FADE_SHAPE,
+        Action::TakeLevels => menu::TAKE_LEVELS,
+        Action::TakeGeometry => menu::TAKE_GEOMETRY,
+        Action::HighlightRelated => menu::HIGHLIGHT_RELATED,
         Action::RevertFade => menu::REVERT_FADE,
         Action::LiveFadePreview => menu::LIVE_FADE_PREVIEW,
         Action::ToggleInspector => "Inspector",
@@ -457,6 +468,8 @@ pub fn action(action: Action) -> &'static str {
         Action::SelectPrevious => "Select Previous",
         Action::PlayheadNext => "Playhead Down",
         Action::PlayheadPrevious => "Playhead Up",
+        Action::NextSequence => menu::NEXT_SEQUENCE,
+        Action::PreviousSequence => menu::PREVIOUS_SEQUENCE,
         Action::MoveUp => "Move Up",
         Action::MoveDown => "Move Down",
         Action::NextTab => "Next Inspector Tab",
@@ -2280,6 +2293,17 @@ pub fn missing_found(found: usize, missing: usize) -> String {
     } else {
         format!("Found {found} of {missing} missing files.")
     }
+}
+
+/// A show file that is not where it was saved, and one whose disk does not answer.
+pub fn show_file_missing(name: &str) -> String {
+    format!("\u{201c}{name}\u{201d} is not there, so it cannot be shown in Explorer.")
+}
+
+pub fn show_file_unreachable(name: &str) -> String {
+    format!(
+        "\u{201c}{name}\u{201d} is on a disk that is not answering, so it cannot be shown in Explorer."
+    )
 }
 
 pub const NO_CRASH_REPORTS: &str = "There are no crash reports on this computer.";
