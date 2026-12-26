@@ -208,6 +208,7 @@ pub fn install(ctx: &egui::Context) -> bool {
     // Where typing ends, first: it can hold a press back, and the rule after it works on the input
     // as the window takes it.
     super::typing::install(ctx);
+    super::menu_highlight::install(ctx);
     // How long and how far a press may go and still act, for every control.
     ctx.add_plugin(super::press::Presses::default());
     ctx.add_plugin(super::spoken::Speech::default());

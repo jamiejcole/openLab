@@ -16473,3 +16473,94 @@ fn a_menu_opened_while_a_name_is_typed_leaves_the_selected_cue_alone() {
     assert_eq!(field_text(&s, "Name"), "Heavy Rain");
     assert_eq!(list_cues(&s).len(), 2, "no cue is pasted");
 }
+
+/// The rows of the open menu that are blue.
+fn blue_rows(s: &Screen, items: &[&str]) -> Vec<String> {
+    let blue = items.iter().filter(|i| s.menu_row(i).fill.a() != 0);
+    blue.map(|i| (*i).to_owned()).collect()
+}
+
+/// One row of a menu is highlighted, the pointer's or the keys', whichever moved last, and Return
+/// runs it; so in a submenu and a cue's own menu.
+#[test]
+fn the_pointer_and_the_keys_share_one_highlighted_row_and_return_runs_it() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let rows = [
+        m::INSPECTOR,
+        m::CUE_TOOLBAR,
+        m::GO_AREA,
+        m::TOOLBOX,
+        m::SIDEBAR,
+    ];
+    s.click(m::VIEW);
+    s.settle();
+    let at = |s: &Screen, item: &str| s.menu_row(item).row.center();
+    let go_area = at(&s, m::GO_AREA);
+    s.point(go_area);
+    s.frame();
+    assert_eq!(blue_rows(&s, &rows), [m::GO_AREA]);
+    // The keys go on from the pointer's row, and the pointer resting there does not take it back.
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(blue_rows(&s, &rows), [m::TOOLBOX]);
+    s.point(go_area);
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(blue_rows(&s, &rows), [m::SIDEBAR]);
+    // Moved, it does, and Return runs its row, not the keys'.
+    let inspector = at(&s, m::INSPECTOR);
+    s.point(inspector);
+    s.frame();
+    assert_eq!(blue_rows(&s, &rows), [m::INSPECTOR]);
+    let before = s.window().layout.clone();
+    assert!(before.inspector);
+    s.key(NONE, Key::Enter);
+    let after = s.window().layout.clone();
+    assert!(!after.inspector, "the pointer's row is run");
+    assert_eq!(after.sidebar, before.sidebar, "the keys' row is not");
+    assert!(!s.shows(m::ENTER_FULL_SCREEN), "the menu is closed");
+
+    // A greyed row is never blue and never run.
+    s.click(m::VIEW);
+    s.settle();
+    s.point(at(&s, m::MOVE_UP));
+    s.frame();
+    assert!(blue_rows(&s, &[m::MOVE_UP]).is_empty());
+    s.key(NONE, Key::Enter);
+    assert!(s.shows(m::ENTER_FULL_SCREEN), "nothing is run");
+    s.key(NONE, Key::Escape);
+
+    // A submenu opened by the pointer closes as the keys go on, and stays so under it.
+    s.click(m::FILE);
+    s.settle();
+    s.point(at(&s, m::SHOW_FILES));
+    s.settle();
+    s.point(at(&s, m::COPY_MEDIA));
+    s.frame();
+    let inside = [m::SHOW_FILES, m::COPY_MEDIA, m::TEMPLATES];
+    assert_eq!(blue_rows(&s, &inside[1..]), [m::COPY_MEDIA]);
+    s.point(at(&s, m::SHOW_FILES));
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.settle();
+    s.frame();
+    assert!(!s.shows(m::COPY_MEDIA), "its submenu is closed");
+    assert_eq!(
+        blue_rows(&s, &[m::SHOW_FILES, m::TEMPLATES]),
+        [m::TEMPLATES]
+    );
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+
+    // A cue's own menu.
+    s.add_waits(&[1.0]);
+    let row = s.row("1 \u{b7} cue 1").center();
+    s.click_at(row, NONE);
+    s.right_click_at(row);
+    s.settle();
+    let items = [strings::ROW_LOAD, m::CUT];
+    s.point(at(&s, items[0]));
+    s.frame();
+    assert_eq!(blue_rows(&s, &items), [items[0]]);
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(blue_rows(&s, &items), [items[1]]);
+}
