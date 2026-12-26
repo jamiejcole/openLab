@@ -1876,6 +1876,36 @@ fn a_remote_shows_lists_are_put_in_order_only_with_edit() {
     });
 }
 
+/// C5: a cue of another computer's show dragged with Alt held: with View only it is not picked up,
+/// with Edit its copy is in both.
+#[test]
+fn a_remote_shows_cue_is_copied_by_a_drag_only_with_edit() {
+    let mut pair = Pair::joined(false, false);
+    let count = |s: &Screen| s.store().list(s.window().list).unwrap().cues.len();
+    let before = count(&pair.booth);
+    let from = pair.laptop.row(ONE).center();
+    let to = pair.laptop.row(TWO).center_bottom() - egui::vec2(0.0, 2.0);
+    pair.laptop.carry(from, to, Modifiers::ALT);
+    assert_eq!(pair.laptop.window().drag, None);
+    pair.laptop.let_go(to, Modifiers::ALT);
+    pair.booth.settle();
+    assert_eq!((count(&pair.booth), count(&pair.laptop)), (before, before));
+
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+    let edit = words::of_computer(words::EDIT, "Laptop");
+    let at = pair.booth.by_role(Role::CheckBox, &edit).unwrap();
+    pair.booth.click_at(at, NONE);
+    pair.until("Edit", |_, l| l.doc().edit_refusal().is_none());
+    pair.laptop.carry(from, to, Modifiers::ALT);
+    pair.laptop.let_go(to, Modifiers::ALT);
+    pair.until("the copy in both", |b, l| {
+        count(b) == before + 1 && count(l) == before + 1
+    });
+    let list = pair.booth.window().list;
+    assert_eq!(pair.booth.store().list(list).unwrap().cues[2].name, "cue 1");
+}
+
 /// With the link down the sidebar's pointer on the list GO is on is an outline, as the cue list's.
 #[test]
 fn the_sidebars_pointer_on_gos_list_is_an_outline_while_the_link_is_down() {

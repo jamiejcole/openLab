@@ -966,14 +966,9 @@ struct Clipboard {
     remote_show: Option<openlab_core::WorkspaceId>,
 }
 
-/// The cues as clipboard text. Their relative media paths mean the folder of the show they are
-/// from.
-pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
-    let cues: Vec<Cue> = top_level(store, ids)
-        .into_iter()
-        .filter_map(|id| store.cue(id).cloned())
-        .collect();
-    let source_dir = store
+/// The folder of the show's file, which its relative media paths mean.
+fn show_folder(store: &Store) -> Option<String> {
+    store
         .document
         .path
         .as_deref()
@@ -981,14 +976,23 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         .and_then(|p| p.to_str())
         .map(str::to_owned)
         // Another computer's folder is no folder here.
-        .filter(|_| store.host.is_none());
+        .filter(|_| store.host.is_none())
+}
+
+/// The cues as clipboard text. Their relative media paths mean the folder of the show they are
+/// from.
+pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
+    let cues: Vec<Cue> = top_level(store, ids)
+        .into_iter()
+        .filter_map(|id| store.cue(id).cloned())
+        .collect();
     if cues.is_empty() {
         return None;
     }
     serde_json::to_string(&Clipboard {
         openlab_cues: CLIPBOARD_VERSION,
         cues,
-        source_dir,
+        source_dir: show_folder(store),
         remote_show: store.host.as_ref().map(|_| store.workspace().id),
     })
     .ok()
@@ -1050,6 +1054,48 @@ pub fn paste(
         source_dir: clipboard.source_dir,
     };
     Some((command, at, count))
+}
+
+/// Whether any of `ids` is a cue of `list` still.
+pub fn any_of(store: &Store, list: CueListId, ids: &[CueId]) -> bool {
+    ids.iter()
+        .any(|id| store.index().list_of(*id) == Some(list))
+}
+
+/// The edit that puts copies of the cues of `ids` that are in `at`'s list still there, in list
+/// order, and how many it puts there: a paste of the cues as they are now. `None` with none left,
+/// or when the group they were dropped in is gone.
+pub fn copies(store: &Store, ids: &[CueId], at: Position) -> Option<(Command, Position, usize)> {
+    let index = store.index();
+    if at
+        .parent
+        .is_some_and(|group| index.list_of(group) != Some(at.list))
+    {
+        return None;
+    }
+    let dragged: HashSet<CueId> = ids.iter().copied().collect();
+    let mut ordered = index.list_order(at.list);
+    ordered.retain(|id| dragged.contains(id));
+    let cues: Vec<Cue> = top_level(store, &ordered)
+        .into_iter()
+        .filter_map(|id| store.cue(id).cloned())
+        .collect();
+    let count = cues.len();
+    if count == 0 {
+        return None;
+    }
+    let command = Command::PasteClipboard {
+        at: at.clone(),
+        cues,
+        source_dir: show_folder(store),
+    };
+    Some((command, at, count))
+}
+
+/// Whether an edit is longer than a message to the engine may be: sent, it would cost the
+/// connection.
+pub fn is_too_long(command: &Command) -> bool {
+    serde_json::to_vec(command).is_ok_and(|json| json.len() > MAX_EDIT_BYTES)
 }
 
 /// The cues clipboard text holds, in the order copied; `None` when it is not cues.

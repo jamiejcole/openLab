@@ -1075,6 +1075,40 @@ impl Screen {
         self.settle();
     }
 
+    /// The modifier keys held from now on, as the system tells it.
+    pub fn hold_keys(&mut self, modifiers: Modifiers) {
+        self.h.event(Event::ModifiersChanged(modifiers));
+        self.frame();
+    }
+
+    /// Picks up what is at `from` and holds it over `to`, the keys held all along.
+    pub fn carry(&mut self, from: Pos2, to: Pos2, modifiers: Modifiers) {
+        self.point(from);
+        self.hold_keys(modifiers);
+        self.press(from, true, modifiers);
+        for part in [0.3, 0.6, 1.0] {
+            self.point(from + (to - from) * part);
+        }
+        self.frame();
+    }
+
+    /// Lets go of what is carried, and then of the keys.
+    pub fn let_go(&mut self, at: Pos2, modifiers: Modifiers) {
+        self.press(at, false, modifiers);
+        self.hold_keys(Modifiers::NONE);
+        self.settle();
+    }
+
+    fn press(&mut self, pos: Pos2, pressed: bool, modifiers: Modifiers) {
+        self.h.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+        self.frame();
+    }
+
     /// Presses and lets go of a key, with the text the system makes of it.
     pub fn key(&mut self, modifiers: Modifiers, key: Key) {
         self.key_down(modifiers, key, false);

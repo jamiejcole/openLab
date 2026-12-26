@@ -1646,7 +1646,7 @@ final class PlayheadFlowTests: XCTestCase {
     var list: ModelID { shownList(of: wc) }
 
     override func setUp() async throws {
-        engine = try await TestEngine.start()
+        engine = try await TestEngine.start(osc: name.contains("testX5"))
         NotesKeeper.folder = engine.folder.appendingPathComponent("kept-notes", isDirectory: true)
         let url = engine.infoURL
         let session = EngineSession(
@@ -6996,6 +6996,342 @@ extension PlayheadFlowTests {
         await assertRows([(Self.after, "cue.state.running")])
         await assertMarks([(Self.thunder, nil)])
     }
+
+    /// X5: a Start's target set to the list by its number over OSC, as a console does, is in its Target cell; a number
+    /// nothing has changes nothing.
+    func testX5AConsolesTargetShowsInTheCell() async throws {
+        try await showWithEffects([(.start, "Storm")])
+        let storm = Self.act(0)
+        await order(.setNumber(storm, "7"), .setNumber(Self.after, "44"), .setProperty(storm, .target(Self.after)))
+        await assertEventually { self.targetWords(storm) == "44" }
+        await order(.setOscRights(nil, .all))
+        let port = try await store.listenOnOwnOscPort()
+        let console = try XCTUnwrap(OscTcpClient(port: port))
+        console.send("/cue/7/cueTargetNumber", string: "E")
+        await assertEventually("the list's number") { self.targetWords(storm) == "E" }
+        await assertEventually("not broken") { self.status(storm, 1) == nil }
+        console.send("/cue/7/cueTargetNumber", string: "nothing")
+        // Answered after it: the engine has read the one before.
+        console.send("/cue/7/cueTargetNumber")
+        XCTAssertNotNil(console.reply())
+        await sync()
+        XCTAssertEqual(targetWords(storm), "E")
+        try await standBy(storm)
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running")])
+    }
+
+    // MARK: Cues dragged with Option held
+
+    private static func wait(_ n: Int) -> ModelID {
+        ModelID("00001025-0000-4000-8000-" + String(repeating: "0", count: 12 - "\(n)".count) + "\(n)")
+    }
+
+    /// `count` Waits, numbered from 1, with cue 1 clicked.
+    private func waits(_ count: Int) async throws {
+        wc.cueList.isLeftButtonDown = { false }
+        for n in 1...count {
+            try await put(.wait, "Wait \(n)", as: Self.wait(n), in: list, at: n - 1)
+            await order(.setNumber(Self.wait(n), "\(n)"))
+        }
+        await assertEventually("the cues are listed") { self.wc.cueList.roots.count == count }
+        try await standBy(Self.wait(1))
+    }
+
+    /// What the system tells the list of a drag of the selected cues: Option leaves the copy alone of what the drag
+    /// allows. (A real drag session needs a real mouse.)
+    private func pickUp(_ ids: [ModelID], option: Bool) throws -> ToolbarDrag {
+        let cueList = wc.cueList
+        cueList.selectAsUser(ids)
+        let node = try XCTUnwrap(cueList.node(ids[0]))
+        let item = cueList.outlineView(cueList.outlineView, pasteboardWriterForItem: node)
+        cueList.dragged = CueEditor.topLevel(ids.compactMap(cueList.node))
+        let drag = ToolbarDrag(try XCTUnwrap(item as? NSPasteboardItem), from: cueList.outlineView)
+        drag.draggingDestinationWindow = wc.window
+        hold(drag, option: option)
+        return drag
+    }
+
+    private func hold(_ drag: ToolbarDrag, option: Bool) {
+        drag.draggingSourceOperationMask = option ? .copy : [.copy, .move]
+    }
+
+    /// The pointer goes over `cue`'s row, `height` of the way down it; what the pointer then shows.
+    private func hover(
+        _ drag: ToolbarDrag, _ cue: ModelID, _ height: CGFloat, column: String = "name", entering: Bool = false
+    ) throws -> NSDragOperation {
+        let outline = wc.cueList.outlineView
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let cell = outline.frameOfCell(
+            atColumn: outline.column(withIdentifier: NSUserInterfaceItemIdentifier(column)),
+            row: outline.row(forItem: try XCTUnwrap(wc.cueList.node(cue))))
+        let point = NSPoint(x: cell.midX, y: cell.minY + cell.height * height)
+        drag.draggingLocation = outline.convert(point, to: nil)
+        return entering ? outline.draggingEntered(drag) : outline.draggingUpdated(drag)
+    }
+
+    /// The button is let go; whether the list took the cues.
+    @discardableResult
+    private func letGo(_ drag: ToolbarDrag) -> Bool {
+        let outline = wc.cueList.outlineView
+        let taken = outline.performDragOperation(drag)
+        outline.concludeDragOperation(drag)
+        wc.cueList.dragged = []
+        return taken
+    }
+
+    private func optionDrag(_ ids: [ModelID], _ cue: ModelID, _ height: CGFloat) throws {
+        let drag = try pickUp(ids, option: true)
+        XCTAssertEqual(try hover(drag, cue, height, entering: true), .copy)
+        XCTAssertTrue(letGo(drag))
+    }
+
+    /// The names of the rows, a child's after a `>` for each level.
+    private var rowNames: [String] {
+        func walk(_ nodes: [CueNode], _ depth: Int) -> [String] {
+            nodes.flatMap { [String(repeating: ">", count: depth) + $0.cue.name] + walk($0.children, depth + 1) }
+        }
+        return walk(wc.cueList.roots, 0)
+    }
+
+    private var edits: Int {
+        wire.sent.filter { if case .command = $0 { return true } else { return false } }.count
+    }
+
+    /// C1: a playing cue dropped with Option held stays and plays on; its copy, idle and with no number, is where it
+    /// was let go and is selected. One undo takes it out, and it is saved with the show. The clipboard is left alone.
+    func testC1OptionDropLeavesACopy() async throws {
+        try await waits(5)
+        let board = NSPasteboard.withUniqueName()
+        board.clearContents()
+        board.setString("kept", forType: .string)
+        wc.cuePasteboard = board
+        let second = Self.wait(2)
+        try await fire(second)
+        await assertRows([(second, "cue.state.running")])
+        try optionDrag([second], Self.wait(4), 0.9)
+        let copied = ["Wait 1", "Wait 2", "Wait 3", "Wait 4", "Wait 2", "Wait 5"]
+        await assertEventually("the copy") { self.rowNames == copied }
+        let made = wc.cueList.roots[4]
+        XCTAssertNil(made.cue.number)
+        await assertEventually("it is selected") { self.wc.cueList.selectedIDs() == [made.id] }
+        await assertEventually("and stands by, as after a paste") { self.store.engineHeads[self.list] == made.id }
+        await assertRows([(made.id, nil), (second, "cue.state.running")])
+        XCTAssertEqual(board.string(forType: .string), "kept")
+        await wc.editor.undo()
+        await assertEventually("undone") { self.rowNames == (1...5).map { "Wait \($0)" } }
+        await assertRows([(second, "cue.state.running")])
+        await wc.editor.redo()
+        await assertEventually("redone") { self.rowNames == copied }
+
+        _ = await app.perform(.stopAll).value
+        await assertRows([(second, nil)])
+        let url = engine.folder.appendingPathComponent("Copied.openlab")
+        app.pickSaveURL = { _, _ in SaveTarget(url: url) }
+        let saved = await app.saveWorkspace(store)
+        XCTAssertTrue(saved)
+        await assertEventually("nothing is unsaved") { self.store.document?.dirty == false }
+        app.alerts = ScriptedAlerts()
+        let closed = await app.closeWorkspace(doc)
+        XCTAssertTrue(closed)
+        await assertEventually { self.app.windows.isEmpty }
+        await app.openWorkspace(url: url)
+        await assertEventually { self.app.windows.count == 1 }
+        doc = try XCTUnwrap(app.windows.keys.first)
+        await assertEventually { self.store.model != nil && self.rowNames == copied }
+    }
+
+    /// C2: the key as the button is let go decides, whatever it was before; over a Target cell it turns the target into
+    /// a copy between the rows, and the cell's outline goes.
+    func testC2TheKeyDecidesAtTheDrop() async throws {
+        try await waits(3)
+        var drag = try pickUp([Self.wait(1)], option: false)
+        XCTAssertEqual(try hover(drag, Self.wait(3), 0.9, entering: true), .move)
+        hold(drag, option: true)
+        XCTAssertEqual(try hover(drag, Self.wait(3), 0.9), .copy, "the badge comes with the key")
+        hold(drag, option: false)
+        XCTAssertEqual(try hover(drag, Self.wait(3), 0.9), .move, "and goes with it")
+        XCTAssertTrue(letGo(drag))
+        await assertEventually("moved") { self.rowNames == ["Wait 2", "Wait 3", "Wait 1"] }
+        try optionDrag([Self.wait(2)], Self.wait(3), 0.9)
+        await assertEventually("copied") { self.rowNames == ["Wait 2", "Wait 3", "Wait 2", "Wait 1"] }
+
+        let stop = Self.act(0)
+        try await put(.stop, "Quiet", as: stop, in: list, at: 4)
+        await assertEventually { self.wc.cueList.node(stop) != nil }
+        let before = rowNames
+        let outlined = { self.wc.cueList.targetOutline.superview != nil }
+        drag = try pickUp([stop], option: false)
+        _ = try hover(drag, Self.wait(3), 0.5, column: "target", entering: true)
+        XCTAssertTrue(outlined(), "the outline shows")
+        hold(drag, option: true)
+        XCTAssertEqual(try hover(drag, Self.wait(3), 0.5, column: "target"), .copy)
+        XCTAssertFalse(outlined(), "and goes with the key")
+        XCTAssertTrue(letGo(drag))
+        await assertEventually("copied") { self.rowNames.count == before.count + 1 }
+        XCTAssertNil(store.model?.cue(stop)?.raw["kind"]?["target"]?.stringValue, "no target was set")
+        await wc.editor.undo()
+        await assertEventually { self.rowNames == before }
+        drag = try pickUp([stop], option: false)
+        _ = try hover(drag, Self.wait(3), 0.5, column: "target", entering: true)
+        XCTAssertTrue(letGo(drag))
+        await assertEventually("the target") { self.targetWords(stop) == "3" }
+        XCTAssertEqual(rowNames, before, "nothing moved or was copied")
+    }
+
+    /// C3: a sound, a Fade of it and a group, dropped near the end of a list scrolled there during the drag, are copied
+    /// together in list order; the copied Fade acts on the copied sound. Copied alone, a Fade keeps its target.
+    func testC3AGroupAndWhatActsOnIt() async throws {
+        try await waits(60)
+        let (sound, fade, act) = (Self.wait(101), Self.wait(102), Self.wait(103))
+        try await put(.wait, "Rain", as: sound, in: list, at: 30)
+        try await makeSound(sound)
+        try await put(.fade, "Down", as: fade, in: list, at: 31, target: sound)
+        try await put(.group, "Act", as: act, in: list, at: 32)
+        for n in 0...1 { try await put(.wait, "In \(n)", as: Self.wait(110 + n), in: list, at: n, parent: act) }
+        await assertEventually { self.wc.cueList.node(act)?.children.count == 2 }
+        let outline = wc.cueList.outlineView
+        outline.scrollRowToVisible(outline.row(forItem: try XCTUnwrap(wc.cueList.node(act))))
+        // Selected bottom to top: they are copied in list order all the same.
+        let drag = try pickUp([act, fade, sound], option: true)
+        XCTAssertEqual(try hover(drag, act, 0.9, entering: true), .copy)
+        outline.scrollRowToVisible(outline.numberOfRows - 1)
+        XCTAssertEqual(try hover(drag, Self.wait(60), 0.9), .copy)
+        XCTAssertTrue(letGo(drag))
+        await assertEventually("the copies") {
+            self.rowNames.suffix(6) == ["Wait 60", "Rain", "Down", "Act", ">In 0", ">In 1"]
+        }
+        let made = Array(wc.cueList.roots.suffix(3))
+        func target(_ id: ModelID) -> String? { store.model?.cue(id)?.raw["kind"]?["target"]?.stringValue }
+        XCTAssertEqual(target(made[1].id), made[0].id.raw)
+        XCTAssertEqual(target(fade), sound.raw)
+        XCTAssertNotEqual(made[0].id, sound)
+        await assertEventually { self.wc.cueList.selectedIDs() == made.map(\.id) }
+
+        try optionDrag([fade], act, 0.05)
+        await assertEventually("the lone copy") { self.wc.cueList.roots.count == 67 }
+        let lone = wc.cueList.roots[32]
+        XCTAssertEqual(lone.cue.name, "Down")
+        XCTAssertNotEqual(lone.id, fade)
+        XCTAssertEqual(target(lone.id), sound.raw)
+    }
+
+    /// C4: a copy goes in between the children of an open group, last in a closed one, and a group's copy into that
+    /// group, as it was.
+    func testC4IntoAGroup() async throws {
+        try await waits(1)
+        let (open, shut) = (Self.wait(201), Self.wait(202))
+        for (n, group) in [open, shut].enumerated() {
+            try await put(.group, ["Open", "Shut"][n], as: group, in: list, at: n + 1)
+            for child in 1...2 {
+                let id = Self.wait(210 + n * 10 + child)
+                try await put(.wait, "\(n)\(child)", as: id, in: list, at: child - 1, parent: group)
+            }
+        }
+        await assertEventually { self.wc.cueList.node(shut)?.children.count == 2 }
+        let outline = wc.cueList.outlineView
+        outline.expandItem(wc.cueList.node(open))
+        outline.collapseItem(wc.cueList.node(shut))
+        let one = Self.wait(1)
+        try optionDrag([one], Self.wait(212), 0.05)
+        await assertEventually("between the children") {
+            self.rowNames == ["Wait 1", "Open", ">01", ">Wait 1", ">02", "Shut", ">11", ">12"]
+        }
+        try optionDrag([one], shut, 0.5)
+        await assertEventually("last in the closed one") {
+            self.rowNames.suffix(4) == ["Shut", ">11", ">12", ">Wait 1"]
+        }
+        // Into itself: refused as a move, a copy as it was with the key.
+        let drag = try pickUp([open], option: false)
+        XCTAssertEqual(try hover(drag, Self.wait(212), 0.05, entering: true), [])
+        hold(drag, option: true)
+        XCTAssertEqual(try hover(drag, Self.wait(212), 0.05), .copy)
+        XCTAssertTrue(letGo(drag))
+        await assertEventually("the group in itself") {
+            self.rowNames.prefix(9) == [
+                "Wait 1", "Open", ">01", ">Wait 1", ">Open", ">>01", ">>Wait 1", ">>02", ">02",
+            ]
+        }
+    }
+
+    /// C5: with Option held nothing is made on a cart's tile, when the drag leaves or is given up, of a cue somebody
+    /// deleted meanwhile, or in Show Mode, whether it is on as the drag starts or came on during it.
+    func testC5RefusedPlaces() async throws {
+        try await waits(3)
+        let before = rowNames
+        var sent = edits
+        // Esc, or let go outside: the system tells the list that the drag left and ended, and drops nothing.
+        var drag = try pickUp([Self.wait(1)], option: true)
+        XCTAssertEqual(try hover(drag, Self.wait(2), 0.9, entering: true), .copy)
+        wc.cueList.outlineView.draggingExited(drag)
+        wc.cueList.dragged = []
+        XCTAssertEqual(edits, sent)
+
+        drag = try pickUp([Self.wait(3)], option: true)
+        XCTAssertEqual(try hover(drag, Self.wait(2), 0.9, entering: true), .copy)
+        await order(.removeCue(Self.wait(3)))
+        await assertEventually { self.wc.cueList.node(Self.wait(3)) == nil }
+        sent = edits
+        XCTAssertEqual(try hover(drag, Self.wait(2), 0.9), [], "the cue is gone")
+        XCTAssertFalse(letGo(drag))
+
+        drag = try pickUp([Self.wait(1)], option: true)
+        XCTAssertEqual(try hover(drag, Self.wait(2), 0.9, entering: true), .copy)
+        for on in [true, false] {
+            wc.setShowMode(on)
+            await assertEventually { self.store.showMode == on && self.wc.cueList.isEditLocked == on }
+            XCTAssertEqual(try hover(drag, Self.wait(2), 0.9), [], "Show Mode came on")
+        }
+        XCTAssertFalse(letGo(drag))
+        wc.setShowMode(true)
+        await assertEventually { self.wc.cueList.isEditLocked }
+        let node = try XCTUnwrap(wc.cueList.node(Self.wait(1)))
+        XCTAssertNil(wc.cueList.outlineView(wc.cueList.outlineView, pasteboardWriterForItem: node), "none starts")
+        wc.setShowMode(false)
+        await assertEventually { !self.wc.cueList.isEditLocked }
+        await sync()
+        XCTAssertEqual(rowNames, Array(before.dropLast()))
+        XCTAssertEqual(edits, sent, "no edit was sent")
+
+        let tile = Self.wait(300)
+        await order(.addCart(id: Self.spots, name: "Spots", index: 1, grid: CartGrid(rows: 4, columns: 4)))
+        try await put(.wait, "Tile", as: tile, in: Self.spots, at: 0, tile: 1)
+        await show(Self.spots)
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let grid = wc.cueList.cartGrid
+        let empty = try XCTUnwrap(grid.tile(at: CartPosition(row: 2, column: 2)))
+        let item = NSPasteboardItem()
+        item.setString(tile.raw, forType: CueListViewController.dragType)
+        drag = ToolbarDrag(item, from: grid)
+        drag.draggingLocation = empty.convert(NSPoint(x: empty.bounds.midX, y: empty.bounds.midY), to: nil)
+        sent = edits
+        hold(drag, option: true)
+        XCTAssertEqual(grid.draggingUpdated(drag), [])
+        XCTAssertFalse(grid.performDragOperation(drag))
+        await sync()
+        XCTAssertEqual(edits, sent)
+        hold(drag, option: false)
+        XCTAssertEqual(grid.draggingUpdated(drag), .move, "without the key it is moved")
+    }
+
+    /// Too much for one message is refused with the reason, and the connection stays.
+    func testCopiesTooLargeForOneMessageAreRefusedAndSaySo() async throws {
+        try await waits(2)
+        let notes = String(repeating: "n", count: 60_000)
+        let ids = (0..<20).map { Self.wait(400 + $0) }
+        for (n, id) in ids.enumerated() {
+            try await put(.wait, "Long \(n)", as: id, in: list, at: 2 + n)
+            await order(.setProperty(id, .notes(notes)))
+        }
+        await assertEventually { self.wc.cueList.roots.count == 22 }
+        var said: [String] = []
+        wc.editor.notify = { said.append($0) }
+        let sent = edits
+        try optionDrag(ids, Self.wait(1), 0.9)
+        await assertEventually { said == [loc("edit.error.tooMuchToCopy")] }
+        XCTAssertEqual(edits, sent)
+        XCTAssertEqual(wc.cueList.roots.count, 22)
+    }
 }
 
 /// What the cue list draws, on the real engine: the status, cue-type and Duration cells are rendered
@@ -9161,7 +9497,10 @@ final class CueListColumnLayoutTests: XCTestCase {
 final class ToolbarDrag: NSObject, @MainActor NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     let draggingSource: Any?
-    let draggingLocation: NSPoint
+    var draggingLocation: NSPoint
+    var draggingDestinationWindow: NSWindow?
+    /// What the source allows, less what the keys held take away.
+    var draggingSourceOperationMask: NSDragOperation = .copy
     init(_ item: NSPasteboardItem, from source: Any? = nil, at location: NSPoint = .zero) {
         draggingSource = source
         draggingLocation = location
@@ -9176,8 +9515,6 @@ final class ToolbarDrag: NSObject, @MainActor NSDraggingInfo {
         draggingPasteboard.clearContents()
         draggingPasteboard.writeObjects(files.map { $0 as NSURL })
     }
-    var draggingDestinationWindow: NSWindow? { nil }
-    var draggingSourceOperationMask: NSDragOperation { .copy }
     var draggedImageLocation: NSPoint { .zero }
     var draggedImage: NSImage? { nil }
     var draggingSequenceNumber: Int { 1 }

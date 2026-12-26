@@ -232,6 +232,8 @@ fn draw_tile(
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
+        // A tile is moved, never copied.
+        && !carry::copies(ui.ctx())
         || matches!(view.win.new_drag, Some(Cargo::Kind(_))))
         && cue.is_none()
         && editable

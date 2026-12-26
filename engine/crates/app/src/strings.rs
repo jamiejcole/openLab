@@ -587,6 +587,7 @@ pub const NO_TARGET_TYPE: &str =
     "Only Fade and Reset cues can act on a patch, and only where the workspace has one.";
 pub const SAVED: &str = "Saved.";
 pub const NOTHING_TO_PASTE: &str = "The clipboard holds no cues.";
+pub const TOO_MUCH_TO_COPY: &str = "That is too much to copy at once. Copy fewer cues at a time.";
 
 pub fn copied(copied: u64, failed: u64) -> String {
     let files = |n: u64| {

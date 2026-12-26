@@ -1095,6 +1095,27 @@ final class RemoteShowTests: XCTestCase {
         await assertEventually { side.lists.first?.id == second }
     }
 
+    /// C5: a cue of another computer's show dragged with Option held: with View only it is not picked up, with Edit its
+    /// copy is in both.
+    func testARemoteShowsCueIsCopiedByADragOnlyWithEdit() async throws {
+        let (host, remote) = try await joined()
+        let cueList = remote.cueList
+        let node = try XCTUnwrap(cueList.node(intro))
+        XCTAssertNil(cueList.outlineView(cueList.outlineView, pasteboardWriterForItem: node))
+        XCTAssertNil(cueList.cueDrop([node], item: nil, index: 0, inTargetColumn: false, copying: true))
+        try await give(host, edit: true, control: false, seenBy: remote)
+        await assertEventually { !cueList.isEditLocked }
+        let item = cueList.outlineView(cueList.outlineView, pasteboardWriterForItem: node) as? NSPasteboardItem
+        cueList.dragged = [node]
+        let drag = ToolbarDrag(try XCTUnwrap(item), from: cueList.outlineView)
+        let before = host.cueList.roots.count
+        XCTAssertTrue(cueList.outlineView(cueList.outlineView, acceptDrop: drag, item: nil, childIndex: before))
+        await assertEventually("the copy in both") {
+            host.cueList.roots.count == before + 1 && cueList.roots.count == before + 1
+        }
+        XCTAssertEqual(host.cueList.roots.last?.cue.name, name(intro, host))
+    }
+
     func testWithControlSpaceStartsTheCueOnTheHostAndEscapeStopsIt() async throws {
         let (host, remote) = try await joined(control: true)
         XCTAssertTrue(remote.masthead.goButton.isEnabled)

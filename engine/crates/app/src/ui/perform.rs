@@ -4,7 +4,7 @@
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
-use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Target};
+use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Position, Target};
 
 use super::actions::{self, Action};
 use super::files::Wanted;
@@ -181,6 +181,10 @@ impl App {
                         self.add_at(key, kind, at, tile);
                     }
                 }
+                Do::CopyAtIn(id, cues, at) => {
+                    self.in_list_window(ctx, key, id, |app, _, key| app.copy_at(key, &cues, at));
+                }
+                Do::CopyAt(cues, at) => self.copy_at(key, &cues, at),
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.dismiss_alarm(),
             }
@@ -804,13 +808,31 @@ impl App {
             cues::paste(&doc.store, window.list, &selected, text, window.chosen_tile)
         });
         match made {
-            Some((command, at, count)) => {
-                let call = self.client.edit_call(key, command);
-                if let Some(window) = self.window_mut(key) {
-                    window.awaited.paste(call, at, count);
-                }
-            }
+            Some(paste) => self.send_paste(key, paste),
             None => self.say(key, strings::NOTHING_TO_PASTE),
+        }
+    }
+
+    /// Sends a paste, whose cues are selected in the window once they are there.
+    fn send_paste(&mut self, key: DocKey, (command, at, count): (Command, Position, usize)) {
+        if cues::is_too_long(&command) {
+            self.say(key, strings::TOO_MUCH_TO_COPY);
+            return;
+        }
+        let call = self.client.edit_call(key, command);
+        if let Some(window) = self.window_mut(key) {
+            window.awaited.paste(call, at, count);
+        }
+    }
+
+    /// Copies of dragged cues, where they were let go. The clipboard is left as it is.
+    fn copy_at(&mut self, key: DocKey, dragged: &[CueId], at: Position) {
+        if self.locked(key) {
+            return;
+        }
+        let made = self.with(key, |doc, _| cues::copies(&doc.store, dragged, at));
+        if let Some(paste) = made {
+            self.send_paste(key, paste);
         }
     }
 

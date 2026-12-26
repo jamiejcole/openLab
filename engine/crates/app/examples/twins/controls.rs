@@ -424,8 +424,18 @@ impl Run<'_> {
                 };
                 let x = step["to"][0].as_f64().unwrap_or(0.5) as f32;
                 let y = step["to"][1].as_f64().unwrap_or(0.5) as f32;
-                (self.s).drag(from.center(), to.min + to.size() * vec2(x, y));
-                self.s.settle();
+                let copies = step["modifiers"][0] == "option";
+                let keys = if copies {
+                    Modifiers::ALT
+                } else {
+                    Modifiers::NONE
+                };
+                let to = to.min + to.size() * vec2(x, y);
+                self.s.carry(from.center(), to, keys);
+                if let Some(name) = step["held"].as_str() {
+                    self.shot(name);
+                }
+                self.s.let_go(to, keys);
                 self.note(format!("drag row {} on {}", step["row"], step["to_row"]));
                 return true;
             }

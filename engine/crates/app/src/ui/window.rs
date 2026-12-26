@@ -65,6 +65,10 @@ pub enum Do {
         Option<openlab_core::Position>,
         Option<CartPosition>,
     ),
+    /// Cues dragged with Alt held were let go in the list: copies of them are made there.
+    CopyAt(Vec<CueId>, openlab_core::Position),
+    /// As [`Do::CopyAt`], in the list window of this id.
+    CopyAtIn(u64, Vec<CueId>, openlab_core::Position),
     /// Files were dropped on the window.
     Files(Vec<std::path::PathBuf>),
     /// As [`Do::Files`], on the list window of this id.
