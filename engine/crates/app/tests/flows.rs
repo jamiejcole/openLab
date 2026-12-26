@@ -9874,6 +9874,28 @@ fn a_press_in_the_field_and_the_right_button_keep_the_typing() {
     assert_eq!(number_of(&s, 0, 0, "threshold"), -30.0);
 }
 
+/// The hint in the empty notes beside GO says that notes can be typed there: none in Show Mode
+/// nor with no cue standing by, as on the Mac.
+#[test]
+fn the_notes_beside_go_have_a_hint_only_where_they_can_be_typed() {
+    let mut s = Screen::workspace();
+    let hinted = |s: &Screen| {
+        let go = s.at("GO");
+        let beside = |r: &eframe::egui::Rect| r.left() > go.right() && r.bottom() < go.bottom();
+        let mut drawn = s.drawn().into_iter();
+        drawn.any(|(text, rect)| text == "Notes" && beside(&rect))
+    };
+    assert!(!hinted(&s), "no cue stands by");
+    s.add_waits(&[30.0]);
+    assert!(hinted(&s));
+    s.click(strings::action(Action::ShowMode));
+    s.settle();
+    assert!(!hinted(&s), "Show Mode");
+    s.click(strings::action(Action::EditMode));
+    s.settle();
+    assert!(hinted(&s));
+}
+
 /// Long notes are scrolled by their bar with the caret still in them, as a Mac text view's.
 #[test]
 fn the_scroll_bar_of_notes_typed_in_keeps_the_typing() {
