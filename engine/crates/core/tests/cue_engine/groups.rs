@@ -2969,3 +2969,38 @@ fn a_marked_cue_started_broken_says_so_until_that_run_ends_and_then_shows_its_ma
     assert_eq!(rig.state(10), CueState::Idle);
     assert!(!rig.engine.has_broken_descendant(id(1)));
 }
+
+#[test]
+fn a_failure_of_a_marked_cue_at_rest_is_told_and_so_is_its_reset() {
+    let child = timed(sound(10), 0.0, 0.0, AF);
+    let mut rig = Rig::checked(vec![grp(1, TIMELINE, vec![child, wait(11, 5.0)])]);
+    rig.go(0);
+    let run = rig.run(10);
+    // It ends on its known length, its voice not reported over.
+    rig.at(
+        10,
+        Input::ActionLength {
+            cue: id(10),
+            run,
+            frames: 500,
+        },
+    );
+    rig.tick(500);
+    assert_eq!(rig.state(10), CueState::Broken);
+    assert!(!rig.engine.cannot_play(id(10)));
+    // Its file failed as its time ran out: the reason comes with the state, which is the same.
+    let failed = rig.at(
+        600,
+        Input::ActionFailed {
+            cue: id(10),
+            run,
+            reason: BrokenReason::StreamFailed,
+        },
+    );
+    assert_eq!(changes(&failed, 10), vec![(CueState::Broken, 600)]);
+    assert!(rig.engine.cannot_play(id(10)));
+    let reset = rig.at(700, Input::Reset { cue: id(10) });
+    assert_eq!(changes(&reset, 10), vec![(CueState::Broken, 700)]);
+    assert!(!rig.engine.cannot_play(id(10)));
+    assert!(changes(&rig.at(800, Input::ResetAll), 10).is_empty());
+}

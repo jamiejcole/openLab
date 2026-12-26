@@ -1714,6 +1714,8 @@ struct Run {
     panic_horizon: SampleTime,
     /// The state of every cue as the reported changes tell it.
     reported: BTreeMap<CueId, CueState>,
+    /// Those of them reported broken for a failure of their run.
+    failed: BTreeSet<CueId>,
     seen: BTreeSet<CueId>,
     /// The latest sample a command was sent for, per voice (run id), across calls.
     last_at: BTreeMap<RunId, SampleTime>,
@@ -1809,6 +1811,7 @@ impl Run {
             watch: None,
             panic_horizon: 0,
             reported: BTreeMap::new(),
+            failed: BTreeSet::new(),
             seen,
             last_at: BTreeMap::new(),
             starts_at: (0, 0, 0),
@@ -1958,6 +1961,7 @@ impl Run {
         let (mut arm, mut list_arm) = (Vec::new(), Vec::new());
         let ph_before = self.ph;
         let mut moves = 0usize;
+        let failed_before = self.failed.clone();
         // Groups reported active in this call.
         let mut active_now: BTreeSet<CueId> = BTreeSet::new();
         // Cues active when the call began: the engine follows an edit before it carries out the
@@ -2015,11 +2019,20 @@ impl Run {
                 }
                 Action::StateChanged { cue, state, at } => {
                     let previous = self.reported.get(cue).copied().unwrap_or(CueState::Idle);
-                    prop_assert_ne!(
-                        previous,
-                        *state,
-                        "repeated report of {} ({:?})",
+                    let failed =
+                        *state == CueState::Broken && self.engine.broken_reason(*cue).is_some();
+                    if failed {
+                        self.failed.insert(*cue);
+                    } else {
+                        self.failed.remove(cue);
+                    }
+                    // Broken again only as its reason comes or goes in this call.
+                    let was_failed = failed_before.contains(cue);
+                    prop_assert!(
+                        previous != *state || failed != was_failed,
+                        "repeated report of {} as {:?} ({:?})",
                         cue,
+                        state,
                         self.input
                     );
                     if *state == CueState::PreWaiting && previous != CueState::Paused {
@@ -2783,6 +2796,13 @@ impl Run {
                 self.engine.state(*id),
                 reported,
                 "cue {} ({:?})",
+                id,
+                self.input
+            );
+            prop_assert_eq!(
+                reported == CueState::Broken && self.engine.broken_reason(*id).is_some(),
+                self.failed.contains(id),
+                "the failure of cue {} ({:?})",
                 id,
                 self.input
             );
