@@ -6,12 +6,13 @@
 //! Windows'. Both talk to the system and may wait on it: neither is for a thread that draws,
 //! runs the show or renders audio. [`time_awake`], the one other thing the engine asks of
 //! Windows alone, never waits, and nor does [`steady_ms`], a clock the app and the engine share on
-//! every system. The two other things of the system the programs share are here as well:
-//! [`leave_power_throttling`], and the keys held in Show Mode ([`key_hold`]).
+//! every system. The other things of the system the programs share are here as well:
+//! [`leave_power_throttling`], the keys held in Show Mode ([`key_hold`]) and the desktops' pictures ([`desktop`]).
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
 
+pub mod desktop;
 pub mod key_hold;
 #[cfg(windows)]
 mod win32;

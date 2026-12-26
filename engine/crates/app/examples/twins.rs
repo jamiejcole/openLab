@@ -135,6 +135,7 @@ impl<'a> Run<'a> {
             std::fs::write(file, settings.to_string()).unwrap();
         }
         let mut s = Screen::starting(launch, look, dir);
+        common::Desktops::stand_in(&mut s);
         let mut log = String::new();
         match plan["show"].as_str().unwrap_or("new") {
             "new" => {
@@ -182,6 +183,7 @@ impl<'a> Run<'a> {
                 "click",
                 "focus",
                 "tool",
+                "menu_bar",
                 "type",
                 "list",
                 "row_menu",
@@ -270,6 +272,20 @@ impl<'a> Run<'a> {
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
             "tool" if value == "find" => self.act(Action::Find),
             "tool" if value == "always_audition" => self.act(Action::AlwaysAudition),
+            "tool" if value == "black_out_desktops" => {
+                // A menu still open from the step before is closed by its title.
+                if self.s.shows(strings::menu::BLACK_OUT_DESKTOPS) {
+                    self.s.click(strings::menu::TOOLS);
+                }
+                self.menu(strings::menu::TOOLS, strings::menu::BLACK_OUT_DESKTOPS);
+                self.s.until("the desktops are black", |s| {
+                    s.h.state().desktop.can_restore()
+                });
+            }
+            "menu_bar" => {
+                self.s.click(value.as_str().unwrap_or(""));
+                self.note(format!("menu bar {value}"));
+            }
             "type" if value == "find-field" => {
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
                 self.s.settle();

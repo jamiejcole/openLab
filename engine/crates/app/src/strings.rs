@@ -17,6 +17,7 @@ use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
 pub mod collab;
+pub mod desktop;
 pub mod effects;
 pub mod menu;
 pub mod problems;
@@ -431,6 +432,8 @@ pub fn action(action: Action) -> &'static str {
         Action::AuditionGo => "Audition GO",
         Action::AuditionPreview => "Audition Preview",
         Action::AlwaysAudition => menu::ALWAYS_AUDITION,
+        Action::BlackOutDesktops => menu::BLACK_OUT_DESKTOPS,
+        Action::RestoreDesktops => menu::RESTORE_DESKTOPS,
         Action::FollowSelection => collab::FOLLOW,
         Action::LoadToTime => "Load to Time...",
         Action::Renumber => "Renumber Selected...",

@@ -6,6 +6,8 @@ format may change between releases, and openLab is not yet meant for production 
 
 ## Unreleased
 
+- Tools > Turn Desktops Black: the desktop of every display black behind the video, and Put Desktop Pictures Back
+  to have what was there before, also after a restart.
 - VoiceOver and Narrator read the cue list, carts and transport buttons: a row says its cue, state, target and times,
   GO names the cue it fires, and a cue that breaks, Show Mode and a lost engine are told once each.
 - Cue lists and carts can be put in another order: drag one up or down in the sidebar.

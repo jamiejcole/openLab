@@ -335,6 +335,15 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         always,
         bound,
     );
+    ui.add(egui::Separator::default().spacing(9.0));
+    // This computer's desktops, whatever show is in front: in Show Mode and with no engine too.
+    let (black, back) = items.view.desktops;
+    for (action, on) in [
+        (Action::BlackOutDesktops, black),
+        (Action::RestoreDesktops, back),
+    ] {
+        items.item(ui, action, strings::action(action), on);
+    }
 }
 
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {

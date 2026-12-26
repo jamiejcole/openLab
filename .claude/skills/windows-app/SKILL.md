@@ -410,6 +410,14 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 - A refusal (the hook, or the throttling) is one notice in each window's footer and log, once per run; Show Mode comes on all the same. The system drops a hook that answers too slowly without saying so: that cannot be seen.
 - Neither is proven by a test on this side: check by hand on Windows that each key does nothing in Show Mode, works again in Edit Mode, with the tick off, over another program and after the app is ended in Task Manager.
 
+## The desktops behind the stages (`ui/desktop.rs`; the system is `openlab_adapters::desktop`)
+- Tools > Turn Desktops Black and Put Desktop Pictures Back, as the Mac's: this computer's desktops, whatever show is in front, in Show Mode too, with no engine, undo step or dialog. `App::desktop` has no system until `main` gives it one, so in tests, shots and the self-check the items are off or on a stand-in (`common::Desktops`). **No test changes the real desktop.**
+- Windows has one switch for all displays' pictures and one colour under them, and keeps the pictures or slide show itself. So one note serves all: whether pictures were on, and the colour (`openLab/desktop-before-black.json`, synced to the disk before anything is changed). Black is pictures off and the colour black.
+- Black already: the first note stays. Pictures on again over our black (a display plugged in): the noted colour stays the first one. Another colour chosen by hand: putting back changes nothing and forgets the note.
+- Putting back turns the pictures on, then the colour. While a display's picture file is gone the colour stays black, the note stays and the footer names the display (the stage host's name for it, else its number).
+- Each change is a thread's, one at a time; after 10 seconds without an answer the footer says so.
+- The Win32 calls are only compiled here. Check by hand on Windows: one picture, one for each display, a slide show, a plain colour, Spotlight, a picture whose file is gone (Windows may show its own copy).
+
 ## Looking at it and testing it
 - `make app-shots OUT=<folder>` draws the window in both appearances at two sizes to PNGs, with no screen (`examples/shots.rs`), then each settings page and tool window. Read them after any change to what is drawn. `cargo run -p openlab-app --example shots -- <folder> settings` draws only the settings ones.
 - Beside the Mac: `--example twins -- <scenario.json> <folder> [scale]` runs a Mac scenario (`mac/scenarios`) on this app and names its shots as `make ui-shots` does, in a window never under `MIN_SIZE` (see below); `--example controls -- <folder>` draws every control and state as `mac/scripts/appkit-twins.swift` draws AppKit's; `mac/scripts/compare-twins.swift` lays two such folders side by side with a difference score.

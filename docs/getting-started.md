@@ -77,6 +77,10 @@ inspector are hidden, and GO, the standing-by cue and its notes are drawn large 
 as a line in the footer and in the log instead of as dialogs that could cover GO. **View > Enter Edit Mode** goes
 back.
 
+With a projector or a second display, **Tools > Turn Desktops Black** makes the desktop of every display black, so
+that nothing shows behind the pictures, after a panic either. It stays black, also after you quit, until **Tools >
+Put Desktop Pictures Back**.
+
 ## Show-day checklist
 
 1. **Window > Workspace Status**, Warnings page: lists broken cues and engine warnings as they happen. It should say there are no warnings.

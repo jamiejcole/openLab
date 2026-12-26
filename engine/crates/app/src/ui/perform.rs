@@ -781,7 +781,7 @@ impl App {
     }
 
     /// A line in the footer of a workspace's window, or of the first with none.
-    fn say_to(&mut self, key: Option<DocKey>, text: &str) {
+    pub(super) fn say_to(&mut self, key: Option<DocKey>, text: &str) {
         let first = self.windows.first().map(|w| w.key);
         if let Some(key) = key.or(first) {
             self.say(key, text);
@@ -1249,6 +1249,7 @@ impl App {
                 recent: &[],
                 copied: self.copied,
                 connect: false,
+                desktops: (false, false),
                 now: 0.0,
             };
             inspector::commit_now(&mut view);
@@ -1283,6 +1284,8 @@ impl App {
             }
             Action::CrashReports => return self.show_crash_reports(key),
             Action::Licences => return self.show_licences(key),
+            Action::BlackOutDesktops => return self.change_desktops(true),
+            Action::RestoreDesktops => return self.change_desktops(false),
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
@@ -1462,6 +1465,7 @@ impl App {
                         recent: &[],
                         copied: self.copied,
                         connect: false,
+                        desktops: (false, false),
                         now: 0.0,
                     };
                     super::show_tools::start_copy(&mut view);

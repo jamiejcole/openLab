@@ -2794,6 +2794,11 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::JUMP_TO_TARGETS,
                 m::FIND_MISSING,
                 m::LIVE_FADE_PREVIEW,
+                strings::action(openlab_app::ui::actions::Action::AuditionGo),
+                strings::action(openlab_app::ui::actions::Action::AuditionPreview),
+                m::ALWAYS_AUDITION,
+                m::BLACK_OUT_DESKTOPS,
+                m::RESTORE_DESKTOPS,
             ],
         ),
         (
@@ -14020,4 +14025,183 @@ fn a_continue_in_a_timeline_group_is_marked_and_the_group_plays() {
     s.until("no mark", |s| s.store().problems(id).is_empty());
     s.settle();
     assert!(!marked(&s, child) && !marked(&s, &group));
+}
+
+// The desktops behind the stages, on a stand-in for the computer's.
+
+/// Tools > `item`, and the change carried out.
+fn change_desktops(s: &mut Screen, item: &str) {
+    s.menu(strings::menu::TOOLS, item);
+    s.until("the desktops changed", |s| {
+        s.h.state().desktop.can_black_out()
+    });
+}
+
+fn restore_is_on(s: &mut Screen) -> bool {
+    let item = strings::menu::RESTORE_DESKTOPS;
+    menu_items(s, strings::menu::TOOLS, &[item])[0].1
+}
+
+const BLACK_OUT: &str = strings::menu::BLACK_OUT_DESKTOPS;
+const RESTORE: &str = strings::menu::RESTORE_DESKTOPS;
+const BLACK: (bool, u32) = (false, 0);
+
+#[test]
+fn black_out_and_restore() {
+    let mut s = Screen::workspace();
+    // With no system given the items are off: no test reaches the computer's own desktop.
+    let off = menu_items(&mut s, strings::menu::TOOLS, &[BLACK_OUT, RESTORE]);
+    assert!(off.iter().all(|(_, on)| !on));
+    let desktops = common::Desktops::stand_in(&mut s);
+    assert!(!restore_is_on(&mut s), "nothing noted");
+    let before = s.store().document.clone();
+
+    change_desktops(&mut s, BLACK_OUT);
+    assert_eq!(desktops.shown(), BLACK);
+    assert!(
+        desktops.noted.lock().unwrap().is_some(),
+        "noted on the disk before anything was changed"
+    );
+    assert!(restore_is_on(&mut s));
+    change_desktops(&mut s, RESTORE);
+    assert_eq!(desktops.shown(), (true, common::TEAL));
+    assert!(!restore_is_on(&mut s));
+    assert!(!desktops.file.exists());
+    let after = s.store().document.clone();
+    assert_eq!(
+        (after.dirty, after.undo_name),
+        (before.dirty, before.undo_name)
+    );
+    assert_eq!(s.h.state().client.docs()[0].notices.len(), 0);
+}
+
+#[test]
+fn twice_and_after_a_restart() {
+    let mut s = Screen::workspace();
+    let desktops = common::Desktops::stand_in(&mut s);
+    change_desktops(&mut s, BLACK_OUT);
+    change_desktops(&mut s, BLACK_OUT);
+    // A display plugged in has the pictures on again.
+    {
+        let mut state = desktops.state.lock().unwrap();
+        state.displays.push(openlab_adapters::desktop::Display {
+            id: "V3".into(),
+            lost: false,
+        });
+        state.pictures = true;
+    }
+    change_desktops(&mut s, BLACK_OUT);
+    assert_eq!(desktops.shown(), BLACK);
+
+    desktops.start(&mut s);
+    assert!(restore_is_on(&mut s), "noted by the app that ended");
+    change_desktops(&mut s, RESTORE);
+    assert_eq!(
+        desktops.shown(),
+        (true, common::TEAL),
+        "the first ones, not black"
+    );
+
+    // A damaged note, one that is none and one far too long: nothing to put back, and no crash.
+    let long = format!("{}{}", r#"{"pictures":true,"colour":1}"#, " ".repeat(9000));
+    for bad in ["{", "[]", r#"{"pictures":true,"colour":4294967295}"#, &long] {
+        std::fs::write(&desktops.file, bad).unwrap();
+        desktops.start(&mut s);
+        assert_eq!(s.h.state().desktop.note(), None, "{bad:.40}");
+    }
+}
+
+#[test]
+fn nothing_shows_after_a_panic() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movie = s.dir.path().join("clip.mov");
+    if let Err(why) = common::make_movie(&host, &movie, "h264", 100, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    if !common::stage_required() && common::decodes_reliably(&host, &movie) != Ok(true) {
+        return common::skip("the movie decodes in a virtual machine's hardware");
+    }
+    s.drop_files(&[movie]);
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    let id = s.window().rows.all()[0].cue;
+    let desktops = common::Desktops::stand_in(&mut s);
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    assert!(s.h.state().client.docs()[0].show_mode());
+    s.click("GO");
+    s.advance(1.0);
+    assert!(display_frame(&mut s).is_some());
+    change_desktops(&mut s, BLACK_OUT);
+    assert_eq!(s.store().state(id).state, WireCueState::Running);
+
+    s.key(NONE, Key::Escape);
+    s.advance(6.0);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+    assert_eq!(display_frame(&mut s), None);
+    assert_eq!(desktops.shown(), BLACK, "what is left is black");
+    assert!(s.h.state().question().is_none());
+
+    s.click_at(s.row("1 \u{b7} clip.mov").center(), NONE);
+    s.click("GO");
+    s.advance(1.0);
+    assert!(
+        display_frame(&mut s).is_some(),
+        "the next one plays as ever"
+    );
+}
+
+#[test]
+fn what_cannot_be_put_back_is_said() {
+    let mut s = Screen::workspace();
+    let desktops = common::Desktops::stand_in(&mut s);
+    let last = |s: &Screen| s.h.state().client.docs()[0].notices.back().cloned();
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    change_desktops(&mut s, BLACK_OUT);
+    // One display given a picture by hand, which shows the pictures again, and the other's file gone.
+    {
+        let mut state = desktops.state.lock().unwrap();
+        state.pictures = true;
+        state.displays[1].lost = true;
+    }
+    change_desktops(&mut s, RESTORE);
+    assert_eq!(desktops.shown(), (true, 0), "what has no picture is black");
+    let said = strings::desktop::lost(&[strings::desktop::numbered(1)]);
+    assert_eq!(last(&s), Some(said.clone()));
+    assert!(s.shows(&said), "in the footer");
+    assert!(s.h.state().question().is_none(), "nothing asked");
+    desktops.state.lock().unwrap().displays[1].lost = false;
+    change_desktops(&mut s, RESTORE);
+    assert_eq!(desktops.shown(), (true, common::TEAL));
+
+    // Refused half way: said, and what was changed can be put back.
+    *desktops.refuses.lock().unwrap() = (false, true);
+    change_desktops(&mut s, BLACK_OUT);
+    assert_eq!(last(&s).as_deref(), Some(strings::desktop::NOT_BLACK));
+    *desktops.refuses.lock().unwrap() = (false, false);
+    change_desktops(&mut s, RESTORE);
+    assert_eq!(desktops.shown(), (true, common::TEAL));
+    *desktops.refuses.lock().unwrap() = (true, false);
+    change_desktops(&mut s, BLACK_OUT);
+    assert!(!restore_is_on(&mut s), "nothing was changed");
+
+    // Another colour chosen by hand stays.
+    *desktops.refuses.lock().unwrap() = (false, false);
+    change_desktops(&mut s, BLACK_OUT);
+    desktops.state.lock().unwrap().colour = 7;
+    change_desktops(&mut s, RESTORE);
+    assert_eq!(desktops.shown(), (false, 7));
+
+    // A system that does not answer holds nothing up: GO is taken, and the footer says it once.
+    let hung = desktops.hung.lock().unwrap();
+    s.menu(strings::menu::TOOLS, BLACK_OUT);
+    s.pass(11);
+    s.until("it is said", |s| {
+        last(s).as_deref() == Some(strings::desktop::NO_ANSWER)
+    });
+    assert!(!s.h.state().desktop.can_black_out(), "one at a time");
+    drop(hung);
+    s.until("answered", |s| s.h.state().desktop.can_black_out());
+    assert_eq!(desktops.shown(), BLACK);
 }

@@ -17,6 +17,7 @@ pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
 mod curve;
+pub mod desktop;
 pub mod effect_window;
 pub mod files;
 mod find;
@@ -241,6 +242,8 @@ pub struct App {
     told: stand_back::Told,
     /// What the system is asked for while a show runs.
     pub hold: show_hold::Hold,
+    /// This computer's desktops, black behind the stages or as they were: left alone until `main` gives the system's.
+    pub desktop: desktop::Blackout,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
     /// opening skip an open cue.
     modifiers: egui::Modifiers,
@@ -325,6 +328,7 @@ impl App {
             remote_ended: None,
             told: stand_back::Told::default(),
             hold: show_hold::Hold::default(),
+            desktop: desktop::Blackout::default(),
             modifiers: egui::Modifiers::default(),
         }
     }
@@ -417,6 +421,7 @@ impl App {
             }
         }
         self.take_help_looks();
+        self.follow_desktops(ctx);
         if let Some((dialog, purpose)) = self.dialog.take() {
             match dialog.try_recv() {
                 Ok(Some(path)) => self.chosen(path, purpose),
@@ -1012,6 +1017,7 @@ impl App {
                 recent: self.prefs.recent(),
                 copied: self.copied,
                 connect: !showing,
+                desktops: (self.desktop.can_black_out(), self.desktop.can_restore()),
                 now,
             };
             let status = (self.timecode_status.float_rect).filter(|_| self.timecode_status.open);
