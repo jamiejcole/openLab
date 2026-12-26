@@ -5615,6 +5615,11 @@ fn a_refused_change_is_counted_and_a_failed_read_is_not() {
     let out = send(&mut osc, &show, udp(), T0, &nan);
     assert!(out.inputs.is_empty());
     assert_eq!(osc.stats().writes_refused, 1);
+    // A text longer than a Text cue holds, which only fits a TCP frame.
+    let long = s(&"x".repeat(openlab_core::MAX_TEXT_CUE_BYTES + 1));
+    let out = send(&mut osc, &show, udp(), T0, &msg("/cue/1/text", vec![long]));
+    assert!(out.inputs.is_empty());
+    assert_eq!(osc.stats().writes_refused, 2);
     // What is read only refuses a value too.
     send(
         &mut osc,
@@ -5623,7 +5628,61 @@ fn a_refused_change_is_counted_and_a_failed_read_is_not() {
         T0,
         &msg("/cue/1/type", vec![s("Audio")]),
     );
-    assert_eq!(osc.stats().writes_refused, 2);
+    assert_eq!(osc.stats().writes_refused, 3);
+}
+
+/// A change of a level needs Edit and a read of one View, whether the level is in the address or the arguments.
+/// Each cue a pattern reaches answers for the level asked.
+#[test]
+fn a_level_is_read_with_view_and_set_with_edit_however_it_is_named() {
+    let mut show = Show::open();
+    show.access.no_passcode = OscRights {
+        view: true,
+        edit: false,
+        control: false,
+    };
+    show.props.insert((CUE_1, "level"), json!(-6.0));
+    show.props.insert((CUE_7, "level"), json!(-7.0));
+    let mut osc = quiet_osc();
+    let (row, column) = (OscType::Int(0), OscType::Int(1));
+    for (addr, args) in [
+        ("/cue/1/level/0/1", vec![]),
+        ("/cue/1/level", vec![row.clone(), column.clone()]),
+    ] {
+        let read = send(&mut osc, &show, udp(), T0, &msg(addr, args.clone()));
+        assert_eq!(reply_json(&read.replies[0])["data"], json!(-6.0), "{addr}");
+        let args = [args, vec![OscType::Float(-1.0)]].concat();
+        assert!(was_denied(&send(
+            &mut osc,
+            &show,
+            udp(),
+            T0,
+            &msg(addr, args)
+        )));
+    }
+    let all = send(&mut osc, &show, udp(), T0, &msg("/cue/*/level/0/1", vec![]));
+    let addresses: Vec<_> = all
+        .replies
+        .iter()
+        .map(|r| reply_json(r)["address"].clone())
+        .collect();
+    assert!(addresses.len() > 1);
+    assert!(
+        addresses
+            .iter()
+            .all(|a| a.as_str().unwrap().ends_with("/level/0/1"))
+    );
+    // No number of a row or column, so no address openLab has.
+    for addr in [
+        "/cue/1/level/x/0",
+        "/cue/1/level/0/256",
+        "/cue/1/level/+1/0",
+        "/cue/1/level/0",
+        "/cue/1/level//0",
+    ] {
+        let parsed = parse_address(addr).map(|p| p.address);
+        assert!(!matches!(parsed, Some(Address::Cue { .. })), "{addr}");
+    }
 }
 
 /// A word with words after it is the dictionary's all the way down, so no custom address hides behind it.

@@ -33,8 +33,9 @@ pub use dispatch::{
     Address, CUE_VERBS, CueField, CueRef, DocShow, Here, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
     MAX_KEYS_BYTES, MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, MAX_VALUES, Named,
     OscInput, OscShow, OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES,
-    STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc,
-    is_allowed, is_heavy_query, override_message, parse_address, reply_message, resolve, upper,
+    STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Setting, Target, Verb, WORDS,
+    find_doc, is_allowed, is_heavy_query, override_message, parse_address, reply_message, resolve,
+    upper,
 };
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,

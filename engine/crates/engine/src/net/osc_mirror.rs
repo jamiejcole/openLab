@@ -19,14 +19,14 @@ use openlab_core::protocol::{
     Upsert, WaitProgress, WireCueState, WireWait,
 };
 use openlab_core::{
-    ContinueMode, Cue, CueId, CueKind, CueList, CueListId, FillStyle, MidiMessageType,
-    NetworkFadeType, NetworkNumberType, OscAccess, OscRights, StageId, TargetType, Workspace,
-    WorkspaceId,
+    ContinueMode, Cue, CueId, CueKind, CueList, CueListId, CueProperty, FillStyle, MAX_CHANNELS,
+    MidiMessageType, NetworkFadeType, NetworkNumberType, OscAccess, OscRights, PlayCount, StageId,
+    TargetType, Workspace, WorkspaceId,
 };
 use serde_json::{Map, Value, json};
 
 use crate::osc::writes::{self, is_running};
-use crate::osc::{CueField, OscShow, OverrideSwitch, Target, upper};
+use crate::osc::{CueField, OscShow, OverrideSwitch, Setting, Target, upper};
 
 /// Most cues one change reports on one by one. Past it one `__root__` update ("ask again") is
 /// sent instead, so pasting 500 cues does not become 2000 datagrams for every subscriber.
@@ -172,6 +172,8 @@ pub struct Mirror {
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
     lengths: HashMap<CueId, f64>,
+    /// The length of each cue's file, and how many channels it has, where the engine knows them.
+    files: HashMap<CueId, (Option<f64>, Option<u16>)>,
     /// Cues running or previewing on the audition outputs.
     auditioning: HashSet<CueId>,
     /// The stages whose audition window is open, as the engine last said.
@@ -220,6 +222,11 @@ impl Mirror {
                 .media_durations
                 .iter()
                 .filter_map(|m| Some((m.cue, m.duration?)))
+                .collect(),
+            files: snapshot
+                .media_durations
+                .iter()
+                .map(|m| (m.cue, (m.file, m.channels)))
                 .collect(),
             auditioning: snapshot.auditioning.into_iter().collect(),
             windows: HashSet::new(),
@@ -482,14 +489,16 @@ impl Mirror {
                         push_unique(&mut states, changed);
                     }
                 }
-                RuntimeChange::MediaDuration(media) => match media.duration {
-                    Some(length) => {
-                        self.lengths.insert(media.cue, length);
-                    }
-                    None => {
-                        self.lengths.remove(&media.cue);
-                    }
-                },
+                RuntimeChange::MediaDuration(media) => {
+                    match (media.file, media.channels) {
+                        (None, None) => self.files.remove(&media.cue),
+                        known => self.files.insert(media.cue, known),
+                    };
+                    match media.duration {
+                        Some(length) => self.lengths.insert(media.cue, length),
+                        None => self.lengths.remove(&media.cue),
+                    };
+                }
                 // Only a move is news: the insert says what was there.
                 RuntimeChange::Playhead {
                     list, cue, active, ..
@@ -737,7 +746,59 @@ impl MirrorShow<'_> {
                 _ => return None,
             },
             // Several of these: `cue_properties`.
-            CueField::ValuesForKeys => return None,
+            CueField::ValuesForKeys | CueField::ValuesForKeysWithArguments => return None,
+            CueField::StartTime => match &cue.kind {
+                CueKind::Audio { start_time, .. } => json!(start_time),
+                CueKind::Video { timing, .. } => json!(timing.start_time),
+                _ => return None,
+            },
+            // The end of its file where none is set.
+            CueField::EndTime => {
+                let set = match &cue.kind {
+                    CueKind::Audio { end_time, .. } => *end_time,
+                    CueKind::Video { timing, .. } => timing.end_time,
+                    _ => return None,
+                };
+                json!(set.or_else(|| self.0.files.get(&id)?.0)?)
+            }
+            CueField::PlayCount => json!(match writes::own_loop(&cue.kind)? {
+                PlayCount::Times(n) => n.get(),
+                PlayCount::Endless => 1,
+                PlayCount::Skip => 0,
+            }),
+            CueField::InfiniteLoop => {
+                json!(writes::own_loop(&cue.kind)? == PlayCount::Endless)
+            }
+            CueField::Text => match &cue.kind {
+                CueKind::Text { style, .. } => json!(style.text),
+                _ => return None,
+            },
+            // Named by the message's arguments, which are taken into it before.
+            CueField::Level(None) | CueField::SliderLevel(None) => return None,
+            CueField::Level(Some(place)) => {
+                json!(writes::level(&self.0.workspace, &cue.kind, place)?)
+            }
+            CueField::SliderLevel(Some(output)) => {
+                json!(writes::level(&self.0.workspace, &cue.kind, (0, output))?)
+            }
+            CueField::SliderLevels => {
+                json!(writes::rows(&self.0.workspace, &cue.kind, 0)?.first()?)
+            }
+            CueField::Levels => {
+                let levels = cue.kind.levels()?;
+                let file = self.0.files.get(&id).and_then(|(_, channels)| *channels);
+                let mic = match &cue.kind {
+                    CueKind::Mic { channels, .. } => u32::from(*channels),
+                    _ => 0,
+                };
+                let routed = levels.crosspoints.iter().map(|c| c.input + 1).max();
+                let rows = (levels.input_db.len() as u32)
+                    .max(file.map_or(0, u32::from))
+                    .max(routed.unwrap_or(0))
+                    .max(mic)
+                    .min(MAX_CHANNELS);
+                json!(writes::rows(&self.0.workspace, &cue.kind, rows as usize)?)
+            }
             CueField::Name => json!(cue.name),
             CueField::Number => json!(cue.number.as_deref().unwrap_or("")),
             CueField::Notes => json!(cue.notes),
@@ -823,10 +884,19 @@ impl MirrorShow<'_> {
             ),
             CueField::CueTargetId => json!(cue.kind.target().map_or("none".to_owned(), upper)),
             geometry => {
-                let CueKind::Video { geometry: g, .. } = &cue.kind else {
-                    return None;
+                let g = match &cue.kind {
+                    CueKind::Video { geometry, .. } => geometry,
+                    // It has the rest too, but nothing of them shows on a text.
+                    CueKind::Text { geometry, .. } if writes::takes(cue, field) => geometry,
+                    _ => return None,
                 };
                 match geometry {
+                    CueField::Translation => json!([g.translation.x, g.translation.y]),
+                    CueField::TranslationX => json!(g.translation.x),
+                    CueField::TranslationY => json!(g.translation.y),
+                    CueField::Scale => json!([g.scale.x, g.scale.y]),
+                    CueField::ScaleX => json!(g.scale.x),
+                    CueField::ScaleY => json!(g.scale.y),
                     CueField::Opacity => json!(g.opacity),
                     CueField::Layer => json!(g.layer),
                     CueField::FillStage => json!(g.fill_stage),
@@ -1040,12 +1110,15 @@ impl OscShow for MirrorShow<'_> {
         self.property_of(self.0.workspace.find_cue(id)?, field)
     }
 
-    fn cue_properties(&self, id: CueId, fields: &[CueField]) -> Option<Map<String, Value>> {
+    fn cue_properties(
+        &self,
+        id: CueId,
+        fields: &[(String, CueField)],
+    ) -> Option<Map<String, Value>> {
         // One look through the show for all of them.
         let cue = self.0.workspace.find_cue(id)?;
-        let value = |field: &CueField| {
-            self.property_of(cue, *field)
-                .map(|v| (field.name().to_owned(), v))
+        let value = |(name, field): &(String, CueField)| {
+            self.property_of(cue, *field).map(|v| (name.clone(), v))
         };
         Some(fields.iter().filter_map(value).collect())
     }
@@ -1077,6 +1150,14 @@ impl OscShow for MirrorShow<'_> {
 
     fn new_target(&self, id: CueId, field: CueField, text: &str) -> Option<Option<CueId>> {
         writes::new_target(&self.0.workspace, id, field, text)
+    }
+
+    fn worked_out(&self, id: CueId, field: CueField, to: Setting) -> Option<CueProperty> {
+        writes::worked_out(&self.0.workspace, id, field, to)
+    }
+
+    fn has_folder(&self) -> bool {
+        self.0.document.path.is_some()
     }
 
     fn writable(&self, id: CueId, field: CueField) -> bool {

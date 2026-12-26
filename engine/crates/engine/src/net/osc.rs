@@ -2832,7 +2832,9 @@ impl Actor {
         let id = self.next_id();
         let may_fail = match &input {
             OscInput::Transport(action) => called_off(action, false) == Some(CalledOff::Refused),
-            input => matches!(input, OscInput::Here(_)),
+            // An edit too: only the engine knows some of what is wrong with one (an end before the start, a
+            // number in use).
+            input => matches!(input, OscInput::Here(_) | OscInput::Command(_)),
         };
         let stops = matches!(&input, OscInput::Transport(action) if stops_all(action));
         let judged = stops.then(|| self.judged(peer, doc)).flatten();
