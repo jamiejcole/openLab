@@ -5603,6 +5603,22 @@ fn a_patterns_answers_stop_at_what_one_call_sends() {
     assert_eq!(osc.stats().matches_capped, 1);
 }
 
+/// Words no cue answers to are looked up for every cue a pattern reaches, so they count too: a View
+/// peer's long list of them must not hold up the GO behind it.
+#[test]
+fn words_nobody_knows_count_against_what_one_read_asks_for() {
+    let numbers = (0..1000).map(|n| n.to_string()).collect();
+    let show = Numbered(numbers, OscAccess::default());
+    let mut osc = quiet_osc();
+    let words = json!(vec![""; (MAX_KEYS_BYTES - 1) / 3]).to_string();
+    assert!(words.len() <= MAX_KEYS_BYTES);
+    let ask = msg("/cue/*/valuesForKeys", vec![s(&words)]);
+    let out = osc.handle_datagram(udp(), T0, &bytes(&ask), &show);
+    // 2,730 words a cue, and what one read asks for ends at 16,384.
+    assert_eq!(out.replies.len(), 7);
+    assert_eq!(osc.stats().matches_capped, 1);
+}
+
 /// A change refused for its value is counted for the show log; a read that finds nothing is not.
 #[test]
 fn a_refused_change_is_counted_and_a_failed_read_is_not() {

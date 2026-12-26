@@ -156,10 +156,10 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 
 Not implemented: Fade cues' levels, slices, `/live`, `+` and `-` forms (a Load cue's time has no address, as in QLab: Q354), `/new`, `/save`, other QLab application and workspace queries.
 
-- A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, since the engine refuses a command without a word to the peer.
+- A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, at once; an edit the engine refuses later gets its `error` then (`tell_refused`).
 - A refused change to a cue's property is counted (`writes_refused`) and named in the 10 s problems warning; refused reads are not, as a remote polls words openLab lacks.
 - A verb may have several words (`children/shallow`). Its first is in core's `OSC_DICTIONARY_DEEP_CUE_WORDS`, so no custom address goes on from it; `/cue/1/x/y` stays free.
-- A pattern's read stops at the target where what it wrote passes `MAX_REPLY_BYTES_PER_CALL`, or past `MAX_VALUES` values (counted `matches_capped`): the rest would be built only to be thrown away, and a GO behind it would wait.
+- A pattern's read stops at the target where what it wrote passes `MAX_REPLY_BYTES_PER_CALL`, or past `MAX_VALUES` words asked for, known or not (counted `matches_capped`; the list of words is read once for a message): the rest would be built only to be thrown away, and a GO behind it would wait.
 - The addresses are the `WORDS`, `CUE_VERBS` and `SHAPES` tables in `osc/dispatch.rs` (`parse_rest` answers no longer address outside `SHAPES` but a verb of several words). Each needs its own table row (first cell the address) in `docs/osc.md`, the user reference: test `every_address_osc_answers_is_in_the_user_reference` fails otherwise, and for a shape without rows in its list; a change to that page runs the engine job.
 - Update `docs/osc.md` with any address or user-visible OSC behaviour change.
 

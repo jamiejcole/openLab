@@ -30,7 +30,7 @@ pub const MAX_ADDRESS_PARTS: usize = 8;
 /// Most cues one message may act on or answer for through a pattern (`/cue/*/...`) or
 /// `/cue/active/...`. The rest are left out and counted.
 pub const MAX_MATCHES: usize = 1024;
-/// Most values one `valuesForKeys` answers with, over all the cues its pattern reaches: a read of
+/// Most values one `valuesForKeys` asks for, over all the cues its pattern reaches: a read of
 /// everything of everything must not hold up a GO behind it.
 pub const MAX_VALUES: usize = 16 * 1024;
 
@@ -1353,23 +1353,54 @@ fn is_short(args: &[OscType]) -> bool {
         })
 }
 
-/// The words `field` asks for that a cue may answer to, each once and as it is written; the others are
-/// left out, as QLab does. `None`: `args` is not the JSON it takes.
-fn keys_arg(field: CueField, args: &[OscType]) -> Option<Vec<(String, CueField)>> {
+/// What a `valuesForKeys` asks every cue it reaches for.
+#[derive(Default)]
+struct Keys {
+    /// The words a cue may answer to, each once and as it is written; the others are left out, as
+    /// QLab does. `None`: the argument is not the JSON it takes.
+    fields: Option<Vec<(String, CueField)>>,
+    /// All the words sent, those left out too: what one cue counts for against [`MAX_VALUES`].
+    asked: usize,
+}
+
+/// The words `verb` asks for, none for one that takes no list of words. Read once for a message, not
+/// for each cue it reaches: a View peer's long list for 1024 cues held up a GO behind it for seconds.
+fn keys_arg(verb: Verb, args: &[OscType]) -> Keys {
+    let Verb::Field(field) = verb else {
+        return Keys::default();
+    };
+    if !field.is_values() {
+        return Keys::default();
+    }
+    let Some(keys) = keys_sent(field, args) else {
+        return Keys::default();
+    };
+    let asked = keys.len();
+    Keys {
+        fields: Some(fields_of(keys)),
+        asked,
+    }
+}
+
+/// Each word sent with its own arguments. `None`: not the JSON it takes.
+fn keys_sent(field: CueField, args: &[OscType]) -> Option<Vec<(String, Vec<Value>)>> {
     let [OscType::String(text)] = args else {
         return None;
     };
     if !is_short(args) {
         return None;
     }
-    let keys: Vec<(String, Vec<Value>)> = if field == CueField::ValuesForKeys {
+    Some(if field == CueField::ValuesForKeys {
         let keys: Vec<String> = serde_json::from_str(text).ok()?;
         keys.into_iter().map(|key| (key, Vec::new())).collect()
     } else {
         let keys: std::collections::BTreeMap<String, Vec<Value>> =
             serde_json::from_str(text).ok()?;
         keys.into_iter().collect()
-    };
+    })
+}
+
+fn fields_of(keys: Vec<(String, Vec<Value>)>) -> Vec<(String, CueField)> {
     let mut fields: Vec<(String, CueField)> = Vec::new();
     for (key, args) in keys {
         let parts: Vec<&str> = key.split('/').collect();
@@ -1386,7 +1417,7 @@ fn keys_arg(field: CueField, args: &[OscType]) -> Option<Vec<(String, CueField)>
             fields.push((key, field));
         }
     }
-    Some(fields)
+    fields
 }
 
 /// About how long `value` is as text.
@@ -1812,6 +1843,7 @@ fn cue_message(
     // Replies about a cue found by pattern or as "the playhead" name that cue, as QLab's do.
     let rewrite = !matches!(cue, CueRef::Number(_) | CueRef::Id(_));
     let (mut written, mut values) = (0, 0);
+    let keys = keys_arg(verb, args);
     for target in targets {
         // Past what one call sends, a further answer would be built only to be thrown away.
         if written > super::MAX_REPLY_BYTES_PER_CALL || values > MAX_VALUES {
@@ -1821,14 +1853,14 @@ fn cue_message(
         let before = out.replies.len();
         let sent = out.inputs.len();
         match target {
-            Target::Cue(id) => cue_verb(show, id, verb, args, &mut out),
+            Target::Cue(id) => cue_verb(show, id, verb, args, &keys, &mut out),
             Target::List(list) => {
                 // Named by its id or number, a list also starts and answers for its own settings,
                 // and is told when it has nothing to say; one a pattern reached is skipped, so
                 // `/cue/*/start` does not start lists.
                 let named = matches!(cue, CueRef::Id(_) | CueRef::Number(_));
                 if named {
-                    named_list_verb(show, list, verb, args, &mut out);
+                    named_list_verb(show, list, verb, args, &keys, &mut out);
                 }
                 let quiet =
                     |out: &Resolved| out.replies.len() == before && out.inputs.len() == sent;
@@ -1848,9 +1880,10 @@ fn cue_message(
                 }
             }
         }
+        // A word nobody answers to has been looked up all the same.
+        values += keys.asked;
         for data in (out.replies.iter().skip(before)).filter_map(|reply| reply.data.as_ref()) {
             written += text_len(data);
-            values += data.as_object().map_or(1, Map::len);
         }
     }
     out
@@ -1949,6 +1982,7 @@ fn named_list_verb(
     list: CueListId,
     verb: Verb,
     args: &[OscType],
+    keys: &Keys,
     out: &mut Resolved,
 ) {
     match (verb, args) {
@@ -1958,20 +1992,20 @@ fn named_list_verb(
         }
         (Verb::AuditionGo, []) => out.inputs.extend(audition_list(show, list).inputs),
         (Verb::Field(field), _) if field.is_values() => {
-            let Some(fields) = keys_arg(field, args) else {
+            let Some(fields) = &keys.fields else {
                 return out.replies.push(Reply::error());
             };
-            let value = |(name, field): (String, CueField)| {
+            let value = |(name, field): &(String, CueField)| {
                 let mut answer = Resolved::default();
-                let read = Verb::Field(field);
-                named_list_verb(show, list, read, &[], &mut answer);
+                let read = Verb::Field(*field);
+                named_list_verb(show, list, read, &[], &Keys::default(), &mut answer);
                 if answer.replies.is_empty() {
                     list_verb(show, list, read, &[], &mut answer);
                 }
                 let value = answer.replies.pop()?.data?;
-                Some((name, value))
+                Some((name.clone(), value))
             };
-            let values: Map<String, Value> = fields.into_iter().filter_map(value).collect();
+            let values: Map<String, Value> = fields.iter().filter_map(value).collect();
             out.replies.push(Reply::ok(Value::Object(values)));
         }
         (Verb::Field(field), []) => {
@@ -2000,7 +2034,14 @@ fn named_list_verb(
     }
 }
 
-fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &mut Resolved) {
+fn cue_verb(
+    show: &dyn OscShow,
+    cue: CueId,
+    verb: Verb,
+    args: &[OscType],
+    keys: &Keys,
+    out: &mut Resolved,
+) {
     let transport = |out: &mut Resolved, action| {
         out.inputs.push(OscInput::Transport(action));
     };
@@ -2080,7 +2121,7 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
             _ => bad(out),
         },
         Verb::Field(field) if field.is_values() => {
-            match keys_arg(field, args).and_then(|keys| show.cue_properties(cue, &keys)) {
+            match (keys.fields.as_ref()).and_then(|keys| show.cue_properties(cue, keys)) {
                 Some(values) => out.replies.push(Reply::ok(Value::Object(values))),
                 None => bad(out),
             }
@@ -2225,7 +2266,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
     }
     let [arg] = args else { return None };
     // One field of a Video cue's kind; the engine refuses a value out of range too, but
-    // without a word to the peer, so the range is answered here.
+    // later: the range is answered here, at once.
     let kind_field = |key: &str, value: Value| {
         let mut fields = Map::new();
         fields.insert(key.to_owned(), value);
@@ -2258,7 +2299,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
                 }],
             }
         }
-        // Out of range is answered here: the engine would refuse it without a word to the peer.
+        // Out of range is answered here: the engine would refuse it later.
         CueField::PreWait => set(CueProperty::PreWait {
             value: time_arg(arg)?,
         }),
