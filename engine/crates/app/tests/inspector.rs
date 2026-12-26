@@ -5354,6 +5354,32 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     assert!(is_off(Role::Button, strings::CLEAR_TARGET));
     press(&mut s, Role::Button, strings::SHOW_TARGET);
     assert_eq!(s.window().list, EFFECTS);
+
+    // A Fade's pop-ups of what it is aimed at, a patch of it too, are locked there.
+    s.key(CONTROL | Modifiers::SHIFT, Key::OpenBracket);
+    s.until("Edit Mode", |s| !s.h.state().client.docs()[0].show_mode());
+    let patch = s.store().workspace().patches[0].id;
+    let fields = [
+        ("target_type", "patch".into()),
+        ("target_patch", serde_json::json!(patch)),
+    ];
+    s.edit(Command::SetCueProperty {
+        id: fade,
+        property: CueProperty::KindFields {
+            value: fields.map(|(k, v)| (k.to_owned(), v)).into_iter().collect(),
+        },
+    });
+    show_list(&mut s, main);
+    select(&mut s, &[1]);
+    let pop_ups = [strings::TARGET_TYPE, strings::TARGET_PATCH];
+    for name in pop_ups {
+        assert!(enabled(&s, Role::ComboBox, name), "{name}");
+    }
+    s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+    for name in pop_ups {
+        assert!(!enabled(&s, Role::ComboBox, name), "{name}");
+    }
 }
 
 // What the operator does with cues aimed at a list and then sees: Main in the workspace window, and
