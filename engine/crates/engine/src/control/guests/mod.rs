@@ -245,11 +245,12 @@ impl Seat {
     /// It left: the stops of its batches that were called off wait for nothing it sent before them,
     /// as none of that is done any more.
     fn stops_come_first(&mut self) {
-        let (kept, others) = std::mem::take(&mut self.effects)
-            .into_iter()
-            .partition::<VecDeque<_>, _>(|w| w.stops_left);
-        self.effects = others;
-        for stop in kept.into_iter().filter(|w| w.seq >= self.all_stopped) {
+        for mut stop in std::mem::take(&mut self.effects) {
+            // One whose turn never came was not cut to its stops yet.
+            let kept = stop.stops_left || (stop.seq < self.called_off && stop.keep_stops());
+            if !kept || stop.seq < self.all_stopped {
+                continue;
+            }
             // Counted as the stops there are, which are taken off as they are done.
             if let ClientMessage::Transport { action, .. } = &stop.message {
                 let cues = seat::stopped_cues(action);

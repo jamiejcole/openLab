@@ -83,7 +83,7 @@ pub(super) struct Waiting {
 impl Waiting {
     /// Calls off the starts of a batch and leaves its stops and pauses, in its place. `false`: it
     /// has none.
-    fn keep_stops(&mut self) -> bool {
+    pub(super) fn keep_stops(&mut self) -> bool {
         let ClientMessage::Transport { action, .. } = &mut self.message else {
             return false;
         };
