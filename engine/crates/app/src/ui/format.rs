@@ -10,6 +10,7 @@
 
 use std::ops::Range;
 
+use eframe::egui::ecolor::Hsva;
 use eframe::egui::{
     self, Color32, Context, Event, Key, Modifiers, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2,
 };
@@ -466,6 +467,8 @@ impl Panels {
 
 const MARGIN: f32 = 10.0;
 const ROW: f32 = 19.0;
+/// How far the picker's marker stands out of its square.
+const MARKER: f32 = 22.0;
 
 /// The windows of fonts and colours that are open.
 pub fn windows(ctx: &Context, view: &mut View<'_>) {
@@ -500,10 +503,16 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
 fn panel(ui: &mut Ui, view: &mut View<'_>, fonts: bool) {
     let whole = super::status::whole(ui).intersect(ui.clip_rect());
     ui.painter().rect_filled(whole, 0.0, view.look.window);
+    // The window is as large as it was made, whatever is in it.
+    ui.allocate_rect(ui.max_rect(), Sense::hover());
     let locked = view.doc.edit_locked();
     let style = view.win.inspector.format_style(ui.ctx()).cloned();
     let style = style.filter(|_| !locked);
-    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(whole.shrink(MARGIN)));
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(whole.shrink(if fonts {
+        MARGIN
+    } else {
+        MARKER
+    })));
     let mut asks = Vec::new();
     inside.add_enabled_ui(style.is_some(), |ui| {
         let style = style.unwrap_or_default();
@@ -713,7 +722,13 @@ fn list<'n>(
 }
 
 fn colours(ui: &mut Ui, view: &mut View<'_>, style: &TextRun, asks: &mut Vec<Ask>) {
+    // The app's ink is a little clear and the picker's colours are not: compared as they are, the
+    // window would give the words a colour as it opens.
     let own = view.look.text;
+    let own = Color32::from(Hsva {
+        a: 1.0,
+        ..Hsva::from(own)
+    });
     let now = (style.colour.as_deref().and_then(parse_text_colour))
         .map_or(own, |[r, g, b]| Color32::from_rgb(r, g, b));
     let held = ui.input(|i| i.pointer.any_down());
@@ -723,7 +738,7 @@ fn colours(ui: &mut Ui, view: &mut View<'_>, style: &TextRun, asks: &mut Vec<Ask
     }
     let mut picked = panels.picked.unwrap_or(now);
     let opaque = egui::color_picker::Alpha::Opaque;
-    ui.spacing_mut().slider_width = ui.available_width() - 20.0;
+    ui.spacing_mut().slider_width = 230.0;
     if egui::color_picker::color_picker_color32(ui, &mut picked, opaque) && picked != now {
         panels.picked = Some(picked);
         asks.push(Ask::Colour(format!(

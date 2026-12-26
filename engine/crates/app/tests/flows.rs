@@ -10324,6 +10324,38 @@ fn the_font_and_colour_windows_style_the_words_selected() {
     assert_eq!((runs[0].start, runs[0].length), (4, 1));
 }
 
+/// Show Colours, then a press in the corner of the picker where red is: the word selected is red
+/// and the others keep their colour. The window alone, opened, colours nothing.
+#[test]
+fn a_colour_picked_in_its_window_colours_the_words_selected() {
+    use strings::format as f;
+    let mut s = Screen::workspace();
+    // As in the app: the picker has a glyph the fonts here lack.
+    s.h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    notes_to_edit(&mut s, "one two", Vec::new());
+    s.key(NONE, Key::End);
+    select_back(&mut s, 3);
+    format(&mut s, f::FONT, f::SHOW_COLOURS);
+    s.settle();
+    s.key(NONE, Key::Enter);
+    let opened = styled_notes(&s, 1).1;
+    assert!(opened.is_empty(), "opening it styles nothing: {opened:?}");
+    notes_to_edit(&mut s, "one two", Vec::new());
+    s.key(NONE, Key::End);
+    select_back(&mut s, 3);
+    let first = s.h.get_by_label("U8").rect();
+    s.click_at(first.left_bottom() + egui::vec2(228.0, 38.0), NONE);
+    s.settle();
+    s.key(NONE, Key::Enter);
+    let (text, runs) = styled_notes(&s, 1);
+    assert_eq!((text.as_str(), runs.len()), ("one two", 1), "{runs:?}");
+    assert_eq!((runs[0].start, runs[0].length), (4, 3));
+    let colour = runs[0].colour.as_deref().expect("a colour");
+    let [r, g, b] = openlab_core::parse_text_colour(colour).expect("one that is read");
+    assert!(r > 200 && g < 40 && b < 40, "{colour}");
+}
+
 /// Notes another program may have written: about as long and in as many styles as they can be, in fonts
 /// that do not exist and sizes from the least to the most, with control characters and words that
 /// run both ways. They are drawn, styled whole and typed in.
