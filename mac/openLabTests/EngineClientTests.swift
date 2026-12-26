@@ -336,6 +336,50 @@ final class EngineClientTests: XCTestCase {
         XCTAssertEqual(rig.client.state, .connected)
     }
 
+    /// Requests sent together run out together. An engine that answered another since is working through them,
+    /// so the connection stays, and with it what the engine has yet to read; one silent as long again goes.
+    func testRequestsThatRunOutTogetherKeepTheConnectionOfAnEngineThatStillAnswers() async throws {
+        let (stub, rig) = try await stubRig()
+        _ = await rig.connect()
+        stub.holdResults = true
+        let ends = Counter()
+        func sendTwo() async {
+            let read = stub.received.count
+            for _ in 0..<2 {
+                rig.client.sendNow(
+                    { .undo(id: $0) },
+                    completion: {
+                        XCTAssertEqual($0, .failure(.timeout))
+                        ends.count += 1
+                    })
+            }
+            await assertEventually { stub.received.count == read + 2 }
+        }
+        await sendTwo()
+        try await stub.roundTrip(rig.client)
+        await assertEventually { await rig.requestScheduler.waitingCount == 3 }
+        await rig.requestScheduler.fire()
+        await assertEventually { ends.count == 2 }
+        // The look for another answer; one comes, so nothing happens when it ends.
+        await assertEventually { await rig.requestScheduler.waitingCount == 1 }
+        try await stub.roundTrip(rig.client)
+        await assertEventually { await rig.requestScheduler.waitingCount == 2 }
+        await rig.requestScheduler.fire()
+        await settle()
+        XCTAssertEqual(rig.client.state, .connected, "a slow engine is not a dead one")
+
+        // The same again, and no answer after it.
+        await sendTwo()
+        try await stub.roundTrip(rig.client)
+        await assertEventually { await rig.requestScheduler.waitingCount == 3 }
+        await rig.requestScheduler.fire()
+        await assertEventually { ends.count == 4 }
+        await assertEventually { await rig.requestScheduler.waitingCount == 1 }
+        XCTAssertEqual(rig.client.state, .connected)
+        await rig.requestScheduler.fire()
+        await assertEventually("an engine that went silent is given up on") { rig.client.state != .connected }
+    }
+
     func testUndecodableResultFailsItsRequestAndFreesTheSnapshotGate() async throws {
         let (stub, rig) = try await stubRig()
         _ = await rig.connect()

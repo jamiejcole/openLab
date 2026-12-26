@@ -9,7 +9,7 @@ Must not break: view controllers never touch the socket; Show Mode never opens a
 Stack rules (Swift 6, AppKit, macOS 12.0, no SwiftUI/Observation/third-party packages, SF Symbols, `Localizable.strings`) are in CLAUDE.md.
 
 ## Chain
-- `EngineClient` (socket, reconnect, message codec; `URLSessionWebSocketTask`, `Codable`) -> `WorkspaceStore` (mirrored model and runtime state, publishes changes) -> AppKit view controllers. View controllers never touch the socket.
+- `EngineClient` (socket, reconnect, message codec; `URLSessionWebSocketTask`, `Codable`) -> `WorkspaceStore` (mirrored model and runtime state, publishes changes) -> AppKit view controllers. View controllers never touch the socket. After two requests in a row ran out of time the client closes the connection and connects again, but only once the engine has given no result for that long: slow is not gone, and a GO it has yet to read would be lost.
 - One window per open workspace, each with its own `EngineClient` bound to that doc (`hello { workspace }`) and its own `WorkspaceStore`.
 - An app-level session holds the unbound connection and owns launch, New/Open/recovery flows, the workspace list, recent files and the quit walk (one save prompt per dirty workspace).
 - Menu validation does no file I/O: AppKit validates on most key presses, and a stat on a stalled share would hold up GO and Esc. Show Workspace in Finder and the inspector's reveal button look for the file in the action, off the main thread (`FileReachChecker`, 4 s wait), and say so in a notice when it is missing or the volume does not answer.

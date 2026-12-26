@@ -417,6 +417,18 @@ struct ConnState {
     epoch: u64,
     connected: bool,
     timeouts: u32,
+    /// When the last answer to a request came, or the connection was made.
+    heard: f64,
+}
+
+impl ConnState {
+    /// When it is given up, unless an answer comes first: [`DEAD_AFTER`] requests ran out in a row, and by
+    /// then it has said nothing for as long as a request may wait. Requests sent together run out together
+    /// though the engine may be working through them: closing then would throw away what it has yet to
+    /// read, a GO among it.
+    fn given_up_at(&self) -> Option<f64> {
+        (self.timeouts >= DEAD_AFTER).then_some(self.heard + REQUEST_WAIT)
+    }
 }
 
 struct DocRequest {
@@ -1048,6 +1060,7 @@ impl Client {
         deadline
             .chain(retry)
             .chain(self.early.iter().map(|e| e.until))
+            .chain(self.conns.values().filter_map(ConnState::given_up_at))
             .map(|at| (at - self.now).max(0.0))
             .reduce(f64::min)
     }
@@ -1114,7 +1127,7 @@ impl Client {
         let state = self.conns.entry(conn).or_default();
         state.connected = matches!(link, Link::Connected(_));
         state.epoch = epoch;
-        state.timeouts = 0;
+        (state.timeouts, state.heard) = (0, self.now);
         if !matches!(link, Link::Connected(_)) {
             self.fail_all(conn);
             if let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) {
@@ -1221,7 +1234,7 @@ impl Client {
         match message {
             ServerMessage::Result { id, outcome } => {
                 if let Some(state) = self.conns.get_mut(&conn) {
-                    state.timeouts = 0;
+                    (state.timeouts, state.heard) = (0, self.now);
                 }
                 self.press_answered((conn, id), &outcome);
                 let answer = match outcome {
@@ -1609,11 +1622,13 @@ impl Client {
             self.answer(conn, id, Err(Failure::Timeout));
             if let Some(state) = self.conns.get_mut(&conn) {
                 state.timeouts += 1;
-                if state.timeouts >= DEAD_AFTER {
-                    state.timeouts = 0;
-                    applog::log("the engine stopped answering on an open connection");
-                    self.session.reset(conn);
-                }
+            }
+        }
+        for (conn, state) in &mut self.conns {
+            if state.given_up_at().is_some_and(|at| at <= self.now) {
+                state.timeouts = 0;
+                applog::log("the engine stopped answering on an open connection");
+                self.session.reset(*conn);
             }
         }
     }
@@ -1898,6 +1913,41 @@ mod tests {
         client.drop_doc(key);
         client.pump(1.0 + REQUEST_WAIT);
         assert_eq!(gone.take(), Some(Err(Failure::Disconnected)));
+        client.end(false);
+    }
+
+    /// Requests sent together run out together. An engine that answered another since is working through
+    /// them, so its connection is kept until it has been silent as long as a request may wait.
+    #[test]
+    fn requests_that_run_out_together_do_not_drop_an_engine_that_still_answers() {
+        let _starts = crate::processes::tests::no_starts();
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        run(&mut client, "one", Vec::new());
+        // The session has no engine and says so: the clock is moved without taking that in.
+        let at = |client: &mut Client, now| {
+            client.now = now;
+            client.expire();
+        };
+        let ask = |client: &mut Client| {
+            let call = client.app_request(Request::ListPatchMappings);
+            let (_, id) = *client.pending.keys().max_by_key(|(_, id)| id.0).unwrap();
+            (call, id)
+        };
+        let calls = [ask(&mut client), ask(&mut client), ask(&mut client)];
+        at(&mut client, 4.0);
+        let ok = serde_json::from_value(
+            serde_json::json!({ "type": "result", "id": calls[0].1, "ok": {} }),
+        );
+        client.received(APP, ok.unwrap());
+        at(&mut client, REQUEST_WAIT);
+        for (call, _) in &calls[1..] {
+            assert_eq!(call.take(), Some(Err(Failure::Timeout)));
+        }
+        assert_eq!(client.conns[&APP].timeouts, 2, "it is not given up yet");
+        assert_eq!(client.next_wake(), Some(4.0));
+        at(&mut client, 4.0 + REQUEST_WAIT);
+        assert_eq!(client.conns[&APP].timeouts, 0, "silent since: it is");
         client.end(false);
     }
 

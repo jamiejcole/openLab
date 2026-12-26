@@ -106,6 +106,10 @@ final class EngineClient: ObservableObject {
     /// Deadline timers of the live requests in flight.
     private var deadlines: [UInt64: Task<Void, Never>] = [:]
     private var timeoutsInARow = 0
+    /// Every `result` this client has had, to know whether any came since some moment.
+    private var results: UInt64 = 0
+    /// Looks once more whether an engine that has answered lately still does.
+    private var silence: Task<Void, Never>?
     private var handshakeTimedOut = false
     private let policy: ReconnectPolicy
     private let clientName: String
@@ -295,9 +299,9 @@ final class EngineClient: ObservableObject {
         }
         if answersWithSnapshot { snapshotRequest = id }
         if message.hasDeadline, !waitsForAnotherComputer {
-            deadlines[id] = Task { [weak self, requestScheduler, timeout = policy.requestTimeout] in
+            deadlines[id] = Task { [weak self, requestScheduler, results, timeout = policy.requestTimeout] in
                 do { try await requestScheduler.sleep(seconds: timeout) } catch { return }
-                if !Task.isCancelled { self?.timedOut(id, on: connection) }
+                if !Task.isCancelled { self?.timedOut(id, on: connection, resultsWhenSent: results) }
             }
         }
         connection.send(text)
@@ -306,7 +310,11 @@ final class EngineClient: ObservableObject {
     /// A live request got no answer in time: it fails (the caller beeps and logs, as for a lost
     /// connection). Several in a row with no result between mean the engine stopped answering on
     /// an open socket: the connection is closed, which fails the rest and reconnects.
-    private func timedOut(_ id: UInt64, on conn: any EngineConnection) {
+    ///
+    /// Requests sent together run out together, though the engine may be working through them and have
+    /// answered the one before a moment ago. Closing then would throw away what it has yet to read, a GO
+    /// among it. So with a result since the request was sent, the engine gets as long again to give another.
+    private func timedOut(_ id: UInt64, on conn: any EngineConnection, resultsWhenSent: UInt64) {
         deadlines[id] = nil
         partials[id] = nil
         guard connection === conn, let completion = pending.removeValue(forKey: id) else { return }
@@ -315,11 +323,21 @@ final class EngineClient: ObservableObject {
         onPress?(id, .overdue)
         engineLog.error("request \(id) got no result in \(self.policy.requestTimeout) s")
         completion(.failure(.timeout))
-        if timeoutsInARow >= policy.deadAfterTimeouts {
-            engineLog.error("engine stopped answering on an open connection: reconnecting")
-            timeoutsInARow = 0
-            conn.close()
+        guard timeoutsInARow >= policy.deadAfterTimeouts else { return }
+        if results == resultsWhenSent { return giveUp(on: conn) }
+        guard silence == nil else { return }
+        silence = Task { [weak self, requestScheduler, results, timeout = policy.requestTimeout] in
+            do { try await requestScheduler.sleep(seconds: timeout) } catch { return }
+            guard !Task.isCancelled, let self, connection === conn else { return }
+            silence = nil
+            if self.results == results { giveUp(on: conn) }
         }
+    }
+
+    private func giveUp(on conn: any EngineConnection) {
+        engineLog.error("engine stopped answering on an open connection: reconnecting")
+        timeoutsInARow = 0
+        conn.close()
     }
 
     private func failPending(_ error: EngineError) {
@@ -329,6 +347,8 @@ final class EngineClient: ObservableObject {
         snapshotRequest = nil
         for (_, timer) in deadlines { timer.cancel() }
         deadlines = [:]
+        silence?.cancel()
+        silence = nil
         for (_, completion) in all { completion(.failure(error)) }
         onLost?()
     }
@@ -471,6 +491,7 @@ final class EngineClient: ObservableObject {
             onPress?(id, .answered(outcome))
             if snapshotRequest == id { snapshotRequest = nil }
             timeoutsInARow = 0
+            results += 1
             deadlines.removeValue(forKey: id)?.cancel()
             partials[id] = nil
             guard let completion = pending.removeValue(forKey: id) else { return }
