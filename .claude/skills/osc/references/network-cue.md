@@ -11,7 +11,10 @@ Core decides what the cue does; the binary (`engine/crates/engine/src/control/ne
 - A cue with a duration sends at most 120 messages a second (`MAX_SEND_RATE`), and a tick that comes late sends only the last message it missed, never the burst. Its send problems are reported at most once a second per cue. So are a 2D fade's with no duration: the live fade preview sends it at its rate as its path is dragged.
 
 ## Cue semantics
-- No duration: when its action starts it emits `Action::SendOsc { cue, at, destination, address, args }` and completes at once; pre-wait, post-wait and continue modes behave as for a Memo. A 1D or 2D fade with no duration sends its end values.
+- No duration: when its action starts it emits `Action::SendNetwork { cue, at, destination, message }` and completes at once; pre-wait, post-wait and continue modes behave as for a Memo. A 1D or 2D fade with no duration sends its end values.
+- What it sends is its patch's to say (`NetworkPatch.message`, `Workspace::network_message_type`): OSC, or on a text or hex patch the bytes of `NetworkSend.text` (core `network_text.rs`: `text_bytes`, `hex_bytes`). `NetworkSend::single_message` is the one function that turns patch type and cue into a `NetworkMessage` or a problem; the broken check, GO and Send now use it.
+- **A text or hex cue is instant**, whatever duration, fade and rate are stored for an OSC patch. So no reader takes `send.duration` by itself: core asks `length(on)`, `is_timed(on)`, `loops(on)`, the Windows app `cues::message_type`, the Mac its own copy.
+- The message is made when it is due, from the form the run started with: a patch whose type changes while an OSC cue sends over its duration does not turn the rest into text.
 - With a duration (`NetworkSend`, core `network_send.rs`; QLab 5 manual pp. 366-369): its action lasts that long and the cue runs with a countdown, like a Wait. Message `k` is due at `round(k * rate / fps)` samples after the action start, `k = 0..=ceil(duration * fps)`, the last capped at the end, so the first goes on GO and the last on the end.
 - Each message is a deadline of the run (`Run.net`, `cue_engine/send.rs`), carried out by `advance` up to the horizon like any other and not counted against its step guard. Pause freezes it (no deadline while paused), resume carries on with the next message, stop, hard stop and panic send no more. A tick that comes late skips the messages it missed but the last.
 - `fade_type` `none` resends the message. `fade_1d` replaces each `#v#`, in the address and in string arguments, by the value at that message's share of the duration on `fade_curve` (a rising shape, linear or custom; straight by default), from `fade_from` to `fade_to`; the last message carries the end value.
@@ -21,24 +24,30 @@ Core decides what the cue does; the binary (`engine/crates/engine/src/control/ne
 - A string argument that is only the token becomes a float or (with `number_type` `integers`, rounded and kept within i32) an int argument; a token inside text becomes the number's digits (`{:.6}` for floats). The cue reads its fields when it starts; an edit while it runs is sent from its next start.
 - Its duration is `/cue/{number}/duration` (read and written) and the inspector's Duration; a positive duration on a cue with none makes it resend (`fade_type` stays `none`).
 - `at` is the sample the action started on. OSC is not sample accurate: the binary sends when `at` enters its lookahead window (up to one device block early) or at once if late.
-- Only an armed cue without problems emits `SendOsc`. Disarmed: skipped like any disarmed cue. Broken: skipped for its problems.
-- **Send now** (inspector Send button, Preview Selected): `Input::Preview` on a Network cue emits one `SendOsc { at: now }` (a timed cue's first message, an untimed fade's end values) and nothing else: no preview state, no `PreviewChanged`, no cue state, playhead or continue, never `already_previewing`. Problems: `CueBroken` warning, nothing sent. Disarmed: `PreviewIgnored { reason: disarmed }`.
+- Only an armed cue without problems emits `SendNetwork`. Disarmed: skipped like any disarmed cue. Broken: skipped for its problems.
+- **Send now** (inspector Send button, Preview Selected): `Input::Preview` on a Network cue emits one `SendNetwork { at: now }` (a timed cue's first message, an untimed fade's end values) and nothing else: no preview state, no `PreviewChanged`, no cue state, playhead or continue, never `already_previewing`. Problems: `CueBroken` warning, nothing sent. Disarmed: `PreviewIgnored { reason: disarmed }`.
 - Per destination, messages leave in the order the cues fired.
 
 ## Problems found before GO (from the model, by core)
 `network_patch_missing`, `network_host_invalid { reason }` (empty host, neither an IP nor a valid host name, digits-and-dots that are not an IPv4 address, port 0; IPv4, IPv6 with or without brackets, or a name), `network_message_invalid { reason }` (also a fade whose message lacks `#v#`, or `#x#` and `#y#`, `path_too_short` for a 2D fade with fewer than two points, and a message that its values would take past the limits: each token is counted at 18 characters, a token-only argument as a float).
 
+On a text or hex patch only `network_text_invalid { problem }` (`NetworkTextProblem`): nothing typed, a character that is not ASCII, not a hex digit, an odd digit, or over `MAX_RAW_MESSAGE_BYTES` (8192). Never a character quietly replaced; the text is kept as typed.
+
 Message limits, so one message is one datagram on every platform (macOS default limit 9216); invalid is a cue problem, never a panic:
 - Address starts with `/`, printable ASCII, no spaces, at most 512 bytes. `* ? [ ] { }` are allowed and sent as written.
 - At most 32 arguments: `int` (32 bit), `float` (32 bit, finite), `string` (at most 4096 bytes, no NUL), `bool` (`T`/`F`).
 - Encoded message at most 8192 bytes.
-Raw UDP/TCP string messages are not implemented.
+Text: ASCII as typed, a line break one LF, nothing added (Q2090, Q2091). Hex: the SysEx reader's pairs (`hex_pairs`), any byte (Q2092).
 
 ## Sending
 - The control thread encodes (`osc::encode_message`, the encoder the listener uses) and hands the message to a **worker thread per destination** through a bounded queue (`LINK_QUEUE` = 1024: one GO may send a desk hundreds of messages before its worker has started). Workers start on first use, at most `MAX_LINKS` (64); an idle sender is dropped to make room; a worker ends when its destination changes or the engine stops.
-- UDP: one datagram per message, from one socket per address family (a receiver sees one stable source port). TCP: OSC 1.1 SLIP frame (END at both ends), a new connection per message, closed after it, 2 s connect/send timeout. Length-prefixed OSC 1.0 is not offered (our reading of what a QLab TCP patch sends; unconfirmed).
+- UDP: one datagram per message, from one socket per address family (a receiver sees one stable source port). TCP: OSC 1.1 SLIP frame (END at both ends), a new connection per message, closed after it, 2 s connect/send timeout. Text and hex are never framed. Length-prefixed OSC 1.0 is not offered (our reading of what a QLab TCP patch sends; unconfirmed).
+- **Text and hex on TCP keep their connection** (`netout/kept.rs`, `Kept`, owned by the destination's worker; Q2093): closing straight after the write can lose the command, as a device that greeted first gets a reset with its greeting unread.
+  - The worker reads and throws away what comes back while it waits for work, at most 64 KiB at a time; the connection closes after `KEPT_IDLE` (2 s) without a message, is replaced after `KEPT_AGE` (10 s), and closes in order (at most 100 ms) when the worker ends.
+  - One the device had closed is connected again once, only when no byte of the message had gone: a message is never sent twice. A write takes at most `TCP_TIMEOUT` in all, so a device that never reads holds up its own destination alone.
+  - Cannot be known: a device that closes as a message is on its way, without a reset, loses it and nothing tells.
 - Age: a message waiting more than `MAX_MESSAGE_AGE_MS` (1 s, transport monotonic clock) is dropped with "destination too late". A full queue refuses the new message; those already in it keep their turn. A failed send (no route, refused, TCP timeout) returns as `Inbox::Net(NetAnswer::SendFailed)`. Both become a runtime `notice` warning `network_send_failed` for the cue plus a show-log line.
-- For a cue with a duration or a 2D fade those are reported at most once a second (`NetOut::report`, by cue, at most 256 cues remembered), the next one saying how many were not reported.
+- For an OSC cue with a duration or a 2D fade those are reported at most once a second (`NetOut::report`, by cue, at most 256 cues remembered), the next one saying how many were not reported.
 - The sender uses the addresses the last look-up found, **IPv4 first** (on macOS `localhost` can resolve to `::1` first and an IPv4-bound receiver would never see the datagram). No resolver call per message.
 
 ## Name look-ups
@@ -51,7 +60,7 @@ Raw UDP/TCP string messages are not implemented.
 - Each sender holds its own address snapshot, so a replaced sender's old worker never sees the new destination's.
 
 ## Show log
-While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick; off in a new workspace, as in QLab), a message handed to its destination's worker is one `osc_out` show-log record (address, arguments, `to <patch>`; a `/connect`'s arguments hidden), limited to 50 per patch per 10 s. A message the override holds back or a refused one is not (the override has its own info line, a refusal its warning).
+While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick; off in a new workspace, as in QLab), a message handed to its destination's worker is one `osc_out` show-log record (address, arguments, or a text escaped or its bytes as hex pairs, cut at `MAX_LOG_TEXT_CHARS`, `to <patch>`; a `/connect`'s arguments hidden), limited to 50 per patch per 10 s. A message the override holds back or a refused one is not (the override has its own info line, a refusal its warning).
 
 ## Output override (PB-10)
 - The timecode input override is a separate request (`set_timecode_input_override`, skill `engine-control`).
@@ -59,7 +68,7 @@ While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick
 - A read or toggle also counts the sets before it that control has not applied (same packet: the `Osc` layer, after a message has reached every workspace; later ones: the actor's `overrides_waiting`). The change warnings are limited to 50 per 10 s (`Engine::log_override`).
 - There is no OSC input switch, so no OSC message can cut OSC off. If one is built, `/overrides/...` must still be heard while it is off.
 - `Request::SetOutputOverrides { network_disabled, timecode_disabled }` sets two engine-wide flags (the second is the Timecode output override, which mutes a Timecode voice's gain through the mixer without stopping it: `Voices::set_timecode_muted`, followed per doc at each tick); the first is one flag shared by every doc's `NetOut` and send threads, settable through any doc. It is in memory only: not in a show file, machine setting or undo step; a restarted engine starts with output on.
-- With it set, `SendOsc` is received and dropped (info log, at most once a second for a cue with a duration or a 2D fade; nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.
+- With it set, `SendNetwork` is received and dropped (info log, at most once a second for a cue with a duration or a 2D fade; nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.
 - `network_output_disabled` and `timecode_output_disabled` are in every `status` message and a change sends one early (`docs/protocol.md`). The UI must show it plainly.
 
 ## Interface

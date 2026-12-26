@@ -59,7 +59,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 |---|---|---|
 | `uniqueID`, `name` | patch id map, name | cue-types (Lighting desk) |
 | `clientStates[0]` `host`, `port`, `useTcp`, `interface` | `host`, `port`, `protocol`, `interface` (empty: none); more destinations: first only, noted | cue-types (10.0.0.5:9000 TCP) |
-| `deviceIdentifier` `com.figure53.oscmessage` | OSC; any other type makes its Network cues unsupported | cue-types |
+| `deviceIdentifier` `com.figure53.oscmessage` | OSC; any other type makes its Network cues unsupported, text and hex too: the names QLab saves them under have not been seen (Q2094) | cue-types |
 | `userData` (passcode for the destination), `tcpTimeout` | not read | |
 
 ## Video routes and stages (`F53VideoOutputRoute`, stages)

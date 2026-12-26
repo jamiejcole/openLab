@@ -591,7 +591,8 @@ fn command_class(command: &Command) -> GuestClass {
             NetworkPatchProperty::Name { .. }
             | NetworkPatchProperty::Host { .. }
             | NetworkPatchProperty::Port { .. }
-            | NetworkPatchProperty::Protocol { .. } => GuestClass::Edit,
+            | NetworkPatchProperty::Protocol { .. }
+            | NetworkPatchProperty::Message { .. } => GuestClass::Edit,
             NetworkPatchProperty::Interface { .. } => GuestClass::HostOnly,
         },
         Command::SetMidiPatchProperty { property, .. } => match property {

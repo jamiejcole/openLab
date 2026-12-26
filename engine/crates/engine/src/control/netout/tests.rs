@@ -17,6 +17,7 @@ fn patch(n: u128, host: &str) -> NetworkPatch {
         port: 9000,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     }
 }
 
@@ -659,6 +660,47 @@ fn disabled_output_sends_nothing() {
 }
 
 /// L2: an idle sender is dropped to make room once MAX_LINKS is reached.
+/// A text or hex message goes to its worker as it is and the worker hands the transport the
+/// connection it keeps; an OSC packet in between does not touch that connection.
+#[test]
+fn raw_messages_reach_the_transport_in_order_with_their_workers_connection() {
+    #[derive(Default)]
+    struct Raw(Mutex<Vec<(bool, Vec<u8>, usize)>>);
+    impl Transport for Raw {
+        fn send(&self, _: &Destination, _: &[SocketAddr], packet: &[u8]) -> Result<(), String> {
+            crate::lock(&self.0).push((false, packet.to_vec(), 0));
+            Ok(())
+        }
+        fn send_raw(
+            &self,
+            _: &Destination,
+            _: &[SocketAddr],
+            packet: &[u8],
+            kept: &mut Kept,
+        ) -> Result<(), String> {
+            let at = std::ptr::from_mut(kept) as usize;
+            crate::lock(&self.0).push((true, packet.to_vec(), at));
+            Ok(())
+        }
+        fn resolve(&self, _: &str, _: u16) -> Result<Vec<SocketAddr>, String> {
+            Ok(vec![])
+        }
+    }
+    let seen = Arc::new(Raw::default());
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut net = NetOut::new(NetTransport(Arc::clone(&seen) as _), tx, 1000);
+    let cue = CueId(Uuid::from_u128(1));
+    let p = patch(1, "10.0.0.1");
+    assert_eq!(net.send_raw(&p, cue, b"a".to_vec()), SendOutcome::Queued);
+    assert_eq!(net.send(&p, cue, b"b".to_vec()), SendOutcome::Queued);
+    assert_eq!(net.send_raw(&p, cue, b"c".to_vec()), SendOutcome::Queued);
+    drained(&net);
+    let seen = crate::lock(&seen.0);
+    let sent: Vec<(bool, &[u8])> = seen.iter().map(|(raw, p, _)| (*raw, &p[..])).collect();
+    assert_eq!(sent, [(true, &b"a"[..]), (false, b"b"), (true, b"c")]);
+    assert_eq!(seen[0].2, seen[2].2, "one connection for the worker");
+}
+
 #[test]
 fn idle_senders_are_freed_when_the_limit_is_reached() {
     let (mut net, _rx) = out();
@@ -786,6 +828,7 @@ fn a_changed_interface_changes_where_the_next_message_leaves() {
     assert_eq!(sent, [None, Some("en5".to_owned()), None]);
     let via = Destination::of(&NetworkPatch {
         interface: Some("en5".into()),
+        message: Default::default(),
         ..p
     });
     assert_eq!(via.to_string(), "udp://10.0.0.1:9000 via en5");

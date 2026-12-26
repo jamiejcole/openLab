@@ -34,6 +34,7 @@ fn net(n: u128) -> NetworkPatch {
         port: 8000,
         protocol: NetworkProtocol::Tcp,
         interface: None,
+        message: Default::default(),
     }
 }
 

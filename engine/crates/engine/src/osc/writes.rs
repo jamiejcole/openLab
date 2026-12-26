@@ -4,7 +4,7 @@
 //! control loop's own.
 
 use openlab_core::protocol::WireCueState;
-use openlab_core::{CueId, CueKind, CueListId, NetworkFadeType, Workspace};
+use openlab_core::{CueId, CueKind, CueListId, NetworkFadeType, NetworkSend, Workspace};
 use uuid::Uuid;
 
 use super::CueField;
@@ -30,10 +30,10 @@ pub fn writable(ws: &Workspace, id: CueId, field: CueField) -> bool {
         return false;
     };
     match field {
-        CueField::Duration => matches!(
-            cue.kind,
-            CueKind::Wait { .. } | CueKind::Fade { .. } | CueKind::Network { .. }
-        ),
+        CueField::Duration => {
+            matches!(cue.kind, CueKind::Wait { .. } | CueKind::Fade { .. })
+                || osc_message(ws, &cue.kind).is_some()
+        }
         CueField::Opacity
         | CueField::Layer
         | CueField::FillStage
@@ -45,20 +45,30 @@ pub fn writable(ws: &Workspace, id: CueId, field: CueField) -> bool {
         | CueField::CropLeft
         | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
         CueField::PathSmooth => {
-            matches!(cue.kind, CueKind::Fade { .. } | CueKind::Network { .. })
+            matches!(cue.kind, CueKind::Fade { .. }) || osc_message(ws, &cue.kind).is_some()
         }
-        // Every Network patch sends OSC, so every Network cue can fade (QLab: only a cue
-        // whose patch is an OSC message can).
+        // A text or hex message goes out once: only an OSC one can fade, as in QLab.
         CueField::FadeType
         | CueField::FadeFrom
         | CueField::FadeTo
         | CueField::FadeNumberType
-        | CueField::Fps => matches!(cue.kind, CueKind::Network { .. }),
+        | CueField::Fps => osc_message(ws, &cue.kind).is_some(),
         CueField::TargetMode | CueField::PatchTargetId => {
             matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
         }
         CueField::Rate | CueField::PreservePitch => cue.kind.playback_rate().is_some(),
         _ => true,
+    }
+}
+
+/// How a Network cue sends its message over time, if its patch sends OSC; `None` for one on a
+/// text or hex patch, which has no duration and no fade, and for any other cue.
+pub fn osc_message<'a>(ws: &Workspace, kind: &'a CueKind) -> Option<&'a NetworkSend> {
+    match kind {
+        CueKind::Network {
+            destination, send, ..
+        } if ws.network_message_type(*destination).is_osc() => Some(send),
+        _ => None,
     }
 }
 

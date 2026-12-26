@@ -21,6 +21,7 @@ fn net(n: u128) -> NetworkPatch {
         port: 8000,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     }
 }
 
@@ -438,12 +439,16 @@ fn fields(v: serde_json::Value) -> CueProperty {
 fn a_duration_on_a_cue_with_none_makes_it_resend_and_undoes() {
     let mut w = ws();
     let mut history = History::new();
-    assert!(send(&w).fade_type == NetworkFadeType::None && !send(&w).is_timed());
+    assert!(
+        send(&w).fade_type == NetworkFadeType::None && !send(&w).is_timed(NetworkMessageType::Osc)
+    );
     history
         .execute(&mut w, set(1, CueProperty::Duration { value: 10.0 }))
         .unwrap();
     assert_eq!(send(&w).duration, 10.0);
-    assert!(send(&w).is_timed());
+    assert!(send(&w).is_timed(NetworkMessageType::Osc));
+    // On a patch that sends text or hex it goes out once whatever is stored.
+    assert!(!send(&w).is_timed(NetworkMessageType::Text));
     assert_eq!(send(&w).fade_type, NetworkFadeType::None);
     history.undo(&mut w).unwrap();
     assert_eq!(send(&w).duration, 0.0);
@@ -586,4 +591,126 @@ fn a_new_start_or_end_value_drops_the_curves_points_and_undo_brings_them_back() 
         history.undo(&mut w).unwrap();
         assert_eq!(send(&w).fade_curve.points.len(), 1, "{field}");
     }
+}
+
+fn text(v: &str) -> CueProperty {
+    fields(serde_json::json!({ "text": v }))
+}
+
+/// The patch's type is an edit of its own, and typing the text one undo step; neither touches
+/// what the other form holds.
+#[test]
+fn a_patchs_type_and_a_cues_text_are_edited_and_undone() {
+    let mut w = ws();
+    let before = w.clone();
+    let mut history = History::new();
+    let kind = Command::SetNetworkPatchProperty {
+        id: net_id(1),
+        property: NetworkPatchProperty::Message {
+            value: NetworkMessageType::Text,
+        },
+    };
+    history.execute(&mut w, kind).unwrap();
+    assert_eq!(w.network_message_type(net_id(1)), NetworkMessageType::Text);
+    history.execute(&mut w, set(1, text("PLAY\n1"))).unwrap();
+    assert_eq!(send(&w).text, "PLAY\n1");
+    assert_eq!(network(&w), network(&before), "the OSC message stays");
+    // Whatever is typed is kept, as an OSC message that cannot be sent is.
+    history.execute(&mut w, set(1, text("caf\u{e9}"))).unwrap();
+    for _ in 0..3 {
+        history.undo(&mut w).unwrap();
+    }
+    assert_eq!(w, before);
+}
+
+/// The bound on the text holds for every command that can bring one, and load cuts what is over
+/// it with a warning, between characters.
+#[test]
+fn a_text_over_its_limit_is_refused_by_every_command_and_cut_on_load() {
+    let most = "x".repeat(MAX_NETWORK_TEXT_BYTES);
+    let over = format!("{most}x");
+    let mut w = ws();
+    w.apply(set(1, text(&most))).unwrap();
+    let before = w.clone();
+    let mut big = network_cue(50);
+    if let CueKind::Network { send, .. } = &mut big.kind {
+        send.text = over.clone();
+    }
+    let at = Position {
+        list: w.cue_lists[0].id,
+        parent: None,
+        index: 0,
+    };
+    let mut inside = big.clone();
+    inside.id = cue_id(51);
+    let refused = [
+        set(1, text(&over)),
+        set(
+            1,
+            CueProperty::Kind {
+                value: big.kind.clone(),
+            },
+        ),
+        Command::AddCue {
+            at: at.clone(),
+            cue: big.clone(),
+            auto_number: false,
+        },
+        Command::AddCue {
+            at: at.clone(),
+            cue: cue(52, group(vec![inside])),
+            auto_number: false,
+        },
+        Command::Paste {
+            at,
+            cues: vec![big.clone()],
+        },
+        Command::SetCueTemplate {
+            kind: "network".into(),
+            template: Some(Box::new(big.clone())),
+        },
+    ];
+    for command in refused {
+        let name = format!("{command:?}").chars().take(40).collect::<String>();
+        assert!(w.apply(command).is_err(), "{name}");
+        assert_eq!(w, before, "{name}");
+    }
+    // Load: two-byte characters, so the limit falls inside one.
+    w.cue_lists[0].cues[0].kind = big.kind;
+    if let CueKind::Network { send, .. } = &mut w.cue_lists[0].cues[0].kind {
+        send.text = format!("x{}", "\u{e9}".repeat(MAX_NETWORK_TEXT_BYTES / 2));
+    }
+    let loaded = load_show(&save_show(&w).unwrap()).unwrap();
+    assert_eq!(
+        send(&loaded.workspace).text.len(),
+        MAX_NETWORK_TEXT_BYTES - 1
+    );
+    assert!(
+        loaded
+            .warnings
+            .iter()
+            .any(|w| format!("{w:?}").contains("message_text")),
+        "{:?}",
+        loaded.warnings
+    );
+}
+
+/// The type and the text are in the file only when they are not the usual, and a type openLab
+/// does not know refuses the file, as an unknown protocol does.
+#[test]
+fn a_patchs_type_and_a_cues_text_survive_save_and_load() {
+    let mut w = ws();
+    let plain = save_show(&w).unwrap();
+    assert!(!plain.contains("\"message\"") && !plain.contains("\"text\""));
+    w.network_patches[1].message = NetworkMessageType::Hex;
+    if let CueKind::Network { send, .. } = &mut w.cue_lists[0].cues[0].kind {
+        send.text = "02 41\n4f".into();
+    }
+    let file = save_show(&w).unwrap();
+    let loaded = load_show(&file).unwrap();
+    assert_eq!(loaded.workspace, w);
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    let unknown = file.replace("\"message\": \"hex\"", "\"message\": \"morse\"");
+    assert_ne!(unknown, file);
+    assert!(load_show(&unknown).is_err());
 }

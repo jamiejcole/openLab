@@ -388,13 +388,12 @@ impl DocCx<'_> {
                     // armed: it reads that where a list starts. A rebuild would hold up the next GO.
                     edit.touched(&Footprint::default());
                 }
-                Action::SendOsc {
+                Action::SendNetwork {
                     cue,
                     destination,
-                    address,
-                    args,
+                    message,
                     ..
-                } => self.send_osc(*cue, *destination, address, args),
+                } => self.send_network(*cue, *destination, message),
                 Action::SendMidi {
                     cue, patch, bytes, ..
                 } => self.send_midi(*cue, *patch, bytes.clone()),

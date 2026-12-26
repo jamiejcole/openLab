@@ -300,7 +300,7 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/number` | string, int or float | an empty string clears the number; a number in use is refused |
 | `/cue/{number}/preWait` | seconds, 0 to 86400 | |
 | `/cue/{number}/postWait` | seconds, 0 to 86400 | a Wait cue's post-wait is its duration: reading or changing one is the other |
-| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only a Wait, Fade or Network cue's duration (a Network cue with a duration resends or fades its message over it). Reads a Wait, Fade or Network cue's duration, an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error` |
+| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only a Wait, Fade or Network cue's duration (a Network cue with a duration resends or fades its message over it). Reads a Wait, Fade or Network cue's duration, an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error`, and so does a Network cue on a patch that sends text or hex, read or written |
 | `/cue/{number}/armed` | 1 or 0, or true or false | |
 | `/cue/{number}/flagged` | 1 or 0, or true or false | |
 | `/cue/{number}/uniqueID` | read only | the cue's unique id, for `/cue_id/` |
@@ -325,7 +325,7 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/patchTargetID` | string | The unique id of the output patch a Fade or Reset cue acts on when its `targetMode` is `1` (empty: none). A patch the workspace lacks is accepted and the cue shows broken. Fade and Reset cues only |
 | `/cue/{number}/cueTargetNumber` | cue number (text or a number) | The cue, cue list or cart the cue is aimed at, by number; a cue comes before a list with the same number. Empty text clears it. A number nothing has, a target the cue cannot act on, or a cue that takes no target is an error and changes nothing. Reads empty for a target with no number, or none |
 | `/cue/{number}/cueTargetID` | string | The same by unique id; `none` or empty text clears it. Reads `none` when there is no target |
-| `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only (every Network patch sends OSC, so every Network cue can fade) |
+| `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only; on a patch that sends text or hex nothing fades, and this and the other fade addresses below are an `error`, read or written |
 | `/cue/{number}/fadeFrom` | number, within 1e9 either way | A 1D fade's start value. A write on a cue not set to a 1D fade changes nothing (no error); a read gives the stored value. Network cues only |
 | `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.
 | `/cue/{number}/fadeNumberType` | int | How a fade's values are written: `0` whole numbers, `1` floats. Another value is an `error`; a write on a cue set to no fade changes nothing. Network cues only |

@@ -204,7 +204,9 @@ impl CueEngine {
             | CueKind::Arm { .. }
             | CueKind::Disarm { .. }
             | CueKind::Target { .. } => Act::Control,
-            CueKind::Network { send, .. } if send.is_timed() => {
+            CueKind::Network {
+                send, destination, ..
+            } if send.is_timed(ws.network_message_type(*destination)) => {
                 Act::Resend(cx.secs(send.duration, &self.config))
             }
             CueKind::Network { .. } => Act::Send,
@@ -274,23 +276,23 @@ impl CueEngine {
                 }
             }
             Act::Send => {
+                // A cue with a message that cannot be sent has a problem and does not get here.
                 if let CueKind::Network {
                     destination,
                     address,
                     args,
                     send,
                 } = &model.kind
+                    && let Ok(message) =
+                        send.single_message(ws.network_message_type(*destination), address, args)
                 {
-                    let (address, args) = send.single_message(address, args);
-                    cx.out.extend(route.send(Action::SendOsc {
+                    cx.out.extend(route.send(Action::SendNetwork {
                         cue,
                         at,
                         destination: *destination,
-                        address,
-                        args,
+                        message,
                     }));
                 }
-                // A cue with a message that cannot be sent has a problem and does not get here.
                 if let CueKind::Midi {
                     patch: Some(patch),
                     message,

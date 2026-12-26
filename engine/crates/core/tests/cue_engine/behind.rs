@@ -201,7 +201,7 @@ impl Side {
     /// Does what the binary does with `actions`.
     fn take(&mut self, actions: Vec<Action>) {
         for action in actions {
-            self.sent += usize::from(matches!(action, Action::SendOsc { .. }));
+            self.sent += usize::from(matches!(action, Action::SendNetwork { .. }));
             if let Action::SetArmed { cue, armed } = action {
                 for list in &mut self.ws.cue_lists {
                     let named = |c: &&mut Cue| c.id == cue;

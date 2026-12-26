@@ -2,9 +2,26 @@
 
 use super::*;
 
+use crossbeam_channel::RecvTimeoutError;
+
 impl NetOut {
-    /// Hands a message to its destination's worker.
+    /// Hands an OSC packet to its destination's worker.
     pub fn send(&mut self, patch: &NetworkPatch, cue: CueId, packet: Vec<u8>) -> SendOutcome {
+        self.queue(patch, cue, packet, false)
+    }
+
+    /// Hands the bytes of a text or hex message to its destination's worker.
+    pub fn send_raw(&mut self, patch: &NetworkPatch, cue: CueId, bytes: Vec<u8>) -> SendOutcome {
+        self.queue(patch, cue, bytes, true)
+    }
+
+    fn queue(
+        &mut self,
+        patch: &NetworkPatch,
+        cue: CueId,
+        packet: Vec<u8>,
+        raw: bool,
+    ) -> SendOutcome {
         if self.disabled() {
             return SendOutcome::Suppressed;
         }
@@ -48,6 +65,7 @@ impl NetOut {
         match link.tx.try_send(Job {
             cue,
             packet,
+            raw,
             queued_ms,
         }) {
             Ok(()) => SendOutcome::Queued,
@@ -98,7 +116,36 @@ impl NetOut {
             .spawn(move || {
                 // Ends when the control thread drops the link (a destination that changed, or
                 // shutdown), after sending what is queued.
-                while let Ok(job) = rx.recv() {
+                let failed = |cue, raw, reason, from_transport| {
+                    let _ = inbox.send(Inbox::Net(
+                        doc,
+                        NetAnswer::SendFailed {
+                            cue,
+                            patch,
+                            destination: dest.clone(),
+                            reason,
+                            from_transport,
+                            raw,
+                        },
+                    ));
+                };
+                let mut kept = Kept::default();
+                let mut last_raw = None;
+                loop {
+                    let next = match kept.wait() {
+                        Some(wait) => rx.recv_timeout(wait),
+                        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    };
+                    let job = match next {
+                        Ok(job) => job,
+                        Err(RecvTimeoutError::Timeout) => {
+                            if let (Err(reason), Some(cue)) = (kept.tend(), last_raw) {
+                                failed(cue, true, reason, false);
+                            }
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
                     // Counts the job off even if the transport panics and the worker unwinds.
                     let _done = JobDone {
                         pending: &busy,
@@ -111,21 +158,16 @@ impl NetOut {
                         Err(("destination too late".to_owned(), false))
                     } else {
                         let found = crate::lock(&resolved).clone();
-                        transport
-                            .send(&dest, &found, &job.packet)
-                            .map_err(|e| (e, true))
+                        let sent = if job.raw {
+                            last_raw = Some(job.cue);
+                            transport.send_raw(&dest, &found, &job.packet, &mut kept)
+                        } else {
+                            transport.send(&dest, &found, &job.packet)
+                        };
+                        sent.map_err(|e| (e, true))
                     };
                     if let Err((reason, from_transport)) = outcome {
-                        let _ = inbox.send(Inbox::Net(
-                            doc,
-                            NetAnswer::SendFailed {
-                                cue: job.cue,
-                                patch,
-                                destination: dest.clone(),
-                                reason,
-                                from_transport,
-                            },
-                        ));
+                        failed(job.cue, job.raw, reason, from_transport);
                     }
                 }
             })?;

@@ -319,6 +319,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             port: 53000,
             protocol: NetworkProtocol::Udp,
             interface: None,
+            message: Default::default(),
         }],
         routes: Vec::new(),
         stages: Vec::new(),

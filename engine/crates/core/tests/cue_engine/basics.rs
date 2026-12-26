@@ -351,7 +351,7 @@ fn network_cue_sends_completes_at_once_and_continues() {
     assert!(warnings(&go).is_empty());
     assert!(go.iter().any(|a| matches!(
         a,
-        Action::SendOsc { cue, address, .. } if *cue == id(1) && address == "/go"
+        Action::SendNetwork { cue, message: openlab_core::NetworkMessage::Osc { address, .. }, .. } if *cue == id(1) && address == "/go"
     )));
     assert_eq!(rig.state(10), CueState::Idle);
     assert_eq!(running_at(&go, 2), Some(0));

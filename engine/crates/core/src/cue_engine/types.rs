@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 use std::fmt;
 
 use crate::audition::AuditionOutputs;
-use crate::cue::{FadeCurve, FadeSpec, MediaRef, OscArg};
+use crate::cue::{FadeCurve, FadeSpec, MediaRef};
 use crate::effects::Medium;
 use crate::fade_curve::RampCurve;
 use crate::mic::InputResolution;
@@ -591,6 +591,10 @@ pub enum CueProblem {
     NetworkMessageInvalid {
         reason: String,
     },
+    /// The message of a Network cue on a text or hex patch cannot be sent (QLab 5 manual p. 371).
+    NetworkTextInvalid {
+        problem: crate::NetworkTextProblem,
+    },
     /// A MIDI cue with no MIDI patch (QLab 5 manual p. 374, "No MIDI patch").
     MidiPatchUnset,
     /// A MIDI cue's patch is not in the workspace.
@@ -761,6 +765,7 @@ impl fmt::Display for CueProblem {
                 write!(f, "network patch {patch}: {reason}")
             }
             Self::NetworkMessageInvalid { reason } => write!(f, "{reason}"),
+            Self::NetworkTextInvalid { problem } => write!(f, "{problem}"),
             Self::MidiPatchUnset => write!(f, "it has no MIDI patch"),
             Self::MidiPatchMissing { patch } => write!(f, "MIDI patch {patch} does not exist"),
             Self::MidiDeviceMissing {
@@ -867,16 +872,16 @@ pub struct StopFade {
 /// device samples from the start of the cue's action (the trim in point is the binary's job).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// Send the Network cue's OSC message to its destination, on sample `at` (OSC is not sample
+    /// Send the Network cue's message to its destination, on sample `at` (it is not sample
     /// accurate: the binary sends when the action enters the lookahead window, or at once if it
     /// is late, and never from the audio thread). Only a cue that is armed and has no problems
-    /// sends; the message passed [`check_message`](crate::check_message).
-    SendOsc {
+    /// sends; an OSC message passed [`check_message`](crate::check_message). `message` has the
+    /// form the run started with, whatever the patch's type is by the time it goes out.
+    SendNetwork {
         cue: CueId,
         at: SampleTime,
         destination: NetworkPatchId,
-        address: String,
-        args: Vec<OscArg>,
+        message: crate::NetworkMessage,
     },
     /// Send the MIDI cue's message (`bytes`, one whole message) through MIDI patch `patch`, on
     /// sample `at` (MIDI is sent as OSC is: when the action enters the lookahead window, or at
