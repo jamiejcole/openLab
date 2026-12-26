@@ -10,9 +10,10 @@
 use eframe::egui::{Align, FontId, Ui};
 use openlab_core::{Command, OscControlAction, WorkspaceSetting, osc_address_problem};
 
-use super::{Form, Page, label_width};
+use super::{Form, NetworkInput, Page, label_width};
 use crate::strings::{self, settings as words};
 use crate::ui::controls::{self, Bezel, Button, Size};
+use crate::ui::theme::semibold;
 use crate::ui::window::{Do, View};
 
 /// The page's spacing: between its parts, after the last line over the grid, and in the grid.
@@ -70,6 +71,17 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.y -= baseline;
     form.y += h + STACK_GAP;
 
+    let input = NetworkInput::of(&view.doc.store);
+    let off = if input.hears_nothing() {
+        Some(words::CAPTURE_HEARS_NOTHING)
+    } else {
+        input.sentence()
+    };
+    if let Some(off) = off {
+        let h = form.words(ui, 0.0, width, off, semibold(INTRO_FONT), look.red);
+        form.y += h + STACK_GAP;
+    }
+
     let h = form.words(
         ui,
         0.0,
@@ -91,7 +103,9 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, width: f32) {
     let look = view.look;
     let controls_now = view.doc.store.workspace().settings.osc_controls.clone();
     let show_mode = view.doc.show_mode();
-    if show_mode && view.win.settings.osc_capture.take().is_some() {
+    // Nothing would ever end a wait with all input off.
+    let deaf = NetworkInput::of(&view.doc.store).hears_nothing();
+    if (show_mode || deaf) && view.win.settings.osc_capture.take().is_some() {
         view.out.push(Do::OscCapture(false));
     }
     let names = listed()
@@ -172,7 +186,7 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, width: f32) {
         form.y += (field_h - small) / 2.0;
         let mut cell = form.cell(ui, capture_x, capture_w, small);
         let pressed = cell
-            .add_enabled_ui(!show_mode && !view.doc.is_remote(), |ui| {
+            .add_enabled_ui(!show_mode && !deaf && !view.doc.is_remote(), |ui| {
                 capture_button(shown_title, waiting)
                     .width(capture_w)
                     .show(ui)

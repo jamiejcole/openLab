@@ -311,6 +311,9 @@ pub struct Window {
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
+    show_mode_seen: bool,
+    /// What the footer said of input that was off as Show Mode came on.
+    input_off_said: Option<String>,
     /// The footer's line of the newest copy into the show folder, and the copies seen.
     pub notice: Option<super::footer::Notice>,
     copies_seen: u64,
@@ -435,6 +438,8 @@ impl Window {
             go_button: egui::Rect::NOTHING,
             notices_seen: 0,
             notice_at: 0.0,
+            show_mode_seen: false,
+            input_off_said: None,
             notice: None,
             copies_seen: doc.store.copies_ended,
             refused_seen: 0,
@@ -562,6 +567,23 @@ impl Window {
         if doc.notice_count != self.notices_seen {
             self.notices_seen = doc.notice_count;
             self.notice_at = now;
+        }
+        if doc.show_mode() != self.show_mode_seen {
+            self.show_mode_seen = doc.show_mode();
+            if self.show_mode_seen
+                && let Some(off) = super::footer::input_off_notice(store, now)
+            {
+                self.input_off_said = Some(off.text.clone());
+                self.notice = Some(off);
+            }
+        }
+        // It goes as soon as it is no longer so.
+        let input_off = super::settings::NetworkInput::of(store).sentence();
+        if self.input_off_said.is_some() && self.input_off_said.as_deref() != input_off {
+            let said = self.input_off_said.take();
+            if self.notice.as_ref().map(|n| &n.text) == said.as_ref() {
+                self.notice = None;
+            }
         }
         if doc.refused_count != self.refused_seen {
             self.refused_seen = doc.refused_count;

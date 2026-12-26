@@ -347,6 +347,50 @@ pub struct State {
     collab_refused: Option<collaboration::Refused>,
 }
 
+/// Which OSC the engine holds back, by where it comes from, for every open workspace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetworkInput {
+    pub external_off: bool,
+    pub local_off: bool,
+}
+
+impl NetworkInput {
+    pub fn of(store: &crate::store::Store) -> Self {
+        store
+            .status
+            .as_ref()
+            .map(|s| Self {
+                external_off: s.network_external_input_disabled,
+                local_off: s.network_local_input_disabled,
+            })
+            .unwrap_or_default()
+    }
+
+    /// Nothing is heard, whoever sends it.
+    pub fn hears_nothing(self) -> bool {
+        self.external_off && self.local_off
+    }
+
+    /// A few words for each kind that is off.
+    pub fn phrases(self) -> [Option<&'static str>; 2] {
+        [
+            self.external_off
+                .then_some(crate::strings::EXTERNAL_INPUT_OFF),
+            self.local_off.then_some(crate::strings::LOCAL_INPUT_OFF),
+        ]
+    }
+
+    /// A sentence on what is held back.
+    pub fn sentence(self) -> Option<&'static str> {
+        match (self.external_off, self.local_off) {
+            (true, true) => Some(crate::strings::ALL_INPUT_OFF_LONG),
+            (true, false) => Some(crate::strings::EXTERNAL_INPUT_OFF_LONG),
+            (false, true) => Some(crate::strings::LOCAL_INPUT_OFF_LONG),
+            (false, false) => None,
+        }
+    }
+}
+
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.
 #[derive(Default)]
 pub struct Machine {

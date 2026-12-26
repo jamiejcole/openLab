@@ -9,7 +9,7 @@ use openlab_core::{
     Command, MAX_OSC_PASSCODES, OscAccess, OscRights, OscRightsTarget, WorkspaceSetting,
 };
 
-use super::{Form, State, set, tick_of};
+use super::{Form, NetworkInput, State, set, tick_of};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Button, Size};
 use crate::ui::icons;
@@ -64,6 +64,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         setting(view, WorkspaceSetting::OscEnabled { value: on });
     }
     form.y += Size::Regular.line() + STACK_GAP;
+    if let Some(off) = NetworkInput::of(&view.doc.store).sentence() {
+        let font = semibold(controls::font(Size::Regular).size.min(12.0));
+        let h = form.words(ui, 0.0, STATUS_WIDTH, off, font, look.red);
+        form.y += h + STACK_GAP;
+    }
 
     let state = view.win.settings.osc_state.clone();
     let running = state.as_ref().is_none_or(|s| s.running);

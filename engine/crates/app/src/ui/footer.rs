@@ -17,6 +17,7 @@ use openlab_core::{AuditionOutput, AuditionRow};
 use super::actions::Action;
 use super::controls::{self, Bezel, Button, Segment, Size};
 use super::icons::{self, Icon};
+use super::settings::NetworkInput;
 use super::window::View;
 use crate::strings;
 
@@ -30,6 +31,11 @@ const TOGGLE: egui::Vec2 = vec2(25.0, 20.0);
 /// The size of the words in the middle.
 const SMALL: f32 = 12.0;
 const NOTICE_SIZE: f32 = 13.0;
+
+/// The mark beside the words while the engine holds OSC back.
+pub const INPUT_OFF_ICON: &str = "output-overridden";
+/// Fewer points of words than these say nothing: they are left out.
+const LEAST_WORDS: f32 = 24.0;
 
 /// How long a notice stays, as the Mac's footer keeps one.
 pub const NOTICE_FOR: f64 = 60.0;
@@ -46,7 +52,6 @@ pub struct Notice {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let whole = ui.max_rect();
-    let middle_y = whole.center().y;
     let left = ui.scope_builder(
         UiBuilder::new()
             .max_rect(Rect::from_min_max(
@@ -83,11 +88,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if room.width() > 1.0 {
         let centre = f32::midpoint(l.center().x, r.center().x);
         let parts = middle(view);
-        let widths: Vec<f32> = parts
-            .iter()
-            .map(|p| text_width_of(ui, &p.text, &p.font) + p.icon.map_or(0.0, |_| 16.0 + 4.0))
-            .collect();
-        let total = widths.iter().sum::<f32>() + GAP * widths.len().saturating_sub(1) as f32;
+        let widths: Vec<f32> = parts.iter().map(|p| p.width(ui)).collect();
+        let widths = kept_whole(&parts, widths, room.width());
+        let shown = widths.iter().filter(|w| **w > 0.0).count();
+        let total = widths.iter().sum::<f32>() + GAP * shown.saturating_sub(1) as f32;
         let total = total.min(room.width());
         let x = (centre - total / 2.0).clamp(room.left(), room.right() - total);
         let mut child = ui.new_child(
@@ -100,8 +104,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         );
         child.spacing_mut().item_spacing.x = GAP;
         child.set_clip_rect(room.intersect(ui.clip_rect()));
-        for part in parts {
-            part.show(&mut child, view, middle_y);
+        for (part, width) in parts.into_iter().zip(widths) {
+            part.show(&mut child, view, width);
         }
     }
 }
@@ -246,14 +250,42 @@ struct Part {
     opens_warnings: bool,
 }
 
+/// The widths the parts are drawn at in `room`: what stands before the mark for input that is off gives
+/// way to it, the first part first, so that the mark is never cut away.
+fn kept_whole(parts: &[Part], mut widths: Vec<f32>, room: f32) -> Vec<f32> {
+    let Some(mark) = parts.iter().position(|p| p.icon == Some(INPUT_OFF_ICON)) else {
+        return widths;
+    };
+    for at in 0..mark {
+        let before = widths.iter().take(mark).filter(|w| **w > 0.0);
+        let over = before.map(|w| w + GAP).sum::<f32>() + 16.0 - room;
+        if over <= 0.0 {
+            break;
+        }
+        if let Some(width) = widths.get_mut(at) {
+            let left = *width - over;
+            *width = if left < LEAST_WORDS { 0.0 } else { left };
+        }
+    }
+    widths
+}
+
 impl Part {
-    fn show(self, ui: &mut Ui, view: &mut View<'_>, _y: f32) {
+    /// How wide it is in full.
+    fn width(&self, ui: &Ui) -> f32 {
+        // The mark for input off stands alone: its words are the next part's.
+        if self.icon == Some(INPUT_OFF_ICON) {
+            return 16.0;
+        }
+        text_width_of(ui, &self.text, &self.font) + self.icon.map_or(0.0, |_| 16.0 + 4.0)
+    }
+
+    fn show(self, ui: &mut Ui, view: &mut View<'_>, width: f32) {
         let room = ui.available_width();
-        if room < 8.0 {
+        if room < 8.0 || width <= 0.0 {
             return;
         }
-        let icon = self.icon.map_or(0.0, |_| 16.0 + 4.0);
-        let width = (text_width_of(ui, &self.text, &self.font) + icon).min(room);
+        let width = width.min(room);
         let sense = if self.opens_warnings {
             egui::Sense::click()
         } else {
@@ -269,7 +301,7 @@ impl Part {
             icons::draw(&painter, mark, Icon::Drawing(drawing), self.colour);
             x += 16.0 + 4.0;
         }
-        let cell = Rect::from_min_max(pos2(x, rect.top()), rect.max);
+        let cell = Rect::from_min_max(pos2(x.min(rect.right()), rect.top()), rect.max);
         super::cue_list::clipped(&painter, cell, 0.0, &self.text, &self.font, self.colour);
         let response = match self.tip {
             Some(tip) => response.on_hover_text(tip),
@@ -343,6 +375,18 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             opens_warnings: true,
         });
     }
+    let input = NetworkInput::of(store);
+    let input_off = input.sentence();
+    if let Some(sentence) = input_off {
+        parts.push(Part {
+            text: sentence.to_owned(),
+            colour: look.red,
+            icon: Some(INPUT_OFF_ICON),
+            font: semibold(SMALL),
+            tip: Some(sentence.to_owned()),
+            opens_warnings: false,
+        });
+    }
     // Overrides are the workspace's, kept while the engine is away.
     if let Some(words) = overrides(store) {
         parts.push(Part {
@@ -350,7 +394,7 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             colour: look.red,
             icon: None,
             font: semibold(SMALL),
-            tip: None,
+            tip: input_off.map(str::to_owned),
             opens_warnings: false,
         });
     }
@@ -547,7 +591,11 @@ fn overrides(store: &crate::store::Store) -> Option<String> {
         || midi.voice_output_disabled
         || midi.msc_output_disabled
         || midi.sysex_output_disabled;
+    // The remotes' first: a narrow window cuts the end.
+    let [external, local] = NetworkInput::of(store).phrases();
     let words = [
+        external,
+        local,
         output.then_some(strings::FOOTER_OUTPUT_OVERRIDE),
         midi.any_input_disabled()
             .then_some(strings::FOOTER_INPUT_OVERRIDE),
@@ -557,6 +605,17 @@ fn overrides(store: &crate::store::Store) -> Option<String> {
     ];
     let words: Vec<&str> = words.into_iter().flatten().collect();
     (!words.is_empty()).then(|| words.join(" \u{b7} "))
+}
+
+/// What entering Show Mode says while input is off: said, never asked.
+pub(super) fn input_off_notice(store: &crate::store::Store, at: f64) -> Option<Notice> {
+    let text = NetworkInput::of(store).sentence()?.to_owned();
+    Some(Notice {
+        detail: Some(text.clone()),
+        text,
+        error: true,
+        at,
+    })
 }
 
 fn text_width_of(ui: &Ui, text: &str, font: &FontId) -> f32 {
