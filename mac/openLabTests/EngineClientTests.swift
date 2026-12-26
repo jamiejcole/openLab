@@ -388,7 +388,7 @@ final class EngineClientTests: XCTestCase {
     }
 
     /// An engine hangs right after an answer that came while the app was looking whether it still gives any: the
-    /// look ends with that answer, and the next one is ten seconds after it.
+    /// look ends with that answer, and the next one ten seconds after it, though requests run out in between.
     func testAHangRightAfterAnAnswerIsNoticedTenSecondsAfterIt() async throws {
         let (stub, rig) = try await stubRig()
         var now: UInt64 = 1_000_000
@@ -396,32 +396,49 @@ final class EngineClientTests: XCTestCase {
         _ = await rig.connect()
         stub.holdResults = true
         let ends = Counter()
+        /// What is asked for from here on, `ms` later, is timed by the scheduler given back.
+        func after(_ ms: UInt64) -> ManualScheduler {
+            now += ms
+            let timers = ManualScheduler()
+            rig.client.requestScheduler = timers
+            return timers
+        }
         func sendTwo() async {
             let read = stub.received.count
             for _ in 0..<2 { rig.client.sendNow({ .undo(id: $0) }, completion: { _ in ends.count += 1 }) }
             await assertEventually { stub.received.count == read + 2 }
         }
+        let first = after(0)
         await sendTwo()
-        now += 6000
+        let second = after(5000)
+        await sendTwo()
+        await assertEventually { await first.waitingCount == 2 }
+        await assertEventually { await second.waitingCount == 2 }
+        _ = after(1000)
         try await stub.roundTrip(rig.client)
-        await assertEventually { await rig.requestScheduler.waitingCount == 3 }
-        now += 4000
-        await rig.requestScheduler.fire()
-        await assertEventually { ends.count == 2 }
-        await assertEventually { await rig.requestScheduler.requested.last == 6 }
-        let first = await rig.requestScheduler.requested.count
+
+        let look = after(4000)
+        await first.fire()
+        await assertEventually { await look.requested == [6] }
         // Its last answer, while that look goes on; then nothing.
+        _ = after(2000)
         try await stub.roundTrip(rig.client)
-        await sendTwo()
-        now += 10_000
-        await assertEventually { await rig.requestScheduler.waitingCount == 4 }
-        await rig.requestScheduler.fire()
-        await assertEventually("given up at once: it has answered nothing for ten seconds") {
+
+        // The other two run out before that look would have ended.
+        let next = after(3000)
+        await second.fire()
+        await assertEventually("looked for again, until ten seconds after its last answer") {
+            await next.requested == [7]
+        }
+        XCTAssertEqual(ends.count, 4)
+        await look.fire()
+        await settle()
+        XCTAssertEqual(rig.client.state, .connected, "the answer ended that look")
+        _ = after(7000)
+        await next.fire()
+        await assertEventually("given up: it has answered nothing for ten seconds") {
             rig.client.state != .connected
         }
-        let asked = await rig.requestScheduler.requested.count
-        XCTAssertEqual(asked, first + 3, "no other look")
-        XCTAssertEqual(ends.count, 4)
     }
 
     /// What a press says of how long it is waited for: ten seconds, or until the connection is given up for

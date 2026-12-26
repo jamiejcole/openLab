@@ -242,10 +242,10 @@ pub struct App {
     modifiers: egui::Modifiers,
 }
 
-/// What [`App::new`] is given.
 /// The computer's steady clock in milliseconds ([`openlab_adapters::steady_ms`]; tests give another).
 pub type Clock = Box<dyn Fn() -> Option<u64>>;
 
+/// What [`App::new`] is given.
 pub struct Setup {
     pub clock: Clock,
     pub client: Client,

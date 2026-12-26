@@ -27,6 +27,9 @@ use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
 /// How long a live request (transport, edit, a question the control thread answers at once) may
 /// wait: above the engine's 5 s hold of a GO on a file still being read.
 const REQUEST_WAIT: f64 = 10.0;
+/// The engine is told this much less, in seconds: the app's clock is read once a frame and rounded, and a GO
+/// just carried out as the app gave it up would be told as failed.
+const TIMING_SLACK: f64 = 0.05;
 /// Live requests in a row with no answer that mark a connection dead.
 const DEAD_AFTER: u32 = 2;
 /// The engine does one document request at a time; a refusal for that is tried again.
@@ -1002,7 +1005,7 @@ impl Client {
     }
 
     /// Until when who sends something on `conn` now waits for its answer: then they are told that there was
-    /// none, or sooner, if by then the connection is given up. `None`: `pump` is not given times that the
+    /// none, or sooner, if by then the connection is given up; a little less ([`TIMING_SLACK`]). `None`: `pump` is not given times that the
     /// engine can read.
     fn timing(&self, conn: ConnId) -> Option<Timing> {
         if !self.steady {
@@ -1026,7 +1029,7 @@ impl Client {
         let ms = |seconds: f64| (seconds * 1000.0).round() as u64;
         Some(Timing {
             sent_ms: ms(self.now),
-            until_ms: ms(until),
+            until_ms: ms((until - TIMING_SLACK).max(0.0)),
         })
     }
 
@@ -1975,6 +1978,14 @@ mod tests {
         };
         let calls = [ask(&mut client), ask(&mut client), ask(&mut client)];
         at(&mut client, 4.0);
+        client.times_are_steady();
+        // The app gives those up at ten seconds, and what is sent now with them.
+        let wait = client.timing(APP).map(|t| (t.sent_ms, t.until_ms));
+        assert_eq!(
+            wait,
+            Some((4000, 9950)),
+            "the engine is done a little before"
+        );
         let ok = serde_json::from_value(
             serde_json::json!({ "type": "result", "id": calls[0].1, "ok": {} }),
         );
