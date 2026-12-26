@@ -111,7 +111,7 @@ extension CueListViewController {
             name = store.model.flatMap { PatchTarget.patch(of: cue, model: $0) }.map(PatchTarget.name)
         } else if InspectorEdit.targetKinds.contains(cue.kindType) {
             let id = cue.raw["kind"]?["target"]?.stringValue.map { ModelID($0) }
-            name = id.flatMap { store.model?.targetCue($0) }.map {
+            name = id.flatMap { store.targetByID($0) }.map {
                 ListAsCue.isList($0) ? $0.name : SpokenCue.title($0, name: shownName($0))
             }
         } else {
@@ -202,8 +202,8 @@ final class SpokenNotices {
         // One mended meanwhile is no news.
         breaking = breaking.filter { store.problems[$0] != nil }
         guard gathering == nil, let one = breaking.first else { return }
-        if breaking.count == 1, let cue = store.model?.cue(one) {
-            let title = SpokenCue.title(cue, name: store.model?.shownName(cue) ?? "")
+        if breaking.count == 1, let cue = store.cueByID(one) {
+            let title = SpokenCue.title(cue, name: cue.shownName(lookup: store.targetByID))
             let why = store.displayState(one).detail.map(SpokenCue.oneLine) ?? ""
             Self.tell(String(format: loc("spoken.broken"), title, why))
         } else {

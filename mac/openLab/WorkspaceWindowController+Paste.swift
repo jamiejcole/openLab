@@ -56,7 +56,7 @@ extension WorkspaceWindowController {
     /// Tools > Paste Levels: the copied cue's levels onto the selected cues at once, without the sheet.
     var canPasteLevels: Bool {
         guard !isEditLocked, let source = editor.clipboardCue, let model = store.model else { return false }
-        let targets = keyList.selectedIDs().compactMap { model.cue($0) }
+        let targets = keyList.selectedIDs().compactMap { store.cueByID($0) }
         // The sheet offers a category only when every selected cue takes it; this one goes onto those that do.
         return targets.contains {
             PasteProperty.levels.applies(from: source, to: $0, media: store.mediaDurations, model: model)
@@ -88,8 +88,8 @@ extension WorkspaceWindowController {
     var canRevertFade: Bool { !selectedFades.isEmpty }
 
     private var selectedFades: [ModelID] {
-        guard let model = store.model else { return [] }
-        return keyList.selectedIDs().filter { model.cue($0)?.kindType == "fade" }
+        guard store.model != nil else { return [] }
+        return keyList.selectedIDs().filter { store.cueByID($0)?.kindType == "fade" }
     }
 
     func revertFade() {
@@ -111,7 +111,7 @@ extension WorkspaceWindowController {
     /// Tools > Paste Fade Shape: the copied cue's fade shape onto the selected cues at once, without the sheet.
     var canPasteFadeShape: Bool {
         guard !isEditLocked, let source = editor.clipboardCue, let model = store.model else { return false }
-        return keyList.selectedIDs().compactMap { model.cue($0) }.contains {
+        return keyList.selectedIDs().compactMap { store.cueByID($0) }.contains {
             PasteProperty.integratedFade.applies(from: source, to: $0, media: store.mediaDurations, model: model)
         }
     }

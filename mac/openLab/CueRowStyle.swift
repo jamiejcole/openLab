@@ -135,14 +135,14 @@ extension WorkspaceStore {
         guard state == .broken else { return (state, nil) }
         let detail = CueStateStyle.brokenDetail(
             reason: run?.reason, problems: found, groupWarning: groupWarnings.contains(id),
-            label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType, tabs: tickingTabs(id))
+            label: WarningRows.labeler(model, find: targetByID), kind: cueByID(id)?.kindType, tabs: tickingTabs(id))
         return (state, detail)
     }
 
     /// The tabs of the Fade `id` that have something to tick, by name; none for another cue.
     func tickingTabs(_ id: ModelID) -> [String] {
-        guard let model, let cue = model.cue(id), cue.kindType == "fade" else { return [] }
-        return InspectorTabs.ticking(cue, model: model, media: mediaDurations)
+        guard let model, let cue = cueByID(id), cue.kindType == "fade" else { return [] }
+        return InspectorTabs.ticking(cue, model: model, media: mediaDurations, find: targetByID)
     }
 
     /// The cue has ended and its effects still sound. One started again meanwhile runs, and one that has
