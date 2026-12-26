@@ -23,6 +23,13 @@ import os
 /// was not asleep; the handler is the time inside the input's own dispatch. Intervals and events go to
 /// the `dev.openlab.bench` signpost log for Instruments.
 ///
+/// Settings, each from the environment: OPENLAB_BENCH_ROWS (200), the number of cues; OPENLAB_BENCH_TAB, the
+/// inspector tab (its identifier) shown for Audio cues instead of Basics; OPENLAB_BENCH_PLAYING=1, four long
+/// cues near the top of the list play throughout, the engine's clock moved on as the host's goes.
+///
+/// "Frame ready" is when the main thread next goes to sleep after all four parts are drawn: handling,
+/// layout, drawing and the hand-over to the window server are all in it.
+///
 /// Results are printed (lines starting `BENCH`) and written as JSON to OPENLAB_BENCH_OUT when set.
 @MainActor
 final class SelectionResponsivenessBenchmark: XCTestCase {
@@ -38,6 +45,10 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
     private var observers: [CFRunLoopObserver] = []
     private let signposter = OSSignposter(subsystem: "dev.openlab.bench", category: "selection")
     private var unsettledReports = 0
+    private static func setting(_ name: String) -> String? { ProcessInfo.processInfo.environment["OPENLAB_BENCH_\(name)"] }
+    private let rowCount = setting("ROWS").flatMap { Int($0) } ?? 200
+    /// Moves the engine's clock on while cues play.
+    private var clock: Task<Void, Never>?
 
     override func setUp() async throws {
         guard ProcessInfo.processInfo.environment["OPENLAB_BENCH"] == "1" else {
@@ -65,6 +76,8 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
     }
 
     override func tearDown() async throws {
+        clock?.cancel()
+        clock = nil
         for h in hooks { h.remove() }
         hooks = []
         for o in observers { CFRunLoopRemoveObserver(CFRunLoopGetMain(), o, .commonModes) }
@@ -134,9 +147,9 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         var made = 0
         var videos = 0
         var groups = 0
-        while made < 200 {
+        while made < rowCount {
             let slot = top % pattern.count
-            if top % 9 == 4, groups < 5, made + 5 <= 200 {
+            if top % 9 == 4, groups < max(5, rowCount / 40), made + 5 <= rowCount {
                 let group = try cue(.group, index: top)
                 for c in 0..<4 {
                     let id = try cue(.audio, media: wavs[(made + c) % wavs.count], parent: group, index: c)
@@ -144,7 +157,7 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
                 }
                 groups += 1
                 made += 5
-            } else if top % 13 == 6, videos < 5 {
+            } else if top % 13 == 6, videos < max(5, rowCount / 40) {
                 if let movie {
                     _ = try cue(.video, media: movie, index: top)
                 } else {
@@ -165,9 +178,14 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
             }
             top += 1
         }
-        let all = try XCTUnwrap(Command.transaction(commands))
-        guard case .success = await store.send(command: all) else { throw TestEngineError.notConnected }
-        await assertEventually("the list has every cue") { self.wc.cueList.nodeCount == 200 }
+        // In parts, as one message has a size limit.
+        for start in stride(from: 0, to: commands.count, by: 200) {
+            let part = Array(commands[start..<min(start + 200, commands.count)])
+            let all = try XCTUnwrap(Command.transaction(part))
+            guard case .success = await store.send(command: all) else { throw TestEngineError.notConnected }
+        }
+        let filled = await eventually(timeout: 60) { self.wc.cueList.nodeCount == self.rowCount }
+        XCTAssertTrue(filled, "the list has every cue")
         try await engine.advance(seconds: 0)  // the media probes
         _ = await store.client.send({ .request(id: $0, .listPatchMappings) })
         let outline = wc.cueList.outlineView
@@ -183,7 +201,9 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         wc.setVisible(.inspector, true)
         wc.setVisible(.masthead, true)
         let rows = try await buildWorkspace()
-        XCTAssertEqual(rows.count, 200)
+        XCTAssertEqual(rows.count, rowCount)
+        if let tab = Self.setting("TAB") { wc.inspector.chosenTabs["audio"] = tab }
+        if Self.setting("PLAYING") == "1" { try await playFour(rows) }
         // Since macOS 14 an app is activated only when the active one yields; Launch Services' open of the
         // running bundle asks for it as a click in the Dock does. A window that stays inactive still draws.
         NSApp.activate(ignoringOtherApps: true)
@@ -263,6 +283,30 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         }
     }
 
+    /// Starts the first four top-level Audio cues on a ten-minute file and keeps the engine's clock going.
+    private func playFour(_ rows: [ModelID]) async throws {
+        let long = engine.folder.appendingPathComponent("bench-media/long.wav")
+        try writeWAV(long, seconds: 600)
+        let cues = rows.filter { store.model?.cue($0)?.kindType == "audio" }.prefix(4)
+        let media = CueEditor.mediaPath(long)
+        for id in cues {
+            guard case .success = await store.send(command: .setProperty(id, .media(media))) else {
+                throw TestEngineError.refused("media")
+            }
+        }
+        try await engine.advance(seconds: 0)
+        for id in cues { _ = await store.press(.start(cue: id)).value }
+        clock = Task { [engine] in
+            while !Task.isCancelled {
+                try? await engine?.advance(seconds: 0.03)
+                try? await Task.sleep(nanoseconds: 30_000_000)
+            }
+        }
+        await assertEventually("four cues play") {
+            cues.allSatisfy { self.store.cueStates[$0]?.state == .running && self.store.progress[$0] != nil }
+        }
+    }
+
     // MARK: Steps
 
     enum Input {
@@ -281,6 +325,8 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         var inspector: Double?
         var engine: Double?
         var settled: Double?
+        /// The main thread went to sleep with every part drawn.
+        var ready: Double?
         var busy: Double?
         var path = ""
     }
@@ -397,11 +443,15 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         let name = log.nameText[s.target]
         s.inspector = log.names.first { $0.t >= after && $0.t < before && $0.text == name }?.t
         s.engine = log.heads.first { $0.t >= after && $0.t < before && $0.cue == s.target }?.t
+        // A tab other than Basics does not show the name.
+        if wc.inspector.nameField.window == nil { s.inspector = s.highlight }
         let parts = [s.highlight, s.arrow, s.masthead, s.inspector, s.engine]
         if parts.allSatisfy({ $0 != nil }) {
             let end = parts.compactMap { $0 }.max() ?? after
             s.settled = end
             s.busy = log.busy(from: after, to: end)
+            let drawn = [s.highlight, s.arrow, s.masthead, s.inspector].compactMap { $0 }.max() ?? after
+            s.ready = log.sleeps.first { $0.start >= drawn }?.start ?? log.sleepStart.flatMap { $0 >= drawn ? $0 : nil }
         }
     }
 
@@ -514,6 +564,7 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
             ("arrow_drawn", ms { $0.arrow }),
             ("masthead_drawn", ms { $0.masthead }),
             ("inspector_drawn", ms { $0.inspector }),
+            ("frame_ready", ms { $0.ready }),
             ("engine_head", ms { $0.engine }),
             ("all_settled", ms { $0.settled }),
             ("handler_busy", steps.map { ($0.handled - $0.input) * 1000 }),
