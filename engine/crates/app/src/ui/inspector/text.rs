@@ -6,30 +6,26 @@
 //! colours with the background's clear button, the four alignments, the width with the picture's
 //! size, then at the right the line spacing with its stepper and the preview zoom.
 
-use std::sync::Arc;
-
-use eframe::egui::{
-    self, Align, Color32, FontId, Galley, Layout, Rect, Stroke, TextBuffer, TextEdit, Ui, pos2,
-    text::{LayoutJob, TextFormat},
-    vec2,
-};
+use eframe::egui::{self, Align, Color32, Layout, Rect, Stroke, Ui, pos2, vec2};
 use openlab_core::protocol::WireProblem;
 use openlab_core::{
-    Command, Cue, CueKind, CueProperty, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_WIDTH,
-    MIN_FONT_SIZE, MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
+    Command, Cue, CueKind, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_WIDTH, MIN_FONT_SIZE,
+    MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
 };
 
-use super::{Chosen, Entry, basics, change, entry, pick_sized, send_as_typed, typed_in};
+use super::words;
+use super::{Chosen, Entry, change, entry, pick_sized, send_as_typed};
 use crate::store::Store;
+use crate::styled::Words;
 use crate::ui::controls::{self as ctl, Size};
+use crate::ui::format::Of;
+use crate::ui::styled_text::Draw;
 use crate::ui::theme::Look;
 use crate::ui::window::View;
 use crate::{cues, geometry, strings};
 
 /// The gap between the bar's controls and round the bar, as the Mac's stack view.
 const GAP: f32 = 8.0;
-/// The largest size the tab draws the text at, however large the font and zoom.
-const MOST_SHOWN: f32 = 288.0;
 /// The preview zooms, in percent.
 const ZOOMS: [u32; 8] = [25, 50, 75, 100, 150, 200, 300, 400];
 /// The editing area's text inset and, with no width set, its line padding each side
@@ -81,11 +77,6 @@ fn number_in(text: &str, low: f64, high: f64, why: &'static str) -> Result<f64, 
     Ok(v)
 }
 
-/// The face the cue's font is drawn in, as the stage draws it.
-pub(super) fn face(ctx: &egui::Context, font: &str, size: f32) -> FontId {
-    crate::ui::cue_fonts::face(ctx, font, size)
-}
-
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(now) = style(chosen.first()).cloned() else {
         return;
@@ -127,13 +118,9 @@ fn editor(
     zoom: f32,
     area: Rect,
 ) -> egui::Id {
-    #[allow(clippy::cast_possible_truncation)]
-    let size = ((now.font_size as f32) * zoom).clamp(1.0, MOST_SHOWN);
-    let ink = colour(&now.text_colour);
-    let behind = now.background.as_deref().map(colour);
-    let (font, lines) = crate::ui::cue_fonts::face_and_lines(ui.ctx(), &now.font, size);
+    let mut draw = Draw::cue(ui.ctx(), now, zoom);
     // A line as tall as the stage makes it, its first baseline where the stage puts it.
-    let natural = lines.map(|l| l.height * size);
+    let natural = draw.natural();
     #[allow(clippy::cast_possible_truncation)]
     let available = (area.width() - SCROLLER).max(20.0);
     // As the Mac's text view: a width set is the picture's, centred; else the area's less its
@@ -155,52 +142,27 @@ fn editor(
         TextAlign::Centre => (Align::Center, false),
         TextAlign::Right => (Align::RIGHT, false),
     };
-    let line_spacing = now.line_spacing as f32;
-    let own = ui.fonts_mut(|f| f.row_height(&font));
-    let lead = first_line_drop(
-        own,
-        natural,
-        lines.map_or(0.0, |l| l.drop * size),
-        line_spacing,
-    );
-    let mut layouter = move |ui: &Ui, text: &dyn TextBuffer, wrap_width: f32| -> Arc<Galley> {
-        let mut job = LayoutJob::single_section(
-            text.as_str().to_owned(),
-            TextFormat {
-                font_id: font.clone(),
-                color: ink,
-                background: behind.unwrap_or(Color32::TRANSPARENT),
-                line_height: Some(
-                    natural.unwrap_or_else(|| ui.fonts_mut(|f| f.row_height(&font))) * line_spacing,
-                ),
-                ..TextFormat::default()
-            },
-        );
-        job.wrap.max_width = wrap_width;
-        job.halign = halign;
-        job.keep_trailing_whitespace = true;
-        job.justify = justify;
-        ui.painter().layout_job(job)
-    };
+    let own = ui.fonts_mut(|f| f.row_height(&draw.font));
+    let lead = first_line_drop(own, natural, draw.drop(), draw.spacing);
+    draw.halign = halign;
+    draw.justify = justify;
     ui.add_space(INSET + lead);
     let typed = ui.horizontal_top(|ui| {
         ui.add_space(left);
-        typed_in(
+        words::field(
             ui,
             view,
             chosen,
             strings::TEXT_FIELD,
-            |c| style(c).map(|s| s.text.clone()).unwrap_or_default(),
-            text_command,
-            |ui, text, id, mixed| {
-                let mut edit = TextEdit::multiline(text)
-                    .id(id)
+            Of::Cue,
+            &draw,
+            |ui, edit, _, mixed| {
+                let mut edit = edit
                     .frame(egui::Frame::NONE)
                     .margin(egui::Vec2::ZERO)
                     .desired_width(wrap)
                     .align(egui::Align2([halign, Align::TOP]))
-                    .min_size(vec2(wrap, (area.height() - 8.0).max(0.0)))
-                    .layouter(&mut layouter);
+                    .min_size(vec2(wrap, (area.height() - 8.0).max(0.0)));
                 if mixed {
                     edit = edit.hint_text(strings::MIXED);
                 }
@@ -210,20 +172,16 @@ fn editor(
     });
     // The words are on the stage as they are typed.
     if typed.inner.changed() {
-        let join = format!("text-typing:{}", chosen.key);
-        send_as_typed(view, chosen, strings::TEXT_FIELD, join, words_command);
+        // Words typed are one step, a style given to some of them another.
+        let join = match view.win.inspector.styled_step.take() {
+            Some(name) => name.map(|name| format!("{name}:{}", chosen.key)),
+            None => Some(format!("text-typing:{}", chosen.key)),
+        };
+        send_as_typed(view, chosen, strings::TEXT_FIELD, join, |cue, words| {
+            Of::Cue.command(cue, words)
+        });
     }
     typed.inner.id
-}
-
-/// The text typed whatever the cue has now: its styled parts kept where they were not typed over.
-fn words_command(cue: &Cue, text: &str) -> Option<Command> {
-    let old = style(cue)?;
-    let runs = basics::restyle(&old.runs, &old.text, text);
-    let mut value = serde_json::Map::new();
-    value.insert("text".to_owned(), text.into());
-    value.insert("runs".to_owned(), serde_json::to_value(runs).ok()?);
-    Some(cues::set(cue.id, CueProperty::KindFields { value }))
 }
 
 /// How far below the top of its first row egui must start the text for its first baseline to
@@ -240,11 +198,6 @@ fn first_line_drop(own: f32, natural: Option<f32>, drop: f32, spacing: f32) -> f
         0.0
     };
     (pad + line - natural + drop - (line - own) / 2.0).max(0.0)
-}
-
-fn text_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
-    let same = style(cue).is_none_or(|old| old.text == text);
-    Ok(if same { None } else { words_command(cue, text) })
 }
 
 fn small_label(ui: &mut Ui, look: &Look, text: &str) {
@@ -373,21 +326,17 @@ pub(super) fn picture_size(
     store: &Store,
     cue: &Cue,
 ) -> Option<(u32, u32)> {
-    const MEASURE: f32 = 72.0;
+    const MEASURE: f64 = 72.0;
     let (mut w, h) = super::geometry::picture_size(store, cue)?;
     if let Some(style) = style(cue).filter(|s| s.width.is_none()) {
-        let font = face(painter.ctx(), &style.font, MEASURE);
-        let widest = style
-            .text
-            .lines()
-            .map(|line| {
-                painter
-                    .layout_no_wrap(line.to_owned(), font.clone(), Color32::WHITE)
-                    .size()
-                    .x
-            })
-            .fold(0.0_f32, f32::max);
-        let scaled = f64::from(widest) * style.font_size / f64::from(MEASURE);
+        let largest =
+            (style.runs.iter().filter_map(|r| r.font_size)).fold(style.font_size, f64::max);
+        let scale = MEASURE / largest.max(MIN_FONT_SIZE);
+        #[allow(clippy::cast_possible_truncation)]
+        let draw = Draw::cue(painter.ctx(), style, scale as f32);
+        let words = Words::new(style.text.as_str(), &style.runs);
+        let widest = painter.layout_job(draw.job(painter.ctx(), &words)).size().x;
+        let scaled = f64::from(widest) / scale;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
             w = scaled.ceil().clamp(1.0, f64::from(u32::MAX)) as u32;

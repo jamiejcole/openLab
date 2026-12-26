@@ -26,6 +26,7 @@ mod time_loops;
 mod timecode;
 pub mod triggers;
 pub mod video_fx;
+mod words;
 
 use std::collections::HashMap;
 
@@ -44,6 +45,9 @@ use super::window::{Do, View};
 use crate::client::{Doc, DocKey};
 use crate::rows::Selection;
 use crate::store::Store;
+use crate::styled::{Edited, Words};
+use crate::ui::format::{Of, Panels};
+use crate::ui::styled_text::Draw;
 use crate::{cues, lists, strings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -270,10 +274,12 @@ struct Draft {
     id: Id,
     cues: Vec<CueId>,
     /// What the field held when typing began: text left as it was is not sent.
-    shown: String,
-    text: String,
+    shown: Words,
+    text: Edited,
+    /// The cues' styles differ and none is shown: words typed are put in each cue's own.
+    apart: bool,
     /// What was sent of it as it was typed, for a field whose every change is an edit.
-    sent: Option<String>,
+    sent: Option<Words>,
     commit: Commit,
     /// The pass it was last drawn in.
     pass: u64,
@@ -363,8 +369,54 @@ pub fn template_tab(ui: &mut Ui, view: &mut View<'_>, tab: Tab, template: &Templ
     }
 }
 
+/// The notes of a type's template, filling `ui`: a cue's notes, whose edits are made template edits.
+pub fn template_notes(ui: &mut Ui, view: &mut View<'_>, name: &str, template: &Template) {
+    let refs = [&template.cue];
+    let Some(chosen) = Chosen::new(&refs) else {
+        return;
+    };
+    view.win.inspector.template = Some(template.clone());
+    let size = ui.available_size();
+    let ink = view.look.label;
+    let draw = Draw::notes(Size::Regular.font(), ink);
+    words::field(
+        ui,
+        view,
+        chosen,
+        name,
+        Of::Notes,
+        &draw,
+        |ui, edit, id, _| {
+            let edit = edit
+                .frame(Frame::NONE)
+                .font(ctl::font(Size::Regular))
+                .margin(egui::Vec2::ZERO);
+            notes_keys(ui, id, edit, |ui, edit| ui.add_sized(size, edit))
+        },
+    );
+    view.win.inspector.template = None;
+}
+
 /// The edit typed text makes to one cue, as [`cues::Field::command`].
-type Commit = Box<dyn Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str>>;
+type Commit = Box<dyn Fn(&Store, &Cue, Typed<'_>) -> Result<Option<Command>, &'static str>>;
+
+/// What was typed: the words and their styles, and whether the cues' styles were apart.
+#[derive(Clone, Copy, Debug)]
+pub struct Typed<'a> {
+    pub words: &'a Words,
+    pub apart: bool,
+}
+
+impl Typed<'_> {
+    /// The words as `cue` has them: its own styles kept where it had others than the rest.
+    pub fn on(self, now: &Words) -> Words {
+        if self.apart && self.words.runs.is_empty() {
+            now.retyped(&self.words.text)
+        } else {
+            self.words.clone()
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct State {
@@ -375,6 +427,13 @@ pub struct State {
     chosen: HashMap<&'static str, Tab>,
     kind: &'static str,
     draft: Option<Draft>,
+    /// The styled words typed in last, for Edit > Format and its windows.
+    styled: Option<words::Styled>,
+    /// What Edit > Format asked of a field, done as it is next drawn; and the pass it was asked in.
+    asks: Vec<words::Asked>,
+    /// The words' last change was of their style: the name of its steps, if any.
+    styled_step: Option<Option<&'static str>>,
+    pub panels: Panels,
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
     /// The drag of a Geometry tab's number or picture under way.
@@ -461,6 +520,7 @@ impl State {
     /// Esc: what was typed is thrown away, but for a Text cue's words and the notes beside GO.
     pub fn cancel_typing(&mut self) {
         self.draft.take_if(|d| !d.kept);
+        self.panels.drop_typed();
         self.list_draft = None;
     }
 
@@ -559,7 +619,26 @@ impl State {
     /// What is typed in a field of these cues now.
     fn typed_text(&self, chosen: Chosen<'_>, name: &str) -> Option<&str> {
         let draft = self.draft.as_ref()?;
-        (draft.id == field_id(self.owner, chosen.key, name)).then_some(draft.text.as_str())
+        (draft.id == field_id(self.owner, chosen.key, name))
+            .then_some(draft.text.words().text.as_str())
+    }
+
+    /// What is being typed in a Text cue's words, all of it sent already.
+    pub(super) fn sent_words(&self) -> Option<Words> {
+        let draft = self.draft.as_ref()?;
+        draft.sent.clone().filter(|w| w == draft.text.words())
+    }
+
+    /// An undo or redo asked for while `asked` was typed has been made: the field shows what it
+    /// left, unless more was typed since, which is an edit after it.
+    pub(super) fn follow(&mut self, asked: &Words) {
+        if let Some(draft) = &mut self.draft
+            && draft.sent.as_ref() == Some(asked)
+            && draft.text.words() == asked
+        {
+            draft.sent = None;
+            draft.shown = asked.clone();
+        }
     }
 
     /// Selects every point of the path whose canvas has the keys, if one does.
@@ -632,7 +711,8 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
 /// The notes being typed, of a window that goes with its workspace.
 pub(super) fn take_notes(state: &mut State) -> Option<String> {
     let draft = state.draft.take_if(|d| d.notes)?;
-    (draft.text != draft.shown).then_some(draft.text)
+    let words = draft.text.words();
+    (words.text != draft.shown.text).then(|| words.text.clone())
 }
 
 /// Sends what is being typed now, before something that needs it: a save, a close.
@@ -649,7 +729,8 @@ pub fn commit_now(view: &mut View<'_>) {
 
 /// What is typed goes to every cue it was typed for, or, refused for one, to none.
 fn send(view: &mut View<'_>, draft: Draft) {
-    if draft.text == *draft.sent.as_ref().unwrap_or(&draft.shown) {
+    let words = draft.text.words();
+    if words == draft.sent.as_ref().unwrap_or(&draft.shown) {
         return;
     }
     let store = &view.doc.store;
@@ -659,11 +740,15 @@ fn send(view: &mut View<'_>, draft: Draft) {
             .iter()
             .any(|id| lists::subject(store, *id).is_some())
     {
-        view.out.push(Do::NotesLost(draft.text));
+        view.out.push(Do::NotesLost(words.text.clone()));
         return;
     }
+    let typed = Typed {
+        words,
+        apart: draft.apart,
+    };
     if let Some(template) = &draft.template {
-        match (draft.commit)(store, &template.cue, &draft.text) {
+        match (draft.commit)(store, &template.cue, typed) {
             Ok(command) => {
                 if let Some(edit) = command.and_then(|c| template.edit(c)) {
                     view.out.push(Do::Settings(edit));
@@ -677,13 +762,16 @@ fn send(view: &mut View<'_>, draft: Draft) {
         .cues
         .iter()
         .filter_map(|id| lists::subject(store, *id))
-        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, &cue), &draft.text))
+        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, &cue), typed))
         .collect();
     match commands {
         Ok(commands) => {
             if let Some(command) = cues::all(commands.into_iter().flatten().collect()) {
                 view.out.push(match draft.cues.first() {
-                    Some(cue) if draft.notes => Do::Notes(command, *cue, draft.text),
+                    Some(cue) if draft.notes => {
+                        let visit = view.win.inspector.visit(draft.id);
+                        Do::Notes(command, *cue, words.text.clone(), visit)
+                    }
                     _ => Do::Edit(command, None),
                 });
             }
@@ -698,17 +786,18 @@ fn send_as_typed(
     view: &mut View<'_>,
     chosen: Chosen<'_>,
     name: &str,
-    join: String,
-    make: impl Fn(&Cue, &str) -> Option<Command>,
+    join: Option<String>,
+    make: impl Fn(&Cue, &Words) -> Option<Command>,
 ) {
     let id = field_id(view.win.inspector.owner, chosen.key, name);
     let Some(draft) = view.win.inspector.draft.as_mut().filter(|d| d.id == id) else {
         return;
     };
-    draft.sent = Some(draft.text.clone());
-    let commands = chosen.iter().filter_map(|cue| make(cue, &draft.text));
+    let words = draft.text.words().clone();
+    let commands = chosen.iter().filter_map(|cue| make(cue, &words));
+    draft.sent = Some(words.clone());
     if let Some(command) = cues::all(commands.collect()) {
-        view.out.push(Do::Edit(command, Some(join)));
+        view.out.push(Do::Edit(command, join));
     }
 }
 
@@ -760,8 +849,6 @@ pub struct Entry<'h> {
     pub right: bool,
     /// What an empty field shows.
     pub hint: &'h str,
-    /// Several lines, this high.
-    pub tall: Option<f32>,
     /// The text drawn faint, as a value that is kept but off.
     pub faint: bool,
     /// One line, this high rather than the control size's.
@@ -781,7 +868,6 @@ impl<'h> Entry<'h> {
             centred: false,
             right: false,
             hint: "",
-            tall: None,
             faint: false,
             high: None,
             blank: false,
@@ -815,18 +901,12 @@ impl<'h> Entry<'h> {
         self.blank = blank;
         self
     }
-    pub const fn tall(mut self, height: f32) -> Self {
-        self.tall = Some(height);
-        self
-    }
     pub const fn high(mut self, height: f32) -> Self {
         self.high = Some(height);
         self
     }
     fn height(&self) -> f32 {
-        self.tall
-            .or(self.high)
-            .unwrap_or_else(|| self.size.field_height())
+        self.high.unwrap_or_else(|| self.size.field_height())
     }
 }
 
@@ -865,11 +945,7 @@ pub fn entry(
                 ctl::field_bezel(&painter, rect, entry.size, focused, &look);
             }
             let hint = if mixed { strings::MIXED } else { entry.hint };
-            let edit = match entry.tall {
-                Some(_) => TextEdit::multiline(typing).desired_rows(1),
-                None => TextEdit::singleline(typing),
-            };
-            let edit = edit
+            let edit = TextEdit::singleline(typing)
                 .id(id)
                 .frame(Frame::NONE)
                 .font(ctl::font(entry.size))
@@ -887,60 +963,92 @@ pub fn entry(
                 } else {
                     egui::Align2::LEFT_TOP
                 });
-            let response = match entry.tall {
-                Some(_) => {
-                    let inner = rect.shrink2(egui::vec2(8.0, 5.0));
-                    // A child of its own: the bezel already took the room in the row.
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                    child.set_opacity(1.0);
-                    ScrollArea::vertical()
-                        .id_salt(("entry", id))
-                        .auto_shrink(false)
-                        .show(&mut child, |ui| {
-                            let size = egui::vec2(inner.width() - 12.0, inner.height());
-                            notes_keys(ui, id, edit, |ui, edit| {
-                                ui.add_sized(size, edit.desired_width(size.x))
-                            })
-                        })
-                        .inner
+            // The text's own line, centred in the bezel as AppKit centres it.
+            let row = ui.fonts_mut(|f| f.row_height(&ctl::font(entry.size)));
+            let inner = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 6.0, rect.center().y - row / 2.0),
+                egui::vec2(rect.width() - 12.0, row),
+            );
+            // A text edit is at least the theme's control height; the bezel is the field.
+            // A child of its own: the bezel already took the room in the row.
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            child.set_opacity(1.0);
+            child.spacing_mut().interact_size.y = row;
+            // Not being typed in, a value wider than the field ends in an ellipsis, as
+            // AppKit's text field truncates its tail.
+            let font = ctl::font(entry.size);
+            let room = inner.width();
+            let mut layouter = move |ui: &Ui,
+                                     text: &dyn egui::TextBuffer,
+                                     _: f32|
+                  -> std::sync::Arc<egui::Galley> {
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    text.as_str().to_owned(),
+                    font.clone(),
+                    colour,
+                );
+                if !focused {
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
                 }
-                None => {
-                    // The text's own line, centred in the bezel as AppKit centres it.
-                    let row = ui.fonts_mut(|f| f.row_height(&ctl::font(entry.size)));
-                    let inner = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 6.0, rect.center().y - row / 2.0),
-                        egui::vec2(rect.width() - 12.0, row),
-                    );
-                    // A text edit is at least the theme's control height; the bezel is the field.
-                    // A child of its own: the bezel already took the room in the row.
-                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                    child.set_opacity(1.0);
-                    child.spacing_mut().interact_size.y = row;
-                    // Not being typed in, a value wider than the field ends in an ellipsis, as
-                    // AppKit's text field truncates its tail.
-                    let font = ctl::font(entry.size);
-                    let room = inner.width();
-                    let mut layouter = move |ui: &Ui,
-                                             text: &dyn egui::TextBuffer,
-                                             _: f32|
-                          -> std::sync::Arc<egui::Galley> {
-                        let mut job = egui::text::LayoutJob::simple_singleline(
-                            text.as_str().to_owned(),
-                            font.clone(),
-                            colour,
-                        );
-                        if !focused {
-                            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-                        }
-                        ui.painter().layout_job(job)
-                    };
-                    let edit = edit.desired_width(inner.width()).layouter(&mut layouter);
-                    // What it is to its caller is the whole field, its bezel too.
-                    let response = child.add_sized(inner.size(), edit).with_new_rect(rect);
-                    crate::ui::cue_list::select_on_tab(&response);
-                    response
-                }
+                ui.painter().layout_job(job)
             };
+            let edit = edit.desired_width(inner.width()).layouter(&mut layouter);
+            // What it is to its caller is the whole field, its bezel too.
+            let response = child.add_sized(inner.size(), edit).with_new_rect(rect);
+            crate::ui::cue_list::select_on_tab(&response);
+            // Its frame and scroll bar are the field's too.
+            crate::ui::typing::own_area(ui.ctx(), id, rect);
+            response
+        },
+    )
+}
+
+/// The chosen cues' notes in AppKit's text field, `size` large, which scrolls.
+fn notes_entry(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    size: egui::Vec2,
+) -> egui::Response {
+    let look = view.look;
+    let ink = ctl::ink(&look, ui.is_enabled());
+    words::field(
+        ui,
+        view,
+        chosen,
+        strings::NOTES,
+        Of::Notes,
+        &Draw::notes(Size::Regular.font(), ink),
+        |ui, edit, id, mixed| {
+            let rect = ui.allocate_exact_size(size, egui::Sense::hover()).0;
+            let focused = ui.memory(|m| m.has_focus(id));
+            if ui.is_rect_visible(rect) {
+                let mut painter = ui.painter().clone();
+                painter.set_opacity(1.0);
+                ctl::field_bezel(&painter, rect, Size::Regular, focused, &look);
+            }
+            let font = ctl::font(Size::Regular);
+            let hint = if mixed { strings::MIXED } else { "" };
+            let edit = edit
+                .desired_rows(1)
+                .frame(Frame::NONE)
+                .font(font.clone())
+                .hint_text(RichText::new(hint).font(font).color(look.faint))
+                .margin(egui::Vec2::ZERO);
+            let inner = rect.shrink2(egui::vec2(8.0, 5.0));
+            // A child of its own: the bezel already took the room in the row.
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            child.set_opacity(1.0);
+            let response = ScrollArea::vertical()
+                .id_salt(("entry", id))
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    let size = egui::vec2(inner.width() - 12.0, inner.height());
+                    notes_keys(ui, id, edit, |ui, edit| {
+                        ui.add_sized(size, edit.desired_width(size.x))
+                    })
+                })
+                .inner;
             // Its frame and scroll bar are the field's too.
             crate::ui::typing::own_area(ui.ctx(), id, rect);
             response
@@ -990,32 +1098,69 @@ fn typed_in(
     commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
     add: impl FnOnce(&mut Ui, &mut String, Id, bool) -> egui::Response,
 ) -> egui::Response {
+    let same = chosen.same(text);
+    let mixed = same.is_none();
+    let field = Field {
+        name,
+        now: Words::new(same.unwrap_or_default(), &[]),
+        apart: false,
+    };
+    let commit: Commit = Box::new(move |store, cue, typed| commit(store, cue, &typed.words.text));
+    typed_words(ui, view, chosen, field, commit, |ui, _, typing, id| {
+        let mut text = typing.words().text.clone();
+        let response = add(ui, &mut text, id, mixed);
+        if text != typing.words().text {
+            *typing = Words::new(text, &[]).into();
+        }
+        response
+    })
+}
+
+/// What a field shows of the cues before anything is typed in it.
+struct Field<'n> {
+    name: &'n str,
+    now: Words,
+    /// The cues have the same words in other styles, and none is shown.
+    apart: bool,
+}
+
+/// [`typed_in`] over words with styles: `add` draws the field over what is typed.
+fn typed_words(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    field: Field<'_>,
+    commit: Commit,
+    add: impl FnOnce(&mut Ui, &mut View<'_>, &mut Edited, Id) -> egui::Response,
+) -> egui::Response {
+    let Field { name, now, apart } = field;
     let id = field_id(view.win.inspector.owner, chosen.key, name);
     let pass = pass_of(ui.ctx());
     let mine = view.win.inspector.draft.take_if(|d| d.id == id);
-    let same = chosen.same(text);
-    let mixed = same.is_none();
-    let now = same.unwrap_or_default();
-    let (shown, mut typing) = match &mine {
-        Some(draft) if draft.sent.is_some() || draft.text != draft.shown => {
-            (draft.shown.clone(), draft.text.clone())
+    let (shown, mut typing, apart, sent) = match mine {
+        Some(draft) if draft.sent.is_some() || *draft.text.words() != draft.shown => {
+            (draft.shown, draft.text, draft.apart, Some(draft.sent))
         }
-        _ => (now.clone(), now),
+        // Nothing typed is left: what was typed and undone can still be made again.
+        Some(draft) if draft.shown == now => (now, draft.text, apart, Some(draft.sent)),
+        Some(_) => (now.clone(), now.into(), apart, Some(None)),
+        None => (now.clone(), now.into(), apart, None),
     };
-    let response = add(ui, &mut typing, id, mixed);
+    let response = add(ui, view, &mut typing, id);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::TextInput, true, name);
-        info.current_text_value = Some(typing.clone());
+        info.current_text_value = Some(typing.words().text.clone());
         info
     });
-    if response.has_focus() || response.changed() || mine.is_some() {
+    if response.has_focus() || response.changed() || sent.is_some() {
         let old = view.win.inspector.draft.replace(Draft {
             id,
             cues: chosen.iter().map(|c| c.id).collect(),
             shown,
             text: typing,
-            sent: mine.and_then(|d| d.sent),
-            commit: Box::new(commit),
+            apart,
+            sent: sent.flatten(),
+            commit,
             pass,
             template: view.win.inspector.template.clone(),
             kept: name == strings::TEXT_FIELD || name == crate::ui::masthead::NOTES_FIELD,
@@ -1028,6 +1173,7 @@ fn typed_in(
     if response.lost_focus()
         && let Some(draft) = view.win.inspector.draft.take_if(|d| d.id == id)
     {
+        view.win.inspector.leave_words(&draft);
         send(view, draft);
     }
     response

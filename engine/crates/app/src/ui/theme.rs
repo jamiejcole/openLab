@@ -212,6 +212,8 @@ pub fn install(ctx: &egui::Context) -> bool {
     // How long and how far a press may go and still act, for every control.
     ctx.add_plugin(super::press::Presses::default());
     ctx.add_plugin(super::spoken::Speech::default());
+    // Ctrl with plus or minus is Bigger and Smaller, and never makes the whole app larger.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
     super::cue_fonts::set_base(ctx, &fonts);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {
