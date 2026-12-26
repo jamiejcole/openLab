@@ -141,11 +141,11 @@ enum EngineMode: Equatable {
 
         var openArguments: [String] { open.flatMap { ["--open", $0] } }
 
-        /// A new, empty folder under the temporary directory.
+        /// A new path under the temporary directory, with nothing at it: the engine makes its folder when it
+        /// starts. Made here, every reading of the launch arguments would leave an empty folder behind.
         static func freshFolder() -> URL {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "openlab-test-engine-\(UUID().uuidString)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             return url
         }
     }

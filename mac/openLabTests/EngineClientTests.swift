@@ -751,7 +751,7 @@ final class EngineClientTests: XCTestCase {
         else { return XCTFail("not the test engine") }
         XCTAssertEqual(o.clock, .realtime)
         XCTAssertTrue(o.appSupport.path.hasPrefix(FileManager.default.temporaryDirectory.path))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: o.appSupport.path), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: o.appSupport.path), "no folder until an engine runs")
         // The unit-test host never runs the shipping engine, whatever its arguments.
         guard
             case .test(let host) = EngineMode.fromLaunchArguments(

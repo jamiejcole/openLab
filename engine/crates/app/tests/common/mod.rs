@@ -169,13 +169,56 @@ pub fn picture_file(
     std::fs::rename(made, path).unwrap();
 }
 
+/// How long an engine told to end is waited for: a bound on a hang, never a timing a test relies on.
+const ENGINE_END: Duration = Duration::from_secs(60);
+
+/// Waits, when dropped, until the engine of this app-support folder has ended. The engine holds its
+/// lock for as long as it lives and writes in the folder until then, so a folder removed under it
+/// stays behind or comes back. Declared before the folder, so it is dropped first.
+pub struct EngineEnded(pub PathBuf);
+
+impl Drop for EngineEnded {
+    fn drop(&mut self) {
+        let lock = self.0.join("openLab").join("engine.lock");
+        let Ok(file) = std::fs::File::options().read(true).write(true).open(lock) else {
+            return;
+        };
+        let (ended, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = file.lock();
+            let _ = ended.send(());
+        });
+        let _ = waited.recv_timeout(ENGINE_END);
+    }
+}
+
+/// Fails the test that leaves its folder behind. Declared after the folder, so it is dropped
+/// after it.
+struct Removed(PathBuf);
+
+impl Drop for Removed {
+    fn drop(&mut self) {
+        // Not on Windows, where another program's look at a file can keep it, nor while a failed
+        // test unwinds, where a second panic would abort the run.
+        if cfg!(unix) && !std::thread::panicking() {
+            assert!(
+                !self.0.exists(),
+                "the test left {} behind",
+                self.0.display()
+            );
+        }
+    }
+}
+
 pub struct Rig {
-    pub dir: tempfile::TempDir,
     pub client: Client,
     pub events: Vec<ClientEvent>,
     woken: mpsc::Receiver<()>,
     /// Waits that passed with no message: the client's clock.
     waited: u32,
+    ended: EngineEnded,
+    pub dir: tempfile::TempDir,
+    removed: Removed,
 }
 
 impl Rig {
@@ -191,6 +234,8 @@ impl Rig {
     }
 
     pub fn starting(launch: EngineLaunch, dir: tempfile::TempDir) -> Self {
+        let ended = EngineEnded(dir.path().to_owned());
+        let removed = Removed(dir.path().to_owned());
         let (wake, woken) = mpsc::channel();
         let session = Session::start(
             launch,
@@ -200,7 +245,9 @@ impl Rig {
         )
         .unwrap();
         Self {
+            ended,
             dir,
+            removed,
             client: Client::new(session),
             events: Vec::new(),
             woken,
@@ -331,7 +378,9 @@ impl Drop for Rig {
 /// for device time.
 pub struct Screen {
     pub h: Harness<'static, App>,
+    ended: EngineEnded,
     pub dir: tempfile::TempDir,
+    removed: Removed,
     /// What the file dialogs answer, in turn; a dialog with nothing here is cancelled, and one
     /// given an empty path stays up.
     pub picks: Rc<RefCell<VecDeque<PathBuf>>>,
@@ -417,6 +466,8 @@ impl Screen {
             let _ = wake.send(());
         });
         let engine = launch.program.clone();
+        let ended = EngineEnded(dir.path().to_owned());
+        let removed = Removed(dir.path().to_owned());
         let session = Session::start(launch, wake.clone()).unwrap();
         let picks: Rc<RefCell<VecDeque<PathBuf>>> = Rc::default();
         let (handed, from_others) = mpsc::channel();
@@ -452,7 +503,9 @@ impl Screen {
         });
         let mut screen = Self {
             h,
+            ended,
             dir,
+            removed,
             picks,
             abandoned: false,
             woken,
@@ -1410,7 +1463,12 @@ impl Screen {
     /// The app goes away with no goodbye, as when it is killed. The engine's folder is left.
     pub fn killed(mut self) -> tempfile::TempDir {
         self.abandoned = true;
-        std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap())
+        // Its engine plays on, in the folder handed back: the next app on it waits for that one.
+        let empty = tempfile::tempdir().unwrap();
+        // The paths alone: replacing the guards would drop them, and wait for that engine.
+        empty.path().clone_into(&mut self.ended.0);
+        empty.path().clone_into(&mut self.removed.0);
+        std::mem::replace(&mut self.dir, empty)
     }
 
     /// Another instance of the app was started with these files.

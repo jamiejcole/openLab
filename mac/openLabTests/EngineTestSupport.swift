@@ -244,6 +244,8 @@ final class TestEngine {
     /// An engine started ahead for the next `start` of the same `displays` ("" for none) with no
     /// settings: never used before it is handed out. Ended when the class's tests are done.
     private static var spares: [String: Task<TestEngine, Error>] = [:]
+    /// The engines `start` handed to the running test.
+    private static var handedOut: [TestEngine] = []
     /// Engines being ended off the main thread (`stopInBackground`).
     private static let ending = DispatchGroup()
 
@@ -275,6 +277,15 @@ final class TestEngine {
         finder: UInt16? = nil
     ) async throws -> TestEngine {
         try skipIfOff()
+        let engine = try await handOut(
+            displays: displays, settings: settings, osc: osc, collaboration: collaboration, finder: finder)
+        handedOut.append(engine)
+        return engine
+    }
+
+    private static func handOut(
+        displays: String?, settings: Data?, osc: Bool, collaboration: String?, finder: UInt16?
+    ) async throws -> TestEngine {
         if let collaboration {
             return try await launch(
                 displays: displays, settings: settings, osc: osc, collaboration: collaboration, finder: finder)
@@ -311,6 +322,9 @@ final class TestEngine {
             "openlab-unit-\(UUID().uuidString)", isDirectory: true)
         let support = folder.appendingPathComponent("support", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        // Until the engine is handed out, a failure here is the only thing that can remove the folder.
+        var handed = false
+        defer { if !handed { try? FileManager.default.removeItem(at: folder) } }
         if let settings {
             let dir = support.appendingPathComponent("openLab", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -351,6 +365,7 @@ final class TestEngine {
             transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: infoURL) },
             workspace: nil)
         let engine = TestEngine(folder: folder, process: process, stdin: stdin, info: found, app: app)
+        handed = true
         app.start()
         guard await eventually({ app.state == .connected }) else {
             engine.stop()
@@ -497,6 +512,7 @@ final class TestEngine {
         app.stop()
         try? stdin.fileHandleForWriting.close()
         if Self.current === self { Self.current = nil }
+        Self.handedOut.removeAll { $0 === self }
         return EngineEnd(process: process, folder: folder)
     }
 
@@ -518,7 +534,13 @@ final class TestEngine {
         (try? String(contentsOf: support.appendingPathComponent("openLab/Logs/openlab.log"), encoding: .utf8)) ?? ""
     }
 
-    fileprivate static func testEnded() async { await current?.closeTestDocuments() }
+    /// A test's own engines are ended with it, whether or not it ended them: one left running would outlive
+    /// the test process's run and leave its folder behind.
+    fileprivate static func testEnded() async {
+        for engine in handedOut { engine.stopInBackground() }
+        handedOut = []
+        await current?.closeTestDocuments()
+    }
     fileprivate static func classEnded() async {
         current?.stop()
         await endSpares()
