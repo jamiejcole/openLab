@@ -17,6 +17,7 @@ pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
 mod curve;
+mod dropped;
 pub mod effect_window;
 pub mod files;
 mod find;
@@ -157,6 +158,9 @@ pub struct App {
     pending: Vec<(Call, AppThen)>,
     /// Help items looking at the disk: what each has to say, if anything.
     help_looks: Vec<(Option<DocKey>, help::Look)>,
+    /// Files and folders dropped, until they have been read and made into cues.
+    drops: Vec<dropped::Reading>,
+    drop_reader: crate::folder_drop::Reader,
     dialog: Option<(mpsc::Receiver<Option<PathBuf>>, Purpose)>,
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
@@ -265,6 +269,7 @@ impl App {
         }
         let launcher_first = setup.open.is_empty();
         let recent_check = RecentCheck::new(Arc::clone(&setup.wake));
+        let drop_reader = crate::folder_drop::Reader::new(Arc::clone(&setup.wake));
         Self {
             client: setup.client,
             prefs: setup.prefs,
@@ -274,6 +279,8 @@ impl App {
             windows: Vec::new(),
             pending: Vec::new(),
             help_looks: Vec::new(),
+            drops: Vec::new(),
+            drop_reader,
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
@@ -413,6 +420,7 @@ impl App {
             }
         }
         self.take_help_looks();
+        self.take_drops(ctx);
         if let Some((dialog, purpose)) = self.dialog.take() {
             match dialog.try_recv() {
                 Ok(Some(path)) => self.chosen(path, purpose),

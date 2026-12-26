@@ -1170,7 +1170,28 @@ impl Screen {
             self.frame();
         }
         self.frame();
+        self.drops_read();
+    }
+
+    /// Until what was dropped is read and its cues are made.
+    pub fn drops_read(&mut self) {
+        self.until("the drops are read", |s| !s.h.state().is_reading_drops());
         self.settle();
+    }
+
+    /// Drops a file or folder, and waits for nothing it leads to.
+    pub fn drop_unread(&mut self, file: &Path) {
+        let file = Arc::new(Dropped(file.to_owned()));
+        self.h.input_mut().dropped_files.push(file);
+        self.frame();
+        self.frame();
+        self.frame();
+    }
+
+    /// How many notices the workspace has been given.
+    pub fn store_notices(&self) -> u64 {
+        let key = self.window().key;
+        self.h.state().client.doc(key).unwrap().notice_count
     }
 
     /// Drops files with the pointer at `at`, as when they are let go over that place (a cart's

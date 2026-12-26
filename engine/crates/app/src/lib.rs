@@ -22,6 +22,7 @@ pub mod collab;
 pub mod cues;
 pub mod effects;
 pub mod fade_path;
+pub mod folder_drop;
 pub mod geometry;
 #[cfg(test)]
 mod go_rule_tests;
