@@ -340,7 +340,9 @@ extension InspectorViewController {
 
     /// Its tooltip: the engine's problem in full.
     func fileTip(_ problem: WireProblem, model: WorkspaceModel) -> String {
-        store.isRemote ? fileNote(problem) : ProblemText.problem(problem, label: WarningRows.labeler(model))
+        store.isRemote
+            ? fileNote(problem)
+            : ProblemText.problem(problem, label: WarningRows.labeler(model, find: store.targetByID))
     }
 
     /// The target-type pop-up (Fade and Reset cues only: QLab 5 has it on no other cue) and, while
@@ -427,7 +429,7 @@ extension InspectorViewController {
 
     /// Selects the target cue, or chooses the target list, as a click on its row would.
     @objc func jumpToTargetClicked() {
-        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.model?.targetCue(id) != nil
+        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.targetByID(id) != nil
         else { return }
         onJumpToTarget?(id)
     }

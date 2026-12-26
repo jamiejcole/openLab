@@ -2363,7 +2363,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         guard let id = selected.first else { return true }
         // A file cue's target is chosen in the file chooser, a cue target's typed as a cue number.
-        if column == "target", store.model?.cue(id)?.takesFile == true {
+        if column == "target", store.cueByID(id)?.takesFile == true {
             guard !refusesEdit(), onChooseFile != nil else { return true }
             // The chooser is modal: opening it inside the key monitor would nest its loop there.
             Task { @MainActor [weak self] in
@@ -2464,7 +2464,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         cellEditor.isEditable = true
         editingCell = (id, column)
         cellEditor.stringValue = InspectorEdit.display(
-            field, cue: node.cue, model: model, media: store.mediaDurations[node.id], inList: true)
+            field, cue: node.cue, model: model, media: store.mediaDurations[node.id], inList: true,
+            find: store.targetByID)
         openedCellText = cellEditor.stringValue
         // An unnamed cue's editor starts empty, with the name it follows as a hint.
         cellEditor.placeholderString = column == "name" ? node.cue.targetDefaultName(lookup: cueLookup) : nil
@@ -2762,7 +2763,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 cell.setImage(
                     1, icon: icon, label: style.label, tint: style.tint,
                     tooltip: detail.map {
-                        "\(WarningRows.cueLabel(cue, name: store.model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)))\n\(style.label): \($0)"
+                        "\(WarningRows.cueLabel(cue, name: cue.listName(lookup: store.targetByID)))\n\(style.label): \($0)"
                     })
             }
             // A preview is outside the show, so it has its own mark next to the cue's state.
@@ -2877,7 +2878,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func shownName(_ cue: Cue) -> String { cue.shownName(lookup: cueLookup) }
 
     private var cueLookup: (ModelID) -> Cue? {
-        { [weak self] in self?.nodes[$0]?.cue ?? self?.store.model?.targetCue($0) }
+        { [weak self] in self?.nodes[$0]?.cue ?? self?.store.targetByID($0) }
     }
 
     /// An Audio cue's Target cell is one button that chooses its file: a file glyph, or a trash can while the

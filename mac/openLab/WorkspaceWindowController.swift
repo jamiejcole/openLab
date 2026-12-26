@@ -603,7 +603,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// names. Nil with nothing selected or for a type the app has no template for.
     var selectedTemplateKind: NewCueKind? {
         let list = keyList
-        guard let id = list.selectedIDs().first, let cue = store.model?.cue(id) else { return nil }
+        guard let id = list.selectedIDs().first, let cue = store.cueByID(id) else { return nil }
         return NewCueKind(wireType: cue.kindType)
     }
 
@@ -1074,7 +1074,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// The targets, that exist in the workspace, of the cues selected in the list the keys are in.
     private var existingTargets: [ModelID] {
-        keyList.selectedTargets.filter { store.model?.targetCue($0) != nil }
+        keyList.selectedTargets.filter { store.targetByID($0) != nil }
     }
 
     var canJumpToTargets: Bool { !existingTargets.isEmpty }

@@ -809,9 +809,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                         self.render()
                     }
                     // Why a text or hex message cannot be sent stands on its tab.
-                    if let self, let model = self.store.model,
+                    if let self, self.store.model != nil,
                         self.selection.contains(where: {
-                            cues.contains($0) && model.cue($0).map { $0.sends != .osc } == true
+                            cues.contains($0) && self.store.cueByID($0).map { $0.sends != .osc } == true
                         })
                     {
                         self.render()
