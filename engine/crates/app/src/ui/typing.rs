@@ -38,6 +38,8 @@ struct Typed {
     /// The pass the held input belongs to: a window closed and made again starts over.
     pass: u64,
     step: Step,
+    /// Its keys or its pointer were in use as it was last drawn: text typed, a menu, a press.
+    busy: bool,
 }
 
 /// How far a press that waits has got: a pass for each.
@@ -59,6 +61,19 @@ pub fn install(ctx: &Context) {
     if ctx.plugin_opt::<Typing>().is_none() {
         ctx.add_plugin(Typing::default());
     }
+}
+
+/// Whether text is typed, a menu is open or the button is down in any window of the app: what comes
+/// by itself then leaves the choice of cues alone, or the next key would do something else than the
+/// operator means by it.
+pub fn is_busy(ctx: &Context) -> bool {
+    let Some(typing) = ctx.plugin_opt::<Typing>() else {
+        return false;
+    };
+    // A window that is gone was not drawn since.
+    let open: Vec<ViewportId> = ctx.input(|i| i.raw.viewports.keys().copied().collect());
+    let typing = typing.lock();
+    (typing.windows.iter()).any(|(id, window)| window.busy && open.contains(id))
 }
 
 /// `rect` is `field`'s own, its frame and scroll bar too: a press there is one in the field.
@@ -234,6 +249,9 @@ impl Plugin for Typing {
             .text_edit_focused()
             .then(|| ctx.memory(|m| m.focused()))
             .flatten();
+        window.busy = window.field.is_some()
+            || eframe::egui::Popup::is_any_open(ctx)
+            || ctx.input(|i| i.pointer.any_down());
         window.pass = ctx.cumulative_pass_nr();
         if !window.held.is_empty() {
             ctx.request_repaint();
@@ -295,6 +313,33 @@ mod tests {
         [true, false]
             .map(|down| press_at(at, PointerButton::Primary, down))
             .into()
+    }
+
+    #[test]
+    fn typing_in_any_window_keeps_the_app_busy_until_it_ends_or_the_window_goes() {
+        let (ctx, mut one) = typing();
+        // Asked as another window is drawn, with these open.
+        let busy = |open: &[&str]| {
+            let info = |id: &&str| (ViewportId::from_hash_of(id), ViewportInfo::default());
+            let input = RawInput {
+                viewport_id: ViewportId::from_hash_of("two"),
+                viewports: open.iter().map(info).collect(),
+                ..RawInput::default()
+            };
+            let mut busy = false;
+            let mut done = ctx.run_ui(input, |ui| busy = is_busy(ui.ctx()));
+            done.textures_delta.clear();
+            busy
+        };
+        assert!(busy(&["one", "two"]));
+        assert!(!busy(&["two"]), "its window is gone");
+        for event in click(ELSEWHERE) {
+            pass(&ctx, "one", &mut one, vec![event]);
+        }
+        for _ in 0..3 {
+            pass(&ctx, "one", &mut one, Vec::new());
+        }
+        assert!(!busy(&["one", "two"]), "it has ended");
     }
 
     /// Two windows, the caret in the first one's field.

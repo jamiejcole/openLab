@@ -40,6 +40,7 @@ use crate::model::{
     Target, Workspace,
 };
 use crate::network::{HostKind, check_endpoint};
+use crate::network_text::NetworkMessageType;
 use crate::settings::PatchResolution;
 use crate::validate::{Retarget, can_target, retarget_problem};
 
@@ -1975,14 +1976,19 @@ fn facts_of<'w>(
             let patch = *destination;
             let mut fixed = Vec::new();
             fixed.extend(network_patch_problem(patch, network_patch(patch)));
-            // With a fade's tokens and the values they may stand for.
-            if let Err(issue) = send.check(address, args) {
-                fixed.push(CueProblem::NetworkMessageInvalid {
-                    reason: issue.to_string(),
-                });
-            }
-            if send.path_too_short() {
-                fixed.push(CueProblem::PathTooShort);
+            let on = network_patch(patch).map_or(NetworkMessageType::Osc, |p| p.message);
+            if on.is_osc() {
+                // With a fade's tokens and the values they may stand for.
+                if let Err(issue) = send.check(address, args) {
+                    fixed.push(CueProblem::NetworkMessageInvalid {
+                        reason: issue.to_string(),
+                    });
+                }
+                if send.path_too_short() {
+                    fixed.push(CueProblem::PathTooShort);
+                }
+            } else if let Err(problem) = send.single_message(on, address, args) {
+                fixed.push(CueProblem::NetworkTextInvalid { problem });
             }
             Some(NetworkFacts { fixed })
         }

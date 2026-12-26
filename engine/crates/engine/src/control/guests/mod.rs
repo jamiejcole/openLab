@@ -209,8 +209,10 @@ struct Seat {
     stops: VecDeque<Waiting>,
     effects: VecDeque<Waiting>,
     reads: VecDeque<Waiting>,
-    /// Starts sent before this are called off: it stopped the whole show then.
+    /// Starts sent before this are called off: it stopped or paused the whole show then.
     called_off: u64,
+    /// The whole show was stopped, not only paused: nothing sent before this has a cue left to stop.
+    all_stopped: u64,
     checking: Option<Checking>,
     listing: Option<Listing>,
     /// Which colour stands for it on every computer.
@@ -231,6 +233,33 @@ impl Seat {
             ClientMessage::Transport { action, .. } if may_only_stop(action) => &mut self.stops,
             ClientMessage::Request { .. } => &mut self.reads,
             _ => &mut self.effects,
+        }
+    }
+
+    /// The whole show was stopped after what was sent before `seq`.
+    fn stopped_before(&mut self, seq: u64) {
+        self.called_off = self.called_off.max(seq);
+        self.all_stopped = self.all_stopped.max(seq);
+    }
+
+    /// It left: nothing else it sent is done any more, a save included, so the stops of its batches
+    /// that were called off wait for nothing.
+    fn stops_come_first(&mut self) {
+        self.reads.clear();
+        self.still = None;
+        for mut stop in std::mem::take(&mut self.effects) {
+            // One whose turn never came was not cut to its stops yet.
+            let kept = stop.stops_left || (stop.seq < self.called_off && stop.keep_stops());
+            if !kept || stop.seq < self.all_stopped {
+                continue;
+            }
+            // Counted as the stops there are, which are taken off as they are done.
+            if let ClientMessage::Transport { action, .. } = &stop.message {
+                let cues = seat::stopped_cues(action);
+                self.shared.cue_stops.fetch_add(cues, Ordering::AcqRel);
+            }
+            let at = self.stops.partition_point(|w| w.seq < stop.seq);
+            self.stops.insert(at, stop);
         }
     }
 
@@ -343,7 +372,7 @@ impl Guests {
             if stopped.iter().any(|(doc, _)| *doc == seat.doc)
                 && let Some(last) = seat.effects.back()
             {
-                seat.called_off = seat.called_off.max(last.seq.saturating_add(1));
+                seat.stopped_before(last.seq.saturating_add(1));
             }
         }
     }
@@ -368,6 +397,7 @@ impl Guests {
                     message: *message,
                     sent,
                     answered,
+                    stops_left: false,
                     wakes: 0,
                 };
                 let lane = Lane::of(&waiting.message);
@@ -587,7 +617,11 @@ impl Control {
     /// Takes away the places of guests that left, once their stops are carried out.
     fn guests_leave(&mut self) {
         for guest in std::mem::take(&mut self.eng.guests.left) {
-            if (self.eng.guests.seat(guest)).is_some_and(|seat| !seat.stops.is_empty()) {
+            let waits = (self.eng.guests.seat(guest)).is_some_and(|seat| {
+                seat.stops_come_first();
+                !seat.stops.is_empty()
+            });
+            if waits {
                 self.eng.guests.left.push(guest);
             } else {
                 self.unseat(guest, None);
@@ -735,6 +769,7 @@ impl Control {
             effects: VecDeque::new(),
             reads: VecDeque::new(),
             called_off: 0,
+            all_stopped: 0,
             checking: None,
             listing: None,
             colour,

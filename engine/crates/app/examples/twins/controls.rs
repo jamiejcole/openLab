@@ -262,6 +262,7 @@ impl Run<'_> {
                     "settings-midi-device" => {
                         named(Role::ComboBox, field(words::COL_OUTPUT_DEVICE))
                     }
+                    "settings-network-message" => named(Role::ComboBox, field(words::COL_SENDS)),
                     "settings-network-interface" => {
                         named(Role::ComboBox, field(words::COL_INTERFACE))
                     }
@@ -423,8 +424,18 @@ impl Run<'_> {
                 };
                 let x = step["to"][0].as_f64().unwrap_or(0.5) as f32;
                 let y = step["to"][1].as_f64().unwrap_or(0.5) as f32;
-                (self.s).drag(from.center(), to.min + to.size() * vec2(x, y));
-                self.s.settle();
+                let copies = step["modifiers"][0] == "option";
+                let keys = if copies {
+                    Modifiers::ALT
+                } else {
+                    Modifiers::NONE
+                };
+                let to = to.min + to.size() * vec2(x, y);
+                self.s.carry(from.center(), to, keys);
+                if let Some(name) = step["held"].as_str() {
+                    self.shot(name);
+                }
+                self.s.let_go(to, keys);
                 self.note(format!("drag row {} on {}", step["row"], step["to_row"]));
                 return true;
             }
@@ -797,6 +808,7 @@ fn of_geometry(id: &str) -> Option<Named> {
 
 fn of_inspector(id: &str) -> Option<Named> {
     let (role, name) = match id {
+        "inspector-network-message" => (Role::TextInput, strings::MESSAGE),
         "inspector-network-number-type" => (Role::ComboBox, strings::NET_NUMBERS),
         "inspector-network-rate" => (Role::ComboBox, strings::NET_RATE),
         "inspector-network-curve" => (Role::ComboBox, strings::NET_SHAPE),

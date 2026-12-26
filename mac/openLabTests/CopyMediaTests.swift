@@ -206,6 +206,20 @@ final class CopyMediaTests: XCTestCase {
         XCTAssertEqual(cell(wc, added[0], "name")?.label.stringValue, "storm.wav")
     }
 
+    /// Setting on → a folder dropped on the list → each cue targets its copy, as of a file dropped loose.
+    func testSettingOnAFolderDroppedOnTheListEachFileIsCopied() async throws {
+        let (wc, folder) = try await openDemo(copies: true)
+        _ = try libFile("Drop/storm.wav", seconds: 0.5)
+        _ = try libFile("Drop/Later/wind.wav", seconds: 0.7)
+        let added = await wc.editor.addFiles(
+            [lib.appendingPathComponent("Drop", isDirectory: true)], parent: nil, index: 0)
+        XCTAssertEqual(added.count, 2)
+        await advanceUntil("both target their copies") {
+            added.map { self.media(wc, $0) } == ["audio/wind.wav", "audio/storm.wav"]
+        }
+        XCTAssertEqual(names(in: folder.appendingPathComponent("audio")), ["storm.wav", "wind.wav"])
+    }
+
     /// Setting on, the file already in the show folder's `audio` folder → set as a target → a copy
     /// with "2" in its name, then "3" (QLab measured, C-R5).
     func testSettingOnAFileAlreadyInTheAudioFolderGetsANumberedCopy() async throws {

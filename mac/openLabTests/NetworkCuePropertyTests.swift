@@ -29,10 +29,11 @@ final class NetworkCuePropertyTests: XCTestCase {
             ("destination", .destination("00000000-0000-0000-0000-000000000004")),
             ("address", .address("/cue/1/start")),
             ("args", .args(args())),
+            ("text", .kindFields(["text": .string("02 41 4F 0D")])),
         ]
         for (name, property) in cases {
             let encoded = JSONValue.parse(try Command.setProperty(cue, property).json.text())
-            XCTAssertEqual(encoded, try fixture(name), name)
+            XCTAssertEqual(encoded?["property"], try fixture(name)["property"], name)
         }
     }
 

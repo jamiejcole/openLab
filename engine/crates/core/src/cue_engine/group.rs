@@ -117,7 +117,7 @@ impl CueEngine {
 
     /// The run of `cue` is no group's, so no run started in it. Told without looking at the other
     /// runs, as a stop of very many cues asks for each.
-    fn runs_no_children(&self, cue: CueId) -> bool {
+    pub(super) fn runs_no_children(&self, cue: CueId) -> bool {
         matches!(self.slots.get(&cue), Some(Slot::Active(run)) if run.group.is_none())
     }
 
@@ -125,10 +125,10 @@ impl CueEngine {
     /// ([`Self::cue_in`]), as it is asked of each cue that runs.
     pub(super) fn place_of(&self, ws: &Workspace, cue: CueId) -> Option<(usize, Vec<CueId>)> {
         let tree = self.problems.tree();
-        if !tree.has_duplicates() && tree.locate(ws, cue).is_some() {
-            let list = tree.list_of(cue)?;
-            let at = ws.cue_lists.iter().position(|l| l.id == list)?;
-            return Some((at, tree.ancestors(cue).collect()));
+        if !tree.has_duplicates()
+            && let Some(place) = tree.place_in(ws, cue)
+        {
+            return Some(place);
         }
         Some((tree::find_path(ws, cue)?.list, ancestors(ws, cue)))
     }
@@ -998,8 +998,15 @@ impl CueEngine {
                     cx.secs(*duration, &self.config)
                 }
                 // Round a looping path until it is stopped.
-                CueKind::Network { send, .. } if send.loops() => return None,
-                CueKind::Network { send, .. } => cx.secs(send.duration, &self.config),
+                CueKind::Network {
+                    send, destination, ..
+                } => {
+                    let on = cx.ws.network_message_type(*destination);
+                    if send.loops(on) {
+                        return None;
+                    }
+                    cx.secs(send.length(on), &self.config)
+                }
                 // No duration: it runs until it is stopped, with no length.
                 CueKind::Mic { duration, .. } if *duration > 0.0 => {
                     cx.secs(*duration, &self.config)

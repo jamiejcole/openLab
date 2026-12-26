@@ -64,6 +64,41 @@ struct Found<'w> {
     cue: &'w Cue,
 }
 
+/// The steps of a [`Climb`] kept without an allocation, as a start or stop of thousands of cues looks
+/// each of them up many times; groups are seldom nested deeper.
+const NEAR: usize = 8;
+
+/// The way from a cue up to its list.
+struct Climb {
+    container: CueContainer,
+    /// The list's position in the workspace.
+    list: usize,
+    /// The cue and the groups around it, nearest first, each with its recorded position: the first
+    /// [`NEAR`], of `len`, and the rest.
+    near: [(CueId, usize); NEAR],
+    len: usize,
+    far: Vec<(CueId, usize)>,
+}
+
+impl Climb {
+    fn push(&mut self, step: (CueId, usize)) {
+        match self.near.get_mut(self.len) {
+            Some(near) => *near = step,
+            None => self.far.push(step),
+        }
+        self.len = self.len.saturating_add(1);
+    }
+
+    fn steps(&self) -> impl DoubleEndedIterator<Item = &(CueId, usize)> {
+        let near = self.near.get(..self.len.min(NEAR)).unwrap_or_default();
+        near.iter().chain(&self.far)
+    }
+
+    fn groups(&self) -> impl Iterator<Item = CueId> + '_ {
+        self.steps().skip(1).map(|(group, _)| *group)
+    }
+}
+
 /// A cost counter two indexes never differ by: equality, and so [`CueIndex::matches`], is about
 /// what the index says, not what finding it cost. Atomic so the index stays `Sync`.
 #[derive(Debug, Default)]
@@ -342,44 +377,57 @@ impl CueIndex {
         self.find(ws, id).map(|found| (found.parent, found.cue))
     }
 
+    /// Where `id` stands in `ws`, for a cue [`Self::locate`] finds: the position of its list, and the
+    /// groups around it, nearest first.
+    pub fn place_in(&self, ws: &Workspace, id: CueId) -> Option<(usize, Vec<CueId>)> {
+        let up = self.climb(ws, id)?;
+        self.descend(ws, &up)?;
+        Some((up.list, up.groups().collect()))
+    }
+
     fn find<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<Found<'w>> {
-        // The cue and its ancestors, nearest first, ending at the cue's list.
+        self.descend(ws, &self.climb(ws, id)?)
+    }
+
+    /// The recorded way from `id` up to its list.
+    fn climb(&self, ws: &Workspace, id: CueId) -> Option<Climb> {
         let place = *self.place.get(&id)?;
-        let first = place.container;
-        // Most cues are in no group, and a stop or start of thousands looks each up a few times.
-        if let CueContainer::List(list) = first {
-            let cues = &ws.cue_lists.iter().find(|l| l.id == list)?.cues;
-            let cue = self.child(cues, id, place.at)?;
-            return Some(Found {
-                container: first,
-                parent: None,
-                cue,
-            });
-        }
-        let mut chain = vec![(id, place.at)];
-        let mut container = first;
+        let mut up = Climb {
+            container: place.container,
+            list: 0,
+            near: [(id, place.at); NEAR],
+            len: 1,
+            far: Vec::new(),
+        };
+        let mut container = place.container;
         let list = loop {
             match container {
                 CueContainer::List(list) => break list,
                 CueContainer::Group(g) => {
-                    if chain.len() > self.place.len() {
+                    if up.len > self.place.len() {
                         return None;
                     }
                     let place = *self.place.get(&g)?;
-                    chain.push((g, place.at));
+                    up.push((g, place.at));
                     container = place.container;
                 }
             }
         };
-        let mut cues: &[Cue] = &ws.cue_lists.iter().find(|l| l.id == list)?.cues;
+        up.list = ws.cue_lists.iter().position(|l| l.id == list)?;
+        Some(up)
+    }
+
+    /// The cue at the end of `up`, each step looked at in `ws`.
+    fn descend<'w>(&self, ws: &'w Workspace, up: &Climb) -> Option<Found<'w>> {
+        let mut cues: &[Cue] = &ws.cue_lists.get(up.list)?.cues;
         let (mut parent, mut found) = (None, None);
-        for (step, at) in chain.into_iter().rev() {
+        for &(step, at) in up.steps().rev() {
             let cue = self.child(cues, step, at)?;
             cues = cue.children();
             parent = found.replace(cue);
         }
         found.map(|cue| Found {
-            container: first,
+            container: up.container,
             parent,
             cue,
         })

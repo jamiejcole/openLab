@@ -63,19 +63,18 @@ pub(super) enum Route {
 }
 
 impl Route {
-    /// `message`, a `SendOsc` or `SendMidi`, as it goes out on this route; `None`: nowhere.
+    /// `message`, a `SendNetwork` or `SendMidi`, as it goes out on this route; `None`: nowhere.
     pub fn send(self, message: Action) -> Option<Action> {
         let Self::Audition(outputs) = self else {
             return Some(message);
         };
         match message {
-            Action::SendOsc {
+            Action::SendNetwork {
                 cue,
                 at,
                 destination,
-                address,
-                args,
-            } => Some(Action::SendOsc {
+                message,
+            } => Some(Action::SendNetwork {
                 cue,
                 at,
                 destination: match outputs.network {
@@ -83,8 +82,7 @@ impl Route {
                     AuditionOutput::Patch(patch) => patch,
                     AuditionOutput::None => return None,
                 },
-                address,
-                args,
+                message,
             }),
             Action::SendMidi {
                 cue,
@@ -890,7 +888,7 @@ impl CueEngine {
                 }),
                 // Sent as redirected already (`Route::send`); what else an audition does to the
                 // show it was told to.
-                Action::SendOsc { .. }
+                Action::SendNetwork { .. }
                 | Action::SendMidi { .. }
                 | Action::PatchRamp { .. }
                 | Action::SetArmed { .. }

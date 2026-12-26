@@ -904,6 +904,136 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(laptop.transports, [], "a selection moves no playhead there")
     }
 
+    /// One cue plays, one loops and one is paused in a long, scrolled list when Laptop joins → both windows have
+    /// the same rows, states, times, meters and waveforms, and go on alike; each scrolls and selects alone.
+    func testAShowJoinedWhileItPlaysHasTheSameRowsStatesTimesMetersAndWaveforms() async throws {
+        let host = try await booth.open("Demo")
+        let show = URL(fileURLWithPath: try XCTUnwrap(host.store.document?.path)).deletingLastPathComponent()
+        var cues: [ModelID] = []
+        for (name, seconds) in [("Bed", 60.0), ("Loop", 2), ("Held", 60)] {
+            let file = show.appendingPathComponent("media/\(name).wav")
+            try writeWAV(file, seconds: seconds)
+            let made = await host.editor.add(.audio, after: cues.last.map { [$0] })
+            let id = try XCTUnwrap(made)
+            _ = await host.store.send(command: .setProperty(id, .media(file.path)))
+            cues.append(id)
+        }
+        let (bed, looped, held) = (cues[0], cues[1], cues[2])
+        _ = await host.store.send(
+            command: .setProperty(looped, .kindFields(["last_slice_play_count": SlicePlay.endless.json])))
+        for _ in 0..<30 { await host.editor.add(.wait, after: [held]) }
+        await assertEventually("the lengths") {
+            try? await self.booth.engine.advance(seconds: 0)
+            return cues.allSatisfy { host.store.mediaDurations[$0]?.file != nil }
+        }
+        for cue in cues {
+            host.cueList.selectAsUser([cue])
+            _ = await host.store.transport(.start(cue: cue))
+            try await booth.engine.advance(seconds: 0.5)
+        }
+        _ = await host.store.transport(.pause(cue: held))
+        try await booth.engine.advance(seconds: 3)
+        let states: [WireCueState] = [.running, .running, .paused]
+        func all(_ wc: WorkspaceWindowController) -> [WireCueState?] { cues.map { wc.store.cueStates[$0]?.state } }
+        await assertEventually("as set up") { all(host) == states }
+        func small(_ wc: WorkspaceWindowController) {
+            wc.window?.setFrame(NSRect(x: 0, y: 0, width: 1100, height: 760), display: false)
+            wc.window?.layoutIfNeeded()
+        }
+        func clip(_ wc: WorkspaceWindowController) throws -> NSClipView {
+            try XCTUnwrap(wc.cueList.outlineView.enclosingScrollView?.contentView)
+        }
+        func scroll(_ wc: WorkspaceWindowController, toRow row: Int) throws -> CGFloat {
+            wc.cueList.outlineView.scrollRowToVisible(row)
+            return try clip(wc).bounds.origin.y
+        }
+        small(host)
+        let top = try clip(host).bounds.origin.y
+        let hostPlace = try scroll(host, toRow: host.cueList.outlineView.numberOfRows - 1)
+        XCTAssertGreaterThan(hostPlace, top, "the list is longer than its window")
+
+        let (address, code) = try await booth.share(host)
+        await laptop.connect(address, code)
+        let remote = try await laptop.remoteWindow()
+        small(remote)
+        await assertEventually("the same states") { all(remote) == states }
+
+        func words(_ wc: WorkspaceWindowController, _ row: Int) -> [String] {
+            let ov = wc.cueList.outlineView
+            return ["number", "name", "preWait", "duration", "postWait"].map { column in
+                let at = ov.column(withIdentifier: NSUserInterfaceItemIdentifier(column))
+                let cell = ov.view(atColumn: at, row: row, makeIfNecessary: true) as? CueCell
+                return cell?.label.stringValue ?? "none"
+            }
+        }
+        func row(_ wc: WorkspaceWindowController, _ cue: ModelID) -> [String] {
+            words(wc, wc.cueList.outlineView.row(forItem: wc.cueList.node(cue)))
+        }
+        let rows = host.cueList.outlineView.numberOfRows
+        XCTAssertEqual(remote.cueList.outlineView.numberOfRows, rows)
+        var before: [[String]] = []
+        for _ in 0..<2 {
+            try await booth.engine.advance(seconds: 0.7)
+            // Each has the same words in every row, the times that count among them.
+            // The news of the time reaches each by itself: both count on before they are compared.
+            if !before.isEmpty {
+                await assertEventually("the playing and the looping cue count on in both") {
+                    [host, remote].allSatisfy { row($0, bed) != before[0] && row($0, looped) != before[1] }
+                }
+            }
+            await assertEventually("the same rows") { (0..<rows).allSatisfy { words(host, $0) == words(remote, $0) } }
+            let now = cues.map { row(remote, $0) }
+            if !before.isEmpty { XCTAssertEqual(now[2], before[2], "a paused time stands still") }
+            before = now
+        }
+
+        // The waveform and the meter of the cue that plays, in both.
+        for wc in [host, remote] {
+            wc.setVisible(.inspector, true)
+            wc.cueList.selectAsUser([bed])
+            await assertEventually("the inspector shows the cue") { wc.inspector.cue?.id == bed }
+            wc.inspector.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+            wc.window?.layoutIfNeeded()
+        }
+        await assertEventually("its waves in both") {
+            [host, remote].allSatisfy { $0.inspector.timeLoops.waveform.peaks != nil }
+        }
+        XCTAssertEqual(remote.inspector.timeLoops.waveform.peaks, host.inspector.timeLoops.waveform.peaks)
+        for wc in [host, remote] { wc.inspector.tabView.selectTabViewItem(withIdentifier: "levels") }
+        var loudest: [Float] = [0, 0]
+        await assertEventually("the meter moves in both") {
+            try? await self.booth.engine.advance(seconds: 0.1)
+            for (i, wc) in [host, remote].enumerated() {
+                wc.store.meters.tick(0)
+                loudest[i] = max(loudest[i], wc.store.meters.level(.cue(bed), channel: 0))
+            }
+            return loudest.allSatisfy { $0 > 0.05 }
+        }
+        XCTAssertEqual(loudest[0], loudest[1], accuracy: 0.02)
+
+        // Laptop's list is scrolled and a cue chosen there: Booth's stays as it is, and the other way round.
+        _ = try scroll(host, toRow: rows - 1)
+        let (bottom, chosen) = (try clip(host).bounds.origin.y, host.cueList.selectedIDs())
+        let up = try scroll(remote, toRow: 0)
+        remote.cueList.selectAsUser([intro])
+        let there = try clip(remote).bounds.origin.y
+        await remote.store.client.sendAndWait()
+        XCTAssertLessThanOrEqual(up, top)
+        XCTAssertEqual(try clip(host).bounds.origin.y, bottom)
+        XCTAssertEqual(host.cueList.selectedIDs(), chosen)
+        _ = try scroll(host, toRow: 0)
+        host.cueList.selectAsUser([looped])
+        await host.store.client.sendAndWait()
+        XCTAssertEqual(try clip(remote).bounds.origin.y, there)
+        XCTAssertEqual(remote.cueList.selectedIDs(), [intro])
+        XCTAssertEqual(all(remote), states, "it plays on")
+        XCTAssertTrue(remote.inspector.timeLoops.readsLocked)
+        host.setShowMode(true)
+        await assertEventually("no waves are read in Show Mode") {
+            remote.inspector.timeLoops.isLocked && !remote.inspector.timeLoops.readsLocked
+        }
+    }
+
     func testRenamingSpaceAndEscapeWithViewOnlyAreRefusedWithTheReasonAndAFlagAndNotesAreTaken() async throws {
         let (host, remote) = try await joined()
         remote.cueList.selectAsUser([intro])
@@ -963,6 +1093,27 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertTrue(side.tableView(side.listTable, acceptDrop: drag, row: 0, dropOperation: .above))
         await assertEventually { host.store.model?.cueLists.first?.id == second }
         await assertEventually { side.lists.first?.id == second }
+    }
+
+    /// C5: a cue of another computer's show dragged with Option held: with View only it is not picked up, with Edit its
+    /// copy is in both.
+    func testARemoteShowsCueIsCopiedByADragOnlyWithEdit() async throws {
+        let (host, remote) = try await joined()
+        let cueList = remote.cueList
+        let node = try XCTUnwrap(cueList.node(intro))
+        XCTAssertNil(cueList.outlineView(cueList.outlineView, pasteboardWriterForItem: node))
+        XCTAssertNil(cueList.cueDrop([node], item: nil, index: 0, inTargetColumn: false, copying: true))
+        try await give(host, edit: true, control: false, seenBy: remote)
+        await assertEventually { !cueList.isEditLocked }
+        let item = cueList.outlineView(cueList.outlineView, pasteboardWriterForItem: node) as? NSPasteboardItem
+        cueList.dragged = [node]
+        let drag = ToolbarDrag(try XCTUnwrap(item), from: cueList.outlineView)
+        let before = host.cueList.roots.count
+        XCTAssertTrue(cueList.outlineView(cueList.outlineView, acceptDrop: drag, item: nil, childIndex: before))
+        await assertEventually("the copy in both") {
+            host.cueList.roots.count == before + 1 && cueList.roots.count == before + 1
+        }
+        XCTAssertEqual(host.cueList.roots.last?.cue.name, name(intro, host))
     }
 
     func testWithControlSpaceStartsTheCueOnTheHostAndEscapeStopsIt() async throws {

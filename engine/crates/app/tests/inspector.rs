@@ -2875,7 +2875,7 @@ fn midi_controller_fade_over_time() {
     // With the fade off one message goes out and the cue has no duration.
     select_first(&mut s);
     press(&mut s, Role::CheckBox, strings::MIDI_FADE);
-    assert!(openlab_app::cues::duration(cue(&s), None).is_none());
+    assert!(openlab_app::cues::duration(s.store().workspace(), cue(&s), None).is_none());
     press(&mut s, Role::Button, strings::MIDI_SEND);
     assert_eq!(messages(&mut s), [vec![0xB0, 7, 0]]);
 }
@@ -6766,6 +6766,7 @@ fn x6_a_qlab_workspace_whose_cues_name_a_list_and_a_cart() {
     let notes = notes.replace("list-targets", "");
     assert!(!notes.contains("target"), "{notes}");
     s.click(words::QLAB_NOTES_DONE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
     s.settle();
     let lists = &s.store().workspace().cue_lists;
     let [effects, spots] = [1, 2].map(|at| Some(lists[at].id.as_target()));

@@ -3902,8 +3902,10 @@ fn choose_in(s: &mut Screen, popup: &str, items: &[&str]) {
     let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect();
     s.click_at(at.center(), NONE);
     for item in items {
+        // The menu is drawn last: the cue-type row may have a button of the same name.
         let at =
-            s.h.query_by_role_and_label(Role::Button, item)
+            s.h.query_all_by_role_and_label(Role::Button, item)
+                .last()
                 .or_else(|| s.h.query_by_role_and_label(Role::MenuItem, item))
                 .unwrap_or_else(|| panic!("{popup} offers no {item}"))
                 .rect();
@@ -4746,6 +4748,43 @@ fn show_mode_narrow_window_overrides() {
     }
 }
 
+/// In Show Mode a Mic cue starts by its own hotkey, and by a Start cue that GO starts, as an Audio
+/// cue does; Esc stops it.
+#[test]
+fn a_mic_cue_starts_by_its_hotkey_and_by_a_start_cue_in_show_mode() {
+    let (mut s, id) = mic_on(2);
+    let mut triggers = s.store().cue(id).unwrap().triggers.clone();
+    triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f6".to_owned(),
+        modifiers: Default::default(),
+    });
+    triggers.hotkey_enabled = true;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Triggers { value: triggers },
+    });
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("start"));
+    s.until("a Start cue", |s| s.row_names().len() == 2);
+    let start = s.window().selection.one().unwrap();
+    s.edit(Command::SetCueProperty {
+        id: start,
+        property: CueProperty::Target { value: Some(id) },
+    });
+    s.until("it can play", |s| s.store().problems(start).is_empty());
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+
+    s.key(NONE, Key::F6);
+    play_until(&mut s, "its hotkey starts it", |s| playing(s, id));
+    s.key(NONE, Key::Escape);
+    play_until(&mut s, "stopped", |s| {
+        s.store().state(id).state == WireCueState::Idle
+    });
+    select_row(&mut s, start);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the Start cue starts it", |s| playing(s, id));
+}
+
 /// Save, reopen, copy and paste: the input patch, channels, first input and levels come back from
 /// the file; a pasted copy keeps them; Paste Properties takes an Audio cue's levels, and offers
 /// its patch but not its rate.
@@ -4825,6 +4864,67 @@ fn save_reopen_copy_and_paste() {
         s.store().cue(id).unwrap().kind.levels().unwrap().master_db == -9.0
     });
     assert_eq!(mic(&s, id).1, 2, "its channels stay");
+}
+
+/// A QLab 5 workspace with Mic cues, brought in from the launcher: the cues are there on the input
+/// patches it had, with their channels, first input and levels, and the I/O tab shows them; what
+/// had to be changed is in the notes.
+#[test]
+fn a_qlab_workspace_with_mic_cues_opens_with_them() {
+    let mut s = Screen::new();
+    plug_input(&mut s, "Desk Interface", 8);
+    let file = s.dir.path().join("mics.qlab5");
+    let made = include_bytes!("../../../fuzz/qlab-seeds/mic-cues.bin");
+    std::fs::write(&file, made).unwrap();
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the choices", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    // Its output patch on a device of this computer.
+    let mut patches = s.h.query_all_by_role(Role::ComboBox);
+    let at = patches.next().unwrap().rect().center();
+    drop(patches);
+    s.click_at(at, NONE);
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.click(words::QLAB_CREATE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.until("the notes", |s| {
+        s.shows(&words::qlab_notes_title("mics.qlab5"))
+    });
+    let told = s.drawn_words();
+    assert!(
+        told.iter()
+            .any(|(text, ..)| text.contains("input channels")),
+        "{told:?}"
+    );
+    s.click(words::QLAB_NOTES_DONE);
+    s.settle();
+
+    let ws = s.store().workspace().clone();
+    let ids = list_cues(&s);
+    let reads: Vec<_> = ids.iter().map(|id| mic(&s, *id)).collect();
+    let patches: Vec<_> = ws.input_patches.iter().map(|p| Some(p.id)).collect();
+    assert_eq!(reads[0], (patches[0], 2, 3));
+    assert_eq!(reads[1].0, patches[1]);
+    assert_eq!(reads[2].0, None, "a patch the workspace does not have");
+    let levels = ws.find_cue(ids[0]).unwrap().kind.levels().unwrap();
+    assert!((levels.master_db + 6.02).abs() < 0.01);
+
+    let first = ids[0];
+    s.advance(1.0);
+    assert_eq!(problem_words(&s, first), Vec::<String>::new());
+    select_row(&mut s, first);
+    tab(&mut s, "I/O");
+    s.until("the I/O tab shows it", |s| {
+        shown_in(s, strings::MIC_CHANNELS) == "2" && shown_in(s, strings::MIC_FROM) == "3"
+    });
+    assert_eq!(
+        shown_in(&s, strings::MIC_INPUT),
+        strings::mic_patch_item("Desk", "Desk Interface")
+    );
 }
 
 // Timecode in (TRG-04, CUE-09; QLab 5 manual pp. 129, 134, 167): the cue list's Timecode tab, a
@@ -4977,8 +5077,11 @@ fn set_a_timecode_trigger_on_a_cue() {
 
 #[test]
 fn turn_on_sync_for_a_cue_list() {
-    let mut s = Screen::workspace();
+    let mut s = Screen::new();
+    plug_input(&mut s, DESK_IN, 2);
     s.plug(TC_IN, false);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
     list_timecode_tab(&mut s);
     assert!(!checked(&s, tc::SYNC));
     let at = s.h.get_by_role_and_label(Role::CheckBox, tc::SYNC).rect();
@@ -4993,7 +5096,7 @@ fn turn_on_sync_for_a_cue_list() {
     assert_eq!(shown_in(&s, tc::SOURCE), TC_IN);
     s.until("the line says it waits", |s| s.shows(tc::NOT_SYNCED));
 
-    // LTC reads an input patch: the MIDI input is not offered, and the MIDI choice is kept.
+    // LTC reads an input patch, chosen there: the MIDI input is not offered, and the MIDI choice is kept.
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Ltc)]);
     assert_eq!(list_timecode(&s).kind, TimecodeKind::Ltc);
     let at = s.h.get_by_role_and_label(Role::ComboBox, tc::SOURCE).rect();
@@ -5001,6 +5104,11 @@ fn turn_on_sync_for_a_cue_list() {
     assert!(s.h.query_by_role_and_label(Role::Button, TC_IN).is_none());
     s.click_at(at.center(), NONE);
     s.settle();
+    let desk = strings::mic_patch_item(DESK_IN, DESK_IN);
+    choose_in(&mut s, tc::SOURCE, &[&desk]);
+    let patch = s.store().workspace().input_patches[0].id;
+    assert_eq!(list_timecode(&s).input_patch, Some(patch));
+    assert_eq!(shown_in(&s, tc::SOURCE), desk);
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Mtc)]);
     assert_eq!(list_timecode(&s).midi_device.as_deref(), Some(TC_IN));
 
@@ -5009,8 +5117,12 @@ fn turn_on_sync_for_a_cue_list() {
     assert_eq!(list_timecode(&s).midi_device, None);
     assert!(s.shows(tc::NO_SOURCE));
 
+    // Each format is offered, the video-speed ones too.
+    for format in TimecodeFormat::ALL.into_iter().rev() {
+        choose_in(&mut s, tc::FORMAT, &[tc::format(format)]);
+        assert_eq!(list_timecode(&s).format, format);
+    }
     choose_in(&mut s, tc::FORMAT, &[tc::format(TimecodeFormat::Fps25)]);
-    assert_eq!(list_timecode(&s).format, TimecodeFormat::Fps25);
     choose_in(&mut s, tc::ON_STOP, &[tc::on_stop(TimecodeStop::Stop)]);
     assert_eq!(list_timecode(&s).on_stop, TimecodeStop::Stop);
 
@@ -6931,6 +7043,102 @@ fn switch_and_organise_carts_and_lists() {
     assert!(delete.accesskit_node().is_disabled());
 }
 
+/// A cart is renamed and opened in a window of its own from its menu in the sidebar: that window
+/// has the tiles, no GO area, and a selection of its own. A Start, a Fade and a Stop cue in the
+/// list are aimed at a cue of the cart by its number, and act on it with the list on screen.
+#[test]
+fn a_cart_is_renamed_and_opened_from_its_menu_and_a_lists_cues_are_aimed_into_it() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bed", 30.0, 1, 1);
+    drop_sound(&mut s, "sting", 30.0, 1, 2);
+    let bed = tile_cue(&s, 1, 1).unwrap().id;
+    s.edit(Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: bed,
+            number: Some("77".into()),
+        }],
+    });
+    let menu = |s: &mut Screen, name: &str, path: &[&str]| {
+        let at = s.h.get_by_role_and_label(Role::ListItem, name).rect();
+        s.right_click_at(at.center());
+        s.choose_in_menu(path);
+    };
+    menu(&mut s, "Cue Cart", &[strings::ROW_EDIT, strings::RENAME]);
+    type_in(&mut s, strings::LIST_NAME, "Spots");
+    s.until("the new name", |s| {
+        s.store().workspace().cue_lists[1].name == "Spots"
+    });
+    assert!(
+        s.h.query_by_role_and_label(Role::ListItem, "Spots")
+            .is_some()
+    );
+
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    let previews = all_at(&s, strings::PREVIEW).len();
+    menu(&mut s, "Spots", &[strings::OPEN_IN_WINDOW]);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+    let sting = tile_title(&s, 1, 2);
+    let tiles = all_at(&s, &strings::start_tile(&sting));
+    assert_eq!(tiles.len(), 2, "its tiles are in both windows");
+    assert_eq!(all_at(&s, strings::PREVIEW).len(), previews, "no GO area");
+    let rows = all_at(&s, &sting);
+    s.click_at(rows.last().unwrap().center(), NONE);
+    s.settle();
+    let there = s.window().list_windows[0].selection();
+    let id = tile_cue(&s, 1, 2).unwrap().id;
+    assert!(there.contains(id) && !there.contains(bed));
+    assert_eq!(s.selected(), [tile_title(&s, 1, 1)], "its own selection");
+    let key = key_of(&s);
+    s.h.state_mut()
+        .window_mut(key)
+        .unwrap()
+        .list_windows
+        .clear();
+    s.settle();
+
+    let main = first_list_name(&s);
+    pick_list(&mut s, &main);
+    assert!(!shown_is_cart(&s));
+    let mut aimed = Vec::new();
+    for kind in ["start", "fade", "stop"] {
+        s.menu(strings::menu::CUES, &strings::menu::new_cue(kind));
+        s.until("the cue", |s| s.row_names().len() == aimed.len() + 1);
+        s.settle();
+        let cue = s.window().selection.one().unwrap();
+        type_in(&mut s, strings::TARGET, "77");
+        assert_eq!(
+            s.store().cue(cue).unwrap().kind.target(),
+            Some(bed),
+            "{kind}"
+        );
+        aimed.push(cue);
+    }
+    let [start, fade, stop] = aimed[..] else {
+        panic!("{aimed:?}")
+    };
+    let kind = openlab_app::cues::change(s.store().cue(fade).unwrap(), |kind| {
+        if let CueKind::Fade { levels, .. } = kind {
+            levels.master_db = Some(-20.0);
+        }
+    });
+    s.edit(kind.unwrap());
+    let go = |s: &mut Screen, cue| {
+        select_row(s, cue);
+        s.key(NONE, Key::Space);
+        s.advance(0.5);
+        s.store().state(bed).state
+    };
+    assert_eq!(go(&mut s, start), WireCueState::Running);
+    assert_eq!(go(&mut s, fade), WireCueState::Fading);
+    go(&mut s, stop);
+    play_until(&mut s, "the Stop cue stopped it", |s| {
+        s.store().state(bed).state == WireCueState::Idle
+    });
+    assert!(!shown_is_cart(&s));
+}
+
 #[test]
 fn tile_size_scrolling_and_narrow_window() {
     let mut s = workspace_at(eframe::egui::vec2(800.0, 828.0));
@@ -7061,6 +7269,69 @@ fn playing_and_looping_cues_in_a_cart() {
     s.advance(5.0);
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
     assert_eq!(tile_state(&s, 1, 2), WireCueState::Idle);
+}
+
+/// A tile takes its second colour once its cue was started, and Stop, which stops the chosen one
+/// alone, leaves it that; Reset All stops what plays and gives every tile its first colour back.
+#[test]
+fn a_tile_shows_its_second_colour_once_started_until_reset_all() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "bed", 30.0, 1, 1);
+    drop_sound(&mut s, "sting", 30.0, 1, 2);
+    let bed = tile_cue(&s, 1, 1).unwrap().id;
+    for property in [
+        CueProperty::Color {
+            value: CueColor::Red,
+        },
+        CueProperty::SecondColor {
+            value: CueColor::Green,
+        },
+    ] {
+        s.edit(Command::SetCueProperty { id: bed, property });
+    }
+    // What the tile is filled with, over its own ground: red or green.
+    let filled = |s: &Screen| {
+        let at = tile(s, 1, 1);
+        let shapes = s.h.output().shapes.iter();
+        let fills: Vec<_> = shapes
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Rect(r)
+                    if at.expand(1.0).contains_rect(r.rect)
+                        && r.rect.height() > at.height() * 0.8 =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect();
+        let red = fills.iter().any(|f| f.r() > f.g().saturating_add(20));
+        let green = fills.iter().any(|f| f.g() > f.r().saturating_add(20));
+        assert!(red != green, "{fills:?}");
+        if red { CueColor::Red } else { CueColor::Green }
+    };
+    assert_eq!(filled(&s), CueColor::Red, "not started yet");
+    start_tile(&mut s, 1, 1);
+    start_tile(&mut s, 1, 2);
+    s.advance(0.5);
+    assert_eq!(filled(&s), CueColor::Green);
+
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::S);
+    play_until(&mut s, "Stop stops the chosen tile", |s| {
+        tile_state(s, 1, 1) == WireCueState::Idle
+    });
+    assert_eq!(tile_state(&s, 1, 2), WireCueState::Running);
+    assert_eq!(filled(&s), CueColor::Green, "it was started");
+
+    start_tile(&mut s, 1, 1);
+    s.advance(0.5);
+    s.click(strings::action(openlab_app::ui::actions::Action::ResetAll));
+    play_until(&mut s, "Reset All stops both", |s| {
+        [1, 2].map(|column| tile_state(s, 1, column)) == [WireCueState::Idle; 2]
+    });
+    s.settle();
+    assert_eq!(filled(&s), CueColor::Red);
 }
 
 #[test]
@@ -9404,6 +9675,7 @@ fn network_cue() -> (Screen, std::net::UdpSocket) {
         port: socket.local_addr().unwrap().port(),
         protocol: openlab_core::NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     };
     s.edit(Command::AddNetworkPatch { index: 0, patch });
     s.menu(strings::menu::CUES, "Network");
@@ -10195,6 +10467,460 @@ fn a_dragged_cue_type_is_dropped_nowhere() {
     assert_eq!(kinds_shown(&s), [("wait", 0)]);
 }
 
+const ALT: Modifiers = Modifiers::ALT;
+
+fn carry(s: &mut Screen, from: egui::Pos2, to: egui::Pos2, held: bool) {
+    s.carry(from, to, if held { ALT } else { NONE });
+}
+
+fn let_go(s: &mut Screen, at: egui::Pos2, held: bool) {
+    s.let_go(at, if held { ALT } else { NONE });
+}
+
+fn alt_drag(s: &mut Screen, from: egui::Pos2, to: egui::Pos2) {
+    carry(s, from, to, true);
+    let_go(s, to, true);
+}
+
+/// Alt goes down or comes up while the button is held.
+fn alt(s: &mut Screen, held: bool) {
+    s.hold_keys(if held { ALT } else { NONE });
+}
+
+fn copy_badge(s: &Screen) -> bool {
+    s.h.output().platform_output.cursor_icon == egui::CursorIcon::Copy
+}
+
+/// The names of the rows with their depths, top to bottom.
+fn names_shown(s: &Screen) -> Vec<(String, u16)> {
+    let rows = s.window().rows.all().iter();
+    rows.map(|r| (s.store().cue(r.cue).unwrap().name.clone(), r.depth))
+        .collect()
+}
+
+fn named(want: &[(&str, u16)]) -> Vec<(String, u16)> {
+    want.iter().map(|(n, d)| ((*n).to_owned(), *d)).collect()
+}
+
+fn numbered(n: usize) -> String {
+    format!("{n} \u{b7} cue {n}")
+}
+
+/// Picks up what is at `from` with Alt held and holds it near the list's lower edge, over the last
+/// rows in view, until the list has scrolled to its end.
+fn carry_to_the_end(s: &mut Screen, from: egui::Pos2) {
+    let lowest = s.window().rows.all().iter().rev();
+    let lowest = lowest
+        .filter_map(|r| {
+            let cue = s.store().cue(r.cue).unwrap();
+            s.row_drawn(&openlab_app::cues::title(s.store(), cue))
+        })
+        .next()
+        .expect("a row in view");
+    carry(s, from, lowest.center_top(), true);
+    let (mut edge, scrolled) = (lowest.center_top(), s.window().scrolled);
+    while s.window().scrolled == scrolled {
+        edge.y -= 8.0;
+        assert!(edge.y > from.y, "the list scrolls near its edge");
+        for _ in 0..5 {
+            s.point(edge);
+        }
+    }
+    let mut was = -1.0;
+    while s.window().scrolled > was {
+        was = s.window().scrolled;
+        for _ in 0..20 {
+            s.point(edge);
+        }
+    }
+}
+
+/// Just above the lower edge of a row, and just below its upper one.
+fn below(s: &Screen, title: &str) -> egui::Pos2 {
+    s.row(title).center_bottom() - egui::vec2(0.0, 2.0)
+}
+
+fn above(s: &Screen, title: &str) -> egui::Pos2 {
+    s.row(title).center_top() + egui::vec2(0.0, 2.0)
+}
+
+/// C1: a playing cue dropped with Alt held stays and plays on; its copy, idle and with no number,
+/// is where it was let go and is chosen. One undo takes it out, and it is saved with the show.
+#[test]
+fn option_drop_leaves_a_copy() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0; 5]);
+    s.click_at(s.row(&numbered(2)).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    let second = cue_id(2);
+    s.until("cue 2 plays", |s| {
+        s.store().state(second).state == WireCueState::Running
+    });
+    s.click_at(s.row(&numbered(2)).center(), NONE);
+    s.settle();
+    s.clipboard = "kept".into();
+    let to = below(&s, &numbered(4));
+    let from = s.row(&numbered(2)).center();
+    carry(&mut s, from, to, true);
+    assert!(copy_badge(&s));
+    let_go(&mut s, to, true);
+    s.until("the copy", |s| s.window().rows.all().len() == 6);
+    s.settle();
+    let made = s.window().rows.all()[4].cue;
+    let with_copy = named(&[
+        ("cue 1", 0),
+        ("cue 2", 0),
+        ("cue 3", 0),
+        ("cue 4", 0),
+        ("cue 2", 0),
+        ("cue 5", 0),
+    ]);
+    assert_eq!(names_shown(&s), with_copy);
+    assert_eq!(s.store().cue(made).unwrap().number, None);
+    assert_eq!(s.window().selection.one(), Some(made), "the copy is chosen");
+    assert_eq!(s.store().state(made).state, WireCueState::Idle);
+    assert_eq!(s.store().state(second).state, WireCueState::Running);
+    assert_eq!(s.clipboard, "kept");
+    assert!(!copy_badge(&s));
+
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| s.window().rows.all().len() == 5);
+    assert_eq!(s.store().state(second).state, WireCueState::Running);
+    s.key(CTRL | SHIFT, Key::Z);
+    s.until("redone", |s| names_shown(s) == with_copy);
+
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    let file = s.dir.path().join("copied.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::O);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    assert_eq!(names_shown(&s), with_copy);
+}
+
+/// C2: the key as the button comes up decides, whatever it was before; over a Target cell it turns
+/// the target into a copy between the rows.
+#[test]
+fn the_key_decides_at_the_drop() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    // Alt pressed on the way and let go again: a move.
+    let (from, to) = (s.row(&numbered(1)).center(), below(&s, &numbered(3)));
+    carry(&mut s, from, to, false);
+    assert!(!copy_badge(&s));
+    alt(&mut s, true);
+    s.frame();
+    assert!(copy_badge(&s), "the badge comes with the key");
+    alt(&mut s, false);
+    s.frame();
+    assert!(!copy_badge(&s), "and goes with it");
+    let_go(&mut s, to, false);
+    let moved = named(&[("cue 2", 0), ("cue 3", 0), ("cue 1", 0)]);
+    assert_eq!(names_shown(&s), moved);
+    // Held from the start: a copy.
+    let (from, to) = (s.row(&numbered(2)).center(), below(&s, &numbered(3)));
+    alt_drag(&mut s, from, to);
+    let copied = named(&[("cue 2", 0), ("cue 3", 0), ("cue 2", 0), ("cue 1", 0)]);
+    s.until("the copy", |s| names_shown(s) == copied);
+
+    // A Stop cue over a Target cell: a target without the key, a copy with it.
+    let list = s.window().list;
+    let mut stop = common::cue(9, CueKind::Memo);
+    stop.kind = CueKind::Stop { target: None };
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index: 4,
+        },
+        cue: stop,
+        auto_number: false,
+    });
+    let row = |s: &Screen| s.row("cue 9").center();
+    let onto = s.cell(&numbered(3), Field::Target);
+    let aimed = |s: &Screen| s.store().cue(cue_id(9)).unwrap().kind.target();
+    let (from, before) = (row(&s), names_shown(&s));
+    carry(&mut s, from, onto, true);
+    let_go(&mut s, onto, true);
+    s.until("the copy", |s| names_shown(s).len() == before.len() + 1);
+    assert_eq!(aimed(&s), None, "no target was set");
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| names_shown(s) == before);
+    let from = row(&s);
+    carry(&mut s, from, onto, false);
+    let_go(&mut s, onto, false);
+    s.until("the target", |s| aimed(s) == Some(cue_id(3)));
+    assert_eq!(names_shown(&s), before, "nothing moved or was copied");
+}
+
+/// C3: a sound, a Fade of it and a group, dragged past the lower edge so that the list scrolls, are
+/// copied together in list order; the copied Fade acts on the copied sound. Copied alone, a Fade
+/// keeps its target.
+#[test]
+fn a_group_and_what_acts_on_it() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 60]);
+    let list = s.window().list;
+    let add = |s: &mut Screen, n: u128, kind, parent, index| {
+        s.edit(Command::AddCue {
+            at: openlab_core::Position {
+                list,
+                parent,
+                index,
+            },
+            cue: common::cue(n, kind),
+            auto_number: false,
+        });
+    };
+    let file = s.dir.path().join("tone.wav");
+    wav(&file, 5.0);
+    s.drop_files(&[file]);
+    s.until("the sound", |s| s.window().rows.all().len() == 61);
+    let made = &s.store().list(list).unwrap().cues;
+    let made = made
+        .iter()
+        .find(|c| matches!(c.kind, CueKind::Audio { .. }));
+    let sound = made.unwrap().id;
+    let to = |parent, index| openlab_core::Position {
+        list,
+        parent,
+        index,
+    };
+    s.edit(Command::ReparentCue {
+        id: sound,
+        to: to(None, 30),
+    });
+    let workspace = s.store().workspace().clone();
+    let mut fade = openlab_app::cues::new_cue("fade", &workspace, None).unwrap();
+    fade.name = "down".into();
+    let fade_id = fade.id;
+    s.edit(Command::AddCue {
+        at: to(None, 31),
+        cue: fade,
+        auto_number: false,
+    });
+    s.edit(Command::SetCueProperty {
+        id: fade_id,
+        property: CueProperty::Target { value: Some(sound) },
+    });
+    let mut group = openlab_app::cues::new_cue("group", &workspace, None).unwrap();
+    group.name = "act".into();
+    let group_id = group.id;
+    s.edit(Command::AddCue {
+        at: to(None, 32),
+        cue: group,
+        auto_number: false,
+    });
+    add(&mut s, 100, CueKind::Memo, Some(group_id), 0);
+    add(&mut s, 101, CueKind::Memo, Some(group_id), 1);
+    s.until("the children", |s| s.store().cue(cue_id(101)).is_some());
+
+    let middle = s.row(&numbered(1)).center();
+    while s.row_drawn("act").is_none() {
+        s.point(middle);
+        wheel_down(&mut s, middle, 200.0);
+    }
+    let title = title_at(&s, 30);
+    let sound_row = s.row(&title).center();
+    s.click_at(sound_row, NONE);
+    s.click_at(s.row("down").center(), CTRL);
+    s.click_at(s.row("act").center(), CTRL);
+    s.settle();
+    assert_eq!(s.selected().len(), 3);
+
+    carry_to_the_end(&mut s, sound_row);
+    let end = below(&s, &numbered(60));
+    for _ in 0..3 {
+        s.point(end);
+    }
+    let_go(&mut s, end, true);
+    s.until("the copies", |s| {
+        s.store().list(list).unwrap().cues.len() == 66
+    });
+    let cues = &s.store().list(list).unwrap().cues;
+    let made: Vec<_> = cues[63..].to_vec();
+    let names: Vec<&str> = cues.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(made[1].name, "down", "{names:?}");
+    assert_eq!(made[2].name, "act");
+    assert_eq!(made[2].children().len(), 2);
+    assert_eq!(made[1].kind.target(), Some(made[0].id));
+    let kept = |s: &Screen| s.store().cue(fade_id).unwrap().kind.target();
+    assert_eq!(kept(&s), Some(sound));
+    let chosen = s.window().selection.in_order(s.store());
+    assert_eq!(chosen, [made[0].id, made[1].id, made[2].id]);
+
+    // The Fade alone, copied again: still of the first sound.
+    s.edit(Command::SetCueProperty {
+        id: made[1].id,
+        property: CueProperty::Name {
+            value: "last".into(),
+        },
+    });
+    let (from, to) = (s.row("last").center(), below(&s, &numbered(60)));
+    s.click_at(from, NONE);
+    s.settle();
+    alt_drag(&mut s, from, to);
+    s.until("the lone copy", |s| {
+        s.store().list(list).unwrap().cues.len() == 67
+    });
+    let cues = &s.store().list(list).unwrap().cues;
+    let lone = &cues[63];
+    assert_eq!(lone.name, "last");
+    assert_ne!(lone.id, made[1].id);
+    assert_eq!(lone.kind.target(), Some(made[0].id));
+}
+
+/// C4: a copy goes in between the children of an open group, last in a closed one, and a group's
+/// copy into that group, as it was.
+#[test]
+fn into_a_group() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let list = s.window().list;
+    let workspace = s.store().workspace().clone();
+    for (index, (name, children)) in [("open", [10, 11]), ("shut", [20, 21])]
+        .into_iter()
+        .enumerate()
+    {
+        let mut group = openlab_app::cues::new_cue("group", &workspace, None).unwrap();
+        group.name = name.into();
+        let parent = Some(group.id);
+        let at = |parent, index| openlab_core::Position {
+            list,
+            parent,
+            index,
+        };
+        s.edit(Command::AddCue {
+            at: at(None, index + 1),
+            cue: group,
+            auto_number: false,
+        });
+        for (i, n) in children.into_iter().enumerate() {
+            s.edit(Command::AddCue {
+                at: at(parent, i),
+                cue: common::cue(n, CueKind::Memo),
+                auto_number: false,
+            });
+        }
+    }
+    s.click_at(s.row("shut").center(), NONE);
+    s.settle();
+    if s.row_drawn("cue 20").is_some() {
+        s.key(NONE, Key::ArrowLeft);
+    }
+    assert!(s.row_drawn("cue 20").is_none(), "closed");
+    assert!(s.row_drawn("cue 10").is_some(), "open");
+    let count = |s: &Screen| {
+        let index = s.store().index();
+        index.list_order(list).len()
+    };
+    let children = |s: &Screen, name: &str| -> Vec<String> {
+        let cues = &s.store().list(list).unwrap().cues;
+        let group = cues.iter().find(|c| c.name == name).unwrap();
+        let inside = group.children();
+        inside.iter().map(|c| c.name.clone()).collect()
+    };
+    let one = numbered(1);
+    let (from, to) = (s.row(&one).center(), above(&s, "cue 11"));
+    alt_drag(&mut s, from, to);
+    s.until("between the children", |s| {
+        children(s, "open") == ["cue 10", "cue 1", "cue 11"]
+    });
+    let (from, to) = (s.row(&one).center(), s.row("shut").center());
+    alt_drag(&mut s, from, to);
+    s.until("last in the closed one", |s| {
+        children(s, "shut") == ["cue 20", "cue 21", "cue 1"]
+    });
+    // Into itself: refused as a move, a copy as it was with the key.
+    let before = count(&s);
+    let (from, to) = (s.row("open").center(), above(&s, "cue 11"));
+    s.click_at(from, NONE);
+    s.settle();
+    carry(&mut s, from, to, false);
+    let_go(&mut s, to, false);
+    assert_eq!(count(&s), before);
+    alt_drag(&mut s, from, to);
+    s.until("the group in itself", |s| {
+        children(s, "open") == ["cue 10", "cue 1", "open", "cue 11"]
+    });
+    let cues = &s.store().list(list).unwrap().cues;
+    let inside = cues[1].children()[2].children();
+    let inside: Vec<&str> = inside.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(inside, ["cue 10", "cue 1", "cue 11"]);
+}
+
+/// C5: with Alt held nothing is made on a cart's tile, outside the list, after Esc or in Show
+/// Mode, whether it is on as the drag starts or comes on during it.
+#[test]
+fn refused_places() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let list = s.window().list;
+    let before = s.store().revision();
+    let count = |s: &Screen| s.store().list(list).unwrap().cues.len();
+    let from = s.row(&numbered(1)).center();
+    let to = below(&s, &numbered(2));
+    let outside = button(&s, "memo");
+    carry(&mut s, from, outside, true);
+    assert!(!copy_badge(&s));
+    let_go(&mut s, outside, true);
+    assert_eq!(count(&s), 2, "outside the list");
+    carry(&mut s, from, to, true);
+    s.key(NONE, Key::Escape);
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "Esc");
+    // Somebody deleted it meanwhile.
+    s.add_waits(&[3.0]);
+    let third = s.row(&numbered(3)).center();
+    carry(&mut s, third, to, true);
+    s.edit(Command::RemoveCue { id: cue_id(3) });
+    assert!(!copy_badge(&s));
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "the cue is gone");
+    let revision = s.store().revision();
+    assert_ne!(revision, before);
+    // Show Mode comes on during the drag, then is on as one starts.
+    let key = s.window().key;
+    carry(&mut s, from, to, true);
+    for on in [true, false] {
+        let set = Request::SetShowMode { on };
+        s.h.state_mut().client.request(key, set);
+        s.until("Show Mode", |s| s.store().document.show_mode == on);
+    }
+    s.point(to);
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "Show Mode came on");
+    s.h.state_mut()
+        .client
+        .request(key, Request::SetShowMode { on: true });
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    let from = s.row(&numbered(1)).center();
+    let to = below(&s, &numbered(2));
+    carry(&mut s, from, to, true);
+    assert_eq!(s.window().drag, None);
+    let_go(&mut s, to, true);
+    assert_eq!(count(&s), 2, "Show Mode");
+    assert_eq!(s.store().revision(), revision, "no edit");
+
+    // A cart's tile, on another one.
+    let mut s = with_cart();
+    memo_at(&mut s, 1, 1);
+    let id = tile_cue(&s, 1, 1).unwrap().id;
+    let revision = s.store().revision();
+    let (from, to) = (tile(&s, 1, 1).center(), tile(&s, 2, 2).center());
+    alt_drag(&mut s, from, to);
+    assert_eq!(tile_of(&s, id), Some(at_tile(1, 1)));
+    assert!(tile_cue(&s, 2, 2).is_none());
+    assert_eq!(s.store().revision(), revision);
+}
+
 /// A type dragged out of the toolbox into the list makes a cue there and leaves the toolbox's
 /// order alone.
 #[test]
@@ -10383,6 +11109,49 @@ fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
     s.settle();
     assert!(!s.shows(follow));
     assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+}
+
+/// A GO while cues are dragged moves the playhead, but the drop is still at the row under the
+/// pointer: the list goes after the playhead only once they are let go.
+#[test]
+fn a_go_during_a_drag_leaves_the_drop_where_it_is_shown() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 60]);
+    let first = s.row(&numbered(1)).center();
+    s.click_at(first, NONE);
+    s.settle();
+    carry_to_the_end(&mut s, first);
+    let end = below(&s, &numbered(60));
+    s.point(end);
+    s.key(NONE, Key::Space);
+    s.until("the playhead moved on", |s| {
+        s.store().playhead(s.window().list) == Some(cue_id(2))
+    });
+    let_go(&mut s, end, false);
+    s.until("the drop", |s| names_shown(s)[0].0 != "cue 1");
+    assert_eq!(names_shown(&s)[59].0, "cue 1");
+}
+
+/// A GO given while the button is down on one of several chosen cues, with no drag: letting go does not
+/// put the standby back on that cue, or the next GO would play it again.
+#[test]
+fn a_go_during_a_click_keeps_the_standby_it_moved_to() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0; 8]);
+    s.click_at(s.row(&numbered(3)).center(), NONE);
+    s.settle();
+    s.click_at(s.row(&numbered(5)).center(), SHIFT);
+    s.settle();
+    let at = s.row(&numbered(4)).center();
+    s.h.event(Event::PointerMoved(at));
+    s.h.drag_at(at);
+    s.frame();
+    s.key(NONE, Key::Space);
+    s.until("the GO moved the standby on", |s| {
+        s.standby() == Some(numbered(6))
+    });
+    let_go(&mut s, at, false);
+    assert_eq!(s.standby(), Some(numbered(6)));
 }
 
 /// A drag scrolls the list only from inside it, near an edge: one begun at the toolbar above it
@@ -11281,6 +12050,388 @@ fn files_dropped_on_a_list_window_go_into_its_list() {
     assert_eq!((count(&s, first), count(&s, other)), (2, 0));
 }
 
+/// A folder with these files in it, each folder on the way made; a sound is one that plays.
+fn dropped_folder(s: &Screen, name: &str, files: &[&str]) -> std::path::PathBuf {
+    let folder = s.dir.path().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in files {
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if file.ends_with(".wav") {
+            wav(&path, 1.0);
+        } else {
+            std::fs::write(path, b"not a sound").unwrap();
+        }
+    }
+    folder
+}
+
+/// The names of the cues of the list or cart shown, top to bottom.
+fn listed(s: &Screen) -> Vec<String> {
+    let list = s.store().list(s.window().list).unwrap();
+    let name = |c: &openlab_core::Cue| c.display_name().into_owned();
+    list.cues.iter().map(name).collect()
+}
+
+/// Two cues, the first of them chosen: what is dropped goes between them.
+fn between_two(s: &mut Screen) {
+    s.add_waits(&[30.0, 30.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+}
+
+#[test]
+fn a_folder_dropped_between_two_cues_makes_a_cue_of_each_file_that_plays() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let files = [
+        "10 rain.wav",
+        "2 door.wav",
+        "1 wind.wav",
+        "poster.png",
+        "notes.txt",
+    ];
+    let folder = dropped_folder(&s, "Sounds", &files);
+    s.drop_files(&[folder]);
+    let made = ["1 wind.wav", "2 door.wav", "10 rain.wav", "poster.png"];
+    assert_eq!(listed(&s)[1..5], made);
+    assert_eq!(listed(&s).len(), 6, "between the two cues");
+    let chosen = s.selected();
+    assert_eq!(chosen.len(), 4, "{chosen:?}");
+    assert!(chosen.iter().zip(made).all(|(c, m)| c.ends_with(m)));
+    assert!(s.shows(&strings::left_out(1)), "the text document");
+    // Each is drawn, and a sound among them has its length.
+    for name in &chosen {
+        s.row(name);
+    }
+    s.until("the lengths", |s| s.store().durations.len() >= 3);
+}
+
+#[test]
+fn one_undo_takes_a_dropped_folders_cues_away_and_one_redo_brings_them_back() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "b.wav", "c.wav"]);
+    s.drop_files(&[folder]);
+    let with = listed(&s);
+    assert_eq!(with.len(), 5);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(listed(&s), ["cue 1", "cue 2"]);
+    s.key(CTRL | SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(listed(&s), with);
+}
+
+#[test]
+fn a_folder_and_loose_files_dropped_together_are_one_sorted_run() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Bells", &["2.wav", "10.wav"]);
+    let mut files = sounds(&s, &["wind", "applause"], 1.0);
+    files.insert(1, folder);
+    s.drop_files(&files);
+    let made = ["applause.wav", "2.wav", "10.wav", "wind.wav"];
+    assert_eq!(listed(&s)[1..5], made);
+    assert_eq!(s.selected().len(), 4);
+}
+
+#[test]
+fn the_files_of_folders_in_a_dropped_folder_come_too_and_links_and_hidden_files_do_not() {
+    let mut s = Screen::workspace();
+    let files = [
+        "Act 2/a.wav",
+        "Act 10/b.wav",
+        "Act 2/Rain/c.wav",
+        ".d.wav",
+        "z.wav",
+    ];
+    let folder = dropped_folder(&s, "Show", &files);
+    #[cfg(unix)]
+    {
+        let link = |to: &str, name: &str| {
+            std::os::unix::fs::symlink(folder.join(to), folder.join(name)).unwrap();
+        };
+        link("Act 2", "linked");
+        link("z.wav", "link.wav");
+    }
+    s.drop_files(&[folder]);
+    assert_eq!(listed(&s), ["a.wav", "c.wav", "b.wav", "z.wav"]);
+    assert_eq!(cfg!(unix), s.shows(&strings::left_out(2)), "the links");
+}
+
+#[test]
+fn a_dropped_folder_with_nothing_playable_makes_no_cue_and_says_so() {
+    let mut s = Screen::workspace();
+    for (name, files) in [("Empty", &[][..]), ("Papers", &["notes.txt"][..])] {
+        let folder = dropped_folder(&s, name, files);
+        let said = s.store_notices();
+        s.drop_files(&[folder]);
+        assert_eq!(listed(&s), Vec::<String>::new());
+        assert_eq!(s.store_notices(), said + 1);
+        assert!(s.shows(strings::NOTHING_IN_FOLDER), "{name}");
+    }
+}
+
+#[test]
+fn a_folder_dropped_into_a_group_and_on_a_cart_is_as_loose_files_there() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, "Group");
+    s.settle();
+    let group = s.window().rows.all()[0].cue;
+    let folder = dropped_folder(&s, "Sounds", &["b.wav", "a.wav"]);
+    s.drop_files(std::slice::from_ref(&folder));
+    let kids: Vec<String> = (s.store().cue(group).unwrap().children().iter())
+        .map(|c| c.display_name().into_owned())
+        .collect();
+    assert_eq!(kids, ["a.wav", "b.wav"]);
+    assert_eq!(listed(&s).len(), 1, "both in the group");
+
+    let mut s = with_cart();
+    let folder = dropped_folder(&s, "Sounds", &["b.wav", "a.wav"]);
+    let at = tile(&s, 2, 2).center();
+    s.drop_files_at(at, &[folder]);
+    let on =
+        |s: &Screen, row, column| tile_cue(s, row, column).map(|c| c.display_name().into_owned());
+    assert_eq!(
+        on(&s, 2, 2).as_deref(),
+        Some("a.wav"),
+        "the tile it was dropped on"
+    );
+    assert_eq!(on(&s, 1, 1).as_deref(), Some("b.wav"), "the first free one");
+}
+
+/// Holds the reading of drops until the sender is dropped, as a disk that does not answer.
+fn hold_drops(s: &mut Screen) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let before = std::sync::Arc::new(move || {
+        let _ = held.lock().unwrap().recv();
+    });
+    s.h.state_mut().set_before_drops(before);
+    release
+}
+
+/// Drops files whose reading is held: nothing is waited for.
+fn drop_held(s: &mut Screen, file: &std::path::Path) {
+    let file = file.to_owned();
+    s.drop_unread(&file);
+    assert!(s.h.state().is_reading_drops());
+}
+
+#[test]
+fn while_a_dropped_folder_is_read_the_window_works_a_go_plays_and_the_cues_land_in_their_place() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "b.wav"]);
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    // A second drop meanwhile is one of its own.
+    let loose = sounds(&s, &["c"], 1.0).remove(0);
+    drop_held(&mut s, &loose);
+    s.key(NONE, Key::Space);
+    s.until("the first cue plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+    drop(release);
+    s.drops_read();
+    // Before the cue they were dropped before; the GO has moved on, and what is next stays next.
+    let now = listed(&s);
+    assert_eq!((now.len(), &*now[0], &*now[4]), (5, "cue 1", "cue 2"));
+    assert!(now[1..4].contains(&"c.wav".to_owned()), "{now:?}");
+    assert!(now[1..4].join(" ").contains("a.wav b.wav"), "{now:?}");
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+
+    // The group a drop was made in goes meanwhile: nothing is made, and it is said.
+    s.menu(strings::menu::CUES, "Group");
+    s.settle();
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    s.key(CTRL, Key::Z);
+    s.until("no group", |s| listed(s).len() == 5);
+    drop(release);
+    s.drops_read();
+    assert_eq!(listed(&s).len(), 5);
+    assert!(s.shows(strings::DROP_PLACE_GONE));
+
+    // Show Mode comes on meanwhile: nothing is made.
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    drop(release);
+    s.drops_read();
+    assert_eq!(listed(&s).len(), 5);
+}
+
+/// A folder read while the operator does `begin`: its cues come, and nothing else has changed.
+fn a_folder_comes_while(begin: impl FnOnce(&mut Screen)) -> Screen {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "b.wav"]);
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    begin(&mut s);
+    drop(release);
+    s.drops_read();
+    assert_eq!(s.store().index().list_order(s.window().list).len(), 4);
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "the choice stays");
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    assert!(s.shows(&strings::folder_read(2)), "it is said");
+    s
+}
+
+/// Types on in the field that has the keys: a space is one, and no GO.
+fn types_on(s: &mut Screen) {
+    s.key_down(NONE, Key::Space, false);
+    s.type_text(" roll");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(!s.store().is_playing(), "a typed space was GO");
+    assert_eq!(listed(s), ["Thunder roll", "a.wav", "b.wav", "cue 2"]);
+}
+
+#[test]
+fn a_dropped_folder_read_while_a_cell_is_typed_in_leaves_the_typing_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        s.key(NONE, Key::Q);
+        s.type_text("Thunder");
+    });
+    types_on(&mut s);
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} Thunder roll"));
+}
+
+#[test]
+fn a_dropped_folder_read_while_the_inspector_is_typed_in_leaves_the_typing_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+        s.click_at(at.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text("Thunder");
+    });
+    types_on(&mut s);
+}
+
+#[test]
+fn a_dropped_folder_read_while_a_menu_is_open_leaves_the_menu_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        s.right_click_at(s.row("1 \u{b7} cue 1").center());
+    });
+    assert!(eframe::egui::Popup::is_any_open(&s.h.ctx), "still open");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+}
+
+/// A disk that never answers: the names decide for loose files, and a folder is left out.
+#[test]
+fn a_drop_on_a_disk_that_does_not_answer_is_not_waited_for_for_ever() {
+    let mut s = Screen::workspace();
+    let file = sounds(&s, &["a"], 1.0).remove(0);
+    let folder = dropped_folder(&s, "Sounds", &["b.wav"]);
+    let _held = hold_drops(&mut s);
+    drop_held(&mut s, &file);
+    s.pass(5);
+    s.drops_read();
+    assert_eq!(listed(&s), ["a.wav"]);
+    drop_held(&mut s, &folder);
+    // A disk that sleeps takes a while: this may be a folder.
+    s.pass(10);
+    s.until("it is said", |s| s.shows(strings::READING_FOLDER));
+    assert!(s.h.state().is_reading_drops());
+    s.pass(25);
+    s.drops_read();
+    assert_eq!(listed(&s), ["a.wav"]);
+    assert!(s.shows(strings::DROP_UNANSWERED));
+    // The workspace closed meanwhile takes its drop with it.
+    drop_held(&mut s, &folder);
+    s.key(CTRL, Key::W);
+    s.until("asked to save", |s| s.h.state().question().is_some());
+    s.click(strings::DONT_SAVE);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    s.frame();
+    assert!(!s.h.state().is_reading_drops());
+}
+
+#[test]
+fn past_the_most_cues_of_one_drop_the_footer_says_how_many_were_left_out() {
+    use openlab_app::folder_drop::MAX_DROPPED;
+    let mut s = Screen::workspace();
+    let folder = dropped_folder(&s, "Many", &[]);
+    for n in 0..MAX_DROPPED + 3 {
+        std::fs::write(folder.join(format!("{n}.wav")), b"").unwrap();
+    }
+    s.drop_files(&[folder]);
+    assert_eq!(listed(&s).len(), MAX_DROPPED);
+    assert_eq!(
+        listed(&s).last().unwrap(),
+        &format!("{}.wav", MAX_DROPPED - 1)
+    );
+    assert!(s.shows(&strings::dropped_over(3, MAX_DROPPED)));
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(listed(&s).len(), 0, "one undo");
+}
+
+/// One message to the engine holds so much, and the engine ends a connection that sends more: a
+/// template with long notes makes each cue of the drop as long.
+#[test]
+fn a_drop_too_long_for_one_message_makes_the_cues_that_fit_and_says_how_many_were_left_out() {
+    let mut s = Screen::workspace();
+    let mut template = openlab_app::cues::new_cue("audio", s.store().workspace(), None).unwrap();
+    template.notes = "n".repeat(60_000);
+    s.edit(openlab_core::Command::SetCueTemplate {
+        kind: "audio".into(),
+        template: Some(Box::new(template)),
+    });
+    let folder = dropped_folder(&s, "Many", &[]);
+    for n in 0..30 {
+        std::fs::write(folder.join(format!("{n}.wav")), b"").unwrap();
+    }
+    s.drop_files(&[folder]);
+    let made = listed(&s).len();
+    assert!((10..30).contains(&made), "{made}");
+    assert!(s.shows(&strings::dropped_over(30 - made, made)));
+}
+
+#[test]
+fn in_show_mode_a_dropped_folder_makes_nothing() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav"]);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.drop_files(&[folder]);
+    assert_eq!(listed(&s), ["cue 1", "cue 2"]);
+}
+
+#[test]
+fn with_media_copied_on_add_each_file_of_a_dropped_folder_is_copied() {
+    let mut s = Screen::workspace();
+    let show = s.dir.path().join("show");
+    std::fs::create_dir(&show).unwrap();
+    s.picks.borrow_mut().push_back(show.join("s.openlab"));
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    assert!(s.store().workspace().settings.copy_media_on_add);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "in/b.wav"]);
+    // Files alike share one copy.
+    wav(&folder.join("in/b.wav"), 2.0);
+    s.drop_files(&[folder]);
+    let files = |s: &Screen| -> Vec<String> {
+        let list = s.store().list(s.window().list).unwrap();
+        let of =
+            |c: &openlab_core::Cue| c.kind.media().map_or(String::new(), |m| m.as_str().into());
+        list.cues.iter().map(of).collect()
+    };
+    s.until("each plays its copy", |s| {
+        files(s) == ["audio/a.wav", "audio/b.wav"]
+    });
+    assert!(show.join("audio/a.wav").exists() && show.join("audio/b.wav").exists());
+}
+
 /// An open pop-up's menu has Return; the sheet's default button does not.
 #[test]
 fn return_in_a_pop_up_of_the_qlab_sheet_only_chooses_its_item() {
@@ -12120,6 +13271,7 @@ fn video_flow_18_an_imports_effects_and_blend_modes_are_named_in_its_notes() {
         assert!(notes.contains(named), "{named} in {notes}");
     }
     s.click(words::QLAB_NOTES_DONE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
     s.settle();
     let video = (0..s.row_names().len()).find(|row| {
         let cue = s.store().cue(cue_at(&s, *row)).unwrap();
@@ -14019,4 +15171,501 @@ fn a_continue_in_a_timeline_group_is_marked_and_the_group_plays() {
     s.until("no mark", |s| s.store().problems(id).is_empty());
     s.settle();
     assert!(!marked(&s, child) && !marked(&s, &group));
+}
+
+// Text and hex on a network patch
+
+/// Sets the type of the workspace's first destination on the settings' Network page.
+fn set_patch(s: &mut Screen, cells: &[(&str, &str)], port: u16) {
+    open_network(s);
+    for (cell, item) in cells {
+        choose_in(s, &words::row_field(cell, 0), &[item]);
+    }
+    type_in(s, &words::row_field(words::COL_HOST, 0), "127.0.0.1");
+    type_in(s, &words::row_field(words::COL_PORT, 0), &port.to_string());
+    s.click(words::DONE);
+    s.settle();
+}
+
+fn open_network(s: &mut Screen) {
+    s.key(CTRL, Key::Comma);
+    s.until("the settings", |s| s.window().settings_open);
+    let page = openlab_app::ui::settings::Page::Network;
+    let category = page.category().name();
+    let at = s.h.get_by_role_and_label(Role::ListItem, category).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    let at = s.h.get_by_role_and_label(Role::Tab, page.name()).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+}
+
+/// Types a message into the Settings tab, Shift-Enter for each new line, and Enter.
+fn type_message(s: &mut Screen, lines: &[&str]) {
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, strings::MESSAGE)
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.key(NONE, Key::Backspace);
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            s.key(SHIFT, Key::Enter);
+        }
+        if !line.is_empty() {
+            s.type_text(line);
+        }
+    }
+    s.key(NONE, Key::Enter);
+    s.settle();
+}
+
+/// The datagrams come in.
+fn datagrams(socket: &std::net::UdpSocket) -> Vec<Vec<u8>> {
+    let mut got = Vec::new();
+    let mut buffer = [0; 9000];
+    while let Ok(n) = socket.recv(&mut buffer) {
+        got.push(buffer[..n].to_vec());
+    }
+    got
+}
+
+/// GO, and what the listener gets over the next second.
+fn go_heard(s: &mut Screen, socket: &std::net::UdpSocket) -> Vec<Vec<u8>> {
+    s.key(NONE, Key::Space);
+    let mut got = Vec::new();
+    for _ in 0..10 {
+        s.advance(0.1);
+        got.extend(datagrams(socket));
+    }
+    got
+}
+
+fn stand_by(s: &mut Screen, id: CueId) {
+    let action = openlab_core::protocol::TransportAction::SetPlayhead {
+        list: s.window().list,
+        cue: Some(id),
+    };
+    let key = s.window().key;
+    s.h.state_mut().client.transport(key, action);
+    s.settle();
+}
+
+fn network_text(s: &Screen, id: CueId) -> String {
+    match &s.store().cue(id).unwrap().kind {
+        CueKind::Network { send, .. } => send.text.clone(),
+        _ => panic!("not a network cue"),
+    }
+}
+
+fn port_of(socket: &std::net::UdpSocket) -> u16 {
+    socket.local_addr().unwrap().port()
+}
+
+#[test]
+fn a_text_patch_sends_what_was_typed() {
+    let (mut s, socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
+    s.settle();
+    let wait = s.window().selection.one().unwrap();
+    s.edit(openlab_app::cues::set(
+        id,
+        CueProperty::ContinueMode {
+            value: ContinueMode::AutoFollow,
+        },
+    ));
+    set_patch(
+        &mut s,
+        &[(words::COL_SENDS, "Text"), (words::COL_PROTOCOL, "UDP")],
+        port_of(&socket),
+    );
+    select_row(&mut s, id);
+    tab(&mut s, "Settings");
+    type_message(&mut s, &["PLAY clip", "at 1"]);
+    assert_eq!(network_text(&s, id), "PLAY clip\nat 1");
+    for (role, name) in [
+        (Role::ComboBox, strings::NET_FADE),
+        (Role::ComboBox, strings::NET_RATE),
+        (Role::TextInput, strings::DURATION),
+    ] {
+        assert!(!enabled(&s, role, name), "{name}");
+    }
+    assert!(says(&s, strings::NET_HINT_TEXT), "{:?}", s.drawn_words());
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    assert!(title.ends_with("PLAY clip"), "{title}");
+    assert_eq!(s.cell_words(&title, Field::Duration), "");
+    assert!(!Field::Duration.is_typed(s.store(), s.store().cue(id).unwrap()));
+
+    // Send leaves the playhead where it is.
+    stand_by(&mut s, id);
+    let before = s.standby();
+    datagrams(&socket);
+    s.click(strings::SEND);
+    s.settle();
+    let mut sent = Vec::new();
+    for _ in 0..10 {
+        s.advance(0.1);
+        sent.extend(datagrams(&socket));
+    }
+    assert_eq!(sent, [b"PLAY clip\nat 1".to_vec()]);
+    assert_eq!(s.standby(), before);
+
+    let sent = go_heard(&mut s, &socket);
+    assert_eq!(sent, [b"PLAY clip\nat 1".to_vec()]);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+    assert!(playing(&s, wait), "the auto-follow goes on");
+}
+
+/// A listener on TCP that greets each connection before it reads; what it reads, as it comes.
+fn greeting_device() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tell, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.write_all(b"READY 1.0\r\n");
+            let mut buffer = [0; 1024];
+            while let Ok(n) = stream.read(&mut buffer) {
+                if n == 0 {
+                    break;
+                }
+                if tell.send(buffer[..n].to_vec()).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    (port, heard)
+}
+
+#[test]
+fn a_hex_patch_sends_bytes() {
+    let (mut s, _socket) = network_cue();
+    let (port, heard) = greeting_device();
+    let first = s.window().selection.one().unwrap();
+    s.menu(strings::menu::CUES, "Network");
+    s.settle();
+    let second = s.window().selection.one().unwrap();
+    set_patch(
+        &mut s,
+        &[(words::COL_SENDS, "Hex"), (words::COL_PROTOCOL, "TCP")],
+        port,
+    );
+    for (id, typed) in [(first, "02 41 4f 0D"), (second, "02414f0D")] {
+        select_row(&mut s, id);
+        tab(&mut s, "Settings");
+        choose_in(&mut s, strings::DESTINATION, &["Rig"]);
+        type_message(&mut s, &[typed]);
+        assert_eq!(network_text(&s, id), typed, "kept as typed");
+    }
+    assert!(says(&s, strings::NET_HINT_HEX));
+    let no_gap = Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::MinGoInterval { value: 0.0 },
+    };
+    s.edit(no_gap);
+    stand_by(&mut s, first);
+    s.key(NONE, Key::Space);
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    let mut got = Vec::new();
+    s.until("the device hears both", |s| {
+        s.advance(0.1);
+        got.extend(heard.try_iter().flatten());
+        got.len() >= 8
+    });
+    assert_eq!(got, [0x02, 0x41, 0x4F, 0x0D, 0x02, 0x41, 0x4F, 0x0D]);
+}
+
+#[test]
+fn a_wrong_message_breaks_the_cue() {
+    use openlab_core::NetworkTextProblem as P;
+    let (mut s, socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
+    s.settle();
+    let wait = s.window().selection.one().unwrap();
+    let port = port_of(&socket);
+    set_patch(&mut s, &[(words::COL_SENDS, "Hex")], port);
+    let wrong = |s: &mut Screen, typed: &str, why: P| {
+        select_row(s, id);
+        tab(s, "Settings");
+        if typed.is_empty() {
+            type_message(s, &[]);
+        } else {
+            type_message(s, &[typed]);
+        }
+        assert_eq!(network_text(s, id), typed, "kept as typed");
+        assert!(selected_broken(s), "{typed}");
+        let words = strings::problem(
+            &openlab_core::protocol::WireProblem::NetworkTextInvalid { problem: why },
+            "network",
+            &|_| String::new(),
+        );
+        assert_eq!(problem_words(s, id), std::slice::from_ref(&words));
+        assert!(s.shows(&words), "the tab says why: {words}");
+        assert!(warnings_say(s, &words), "Warnings says it: {words}");
+    };
+    wrong(&mut s, "02 4G", P::NotHex);
+    wrong(&mut s, "02 4", P::OddDigits);
+    wrong(&mut s, "", P::Empty);
+    // GO passes over it: the next cue goes.
+    s.advance(1.0);
+    stand_by(&mut s, id);
+    assert!(go_heard(&mut s, &socket).is_empty());
+    let next = openlab_app::cues::title(s.store(), s.store().cue(wait).unwrap());
+    assert!(s.standby().is_some_and(|n| n.ends_with(&next)), "{next}");
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the cue after it", |s| playing(s, wait));
+
+    set_patch(&mut s, &[(words::COL_SENDS, "Text")], port);
+    wrong(&mut s, "caf\u{e9}", P::NotAscii);
+    select_row(&mut s, id);
+    type_message(&mut s, &["cafe"]);
+    assert!(!selected_broken(&s), "the mark goes at once");
+}
+
+#[test]
+fn changing_the_type_keeps_both_messages() {
+    let (mut s, socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    make_fade(&mut s, "/x #v#", "1D fade", "3");
+    stand_by(&mut s, id);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert!(playing(&s, id));
+    let to = |s: &mut Screen, item: &str| {
+        open_network(s);
+        choose_in(s, &words::row_field(words::COL_SENDS, 0), &[item]);
+        s.click(words::DONE);
+        s.settle();
+    };
+    to(&mut s, "Text");
+    // The run goes on as it began, to its last value.
+    let mut heard = received(&socket);
+    for _ in 0..35 {
+        s.advance(0.1);
+        heard.extend(received(&socket));
+    }
+    assert!(!playing(&s, id));
+    assert_eq!(heard.last().map(String::as_str), Some("/x f:1.000"));
+    assert!(heard.iter().all(|m| m.starts_with("/x f:")), "{heard:?}");
+
+    select_row(&mut s, id);
+    tab(&mut s, "Settings");
+    assert!(selected_broken(&s), "it has no text");
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    assert_eq!(s.cell_words(&title, Field::Duration), "");
+    assert_eq!(field_text(&s, strings::MESSAGE), "");
+    let empty = openlab_core::protocol::WireProblem::NetworkTextInvalid {
+        problem: openlab_core::NetworkTextProblem::Empty,
+    };
+    assert!(says(
+        &s,
+        &strings::problem(&empty, "network", &|_| String::new())
+    ));
+    type_message(&mut s, &["PLAY"]);
+    assert!(!selected_broken(&s));
+
+    to(&mut s, "OSC");
+    select_row(&mut s, id);
+    assert_eq!(field_text(&s, strings::MESSAGE), "/x #v#");
+    assert_eq!(shown_in(&s, strings::NET_FADE), "1D fade");
+    assert!(enabled(&s, Role::ComboBox, strings::NET_FADE));
+    assert_eq!(field_text(&s, strings::DURATION), "00:03.000");
+    assert_eq!(network_text(&s, id), "PLAY", "kept for a text patch");
+
+    // One change at a time: the type, the message, the type.
+    let message = |s: &Screen| s.store().workspace().network_patches[0].message;
+    s.key(CTRL, Key::Z);
+    assert_eq!(message(&s), openlab_core::NetworkMessageType::Text);
+    assert_eq!(network_text(&s, id), "PLAY");
+    s.key(CTRL, Key::Z);
+    assert_eq!(network_text(&s, id), "");
+    s.key(CTRL, Key::Z);
+    assert_eq!(message(&s), openlab_core::NetworkMessageType::Osc);
+}
+
+#[test]
+fn text_cues_survive_save_paste_and_import() {
+    use openlab_core::NetworkMessageType as T;
+    let (mut s, _socket) = network_cue();
+    type_in(&mut s, strings::MESSAGE, "/x 1");
+    for (n, message, name, typed) in [
+        (901, T::Text, "Desk", "PLAY"),
+        (902, T::Hex, "Lamp", "02 41"),
+    ] {
+        let mut patch = s.store().workspace().network_patches[0].clone();
+        patch.id = openlab_core::NetworkPatchId(cue_id(n).0);
+        patch.name = name.into();
+        patch.message = message;
+        s.edit(Command::AddNetworkPatch { index: 0, patch });
+        s.menu(strings::menu::CUES, "Network");
+        tab(&mut s, "Settings");
+        choose_in(&mut s, strings::DESTINATION, &[name]);
+        type_message(&mut s, &[typed]);
+    }
+    let kinds = |s: &Screen| -> Vec<CueKind> {
+        let cues = &s.store().workspace().cue_lists[0].cues;
+        cues.iter().map(|c| c.kind.clone()).collect()
+    };
+    let patches = |s: &Screen| s.store().workspace().network_patches.clone();
+    let (kinds_before, patches_before) = (kinds(&s), patches(&s));
+    let types: Vec<T> = patches_before.iter().map(|p| p.message).collect();
+    assert_eq!(types[..3], [T::Hex, T::Text, T::Osc]);
+
+    // The network settings in a file of their own.
+    open_network(&mut s);
+    let settings = s.dir.path().join("rig.openlabsettings");
+    s.picks.borrow_mut().push_back(settings.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |_| settings.is_file());
+    s.click(words::DONE);
+    s.settle();
+
+    let file = s.dir.path().join("raw.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL | SHIFT, Key::S);
+    s.until("saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::O);
+    s.until("it is open", |s| {
+        !s.h.state().windows().is_empty() && s.row_names().len() == 3
+    });
+    assert_eq!(kinds(&s), kinds_before);
+    assert_eq!(patches(&s), patches_before);
+
+    // Copied, the workspace closed, and pasted into a new one once it has the destinations.
+    let first = s.row(&s.row_names()[0].clone()).center();
+    s.click_at(first, NONE);
+    let last = s.row(&s.row_names()[2].clone()).center();
+    s.click_at(last, SHIFT);
+    assert_eq!(s.selected().len(), 3);
+    s.copy();
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.click(strings::LAUNCH_NEW);
+    s.until("a new workspace", |s| !s.h.state().windows().is_empty());
+    // They are brought in, then again over one whose type was changed.
+    for again in [true, false] {
+        open_network(&mut s);
+        s.picks.borrow_mut().push_back(settings.clone());
+        s.click(words::IMPORT);
+        s.choose_in_menu(&[words::FROM_FILE]);
+        s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+        s.until_stages(true);
+        for _ in 0..5 {
+            s.key(NONE, Key::ArrowDown);
+        }
+        s.key(NONE, Key::Space);
+        s.click(words::IMPORT_GO);
+        s.settle();
+        s.until_stages(false);
+        assert!(!s.shows(words::IMPORT_KEYS));
+        s.settle();
+        s.click(words::DONE);
+        s.settle();
+        for patch in &patches_before {
+            let now = patches(&s).into_iter().find(|p| p.id == patch.id);
+            assert_eq!(now.as_ref(), Some(patch), "{:?}", patches(&s));
+        }
+        if again {
+            let value = T::Osc;
+            s.edit(Command::SetNetworkPatchProperty {
+                id: patches_before[1].id,
+                property: openlab_core::NetworkPatchProperty::Message { value },
+            });
+        }
+    }
+    s.paste();
+    s.until("the pasted cues", |s| s.row_names().len() == 3);
+    assert_eq!(kinds(&s), kinds_before);
+    let broken = |s: &Screen, id| s.store().state(id).state == WireCueState::Broken;
+    assert!(list_cues(&s).into_iter().all(|id| !broken(&s, id)));
+}
+
+#[test]
+fn a_dead_device_does_not_hold_the_show() {
+    let (mut s, _socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    set_patch(
+        &mut s,
+        &[(words::COL_SENDS, "Text"), (words::COL_PROTOCOL, "TCP")],
+        9,
+    );
+    // A documentation address: nothing is there to answer.
+    open_network(&mut s);
+    type_in(&mut s, &words::row_field(words::COL_HOST, 0), "192.0.2.1");
+    s.click(words::DONE);
+    s.settle();
+    select_row(&mut s, id);
+    tab(&mut s, "Settings");
+    type_message(&mut s, &["PLAY"]);
+    let files = sounds(&s, &["thunder"], 5.0);
+    s.drop_files(&files);
+    s.until("the sound", |s| s.store().durations.len() == 1);
+    let sound = list_cues(&s)[1];
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+    let warnings = |s: &Screen| openlab_app::ui::warnings::count(s.store());
+    let before = warnings(&s);
+    stand_by(&mut s, id);
+    s.key(NONE, Key::Space);
+    s.advance(0.6);
+    assert_eq!(
+        s.store().state(id).state,
+        WireCueState::Idle,
+        "it completes"
+    );
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    assert!(playing(&s, sound), "the sound starts on time");
+    s.until("the warning", |s| warnings(s) > before);
+    assert!(s.h.state().question().is_none());
+    s.key(CTRL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let drawn = s.drawn_words();
+    let named = |t: &str| drawn.iter().any(|(w, _, _)| w.contains(t));
+    assert!(named("PLAY"), "it names the cue: {drawn:?}");
+    let key = key_of(&s);
+    s.h.state_mut().window_mut(key).unwrap().warnings_open = false;
+    s.key(NONE, Key::Escape);
+    play_until(&mut s, "stopped", |s| !playing(s, sound));
+
+    // The network's output off: both run, the row says so, and nothing is told.
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    let at = s.at(words::OVERRIDE_NETWORK).center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.until("the override", |s| {
+        s.advance(0.3);
+        let status = s.store().status.as_ref();
+        status.is_some_and(|st| st.network_output_disabled)
+    });
+    assert!(openlab_app::ui::cue_list::held_back(
+        s.store(),
+        s.store().cue(id).unwrap()
+    ));
+    assert!(
+        s.h.query_all_by_label_contains(", output switched off")
+            .count()
+            > 0
+    );
+    s.advance(1.0);
+    stand_by(&mut s, id);
+    let before = s.store().log.len();
+    s.key(NONE, Key::Space);
+    s.advance(0.6);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the sound", |s| playing(s, sound));
+    let of_it: Vec<_> = (s.store().log.iter().skip(before))
+        .map(|(_, e)| e.message.clone())
+        .filter(|m| m.contains("PLAY"))
+        .collect();
+    assert!(of_it.iter().any(|m| m.contains("not sent")), "{of_it:?}");
+    assert!(of_it.iter().all(|m| m.contains("not sent")), "{of_it:?}");
 }

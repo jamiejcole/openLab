@@ -4667,6 +4667,9 @@ impl DocCx<'_> {
     /// The pictures of cues whose action is over (`StateChanged` to idle, loaded, post-wait or
     /// broken) go on that sample, unless a stop with a fade already takes them.
     pub(super) fn end_pictures(&mut self, actions: &[Action]) {
+        if self.eng.pictures.held.is_empty() && self.eng.pictures.live.is_empty() {
+            return;
+        }
         for action in actions {
             let Action::StateChanged { cue, state, at } = *action else {
                 continue;

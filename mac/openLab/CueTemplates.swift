@@ -30,7 +30,7 @@ enum CueTemplates {
     /// the type starts as, under the type's template id. Nil for a type the app does not make, and for one that
     /// cannot be built yet (an Audio cue needs a patch).
     static func shown(_ wireType: String, in model: WorkspaceModel) -> Cue? {
-        shownJSON(wireType, in: model).flatMap { try? Cue(json: $0) }
+        shownJSON(wireType, in: model).flatMap { try? Cue(json: $0) }?.typed(model.networkMessageTypes)
     }
 
     /// `shown` as the whole cue the engine reads: a decoded `Cue` keeps a Group's `children` apart from its

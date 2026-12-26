@@ -6,13 +6,14 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use openlab_core::protocol::CueMediaDuration;
+use openlab_core::protocol::{CueMediaDuration, MAX_CLIENT_FRAME_BYTES};
 use openlab_core::{
     CartPosition, Command, ContinueMode, Crosspoint, Cue, CueContainer, CueId, CueKind, CueLevels,
     CueList, CueListId, CueOutput, CueProperty, DevampMode, DuckOthers, FadeAndStopOthers,
-    FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef, NetworkPatch,
-    NetworkPatchId, NetworkProtocol, NumberAssignment, PatchId, PlayCount, Position, SecondTrigger,
-    StageId, Target, TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
+    FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef,
+    NetworkMessageType, NetworkPatch, NetworkPatchId, NetworkProtocol, NumberAssignment, PatchId,
+    PlayCount, Position, SecondTrigger, StageId, Target, TargetType, TimecodeRate, Triggers,
+    VideoSound, Workspace,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -42,7 +43,14 @@ fn name_at<'s>(store: &'s Store, cue: &'s Cue, depth: u8) -> Cow<'s, str> {
         CueKind::Wait { duration } => {
             return strings::wait_name(&times::running(*duration)).into();
         }
-        CueKind::Network { address, .. } => return address.as_str().into(),
+        CueKind::Network { address, send, .. } => {
+            let raw = !message_type(store.workspace(), cue).is_osc();
+            return if raw {
+                openlab_core::text_cue_name(&send.text).into()
+            } else {
+                address.as_str().into()
+            };
+        }
         CueKind::Midi { message, .. } => return strings::midi_cue_name(message).into(),
         _ => {}
     }
@@ -134,11 +142,22 @@ pub fn target_by_number<'s>(workspace: &'s Workspace, number: &str) -> Option<Ta
 
 // Durations
 
+/// What a Network cue's patch sends; OSC for any other cue.
+pub fn message_type(workspace: &Workspace, cue: &Cue) -> NetworkMessageType {
+    match cue.kind {
+        CueKind::Network { destination, .. } => workspace.network_message_type(destination),
+        _ => NetworkMessageType::Osc,
+    }
+}
+
 /// How long a cue takes when nothing stops it, as far as is known.
-pub fn duration(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
+pub fn duration(workspace: &Workspace, cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     match &cue.kind {
         CueKind::Fade { duration, .. } | CueKind::Wait { duration } => Some(*duration),
-        CueKind::Network { send, .. } => Some(send.duration),
+        // Text and hex go out at once, whatever length is kept for an OSC patch.
+        CueKind::Network { send, .. } => message_type(workspace, cue)
+            .is_osc()
+            .then_some(send.duration),
         // None plays until it is stopped.
         CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
         // A message sent once has no length; a fade has its own.
@@ -177,14 +196,18 @@ fn is_movie(media: Option<&CueMediaDuration>) -> bool {
 }
 
 /// Whether the cue's length is the operator's to type.
-pub fn duration_is_typed(cue: &Cue, media: Option<&CueMediaDuration>) -> bool {
+pub fn duration_is_typed(
+    workspace: &Workspace,
+    cue: &Cue,
+    media: Option<&CueMediaDuration>,
+) -> bool {
     match &cue.kind {
         CueKind::Midi { message, .. } => fades(message),
         CueKind::Wait { .. }
         | CueKind::Fade { .. }
-        | CueKind::Network { .. }
         | CueKind::Mic { .. }
         | CueKind::Timecode { .. } => true,
+        CueKind::Network { .. } => message_type(workspace, cue).is_osc(),
         CueKind::Video { .. } => !is_movie(media),
         _ => false,
     }
@@ -486,6 +509,7 @@ pub fn add(
             port: 53_000,
             protocol: NetworkProtocol::Udp,
             interface: None,
+            message: Default::default(),
         };
         network = Some(patch.id);
         commands.push(Command::AddNetworkPatch { index: 0, patch });
@@ -551,21 +575,36 @@ pub fn file_kind(path: &std::path::Path) -> Option<FileKind> {
     }
 }
 
-/// The edit that adds a cue for each file, in order, and the new cues. Files openLab does not play
-/// are left out: the count says how many. In a cart the first cue goes on `tile` when one is
-/// given, the others on the first free tiles.
+/// The edit that adds a cue for each of some files.
+pub struct AddedFiles {
+    pub command: Command,
+    /// The new cues, in the files' order.
+    pub cues: Vec<CueId>,
+    /// Files whose names cannot be sent.
+    pub unreadable: usize,
+    /// Files past what one message to the engine holds.
+    pub over: usize,
+}
+
+/// The most an edit may take of a message to the engine, which ends a connection that sends it a
+/// longer one; the rest is what the message says beside the edit.
+const MAX_EDIT_BYTES: usize = MAX_CLIENT_FRAME_BYTES - 64 * 1024;
+
+/// The edit that adds a cue for each file, in order. In a cart the first cue goes on `tile` when
+/// one is given, the others on the first free tiles.
 pub fn add_files(
     store: &Store,
     files: &[std::path::PathBuf],
     at: Position,
     tile: Option<CartPosition>,
-) -> Result<(Command, Vec<CueId>, usize), &'static str> {
+) -> Result<AddedFiles, &'static str> {
     let mut commands = Vec::new();
-    let mut ids = Vec::new();
-    let mut left_out = 0;
-    for file in files {
+    let mut cues = Vec::new();
+    let mut unreadable = 0;
+    let mut bytes = 0;
+    for (n, file) in files.iter().enumerate() {
         let (Some(kind), Some(path)) = (file_kind(file), file.to_str()) else {
-            left_out += 1;
+            unreadable += 1;
             continue;
         };
         let kind = match kind {
@@ -583,18 +622,37 @@ pub fn add_files(
         if commands.is_empty() {
             cue.cart_position = tile;
         }
-        ids.push(cue.id);
-        commands.push(Command::AddCue {
+        let id = cue.id;
+        let command = Command::AddCue {
             at: Position {
                 index: at.index + commands.len(),
                 ..at.clone()
             },
             cue,
             auto_number: true,
-        });
+        };
+        // A template can hold long notes or many effects, which every cue made from it repeats.
+        bytes += serde_json::to_vec(&command).map_or(0, |json| json.len() + 1);
+        if bytes > MAX_EDIT_BYTES {
+            let command = all(commands).ok_or(strings::NOT_MEDIA)?;
+            let over = files.len() - n;
+            return Ok(AddedFiles {
+                command,
+                cues,
+                unreadable,
+                over,
+            });
+        }
+        cues.push(id);
+        commands.push(command);
     }
     let command = all(commands).ok_or(strings::NOT_MEDIA)?;
-    Ok((command, ids, left_out))
+    Ok(AddedFiles {
+        command,
+        cues,
+        unreadable,
+        over: 0,
+    })
 }
 
 // Where cues are and go
@@ -908,14 +966,9 @@ struct Clipboard {
     remote_show: Option<openlab_core::WorkspaceId>,
 }
 
-/// The cues as clipboard text. Their relative media paths mean the folder of the show they are
-/// from.
-pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
-    let cues: Vec<Cue> = top_level(store, ids)
-        .into_iter()
-        .filter_map(|id| store.cue(id).cloned())
-        .collect();
-    let source_dir = store
+/// The folder of the show's file, which its relative media paths mean.
+fn show_folder(store: &Store) -> Option<String> {
+    store
         .document
         .path
         .as_deref()
@@ -923,14 +976,23 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         .and_then(|p| p.to_str())
         .map(str::to_owned)
         // Another computer's folder is no folder here.
-        .filter(|_| store.host.is_none());
+        .filter(|_| store.host.is_none())
+}
+
+/// The cues as clipboard text. Their relative media paths mean the folder of the show they are
+/// from.
+pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
+    let cues: Vec<Cue> = top_level(store, ids)
+        .into_iter()
+        .filter_map(|id| store.cue(id).cloned())
+        .collect();
     if cues.is_empty() {
         return None;
     }
     serde_json::to_string(&Clipboard {
         openlab_cues: CLIPBOARD_VERSION,
         cues,
-        source_dir,
+        source_dir: show_folder(store),
         remote_show: store.host.as_ref().map(|_| store.workspace().id),
     })
     .ok()
@@ -992,6 +1054,48 @@ pub fn paste(
         source_dir: clipboard.source_dir,
     };
     Some((command, at, count))
+}
+
+/// Whether any of `ids` is a cue of `list` still.
+pub fn any_of(store: &Store, list: CueListId, ids: &[CueId]) -> bool {
+    ids.iter()
+        .any(|id| store.index().list_of(*id) == Some(list))
+}
+
+/// The edit that puts copies of the cues of `ids` that are in `at`'s list still there, in list
+/// order, and how many it puts there: a paste of the cues as they are now. `None` with none left,
+/// or when the group they were dropped in is gone.
+pub fn copies(store: &Store, ids: &[CueId], at: Position) -> Option<(Command, Position, usize)> {
+    let index = store.index();
+    if at
+        .parent
+        .is_some_and(|group| index.list_of(group) != Some(at.list))
+    {
+        return None;
+    }
+    let dragged: HashSet<CueId> = ids.iter().copied().collect();
+    let mut ordered = index.list_order(at.list);
+    ordered.retain(|id| dragged.contains(id));
+    let cues: Vec<Cue> = top_level(store, &ordered)
+        .into_iter()
+        .filter_map(|id| store.cue(id).cloned())
+        .collect();
+    let count = cues.len();
+    if count == 0 {
+        return None;
+    }
+    let command = Command::PasteClipboard {
+        at: at.clone(),
+        cues,
+        source_dir: show_folder(store),
+    };
+    Some((command, at, count))
+}
+
+/// Whether an edit is longer than a message to the engine may be: sent, it would cost the
+/// connection.
+pub fn is_too_long(command: &Command) -> bool {
+    serde_json::to_vec(command).is_ok_and(|json| json.len() > MAX_EDIT_BYTES)
 }
 
 /// The cues clipboard text holds, in the order copied; `None` when it is not cues.
@@ -1112,7 +1216,7 @@ impl Field {
                 .to_owned(),
             Self::PreWait => times::precise(cue.pre_wait),
             Self::PostWait => times::precise(post_wait(store, cue)),
-            Self::Duration => duration(cue, store.durations.get(&cue.id))
+            Self::Duration => duration(store.workspace(), cue, store.durations.get(&cue.id))
                 .map(times::precise)
                 .unwrap_or_default(),
         }
@@ -1122,7 +1226,9 @@ impl Field {
     pub fn is_typed(self, store: &Store, cue: &Cue) -> bool {
         match self {
             Self::Target => cue.kind.has_target() && cue.kind.target_type().is_cue(),
-            Self::Duration => duration_is_typed(cue, store.durations.get(&cue.id)),
+            Self::Duration => {
+                duration_is_typed(store.workspace(), cue, store.durations.get(&cue.id))
+            }
             // An auto-follow cue goes on when it ends. A Wait cue's is its length: typing one sets both.
             Self::PostWait => cue.continue_mode != ContinueMode::AutoFollow,
             _ => true,
@@ -1214,7 +1320,7 @@ impl Field {
 /// What the Post-Wait column reads while nothing runs.
 pub fn post_wait(store: &Store, cue: &Cue) -> f64 {
     if cue.continue_mode == ContinueMode::AutoFollow
-        && let Some(length) = duration(cue, store.durations.get(&cue.id))
+        && let Some(length) = duration(store.workspace(), cue, store.durations.get(&cue.id))
     {
         return length;
     }

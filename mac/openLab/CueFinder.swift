@@ -34,11 +34,12 @@ enum CueFinder {
         return fields.contains { $0.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 
-    /// What is in the cue: a Text cue's words, a Network cue's address and arguments.
+    /// What is in the cue: a Text cue's words, a Network cue's address and arguments, or its text.
     private static func message(of cue: Cue) -> [String] {
         guard let kind = cue.raw["kind"] else { return [] }
         if cue.kindType == "text" { return [kind["text"]?.stringValue ?? ""] }
         guard cue.kindType == "network" else { return [] }
+        if cue.sends != .osc { return [kind["text"]?.stringValue ?? ""] }
         let args = (kind["args"]?.arrayValue ?? []).compactMap { arg -> String? in
             guard let value = arg["value"] else { return nil }
             return value.stringValue ?? (try? value.text())

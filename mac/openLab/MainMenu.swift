@@ -77,7 +77,7 @@ enum MainMenu {
                 .separator(),
                 servicesItem,
                 .separator(),
-                item("menu.app.hide", #selector(NSApplication.hide(_:)), "h"),
+                item("menu.app.hide", #selector(AppDelegate.hideApp(_:)), "h"),
                 hideOthers,
                 item("menu.app.showAll", #selector(NSApplication.unhideAllApplications(_:))),
                 .separator(),

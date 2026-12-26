@@ -65,6 +65,8 @@ fn example_older() -> Workspace {
             }
         }
     }
+    // Nor does an older one have the patch that sends text, an optional key too.
+    ws.network_patches.truncate(1);
     for list in &mut ws.cue_lists {
         plain_network(&mut list.cues);
         without_effects(&mut list.cues);
@@ -2118,6 +2120,7 @@ fn any_workspace() -> impl Strategy<Value = Workspace> {
                         NetworkProtocol::Udp
                     },
                     interface: None,
+                    message: Default::default(),
                 })
                 .collect();
             ws

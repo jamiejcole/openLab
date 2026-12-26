@@ -552,10 +552,42 @@ pub fn left_out(count: usize) -> String {
     }
 }
 
+/// Files past the most one drop makes cues of.
+pub fn dropped_over(count: usize, made: usize) -> String {
+    let made = if made == 1 {
+        "1 cue"
+    } else {
+        &format!("{made} cues")
+    };
+    if count == 1 {
+        format!("One drop makes {made} at most: 1 more file was left out.")
+    } else {
+        format!("One drop makes {made} at most: {count} more files were left out.")
+    }
+}
+
+pub const READING_FOLDER: &str = "Reading the dropped folder\u{2026}";
+
+/// The end of a [`READING_FOLDER`].
+pub fn folder_read(made: usize) -> String {
+    if made == 1 {
+        "1 cue was made from the dropped folder.".to_owned()
+    } else {
+        format!("{made} cues were made from the dropped folder.")
+    }
+}
+
+pub const NOTHING_IN_FOLDER: &str = "The dropped folder holds nothing openLab can play.";
+pub const FOLDER_CUT: &str = "Not everything in the dropped folder could be read.";
+pub const DROP_UNANSWERED: &str = "Not everything dropped was added: its disk is not responding.";
+pub const DROP_PLACE_GONE: &str =
+    "The files were not added: the list or group they were dropped in is gone.";
+
 pub const NO_TARGET_TYPE: &str =
     "Only Fade and Reset cues can act on a patch, and only where the workspace has one.";
 pub const SAVED: &str = "Saved.";
 pub const NOTHING_TO_PASTE: &str = "The clipboard holds no cues.";
+pub const TOO_MUCH_TO_COPY: &str = "That is too much to copy at once. Copy fewer cues at a time.";
 
 pub fn copied(copied: u64, failed: u64) -> String {
     let files = |n: u64| {
@@ -1433,6 +1465,9 @@ pub const NET_HINT: &str = r#"Type an address and its arguments: /lights/go 5 2.
 pub const NET_HINT_1D: &str =
     "Type an address and its arguments, with #v# where the fade's value goes: /lights/3/level #v#";
 pub const NET_HINT_2D: &str = "Type an address and its arguments, with #x# and #y# where the path's two values go: /source/1/position #x# #y#";
+pub const NET_HINT_TEXT: &str = "Type the text to send, in plain ASCII. It goes out once, as it is; Shift-Enter starts a new line.";
+pub const NET_HINT_HEX: &str =
+    "Type the bytes to send, each as two hex digits: 02 41 4F 0D. They go out once.";
 pub const NET_AS: &str = "as";
 pub const NET_NUMBERS: &str = "How the values are sent";
 /// The fields' names, and the words drawn beside them.
@@ -1831,6 +1866,16 @@ pub const PAGE_GENERAL: &str = "General";
 
 // Starting
 pub const NO_HOME: &str = "openLab cannot find the folder for its own files on this computer.";
+
+/// The system refused the hook that keeps the keys here in Show Mode.
+pub fn keys_not_held(error: &dyn std::fmt::Display) -> String {
+    format!("Alt+Tab and Ctrl+Esc still switch away in Show Mode: Windows refused ({error})")
+}
+
+/// The system refused to leave the app out of power throttling.
+pub fn may_be_slowed(error: &dyn std::fmt::Display) -> String {
+    format!("Windows may slow openLab down while its windows are covered: it refused ({error})")
+}
 
 pub fn cannot_run(error: &dyn std::fmt::Display) -> String {
     format!("openLab cannot start: {error}.")

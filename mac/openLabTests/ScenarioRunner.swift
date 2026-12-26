@@ -48,8 +48,10 @@ final class ScenarioRunner {
         /// `"row": "2", "to_row": "4"` the cue's row is dragged onto another's: AppKit's drag session
         /// needs real input, so the outline is fed the calls a session makes, with the drag ending at
         /// `to` (fractions of the target row), and proposes the drop itself. A refused drop is logged.
+        /// `"modifiers": ["option"]` copies the cues; `"held": "name"` takes a shot before the drop.
         case drag(
-            id: String, from: CGPoint, to: CGPoint, modifiers: NSEvent.ModifierFlags, part: Part?, onto: String?)
+            id: String, from: CGPoint, to: CGPoint, modifiers: NSEvent.ModifierFlags, part: Part?, onto: String?,
+            held: String? = nil)
         /// `{"hover": id, "at": [fx, fy]}` (or `"header"`/`"row"` as `drag`, or `"segment": "Wait"`,
         /// fractions of that segment as AppKit lays it out): the pointer rests on the
         /// control. The next shots draw the tooltip text AppKit would show there, as a bubble under the
@@ -153,6 +155,10 @@ final class ScenarioRunner {
         /// Missing Files. The next steps and shots act on the tool's window (`focus` `sheet`: its
         /// question, shown over it); `focus` `workspace` goes back.
         case findMissingFiles([String], folder: String)
+        /// `{"drop_folder": ["1.wav", "Act 2/a.wav"], "folder": "Sounds", "before": "2"}`: a folder (named
+        /// `folder`, default `found`) holding those files, dropped from Finder between the list's rows, above
+        /// cue `before`. A `.wav` is a test tone, any other file holds a few words.
+        case dropFolder([String], folder: String, before: String)
         /// `{"receive": {"type": "remote_show", "state": {...}}}`: a message as the engine would send it, given
         /// to the window's store: what another computer's link brings (`remote_show`, `collaboration`), which a
         /// run on one engine cannot.
@@ -236,6 +242,7 @@ final class ScenarioRunner {
     static let stepKinds = [
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
+        "drop_folder",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
         "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
         "find_state",
@@ -353,7 +360,7 @@ final class ScenarioRunner {
         }
         let options: [String: Set<String>] = [
             "click": ["at", "modifiers"], "double_click": ["at", "modifiers"],
-            "drag": ["from", "to", "modifiers", "header", "row", "to_row"],
+            "drag": ["from", "to", "modifiers", "header", "row", "to_row", "held"],
             "hover": ["at", "header", "row", "segment"],
             "shot": ["display", "monitor", "monitor_size"],
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
@@ -361,7 +368,8 @@ final class ScenarioRunner {
             "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"],
             "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"],
             "open_menu": ["submenu"],
-            "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
+            "find_missing_files": ["folder"], "drop_folder": ["folder", "before"],
+            "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"], "confirm": ["name"],
             "focus": ["recents", "state", "size", "notice", "templates", "default", "list_tab"],
         ]
@@ -435,9 +443,11 @@ final class ScenarioRunner {
             if case .header? = aimed, o["to_row"] != nil {
                 throw Failure("\"to_row\" goes with \"row\", not \"header\"")
             }
+            if o["held"] != nil, onto == nil { throw Failure("\"held\" goes with \"to_row\"") }
             return .drag(
                 id: try string("drag"), from: try point("from", beyond: true),
-                to: try point("to", beyond: true), modifiers: mods, part: aimed, onto: onto)
+                to: try point("to", beyond: true), modifiers: mods, part: aimed, onto: onto,
+                held: o["held"] == nil ? nil : try string("held"))
         case "hover":
             let aimed = try part()
             return .hover(id: try string("hover"), at: try point("at", beyond: aimed != nil), part: aimed)
@@ -572,14 +582,15 @@ final class ScenarioRunner {
             return .findState(state)
         case "set_media": return .setMedia(try string("set_media"), file: try string("file"))
         case "choose": return .choose(id: try string("choose"), item: try string("item"))
-        case "find_missing_files":
-            guard let files = o["find_missing_files"] as? [String],
+        case "find_missing_files", "drop_folder":
+            guard let files = o[kind] as? [String],
                 files.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") })
-            else { throw Failure("\"find_missing_files\" must be an array of paths inside the folder") }
+            else { throw Failure("\"\(kind)\" must be an array of paths inside the folder") }
             let folder = o["folder"] == nil ? "found" : try string("folder")
             guard !folder.contains("/"), folder != "..", folder != "." else {
                 throw Failure("\"folder\" must be one folder name")
             }
+            if kind == "drop_folder" { return .dropFolder(files, folder: folder, before: try string("before")) }
             return .findMissingFiles(files, folder: folder)
         case "focus":
             let which = try string("focus")
@@ -1135,9 +1146,9 @@ final class ScenarioRunner {
             }
             await settle()
             note("\(clicks == 2 ? "double_click" : "click") \(id) at \(Self.text(p)): \(hit)")
-        case .drag(let id, _, let to, _, .row(let what)?, let onto?):
-            try await dragRow(id, what, onto: onto, at: to)
-        case .drag(let id, let from, let to, let mods, let part, _):
+        case .drag(let id, _, let to, let mods, .row(let what)?, let onto?, let held):
+            try await dragRow(id, what, onto: onto, at: to, copying: mods.contains(.option), held: held)
+        case .drag(let id, let from, let to, let mods, let part, _, _):
             let (view, rect) = try aim(id, part)
             let column = columnOf(id, part)
             let widthBefore = column?.width
@@ -1797,15 +1808,7 @@ final class ScenarioRunner {
             note("choose \(id): \(title)")
         case .findMissingFiles(let files, let name):
             guard wc.canFindMissingFiles else { throw Failure("the menu item is off: no cue is missing its file") }
-            let dir = try XCTUnwrap(engine).folder.appendingPathComponent("scenario-\(UUID().uuidString)")
-                .appendingPathComponent(name)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            for f in files {
-                let url = dir.appendingPathComponent(f)
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try writeWAV(url, seconds: 1)
-            }
+            let dir = try folder(name, holding: files)
             let tool = wc.missingFiles
             // Never on screen: its question is drawn over it in shots.
             tool.presentSheet = { _ in }
@@ -1814,6 +1817,20 @@ final class ScenarioRunner {
             await tool.chooseFolderAndSearch()
             focused = tool.window
             note("find_missing_files in \(name): \(tool.rows.count) row(s); \(tool.summaryLabel.stringValue)")
+        case .dropFolder(let files, let name, let before):
+            let (list, next) = (wc.cueList, try cue(before))
+            let info = ToolbarDrag(files: [try folder(name, holding: files)])
+            let parent = list.outlineView.parent(forItem: next)
+            let index = list.outlineView.childIndex(forItem: next)
+            let shown = list.outlineView(
+                list.outlineView, validateDrop: info, proposedItem: parent, proposedChildIndex: index)
+            guard shown != [], list.outlineView(list.outlineView, acceptDrop: info, item: parent, childIndex: index)
+            else { throw Failure("the list refused the folder") }
+            // It is read on another thread, and its files' lengths come as device time moves.
+            await assertEventually("the folder is read") { self.wc.editor.dropReader.reading == 0 }
+            for _ in 0..<5 { try await rig.advance(0.1) }
+            await catchUp()
+            note("drop_folder \(name) before \(before): order \(describe(list.roots))")
         case .shot(let name, let displays, let monitor):
             // The settings window reads devices and resolutions again on an output's change only
             // while it is visible, and the runner draws it offscreen: it reads them here, as a
@@ -1916,13 +1933,34 @@ final class ScenarioRunner {
         return p
     }
 
+    /// A folder named `name` outside the show, holding a test tone at each `.wav` path and a few words at the
+    /// others.
+    private func folder(_ name: String, holding files: [String]) throws -> URL {
+        let dir = try XCTUnwrap(engine).folder.appendingPathComponent("scenario-\(UUID().uuidString)")
+            .appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in files {
+            let url = dir.appendingPathComponent(f)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if f.hasSuffix(".wav") {
+                try writeWAV(url, seconds: 1)
+            } else {
+                try Data("no sound".utf8).write(to: url)
+            }
+        }
+        return dir
+    }
+
     /// A drag of cue `what`'s row onto cue `onto`'s row, ending over `at` of the target row. AppKit's
     /// drag session needs real input, so the outline is fed the same calls a session makes (entered,
     /// updated, perform) with a stand-in for the dragging info: the drop AppKit proposes goes through
     /// the list's validateDrop and acceptDrop. Pressing the row selects it unless it is selected, and
     /// the dragged cues are the selection's top-level ones. A drop the list refuses is logged, not a
     /// failure.
-    private func dragRow(_ id: String, _ what: String, onto: String, at: CGPoint) async throws {
+    private func dragRow(
+        _ id: String, _ what: String, onto: String, at: CGPoint, copying: Bool, held: String?
+    ) async throws {
         let (view, _) = try aim(id, .row(what))
         let list = wc.cueList
         guard let table = view as? NSOutlineView, table === list.outlineView else {
@@ -1939,9 +1977,18 @@ final class ScenarioRunner {
         }
         let local = NSPoint(x: rect.minX + at.x * rect.width, y: rect.minY + at.y * rect.height)
         let info = StandInDraggingInfo(at: table.convert(local, to: nil), window: window)
+        // Option leaves the copy alone of what a drag allows.
+        if copying { info.draggingSourceOperationMask = .copy }
         let before = describe(list.roots)
         _ = table.draggingEntered(info)
         let operation = table.draggingUpdated(info)
+        if let held {
+            shots += 1
+            let url = out.appendingPathComponent(String(format: "%02d-%@.png", shots, held))
+            try shot(to: url)
+            written.append(url)
+            note("shot \(url.lastPathComponent) (the drag held, \(operation == .copy ? "copying" : "not copying"))")
+        }
         guard !operation.isEmpty else {
             table.draggingExited(info)
             note("drag \(id) row \(what) onto row \(onto): refused, order \(before)")
@@ -2600,7 +2647,7 @@ final class ScenarioRunner {
         case .pasteProperties(let s, _): return "paste_properties \(s)"
         case .cuePrompt(let move): return "cue_prompt \(move ? "move" : "select")"
         case .click(let id, _, _, let n): return "\(n == 2 ? "double_click" : "click") \(id)"
-        case .drag(let id, _, _, _, let part, _): return "drag \(id)\(partText(part))"
+        case .drag(let id, _, _, _, let part, _, _): return "drag \(id)\(partText(part))"
         case .hover(let id, _, let part): return "hover \(id)\(partText(part))"
         case .openMenu(let id, _): return "open_menu \(id)"
         case .menuCommand(let name): return "menu_command \(name)"
@@ -2626,6 +2673,7 @@ final class ScenarioRunner {
         case .inside(let id, let of): return "inside \(id) of \(of)"
         case .setMedia(let cue, let file): return "set_media \(cue) \(file)"
         case .choose(let id, let item): return "choose \(id) \(item)"
+        case .dropFolder(let files, _, let before): return "drop_folder \(files.count) file(s) before \(before)"
         case .findMissingFiles(let files, _): return "find_missing_files \(files.count) file(s)"
         case .receive(let text): return "receive \(text.prefix(60))"
         case .findState(let state): return "find_state \(state.rawValue)"
@@ -2674,7 +2722,7 @@ private final class StandInDraggingInfo: NSObject, NSDraggingInfo {
         board.clearContents()
     }
     var draggingDestinationWindow: NSWindow? { targetWindow }
-    var draggingSourceOperationMask: NSDragOperation { .every }
+    var draggingSourceOperationMask: NSDragOperation = .every
     var draggingLocation: NSPoint { location }
     var draggedImageLocation: NSPoint { location }
     var draggedImage: NSImage? { nil }
@@ -2968,7 +3016,7 @@ final class ScenarioShotTests: XCTestCase {
               {"shot": "both", "display": ["V1", "V2"]}, {"shot": "one", "display": "V1"}]}
             """)
         XCTAssertEqual(s.steps.count, 10)
-        guard case .drag(_, _, let to, _, let part, _) = s.steps[6] else { return XCTFail("\(s.steps[6])") }
+        guard case .drag(_, _, let to, _, let part, _, _) = s.steps[6] else { return XCTFail("\(s.steps[6])") }
         XCTAssertEqual(part, .header("Name"))
         XCTAssertEqual(to, CGPoint(x: -3, y: 0.5))
         guard case .shot(_, let displays, nil) = s.steps[8] else { return XCTFail("\(s.steps[8])") }
@@ -3263,6 +3311,17 @@ final class ScenarioShotTests: XCTestCase {
         XCTAssertEqual(orders.count, 2, log)
         XCTAssertEqual(orders[0], "1, -, 2, >2.2, >2.3, >2.1", "cue 2.1 now follows 2.3 inside the group")
         XCTAssertEqual(orders[1], "-, 2, >1, >2.2, >2.3, >2.1", "cue 1 became the group's first child")
+    }
+
+    func testADragWithOptionHeldCopiesTheCueAndIsShotBeforeTheDrop() async throws {
+        let log = try await runLog(
+            of: """
+                {"show": "Demo", "steps": [
+                  {"drag": "cue-list", "row": "2.1", "to_row": "2.3", "to": [0.3, 0.9], "modifiers": ["option"],
+                   "held": "held"}]}
+                """)
+        XCTAssertTrue(log.contains("shot 01-held.png (the drag held, copying)"), log)
+        XCTAssertTrue(log.contains("order 1, -, 2, >2.1, >2.2, >2.3, >Door slam"), log)
     }
 
     func testADropOnAnotherCuesTargetCellSetsItsTargetAndDoesNotReorder() async throws {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::drain::Drains;
 use super::*;
 
 /// Where a message goes.
@@ -44,6 +45,21 @@ pub trait Transport: Send + Sync {
     /// `resolved` is what the last successful look-up of the host found, empty if there is
     /// none (an IP address, or a name not looked up yet): then the sender resolves it itself.
     fn send(&self, to: &Destination, resolved: &[SocketAddr], packet: &[u8]) -> Result<(), String>;
+    /// Delivers the bytes of a text or hex message, unframed (UDP: a datagram; TCP: a
+    /// connection of its own, which then waits for [`Transport::drain`]).
+    fn send_raw(
+        &self,
+        to: &Destination,
+        resolved: &[SocketAddr],
+        packet: &[u8],
+    ) -> Result<(), String> {
+        self.send(to, resolved, packet)
+    }
+    /// Looks, without waiting, at the connections to `to` that wait for the device to close its
+    /// end; whether any is left to look at again.
+    fn drain(&self, _to: &Destination) -> bool {
+        false
+    }
     /// The addresses of `host`: a name look-up only.
     fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String>;
     /// Milliseconds on a monotonic clock; only differences matter. The age of a queued
@@ -71,6 +87,7 @@ pub struct SystemTransport {
     /// By address family (true: IPv4) and interface (none: the system's choice).
     udp: Mutex<UdpSockets>,
     interfaces: interface::Interfaces,
+    pub(super) drains: Mutex<Drains>,
 }
 
 /// Keyed by address family (true: IPv4) and interface route (none: the system's choice).
@@ -180,14 +197,60 @@ pub fn prefer_ipv4(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
     v4.into_iter().chain(v6).collect()
 }
 
+/// Where a message to `to` goes: the addresses found for it, or its host resolved now.
+fn found(to: &Destination, resolved: &[SocketAddr]) -> Result<Vec<SocketAddr>, String> {
+    Ok(prefer_ipv4(&if resolved.is_empty() {
+        addresses(&to.host, to.port)?
+    } else {
+        resolved.to_vec()
+    }))
+}
+
+impl SystemTransport {
+    /// A TCP connection to the first of `found` that takes one.
+    fn connect(&self, to: &Destination, found: Vec<SocketAddr>) -> Result<TcpStream, String> {
+        let mut last = "the host has no address".to_owned();
+        for addr in found {
+            let connected = match self.route(to.interface.as_deref(), &addr) {
+                Ok(Some(route)) => {
+                    interface::tcp_connect(&addr, &route, TCP_TIMEOUT).map_err(|e| e.to_string())
+                }
+                Ok(None) => {
+                    TcpStream::connect_timeout(&addr, TCP_TIMEOUT).map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e),
+            };
+            match connected {
+                Ok(stream) => {
+                    stream.set_nodelay(true).map_err(|e| e.to_string())?;
+                    return Ok(stream);
+                }
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// Writes `packet` to a new connection and gives it back.
+    fn write_tcp(
+        &self,
+        to: &Destination,
+        found: Vec<SocketAddr>,
+        packet: &[u8],
+    ) -> Result<TcpStream, String> {
+        let mut stream = self.connect(to, found)?;
+        stream
+            .set_write_timeout(Some(TCP_TIMEOUT))
+            .and_then(|()| stream.write_all(packet))
+            .and_then(|()| stream.flush())
+            .map_err(|e| e.to_string())?;
+        Ok(stream)
+    }
+}
+
 impl Transport for SystemTransport {
     fn send(&self, to: &Destination, resolved: &[SocketAddr], packet: &[u8]) -> Result<(), String> {
-        let found = if resolved.is_empty() {
-            addresses(&to.host, to.port)?
-        } else {
-            resolved.to_vec()
-        };
-        let found = prefer_ipv4(&found);
+        let found = found(to, resolved)?;
         match to.protocol {
             NetworkProtocol::Udp => {
                 let first = found.first().ok_or("the host has no address")?;
@@ -200,32 +263,28 @@ impl Transport for SystemTransport {
                 // more, on a new one bound by the same name.
                 self.send_udp(interface, first, packet)
             }
+            NetworkProtocol::Tcp => self.write_tcp(to, found, packet).map(drop),
+        }
+    }
+
+    fn send_raw(
+        &self,
+        to: &Destination,
+        resolved: &[SocketAddr],
+        packet: &[u8],
+    ) -> Result<(), String> {
+        match to.protocol {
+            NetworkProtocol::Udp => self.send(to, resolved, packet),
             NetworkProtocol::Tcp => {
-                let mut last = "the host has no address".to_owned();
-                for addr in found {
-                    let connected = match self.route(to.interface.as_deref(), &addr) {
-                        Ok(Some(route)) => interface::tcp_connect(&addr, &route, TCP_TIMEOUT)
-                            .map_err(|e| e.to_string()),
-                        Ok(None) => TcpStream::connect_timeout(&addr, TCP_TIMEOUT)
-                            .map_err(|e| e.to_string()),
-                        Err(e) => Err(e),
-                    };
-                    match connected {
-                        Ok(mut stream) => {
-                            stream
-                                .set_write_timeout(Some(TCP_TIMEOUT))
-                                .and_then(|()| stream.set_nodelay(true))
-                                .and_then(|()| stream.write_all(packet))
-                                .and_then(|()| stream.flush())
-                                .map_err(|e| e.to_string())?;
-                            return Ok(());
-                        }
-                        Err(e) => last = e,
-                    }
-                }
-                Err(last)
+                let stream = self.write_tcp(to, found(to, resolved)?, packet)?;
+                crate::lock(&self.drains).add(to, stream, self.now_ms());
+                Ok(())
             }
         }
+    }
+
+    fn drain(&self, to: &Destination) -> bool {
+        crate::lock(&self.drains).tend(to, self.now_ms())
     }
 
     fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {

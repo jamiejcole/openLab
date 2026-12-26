@@ -17,6 +17,7 @@ pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
 mod curve;
+mod dropped;
 pub mod effect_window;
 pub mod files;
 mod find;
@@ -51,6 +52,7 @@ pub mod self_check;
 pub mod sent;
 pub mod settings;
 mod show_files;
+pub mod show_hold;
 mod show_tools;
 mod sidebar;
 mod spoken;
@@ -157,6 +159,9 @@ pub struct App {
     pending: Vec<(Call, AppThen)>,
     /// Help items looking at the disk: what each has to say, if anything.
     help_looks: Vec<(Option<DocKey>, help::Look)>,
+    /// Files and folders dropped, until they have been read and made into cues.
+    drops: Vec<dropped::Reading>,
+    drop_reader: crate::folder_drop::Reader,
     dialog: Option<(mpsc::Receiver<Option<PathBuf>>, Purpose)>,
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
@@ -238,6 +243,8 @@ pub struct App {
     /// Why another computer's show closed here by itself, until it is dismissed.
     remote_ended: Option<alarm::Shown>,
     told: stand_back::Told,
+    /// What the system is asked for while a show runs.
+    pub hold: show_hold::Hold,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
     /// opening skip an open cue.
     modifiers: egui::Modifiers,
@@ -265,6 +272,7 @@ impl App {
         }
         let launcher_first = setup.open.is_empty();
         let recent_check = RecentCheck::new(Arc::clone(&setup.wake));
+        let drop_reader = crate::folder_drop::Reader::new(Arc::clone(&setup.wake));
         Self {
             client: setup.client,
             prefs: setup.prefs,
@@ -274,6 +282,8 @@ impl App {
             windows: Vec::new(),
             pending: Vec::new(),
             help_looks: Vec::new(),
+            drops: Vec::new(),
+            drop_reader,
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
@@ -321,6 +331,7 @@ impl App {
             quit_since: None,
             remote_ended: None,
             told: stand_back::Told::default(),
+            hold: show_hold::Hold::default(),
             modifiers: egui::Modifiers::default(),
         }
     }
@@ -413,6 +424,7 @@ impl App {
             }
         }
         self.take_help_looks();
+        self.take_drops(ctx);
         if let Some((dialog, purpose)) = self.dialog.take() {
             match dialog.try_recv() {
                 Ok(Some(path)) => self.chosen(path, purpose),
@@ -501,6 +513,7 @@ impl App {
         self.leave_next(ctx);
         self.note_open_files();
         self.tell_stages();
+        self.hold_show();
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -880,6 +893,7 @@ impl App {
         let typing = ctx.text_edit_focused();
         let doing = self.doing(at);
         let question = doing.question;
+        let app_busy = self.is_operator_busy(&ctx);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.held.window(focused);
         self.note_modifiers(&ctx);
@@ -890,12 +904,16 @@ impl App {
                 return;
             };
             window.note_refusals(&ctx, doc);
-            // A drag or an open menu works on the selected cues, as typing does.
+            // A drag or an open menu works on the selected cues, as typing does. A drag still does in
+            // the frame of its release: a list scrolled then would take the drop to another row.
+            // (A plain click does not: held there, the click would take the standby back from a GO just given.)
             let recording = doing.recording || doing.capture;
+            let dragging = window.drag.is_some() || window.new_drag.is_some();
             let held = typing
                 || recording
-                || ctx.input(|i| i.pointer.any_down())
+                || ctx.input(|i| i.pointer.any_down() || (dragging && i.pointer.any_released()))
                 || egui::Popup::is_any_open(&ctx);
+            window.app_busy = held || app_busy;
             if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
@@ -1039,6 +1057,7 @@ impl App {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),
                     ask_open_cue: self.prefs.ask_open_cue(),
+                    hold_keys: self.prefs.hold_keys(),
                 };
                 preferences::window(&ctx, &mut view, &mut self.preferences);
             }
@@ -1104,6 +1123,7 @@ impl App {
             let own = self.preferences.own;
             self.prefs.set_launch(own.launch);
             self.prefs.set_ask_open_cue(own.ask_open_cue);
+            self.prefs.set_hold_keys(own.hold_keys);
         }
         self.carry_out(&ctx, key, out);
         if let Some(doc) = self.client.doc_mut(key) {
@@ -1185,6 +1205,13 @@ impl App {
             recording: window.inspector.recording.is_some(),
             capture: window.settings.capture.is_some(),
         }
+    }
+
+    /// Whether the operator types, has a menu open, holds the button or sets a key, in any window.
+    fn is_operator_busy(&self, ctx: &Context) -> bool {
+        typing::is_busy(ctx)
+            || (self.windows.iter())
+                .any(|w| w.inspector.recording.is_some() || w.settings.capture.is_some())
     }
 
     /// Every open workspace's timecode rows, in window order.
@@ -1368,6 +1395,7 @@ impl eframe::App for App {
         self.connect_window(&ctx);
         self.let_go();
         self.tell_stages();
+        self.hold_show();
         window_icon::keep();
     }
 

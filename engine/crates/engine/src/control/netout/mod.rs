@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Network output (CT-30, PB-10, NFR-07): the sending of Network cues' OSC messages and the
+//! Network output (CT-30, PB-10, NFR-07): the sending of Network cues' messages and the
 //! look-ups of their hosts. Nothing here blocks the control thread. Each destination has a
 //! worker thread with a small bounded queue, so a slow or dead one delays only its own
 //! messages; a message that cannot be queued, or fails to send, comes back as a
@@ -93,6 +93,8 @@ pub enum NetAnswer {
         /// The transport failed (as opposed to a message dropped as late): for TCP this
         /// suggests the cached addresses are stale.
         from_transport: bool,
+        /// It was a text or hex message, sent once, not one of an OSC cue that may repeat.
+        raw: bool,
     },
     /// A host look-up finished.
     Lookup {
@@ -116,6 +118,8 @@ pub enum SendOutcome {
 struct Job {
     cue: CueId,
     packet: Vec<u8>,
+    /// The bytes of a text or hex message: unframed.
+    raw: bool,
     queued_ms: u64,
 }
 
@@ -357,6 +361,7 @@ impl NetOut {
     }
 }
 
+mod drain;
 mod interface;
 mod lookup;
 mod send;

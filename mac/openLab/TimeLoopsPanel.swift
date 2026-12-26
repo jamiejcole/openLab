@@ -344,6 +344,10 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             if !isLocked, oldValue { reload() }
         }
     }
+    /// Locked, but for the waves: what View alone shows of another computer's show.
+    var readsLocked = false {
+        didSet { if readsLocked, !oldValue { reload() } }
+    }
     /// The tab is the one on screen. Peaks are fetched only then.
     var isActive = false {
         didSet { if isActive, !oldValue { reload() } }
@@ -896,7 +900,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         // Whatever read is out is for something no longer asked for, even when nothing is asked now.
         generation += 1
         // A file with no sound has no peaks to ask for: its ruler is drawn as it is.
-        guard let file, isActive, !isLocked, !silent else { return }
+        guard let file, isActive, !isLocked || readsLocked, !silent else { return }
         let (a, b) = visible
         let scaleFactor = waveform.window?.backingScaleFactor ?? 2
         let width = Int(waveform.bounds.width * scaleFactor)

@@ -617,6 +617,10 @@ extension MidiTests {
         choose(listPane.sourcePopup, "TC In")
         await soon("follows TC In") { self.listTimecode().follows }
         XCTAssertEqual(listPane.stateLabel.stringValue, loc("timecode.state.notSynced"), "until code arrives")
+        for format in TimecodeSyncSettings.Format.allCases {
+            choose(listPane.formatPopup, loc("timecode.format.\(format.rawValue)"))
+            await soon("\(format)") { self.listTimecode().format == format }
+        }
         choose(listPane.formatPopup, loc("timecode.format.fps_25"))
         choose(listPane.onStopPopup, loc("timecode.onStop.stop"))
         try type("1.5", in: listPane.freewheelField)
@@ -656,6 +660,21 @@ extension MidiTests {
         try await play(0.3)
         XCTAssertEqual(listTimecode().onStart, .doNotStart, "the second did not send the first's field back")
         XCTAssertEqual(listPane.onStartPopup.titleOfSelectedItem, loc("timecode.onStart.do_not_start"))
+
+        // Saved and opened again: every setting is back.
+        choose(listPane.sourcePopup, patchTitle)
+        await soon("the source again") { self.listTimecode().inputPatch == patch.id }
+        let settings = listTimecode()
+        let path = engine.folder.appendingPathComponent("tc-sync-\(UUID().uuidString).openlab").path
+        guard case .success = await store.saveAs(path: path) else { return XCTFail("save") }
+        _ = await app.session.close(doc: doc, discardChanges: true)
+        guard case .success(let opened) = await app.session.open(path: path) else { return XCTFail("open") }
+        doc = opened
+        await soon("reopened") { self.app.windows[self.doc]?.cueList.listID != nil }
+        await showTimecodeTab()
+        XCTAssertEqual(listTimecode(), settings)
+        XCTAssertEqual(listPane.syncCheck.state, .on)
+        XCTAssertEqual(listPane.formatPopup.titleOfSelectedItem, loc("timecode.format.fps_25"))
     }
 
     /// Play MTC in and see the cues fire: cue 1 starts on its frame and plays in the list, the tab reads in sync

@@ -59,6 +59,7 @@ extension AppController {
             if !store.isRemote { watchOverride(of: store) }
             watchSharing(of: store)
             watchTimecode(of: store)
+            watchShowHold(of: store)
             wc.onShowTimecodeStatus = { [weak self] in self?.showTimecodeStatus() }
             // Hotkey warnings are logged when the settings arrive, not at the first key press.
             _ = keys(for: store)
@@ -106,6 +107,7 @@ extension AppController {
         statusSubs[id] = nil
         timecodeSubs[id] = nil
         sharingSubs[id] = nil
+        dropShowHold(of: id)
         mediaCopyFollowers[id] = nil
         templates.workspaceClosed(wc)
         wc.window?.close()

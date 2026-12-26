@@ -1288,6 +1288,21 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         // looks right after the answer must not see a stale "saved".
         if document?.dirty == false { document?.dirty = true }
         guard rev == revision + 1, var m = model else { return .gap }
+        // What the patches send once this change is made, known before its cues are taken in.
+        let typesBefore = m.networkMessageTypes
+        var types = typesBefore
+        for case .networkPatch(let id) in deletes { types[id] = nil }
+        for case .networkPatch(_, let patch) in upserts {
+            let type = NetworkMessageType(patch: patch.raw)
+            types[patch.id] = type == .osc ? nil : type
+        }
+        var upserts = upserts
+        if !types.isEmpty {
+            upserts = upserts.map {
+                guard case .cue(let list, let parent, let index, let cue) = $0 else { return $0 }
+                return .cue(list: list, parent: parent, index: index, cue: cue.typed(types))
+            }
+        }
         for d in deletes {
             switch d {
             case .cue(let id): Self.removeCue(id, fromLists: &m.cueLists)
@@ -1348,6 +1363,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .unknown: return .gap
             }
         }
+        if types != typesBefore { upserts += m.retype(types) }
         // The active list is gone: GO is on the main list then, as the engine has it, and says nothing.
         if let gone = activeList, !m.isList(gone) { activeList = m.mainList }
         if let gone = goList, !m.isList(gone) { goList = activeList }

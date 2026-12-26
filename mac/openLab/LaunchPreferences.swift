@@ -23,6 +23,7 @@ struct LaunchPreferences {
     private static let behaviorKey = "launch-behavior"
     private static let filesKey = "launch-open-files"
     private static let askOpenCueKey = "ask-before-open-cue"
+    private static let holdKeysKey = "hold-keys-in-show-mode"
 
     var behavior: LaunchBehavior {
         get { defaults?.string(forKey: Self.behaviorKey).flatMap(LaunchBehavior.init) ?? .launcher }
@@ -34,6 +35,12 @@ struct LaunchPreferences {
     var askBeforeOpenCue: Bool {
         get { defaults?.bool(forKey: Self.askOpenCueKey) ?? false }
         nonmutating set { defaults?.set(newValue, forKey: Self.askOpenCueKey) }
+    }
+
+    /// Keep the keyboard with openLab while a workspace is in Show Mode (`ShowHold`); on until unticked.
+    var holdKeysInShowMode: Bool {
+        get { defaults?.object(forKey: Self.holdKeysKey) as? Bool ?? true }
+        nonmutating set { defaults?.set(newValue, forKey: Self.holdKeysKey) }
     }
 
     /// The saved files open at the last quit, in open order.
