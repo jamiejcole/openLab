@@ -14,6 +14,7 @@
 
 "menu.app" = "openLab";
 "menu.app.about" = "About openLab";
+"menu.app.lookForUpdate" = "Look for a Newer Version…";
 "about.name" = "openLab";
 "about.version" = "Version %@ (%@)";
 "about.description" = "Show playback for live theatre";
@@ -2882,3 +2883,18 @@
 "spoken.showModeOff" = "Show Mode off";
 "spoken.broken" = "Cue broken: %1$@. %2$@";
 "spoken.manyBroken" = "%@ cues broken";
+"prefs.general.updates" = "Tell me when a newer openLab is out";
+"prefs.general.updates.note" = "Looks at most once a day, soon after openLab starts and never during a show, at the public list of releases on GitHub. Nothing but the app’s name is sent, and nothing is downloaded.";
+"update.isOut" = "openLab %@ is out";
+"update.openPage" = "Open Its Page";
+"update.leaveOut" = "Leave This One Out";
+"update.notNow" = "Not Now";
+"update.looking" = "Looking for a newer version";
+"update.looking.note" = "This takes ten seconds at most.";
+"update.newer.note" = "This is openLab %@. The newer version is not downloaded or installed by itself.";
+"update.newest" = "No newer version is out";
+"update.newest.note" = "This is openLab %@.";
+"update.unknown" = "Could not look for a newer version";
+"update.unknown.note" = "The list of releases could not be read. This Mac may not be online. Nothing in openLab needs it to be.";
+"update.notOpened" = "The page was not opened";
+"update.notOpened.note" = "%@ could not be opened in the browser.";

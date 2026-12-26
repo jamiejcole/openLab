@@ -60,7 +60,17 @@ extension WorkspaceWindowController {
     private func showAsking(_ asking: [AskingGuest]) {
         let was = askStrip.isHidden
         askStrip.show(asking)
-        if askStrip.isHidden != was { syncRowSizeMinimums() }
+        if askStrip.isHidden != was {
+            show(update: updateStrip.version)
+            syncRowSizeMinimums()
+        }
+    }
+
+    /// The line that a newer openLab is out, or none. It gives way to a computer that asks.
+    func show(update version: AppVersion?) {
+        let was = updateStrip.isHidden
+        updateStrip.show(version, isBehind: !askStrip.isHidden)
+        if updateStrip.isHidden != was { syncRowSizeMinimums() }
     }
 
     /// The operator's answer. Refused by the engine, the question stays and the footer says why.

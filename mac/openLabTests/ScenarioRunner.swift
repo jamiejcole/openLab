@@ -161,6 +161,10 @@ final class ScenarioRunner {
         /// to the window's store: what another computer's link brings (`remote_show`, `collaboration`), which a
         /// run on one engine cannot.
         case receive(String)
+        /// `{"update": "notice"}`: the line that a newer openLab is out, in the workspace's window and at the foot
+        /// of a launcher already in focus; else what the window of the menu item says, drawn
+        /// over the workspace's window.
+        case update(UpdateLook)
         /// `{"find_state": "nothing_found"}`: Connect to Show finds no show any more, and its search is in that
         /// state (`looking`, `nothing_found`, `no_network`, `unavailable`).
         case findState(ShowFindState)
@@ -216,6 +220,8 @@ final class ScenarioRunner {
     /// show in a folder on a volume under /Volumes, `"Name@/Volumes/X"`, is on a disk that is not
     /// answering), `"state"` (ready, starting, failed), a `"size"` for its content and
     /// `"notice": true` for the notice an unreachable recent show raises.
+    enum UpdateLook: String { case notice, looking, newer, newest, unknown }
+
     struct LauncherLook {
         var recents: [String] = []
         var state = "ready"
@@ -243,7 +249,7 @@ final class ScenarioRunner {
         "drop_folder",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
         "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
-        "find_state",
+        "find_state", "update",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -570,6 +576,11 @@ final class ScenarioRunner {
             }
             let data = try JSONSerialization.data(withJSONObject: message, options: .sortedKeys)
             return .receive(String(decoding: data, as: UTF8.self))
+        case "update":
+            guard let look = UpdateLook(rawValue: try string("update")) else {
+                throw Failure("\"update\" must be \"notice\", \"looking\", \"newer\", \"newest\" or \"unknown\"")
+            }
+            return .update(look)
         case "find_state":
             guard let state = ShowFindState(rawValue: try string("find_state")) else {
                 throw Failure(
@@ -1775,6 +1786,32 @@ final class ScenarioRunner {
             do { message = try ServerMessage.decode(text) } catch { throw Failure("not a message: \(error)") }
             guard rig.store.receive(message) == .applied else { throw Failure("the store did not take the message") }
             note("receive \(text)")
+        case .update(let look):
+            let updates = app.updates
+            updates.scheduler = ManualScheduler()
+            updates.own = "0.1.0"
+            app.presentUpdate = { _ in }
+            switch look {
+            case .notice:
+                let version = AppVersion("0.2.0")
+                for strip in [wc.updateStrip, launcherWindow?.updateStrip] {
+                    strip?.scheduleSettled = { _, work in work() }
+                }
+                wc.show(update: version)
+                launcherWindow?.show(update: version)
+            case .looking: updates.source = ReleasesStandIn(.late)
+            case .newer: updates.source = ReleasesStandIn(ReleasesStandIn.list("v0.2.0"))
+            case .newest: updates.source = ReleasesStandIn(ReleasesStandIn.list("v0.1.0"))
+            case .unknown: updates.source = ReleasesStandIn(.offline)
+            }
+            if look != .notice {
+                updates.closeWindow()
+                updates.ask()
+                _ = await eventually { look == .looking || updates.says != .looking }
+                guard let w = app.updateAlert?.window else { throw Failure("no window came up") }
+                alertWindow = w
+            }
+            note("update \(look.rawValue)")
         case .findState(let state):
             guard let connect = connectWindow else { throw Failure("Connect to Show is not up: focus it first") }
             findAnswer = FoundShows(shows: [], state: state)
@@ -2660,6 +2697,7 @@ final class ScenarioRunner {
         case .choose(let id, let item): return "choose \(id) \(item)"
         case .dropFolder(let files, _, let before): return "drop_folder \(files.count) file(s) before \(before)"
         case .findMissingFiles(let files, _): return "find_missing_files \(files.count) file(s)"
+        case .update(let look): return "update \(look.rawValue)"
         case .receive(let text): return "receive \(text.prefix(60))"
         case .findState(let state): return "find_state \(state.rawValue)"
         }

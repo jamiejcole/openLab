@@ -341,6 +341,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func jumpToTargets(_ sender: Any?) { appController.frontController?.jumpToTargets() }
     @MainActor @objc func editCueTemplate(_ sender: Any?) { appController.frontController?.editTemplateOfSelectedCue() }
     @MainActor @objc func showAbout(_ sender: Any?) { appController.aboutWindow.showWindow(nil) }
+    @MainActor @objc func lookForUpdate(_ sender: Any?) { appController.updates.ask() }
     @MainActor @objc func showPreferences(_ sender: Any?) {
         appController.preferencesWindow.reload()
         appController.preferencesWindow.showWindow(nil)
@@ -485,6 +486,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return false
         }
         switch item.action {
+        case #selector(lookForUpdate(_:))?:
+            return !appController.isShowOn
         case #selector(hideApp(_:))?:
             return !appController.showHold.keys
         case #selector(toggleHighlightRelatedCues(_:))?:

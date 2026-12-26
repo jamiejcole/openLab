@@ -25,6 +25,55 @@ actor ManualScheduler: Scheduler {
     }
 }
 
+/// The list of releases as a test has it: nothing goes online. An app that asks while the test has given no answer
+/// fails the test.
+actor ReleasesStandIn: ReleaseSource {
+    enum Answer {
+        case given(Data)
+        case offline
+        /// None until `answerLate`.
+        case late
+    }
+
+    private var answers: [Answer]
+    private(set) var asked = 0
+    private var waiting: CheckedContinuation<Data, Error>?
+
+    init(_ answers: Answer...) { self.answers = answers }
+
+    func give(_ answer: Answer) { answers.append(answer) }
+    var isWaiting: Bool { waiting != nil }
+
+    /// Answers the request left without one; it may have been given up meanwhile.
+    func answerLate(_ answer: Data) {
+        waiting?.resume(returning: answer)
+        waiting = nil
+    }
+
+    func list() async throws -> Data {
+        asked += 1
+        guard !answers.isEmpty else {
+            XCTFail("the app asked for the list of releases, and this test has none")
+            throw URLError(.notConnectedToInternet)
+        }
+        switch answers.removeFirst() {
+        case .given(let data): return data
+        case .offline: throw URLError(.notConnectedToInternet)
+        case .late: return try await withCheckedThrowingContinuation { waiting = $0 }
+        }
+    }
+
+    /// The list of these releases, the newest first, as it is answered.
+    static func list(_ tags: String...) -> Answer {
+        .given(data(tags))
+    }
+
+    static func data(_ tags: [String]) -> Data {
+        let list = tags.map { ["tag_name": $0, "draft": false, "prerelease": $0.contains("-")] as [String: Any] }
+        return (try? JSONSerialization.data(withJSONObject: list)) ?? Data()
+    }
+}
+
 /// The golden protocol files written by the Rust tests (engine/fixtures/protocol).
 enum Fixtures {
     private final class Anchor {}
@@ -579,6 +628,9 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         // that is not on screen they can hold it for many tests: a closed window would look leaked.
         UserDefaults.standard.register(defaults: ["NSAutomaticWindowAnimationsEnabled": false])
         XCTestObservationCenter.shared.addTestObserver(self)
+        GitHubReleases.refuseInTests = {
+            XCTFail("a test asked for the list of releases and has no stand-in for it")
+        }
     }
 
     /// Whether the font panel has been shown once, before the first test.

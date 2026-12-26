@@ -69,6 +69,7 @@ extension AppController {
         let waiting = launchWaiters
         launchWaiters = []
         for waiter in waiting { waiter.resume() }
+        updates.started()
     }
 
     /// New, Open and a recent workspace asked for while the app is still starting its engine wait

@@ -188,6 +188,12 @@ enum AX {
     static let settingsCopyMedia = "settings-copy-media"
     static let preferencesAskOpenCue = "preferences-ask-open-cue"
     static let preferencesHoldKeys = "preferences-hold-keys"
+    static let preferencesTellOfUpdates = "preferences-tell-of-updates"
+    /// The line that a newer openLab is out: `-line`, `-openPage`, `-leaveOut`, `-notNow`.
+    static let updateStrip = "update-strip"
+    static let updateWindow = "update-window"
+    static let updateWindowDismiss = "update-window-dismiss"
+    static let updateWindowOpen = "update-window-open"
     static let saveCustomize = "save-customize"
     static let saveNewFolder = "save-new-folder"
     static let saveCopyMedia = "save-copy-media"

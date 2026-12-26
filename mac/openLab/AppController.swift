@@ -55,6 +55,13 @@ final class AppController {
     var presentEnded: @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
     var sharingSubs: [ObjectIdentifier: AnyCancellable] = [:]
 
+    /// Whether a newer openLab is out (`UpdateCheck`), and the window somebody asked for: what it says, and how it
+    /// is put on screen (a seam).
+    let updates: UpdateCheck
+    var updateAlert: FloatingAlert?
+    var shownUpdate: UpdateCheck.Says?
+    var presentUpdate: @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
+
     // Seams for tests (no modal loops, no panels, no real recents list or key window).
     /// The questions the app asks; each stands the stage on the display with the menu bar back
     /// while it is up (`StandingBackAlerts`).
@@ -281,6 +288,8 @@ final class AppController {
         self.scheduler = scheduler
         self.timeout = timeout
         backstop = BlackBackstop(scheduler: scheduler)
+        updates = UpdateCheck(preferences: LaunchPreferences(defaults: launchDefaults))
+        bindUpdates()
         // A question of the app's up: the stage and the app's black on the display with the menu bar
         // stand back under the app's windows until it is answered (#708).
         StandBack.shared.changed = { [weak self] asking in self?.questionsChanged(asking) }

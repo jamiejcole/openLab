@@ -72,6 +72,7 @@ enum MainMenu {
             "menu.app",
             [
                 item("menu.app.about", #selector(AppDelegate.showAbout(_:))),
+                item("menu.app.lookForUpdate", #selector(AppDelegate.lookForUpdate(_:))),
                 .separator(),
                 item("menu.app.preferences", #selector(AppDelegate.showPreferences(_:))),
                 .separator(),
