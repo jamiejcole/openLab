@@ -1513,8 +1513,13 @@ fn ramps_of_many_voices_within_a_block_sound_as_in_blocks_of_one_frame() {
             v.play_frames = (id == 1).then_some(1300);
             send_start(&mut ctl, id * 3, v);
         }
-        for i in 0..1800u64 {
-            let (at, id) = (1000 + i * 7 / 20, i % 7);
+        // The first 1800 over all the voices and one that never plays, whose ramps end segments; then
+        // five a frame on one voice with nothing between them, far more than a segment holds.
+        for i in 0..3800u64 {
+            let (at, id) = match i {
+                0..1800 => (1000 + i * 7 / 20, i % 7),
+                _ => (2000 + (i - 1800) / 5, 0),
+            };
             let gain = 0.2 + (i * 37 % 100) as f32 / 100.0;
             let target = [
                 GainTarget::Master,

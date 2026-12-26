@@ -897,6 +897,24 @@ fn an_act_on_a_group_again_after_acts_on_many_others_finds_what_began_in_it() {
     }
 }
 
+/// What changed in one call is not counted in the next: a second pause of a group there reaches the cue
+/// that went on between the two, however much more the call before it changed in another group.
+#[test]
+fn an_act_on_a_group_again_goes_by_the_changes_of_its_own_call() {
+    let groups = vec![cue(1, group(vec![sound(2)])), cue(3, group(vec![sound(4)]))];
+    let mut rig = rig(workspace(groups));
+    rig.start(0, 2);
+    rig.start(0, 4);
+    let pause = |n| Input::Pause { cue: id(n) };
+    let resume = |n| Input::Resume { cue: id(n) };
+    let inputs = (0..20).flat_map(|_| [pause(1), resume(1)]).collect();
+    rig.at(10, Input::Each { inputs });
+    let inputs = vec![pause(3), resume(3), pause(3)];
+    rig.at(20, Input::Each { inputs });
+    assert!(rig.engine.is_paused(id(4)));
+    assert!(!rig.engine.is_paused(id(2)));
+}
+
 /// A stop that does nothing, disarmed or broken, does not keep a cycle going: it is no stop to be made.
 #[test]
 fn a_disarmed_or_broken_stop_does_not_hold_a_cycle_open() {

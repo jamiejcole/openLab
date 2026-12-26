@@ -682,12 +682,18 @@ impl DocCx<'_> {
         self.eng.record(kind, level, message, cue, source);
     }
 
-    /// That `cue` started or stopped, at `now`: a stop of thousands makes a record of each.
-    fn record_cue(&mut self, now: i64, kind: LogKind, message: String, cue: CueId) {
+    /// [`Self::record`], of time `now`: a stop of thousands makes a record of each cue, and all
+    /// that one call changed carries one time.
+    fn record_at(
+        &mut self,
+        now: i64,
+        kind: LogKind,
+        level: LogLevel,
+        message: String,
+        cue: Option<CueId>,
+    ) {
         let message = self.tagged(message);
-        let level = LogLevel::Info;
-        self.eng
-            .record_at(now, kind, level, message, Some(cue), None);
+        self.eng.record_at(now, kind, level, message, cue, None);
     }
 
     pub(super) fn log_kind(&mut self, kind: LogKind, level: LogLevel, message: String) {
@@ -950,12 +956,12 @@ impl DocCx<'_> {
                                     .and_then(|v| v.as_str().map(str::to_owned))
                                     .unwrap_or_default();
                                 let label = self.cue_label(*cue);
-                                self.record(
+                                self.record_at(
+                                    now,
                                     LogKind::CueFail,
                                     LogLevel::Error,
                                     format!("{label} failed: {why}"),
                                     Some(*cue),
-                                    None,
                                 );
                             }
                         }
@@ -966,7 +972,14 @@ impl DocCx<'_> {
                                 self.missed_time_made_up(Missed::Cue(*cue));
                             }
                             let label = self.cue_label(*cue);
-                            self.record_cue(now, LogKind::CueStart, label + " started", *cue);
+                            let message = label + " started";
+                            self.record_at(
+                                now,
+                                LogKind::CueStart,
+                                LogLevel::Info,
+                                message,
+                                Some(*cue),
+                            );
                         }
                         // A cue shown broken at rest (a problem that lets it play, or one it got
                         // while it ran; a group, for a cue inside it) ends as broken.
@@ -975,7 +988,14 @@ impl DocCx<'_> {
                             Some(PreWaiting | Running | Paused | PostWaiting | Fading | Stopping),
                         ) => {
                             let label = self.cue_label(*cue);
-                            self.record_cue(now, LogKind::CueStop, label + " stopped", *cue);
+                            let message = label + " stopped";
+                            self.record_at(
+                                now,
+                                LogKind::CueStop,
+                                LogLevel::Info,
+                                message,
+                                Some(*cue),
+                            );
                         }
                         _ => {}
                     }
@@ -1002,7 +1022,7 @@ impl DocCx<'_> {
                         }
                         _ => format!("warning {text}"),
                     };
-                    self.record(LogKind::Engine, level, message, cue, None);
+                    self.record_at(now, LogKind::Engine, level, message, cue);
                 }
                 _ => {}
             }

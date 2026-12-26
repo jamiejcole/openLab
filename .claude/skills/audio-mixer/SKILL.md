@@ -102,7 +102,8 @@ The mixer renders voices into the device buffer on the audio thread. The control
 ## Timing (NFR-21, NFR-22)
 - `SampleTime` is a `u64` frame count at the device rate (each mixer its own: `MixerController::sample_rate`). The mixer's clock is frames rendered, published after each `process` as `samples_rendered`.
 - Every command carries an absolute `at`. The mixer splits each block at command boundaries and applies a command before rendering sample `at`. A command whose `at` has passed applies at the start of the next block.
-  - **A ramp of one voice's gains cuts up that voice alone** (`Mixer::take_ramps`, `Part`): the ramps due before the next command of another kind are held for the segment, at most `RAMPS_AHEAD`, and `render` applies each to its voice on its sample. The sound is the same bit for bit, and a Fade over many voices does not cut the others, the patches and the outputs into parts of a frame or two. After a fault those still held wait again.
+  - **A ramp of one voice's gains cuts up that voice alone** (`Mixer::take_ramps`, `Part`): the ramps due before the next command of another kind are held for the segment, at most `RAMPS_AHEAD`, and `render` applies each to its voice on its sample. A Fade over many voices does not cut the others, the patches and the outputs into parts of a frame or two. After a fault those still held wait again.
+    - The sound is that of blocks cut up for all, bit for bit without moves. With moved (gliding) levels it differs by at most about 7e-7, and `MoveEnded` may come later within the block.
     - A ramp of a voice that does not play yet, and every ramp while a silence closes outputs (`Patch::shut_to` is looked at once a segment), ends the segment as other commands do. Test: `ramps_of_many_voices_within_a_block_sound_as_in_blocks_of_one_frame`.
 - Commands need not arrive in time order. A scripted sequence renders identically for any block-size pattern (property test).
 
