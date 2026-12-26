@@ -2,7 +2,7 @@
 
 //! Carries out what the operator asked for.
 
-use eframe::egui::{Context, ViewportCommand, ViewportId};
+use eframe::egui::{Context, Event, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
 use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Position, Target};
 
@@ -1446,8 +1446,23 @@ impl App {
                 if self.takes_text(key)
                     && let Some(field) = super::typing::left_for_menu(ctx)
                 {
-                    ctx.memory_mut(|m| m.request_focus(field));
+                    super::typing::send_back(ctx, field, None);
                     self.ask_paste(ctx, key, Some(PasteFor::Field));
+                }
+            }
+            Action::CutText | Action::CopyText | Action::SelectText => {
+                if self.takes_text(key)
+                    && let Some(field) = super::typing::left_for_menu(ctx)
+                {
+                    let event = match action {
+                        Action::CutText => Some(Event::Cut),
+                        Action::CopyText => Some(Event::Copy),
+                        _ => None,
+                    };
+                    super::typing::send_back(ctx, field, event);
+                    if action == Action::SelectText {
+                        super::cue_list::select_all(ctx, field);
+                    }
                 }
             }
             Action::ShuffleGroup => {

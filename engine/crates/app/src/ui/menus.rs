@@ -26,10 +26,19 @@ struct Items<'m, 'v> {
     /// Show Mode locks the editing items.
     edit: bool,
     chosen: bool,
+    /// The menu was opened from a field being typed in: the press ended the typing, which the
+    /// Mac's does not, so what waits for the end of it still does, and Cut, Copy, Paste and
+    /// Select All are the field's.
+    typing: bool,
 }
 
 impl Items<'_, '_> {
     fn item(&mut self, ui: &mut Ui, action: Action, title: &str, on: bool) {
+        self.item_doing(ui, (action, action), title, on);
+    }
+
+    /// An item with the keys of one command that carries out another.
+    fn item_doing(&mut self, ui: &mut Ui, (action, does): (Action, Action), title: &str, on: bool) {
         // The audition items' keys are the workspace's own.
         let hotkeys = &self.view.doc.store.workspace().settings.hotkeys;
         let own = match action {
@@ -41,9 +50,12 @@ impl Items<'_, '_> {
             || actions::chord_text(action, &self.toolbox),
             strings::hotkey,
         );
+        // A key of the workspace's own that types a character is the field's.
+        let types = own.is_some_and(|h| !h.modifiers.command && !h.modifiers.control);
+        let on = on && !(self.typing && (types || actions::is_off_typing(action)));
         let item = controls::menu_item(title).keys(keys);
         if ui.add_enabled(on, item).clicked() {
-            self.view.act(action);
+            self.view.act(does);
             ui.close();
         }
     }
@@ -64,8 +76,10 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
     let toolbox = actions::toolbox(&view.doc.store.workspace().settings.toolbox_order);
     let edit = !view.doc.edit_locked();
     let chosen = view.win.selection.lead().is_some();
+    let typing = super::typing::left_for_menu(ui.ctx()).is_some();
     let mut items = Items {
         view,
+        typing,
         toolbox,
         edit,
         chosen,
@@ -231,21 +245,33 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::Undo, &undo, edit && can_undo);
     items.item(ui, Action::Redo, &redo, edit && can_redo);
     controls::menu_separator(ui);
-    items.item(ui, Action::Cut, words::CUT, edit && chosen);
-    // The press that opened the menu ended the typing: a paste goes back to that field, which
-    // takes words and no cue's properties.
-    let typing = super::typing::left_for_menu(ui.ctx()).is_some();
+    let typing = items.typing;
+    let typed = typing && items.view.answered;
+    // The field's while it is typed in, once the engine has what was typed: opened again it starts
+    // from that.
+    let text = |cues: Action, field: Action| (cues, if typing { field } else { cues });
+    let on = edit && if typing { typed } else { chosen };
+    items.item_doing(ui, text(Action::Cut, Action::CutText), words::CUT, on);
     // Copying takes nothing from a show that may only be watched.
-    let copies = !items.view.doc.show_mode() && chosen;
-    items.item(ui, Action::Copy, words::COPY, copies);
-    items.item(ui, Action::Paste, words::PASTE, edit);
+    let copies = !items.view.doc.show_mode() && if typing { typed } else { chosen };
+    items.item_doing(
+        ui,
+        text(Action::Copy, Action::CopyText),
+        words::COPY,
+        copies,
+    );
+    items.item_doing(
+        ui,
+        text(Action::Paste, Action::PasteMatchStyle),
+        words::PASTE,
+        edit && (typed || !typing),
+    );
     items.item(
         ui,
         Action::PasteProperties,
         words::PASTE_PROPERTIES,
-        edit && chosen && !typing && items.view.copied.is_some(),
+        edit && chosen && items.view.copied.is_some(),
     );
-    let typed = typing && items.view.answered;
     items.item(
         ui,
         Action::PasteMatchStyle,
@@ -253,7 +279,12 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
         edit && typed,
     );
     items.item(ui, Action::Delete, words::DELETE, edit && chosen);
-    items.item(ui, Action::SelectAll, words::SELECT_ALL, true);
+    items.item_doing(
+        ui,
+        text(Action::SelectAll, Action::SelectText),
+        words::SELECT_ALL,
+        typed || !typing,
+    );
     controls::menu_separator(ui);
     controls::submenu(ui, words::FIND, |ui| {
         let finds = !items.view.doc.show_mode();

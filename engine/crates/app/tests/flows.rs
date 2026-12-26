@@ -16371,3 +16371,105 @@ fn a_dead_device_does_not_hold_the_show() {
     assert!(of_it.iter().any(|m| m.contains("not sent")), "{of_it:?}");
     assert!(of_it.iter().all(|m| m.contains("not sent")), "{of_it:?}");
 }
+
+/// With the caret in a field the menus are the Mac's: what acts on the cues is off, its keys too,
+/// and Cut, Copy, Paste and Select All are the field's.
+#[test]
+fn a_menu_opened_while_a_name_is_typed_leaves_the_selected_cue_alone() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b"], 5.0);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 2);
+    let ids = list_cues(&s);
+    s.edit(Command::SetCueProperty {
+        id: ids[1],
+        property: CueProperty::Name {
+            value: "Rain".into(),
+        },
+    });
+    select_row(&mut s, ids[0]);
+    s.copy();
+    select_row(&mut s, ids[1]);
+    let menus: [(&str, &[&str]); 3] = [
+        (m::EDIT, &[m::PASTE_PROPERTIES, m::DELETE]),
+        (
+            m::TOOLS,
+            &[
+                m::DELETE_NUMBERS,
+                m::JUMP_TO_TARGETS,
+                m::PASTE_LEVELS,
+                m::PASTE_FADE_SHAPE,
+                m::TAKE_LEVELS,
+                m::TAKE_GEOMETRY,
+                m::REVERT_FADE,
+            ],
+        ),
+        (
+            m::VIEW,
+            &[
+                m::SELECT_CUE,
+                m::SELECT_NEXT,
+                m::SELECT_PREVIOUS,
+                m::NEXT_TAB,
+                m::PREVIOUS_TAB,
+                m::MOVE_PLAYHEAD_TO_CUE,
+                m::PLAYHEAD_NEXT,
+                m::PLAYHEAD_PREVIOUS,
+                m::NEXT_SEQUENCE,
+                m::PREVIOUS_SEQUENCE,
+            ],
+        ),
+    ];
+    let edit = menu_items(&mut s, m::EDIT, menus[0].1);
+    assert!(edit.iter().all(|i| i.1), "on with no caret: {edit:?}");
+    let levels = menu_items(&mut s, m::TOOLS, &[m::PASTE_LEVELS, m::PASTE_FADE_SHAPE]);
+    assert!(levels.iter().all(|i| i.1), "on with no caret: {levels:?}");
+    let view = menu_items(&mut s, m::VIEW, menus[2].1);
+    assert!(view.iter().all(|i| i.1), "on with no caret: {view:?}");
+
+    let field = |s: &Screen| s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    for (menu, items) in menus {
+        s.click_at(field(&s).center(), NONE);
+        let on = menu_items(&mut s, menu, items);
+        let on: Vec<_> = items.iter().zip(on).filter(|(_, i)| i.1).collect();
+        assert!(on.is_empty(), "{menu}: {on:?}");
+    }
+    s.click_at(field(&s).center(), NONE);
+    let before = s.store().revision();
+    s.click(m::TOOLS);
+    let at = s.menu_row(m::PASTE_LEVELS).row.center();
+    s.click_at(at, NONE);
+    s.key(NONE, Key::Escape);
+    assert_eq!(s.store().revision(), before, "a greyed row is never run");
+
+    // The keys: the prompt and the playhead's wait, moving the cue does not.
+    s.click_at(field(&s).center(), NONE);
+    s.key(CTRL, Key::J);
+    assert!(!s.shows(strings::PROMPT_SELECT));
+    s.key(CTRL | SHIFT, Key::J);
+    assert!(!s.shows(strings::PROMPT_MOVE));
+    s.key(CTRL | Modifiers::ALT, Key::ArrowUp);
+    s.until("the cue is moved up", |s| list_cues(s) == [ids[1], ids[0]]);
+
+    // Edit > Select All, Cut and Paste, the caret in the name.
+    s.click_at(field(&s).center(), NONE);
+    s.menu(m::EDIT, m::SELECT_ALL);
+    assert_eq!(s.window().selection.one(), Some(ids[1]), "not the cues");
+    s.menu(m::EDIT, m::CUT);
+    assert_eq!(field_text(&s, "Name"), "");
+    assert_eq!(list_cues(&s).len(), 2, "no cue is cut");
+    assert_eq!(s.clipboard, "Rain");
+    s.type_text("Heavy ");
+    s.click(m::EDIT);
+    let paste = format!("{} Ctrl+V", m::PASTE);
+    s.until("the engine has the name", |s| {
+        !s.menu_item(&paste).accesskit_node().is_disabled()
+    });
+    let at = s.menu_item(&paste).rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.paste();
+    assert_eq!(field_text(&s, "Name"), "Heavy Rain");
+    assert_eq!(list_cues(&s).len(), 2, "no cue is pasted");
+}
