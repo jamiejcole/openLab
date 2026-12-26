@@ -801,6 +801,42 @@ fn the_timecode_input_override_needs_no_open_doc() {
     assert!(s.control().timecode_input_disabled());
 }
 
+/// So are the network input overrides: every doc says that remotes are held back, one opened since too.
+#[test]
+fn the_network_input_overrides_are_for_every_doc_and_need_none_open() {
+    let (mut s, ids) = docs_show(workspace(vec![]), vec![ws_n(1, vec![])]);
+    let set = |s: &mut OfflineShow, external_disabled| {
+        let rid = s.request_id();
+        let replies = s.send(ClientMessage::Request {
+            id: rid,
+            request: Request::SetNetworkInputOverrides {
+                external_disabled,
+                local_disabled: false,
+            },
+        });
+        assert_eq!(result_error(&replies), None, "{replies:?}");
+        s.tick();
+        let mut told: Vec<_> = (s.take_outbound_tagged().iter())
+            .filter_map(|out| match &out.message {
+                ServerMessage::Warnings { warnings } => {
+                    let off = |w: &WireWarning| matches!(w, WireWarning::Notice { code, .. } if code == "network_input_off");
+                    Some((out.doc.unwrap(), warnings.iter().any(off)))
+                }
+                _ => None,
+            })
+            .collect();
+        told.sort_unstable_by_key(|(doc, _)| doc.0);
+        told
+    };
+    assert_eq!(set(&mut s, true), [(ids[0], true), (ids[1], true)]);
+    assert_eq!(set(&mut s, false), [(ids[0], false), (ids[1], false)]);
+    for doc in ids {
+        s.close_doc(doc, false).unwrap();
+    }
+    assert_eq!(set(&mut s, true), []);
+    assert_eq!(s.control().network_input_disabled(), (true, false));
+}
+
 /// Device loss stops every doc (one device for the engine; the policy is in
 /// `control_devices.rs`), and the device's return makes every doc playable again.
 #[test]
