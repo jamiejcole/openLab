@@ -3021,6 +3021,16 @@ fn menu_items_are_off_where_the_mac_turns_them_off() {
     assert!(on(&mut s, m::TOOLS, m::RENUMBER));
     assert!(on(&mut s, m::VIEW, m::MOVE_UP));
     assert!(on(&mut s, m::EDIT, "Undo"));
+    // Properties are pasted from a copied cue only, and not into a field.
+    assert!(!on(&mut s, m::EDIT, m::PASTE_PROPERTIES), "nothing copied");
+    s.copy();
+    assert!(on(&mut s, m::EDIT, m::PASTE_PROPERTIES));
+    let field = s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    s.click_at(field.center(), NONE);
+    assert!(!on(&mut s, m::EDIT, m::PASTE_PROPERTIES), "in a field");
+    s.key(NONE, Key::Enter);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    assert!(on(&mut s, m::EDIT, m::PASTE_PROPERTIES));
     // In Edit Mode: Edit Mode is where it is, Show Mode is offered.
     assert!(!on(&mut s, m::VIEW, m::EDIT_MODE));
     assert!(on(&mut s, m::VIEW, m::SHOW_MODE));

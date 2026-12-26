@@ -10,6 +10,7 @@ use openlab_core::{Cue, CueKind};
 use super::actions::{self, Action};
 use super::controls::{self, Tick};
 use super::inspector::{self, basics::cue_file};
+use super::missing_files;
 use super::settings::Category;
 use super::window::View;
 use crate::cues;
@@ -242,7 +243,7 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
         ui,
         Action::PasteProperties,
         words::PASTE_PROPERTIES,
-        edit && chosen,
+        edit && chosen && !typing && items.view.copied.is_some(),
     );
     let typed = typing && items.view.answered;
     items.item(
@@ -336,7 +337,7 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         ui,
         Action::FindMissing,
         words::FIND_MISSING,
-        edit && !doc.is_remote(),
+        edit && !doc.is_remote() && missing_files::any(store),
     );
     let selected = items.view.win.selected(doc);
     let selected: Vec<&Cue> = selected.iter().filter_map(|id| store.cue(*id)).collect();
