@@ -1764,6 +1764,30 @@ fn the_stops_of_a_batch_called_off_are_carried_out_in_their_place() {
     assert!(r.sounds_on(1) && !r.active(2));
 }
 
+#[test]
+fn the_stops_of_a_batch_called_off_are_carried_out_though_its_sender_left() {
+    let mut r = rig((1..=3).map(long).collect());
+    let mut g = r.join(1, CollabRights::ALL);
+    start(&mut r.s, 1);
+    start(&mut r.s, 3);
+    let now = Some(r.door.clock().now_ms());
+    for name in ["a", "b"] {
+        assert!(g.send(|id| edit(id, rename(1, name)), now));
+    }
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let stop = |n| TransportAction::HardStop { cue: id(n) };
+    let actions = vec![stop(1), start_cue(2)];
+    assert!(g.send(transport(TransportAction::Batch { actions }), now));
+    assert!(g.send(transport(stop(2)), now));
+    drop(g);
+    for _ in 0..5 {
+        r.wait(20);
+        r.s.tick();
+    }
+    assert!(!r.active(1), "its stop was lost");
+    assert!(!r.active(2) && r.sounds_on(3));
+}
+
 /// A stop of one cue leaves the guest's GO for another alone: the GO is made first, as it was
 /// sent. Only behind an edit is it called off, as nobody knows what it will start.
 #[test]

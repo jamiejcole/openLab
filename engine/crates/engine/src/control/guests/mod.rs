@@ -242,6 +242,24 @@ impl Seat {
         self.all_stopped = self.all_stopped.max(seq);
     }
 
+    /// It left: the stops of its batches that were called off wait for nothing it sent before them,
+    /// as none of that is done any more.
+    fn stops_come_first(&mut self) {
+        let (kept, others) = std::mem::take(&mut self.effects)
+            .into_iter()
+            .partition::<VecDeque<_>, _>(|w| w.stops_left);
+        self.effects = others;
+        for stop in kept.into_iter().filter(|w| w.seq >= self.all_stopped) {
+            // Counted as the stops there are, which are taken off as they are done.
+            if let ClientMessage::Transport { action, .. } = &stop.message {
+                let cues = seat::stopped_cues(action);
+                self.shared.cue_stops.fetch_add(cues, Ordering::AcqRel);
+            }
+            let at = self.stops.partition_point(|w| w.seq < stop.seq);
+            self.stops.insert(at, stop);
+        }
+    }
+
     /// Puts `waiting` among the others in the place it was sent at.
     fn put_in_order(&mut self, waiting: Waiting) {
         let at = self.effects.partition_point(|w| w.seq < waiting.seq);
@@ -596,7 +614,11 @@ impl Control {
     /// Takes away the places of guests that left, once their stops are carried out.
     fn guests_leave(&mut self) {
         for guest in std::mem::take(&mut self.eng.guests.left) {
-            if (self.eng.guests.seat(guest)).is_some_and(|seat| !seat.stops.is_empty()) {
+            let waits = (self.eng.guests.seat(guest)).is_some_and(|seat| {
+                seat.stops_come_first();
+                !seat.stops.is_empty()
+            });
+            if waits {
                 self.eng.guests.left.push(guest);
             } else {
                 self.unseat(guest, None);
