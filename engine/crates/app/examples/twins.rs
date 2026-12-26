@@ -87,6 +87,8 @@ fn window_size(width: f32, height: f32) -> [f32; 2] {
 
 struct Run<'a> {
     s: Screen,
+    /// The computer's desktops, a stand-in's.
+    desktops: std::sync::Arc<common::Desktops>,
     out: &'a Path,
     shots: usize,
     log: String,
@@ -135,7 +137,7 @@ impl<'a> Run<'a> {
             std::fs::write(file, settings.to_string()).unwrap();
         }
         let mut s = Screen::starting(launch, look, dir);
-        common::Desktops::stand_in(&mut s);
+        let desktops = common::Desktops::stand_in(&mut s);
         let mut log = String::new();
         match plan["show"].as_str().unwrap_or("new") {
             "new" => {
@@ -153,6 +155,7 @@ impl<'a> Run<'a> {
         s.settle();
         Self {
             s,
+            desktops,
             out,
             shots: 0,
             log,
@@ -281,6 +284,18 @@ impl<'a> Run<'a> {
                 self.s.until("the desktops are black", |s| {
                     s.h.state().desktop.can_restore()
                 });
+            }
+            "tool" if value == "restore_desktops" => {
+                self.menu(strings::menu::TOOLS, strings::menu::RESTORE_DESKTOPS);
+                self.s.until("the desktops changed", |s| {
+                    s.h.state().desktop.can_black_out()
+                });
+            }
+            "tool" if value == "desktop_by_hand_and_one_lost" => {
+                // A picture given by hand turns the pictures of all displays on again.
+                let mut state = self.desktops.state.lock().unwrap();
+                state.pictures = true;
+                state.displays[1].lost = true;
             }
             "menu_bar" => {
                 self.s.click(value.as_str().unwrap_or(""));

@@ -10,6 +10,13 @@ pub const NOT_BACK: &str = "The desktop pictures were not put back: Windows refu
 
 pub fn lost(displays: &[String]) -> String {
     format!(
+        "Put back, but the picture's file is gone, so the desktop may show only its colour: {}.",
+        displays.join(", ")
+    )
+}
+
+pub fn still_black(displays: &[String]) -> String {
+    format!(
         "Desktop still black, since its picture is gone: {}.",
         displays.join(", ")
     )

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The pictures and the colour of this computer's desktops. Windows has one switch for the pictures of every
-//! display and one colour under them, and keeps each display's picture, or slide show, while they are off.
+//! display and one colour under them (no call names a virtual desktop), and keeps each display's picture, or slide show, while they are off.
 //! Every call may wait on the system: never one for a thread that draws or runs the show.
 
 use std::io;
@@ -11,7 +11,7 @@ use std::io;
 pub struct Display {
     /// The system's lasting name of the display (its device path).
     pub id: String,
-    /// The file of its picture is not there.
+    /// The file of its picture is not there. Windows may show a copy of its own all the same, and does not say so.
     pub lost: bool,
 }
 

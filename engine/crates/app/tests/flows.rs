@@ -14166,12 +14166,26 @@ fn what_cannot_be_put_back_is_said() {
         state.displays[1].lost = true;
     }
     change_desktops(&mut s, RESTORE);
-    assert_eq!(desktops.shown(), (true, 0), "what has no picture is black");
+    assert_eq!(
+        desktops.shown(),
+        (true, common::TEAL),
+        "all that was changed is back, whatever Windows shows for the lost file"
+    );
     let said = strings::desktop::lost(&[strings::desktop::numbered(1)]);
     assert_eq!(last(&s), Some(said.clone()));
     assert!(s.shows(&said), "in the footer");
     assert!(s.h.state().question().is_none(), "nothing asked");
+    assert!(!restore_is_on(&mut s), "nothing is left to put back");
+
+    // Windows refuses to show pictures whose file is gone: black still, said, and tried again later.
+    change_desktops(&mut s, BLACK_OUT);
+    *desktops.refuses.lock().unwrap() = (false, true);
+    change_desktops(&mut s, RESTORE);
+    assert_eq!(desktops.shown(), BLACK);
+    let still = strings::desktop::still_black(&[strings::desktop::numbered(1)]);
+    assert_eq!(last(&s), Some(still));
     desktops.state.lock().unwrap().displays[1].lost = false;
+    *desktops.refuses.lock().unwrap() = (false, false);
     change_desktops(&mut s, RESTORE);
     assert_eq!(desktops.shown(), (true, common::TEAL));
 

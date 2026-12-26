@@ -42,8 +42,10 @@ enum Said {
     NoAnswer,
     NotBlack,
     NotBack,
-    /// The displays whose pictures' files are gone, by the system's names.
+    /// The displays whose pictures' files are gone, by the system's names: all is as it was, less those files.
     Lost(Vec<String>),
+    /// The same, and Windows shows no picture for it: the desktops are black still.
+    StillBlack(Vec<String>),
 }
 
 struct Working {
@@ -161,6 +163,7 @@ impl App {
             Said::NotBlack => words::NOT_BLACK.to_owned(),
             Said::NotBack => words::NOT_BACK.to_owned(),
             Said::Lost(ids) => words::lost(&self.display_names(&ids)),
+            Said::StillBlack(ids) => words::still_black(&self.display_names(&ids)),
         };
         self.say_to(None, &text);
     }
@@ -233,23 +236,28 @@ fn restore(system: &dyn Desktop, note: Note, file: &Path) -> Done {
         Ok(state) => state,
         Err(e) => return failed("the desktops could not be read", &e, some, Said::NoAnswer),
     };
-    // Another colour was chosen meanwhile: left alone.
+    let mut said = None;
+    // Another colour was chosen meanwhile: left alone, and the note is done with. The colour is one for the whole
+    // computer, so no desktop is black by us any more.
     if state.colour == BLACK {
         if note.pictures {
-            if let Err(e) = system.show_pictures(true) {
-                return failed("the desktops' pictures stay off", &e, some, Said::NotBack);
-            }
-            let lost: Vec<String> = (state.displays.into_iter())
-                .filter(|d| d.lost)
-                .map(|d| d.id)
-                .collect();
+            let shown = system.show_pictures(true);
+            // Asked only now: with the pictures off the system may name none.
+            let lost = lost(system);
             if !lost.is_empty() {
-                // Those have the colour alone: it stays black, and the note with it.
                 applog::log(&format!("desktop pictures are gone: {}", lost.join(", ")));
-                return Done {
-                    note: some,
-                    said: Some(Said::Lost(lost)),
+            }
+            if let Err(e) = shown {
+                let said = match lost.is_empty() {
+                    true => Said::NotBack,
+                    false => Said::StillBlack(lost),
                 };
+                return failed("the desktops' pictures stay off", &e, some, said);
+            }
+            // The colour goes back all the same. Windows may show a copy of its own of a picture whose file is
+            // gone, and nothing it says tells whether it does.
+            if !lost.is_empty() {
+                said = Some(Said::Lost(lost));
             }
         }
         if let Err(e) = system.set_colour(note.colour) {
@@ -260,10 +268,14 @@ fn restore(system: &dyn Desktop, note: Note, file: &Path) -> Done {
     if let Err(e) = keep(file, None) {
         applog::log(&format!("the desktops' note could not be removed: {e}"));
     }
-    Done {
-        note: None,
-        said: None,
-    }
+    Done { note: None, said }
+}
+
+/// The displays whose pictures' files are gone.
+fn lost(system: &dyn Desktop) -> Vec<String> {
+    let displays = system.state().map(|s| s.displays).unwrap_or_default();
+    let lost = displays.into_iter().filter(|d| d.lost);
+    lost.map(|d| d.id).collect()
 }
 
 fn failed(what: &str, error: &io::Error, note: Option<Note>, said: Said) -> Done {
