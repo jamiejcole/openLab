@@ -91,11 +91,13 @@ mod tests {
         }
     }
 
-    /// Whatever a list says, no name that leads out of the show folder is passed on, and no more
-    /// than fit.
+    fn list(files: Vec<String>) -> ShowFiles {
+        ShowFiles { files, cut: false }.within_limits()
+    }
+
+    /// Whatever a list says, no name that leads out of the show folder is passed on.
     #[test]
-    fn a_list_names_only_what_is_in_the_show_folder_and_says_when_it_was_cut() {
-        let list = |files: Vec<String>| ShowFiles { files, cut: false }.within_limits();
+    fn a_list_names_only_what_is_in_the_show_folder() {
         let named = list(
             [
                 "a.wav", "../b.wav", "/c.wav", "C:/d.wav", "x\\e.wav", "in/f.wav", ":/g.wav", "",
@@ -105,6 +107,11 @@ mod tests {
         );
         assert_eq!(named.files, ["a.wav", "in/f.wav"]);
         assert!(!named.cut);
+    }
+
+    /// No more than fit, and it says when it was cut.
+    #[test]
+    fn a_list_is_cut_at_the_most_names_and_bytes() {
         let many = list((0..=MAX_SHOW_FILES).map(|n| format!("{n}.wav")).collect());
         assert_eq!((many.files.len(), many.cut), (MAX_SHOW_FILES, true));
         let long = list(vec!["x".repeat(4000) + ".wav"; 300]);
