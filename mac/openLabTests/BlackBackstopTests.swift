@@ -1098,6 +1098,8 @@ final class DesktopStandIn: DesktopSystem, @unchecked Sendable {
     private var lostFiles: Set<String> = []
     private var looked: (@Sendable (String) -> Void)?
     private var alias: String?
+    private var read: (@Sendable () -> Void)?
+    private var timesRead = 0
     private var space = 1
     private var behind: [Int: [DesktopDisplay]] = [:]
 
@@ -1137,14 +1139,33 @@ final class DesktopStandIn: DesktopSystem, @unchecked Sendable {
     func file(_ id: String) -> String? { connected.first { $0.id == id }?.picture?.path }
     func isBlack(_ id: String) -> Bool { file(id)?.hasSuffix("/black-desktop.png") == true }
 
-    func displays() async throws -> [DesktopDisplay] { connected }
+    /// Called as the desktops are about to be read; `reads` counts from when it was given.
+    var willRead: (@Sendable () -> Void)? {
+        get { lock.withLock { read } }
+        set {
+            lock.withLock {
+                read = newValue
+                timesRead = 0
+            }
+        }
+    }
+    var reads: Int { lock.withLock { timesRead } }
 
-    func set(_ picture: DesktopPicture, on display: String) async throws -> String? {
+    func displays() async throws -> [DesktopDisplay] {
+        willRead?()
+        return lock.withLock {
+            timesRead += 1
+            return held
+        }
+    }
+
+    func set(_ picture: DesktopPicture, on display: String, over shownBefore: DesktopPicture?) async throws -> String? {
         willSet?(display)
         if let refusal = refusals[display] { throw refusal }
         if gone.contains(picture.path) { throw DesktopRefusal.missing }
         return try lock.withLock {
             guard let at = held.firstIndex(where: { $0.id == display }) else { throw DesktopRefusal.refused("gone") }
+            if held[at].picture != shownBefore { throw DesktopRefusal.changed }
             var shown = picture
             if let alias, picture.path.hasSuffix("/black-desktop.png") { shown.path = alias }
             held[at].picture = shown.path.isEmpty ? nil : shown
@@ -1407,6 +1428,102 @@ extension BlackBackstopTests {
                 XCTAssertEqual(desktops.connected, DesktopStandIn.two, "Space \(space)")
             }
             XCTAssertEqual(app.desktop?.canRestore, false, "grey after the last one")
+        }
+    }
+
+    /// Another Space comes to the front after the desktops were read and before one is set: that Space's own picture
+    /// is not written over by Put Back, and is noted before it is turned black.
+    func testASwipeToAnotherSpaceDuringAChangeLosesNoPicture() async throws {
+        let desktops = DesktopStandIn(DesktopStandIn.two)
+        let wc = try await start(desktops, suite: newSuite())
+        desktops.go(toSpace: 2, Self.secondSpace)
+        desktops.go(toSpace: 1)
+        /// The Space to come to the front as a display is about to be changed, the next time only.
+        func swipe(to space: Int) {
+            desktops.willSet = { [unowned desktops] _ in
+                desktops.willSet = nil
+                desktops.go(toSpace: space)
+            }
+        }
+        await app.chooseDesktops(Self.blackOut)
+        swipe(to: 2)
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, Self.secondSpace, "left alone")
+        XCTAssertEqual(app.desktop?.notes.map(\.count), [1, 1], "nothing used up")
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, "", "nothing left to do here, so nothing said")
+        desktops.go(toSpace: 1)
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, DesktopStandIn.two)
+        XCTAssertEqual(app.desktop?.canRestore, false)
+
+        swipe(to: 2)
+        await app.chooseDesktops(Self.blackOut)
+        XCTAssertTrue(desktops.isBlack("D1") && desktops.isBlack("D2"), "the Space in front, read anew")
+        XCTAssertEqual(app.desktop?.notes.map(\.picture), Self.secondSpace.map(\.picture))
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, Self.secondSpace)
+        desktops.go(toSpace: 1)
+        XCTAssertEqual(desktops.connected, DesktopStandIn.two)
+        XCTAssertEqual(app.desktop?.canRestore, false)
+    }
+
+    /// Spaces that never hold still: given up after a few readings with nothing changed, no note used up or pushed
+    /// out, and the footer says to choose the item again.
+    func testDesktopsThatKeepChangingAreLeftAloneAndNamed() async throws {
+        let desktops = DesktopStandIn([DesktopStandIn.two[0]])
+        let wc = try await start(desktops, suite: newSuite())
+        for at in 0..<DesktopBlackout.mostNotes {
+            desktops.connected = [DesktopStandIn.display("D1", "Main", "/n\(at)")]
+            await app.chooseDesktops(Self.blackOut)
+        }
+        let black = desktops.connected
+        let notes = app.desktop?.notes
+        desktops.go(toSpace: 2, [Self.secondSpace[0]])
+        let said = String(format: loc("desktop.changed"), "Main")
+        /// As a display is about to be changed, `other` shows; as it is read again, `first` does.
+        func flicker(_ first: [DesktopDisplay], _ other: [DesktopDisplay]) {
+            desktops.connected = first
+            desktops.willSet = { [unowned desktops] _ in desktops.connected = other }
+            desktops.willRead = { [unowned desktops] in desktops.connected = first }
+        }
+        flicker([Self.secondSpace[0]], [DesktopStandIn.two[0]])
+        await app.chooseDesktops(Self.blackOut)
+        XCTAssertEqual(desktops.connected, [DesktopStandIn.two[0]])
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, said)
+        XCTAssertEqual(app.desktop?.notes, notes)
+        XCTAssertEqual(desktops.reads, DesktopBlackout.mostReads)
+        flicker(black, [DesktopStandIn.two[0]])
+        await app.chooseDesktops(Self.restore)
+        XCTAssertEqual(desktops.connected, [DesktopStandIn.two[0]])
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, said)
+        XCTAssertEqual(app.desktop?.notes, notes)
+    }
+
+    /// The process that sets a picture looks at the desktop first, and sets nothing when another shows.
+    func testTheHelperSetsNothingOverAPictureTheAppDidNotRead() throws {
+        let read = DesktopPicture(path: "/a", scaling: 3, clips: true, fill: [0.1, 0.2, 0.3])
+        var near = read
+        near.fill = [0.1, 0.2, 0.3 + 1e-9]
+        var laidOtherwise = read
+        laidOtherwise.scaling = 1
+        for (over, now, sets) in [
+            (read, read, true), (read, near, true), (nil, nil, true), (read, laidOtherwise, false),
+            (read, DesktopPicture(path: "/b"), false), (read, nil, false), (nil, read, false),
+        ] as [(DesktopPicture?, DesktopPicture?, Bool)] {
+            var steps: [String] = []
+            let answer = DesktopHelper.lay(
+                over: over,
+                showing: {
+                    steps.append("look")
+                    return now
+                }, set: { steps.append("set") })
+            XCTAssertEqual(steps, sets ? ["look", "set", "look"] : ["look"])
+            let sent = try JSONDecoder().decode(DesktopHelper.Answer.self, from: JSONEncoder().encode(answer))
+            if sets {
+                XCTAssertEqual(try sent.outcome(), now?.path)
+            } else {
+                XCTAssertThrowsError(try sent.outcome()) { XCTAssertEqual($0 as? DesktopRefusal, .changed) }
+            }
         }
     }
 

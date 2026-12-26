@@ -13,6 +13,8 @@ struct DesktopHelper: DesktopSystem {
     struct Change: Codable {
         var display: String
         var picture: DesktopPicture
+        /// What the desktop showed when the app read it (nil: the system did not say).
+        var over: DesktopPicture?
     }
 
     struct Answer: Codable {
@@ -20,8 +22,18 @@ struct DesktopHelper: DesktopSystem {
         var shown: String?
         var missing: Bool?
         var refused: String?
+        /// Another picture showed than `Change.over`, and nothing was changed.
+        var changed: Bool?
         /// `NSApplication.ActivationPolicy` of the process as the system came to know it.
         var policy: Int?
+
+        /// What a change came to: the file the desktop has now, or why it was not made.
+        func outcome() throws -> String? {
+            if missing == true { throw DesktopRefusal.missing }
+            if changed == true { throw DesktopRefusal.changed }
+            if let refused { throw DesktopRefusal.refused(refused) }
+            return shown
+        }
     }
 
     func displays() async throws -> [DesktopDisplay] {
@@ -31,12 +43,9 @@ struct DesktopHelper: DesktopSystem {
 
     static func read() async throws -> Answer { try await ask([argument]) }
 
-    func set(_ picture: DesktopPicture, on display: String) async throws -> String? {
-        let change = try JSONEncoder().encode(Change(display: display, picture: picture))
-        let answer = try await Self.ask([Self.argument, String(decoding: change, as: UTF8.self)])
-        if answer.missing == true { throw DesktopRefusal.missing }
-        if let why = answer.refused { throw DesktopRefusal.refused(why) }
-        return answer.shown
+    func set(_ picture: DesktopPicture, on display: String, over shown: DesktopPicture?) async throws -> String? {
+        let change = try JSONEncoder().encode(Change(display: display, picture: picture, over: shown))
+        return try await Self.ask([Self.argument, String(decoding: change, as: UTF8.self)]).outcome()
     }
 
     // MARK: In the app
@@ -174,12 +183,24 @@ struct DesktopHelper: DesktopSystem {
         if let fill = change.picture.fill, fill.count == 3 {
             options[.fillColor] = NSColor(srgbRed: fill[0], green: fill[1], blue: fill[2], alpha: 1)
         }
+        let file = URL(fileURLWithPath: change.picture.path)
+        return lay(
+            over: change.over, showing: { picture(of: screen) },
+            set: { try NSWorkspace.shared.setDesktopImageURL(file, for: screen, options: options) })
+    }
+
+    /// Sets only while what is `showing` is what the app read: its picture is noted, another Space's is not. The
+    /// look is the last thing before the set, since the system has no call that does both.
+    @MainActor static func lay(
+        over read: DesktopPicture?, showing: () -> DesktopPicture?, set: () throws -> Void
+    ) -> Answer {
+        let now = showing()
+        guard now.map({ now in read.map(now.isLike) ?? false }) ?? (read == nil) else { return Answer(changed: true) }
         do {
-            try NSWorkspace.shared.setDesktopImageURL(
-                URL(fileURLWithPath: change.picture.path), for: screen, options: options)
+            try set()
         } catch {
             return Answer(refused: error.localizedDescription)
         }
-        return Answer(shown: NSWorkspace.shared.desktopImageURL(for: screen)?.path)
+        return Answer(shown: showing()?.path)
     }
 }

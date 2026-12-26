@@ -2389,6 +2389,7 @@
 "desktop.notKept" = "The desktops are left as they are: their pictures could not be noted first.";
 "desktop.noAnswer" = "The desktop pictures cannot be reached. Try again.";
 "desktop.unread" = "Desktop left as it is, since its picture cannot be told: %@.";
+"desktop.changed" = "Desktop left as it is, since another picture came to the front meanwhile: %@. Choose this again.";
 "desktop.blackOut.failed" = "Desktop not turned black: %@.";
 "desktop.restore.lost" = "Desktop still black, since its picture is gone: %@.";
 "desktop.restore.failed" = "Desktop picture not put back: %@.";

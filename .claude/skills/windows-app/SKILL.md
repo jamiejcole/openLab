@@ -416,6 +416,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 - Black already: the first note stays. Pictures on again over our black (a display plugged in): the noted colour stays the first one. Another colour chosen by hand: putting back changes nothing and forgets the note.
   - The Mac keeps every note, for its Spaces. Not needed here: Windows 11 can keep a picture for each virtual desktop, but the calls used name none, and Microsoft documents one colour and one switch, so with another colour no desktop is black by us. How the switch acts on other virtual desktops is not documented: check by hand.
 - Putting back turns the pictures on, then the colour. All that was changed is then back, so the note goes, also when a display's picture file is gone: Windows may show its own copy of it, which cannot be told, and the footer names the display (the stage host's name for it, else its number). Only when Windows refuses to turn the pictures on do the black and the note stay.
+- The Mac looks again right before it sets, as another Space may be in front by then. Not needed here: no call used sets a picture, so none can be lost between reading and setting. A colour chosen by hand in those milliseconds can be.
 - Each change is a thread's, one at a time; after 10 seconds without an answer the footer says so.
 - The Win32 calls are only compiled here. Check by hand on Windows: one picture, one for each display, a slide show, a plain colour, Spotlight, a picture whose file is gone, two virtual desktops.
 
