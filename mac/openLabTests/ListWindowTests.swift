@@ -776,7 +776,7 @@ final class ListWindowTests: ListWindowHarness {
         }
     }
 
-    /// The main window's look for folders among dropped files, held until `release`.
+    /// The main window's look at dropped files, held until `release`.
     private final class HeldDisk {
         private var answers: [() -> Void] = []
         var asked: Bool { !answers.isEmpty }
@@ -792,6 +792,8 @@ final class ListWindowTests: ListWindowHarness {
         let held = HeldDisk()
         wc.editor.folderFinder.scheduler = ManualScheduler()
         wc.editor.folderFinder.run = { work, deliver in held.hold { deliver(work()) } }
+        wc.editor.dropReader.scheduler = ManualScheduler()
+        wc.editor.dropReader.run = { work in held.hold(work) }
         return held
     }
 

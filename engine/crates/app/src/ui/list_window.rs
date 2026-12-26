@@ -118,8 +118,8 @@ impl ListWindow {
 
     /// Selects the cues asked for here once they are made. True when it did: the list's playhead
     /// goes with them.
-    fn select_made(&mut self, store: &Store) -> bool {
-        let came = self.awaited.arrived(store, self.list);
+    fn select_made(&mut self, store: &Store, busy: bool) -> bool {
+        let came = (self.awaited).arrived(store, self.list, &self.selection, busy);
         if came.is_empty() {
             return false;
         }
@@ -202,7 +202,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         let asked = view.win.playhead_asked.contains_key(&lw.list);
         let head = view.win.head_now(&view.doc.store, lw.list);
         lw.follow(&view.doc.store, head, asked, view.doc.locks_playhead());
-        if lw.select_made(&view.doc.store) {
+        if lw.select_made(&view.doc.store, view.win.app_busy) {
             view.out.push(Do::ChooseIn(lw.id));
         }
         if lw

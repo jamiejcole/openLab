@@ -236,12 +236,12 @@ final class CartGridView: NSView, NSDraggingSource {
     }
 
     /// Whether `what` may be dropped on the tile at `at`: an empty tile of an unlocked cart; a cue only one of
-    /// this cart's, files only when one is media.
+    /// this cart's, files only when one is media or a folder.
     func accepts(_ what: Dropped, at: CartPosition) -> Bool {
         guard !isLocked, let tile = tile(at: at), tile.content.id == nil else { return false }
         switch what {
         case .cue(let id): return tiles.contains { $0.content.id == id }
-        case .files(let urls): return !CueEditor.mediaExtensionFiles(urls).isEmpty
+        case .files(let urls): return !CueEditor.droppable(urls).isEmpty
         case .kind: return true
         }
     }

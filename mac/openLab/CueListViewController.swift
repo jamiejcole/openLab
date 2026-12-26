@@ -1511,11 +1511,17 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// masthead's notes, a cell being edited in the list), or a hotkey is being recorded: moving the
     /// selection would take the operator's focus, and their next Space would fire GO.
     private var isTextEditing: Bool {
-        watchedWindows.contains { window in
-            let responder = window.firstResponder
-            return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
-        }
+        watchedWindows.contains(where: Self.isTyping)
     }
+
+    /// Whether text is typed or a hotkey is recorded in `window`.
+    static func isTyping(in window: NSWindow) -> Bool {
+        let responder = window.firstResponder
+        return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
+    }
+
+    /// A menu is open, or a control of this list's window is held.
+    var isFollowOnHold: Bool { !followHolds.isEmpty }
 
     /// Typing in one of those windows ended: a playhead move held meanwhile is followed now.
     @objc private func textEditingEnded(_ note: Notification) {
@@ -2145,7 +2151,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         info.draggingPasteboard.string(forType: CueToolbarView.dragType).flatMap(NewCueKind.init(rawValue:))
     }
 
-    /// The plan, and how many of the dragged files it leaves out (not audio).
+    /// The plan, and how many of the dragged files it leaves out (neither media nor folders).
     var onFileDrop: ((FileDrop, Int) -> Void)?
     /// The Target cell's button of an Audio cue was clicked.
     var onChooseFile: ((ModelID) -> Void)?
@@ -2160,23 +2166,29 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         return info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
     }
 
-    /// What a file drop does, or nil to refuse it: at least one sound, movie or still, nothing in
-    /// Show Mode. A single file dropped on the row of a cue of its kind (a sound on an Audio cue, a
-    /// movie or still on a Video cue) replaces that cue's file; anything else makes cues from the
-    /// media files where it lands (other files in the drop are left out).
-    func fileDropPlan(_ urls: [URL], item: Any?, index: Int) -> FileDrop? {
-        let media = CueEditor.mediaExtensionFiles(urls)
+    /// What a file drop does, or nil to refuse it: at least one sound, movie, still or folder, nothing in
+    /// Show Mode, and no folder on the Target cell of a cue that plays a file, which takes one. A single
+    /// file dropped on the row of a cue of its kind (a sound on an Audio cue, a movie or still on a Video
+    /// cue) replaces that cue's file; anything else makes cues from the media files and folders where it
+    /// lands (other files in the drop are left out).
+    func fileDropPlan(_ urls: [URL], item: Any?, index: Int, inTargetColumn: Bool = false) -> FileDrop? {
+        let media = CueEditor.droppable(urls)
         guard !isEditLocked, !media.isEmpty else { return nil }
         if urls.count == 1, index == NSOutlineViewDropOnItemIndex, let node = item as? CueNode,
             CueEditor.cueKind(forFile: urls[0])?.wireType == node.cue.kindType
         {
             return .replace(node.id, urls[0])
         }
+        if inTargetColumn, index == NSOutlineViewDropOnItemIndex, (item as? CueNode)?.cue.takesFile == true,
+            urls.contains(where: \.hasDirectoryPath)
+        {
+            return nil
+        }
         let target = dropTarget(item, index)
         return .insert(media, target.parent?.id, target.index)
     }
 
-    /// How many dragged files `plan` leaves out (not media files).
+    /// How many dragged files `plan` leaves out (neither media nor folders).
     static func skipped(_ urls: [URL], _ plan: FileDrop) -> Int {
         if case .insert(let media, _, _) = plan { return urls.count - media.count }
         return 0
@@ -2210,7 +2222,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         showTargetOutline(targetOutlineFor(dragged, at: outlineView.convert(info.draggingLocation, from: nil)))
         if !files.isEmpty {
-            guard let plan = fileDropPlan(files, item: item, index: index) else { return [] }
+            guard let plan = fileDropPlan(files, item: item, index: index, inTargetColumn: overTargetColumn(info))
+            else { return [] }
             if case .insert(_, let parent, let at) = plan {
                 outlineView.setDropItem(parent.flatMap { nodes[$0] }, dropChildIndex: at)
             }
@@ -2244,7 +2257,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         let files = fileURLs(info)
         if !files.isEmpty {
-            guard let plan = fileDropPlan(files, item: item, index: index) else { return false }
+            guard let plan = fileDropPlan(files, item: item, index: index, inTargetColumn: overTargetColumn(info))
+            else { return false }
             onFileDrop?(plan, Self.skipped(files, plan))
             return true
         }

@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use openlab_core::protocol::CueMediaDuration;
+use openlab_core::protocol::{CueMediaDuration, MAX_CLIENT_FRAME_BYTES};
 use openlab_core::{
     CartPosition, Command, ContinueMode, Crosspoint, Cue, CueContainer, CueId, CueKind, CueLevels,
     CueList, CueListId, CueOutput, CueProperty, DevampMode, DuckOthers, FadeAndStopOthers,
@@ -551,21 +551,36 @@ pub fn file_kind(path: &std::path::Path) -> Option<FileKind> {
     }
 }
 
-/// The edit that adds a cue for each file, in order, and the new cues. Files openLab does not play
-/// are left out: the count says how many. In a cart the first cue goes on `tile` when one is
-/// given, the others on the first free tiles.
+/// The edit that adds a cue for each of some files.
+pub struct AddedFiles {
+    pub command: Command,
+    /// The new cues, in the files' order.
+    pub cues: Vec<CueId>,
+    /// Files whose names cannot be sent.
+    pub unreadable: usize,
+    /// Files past what one message to the engine holds.
+    pub over: usize,
+}
+
+/// The most an edit may take of a message to the engine, which ends a connection that sends it a
+/// longer one; the rest is what the message says beside the edit.
+const MAX_EDIT_BYTES: usize = MAX_CLIENT_FRAME_BYTES - 64 * 1024;
+
+/// The edit that adds a cue for each file, in order. In a cart the first cue goes on `tile` when
+/// one is given, the others on the first free tiles.
 pub fn add_files(
     store: &Store,
     files: &[std::path::PathBuf],
     at: Position,
     tile: Option<CartPosition>,
-) -> Result<(Command, Vec<CueId>, usize), &'static str> {
+) -> Result<AddedFiles, &'static str> {
     let mut commands = Vec::new();
-    let mut ids = Vec::new();
-    let mut left_out = 0;
-    for file in files {
+    let mut cues = Vec::new();
+    let mut unreadable = 0;
+    let mut bytes = 0;
+    for (n, file) in files.iter().enumerate() {
         let (Some(kind), Some(path)) = (file_kind(file), file.to_str()) else {
-            left_out += 1;
+            unreadable += 1;
             continue;
         };
         let kind = match kind {
@@ -583,18 +598,37 @@ pub fn add_files(
         if commands.is_empty() {
             cue.cart_position = tile;
         }
-        ids.push(cue.id);
-        commands.push(Command::AddCue {
+        let id = cue.id;
+        let command = Command::AddCue {
             at: Position {
                 index: at.index + commands.len(),
                 ..at.clone()
             },
             cue,
             auto_number: true,
-        });
+        };
+        // A template can hold long notes or many effects, which every cue made from it repeats.
+        bytes += serde_json::to_vec(&command).map_or(0, |json| json.len() + 1);
+        if bytes > MAX_EDIT_BYTES {
+            let command = all(commands).ok_or(strings::NOT_MEDIA)?;
+            let over = files.len() - n;
+            return Ok(AddedFiles {
+                command,
+                cues,
+                unreadable,
+                over,
+            });
+        }
+        cues.push(id);
+        commands.push(command);
     }
     let command = all(commands).ok_or(strings::NOT_MEDIA)?;
-    Ok((command, ids, left_out))
+    Ok(AddedFiles {
+        command,
+        cues,
+        unreadable,
+        over: 0,
+    })
 }
 
 // Where cues are and go

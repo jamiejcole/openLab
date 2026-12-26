@@ -552,6 +552,37 @@ pub fn left_out(count: usize) -> String {
     }
 }
 
+/// Files past the most one drop makes cues of.
+pub fn dropped_over(count: usize, made: usize) -> String {
+    let made = if made == 1 {
+        "1 cue"
+    } else {
+        &format!("{made} cues")
+    };
+    if count == 1 {
+        format!("One drop makes {made} at most: 1 more file was left out.")
+    } else {
+        format!("One drop makes {made} at most: {count} more files were left out.")
+    }
+}
+
+pub const READING_FOLDER: &str = "Reading the dropped folder\u{2026}";
+
+/// The end of a [`READING_FOLDER`].
+pub fn folder_read(made: usize) -> String {
+    if made == 1 {
+        "1 cue was made from the dropped folder.".to_owned()
+    } else {
+        format!("{made} cues were made from the dropped folder.")
+    }
+}
+
+pub const NOTHING_IN_FOLDER: &str = "The dropped folder holds nothing openLab can play.";
+pub const FOLDER_CUT: &str = "Not everything in the dropped folder could be read.";
+pub const DROP_UNANSWERED: &str = "Not everything dropped was added: its disk is not responding.";
+pub const DROP_PLACE_GONE: &str =
+    "The files were not added: the list or group they were dropped in is gone.";
+
 pub const NO_TARGET_TYPE: &str =
     "Only Fade and Reset cues can act on a patch, and only where the workspace has one.";
 pub const SAVED: &str = "Saved.";

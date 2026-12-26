@@ -11281,6 +11281,388 @@ fn files_dropped_on_a_list_window_go_into_its_list() {
     assert_eq!((count(&s, first), count(&s, other)), (2, 0));
 }
 
+/// A folder with these files in it, each folder on the way made; a sound is one that plays.
+fn dropped_folder(s: &Screen, name: &str, files: &[&str]) -> std::path::PathBuf {
+    let folder = s.dir.path().join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in files {
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        if file.ends_with(".wav") {
+            wav(&path, 1.0);
+        } else {
+            std::fs::write(path, b"not a sound").unwrap();
+        }
+    }
+    folder
+}
+
+/// The names of the cues of the list or cart shown, top to bottom.
+fn listed(s: &Screen) -> Vec<String> {
+    let list = s.store().list(s.window().list).unwrap();
+    let name = |c: &openlab_core::Cue| c.display_name().into_owned();
+    list.cues.iter().map(name).collect()
+}
+
+/// Two cues, the first of them chosen: what is dropped goes between them.
+fn between_two(s: &mut Screen) {
+    s.add_waits(&[30.0, 30.0]);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.settle();
+}
+
+#[test]
+fn a_folder_dropped_between_two_cues_makes_a_cue_of_each_file_that_plays() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let files = [
+        "10 rain.wav",
+        "2 door.wav",
+        "1 wind.wav",
+        "poster.png",
+        "notes.txt",
+    ];
+    let folder = dropped_folder(&s, "Sounds", &files);
+    s.drop_files(&[folder]);
+    let made = ["1 wind.wav", "2 door.wav", "10 rain.wav", "poster.png"];
+    assert_eq!(listed(&s)[1..5], made);
+    assert_eq!(listed(&s).len(), 6, "between the two cues");
+    let chosen = s.selected();
+    assert_eq!(chosen.len(), 4, "{chosen:?}");
+    assert!(chosen.iter().zip(made).all(|(c, m)| c.ends_with(m)));
+    assert!(s.shows(&strings::left_out(1)), "the text document");
+    // Each is drawn, and a sound among them has its length.
+    for name in &chosen {
+        s.row(name);
+    }
+    s.until("the lengths", |s| s.store().durations.len() >= 3);
+}
+
+#[test]
+fn one_undo_takes_a_dropped_folders_cues_away_and_one_redo_brings_them_back() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "b.wav", "c.wav"]);
+    s.drop_files(&[folder]);
+    let with = listed(&s);
+    assert_eq!(with.len(), 5);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(listed(&s), ["cue 1", "cue 2"]);
+    s.key(CTRL | SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(listed(&s), with);
+}
+
+#[test]
+fn a_folder_and_loose_files_dropped_together_are_one_sorted_run() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Bells", &["2.wav", "10.wav"]);
+    let mut files = sounds(&s, &["wind", "applause"], 1.0);
+    files.insert(1, folder);
+    s.drop_files(&files);
+    let made = ["applause.wav", "2.wav", "10.wav", "wind.wav"];
+    assert_eq!(listed(&s)[1..5], made);
+    assert_eq!(s.selected().len(), 4);
+}
+
+#[test]
+fn the_files_of_folders_in_a_dropped_folder_come_too_and_links_and_hidden_files_do_not() {
+    let mut s = Screen::workspace();
+    let files = [
+        "Act 2/a.wav",
+        "Act 10/b.wav",
+        "Act 2/Rain/c.wav",
+        ".d.wav",
+        "z.wav",
+    ];
+    let folder = dropped_folder(&s, "Show", &files);
+    #[cfg(unix)]
+    {
+        let link = |to: &str, name: &str| {
+            std::os::unix::fs::symlink(folder.join(to), folder.join(name)).unwrap();
+        };
+        link("Act 2", "linked");
+        link("z.wav", "link.wav");
+    }
+    s.drop_files(&[folder]);
+    assert_eq!(listed(&s), ["a.wav", "c.wav", "b.wav", "z.wav"]);
+    assert_eq!(cfg!(unix), s.shows(&strings::left_out(2)), "the links");
+}
+
+#[test]
+fn a_dropped_folder_with_nothing_playable_makes_no_cue_and_says_so() {
+    let mut s = Screen::workspace();
+    for (name, files) in [("Empty", &[][..]), ("Papers", &["notes.txt"][..])] {
+        let folder = dropped_folder(&s, name, files);
+        let said = s.store_notices();
+        s.drop_files(&[folder]);
+        assert_eq!(listed(&s), Vec::<String>::new());
+        assert_eq!(s.store_notices(), said + 1);
+        assert!(s.shows(strings::NOTHING_IN_FOLDER), "{name}");
+    }
+}
+
+#[test]
+fn a_folder_dropped_into_a_group_and_on_a_cart_is_as_loose_files_there() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, "Group");
+    s.settle();
+    let group = s.window().rows.all()[0].cue;
+    let folder = dropped_folder(&s, "Sounds", &["b.wav", "a.wav"]);
+    s.drop_files(std::slice::from_ref(&folder));
+    let kids: Vec<String> = (s.store().cue(group).unwrap().children().iter())
+        .map(|c| c.display_name().into_owned())
+        .collect();
+    assert_eq!(kids, ["a.wav", "b.wav"]);
+    assert_eq!(listed(&s).len(), 1, "both in the group");
+
+    let mut s = with_cart();
+    let folder = dropped_folder(&s, "Sounds", &["b.wav", "a.wav"]);
+    let at = tile(&s, 2, 2).center();
+    s.drop_files_at(at, &[folder]);
+    let on =
+        |s: &Screen, row, column| tile_cue(s, row, column).map(|c| c.display_name().into_owned());
+    assert_eq!(
+        on(&s, 2, 2).as_deref(),
+        Some("a.wav"),
+        "the tile it was dropped on"
+    );
+    assert_eq!(on(&s, 1, 1).as_deref(), Some("b.wav"), "the first free one");
+}
+
+/// Holds the reading of drops until the sender is dropped, as a disk that does not answer.
+fn hold_drops(s: &mut Screen) -> std::sync::mpsc::Sender<()> {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let before = std::sync::Arc::new(move || {
+        let _ = held.lock().unwrap().recv();
+    });
+    s.h.state_mut().set_before_drops(before);
+    release
+}
+
+/// Drops files whose reading is held: nothing is waited for.
+fn drop_held(s: &mut Screen, file: &std::path::Path) {
+    let file = file.to_owned();
+    s.drop_unread(&file);
+    assert!(s.h.state().is_reading_drops());
+}
+
+#[test]
+fn while_a_dropped_folder_is_read_the_window_works_a_go_plays_and_the_cues_land_in_their_place() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "b.wav"]);
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    // A second drop meanwhile is one of its own.
+    let loose = sounds(&s, &["c"], 1.0).remove(0);
+    drop_held(&mut s, &loose);
+    s.key(NONE, Key::Space);
+    s.until("the first cue plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+    drop(release);
+    s.drops_read();
+    // Before the cue they were dropped before; the GO has moved on, and what is next stays next.
+    let now = listed(&s);
+    assert_eq!((now.len(), &*now[0], &*now[4]), (5, "cue 1", "cue 2"));
+    assert!(now[1..4].contains(&"c.wav".to_owned()), "{now:?}");
+    assert!(now[1..4].join(" ").contains("a.wav b.wav"), "{now:?}");
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} cue 2"));
+    assert_eq!(s.selected(), ["2 \u{b7} cue 2"]);
+
+    // The group a drop was made in goes meanwhile: nothing is made, and it is said.
+    s.menu(strings::menu::CUES, "Group");
+    s.settle();
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    s.key(CTRL, Key::Z);
+    s.until("no group", |s| listed(s).len() == 5);
+    drop(release);
+    s.drops_read();
+    assert_eq!(listed(&s).len(), 5);
+    assert!(s.shows(strings::DROP_PLACE_GONE));
+
+    // Show Mode comes on meanwhile: nothing is made.
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    drop(release);
+    s.drops_read();
+    assert_eq!(listed(&s).len(), 5);
+}
+
+/// A folder read while the operator does `begin`: its cues come, and nothing else has changed.
+fn a_folder_comes_while(begin: impl FnOnce(&mut Screen)) -> Screen {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "b.wav"]);
+    let release = hold_drops(&mut s);
+    drop_held(&mut s, &folder);
+    begin(&mut s);
+    drop(release);
+    s.drops_read();
+    assert_eq!(s.store().index().list_order(s.window().list).len(), 4);
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "the choice stays");
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    assert!(s.shows(&strings::folder_read(2)), "it is said");
+    s
+}
+
+/// Types on in the field that has the keys: a space is one, and no GO.
+fn types_on(s: &mut Screen) {
+    s.key_down(NONE, Key::Space, false);
+    s.type_text(" roll");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert!(!s.store().is_playing(), "a typed space was GO");
+    assert_eq!(listed(s), ["Thunder roll", "a.wav", "b.wav", "cue 2"]);
+}
+
+#[test]
+fn a_dropped_folder_read_while_a_cell_is_typed_in_leaves_the_typing_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        s.key(NONE, Key::Q);
+        s.type_text("Thunder");
+    });
+    types_on(&mut s);
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} Thunder roll"));
+}
+
+#[test]
+fn a_dropped_folder_read_while_the_inspector_is_typed_in_leaves_the_typing_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+        s.click_at(at.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text("Thunder");
+    });
+    types_on(&mut s);
+}
+
+#[test]
+fn a_dropped_folder_read_while_a_menu_is_open_leaves_the_menu_and_the_playhead() {
+    let mut s = a_folder_comes_while(|s| {
+        s.right_click_at(s.row("1 \u{b7} cue 1").center());
+    });
+    assert!(eframe::egui::Popup::is_any_open(&s.h.ctx), "still open");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+}
+
+/// A disk that never answers: the names decide for loose files, and a folder is left out.
+#[test]
+fn a_drop_on_a_disk_that_does_not_answer_is_not_waited_for_for_ever() {
+    let mut s = Screen::workspace();
+    let file = sounds(&s, &["a"], 1.0).remove(0);
+    let folder = dropped_folder(&s, "Sounds", &["b.wav"]);
+    let _held = hold_drops(&mut s);
+    drop_held(&mut s, &file);
+    s.pass(5);
+    s.drops_read();
+    assert_eq!(listed(&s), ["a.wav"]);
+    drop_held(&mut s, &folder);
+    // A disk that sleeps takes a while: this may be a folder.
+    s.pass(10);
+    s.until("it is said", |s| s.shows(strings::READING_FOLDER));
+    assert!(s.h.state().is_reading_drops());
+    s.pass(25);
+    s.drops_read();
+    assert_eq!(listed(&s), ["a.wav"]);
+    assert!(s.shows(strings::DROP_UNANSWERED));
+    // The workspace closed meanwhile takes its drop with it.
+    drop_held(&mut s, &folder);
+    s.key(CTRL, Key::W);
+    s.until("asked to save", |s| s.h.state().question().is_some());
+    s.click(strings::DONT_SAVE);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    s.frame();
+    assert!(!s.h.state().is_reading_drops());
+}
+
+#[test]
+fn past_the_most_cues_of_one_drop_the_footer_says_how_many_were_left_out() {
+    use openlab_app::folder_drop::MAX_DROPPED;
+    let mut s = Screen::workspace();
+    let folder = dropped_folder(&s, "Many", &[]);
+    for n in 0..MAX_DROPPED + 3 {
+        std::fs::write(folder.join(format!("{n}.wav")), b"").unwrap();
+    }
+    s.drop_files(&[folder]);
+    assert_eq!(listed(&s).len(), MAX_DROPPED);
+    assert_eq!(
+        listed(&s).last().unwrap(),
+        &format!("{}.wav", MAX_DROPPED - 1)
+    );
+    assert!(s.shows(&strings::dropped_over(3, MAX_DROPPED)));
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(listed(&s).len(), 0, "one undo");
+}
+
+/// One message to the engine holds so much, and the engine ends a connection that sends more: a
+/// template with long notes makes each cue of the drop as long.
+#[test]
+fn a_drop_too_long_for_one_message_makes_the_cues_that_fit_and_says_how_many_were_left_out() {
+    let mut s = Screen::workspace();
+    let mut template = openlab_app::cues::new_cue("audio", s.store().workspace(), None).unwrap();
+    template.notes = "n".repeat(60_000);
+    s.edit(openlab_core::Command::SetCueTemplate {
+        kind: "audio".into(),
+        template: Some(Box::new(template)),
+    });
+    let folder = dropped_folder(&s, "Many", &[]);
+    for n in 0..30 {
+        std::fs::write(folder.join(format!("{n}.wav")), b"").unwrap();
+    }
+    s.drop_files(&[folder]);
+    let made = listed(&s).len();
+    assert!((10..30).contains(&made), "{made}");
+    assert!(s.shows(&strings::dropped_over(30 - made, made)));
+}
+
+#[test]
+fn in_show_mode_a_dropped_folder_makes_nothing() {
+    let mut s = Screen::workspace();
+    between_two(&mut s);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav"]);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.drop_files(&[folder]);
+    assert_eq!(listed(&s), ["cue 1", "cue 2"]);
+}
+
+#[test]
+fn with_media_copied_on_add_each_file_of_a_dropped_folder_is_copied() {
+    let mut s = Screen::workspace();
+    let show = s.dir.path().join("show");
+    std::fs::create_dir(&show).unwrap();
+    s.picks.borrow_mut().push_back(show.join("s.openlab"));
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    assert!(s.store().workspace().settings.copy_media_on_add);
+    let folder = dropped_folder(&s, "Sounds", &["a.wav", "in/b.wav"]);
+    // Files alike share one copy.
+    wav(&folder.join("in/b.wav"), 2.0);
+    s.drop_files(&[folder]);
+    let files = |s: &Screen| -> Vec<String> {
+        let list = s.store().list(s.window().list).unwrap();
+        let of =
+            |c: &openlab_core::Cue| c.kind.media().map_or(String::new(), |m| m.as_str().into());
+        list.cues.iter().map(of).collect()
+    };
+    s.until("each plays its copy", |s| {
+        files(s) == ["audio/a.wav", "audio/b.wav"]
+    });
+    assert!(show.join("audio/a.wav").exists() && show.join("audio/b.wav").exists());
+}
+
 /// An open pop-up's menu has Return; the sheet's default button does not.
 #[test]
 fn return_in_a_pop_up_of_the_qlab_sheet_only_chooses_its_item() {

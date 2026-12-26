@@ -7,17 +7,17 @@ import AppKit
 extension CueEditor {
     static let pasteType = NSPasteboard.PasteboardType("dev.openlab.cue-data")
     /// What the engine's decoder reads (WAV, AIFF, FLAC, MP3, AAC, OGG).
-    static let audioExtensions: Set<String> = ["wav", "aif", "aiff", "flac", "mp3", "aac", "m4a", "ogg"]
+    nonisolated static let audioExtensions: Set<String> = ["wav", "aif", "aiff", "flac", "mp3", "aac", "m4a", "ogg"]
     /// What a Video cue plays: movies (QuickTime and MPEG-4 containers) and stills (PNG, JPEG, TIFF).
     /// The engine's probe says which codecs inside them it can show.
-    static let videoExtensions: Set<String> = ["mov", "mp4", "m4v", "png", "jpg", "jpeg", "tif", "tiff"]
+    nonisolated static let videoExtensions: Set<String> = ["mov", "mp4", "m4v", "png", "jpg", "jpeg", "tif", "tiff"]
 
     // MARK: Pure rules
 
     /// The kind of cue a file makes, by its name alone: Audio for a sound file, Video for a movie or still;
     /// nil for a URL that says it is a folder, a non-file URL or any other file. The disk is not asked: this
     /// runs at each move of a drag, and a share that has stopped answering would hold the main thread, and GO.
-    static func cueKind(forFile url: URL) -> NewCueKind? {
+    nonisolated static func cueKind(forFile url: URL) -> NewCueKind? {
         guard url.isFileURL, !url.hasDirectoryPath else { return nil }
         let ext = url.pathExtension.lowercased()
         if audioExtensions.contains(ext) { return .audio }
@@ -25,24 +25,13 @@ extension CueEditor {
         return nil
     }
 
-    /// The dropped files when every one makes a cue; nil when any is a folder or other kind.
-    static func mediaFiles(_ urls: [URL]) -> [URL]? {
-        guard !urls.isEmpty, urls.allSatisfy({ cueKind(forFile: $0) != nil }) else { return nil }
-        return urls
-    }
-
-    /// `urls` less the folders among them (one can be called `Stems.wav`), looked for off the main thread. When
-    /// the disk does not answer in time the names decide: the engine says of a cue what it cannot read.
-    private func withoutFolders(_ urls: [URL]) async -> [URL] {
-        var files = urls
-        while true {
-            let looked = files
-            let outcome = await withCheckedContinuation { done in
-                folderFinder.look(for: looked) { done.resume(returning: $0) }
-            }
-            guard case .found(let folder) = outcome else { return files }
-            files.removeAll { $0 == folder }
+    /// Whether `url` is a folder (one can be called `Stems.wav`), looked for off the main thread. When the
+    /// disk does not answer in time the name decides: the engine says of a cue what it cannot read.
+    private func isFolder(_ url: URL) async -> Bool {
+        let outcome = await withCheckedContinuation { done in
+            folderFinder.look(for: [url]) { done.resume(returning: $0) }
         }
+        return outcome == .found(url)
     }
 
     /// A media path as core stores it: absolute, forward slashes, NFC (docs/file-format.md §4.3).
@@ -59,9 +48,11 @@ extension CueEditor {
         return cue
     }
 
-    /// The plain files of a mixed drop that make a cue (`cueKind(forFile:)`); folders and other
-    /// files are skipped.
-    static func mediaExtensionFiles(_ urls: [URL]) -> [URL] { urls.filter { cueKind(forFile: $0) != nil } }
+    /// What a mixed drop can make cues of, by its names: the files that make a cue (`cueKind(forFile:)`) and
+    /// the folders, which are read once dropped.
+    static func droppable(_ urls: [URL]) -> [URL] {
+        urls.filter { cueKind(forFile: $0) != nil || ($0.isFileURL && $0.hasDirectoryPath) }
+    }
 
     /// The private pasteboard payload; bump `version` when its shape changes.
     static let clipboardVersion = 1
@@ -107,10 +98,17 @@ extension CueEditor {
 
     // MARK: Finder drops
 
-    /// One cue per file, in drop order, at child `index` of `parent`; one undo step. A sound file
-    /// makes an Audio cue, a movie or still a Video cue on the workspace's first stage.
+    /// The most an edit may take of a message to the engine, which ends a connection that sends it one over
+    /// 1 MiB; the rest is what the message says beside the edit.
+    static let maxEditBytes = 1024 * 1024 - 64 * 1024
+
+    /// One cue per file, in drop order, at child `index` of `parent`; one undo step. A folder makes one for
+    /// each file in it, in the order Finder lists them (`DroppedFiles`). A sound file makes an Audio cue, a
+    /// movie or still a Video cue on the workspace's first stage.
     /// They land in the list they were dropped on (`asked`; nil: the one shown now), whichever is shown by
-    /// the time they are added: only in the one shown are they selected and the playhead moved.
+    /// the time they are added: only in the one shown are they selected and the playhead moved, and only
+    /// while what was selected at the drop still is, or the next GO would leave the cue it stood on. While
+    /// the operator is busy (`isOperatorBusy`) nothing typed is committed and nothing is selected.
     @discardableResult
     func addFiles(
         _ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil,
@@ -121,20 +119,32 @@ extension CueEditor {
         // meanwhile: remember the list and the cue the drop landed before, and find the place again afterwards.
         guard let list = asked ?? cueList?.listID else { return [] }
         let anchor = children(of: parent, in: list)?.dropFirst(max(0, index)).first
-        let files = Self.mediaFiles(urls) == nil ? [] : await withoutFolders(urls)
-        guard await begin() else { return [] }
+        let selected = cueList?.selectedIDs()
+        var told = false
+        let read: DropReader.Answer
+        if urls.isEmpty || Self.droppable(urls).count < urls.count {
+            read = DropReader.Answer(dropped: DroppedFiles())
+        } else {
+            read = await dropReader.read(urls) { [weak self] in
+                told = true
+                self?.footnote(loc("edit.drop.reading"))
+            }
+        }
+        guard cueList != nil, await beginLate() else { return [] }
+        let say = lateNotice(quiet: read.folders)
         guard let siblings = children(of: parent, in: list) else {
-            notify(loc("edit.error.dropPlaceGone"))
+            say(loc("edit.error.dropPlaceGone"))
             return []
         }
         let index = anchor.flatMap { siblings.firstIndex(of: $0) } ?? siblings.count
-        guard !files.isEmpty else {
-            notify(loc("edit.error.dropNotMedia"))
+        guard !read.dropped.files.isEmpty else {
+            say(loc(Self.nothingDropped(read)))
             return []
         }
         var ids: [ModelID] = []
         var commands: [Command] = []
-        for (n, url) in files.enumerated() {
+        var bytes = 0
+        for url in read.dropped.files {
             let id = ModelID(UUID().uuidString.lowercased())
             guard let made = Self.cueKind(forFile: url),
                 var cue = made.cueJSON(
@@ -142,27 +152,71 @@ extension CueEditor {
                     model: store.model),
                 var kind = cue["kind"]
             else {
-                notify(loc("edit.error.noPatch"))
+                say(loc("edit.error.noPatch"))
                 return []
             }
             kind.set("media", .string(Self.mediaPath(url)))
             cue.set("kind", kind)
             // In a cart the first file takes the tile it was dropped on, the others the first free ones.
-            if n == 0, let tile { cue.set("cart_position", tile.json) }
+            if ids.isEmpty, let tile { cue.set("cart_position", tile.json) }
             // The template's name, if it has one; else none, so the cue follows its file and a renamed file shows at once.
-            commands.append(.addCue(cue, list: list, parent: parent, index: index + n))
+            let command = Command.addCue(cue, list: list, parent: parent, index: index + ids.count)
+            // A template can hold long notes or many effects, which every cue made from it repeats.
+            bytes += ((try? command.json.text())?.utf8.count ?? 0) + 1
+            if bytes > Self.maxEditBytes { break }
+            commands.append(command)
             ids.append(id)
         }
-        guard let command = Command.transaction(commands), report(await store.send(command: command)) else {
+        guard let command = Command.transaction(commands), report(await store.send(command: command), say) else {
             return []
         }
-        selectAnswered(in: list) { ids }
+        let busy = isOperatorBusy()
+        if !busy, cueList?.selectedIDs() == selected { selectAnswered(in: list) { ids } }
         // Say what a mixed drop left out, so the operator does not think a file was lost.
-        let skipped = skipped + urls.count - files.count
-        if skipped > 0 {
-            notify(String(format: loc(skipped == 1 ? "edit.drop.skipped.one" : "edit.drop.skipped"), skipped))
-        }
+        let tells = told || (busy && read.folders)
+        if let said = Self.dropNotice(read, made: ids.count, skipped: skipped, told: tells) { say(said) }
         return ids
+    }
+
+    /// `begin` for what was dropped, once the disk has answered: that can be seconds later, and to end typing
+    /// begun meanwhile would make the next space typed a GO.
+    private func beginLate() async -> Bool { isOperatorBusy() ? mayEdit(notes: false) : await begin() }
+
+    /// Says something about a drop: in the footer when `quiet`, and while the operator is busy, as a sheet
+    /// that comes up by itself takes the keys.
+    private func lateNotice(quiet: Bool) -> (String) -> Void {
+        { [weak self] message in
+            guard let self else { return }
+            if quiet || isOperatorBusy() { footnote(message) } else { notify(message) }
+        }
+    }
+
+    /// Why a drop made no cue.
+    private static func nothingDropped(_ read: DropReader.Answer) -> String {
+        if read.unanswered { return "edit.drop.unanswered" }
+        if read.dropped.cut { return "edit.drop.cut" }
+        return read.folders ? "edit.drop.emptyFolder" : "edit.error.dropNotMedia"
+    }
+
+    /// What is said of a drop that made cues: what was left out and why, or that the folder the notice said
+    /// was being read, or whose cues are not selected, is read (`told`); nil for nothing.
+    private static func dropNotice(_ read: DropReader.Answer, made: Int, skipped: Int, told: Bool) -> String? {
+        var said: [String] = []
+        let skipped = skipped + read.dropped.leftOut
+        if skipped > 0 {
+            said.append(String(format: loc(skipped == 1 ? "edit.drop.skipped.one" : "edit.drop.skipped"), skipped))
+        }
+        let over = read.dropped.over + read.dropped.files.count - made
+        if over > 0 {
+            said.append(String(format: loc(over == 1 ? "edit.drop.over.one" : "edit.drop.over"), made, over))
+        }
+        if read.unanswered {
+            said.append(loc("edit.drop.unanswered"))
+        } else if read.dropped.cut {
+            said.append(loc("edit.drop.cut"))
+        }
+        if said.isEmpty, told { said.append(String(format: loc("edit.drop.read"), made)) }
+        return said.isEmpty ? nil : said.joined(separator: " ")
     }
 
     /// The cues directly in `parent` (nil: at the top) of `list`, shown or not; nil when either is gone.
@@ -183,19 +237,20 @@ extension CueEditor {
     /// left alone, and a file of the other kind is refused (a sound cannot be a Video cue's picture).
     func replaceFile(of id: ModelID, with url: URL) async {
         if store.refusesFiles() { return }
-        let isFile = await withoutFolders([url]) == [url]
-        guard await begin() else { return }
-        guard isFile, let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
+        let isFile = await !isFolder(url)
+        guard await beginLate() else { return }
+        let say = lateNotice(quiet: false)
+        guard isFile, let made = Self.cueKind(forFile: url) else { return say(loc("edit.error.dropNotMedia")) }
         guard cueList != nil else { return }  // its window is gone
         // Read from the show, not the list shown: another one can be up since the drop.
-        guard let cue = store.model?.cue(id) else { return notify(loc("cuelist.edit.cueGone")) }
+        guard let cue = store.model?.cue(id) else { return say(loc("cuelist.edit.cueGone")) }
         guard cue.takesFile else { return }
         guard made.wireType == cue.kindType else {
-            return notify(loc(made == .audio ? "edit.error.notAPicture" : "edit.error.notASound"))
+            return say(loc(made == .audio ? "edit.error.notAPicture" : "edit.error.notASound"))
         }
-        if isBusy(cue) { return notify(loc("edit.error.replaceBusy")) }
+        if isBusy(cue) { return say(loc("edit.error.replaceBusy")) }
         // The file alone: the cue's other settings are the engine's, not this copy of them.
-        _ = report(await store.send(command: .setProperty(id, .media(Self.mediaPath(url)))))
+        _ = report(await store.send(command: .setProperty(id, .media(Self.mediaPath(url)))), say)
     }
 
     // MARK: Copy, cut, paste

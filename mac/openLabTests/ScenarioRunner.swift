@@ -153,6 +153,10 @@ final class ScenarioRunner {
         /// Missing Files. The next steps and shots act on the tool's window (`focus` `sheet`: its
         /// question, shown over it); `focus` `workspace` goes back.
         case findMissingFiles([String], folder: String)
+        /// `{"drop_folder": ["1.wav", "Act 2/a.wav"], "folder": "Sounds", "before": "2"}`: a folder (named
+        /// `folder`, default `found`) holding those files, dropped from Finder between the list's rows, above
+        /// cue `before`. A `.wav` is a test tone, any other file holds a few words.
+        case dropFolder([String], folder: String, before: String)
         /// `{"receive": {"type": "remote_show", "state": {...}}}`: a message as the engine would send it, given
         /// to the window's store: what another computer's link brings (`remote_show`, `collaboration`), which a
         /// run on one engine cannot.
@@ -236,6 +240,7 @@ final class ScenarioRunner {
     static let stepKinds = [
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
+        "drop_folder",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
         "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
         "find_state",
@@ -361,7 +366,8 @@ final class ScenarioRunner {
             "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"],
             "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"],
             "open_menu": ["submenu"],
-            "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
+            "find_missing_files": ["folder"], "drop_folder": ["folder", "before"],
+            "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"], "confirm": ["name"],
             "focus": ["recents", "state", "size", "notice", "templates", "default", "list_tab"],
         ]
@@ -572,14 +578,15 @@ final class ScenarioRunner {
             return .findState(state)
         case "set_media": return .setMedia(try string("set_media"), file: try string("file"))
         case "choose": return .choose(id: try string("choose"), item: try string("item"))
-        case "find_missing_files":
-            guard let files = o["find_missing_files"] as? [String],
+        case "find_missing_files", "drop_folder":
+            guard let files = o[kind] as? [String],
                 files.allSatisfy({ !$0.isEmpty && !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") })
-            else { throw Failure("\"find_missing_files\" must be an array of paths inside the folder") }
+            else { throw Failure("\"\(kind)\" must be an array of paths inside the folder") }
             let folder = o["folder"] == nil ? "found" : try string("folder")
             guard !folder.contains("/"), folder != "..", folder != "." else {
                 throw Failure("\"folder\" must be one folder name")
             }
+            if kind == "drop_folder" { return .dropFolder(files, folder: folder, before: try string("before")) }
             return .findMissingFiles(files, folder: folder)
         case "focus":
             let which = try string("focus")
@@ -1797,15 +1804,7 @@ final class ScenarioRunner {
             note("choose \(id): \(title)")
         case .findMissingFiles(let files, let name):
             guard wc.canFindMissingFiles else { throw Failure("the menu item is off: no cue is missing its file") }
-            let dir = try XCTUnwrap(engine).folder.appendingPathComponent("scenario-\(UUID().uuidString)")
-                .appendingPathComponent(name)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            for f in files {
-                let url = dir.appendingPathComponent(f)
-                try FileManager.default.createDirectory(
-                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try writeWAV(url, seconds: 1)
-            }
+            let dir = try folder(name, holding: files)
             let tool = wc.missingFiles
             // Never on screen: its question is drawn over it in shots.
             tool.presentSheet = { _ in }
@@ -1814,6 +1813,20 @@ final class ScenarioRunner {
             await tool.chooseFolderAndSearch()
             focused = tool.window
             note("find_missing_files in \(name): \(tool.rows.count) row(s); \(tool.summaryLabel.stringValue)")
+        case .dropFolder(let files, let name, let before):
+            let (list, next) = (wc.cueList, try cue(before))
+            let info = ToolbarDrag(files: [try folder(name, holding: files)])
+            let parent = list.outlineView.parent(forItem: next)
+            let index = list.outlineView.childIndex(forItem: next)
+            let shown = list.outlineView(
+                list.outlineView, validateDrop: info, proposedItem: parent, proposedChildIndex: index)
+            guard shown != [], list.outlineView(list.outlineView, acceptDrop: info, item: parent, childIndex: index)
+            else { throw Failure("the list refused the folder") }
+            // It is read on another thread, and its files' lengths come as device time moves.
+            await assertEventually("the folder is read") { self.wc.editor.dropReader.reading == 0 }
+            for _ in 0..<5 { try await rig.advance(0.1) }
+            await catchUp()
+            note("drop_folder \(name) before \(before): order \(describe(list.roots))")
         case .shot(let name, let displays, let monitor):
             // The settings window reads devices and resolutions again on an output's change only
             // while it is visible, and the runner draws it offscreen: it reads them here, as a
@@ -1914,6 +1927,25 @@ final class ScenarioRunner {
                     + "fractions may go past the header cell but must stay inside the table's header")
         }
         return p
+    }
+
+    /// A folder named `name` outside the show, holding a test tone at each `.wav` path and a few words at the
+    /// others.
+    private func folder(_ name: String, holding files: [String]) throws -> URL {
+        let dir = try XCTUnwrap(engine).folder.appendingPathComponent("scenario-\(UUID().uuidString)")
+            .appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in files {
+            let url = dir.appendingPathComponent(f)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if f.hasSuffix(".wav") {
+                try writeWAV(url, seconds: 1)
+            } else {
+                try Data("no sound".utf8).write(to: url)
+            }
+        }
+        return dir
     }
 
     /// A drag of cue `what`'s row onto cue `onto`'s row, ending over `at` of the target row. AppKit's
@@ -2626,6 +2658,7 @@ final class ScenarioRunner {
         case .inside(let id, let of): return "inside \(id) of \(of)"
         case .setMedia(let cue, let file): return "set_media \(cue) \(file)"
         case .choose(let id, let item): return "choose \(id) \(item)"
+        case .dropFolder(let files, _, let before): return "drop_folder \(files.count) file(s) before \(before)"
         case .findMissingFiles(let files, _): return "find_missing_files \(files.count) file(s)"
         case .receive(let text): return "receive \(text.prefix(60))"
         case .findState(let state): return "find_state \(state.rawValue)"
