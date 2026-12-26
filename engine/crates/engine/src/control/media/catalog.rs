@@ -1565,6 +1565,12 @@ impl MediaCatalog {
     /// from now on. Not left to the drop, which another thread does when it gets to it: a show
     /// opened meanwhile would find the budget taken and stream for good. Whatever comes after
     /// finds nothing left to give back.
+    ///
+    /// Until that drop the samples are still in memory beside those another show may load by now: up
+    /// to twice the budget, for as long as the document worker takes to come to it. Shows opened and
+    /// closed one after the other do not pile up, as the same worker reads the one and drops the
+    /// other. That is the lesser harm: a show refused the budget here would stream for good. A preload
+    /// still under way stays within what was set aside for it, and its answer finds no show.
     pub fn leave_budget(&mut self) {
         let all = self.reserved;
         give_back(&mut self.reserved, &self.pool.preloads, all);
