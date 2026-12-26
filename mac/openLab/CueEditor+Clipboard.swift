@@ -171,7 +171,10 @@ extension CueEditor {
             return []
         }
         let busy = isOperatorBusy()
-        if !busy, cueList?.selectedIDs() == selected { selectAnswered(in: list) { ids } }
+        // Where the playhead stood nowhere it went to the first new cue, and the list has followed it: no choice.
+        let now = cueList?.selectedIDs() ?? []
+        let followed = !now.isEmpty && Set(ids).isSuperset(of: now)
+        if !busy, followed || now == selected { selectAnswered(in: list) { ids } }
         // Say what a mixed drop left out, so the operator does not think a file was lost.
         let tells = told || (busy && read.folders)
         if let said = Self.dropNotice(read, made: ids.count, skipped: skipped, told: tells) { say(said) }
