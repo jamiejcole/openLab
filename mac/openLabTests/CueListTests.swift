@@ -5945,6 +5945,47 @@ final class PlayheadFlowTests: XCTestCase {
         try await assertAllOn(cue2)
     }
 
+    /// A cue of a Timeline group set to follow, with the inspector's pop-up: its row and the group's are marked
+    /// broken, the tooltip and Warnings say why, and Space plays both with nothing refused. Set back, the marks go.
+    func testAFollowInATimelineGroupIsMarkedAndTheGroupPlays() async throws {
+        try await groupWorkspace([])
+        func choose(continue mode: String) async throws {
+            click(child1)
+            await assertEventually("shown") {
+                self.wc.inspector.nameField.isEnabled && self.wc.cueList.selectedIDs() == [self.child1]
+            }
+            let popup = wc.inspector.continuePopup
+            popup.selectItem(at: try XCTUnwrap(InspectorViewController.continueModes.firstIndex(of: mode)))
+            XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+        }
+        func broken(_ id: ModelID) -> Bool { status(id, 1) == loc("cue.state.broken") }
+        func why() -> [String] { WarningRows.make(store: store).map(\.detail) }
+        let words = loc("problem.continue_in_timeline")
+        XCTAssertFalse(broken(child1) || broken(group))
+
+        try await choose(continue: "auto_follow")
+        await assertEventually("both are marked") { broken(child1) && broken(group) }
+        XCTAssertFalse(broken(child2))
+        let col = wc.cueList.outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier("status"))
+        let row = wc.cueList.outlineView.row(forItem: wc.cueList.node(child1))
+        let cell = wc.cueList.outlineView.view(atColumn: col, row: row, makeIfNecessary: true) as? CueCell
+        XCTAssertTrue(try XCTUnwrap(cell?.images[1].toolTip).contains(words), "the tooltip says why")
+        XCTAssertTrue(why().contains { $0.contains(words) }, "Warnings says why")
+        XCTAssertNil(
+            AppController.cannotStart(group, in: store, disarmed: "openCue.disarmed", broken: "openCue.broken"))
+
+        click(group)
+        try await assertAllOn(group)
+        try await space()
+        await assertEventually("they play") { [group, child1, child2].allSatisfy { running($0) } }
+        XCTAssertTrue(store.runtimeWarnings.isEmpty, "nothing was refused")
+
+        try await choose(continue: "do_not_continue")
+        await assertEventually("no reason is left") { !why().contains { $0.contains(words) } }
+        try await play(2)
+        await assertEventually("no mark is left") { status(child1, 1) == nil && status(group, 1) == nil }
+    }
+
     /// Playlist (p. 138): 1.1 runs, then 1.2 once it ends; cue 2 stands by.
     func testPlaylistSpaceRunsTheChildrenOneAfterTheOtherAndStandsByCue2() async throws {
         try await groupWorkspace(["playlist"])
