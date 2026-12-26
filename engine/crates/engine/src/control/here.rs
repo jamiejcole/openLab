@@ -8,14 +8,15 @@ use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 use openlab_core::protocol::{ClientMessage, ErrorCode, RequestId, TransportAction, WireCueState};
-use openlab_core::{CueId, CueListId, CueState, OscAccess, WorkspaceId};
+use openlab_core::{CueId, CueListId, CueProperty, CueState, OscAccess, WorkspaceId};
 use serde_json::{Value, json};
 
 use super::hush::stops_of_cues;
 use super::inbox::reply;
 use super::{DocCx, ReplyTx, fail, ok};
 use crate::osc::{
-    CueField, Here, MATCH_BUDGET, OscInput, OscShow, Parsed, STATUS_ERROR, Target, resolve, writes,
+    CueField, Here, MATCH_BUDGET, OscInput, OscShow, Parsed, STATUS_ERROR, Setting, Target,
+    resolve, writes,
 };
 
 /// The show as it is, as far as a [`Here`] asks.
@@ -90,6 +91,14 @@ impl OscShow for Standing<'_, '_> {
         writes::new_target(self.0.doc.model.ws(), id, field, text)
     }
 
+    fn worked_out(&self, id: CueId, field: CueField, to: Setting) -> Option<CueProperty> {
+        writes::worked_out(self.0.doc.model.ws(), id, field, to)
+    }
+
+    fn has_folder(&self) -> bool {
+        self.0.doc.show_path.is_some()
+    }
+
     fn writable(&self, id: CueId, field: CueField) -> bool {
         writes::writable(self.0.doc.model.ws(), id, field)
     }
@@ -130,7 +139,7 @@ impl DocCx<'_> {
         let resolved = resolve(&show, &parsed, &args, &mut { MATCH_BUDGET });
         let name = show.workspace_name().into_owned();
         if resolved.replies.iter().any(|r| r.status == STATUS_ERROR) {
-            let text = "no cue is at the playhead, or it does not take this";
+            let text = "there is no such cue (or none at the playhead), or it does not take this";
             return fail(to, id, ErrorCode::NotFound, text);
         }
         // One cue, or one list: at most one thing to do.

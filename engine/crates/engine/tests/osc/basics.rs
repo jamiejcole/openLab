@@ -18,19 +18,19 @@ use std::time::Duration;
 use openlab_core::protocol::{ClientMessage, Request, RequestId, TransportAction};
 use openlab_core::{
     Command, CueId, CueListId, CueProperty, MAX_TIME, NumberAssignment, OSC_DICTIONARY_SHAPES,
-    OSC_DICTIONARY_WORDS, OscAccess, OscControlAction, OscControls, OscPasscode, OscRight,
-    OscRights, WorkspaceId,
+    OSC_DICTIONARY_WORDS, OscAccess, OscAddressProblem, OscControlAction, OscControls, OscPasscode,
+    OscRight, OscRights, WorkspaceId,
 };
 use openlab_engine::osc::{
     Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, GLOBAL_MAX_FAILURES,
     GLOBAL_WINDOW, HIDDEN_PASSCODE, HeavyQueries, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH,
-    MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS,
-    MAX_MATCHES, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_PEERS, MAX_QUERIES_WAITING,
-    MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT, MAX_RECEIVED_LISTED_PER_CALL,
-    MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES,
-    Osc, OscInput, OscShow, Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder,
-    SlipEvent, Target, UDP_IDLE, WORDS, decode_packet, encode_message, parse_address,
-    reply_message, slip_encode, upper,
+    MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES, MAX_KEYS_BYTES, MAX_KNOWN_IPS,
+    MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_PEERS,
+    MAX_QUERIES_WAITING, MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT,
+    MAX_RECEIVED_LISTED_PER_CALL, MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL,
+    MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow, Outcome, Peer, Reply,
+    SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE, WORDS, decode_packet,
+    encode_message, parse_address, reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -5512,6 +5512,213 @@ fn the_custom_address_rules_know_every_dictionary_address() {
     for word in WORDS.iter().map(|(word, _)| format!("/{word}")) {
         assert!(openlab_core::osc_address_problem(&word).is_some(), "{word}");
     }
+}
+
+/// Several values in one request: the words it names that the cue has, each once, whatever else it names.
+/// A read for the rights; a text that is no list of words is refused without a word looked up.
+#[test]
+fn values_for_keys_answers_for_each_word_the_cue_has() {
+    let mut show = Show::open();
+    show.access.no_passcode = OscRights {
+        view: true,
+        edit: false,
+        control: false,
+    };
+    let mut osc = quiet_osc();
+    let mut ask = |addr: &str, args: Vec<OscType>| {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty());
+        out.replies.iter().map(reply_json).collect::<Vec<_>>()
+    };
+    let keys = r#"["name","armed","loadTime","name","isBroken","valuesForKeys"]"#;
+    let reply = ask("/cue/1/valuesForKeys", vec![s(keys)]).remove(0);
+    assert_eq!(reply["status"], json!("ok"));
+    assert_eq!(reply["data"], json!({"name": "Opening", "armed": true}));
+    assert!(
+        reply["address"]
+            .as_str()
+            .unwrap()
+            .ends_with("/cue/1/valuesForKeys")
+    );
+    // Each cue a pattern reaches answers for itself.
+    let all = ask("/cue/*/valuesForKeys", vec![s(r#"["uniqueID"]"#)]);
+    assert!(all.len() > 1 && all.iter().all(|r| r["data"]["uniqueID"].is_string()));
+    // A list named by its number.
+    let list = ask("/cue/Second/valuesForKeys", vec![s(r#"["name","armed"]"#)]).remove(0);
+    assert_eq!(list["data"], json!({"name": "Second"}));
+    let long = format!("[\"{}\"]", "x".repeat(MAX_KEYS_BYTES));
+    for bad in [
+        vec![],
+        vec![s("name")],
+        vec![s(r#"{"name":1}"#)],
+        vec![s("[1]")],
+        vec![s(&"[".repeat(5000))],
+        vec![s(&long)],
+        vec![OscType::Int(1)],
+        vec![s("[]"), s("[]")],
+    ] {
+        assert_eq!(
+            ask("/cue/1/valuesForKeys", bad)[0]["status"],
+            json!("error")
+        );
+    }
+}
+
+/// What reads much is answered only when no input waits, and then with the words it was asked for.
+#[test]
+fn a_waiting_values_for_keys_keeps_what_it_asked() {
+    let show = Show::open();
+    let docs = [DocShow {
+        doc: SINGLE_DOC,
+        show: &show,
+    }];
+    let mut osc = quiet_osc();
+    osc.set_heavy_queries(HeavyQueries::Waiting);
+    let ask = msg("/cue/1/valuesForKeys", vec![s(r#"["name"]"#)]);
+    assert!(send(&mut osc, &show, udp(), T0, &ask).replies.is_empty());
+    let (_, replies) = osc.answer_query(T0, &docs).unwrap();
+    assert_eq!(reply_json(&replies[0])["data"], json!({"name": "Opening"}));
+    // One too long to keep is refused at once.
+    let long = msg(
+        "/cue/1/valuesForKeys",
+        vec![s(&"x".repeat(MAX_KEYS_BYTES + 1))],
+    );
+    let refused = send(&mut osc, &show, udp(), T0, &long);
+    assert_eq!(reply_json(&refused.replies[0])["status"], json!("error"));
+    assert!(osc.answer_query(T0, &docs).is_none());
+}
+
+/// A pattern whose cues hold much stops where the answers would only be thrown away.
+#[test]
+fn a_patterns_answers_stop_at_what_one_call_sends() {
+    let mut show = Show::open();
+    let big = json!(vec!["x".repeat(1000); 1200]);
+    for id in [CUE_1, CUE_7, CHILD, CUE_20] {
+        show.props.insert((id, "children"), big.clone());
+    }
+    let mut osc = quiet_osc();
+    let out = send(&mut osc, &show, udp(), T0, &msg("/cue/*/children", vec![]));
+    // The second of the big ones is cue 11: cues 7 and 20 after it are not written out.
+    assert_eq!(out.replies.len(), 5);
+    assert_eq!(osc.stats().matches_capped, 1);
+}
+
+/// Words no cue answers to are looked up for every cue a pattern reaches, so they count too: a View
+/// peer's long list of them must not hold up the GO behind it.
+#[test]
+fn words_nobody_knows_count_against_what_one_read_asks_for() {
+    let numbers = (0..1000).map(|n| n.to_string()).collect();
+    let show = Numbered(numbers, OscAccess::default());
+    let mut osc = quiet_osc();
+    let words = json!(vec![""; (MAX_KEYS_BYTES - 1) / 3]).to_string();
+    assert!(words.len() <= MAX_KEYS_BYTES);
+    let ask = msg("/cue/*/valuesForKeys", vec![s(&words)]);
+    let out = osc.handle_datagram(udp(), T0, &bytes(&ask), &show);
+    // 2,730 words a cue, and what one read asks for ends at 16,384.
+    assert_eq!(out.replies.len(), 7);
+    assert_eq!(osc.stats().matches_capped, 1);
+}
+
+/// A change refused for its value is counted for the show log; a read that finds nothing is not.
+#[test]
+fn a_refused_change_is_counted_and_a_failed_read_is_not() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    send(&mut osc, &show, udp(), T0, &msg("/cue/1/isWarning", vec![]));
+    send(&mut osc, &show, udp(), T0, &msg("/cue/1/fps", vec![]));
+    assert_eq!(osc.stats().writes_refused, 0);
+    let nan = msg("/cue/1/preWait", vec![OscType::Float(f32::NAN)]);
+    let out = send(&mut osc, &show, udp(), T0, &nan);
+    assert!(out.inputs.is_empty());
+    assert_eq!(osc.stats().writes_refused, 1);
+    // A text longer than a Text cue holds, which only fits a TCP frame.
+    let long = s(&"x".repeat(openlab_core::MAX_TEXT_CUE_BYTES + 1));
+    let out = send(&mut osc, &show, udp(), T0, &msg("/cue/1/text", vec![long]));
+    assert!(out.inputs.is_empty());
+    assert_eq!(osc.stats().writes_refused, 2);
+    // What is read only refuses a value too.
+    send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg("/cue/1/type", vec![s("Audio")]),
+    );
+    assert_eq!(osc.stats().writes_refused, 3);
+}
+
+/// A change of a level needs Edit and a read of one View, whether the level is in the address or the arguments.
+/// Each cue a pattern reaches answers for the level asked.
+#[test]
+fn a_level_is_read_with_view_and_set_with_edit_however_it_is_named() {
+    let mut show = Show::open();
+    show.access.no_passcode = OscRights {
+        view: true,
+        edit: false,
+        control: false,
+    };
+    show.props.insert((CUE_1, "level"), json!(-6.0));
+    show.props.insert((CUE_7, "level"), json!(-7.0));
+    let mut osc = quiet_osc();
+    let (row, column) = (OscType::Int(0), OscType::Int(1));
+    for (addr, args) in [
+        ("/cue/1/level/0/1", vec![]),
+        ("/cue/1/level", vec![row.clone(), column.clone()]),
+    ] {
+        let read = send(&mut osc, &show, udp(), T0, &msg(addr, args.clone()));
+        assert_eq!(reply_json(&read.replies[0])["data"], json!(-6.0), "{addr}");
+        let args = [args, vec![OscType::Float(-1.0)]].concat();
+        assert!(was_denied(&send(
+            &mut osc,
+            &show,
+            udp(),
+            T0,
+            &msg(addr, args)
+        )));
+    }
+    let all = send(&mut osc, &show, udp(), T0, &msg("/cue/*/level/0/1", vec![]));
+    let addresses: Vec<_> = all
+        .replies
+        .iter()
+        .map(|r| reply_json(r)["address"].clone())
+        .collect();
+    assert!(addresses.len() > 1);
+    assert!(
+        addresses
+            .iter()
+            .all(|a| a.as_str().unwrap().ends_with("/level/0/1"))
+    );
+    // No number of a row or column, so no address openLab has.
+    for addr in [
+        "/cue/1/level/x/0",
+        "/cue/1/level/0/256",
+        "/cue/1/level/+1/0",
+        "/cue/1/level/0",
+        "/cue/1/level//0",
+    ] {
+        let parsed = parse_address(addr).map(|p| p.address);
+        assert!(!matches!(parsed, Some(Address::Cue { .. })), "{addr}");
+    }
+}
+
+/// A word with words after it is the dictionary's all the way down, so no custom address hides behind it.
+#[test]
+fn no_custom_address_goes_on_from_a_cue_word_of_several_parts() {
+    for verb in CUE_VERBS
+        .iter()
+        .map(|v| v.name())
+        .filter(|n| n.contains('/'))
+    {
+        for address in [format!("/cue/1/{verb}"), format!("/cue_id/x/{verb}")] {
+            let problem = openlab_core::osc_address_problem(&address);
+            assert_eq!(problem, Some(OscAddressProblem::Dictionary), "{address}");
+        }
+        assert!(
+            parse_address(&format!("/workspace/x/cue/*/{verb}"))
+                .is_some_and(|p| { matches!(p.address, Address::Cue { .. }) })
+        );
+    }
+    assert_eq!(openlab_core::osc_address_problem("/cue/1/x/y"), None);
 }
 
 /// What acts on a playhead or the active list goes on as it was asked, for the control loop to work out;

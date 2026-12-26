@@ -32,7 +32,7 @@ use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 
 use super::hub::{Tap, TapSlot};
-use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
+use super::osc_mirror::{Applied, Followed, LatestProgress, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
 use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
 use crate::control::hush::stops_all;
@@ -422,7 +422,9 @@ pub fn start(
     let (tap_tx, tap_rx) = mpsc::channel(TAP_QUEUE);
     let lagged = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(Notify::new());
+    let progress = Arc::new(LatestProgress::default());
     let tap = Tap {
+        progress: progress.clone(),
         tx: tap_tx,
         lagged: lagged.clone(),
         wake: wake.clone(),
@@ -495,6 +497,7 @@ pub fn start(
         lagged: false,
         held_input: VecDeque::new(),
         held_input_bytes: 0,
+        progress,
         cut: HashSet::new(),
         closing: HashSet::new(),
         held_tap: VecDeque::new(),
@@ -1173,6 +1176,7 @@ struct Problems {
     capped: u64,
     overload: u64,
     queries: u64,
+    writes: u64,
     unlogged: u64,
 }
 
@@ -1186,6 +1190,7 @@ impl Problems {
             capped: s.osc.matches_capped + s.osc.inputs_capped,
             overload: s.udp_dropped + s.inputs_dropped + s.send_failed,
             queries: s.osc.queries_refused,
+            writes: s.osc.writes_refused,
             unlogged: s.received_not_logged,
         }
     }
@@ -1213,6 +1218,10 @@ impl Problems {
             (
                 self.queries.saturating_sub(before.queries),
                 "queries refused (too many at once)",
+            ),
+            (
+                self.writes.saturating_sub(before.writes),
+                "changes to a cue refused (a wrong value, or a cue that does not take it)",
             ),
             (
                 self.unlogged.saturating_sub(before.unlogged),
@@ -1431,6 +1440,8 @@ struct Actor {
     docs: Vec<DocCopy>,
     /// The first list of open docs has been heard.
     listed: bool,
+    /// How far the cues of each doc are.
+    progress: Arc<LatestProgress>,
     shared: Arc<Shared>,
     config: Arc<OscConfig>,
     inbox: Sender<Inbox>,
@@ -1820,6 +1831,11 @@ impl Actor {
         if let Some(old) = &copy.mirror {
             new.inherit(old);
         }
+        new.follow(Followed {
+            doc,
+            progress: self.progress.clone(),
+            overrides_off: self.config.overrides_off.clone(),
+        });
         let (updates, reset, end) = match &copy.mirror {
             Some(old) => (
                 old.updates_to(&new),
@@ -2817,7 +2833,9 @@ impl Actor {
         let id = self.next_id();
         let may_fail = match &input {
             OscInput::Transport(action) => called_off(action, false) == Some(CalledOff::Refused),
-            input => matches!(input, OscInput::Here(_)),
+            // An edit too: only the engine knows some of what is wrong with one (an end before the start, a
+            // number in use).
+            input => matches!(input, OscInput::Here(_) | OscInput::Command(_)),
         };
         let stops = matches!(&input, OscInput::Transport(action) if stops_all(action));
         let judged = stops.then(|| self.judged(peer, doc)).flatten();
