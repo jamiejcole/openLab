@@ -2880,6 +2880,7 @@ fn stop_behind_edits_budget(gates: &mut Gates) {
                 let reply = reply.clone();
                 let stop = Inbox::Osc {
                     judged: None,
+                    input: openlab_engine::osc::OverrideSwitch::NetworkExternalInput,
                     doc,
                     message,
                     reply,

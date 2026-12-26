@@ -709,6 +709,15 @@ impl Screen {
         false
     }
 
+    /// The override switches are grey until the engine has said how they are.
+    pub fn overrides_known(&mut self) {
+        self.until("the engine's first status", |s| {
+            s.advance(0.3);
+            s.store().status.is_some()
+        });
+        self.settle();
+    }
+
     /// An app-scope request, and its answer.
     pub fn request(&mut self, request: Request) -> Answer {
         let call = self.h.state_mut().client.app_request(request);

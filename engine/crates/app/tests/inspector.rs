@@ -6935,6 +6935,71 @@ fn x5_a_consoles_target_shows_in_the_cell() {
     assert_eq!(target_cell(&s, 1), strings::NO_TARGET);
 }
 
+/// Input from this computer is off: a remote's GO here does nothing and is answered so. It turns input on
+/// itself: the footer's red words go at once, and its GO plays.
+#[test]
+fn a_remote_can_turn_input_on_again() {
+    use std::io::{Read as _, Write as _};
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    let port = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+    });
+    s.edit(Command::SetOscRights {
+        target: openlab_core::OscRightsTarget::NoPasscode,
+        rights: openlab_core::OscRights::ALL,
+    });
+    let mut console = None;
+    s.until("the show listens", |_| {
+        console = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+        console.is_some()
+    });
+    let mut console = console.unwrap();
+    let limit = std::time::Duration::from_secs(20);
+    console.set_read_timeout(Some(limit)).unwrap();
+    let packet = |address: &str| [&[0xC0], &osc(address, None)[..], &[0xC0]].concat();
+
+    s.request(openlab_core::protocol::Request::SetNetworkInputOverrides {
+        external_disabled: false,
+        local_disabled: true,
+    })
+    .unwrap();
+    s.until("the footer says so", |s| {
+        s.advance(0.3);
+        s.shows(strings::LOCAL_INPUT_OFF)
+    });
+    console.write_all(&packet("/go")).unwrap();
+    let (mut answer, mut byte) = (Vec::new(), [0]);
+    while answer.len() < 2 || answer.last() != Some(&0xC0) {
+        console.read_exact(&mut byte).expect("an answer");
+        answer.push(byte[0]);
+    }
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    assert!(answer.contains(r#""status":"error""#), "{answer}");
+    s.settle();
+    assert!(!s.store().is_playing());
+
+    console
+        .write_all(&packet("/overrides/toggleNetworkLocalInput"))
+        .unwrap();
+    s.until("the words go", |s| {
+        s.advance(0.05);
+        !s.shows(strings::LOCAL_INPUT_OFF)
+    });
+    assert!(!s.shows(strings::LOCAL_INPUT_OFF_LONG), "nor the mark");
+    console.write_all(&packet("/go")).unwrap();
+    s.until("it plays", |s| s.store().is_playing());
+}
+
 /// A workspace of QLab whose Start, Fade and Target cues name a list and a cart: they arrive so aimed,
 /// and the notes say nothing of it.
 #[test]

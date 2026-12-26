@@ -260,15 +260,31 @@ extension WorkspaceSettingsWindowController {
         let portRow = row(loc("settings.osc.port"), oscPortField, nil)
         let textPortRow = row(loc("settings.osc.textPort"), oscTextPortField, nil)
         let block = NSStackView(views: [
-            oscEnabledCheck, portRow, oscPortStatus, textPortRow, oscTextPortStatus, oscAddressesLabel,
+            oscEnabledCheck, oscInputOffLabels[0], portRow, oscPortStatus, textPortRow, oscTextPortStatus,
+            oscAddressesLabel,
         ])
+        oscInputOffLabels[0].setAX("settings-osc-input-off")
+        oscInputOffLabels[0].preferredMaxLayoutWidth = 420
         block.orientation = .vertical
         block.alignment = .leading
         block.spacing = 6
         return block
     }
 
+    /// Says on both OSC pages that input is off, with what that means for Capture beside the addresses.
+    func renderOscInputOff() {
+        let off = model.oscInputOff
+        let texts = [off.sentence, off.hearsNothing ? loc("inputOff.captureNothing") : off.sentence]
+        for (label, text) in zip(oscInputOffLabels, texts) {
+            label.font = .systemFont(ofSize: 12, weight: .semibold)
+            label.textColor = .systemRed
+            label.stringValue = text ?? ""
+            label.isHidden = text == nil
+        }
+    }
+
     func renderOscAccess() {
+        renderOscInputOff()
         let on = model.isOn(.oscEnabled)
         drawBox(oscEnabledCheck, on)
         oscEnabledCheck.isEnabled = on != nil

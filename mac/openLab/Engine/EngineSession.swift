@@ -487,6 +487,14 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         await appClient.send { .request(id: $0, .setTimecodeInputOverride(disabled: disabled)) }
     }
 
+    /// Engine-wide: OSC and plain text from other devices (`external`) or from this Mac (`local`) held back.
+    func setNetworkInputOverrides(externalDisabled: Bool, localDisabled: Bool) async -> Result<OkBody, EngineError> {
+        await appClient.send {
+            .request(
+                id: $0, .setNetworkInputOverrides(externalDisabled: externalDisabled, localDisabled: localDisabled))
+        }
+    }
+
     /// App-scope cue hotkey: the engine matches it in every open workspace. Sent in the order pressed;
     /// `now`: before this returns, with all that waits only for its turn.
     func hotkey(

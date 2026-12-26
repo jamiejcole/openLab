@@ -780,6 +780,13 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 from: 0,
             },
         ),
+        (
+            "set_network_input_overrides",
+            Request::SetNetworkInputOverrides {
+                external_disabled: true,
+                local_disabled: false,
+            },
+        ),
     ]
 }
 
@@ -3917,7 +3924,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 31);
-    assert_eq!(all_requests().len(), 77);
+    assert_eq!(all_requests().len(), 78);
 }
 
 #[test]
@@ -6169,6 +6176,8 @@ fn status_sample() -> SystemStatus {
         network_output_disabled: false,
         timecode_output_disabled: false,
         timecode_input_disabled: false,
+        network_external_input_disabled: true,
+        network_local_input_disabled: false,
     }
 }
 
@@ -7650,6 +7659,12 @@ fn arb_request() -> impl Strategy<Value = Request> {
         Just(Request::ListInputDevices),
         any::<bool>().prop_map(|on| Request::SetMidiCapture { on }),
         any::<bool>().prop_map(|disabled| Request::SetTimecodeInputOverride { disabled }),
+        any::<[bool; 2]>().prop_map(|[external_disabled, local_disabled]| {
+            Request::SetNetworkInputOverrides {
+                external_disabled,
+                local_disabled,
+            }
+        }),
         any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
             midi: Default::default(),
             network_disabled,

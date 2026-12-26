@@ -587,6 +587,15 @@ pub enum Request {
     SetTimecodeInputOverride {
         disabled: bool,
     },
+    /// The network input overrides (QLab's Override Controls), for the whole engine: while one is
+    /// `disabled`, OSC and plain text from that kind of sender act on nothing but a stop of
+    /// everything and the overrides themselves. `external` is every other device, `local` this
+    /// computer (loopback or an address of its own). Never the app's link nor a guest. Not saved,
+    /// gone when the engine restarts. The `status` message reports them. Answers `ok`. App-scope.
+    SetNetworkInputOverrides {
+        external_disabled: bool,
+        local_disabled: bool,
+    },
     /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
     /// `midi_devices`. App-scope.
     ListMidiDevices,

@@ -861,6 +861,62 @@ fn a_disk_that_does_not_answer_holds_up_one_guests_edits_and_nothing_else() {
     assert_eq!(r.cue(1).kind.media().unwrap().as_str(), "old.wav");
 }
 
+/// Network input off is OSC's alone: a guest and the show computer's operator press GO and panic as
+/// ever. The guest is told that input is off, and cannot switch it.
+#[test]
+fn guests_and_the_app_work_with_input_off() {
+    let clock = openlab_engine::control::ManualClock::new(1_700_000_000_000);
+    let status = |c: &mut ControlConfig| {
+        c.clock = clock.clock();
+        c.status = Some(openlab_engine::diag::StatusConfig::default());
+    };
+    let mut r = rig_with(vec![long(1), long(2)], |guests| guests, status);
+    let mut g = r.join(1, CONTROL);
+    let off = |disabled| Request::SetNetworkInputOverrides {
+        external_disabled: disabled,
+        local_disabled: disabled,
+    };
+    let told = |r: &mut Rig, g: &Guest| {
+        clock.advance(300);
+        r.s.tick();
+        (r.s.take_outbound_tagged().iter())
+            .filter_map(|out| g.feed.broadcast(out))
+            .filter_map(|m| match m {
+                ServerMessage::Status { status } => Some((
+                    status.network_external_input_disabled,
+                    status.network_local_input_disabled,
+                )),
+                _ => None,
+            })
+            .next_back()
+    };
+    r.host(off(true));
+    assert_eq!(told(&mut r, &g), Some((true, true)));
+    let go = || TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    };
+    assert_eq!(r.transport(&mut g, go()), Ok(()));
+    assert!(r.active(1) && !r.active(2), "the guest's GO");
+    let id = r.s.request_id();
+    let action = go();
+    let replies = r.s.send(ClientMessage::Transport { id, action });
+    assert!(matches!(outcome(replies.last()), Outcome::Ok(_)));
+    assert!(r.active(2), "the operator's GO");
+    // The second cuts what the first fades.
+    assert_eq!(r.transport(&mut g, TransportAction::Panic), Ok(()));
+    let id = r.s.request_id();
+    let action = TransportAction::Panic;
+    r.s.send(ClientMessage::Transport { id, action });
+    r.s.tick();
+    assert!(!r.active(1) && !r.active(2));
+    let id = g.id();
+    let request = off(false);
+    let answer = r.answer(&mut g, ClientMessage::Request { id, request });
+    assert_eq!(answer, Err(ErrorCode::HostOnly));
+    assert_eq!(r.s.control().network_input_disabled(), (true, true));
+}
+
 /// What a guest may do is read when its message is acted on: a message already waiting when
 /// Show Mode comes on, or a right goes, is refused.
 #[test]
@@ -1036,6 +1092,7 @@ fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
         })
         .unwrap();
     let osc = |n: u128| Inbox::Osc {
+        input: openlab_engine::osc::OverrideSwitch::NetworkExternalInput,
         judged: None,
         doc,
         message: ClientMessage::Transport {
@@ -1250,6 +1307,10 @@ fn a_guest_edits_a_lists_settings_and_neither_templates_nor_the_timecode_switch(
     let name = || "Tour".to_owned();
     for request in [
         Request::SetTimecodeInputOverride { disabled: true },
+        Request::SetNetworkInputOverrides {
+            external_disabled: true,
+            local_disabled: true,
+        },
         Request::ListTemplates,
         Request::SaveTemplate {
             name: name(),
@@ -1268,6 +1329,7 @@ fn a_guest_edits_a_lists_settings_and_neither_templates_nor_the_timecode_switch(
         assert_eq!(answer, Err(ErrorCode::HostOnly));
     }
     assert!(!r.s.control().timecode_input_disabled());
+    assert_eq!(r.s.control().network_input_disabled(), (false, false));
     assert!(!r.env.dirs.templates_dir().exists());
 }
 

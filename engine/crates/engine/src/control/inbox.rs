@@ -98,6 +98,8 @@ pub enum Inbox {
     Osc {
         doc: super::DocId,
         message: ClientMessage,
+        /// The input switch its sender comes under.
+        input: crate::osc::OverrideSwitch,
         /// For a stop of everything: refused where its sender may not stop the show any more.
         judged: Option<Box<OscJudged>>,
         reply: ReplyTx,
@@ -108,6 +110,8 @@ pub enum Inbox {
         doc: super::DocId,
         id: openlab_core::protocol::RequestId,
         here: Box<crate::osc::Here>,
+        /// The input switch its sender comes under.
+        input: crate::osc::OverrideSwitch,
         /// Who sent it, for the show log.
         source: String,
         reply: ReplyTx,

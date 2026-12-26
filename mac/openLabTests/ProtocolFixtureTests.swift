@@ -103,6 +103,22 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(disabled)
     }
 
+    func testTheNetworkInputOverridesDecodeFromTheirFixtures() throws {
+        let text = try Fixtures.text("client", "request_set_network_input_overrides")
+        guard
+            case .request(_, .setNetworkInputOverrides(let external, let local)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(text.utf8))
+        else { return XCTFail("set_network_input_overrides") }
+        XCTAssertTrue(external)
+        XCTAssertFalse(local)
+        guard
+            case .status(let status) = try JSONDecoder().decode(
+                ServerMessage.self, from: Data(try Fixtures.text("server", "status").utf8))
+        else { return XCTFail("status") }
+        XCTAssertTrue(status.networkExternalInputDisabled)
+        XCTAssertFalse(status.networkLocalInputDisabled, "absent means on")
+    }
+
     func testOutputDeviceAndPatchMappingMessagesDecodeFromTheirFixtures() throws {
         guard
             case .request(_, .setOutputDevice(let device)) = try JSONDecoder().decode(

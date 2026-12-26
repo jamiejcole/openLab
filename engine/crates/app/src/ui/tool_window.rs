@@ -120,7 +120,7 @@ impl Tool {
             // The macOS window grows from 500 by 330 until its General form fits.
             Self::Preferences => Spec::sized(509.0, 626.0, 509.0, 626.0),
             Self::MissingFiles | Self::ShowFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
-            Self::Overrides => Spec::fixed(320.0, 240.0),
+            Self::Overrides => Spec::fixed(404.0, 322.0),
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),

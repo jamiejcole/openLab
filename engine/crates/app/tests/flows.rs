@@ -5699,6 +5699,7 @@ fn play_mtc_in_and_see_the_cues_fire() {
 fn the_timecode_input_switch_holds_incoming_timecode_back() {
     let (mut s, [first, ..]) = timecode_list(true);
     s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.overrides_known();
     let off = |s: &Screen| {
         s.store()
             .status
@@ -16639,6 +16640,7 @@ fn a_dead_device_does_not_hold_the_show() {
 
     // The network's output off: both run, the row says so, and nothing is told.
     s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.overrides_known();
     let at = s.at(words::OVERRIDE_NETWORK).center();
     s.click_at(at, NONE);
     s.settle();

@@ -953,6 +953,10 @@ struct SystemStatus: Hashable, Sendable, Decodable {
     let timecodeOutputDisabled: Bool
     /// The timecode input override is on: incoming LTC and MTC act on nothing.
     let timecodeInputDisabled: Bool
+    /// The network input override for other devices is on: OSC and plain text from them are held back.
+    let networkExternalInputDisabled: Bool
+    /// The same for senders on the engine's own computer.
+    let networkLocalInputDisabled: Bool
     /// The MIDI overrides on (all off when absent).
     let midiOverrides: MidiOverrides
     enum CodingKeys: String, CodingKey {
@@ -964,6 +968,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         case networkOutputDisabled = "network_output_disabled"
         case timecodeOutputDisabled = "timecode_output_disabled"
         case timecodeInputDisabled = "timecode_input_disabled"
+        case networkExternalInputDisabled = "network_external_input_disabled"
+        case networkLocalInputDisabled = "network_local_input_disabled"
         case midiOverrides = "midi_overrides"
     }
 
@@ -980,6 +986,9 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         networkOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
         timecodeOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeOutputDisabled) ?? false
         timecodeInputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeInputDisabled) ?? false
+        networkExternalInputDisabled =
+            try c.decodeIfPresent(Bool.self, forKey: .networkExternalInputDisabled) ?? false
+        networkLocalInputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkLocalInputDisabled) ?? false
         midiOverrides = try c.decodeIfPresent(MidiOverrides.self, forKey: .midiOverrides) ?? MidiOverrides()
     }
 }

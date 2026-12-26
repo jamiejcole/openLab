@@ -336,6 +336,91 @@ final class OutputOverrideTests: XCTestCase {
         XCTAssertEqual(app.overrides.networkSwitch.state, .off)
     }
 
+    /// Flow `input_off_is_seen_everywhere`: both network input switches off, and the footer says so in every open
+    /// workspace, wide and at the least width, in Edit and Show Mode; so do entering Show Mode, the Warnings page
+    /// and the OSC pages, where Capture hears nothing. On again, all of it goes.
+    func testInputOffIsSeenEverywhere() async throws {
+        let first = try await openNetworkShow("Demo")
+        let second = try await openNetworkShow("Second")
+        let both = [first, second]
+        for wc in both {
+            await statusArrives(wc)
+            XCTAssertTrue(wc.footer.inputOffMark.isHidden)
+        }
+        app.showOverrideControls()
+        let settings = first.settingsWindow
+        await settings.model.refresh()
+        settings.show(page: .oscControls)
+        let capture = try XCTUnwrap(settings.oscCaptureButtons[.go])
+        capture.performClick(nil)
+        XCTAssertEqual(settings.oscCaptureAction, .go, "it waits while OSC is heard")
+
+        app.overrides.externalInputSwitch.performClick(nil)
+        let external = loc("inputOff.short.external")
+        await assertEventually("the footers say so") {
+            try? await self.real.advance(seconds: 0.3)
+            return both.allSatisfy { $0.footer.overrideLabel.stringValue == external }
+        }
+        XCTAssertEqual(app.overrides.externalInputSwitch.state, .off)
+        XCTAssertEqual(app.overrides.localInputSwitch.state, .on)
+        await assertEventually { settings.oscInputOffLabels[1].stringValue == loc("inputOff.long.external") }
+        XCTAssertEqual(settings.oscCaptureAction, .go, "this computer is still heard")
+        app.overrides.localInputSwitch.performClick(nil)
+        let words = external + " · " + loc("inputOff.short.local")
+        await assertEventually("both kinds are named") {
+            try? await self.real.advance(seconds: 0.3)
+            return both.allSatisfy { $0.footer.overrideLabel.stringValue == words }
+        }
+        XCTAssertEqual(app.overrides.networkSwitch.state, .on, "the output switch is its own")
+
+        await assertEventually("Capture ends its wait and is off") {
+            settings.oscCaptureAction == nil && !capture.isEnabled
+        }
+        XCTAssertEqual(settings.oscInputOffLabels[1].stringValue, loc("inputOff.captureNothing"))
+        XCTAssertFalse(settings.oscInputOffLabels[1].isHidden)
+        XCTAssertEqual(settings.oscInputOffLabels[0].stringValue, loc("inputOff.long.both"))
+        await assertEventually("the Warnings page lists it") {
+            both.allSatisfy { wc in
+                WarningRows.make(store: wc.store).contains {
+                    "\($0.title) \($0.detail)".contains(loc("warning.notice.network_input_off"))
+                }
+            }
+        }
+
+        let window = try XCTUnwrap(first.window)
+        let footer = first.footer
+        for size in [NSSize(width: 1200, height: 800), window.contentMinSize] {
+            for showMode in [false, true] {
+                window.setContentSize(size)
+                first.setShowMode(showMode)
+                await assertEventually("the mode follows") { first.isShowMode == showMode }
+                window.contentView?.layoutSubtreeIfNeeded()
+                let mark = footer.inputOffMark
+                let context = "\(size) show mode \(showMode)"
+                XCTAssertFalse(mark.isHidden, context)
+                XCTAssertNotNil(mark.image, context)
+                XCTAssertEqual(mark.toolTip, loc("inputOff.long.both"), context)
+                let drawn = mark.convert(mark.bounds, to: footer)
+                XCTAssertGreaterThanOrEqual(drawn.width, mark.intrinsicContentSize.width, context)
+                XCTAssertTrue(footer.bounds.contains(drawn), "\(context): \(drawn)")
+                if showMode {
+                    XCTAssertEqual(footer.noticeLabel.stringValue, loc("inputOff.long.both"), context)
+                }
+                XCTAssertEqual(window.contentView?.bounds.width, size.width, "\(context): the footer never widens it")
+            }
+        }
+        XCTAssertTrue(alerts.log.isEmpty, "nothing asks")
+
+        app.overrides.externalInputSwitch.performClick(nil)
+        app.overrides.localInputSwitch.performClick(nil)
+        await assertEventually("all of it goes") {
+            try? await self.real.advance(seconds: 0.3)
+            return both.allSatisfy { $0.footer.inputOffMark.isHidden && $0.footer.overrideLabel.isHidden }
+        }
+        await assertEventually { settings.oscInputOffLabels.allSatisfy(\.isHidden) }
+        XCTAssertEqual(footer.noticeLabel.stringValue, "", "nor does the line said on entering Show Mode stay")
+    }
+
     /// The engine ends with the app (quit), so a relaunch starts with the switch on.
     func testAfterRelaunchTheSwitchIsOnAgain() async throws {
         let wc = try await openNetworkShow("Demo")

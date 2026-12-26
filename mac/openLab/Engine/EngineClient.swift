@@ -611,7 +611,7 @@ extension ClientMessage {
             case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
-                .setOutputOverrides, .setTimecodeInputOverride,
+                .setOutputOverrides, .setTimecodeInputOverride, .setNetworkInputOverrides,
                 .listMidiDevices, .listInputDevices, .setMidiCapture,
                 .setShowMode, .setLiveFadePreview, .setOscCapture, .setPatchMapping, .storePatchMapping,
                 .setAlwaysAudition, .setAuditionWindows,

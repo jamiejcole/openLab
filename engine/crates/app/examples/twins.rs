@@ -1586,6 +1586,14 @@ impl<'a> Run<'a> {
                     self.skip(step, "the sidebar's lists are not drawn");
                 }
             }
+            "override-external-input" => {
+                self.click_first(words::OVERRIDE_EXTERNAL_INPUT);
+                self.note(format!("click {id}"));
+            }
+            "override-local-input" => {
+                self.click_first(words::OVERRIDE_LOCAL_INPUT);
+                self.note(format!("click {id}"));
+            }
             "mode-switch" => {
                 let name = if x < 0.5 {
                     strings::action(Action::EditMode)
@@ -1861,6 +1869,14 @@ impl<'a> Run<'a> {
                     self.act(Action::TimecodeStatus);
                 }
                 self.focus = "timecode-status".into();
+            }
+            "overrides" => {
+                if !self.s.window().settings.overrides_open {
+                    self.act(Action::Overrides);
+                }
+                // The switches are greyed until the engine has said how they are.
+                self.s.overrides_known();
+                self.focus = "overrides".into();
             }
             "launcher" => {
                 // The app starts again with the recents the scenario names ("Name" or
@@ -2415,6 +2431,7 @@ mod tool_shots {
             "settings" => Which::of(Tool::Settings),
             "preferences" => Which::of(Tool::Preferences),
             "timecode-status" => Which::of(Tool::TimecodeStatus),
+            "overrides" => Which::of(Tool::Overrides),
             "status" => Which::of(Tool::Status),
             "missing" => Which::of(Tool::MissingFiles),
             "about" => Which::of(Tool::About),
@@ -2530,6 +2547,7 @@ mod tool_shots {
             Tool::Status,
             Tool::Preferences,
             Tool::About,
+            Tool::Overrides,
             Tool::TimecodeStatus,
             Tool::TimecodeMonitor,
             Tool::MissingFiles,

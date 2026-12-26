@@ -113,7 +113,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
 | `/cue/{number}/reset`, `/preview` | none | `transport reset` / `preview` |
-| `/overrides/{switch}Enabled`, `/overrides/toggle{Switch}` | none or one flag; toggle none | `OscInput::Override` to control (`Inbox::Override`): one switch, the others left (references/network-cue.md) |
+| `/overrides/{switch}Enabled`, `/overrides/toggle{Switch}` | none or one flag; toggle none | `OscInput::Override` to control (`Inbox::Override`): one switch, the others left (references/network-cue.md); heard with network input off too |
 | `/liveFadePreview`, `/toggleLiveFadePreview` | none or one flag (0/1 or boolean) | `request set_live_fade_preview { on }` (`OscInput::Request`), the menu-item switch, new state from the copy's `document.live_fade_preview`. `/liveFadePreview` alone reads (`data` true/false, View); the toggle alone flips; a flag sets; setting what it is sends nothing; other arguments: `error`. Control to set, in Show Mode too (Q1300). A change sends `/update/workspace/{ws}/liveFadePreview` |
 | `/auditionGo`, `/auditionGo "3"`, `/auditionGo/3` | as `/go`; the number may be a cue list's | `go` / `go_from` with `audition` (PB-09, Q1974). `/go` and every other address play in the show whatever always audition says (Q1774) |
 | `/alwaysAudition`, `/alwaysAudition/toggle` | none reads; a flag or `"toggle"` | `request set_always_audition`, sent whatever the copy says (on and off back to back must end off). Edit to set (QLab's table). `/update/.../alwaysAudition` |
@@ -236,6 +236,7 @@ Only the last message per peer is remembered and a dropped repeat does not renew
 - No `/new`, `/save` or other application/workspace queries.
 
 ## References
+- `references/input-off.md`: read when touching the network input switches, a new address (is it heard with input off?), or what counts as this computer.
 - `references/updates-and-queries.md`: read when touching `/updates`, `/udpReplyPort`, update messages, reply JSON, queries or cue objects.
 - `references/listener-limits.md`: read when touching sockets, the task, TCP/UDP caps, byte budgets, held input, counters, or reviewing OSC for flood, reflection or hang risk.
 - `references/network-cue.md`: read when touching Network cue sending, `control/netout/`, network patches, look-ups or the output override.

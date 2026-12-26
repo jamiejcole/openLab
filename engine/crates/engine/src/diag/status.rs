@@ -41,6 +41,8 @@ pub struct Counters {
     pub timecode_output_disabled: bool,
     pub midi_overrides: openlab_core::MidiOverrides,
     pub timecode_input_disabled: bool,
+    pub network_external_input_disabled: bool,
+    pub network_local_input_disabled: bool,
     pub device: DeviceStatus,
     /// Every open output device, the primary first.
     pub outputs: Vec<OutputStatus>,
@@ -66,6 +68,8 @@ pub struct Peek<'a> {
     pub timecode_output_disabled: bool,
     pub midi_overrides: openlab_core::MidiOverrides,
     pub timecode_input_disabled: bool,
+    pub network_external_input_disabled: bool,
+    pub network_local_input_disabled: bool,
 }
 
 /// The number of outputs and each one's state in a few bits each: two fingerprints differ when
@@ -108,6 +112,8 @@ impl<'a> Peek<'a> {
             timecode_output_disabled: c.timecode_output_disabled,
             midi_overrides: c.midi_overrides,
             timecode_input_disabled: c.timecode_input_disabled,
+            network_external_input_disabled: c.network_external_input_disabled,
+            network_local_input_disabled: c.network_local_input_disabled,
         }
     }
 }
@@ -124,6 +130,8 @@ struct Discrete {
     timecode_output_disabled: bool,
     midi_overrides: openlab_core::MidiOverrides,
     timecode_input_disabled: bool,
+    network_external_input_disabled: bool,
+    network_local_input_disabled: bool,
 }
 
 impl Discrete {
@@ -138,6 +146,8 @@ impl Discrete {
             timecode_output_disabled: p.timecode_output_disabled,
             midi_overrides: p.midi_overrides,
             timecode_input_disabled: p.timecode_input_disabled,
+            network_external_input_disabled: p.network_external_input_disabled,
+            network_local_input_disabled: p.network_local_input_disabled,
         }
     }
 
@@ -152,6 +162,8 @@ impl Discrete {
             && self.network_output_disabled == p.network_output_disabled
             && self.midi_overrides == p.midi_overrides
             && self.timecode_input_disabled == p.timecode_input_disabled
+            && self.network_external_input_disabled == p.network_external_input_disabled
+            && self.network_local_input_disabled == p.network_local_input_disabled
     }
 }
 
@@ -226,6 +238,8 @@ impl StatusReporter {
             timecode_output_disabled: counters.timecode_output_disabled,
             midi_overrides: counters.midi_overrides,
             timecode_input_disabled: counters.timecode_input_disabled,
+            network_external_input_disabled: counters.network_external_input_disabled,
+            network_local_input_disabled: counters.network_local_input_disabled,
         })
     }
 }
@@ -253,6 +267,8 @@ mod tests {
             timecode_output_disabled: false,
             midi_overrides: Default::default(),
             timecode_input_disabled: false,
+            network_external_input_disabled: false,
+            network_local_input_disabled: false,
             device: DeviceStatus {
                 name: Some("Dev".into()),
                 state: DeviceState::Ok,

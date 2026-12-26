@@ -14,6 +14,9 @@ extension AppController {
         overrides.onTimecodeInputChange = { [weak self] disabled in
             Task { await self?.setTimecodeInputOverride(disabled: disabled) }
         }
+        overrides.onNetworkInputChange = { [weak self] input in
+            Task { await self?.setNetworkInputOverrides(input) }
+        }
         syncOverridePanel()
         overrides.show()
     }
@@ -47,6 +50,10 @@ extension AppController {
         return flags.isEmpty ? nil : flags.contains(true)
     }
 
+    var networkInputOverrides: NetworkInputOverrides? {
+        session.orderedStores.compactMap { ours($0.store).map { NetworkInputOverrides($0) } }.first
+    }
+
     /// The MIDI overrides as the stores last heard them; nil with no status to go by. Engine-wide, so any
     /// workspace's status says them.
     var midiOverrides: MidiOverrides? {
@@ -56,7 +63,17 @@ extension AppController {
     func syncOverridePanel() {
         overrides.sync(
             networkDisabled: networkOutputDisabled, timecodeDisabled: timecodeOutputDisabled, midi: midiOverrides,
-            timecodeInputDisabled: timecodeInputDisabled)
+            timecodeInputDisabled: timecodeInputDisabled, networkInput: networkInputOverrides)
+    }
+
+    func setNetworkInputOverrides(_ input: NetworkInputOverrides) async {
+        if case .failure(let e) = await session.setNetworkInputOverrides(
+            externalDisabled: input.externalDisabled, localDisabled: input.localDisabled)
+        {
+            beep()
+            for (_, store) in session.orderedStores { log(e, on: store) }
+            syncOverridePanel()
+        }
     }
 
     func setTimecodeInputOverride(disabled: Bool) async {
@@ -87,11 +104,13 @@ struct OverrideState: Equatable {
     var timecode: Bool?
     var midi: MidiOverrides?
     var timecodeInput: Bool?
+    var networkInput: NetworkInputOverrides?
 
     init(status: SystemStatus?) {
         network = status?.networkOutputDisabled
         timecode = status?.timecodeOutputDisabled
         midi = status?.midiOverrides
         timecodeInput = status?.timecodeInputDisabled
+        networkInput = status.map { NetworkInputOverrides($0) }
     }
 }

@@ -296,6 +296,12 @@ pub fn audition_kind(row: openlab_core::AuditionRow) -> &'static str {
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
 pub const FOOTER_TIMECODE_INPUT_OVERRIDE: &str = "Timecode input override on";
+pub const EXTERNAL_INPUT_OFF: &str = "Outside OSC off";
+pub const LOCAL_INPUT_OFF: &str = "Local OSC off";
+pub const EXTERNAL_INPUT_OFF_LONG: &str = "OSC from other devices is off in Output Overrides: remotes do nothing here, but for a stop of everything.";
+pub const LOCAL_INPUT_OFF_LONG: &str = "OSC from this computer is off in Output Overrides: it does nothing here, but for a stop of everything.";
+pub const ALL_INPUT_OFF_LONG: &str =
+    "All OSC is off in Output Overrides: it does nothing here, but for a stop of everything.";
 
 /// A cue's state, then why, as its mark's tooltip says it.
 pub fn state_reason(cue: WireCueState, why: &str) -> String {

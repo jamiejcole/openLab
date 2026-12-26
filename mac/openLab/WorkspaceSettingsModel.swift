@@ -282,6 +282,7 @@ final class WorkspaceSettingsModel: ObservableObject {
         var oscControls: [OscControlAction: String]
         var oscListening: OscListening?
         var oscTextListening: OscListening?
+        var inputOff: NetworkInputOverrides
         var addresses: [String]
         var newCuesAutoLoad: Bool?
         var switches: [WorkspaceSwitch: Bool]
@@ -294,13 +295,18 @@ final class WorkspaceSettingsModel: ObservableObject {
         var showMode: Bool
     }
 
+    /// Which OSC the engine holds back, as its last status said.
+    var oscInputOff: NetworkInputOverrides {
+        store.status.map { NetworkInputOverrides($0) } ?? NetworkInputOverrides()
+    }
+
     var displayState: DisplayState {
         DisplayState(
             devices: devices, patches: patchRows, loaded: loaded, message: message, panic: panicDuration,
             goInterval: minGoInterval, limits: limits, oscNone: osc.noPasscode, oscRows: oscRows.rows,
             network: networkPatches, keys: keyMap.bound, keyRefusal: keyRefusal, oscControls: oscControls,
             oscListening: oscListening, oscTextListening: oscTextListening,
-            addresses: addresses, newCuesAutoLoad: newCuesAutoLoad,
+            inputOff: oscInputOff, addresses: addresses, newCuesAutoLoad: newCuesAutoLoad,
             switches: Dictionary(
                 uniqueKeysWithValues: WorkspaceSwitch.allCases.compactMap { item in isOn(item).map { (item, $0) } }),
             autoNumberStep: autoNumberStep, backupsSize: backupsSize, rowSize: store.cueListRowSize,

@@ -224,8 +224,19 @@ address play in the show, whether always audition is on or not.
 
 The switches of Override Controls. Each is the engine's, for every open workspace, and is on
 again after an engine restart. The right is needed in the workspace the message reaches. A read
-replies `true` (on) or `false`. A set or a toggle has no reply and sends no update; the next read or toggle sees it. There is no
-address for OSC received, which openLab has no switch for.
+replies `true` (on) or `false`. A set or a toggle has no reply and sends no update; the next read or toggle sees it.
+
+`networkExternalInput` and `networkLocalInput` are what reaches openLab over OSC and plain text: from
+other devices, and from this computer (its loopback address or one of its own network addresses; what
+the message says does not count). While one is off, each message of that kind does nothing and is answered
+with an `error` whose `warning` says that input is off. Turned on again, nothing held back is made up for.
+These are still heard, with the right they always need:
+
+- `/stop`, `/hardStop`, `/panic` and an address of your own set for Panic All,
+- the addresses below, so a remote can turn input on again,
+- `/connect`.
+
+Anything else in the same bundle is held back. Updates a client has asked for go on being sent.
 
 | Address | Arguments | Right | Does |
 |---|---|---|---|
@@ -243,6 +254,10 @@ address for OSC received, which openLab has no switch for.
 | `/overrides/toggleSysexOutput` | none | Control | flips SysEx sent |
 | `/overrides/networkExternalOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | what Network cues send, to this computer too |
 | `/overrides/toggleNetworkExternalOutput` | none | Control | flips what Network cues send, to this computer too |
+| `/overrides/networkExternalInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | OSC and plain text received from other devices |
+| `/overrides/toggleNetworkExternalInput` | none | Control | flips OSC and plain text received from other devices |
+| `/overrides/networkLocalInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | OSC and plain text received from this computer |
+| `/overrides/toggleNetworkLocalInput` | none | Control | flips OSC and plain text received from this computer |
 | `/overrides/timecodeInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | incoming timecode |
 | `/overrides/toggleTimecodeInput` | none | Control | flips incoming timecode |
 | `/overrides/timecodeOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the LTC Timecode cues send |

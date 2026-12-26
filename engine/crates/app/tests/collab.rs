@@ -430,6 +430,55 @@ fn typing_the_address_and_code_opens_the_show_marked_remote_with_view_only_in_it
     );
 }
 
+/// All network input off on Booth: GO and Esc of both computers act, and Laptop's window says that input
+/// is off there and has no way to switch it.
+#[test]
+fn guests_and_the_app_work_with_input_off() {
+    let mut pair = Pair::joined(false, true);
+    let off = openlab_core::protocol::Request::SetNetworkInputOverrides {
+        external_disabled: true,
+        local_disabled: true,
+    };
+    pair.booth.request(off).unwrap();
+    pair.booth.advance(1.2);
+    pair.until("both windows say so", |b, l| {
+        [b, l]
+            .iter()
+            .all(|s| s.shows(strings::ALL_INPUT_OFF_LONG) && s.shows(&input_off_words()))
+    });
+    for laptop in [true, false] {
+        let press = |pair: &mut Pair, key| {
+            let s = if laptop {
+                &mut pair.laptop
+            } else {
+                &mut pair.booth
+            };
+            s.key_unanswered(NONE, key);
+        };
+        press(&mut pair, Key::Space);
+        pair.until("GO plays", |b, l| {
+            b.store().is_playing() && l.store().is_playing()
+        });
+        press(&mut pair, Key::Escape);
+        pair.booth.advance(3.0);
+        pair.until("the panic stops it", |b, l| {
+            !b.store().is_playing() && !l.store().is_playing()
+        });
+    }
+    let laptop = &mut pair.laptop;
+    laptop.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    laptop.settle();
+    assert!(!laptop.window().settings.overrides_open, "it is greyed");
+}
+
+fn input_off_words() -> String {
+    format!(
+        "{} \u{b7} {}",
+        strings::EXTERNAL_INPUT_OFF,
+        strings::LOCAL_INPUT_OFF
+    )
+}
+
 #[test]
 fn a_wrong_code_is_refused_in_the_window_five_make_it_wait_and_the_host_in_show_mode_sees_nothing()
 {

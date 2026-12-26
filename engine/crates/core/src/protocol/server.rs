@@ -903,6 +903,13 @@ pub struct SystemStatus {
     /// show this plainly while it is true.
     #[serde(default)]
     pub timecode_input_disabled: bool,
+    /// The network input override for other devices is on: OSC and plain text from them are held
+    /// back. The UI must show this plainly while it is true. Absent: off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network_external_input_disabled: bool,
+    /// The same for senders on this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network_local_input_disabled: bool,
     /// The MIDI input and output overrides on (each kind switches on its own); absent: all
     /// off. The UI must show these plainly while any is on.
     #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]

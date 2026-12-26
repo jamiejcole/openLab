@@ -366,10 +366,13 @@ pub enum OverrideSwitch {
     NetworkOutput,
     TimecodeInput,
     TimecodeOutput,
+    /// OSC and plain text from other devices, and from this computer.
+    NetworkExternalInput,
+    NetworkLocalInput,
 }
 
 impl OverrideSwitch {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::MidiInput,
         Self::MidiOutput,
         Self::MscInput,
@@ -379,7 +382,18 @@ impl OverrideSwitch {
         Self::NetworkOutput,
         Self::TimecodeInput,
         Self::TimecodeOutput,
+        Self::NetworkExternalInput,
+        Self::NetworkLocalInput,
     ];
+
+    /// The input switch a sender comes under: `own`, one at an address of this computer.
+    pub fn of_sender(own: bool) -> Self {
+        if own {
+            Self::NetworkLocalInput
+        } else {
+            Self::NetworkExternalInput
+        }
+    }
 
     /// The address that reads and sets it, and the one that flips it, after `/overrides/`.
     pub fn words(self) -> (&'static str, &'static str) {
@@ -396,6 +410,10 @@ impl OverrideSwitch {
             ),
             Self::TimecodeInput => ("timecodeInputEnabled", "toggleTimecodeInput"),
             Self::TimecodeOutput => ("timecodeOutputEnabled", "toggleTimecodeOutput"),
+            Self::NetworkExternalInput => {
+                ("networkExternalInputEnabled", "toggleNetworkExternalInput")
+            }
+            Self::NetworkLocalInput => ("networkLocalInputEnabled", "toggleNetworkLocalInput"),
         }
     }
 
@@ -1201,6 +1219,21 @@ pub fn is_allowed(rights: OscRights, address: &Address, args: &[OscType]) -> boo
     );
     required_right(address, args)
         .is_none_or(|right| rights.allows(right) || (either && rights.allows(OscRight::Control)))
+}
+
+/// Whether a message is heard while the network input it came by is off: a stop of everything (a
+/// custom address of a panic is [`OscShow::osc_control`]'s to tell), the switches themselves, and
+/// `/connect`, without which a sender whose session has lapsed could do neither.
+pub fn heard_with_input_off(address: &Address) -> bool {
+    matches!(
+        address,
+        Address::Stop
+            | Address::HardStop
+            | Address::Panic
+            | Address::Override(_)
+            | Address::ToggleOverride(_)
+            | Address::Connect
+    )
 }
 
 /// Reply status strings.
