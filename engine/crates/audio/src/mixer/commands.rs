@@ -9,15 +9,16 @@ use std::sync::atomic::Ordering;
 
 use rtrb::{Producer, PushError};
 
-use crate::gain::{Curve, Fade, sanitize_gain};
+use crate::fade_shape::FadeShape;
+use crate::gain::{Curve, Fade, Shapes, sanitize_gain};
 use crate::guests::GUEST_VOICES;
 use crate::plan::{MAX_SLICES, Plays};
 
 use super::inserts::free_slots;
 use super::{
-    AdmittedEffects, Command, CommandKind, EffectCommand, EffectEvent, EffectParam, Event,
-    FinishReason, GainTarget, Mixer, OutputPlace, PENDING_ROOM, Patch, PatchRamp, RejectReason,
-    Returned, SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
+    AdmittedEffects, AnyCommand, Command, CommandKind, EffectCommand, EffectEvent, EffectParam,
+    Event, FinishReason, GainTarget, Mixer, OutputPlace, PENDING_ROOM, Patch, PatchRamp,
+    RejectReason, Returned, SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
 };
 
 /// Audio-thread side of the queues back to the controller.
@@ -165,6 +166,68 @@ impl PartialEq for Pending {
 }
 
 impl Eq for Pending {}
+
+/// The most ramps one segment holds for its voices ([`Mixer::take_ramps`]): one more ends it.
+pub(super) const RAMPS_AHEAD: usize = 512;
+
+/// A ramp of the gains of the voice in `slot`, due within the segment being rendered.
+pub(super) struct VoiceRamp {
+    slot: usize,
+    ramp: Pending,
+}
+
+impl VoiceRamp {
+    /// When it is due, if it is for the voice in `slot`.
+    pub(super) fn due(&self, slot: usize) -> Option<SampleTime> {
+        (self.slot == slot).then_some(self.ramp.at)
+    }
+
+    pub(super) fn kind(self) -> AnyCommand {
+        self.ramp.cmd.kind
+    }
+}
+
+/// `v`, if it still plays, takes the ramp `cmd` ([`CommandKind::Ramp`], `RampSet` or `ShapedRamp`),
+/// whose list goes back.
+pub(super) fn ramp_voice(
+    v: Option<&mut Voice>,
+    cmd: CommandKind,
+    dezip: u64,
+    shapes: &mut Shapes,
+    outbox: &mut Outbox,
+) {
+    if let Some(v) = v.filter(|v| v.is_active()) {
+        let unheard = v.fresh || v.hushed;
+        let mut ramp = |gains: &[(GainTarget, f32)], fade, shape: Option<&FadeShape>| {
+            let (frames, curve) = ramp_shape(fade, unheard, dezip);
+            let slot = shape.filter(|_| frames > 0).and_then(|s| v.own_shape(s));
+            if shape.is_some() && frames > 0 && slot.is_none() {
+                let count = &outbox.shared.shapeless_ramps;
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            for &(target, gain) in gains {
+                v.ramp_gain(target, sanitize_gain(gain), frames, curve, slot, shapes);
+            }
+            outbox.shared.meters.widen(v.slot, v.width);
+        };
+        match &cmd {
+            CommandKind::Ramp {
+                target, gain, fade, ..
+            } => ramp(&[(*target, *gain)], *fade, None),
+            CommandKind::RampSet { gains, fade, .. } => ramp(gains, *fade, None),
+            CommandKind::ShapedRamp(r) => {
+                let fade = Fade::new(r.frames, Curve::Linear);
+                ramp(&r.gains, fade, Some(&r.shape));
+            }
+            _ => {}
+        }
+    }
+    match cmd {
+        CommandKind::RampSet { gains, .. } => outbox.give_back_gains(gains),
+        CommandKind::ShapedRamp(ramp) => outbox.give_back_shaped(ramp),
+        _ => {}
+    }
+}
 
 impl Mixer {
     pub(super) fn pull_commands(&mut self) {
@@ -348,6 +411,64 @@ impl Mixer {
         }
     }
 
+    /// The voice in slot `k` takes a ramp of its gains.
+    fn ramp(&mut self, k: Option<usize>, cmd: CommandKind) {
+        let Mixer {
+            voices,
+            scratch,
+            outbox,
+            dezip,
+            ..
+        } = self;
+        let v = k.and_then(|k| voices.get_mut(k));
+        ramp_voice(v, cmd, *dezip, &mut scratch.shapes, outbox);
+    }
+
+    /// Takes the ramps of single voices due before `until` off the pending set, for [`Mixer::render`]
+    /// to apply to each voice on their samples: they concern nothing else, so only that voice is
+    /// cut up by them. Returns where the segment from `t` on ends: `until`, or the sample of the first
+    /// command that is not one.
+    pub(super) fn take_ramps(&mut self, until: SampleTime) -> SampleTime {
+        // Which outputs a silence has closed to a voice is looked at anew in each segment.
+        let shut = |p: &Patch| p.cut.is_some() || p.closing.is_some();
+        let alone = !self.patches.iter().any(shut);
+        let mut end = until;
+        while let Some(next) = self.pending.peek().filter(|p| p.at < until) {
+            // Unless it is taken, the segment ends where it is due.
+            end = next.at;
+            let AnyCommand::Mixer(kind) = &next.cmd.kind else {
+                break;
+            };
+            let voice = match kind {
+                CommandKind::Ramp { voice, .. } | CommandKind::RampSet { voice, .. } => *voice,
+                CommandKind::ShapedRamp(ramp) => ramp.voice,
+                _ => break,
+            };
+            // Who is not there now does not come before the segment ends: what is for them is left
+            // to end it.
+            let slot = slot_of(&self.voices, &self.names, voice);
+            let (Some(slot), true, true) = (slot, alone, self.ramps.len() < RAMPS_AHEAD) else {
+                break;
+            };
+            if let Some(ramp) = self.pending.pop() {
+                self.ramps.push(VoiceRamp { slot, ramp });
+            }
+            end = until;
+        }
+        // The first one of the first voice last, to be taken from the end.
+        let order = |r: &VoiceRamp| (r.slot, r.ramp.at, r.ramp.seq);
+        self.ramps
+            .sort_unstable_by_key(|r| std::cmp::Reverse(order(r)));
+        end
+    }
+
+    /// The ramps a fault kept from their voices wait again.
+    pub(super) fn put_back_ramps(&mut self) {
+        while let Some(VoiceRamp { ramp, .. }) = self.ramps.pop() {
+            self.pending.push(ramp);
+        }
+    }
+
     pub(super) fn apply(&mut self, cmd: CommandKind, t: SampleTime) {
         let rows = self.cue_outputs;
         let dezip = self.dezip;
@@ -365,91 +486,13 @@ impl Mixer {
                 }
             }
             CommandKind::StopShow { show, guest } => self.stop_show(show, guest, t),
-            CommandKind::Ramp {
-                voice,
-                target,
-                gain,
-                fade,
-            } => {
-                let Mixer {
-                    voices,
-                    names,
-                    scratch,
-                    outbox,
-                    ..
-                } = self;
-                if let Some(v) = active(voices, names, voice) {
-                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
-                    v.ramp_gain(
-                        target,
-                        sanitize_gain(gain),
-                        frames,
-                        curve,
-                        None,
-                        &mut scratch.shapes,
-                    );
-                    outbox.shared.meters.widen(v.slot, v.width);
-                }
+            CommandKind::Ramp { voice, .. } | CommandKind::RampSet { voice, .. } => {
+                let k = slot_of(&self.voices, &self.names, voice);
+                self.ramp(k, cmd);
             }
-            CommandKind::RampSet { voice, gains, fade } => {
-                let Mixer {
-                    voices,
-                    names,
-                    scratch,
-                    outbox,
-                    ..
-                } = self;
-                if let Some(v) = active(voices, names, voice) {
-                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
-                    for &(target, gain) in &*gains {
-                        v.ramp_gain(
-                            target,
-                            sanitize_gain(gain),
-                            frames,
-                            curve,
-                            None,
-                            &mut scratch.shapes,
-                        );
-                    }
-                    outbox.shared.meters.widen(v.slot, v.width);
-                }
-                self.outbox.give_back_gains(gains);
-            }
-            CommandKind::ShapedRamp(ramp) => {
-                let Mixer {
-                    voices,
-                    names,
-                    scratch,
-                    outbox,
-                    ..
-                } = self;
-                if let Some(v) = active(voices, names, ramp.voice) {
-                    let fade = Fade::new(ramp.frames, Curve::Linear);
-                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
-                    let slot = if frames > 0 {
-                        v.own_shape(&ramp.shape)
-                    } else {
-                        None
-                    };
-                    if frames > 0 && slot.is_none() {
-                        outbox
-                            .shared
-                            .shapeless_ramps
-                            .fetch_add(1, Ordering::Relaxed);
-                    }
-                    for &(target, gain) in &*ramp.gains {
-                        v.ramp_gain(
-                            target,
-                            sanitize_gain(gain),
-                            frames,
-                            curve,
-                            slot,
-                            &mut scratch.shapes,
-                        );
-                    }
-                    outbox.shared.meters.widen(v.slot, v.width);
-                }
-                self.outbox.give_back_shaped(ramp);
+            CommandKind::ShapedRamp(ref ramp) => {
+                let k = slot_of(&self.voices, &self.names, ramp.voice);
+                self.ramp(k, cmd);
             }
             CommandKind::SetPatchRouting {
                 patch,

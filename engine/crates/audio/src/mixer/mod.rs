@@ -27,7 +27,7 @@ use crate::guests::{GUEST_COMMANDS, GUEST_VOICES};
 use crate::meter::{Meters, XrunNotifier};
 use crate::plan::{Slice, StreamLink};
 
-use commands::{Outbox, Pending};
+use commands::{Outbox, Pending, RAMPS_AHEAD, VoiceRamp};
 use faults::{DisabledFlags, FaultLog, FaultWindow, Health, Stage, StageTracker};
 pub use faults::{DisabledUnits, FAULT_LIMIT, FAULT_WINDOW, FaultStage};
 use inserts::EffectLoad;
@@ -831,6 +831,8 @@ pub struct Mixer {
     /// Earliest `(at, seq)` on top. Never grows past [`PENDING_ROOM`].
     pending: BinaryHeap<Pending>,
     pending_full: bool,
+    /// Ramps taken off `pending` for the segment being rendered, never more than [`RAMPS_AHEAD`].
+    ramps: Vec<VoiceRamp>,
     /// The send order of the command being applied.
     applying: u64,
     /// Voices or effects came in on this sample: tails may have to make way.
@@ -953,6 +955,7 @@ impl Mixer {
             now: 0,
             commands: cmd_rx,
             pending: BinaryHeap::with_capacity(PENDING_ROOM),
+            ramps: Vec::with_capacity(RAMPS_AHEAD),
             pending_full: false,
             applying: 0,
             crowded: false,
@@ -1139,13 +1142,9 @@ impl Mixer {
                 self.make_way(t);
             }
             let closes = self.close_outputs(t);
-            let next = (self.pending.peek().map(|p| p.at).into_iter())
-                .chain(closes)
-                .min();
-            let end = match next {
-                Some(at) if at < self.now + n as u64 => (at - self.now) as usize,
-                _ => n,
-            };
+            let until = self.now + n as u64;
+            let end = self.take_ramps(closes.map_or(until, |at| at.min(until)));
+            let end = (end - self.now) as usize;
             self.render(out, pos, end - pos);
             pos = end;
         }

@@ -1488,6 +1488,103 @@ proptest! {
     }
 }
 
+/// A voice's ramps cut up that voice alone, wherever in a block they fall. The same show frame by
+/// frame, where each has a block of its own, sounds the same: more ramps than a segment holds, a
+/// voice that ends, moves, widens or pauses among its own, and other commands between them.
+#[test]
+fn ramps_of_many_voices_within_a_block_sound_as_in_blocks_of_one_frame() {
+    let run = |blocks: &[usize]| {
+        let (mut ctl, mut r) = setup(MixerConfig {
+            cue_outputs: 4,
+            max_block_frames: 1024,
+            ..config(2)
+        });
+        for p in 0..2 {
+            for (row, gain) in [(2, 0.4), (3, 0.3)] {
+                ctl.send(0, patch(p, row, p, gain));
+            }
+        }
+        for id in 0..6u64 {
+            let data: Vec<f32> = (0..4000)
+                .map(|i| (i as f32 * (0.01 + id as f32 * 0.003)).sin())
+                .collect();
+            let mut v = voice(&ctl, id, source(&data), 1);
+            v.patch = (id % 2) as u16;
+            v.play_frames = (id == 1).then_some(1300);
+            send_start(&mut ctl, id * 3, v);
+        }
+        for i in 0..1800u64 {
+            let (at, id) = (1000 + i * 7 / 20, i % 7);
+            let gain = 0.2 + (i * 37 % 100) as f32 / 100.0;
+            let target = [
+                GainTarget::Master,
+                GainTarget::CueOutput((i % 4) as u16),
+                GainTarget::Input(0),
+                GainTarget::Crosspoint {
+                    input: 0,
+                    output: (i / 7 % 4) as u16,
+                },
+            ][i as usize % 4];
+            let fade = Fade::new([0, 5, 300][i as usize % 3], CURVES[i as usize % 5]);
+            let kind = if i % 5 == 0 {
+                CommandKind::RampSet {
+                    voice: VoiceId(id),
+                    gains: vec![(target, gain), (GainTarget::Duck, 1.0 - gain / 4.0)].into(),
+                    fade,
+                }
+            } else {
+                ramp(id, target, gain, fade)
+            };
+            ctl.send(at, kind);
+        }
+        ctl.send(1100, move_voice(2, 1));
+        ctl.send(1200, CommandKind::PauseVoice { voice: VoiceId(3) });
+        ctl.send(1400, CommandKind::SetMaster { gain: 0.7 });
+        ctl.send(1450, stop(4, Fade::new(64, Curve::Linear)));
+        let resume = CommandKind::ResumeVoice {
+            voice: VoiceId(3),
+            new_id: VoiceId(33),
+        };
+        ctl.send(1500, resume);
+        let mut out = vec![0.0; 2 * 3000];
+        // More commands than the queue takes at once: it is filled again while nothing is due.
+        let (before, ramps) = out.split_at_mut(2 * 900);
+        for part in before.chunks_mut(2 * 100) {
+            ctl.pump();
+            no_alloc(|| r.render_into(part, blocks));
+        }
+        ctl.pump();
+        assert_eq!(ctl.held(), 0);
+        no_alloc(|| r.render_into(ramps, blocks));
+        let mut ev = events(&mut ctl);
+        ev.sort_by_key(|e| match e {
+            Event::VoiceFinished { voice, at, .. } | Event::MoveEnded { voice, at, .. } => {
+                (*at, voice.0)
+            }
+            other => panic!("{other:?}"),
+        });
+        ctl.collect_returns();
+        assert_eq!((ctl.faults(), ctl.leaked_returns()), (0, 0));
+        (out, ev)
+    };
+    let reference = run(&[1]);
+    assert!(
+        reference
+            .1
+            .contains(&finished(1, 1303, FinishReason::OutPoint))
+    );
+    for blocks in [&[1024][..], &[512], &[700, 13]] {
+        let other = run(blocks);
+        let differs = reference.0.iter().zip(&other.0).position(|(a, b)| a != b);
+        assert_eq!(
+            differs.map(|i| i / 2),
+            None,
+            "first frame that differs, {blocks:?}"
+        );
+        assert_eq!(reference.1, other.1, "{blocks:?}");
+    }
+}
+
 /// Ring wraps that split a frame (a capacity that is not a whole number of frames) and ones that
 /// do not both deliver every channel's samples in order.
 #[test]
