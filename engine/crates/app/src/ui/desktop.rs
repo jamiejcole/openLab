@@ -42,11 +42,14 @@ enum Said {
     NoAnswer,
     NotBlack,
     NotBack,
-    /// The displays whose pictures' files are gone, by the system's names: all is as it was, less those files.
-    Lost(Vec<String>),
+    /// The displays whose pictures' files are gone: all is as it was, less those files.
+    Lost(Vec<Gone>),
     /// The same, and Windows shows no picture for it: the desktops are black still.
-    StillBlack(Vec<String>),
+    StillBlack(Vec<Gone>),
 }
+
+/// A display whose picture's file is gone: its place among the system's, from 1, and the system's name for it.
+type Gone = (usize, String);
 
 struct Working {
     done: mpsc::Receiver<Done>,
@@ -169,7 +172,7 @@ impl App {
     }
 
     /// The names of the displays as the stage host lists them, else their numbers.
-    fn display_names(&self, ids: &[String]) -> Vec<String> {
+    fn display_names(&self, gone: &[Gone]) -> Vec<String> {
         let known = |id: &str| {
             let mut all = self.client.docs().iter().filter(|d| !d.is_remote());
             all.find_map(|d| {
@@ -177,9 +180,8 @@ impl App {
                 displays.find(|d| d.id.eq_ignore_ascii_case(id))
             })
         };
-        ids.iter()
-            .enumerate()
-            .map(|(at, id)| known(id).map_or_else(|| words::numbered(at + 1), |d| d.name.clone()))
+        gone.iter()
+            .map(|(at, id)| known(id).map_or_else(|| words::numbered(*at), |d| d.name.clone()))
             .collect()
     }
 }
@@ -245,7 +247,7 @@ fn restore(system: &dyn Desktop, note: Note, file: &Path) -> Done {
             // Asked only now: with the pictures off the system may name none.
             let lost = lost(system);
             if !lost.is_empty() {
-                applog::log(&format!("desktop pictures are gone: {}", lost.join(", ")));
+                applog::log(&format!("desktop pictures are gone: {lost:?}"));
             }
             if let Err(e) = shown {
                 let said = match lost.is_empty() {
@@ -272,10 +274,11 @@ fn restore(system: &dyn Desktop, note: Note, file: &Path) -> Done {
 }
 
 /// The displays whose pictures' files are gone.
-fn lost(system: &dyn Desktop) -> Vec<String> {
+fn lost(system: &dyn Desktop) -> Vec<Gone> {
     let displays = system.state().map(|s| s.displays).unwrap_or_default();
-    let lost = displays.into_iter().filter(|d| d.lost);
-    lost.map(|d| d.id).collect()
+    let numbered = (1..).zip(displays);
+    let lost = numbered.filter(|(_, d)| d.lost);
+    lost.map(|(at, d)| (at, d.id)).collect()
 }
 
 fn failed(what: &str, error: &io::Error, note: Option<Note>, said: Said) -> Done {

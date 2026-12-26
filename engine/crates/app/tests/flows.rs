@@ -14171,7 +14171,7 @@ fn what_cannot_be_put_back_is_said() {
         (true, common::TEAL),
         "all that was changed is back, whatever Windows shows for the lost file"
     );
-    let said = strings::desktop::lost(&[strings::desktop::numbered(1)]);
+    let said = strings::desktop::lost(&[strings::desktop::numbered(2)]);
     assert_eq!(last(&s), Some(said.clone()));
     assert!(s.shows(&said), "in the footer");
     assert!(s.h.state().question().is_none(), "nothing asked");
@@ -14182,7 +14182,7 @@ fn what_cannot_be_put_back_is_said() {
     *desktops.refuses.lock().unwrap() = (false, true);
     change_desktops(&mut s, RESTORE);
     assert_eq!(desktops.shown(), BLACK);
-    let still = strings::desktop::still_black(&[strings::desktop::numbered(1)]);
+    let still = strings::desktop::still_black(&[strings::desktop::numbered(2)]);
     assert_eq!(last(&s), Some(still));
     desktops.state.lock().unwrap().displays[1].lost = false;
     *desktops.refuses.lock().unwrap() = (false, false);
