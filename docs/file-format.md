@@ -251,7 +251,7 @@ A destination for Network cues. A new workspace starts with one, "Network 1" (`1
 | `name` | string | |
 | `host` | string | Host name or IP address (IPv6 may be in brackets). Not checked when the file loads; a cue that sends to a patch whose host is empty or malformed, or whose port is 0, loads as it is and shows as broken. A host name is looked up when the workspace opens (not stored). |
 | `port` | integer 0–65535 | 1–65535 can be sent to. |
-| `protocol` | `"udp"` \| `"tcp"` | OSC messages on TCP are SLIP-framed (OSC 1.1), one connection per message; text and hex go out unframed, on a connection kept for a few seconds. |
+| `protocol` | `"udp"` \| `"tcp"` | On TCP every message has a connection of its own; OSC messages are SLIP-framed (OSC 1.1), text and hex go out unframed. |
 | `message` | `"osc"` \| `"text"` \| `"hex"` | Optional (absent: `"osc"`). What the patch's cues send: their OSC message, the text typed in them as ASCII, or the bytes it names as hex digits (§5 `network` `text`). Another value refuses the file, as an unknown `protocol` does. |
 | `interface` | string | Optional (absent: automatic, the system routes the message). The network interface the patch sends from, by the system's name for it (`en0`, `eth0`; on Windows the adapter's name as Windows shows it, `Ethernet 2`): 1 to 256 characters with no control character. A name that does not fit is kept as it is when the file loads, with a warning (`InvalidName`, field `network_patches.interface`), and commands refuse such a new value. Whether the interface exists on this computer is asked when a message is sent: a send by an interface the computer lacks, or one that is not connected, fails (a warning and a log entry naming it) and is never sent by another; the show goes on. |
 

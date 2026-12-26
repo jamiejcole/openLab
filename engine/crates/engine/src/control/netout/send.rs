@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::drain::{DRAIN_POLL, DRAIN_TIME};
 use super::*;
 
 use crossbeam_channel::RecvTimeoutError;
@@ -129,25 +130,23 @@ impl NetOut {
                         },
                     ));
                 };
-                let mut kept = Kept::default();
-                let mut last_raw = None;
+                let mut draining = false;
                 loop {
-                    let next = match kept.wait() {
-                        Some(wait) => rx.recv_timeout(wait),
-                        None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    let next = if draining {
+                        rx.recv_timeout(DRAIN_POLL)
+                    } else {
+                        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
                     };
                     let job = match next {
                         Ok(job) => job,
                         Err(RecvTimeoutError::Timeout) => {
-                            if let (Err(reason), Some(cue)) = (kept.tend(), last_raw) {
-                                failed(cue, true, reason, false);
-                            }
+                            draining = transport.drain(&dest);
                             continue;
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
                     };
                     // Counts the job off even if the transport panics and the worker unwinds.
-                    let _done = JobDone {
+                    let done = JobDone {
                         pending: &busy,
                         outstanding: &outstanding,
                     };
@@ -159,8 +158,7 @@ impl NetOut {
                     } else {
                         let found = crate::lock(&resolved).clone();
                         let sent = if job.raw {
-                            last_raw = Some(job.cue);
-                            transport.send_raw(&dest, &found, &job.packet, &mut kept)
+                            transport.send_raw(&dest, &found, &job.packet)
                         } else {
                             transport.send(&dest, &found, &job.packet)
                         };
@@ -169,6 +167,18 @@ impl NetOut {
                     if let Err((reason, from_transport)) = outcome {
                         failed(job.cue, job.raw, reason, from_transport);
                     }
+                    // Counted off by now, so nothing waits for this.
+                    drop(done);
+                    draining = transport.drain(&dest);
+                }
+                // The show closed or the destination changed: nobody waits for this thread, and
+                // the last messages' connections still close in order.
+                let end = Instant::now() + DRAIN_TIME;
+                while draining {
+                    thread::sleep(DRAIN_POLL);
+                    // Asked before the last look, which then finds every one past its time.
+                    let over = Instant::now() >= end;
+                    draining = transport.drain(&dest) && !over;
                 }
             })?;
         Ok(Link {

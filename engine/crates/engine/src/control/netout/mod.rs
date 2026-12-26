@@ -118,7 +118,7 @@ pub enum SendOutcome {
 struct Job {
     cue: CueId,
     packet: Vec<u8>,
-    /// The bytes of a text or hex message: over TCP on the kept connection ([`Kept`]).
+    /// The bytes of a text or hex message: unframed.
     raw: bool,
     queued_ms: u64,
 }
@@ -361,13 +361,12 @@ impl NetOut {
     }
 }
 
+mod drain;
 mod interface;
-mod kept;
 mod lookup;
 mod send;
 mod transport;
 
-pub use kept::Kept;
 pub use transport::*;
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 //! the only real-time waits are bounded receive timeouts that exist to fail a broken test.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -1333,10 +1333,10 @@ fn raw_patch(port: u16, protocol: NetworkProtocol, message: NetworkMessageType) 
     }
 }
 
-/// Hex over TCP: the bytes alone, in order, on one connection, also to a device that greets
-/// before it reads; the log's sent row shows the pairs.
+/// Hex over TCP: the bytes alone, a connection for each message, in order; the log's sent row
+/// shows the pairs. Closing the show straight after loses none.
 #[test]
-fn hex_messages_over_tcp_are_the_bytes_alone_and_share_a_connection() {
+fn hex_messages_over_tcp_are_the_bytes_alone_each_on_its_own_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (mut s, _) = show_logging(
@@ -1345,21 +1345,20 @@ fn hex_messages_over_tcp_are_the_bytes_alone_and_share_a_connection() {
         None,
         true,
     );
-    // The system takes the connection before the device does: the greeting comes late.
     go(&mut s);
     go(&mut s);
     s.run(256);
     s.settle_net();
-    let (mut stream, _) = listener.accept().unwrap();
-    stream.set_read_timeout(Some(GUARD)).unwrap();
-    stream.write_all(b"HELLO 1.0\r\n").unwrap();
     let logged: Vec<String> = osc_out_log(&mut s).into_iter().map(|e| e.message).collect();
     assert_eq!(logged, ["02 41 4F 0D to Desk", "FF 00 to Desk"]);
-    // The show closed: so does its connection, in order.
     drop(s);
-    let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).unwrap();
-    assert_eq!(bytes, [0x02, 0x41, 0x4F, 0x0D, 0xFF, 0x00]);
+    for sent in [&[0x02, 0x41, 0x4F, 0x0D][..], &[0xFF, 0x00]] {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(GUARD)).unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, sent);
+    }
 }
 
 /// A text is one datagram of what was typed; the log shows it on one line. The override holds it
