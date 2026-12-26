@@ -6,7 +6,8 @@
 //! Windows'. Both talk to the system and may wait on it: neither is for a thread that draws,
 //! runs the show or renders audio. [`time_awake`], the one other thing the engine asks of
 //! Windows alone, never waits, and nor does [`steady_ms`], a clock the app and the engine share on
-//! every system.
+//! every system. So is [`leave_power_throttling`], which all three
+//! programs ask for.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr};
@@ -23,6 +24,19 @@ pub fn steady_ms() -> Option<u64> {
     return Some(win32::steady_ms());
     #[cfg(not(windows))]
     unix::steady_ms()
+}
+
+/// Asks the system not to slow this process down to save power, however little of it is seen
+/// (`on`), or leaves that to the system again. An error is for the log alone: nothing stops for it.
+/// Windows' own: elsewhere it does nothing.
+pub fn leave_power_throttling(on: bool) -> std::io::Result<()> {
+    #[cfg(windows)]
+    return win32::leave_power_throttling(on);
+    #[cfg(not(windows))]
+    {
+        let _ = on;
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]

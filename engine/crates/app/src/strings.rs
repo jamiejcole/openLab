@@ -1832,6 +1832,11 @@ pub const PAGE_GENERAL: &str = "General";
 // Starting
 pub const NO_HOME: &str = "openLab cannot find the folder for its own files on this computer.";
 
+/// The system refused to leave the app out of power throttling.
+pub fn may_be_slowed(error: &dyn std::fmt::Display) -> String {
+    format!("Windows may slow openLab down while its windows are covered: it refused ({error})")
+}
+
 pub fn cannot_run(error: &dyn std::fmt::Display) -> String {
     format!("openLab cannot start: {error}.")
 }

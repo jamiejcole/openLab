@@ -2454,6 +2454,32 @@ fn a_workspaces_open_cue_starts_as_it_opens_unless_ctrl_and_alt_are_held() {
     assert_eq!(open_cue_state(&s), WireCueState::Idle);
 }
 
+fn show_mode(s: &mut Screen, on: bool) {
+    let key = s.window().key;
+    let client = &mut s.h.state_mut().client;
+    client.tell(key, Request::SetShowMode { on });
+    s.until("the mode", |s| s.store().document.show_mode == on);
+    s.settle();
+}
+
+/// The system is asked not to slow the app down in Show Mode alone. One that refuses changes nothing else, and is
+/// said in the footer once.
+#[test]
+fn a_covered_window_is_not_slowed_down_in_show_mode() {
+    use openlab_app::ui::show_hold::Hold;
+    let mut s = Screen::workspace();
+    show_mode(&mut s, true);
+    assert!(s.h.state().hold.asked());
+    show_mode(&mut s, false);
+    assert!(!s.h.state().hold.asked());
+    s.h.state_mut().hold = Hold::with(Box::new(|_| Err(std::io::Error::other("no pace"))));
+    show_mode(&mut s, true);
+    show_mode(&mut s, false);
+    show_mode(&mut s, true);
+    let why = strings::may_be_slowed(&"no pace");
+    assert_eq!(notices(&s).iter().filter(|n| **n == why).count(), 1);
+}
+
 #[test]
 fn asked_first_the_open_cue_runs_only_when_run_is_chosen() {
     let mut s = Screen::workspace();

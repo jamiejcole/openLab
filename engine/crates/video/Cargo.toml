@@ -61,6 +61,8 @@ windows = { version = "0.62.2", default-features = false, features = [
 ] }
 # Its core, named itself for the stream class openLab gives Media Foundation.
 windows-core = { version = "0.62.2", default-features = false, features = ["std"] }
+# Leaving power throttling, as the engine and the app do.
+openlab-adapters = { version = "0.1.0", path = "../adapters" }
 
 [dev-dependencies]
 # The crate itself with its test seams, so the tests' `openlab-stage` binary has them.

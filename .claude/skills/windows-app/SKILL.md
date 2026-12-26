@@ -402,6 +402,9 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 - The engine is the program beside the app's own, as cargo builds it too; tests name theirs in `EngineLaunch`.
 - On Windows the shipping engine is started with `--relaunch-app <this program>`, so it starts the app again after a crash while it plays on.
 
+## While a show runs (`ui/show_hold.rs`)
+- While a workspace of this computer is in Show Mode or a cue runs, the app leaves power throttling (`openlab_adapters::leave_power_throttling`), as the engine and the stage host do for themselves. A refusal is one notice in each window's footer and log, once per run.
+
 ## Looking at it and testing it
 - `make app-shots OUT=<folder>` draws the window in both appearances at two sizes to PNGs, with no screen (`examples/shots.rs`), then each settings page and tool window. Read them after any change to what is drawn. `cargo run -p openlab-app --example shots -- <folder> settings` draws only the settings ones.
 - Beside the Mac: `--example twins -- <scenario.json> <folder> [scale]` runs a Mac scenario (`mac/scenarios`) on this app and names its shots as `make ui-shots` does, in a window never under `MIN_SIZE` (see below); `--example controls -- <folder>` draws every control and state as `mac/scripts/appkit-twins.swift` draws AppKit's; `mac/scripts/compare-twins.swift` lays two such folders side by side with a difference score.
