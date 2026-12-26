@@ -312,8 +312,6 @@ final class CueListTests: XCTestCase {
         let groupFlag = try XCTUnwrap(h.cell("status", H.group)).images[3]
         XCTAssertEqual(groupFlag.accessibilityLabel(), loc("cue.flagged.inside"))
         h.spy.expandItem(try XCTUnwrap(h2.node(H.group)))
-        let cont = try XCTUnwrap(h.cell("continue", H.rain))
-        XCTAssertEqual(cont.images[0].accessibilityLabel(), loc("cue.continue.autoFollow"))
         // Row tint is the colour; a cue with no colour has none.
         let row = try XCTUnwrap(
             h.spy.rowView(atRow: h.spy.row(forItem: h2.node(H.rain)), makeIfNecessary: true) as? CueRowView)
@@ -10376,10 +10374,14 @@ final class ScreenReaderTests: XCTestCase {
         XCTAssertEqual(
             try said(h, H.rain),
             "2.2 \u{00B7} Rain, paused, flagged; Audio, file r.wav, duration 1 minute 35.5 seconds, "
-                + "Auto-follow, level 2")
+                + "level 2")
         let radio = try said(h, H.radio)
         let why = SpokenCue.oneLine(loc("broken.device_lost"))
         XCTAssertEqual(radio, "2.3 \u{00B7} Radio, broken; \(why), Audio, file o.wav, level 2")
+        var intro = try XCTUnwrap(h.store.model?.cue(H.intro)?.raw)
+        intro.set("continue_mode", .string("auto_follow"))
+        try h.change(upserts: [try H.upsertJSON(intro, index: 0)])
+        XCTAssertTrue(try said(h, H.intro).hasSuffix("duration 2 minutes, Auto-follow"))
     }
 
     /// GO moves the playhead and a cue ends: the rows say so when they are next read; a disarmed cue says it.

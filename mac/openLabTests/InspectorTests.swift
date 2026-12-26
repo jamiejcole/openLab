@@ -247,8 +247,6 @@ final class InspectorTests: XCTestCase {
         vc.setSelection([TestSnapshots.rain])
         XCTAssertEqual(vc.colourPopup.selectedItem?.representedObject as? String, "blue")
         XCTAssertEqual(vc.flaggedCheck.state, .on)
-        XCTAssertEqual(vc.continuePopup.indexOfSelectedItem, 2)
-        XCTAssertFalse(vc.postWaitField.isEnabled, "auto-follow ignores the post-wait")
     }
 
     func testEachFieldSendsItsCommand() async {
@@ -3475,6 +3473,7 @@ final class UserTestFlowTests: XCTestCase {
         await assertEventually { self.inspector.postWaitField.stringValue.hasPrefix(length) }
         XCTAssertNotEqual(length, "00:00.00", "the cue has a length to show")
         XCTAssertFalse(inspector.postWaitField.isEnabled)
+        XCTAssertEqual(inspector.continuePopup.indexOfSelectedItem, 2)
         XCTAssertEqual(
             try XCTUnwrap(wc.cueList.continueMenu(row: row)).items.filter { $0.state == .on }.map(\.title),
             [loc("inspector.continue.auto_follow")])
