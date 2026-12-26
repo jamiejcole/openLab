@@ -275,7 +275,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.engine == 'true'
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 65
     defaults:
       run:
         working-directory: engine
@@ -294,7 +294,7 @@ jobs:
         timeout-minutes: 10
         run: Install-WindowsFeature Server-Media-Foundation
       - run: ../scripts/rust-checks.sh test-video
-        timeout-minutes: 30
+        timeout-minutes: 50 # 20 on most runners, over 30 on a slow one
 
   cargo-deny:
     needs: changes
