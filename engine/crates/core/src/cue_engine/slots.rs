@@ -31,12 +31,28 @@ pub(super) struct Slots {
     /// cue: a stream that ran dry goes on past it, and may fail only then. Forgotten with the
     /// cue's next runtime, whose failure it would not be. At most one a cue.
     outlasted: BTreeMap<CueId, RunId>,
-    /// Every cue whose runtime may have changed in this call, in order (`repeats.rs`).
+    log: Log,
+}
+
+/// What this call has changed.
+#[derive(Clone, Debug, Default)]
+struct Log {
+    /// Every cue whose runtime may have changed, in order (`repeats.rs`).
     changes: Vec<CueId>,
-    /// How many of them somebody has seen ([`Self::mark`]).
+    /// How many of them somebody has seen ([`Slots::mark`]).
     marked: usize,
-    /// How many times a runtime has been changed in this call, what was only looked at counting less.
+    /// How many times a runtime has been changed, what was only looked at counting less.
     work: usize,
+}
+
+impl Log {
+    fn note(&mut self, id: CueId) {
+        self.work = self.work.saturating_add(1);
+        // One entry for changes in a row, but for those after a mark.
+        if self.changes.len() == self.marked || self.changes.last() != Some(&id) {
+            self.changes.push(id);
+        }
+    }
 }
 
 impl Deref for Slots {
@@ -49,10 +65,16 @@ impl Deref for Slots {
 
 impl Slots {
     pub fn get_mut(&mut self, id: &CueId) -> Option<&mut Slot> {
-        if self.all.contains_key(id) {
-            self.touch(*id);
+        if !self.is_touched(id) {
+            self.settle();
         }
-        self.all.get_mut(id)
+        // One look for all that follows: an act on thousands of cues comes here for each.
+        let slot = self.all.get_mut(id)?;
+        if self.touched.is_none() {
+            self.touched = Some((*id, SlotFacts::of(Some(slot))));
+        }
+        self.log.note(*id);
+        Some(slot)
     }
 
     /// The run of `id`, broken or not.
@@ -102,11 +124,15 @@ impl Slots {
     }
 
     pub fn remove(&mut self, id: &CueId) -> Option<Slot> {
-        if !self.all.contains_key(id) {
-            return None;
+        if !self.is_touched(id) {
+            self.settle();
         }
-        self.touch(*id);
-        self.all.remove(id)
+        let slot = self.all.remove(id)?;
+        if self.touched.is_none() {
+            self.touched = Some((*id, SlotFacts::of(Some(&slot))));
+        }
+        self.log.note(*id);
+        Some(slot)
     }
 
     /// The runs for which `those` holds as it is called, in id order, to change one after another
@@ -123,10 +149,14 @@ impl Slots {
         }
     }
 
+    fn is_touched(&self, id: &CueId) -> bool {
+        self.touched.is_some_and(|(touched, _)| touched == *id)
+    }
+
     /// The runtime of `id` may be about to change.
     fn touch(&mut self, id: CueId) {
-        self.note(id);
-        if self.touched.is_some_and(|(touched, _)| touched == id) {
+        self.log.note(id);
+        if self.is_touched(&id) {
             return;
         }
         self.settle();
@@ -135,42 +165,38 @@ impl Slots {
 
     /// Notes that something kept of `id` beside its runtime has changed, or that may.
     pub fn note(&mut self, id: CueId) {
-        self.work = self.work.saturating_add(1);
-        // One entry for changes in a row, but for those after a mark.
-        if self.changes.len() == self.marked || self.changes.last() != Some(&id) {
-            self.changes.push(id);
-        }
+        self.log.note(id);
     }
 
     /// The place in the changes from which the next ones come.
     pub fn mark(&mut self) -> usize {
-        self.marked = self.changes.len();
-        self.marked
+        self.log.marked = self.log.changes.len();
+        self.log.marked
     }
 
     /// The changes of this call from the `from`th on.
     pub fn changes(&self, from: usize) -> &[CueId] {
-        self.changes.get(from..).unwrap_or_default()
+        self.log.changes.get(from..).unwrap_or_default()
     }
 
     pub fn forget_changes(&mut self) {
-        self.changes.clear();
-        self.marked = 0;
+        self.log.changes.clear();
+        self.log.marked = 0;
     }
 
     /// What this call has cost so far.
     pub fn work(&self) -> usize {
-        self.work
+        self.log.work
     }
 
     /// `cues` have been looked at: an eighth of the work of changing them.
     pub fn look(&mut self, cues: usize) {
-        self.work = self.work.saturating_add(cues / 8);
+        self.log.work = self.log.work.saturating_add(cues / 8);
     }
 
     /// A new call begins.
     pub fn new_call(&mut self) {
-        self.work = 0;
+        self.log.work = 0;
         self.forget_changes();
     }
 
