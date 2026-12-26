@@ -282,6 +282,12 @@ mod tests {
         (Still::new(id, &frame).unwrap(), frame)
     }
 
+    /// A still's size in the file and, under Miri, a smaller one of as few pieces as still check
+    /// the same: Miri takes minutes for each megabyte coded.
+    fn sized(full: (u32, u32), miri: (u32, u32)) -> (u32, u32) {
+        if cfg!(miri) { miri } else { full }
+    }
+
     /// Asks `host` for every piece; it may be another still by the time of each.
     fn fetch(parts: &mut StillParts, host: impl Fn(usize) -> Still) -> (StillTaken, usize) {
         for asked in 0..200 {
@@ -300,12 +306,18 @@ mod tests {
 
     #[test]
     fn a_still_crosses_in_pieces_that_each_fit_one_part_and_not_again_once_it_is_there() {
-        for (size, pieces) in [
-            ((320, 320), 35),
-            ((320, 180), 20),
-            ((1, 1), 1),
-            ((100, 30), 1),
-        ] {
+        // Many pieces, a last one that is not full, one pixel, and one piece filled exactly.
+        let cases: &[((u32, u32), usize)] = if cfg!(miri) {
+            &[((100, 70), 3), ((1, 1), 1), ((100, 30), 1)]
+        } else {
+            &[
+                ((320, 320), 35),
+                ((320, 180), 20),
+                ((1, 1), 1),
+                ((100, 30), 1),
+            ]
+        };
+        for &(size, pieces) in cases {
             let (host, frame) = still('a', size);
             let (taken, asked) = fetch(&mut StillParts::new(None), |_| host.clone());
             let whole = StillTaken::Whole(host.id().to_owned(), frame);
@@ -321,7 +333,9 @@ mod tests {
         // The longest message there is.
         let piece = StillPiece {
             from: (MAX_STILL_BYTES - STILL_PIECE_BYTES) as u32,
-            ..still('a', (320, 320)).0.piece(None, 0)
+            width: MAX_STILL_SIDE,
+            height: MAX_STILL_SIDE,
+            ..still('a', sized((320, 320), (100, 60))).0.piece(None, 0)
         };
         let message = ServerMessage::Result {
             id: RequestId(u64::MAX),
@@ -336,9 +350,10 @@ mod tests {
 
     #[test]
     fn a_file_that_changes_on_the_way_is_begun_again_once_and_never_mixed() {
-        let ((a, _), (b, frame)) = (still('a', (320, 320)), still('b', (320, 100)));
+        let a_size = sized((320, 320), (100, 120));
+        let ((a, _), (b, frame)) = (still('a', a_size), still('b', sized((320, 100), (100, 40))));
         // Changed at each place, also past the end of the new one.
-        for at in 1..35 {
+        for at in 1..still_bytes(a_size).div_ceil(STILL_PIECE_BYTES) {
             let host = |n| if n < at { a.clone() } else { b.clone() };
             let (taken, _) = fetch(&mut StillParts::new(None), host);
             assert_eq!(taken, StillTaken::Whole(b.id().to_owned(), frame.clone()));
@@ -356,7 +371,7 @@ mod tests {
 
     #[test]
     fn what_no_engine_sends_is_no_picture() {
-        let (host, _) = still('a', (320, 320));
+        let (host, _) = still('a', sized((320, 320), (320, 10)));
         let good = host.piece(None, 0);
         assert!(good.is_sound());
         let bad = |change: fn(&mut StillPiece)| {

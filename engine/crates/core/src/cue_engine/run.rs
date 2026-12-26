@@ -75,6 +75,27 @@ pub(super) struct Loaded {
     /// Loaded by a seek: the action starts at this file frame (device rate), not at
     /// `action_offset`, which is then 0.
     pub seek: Option<SampleTime>,
+    /// Of a playlist or random group loaded into its action.
+    pub aim: Option<Box<Aim>>,
+}
+
+/// What a playlist or random group loaded to a time starts with, settled at the load so that it is
+/// loaded too.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Aim {
+    /// A shuffled playlist's order. Empty for any other.
+    pub order: Vec<CueId>,
+    /// The child the time falls in, with its place in the pass. None if the time falls in none.
+    pub child: Option<Aimed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Aimed {
+    pub cue: CueId,
+    /// Its index in the pass: in `Aim::order`, else among the group's children.
+    pub place: usize,
+    /// Samples from the child's own start, its pre-wait counted.
+    pub from: SampleTime,
 }
 
 /// Where the cue is between its start and its action's end.
@@ -373,6 +394,8 @@ pub(super) struct GroupRun {
     /// was in flight): the playlist moves on when the group resumes.
     pub advance: bool,
     pub playlist: Option<PlaylistRun>,
+    /// What the load it started from settled ([`Loaded::aim`]).
+    pub aim: Option<Box<Aim>>,
     /// The sample of the last "play next/previous" second trigger: at most one per sample.
     pub skipped: Option<SampleTime>,
     /// A playlist whose current child broke while playing (QLab check Q2): it starts no further

@@ -967,6 +967,7 @@ impl CueEngine {
             Input::ActionLength { cue, run, frames } => self.action_length(cue, run, frames),
             Input::ActionLengthUnknown { cue, run } => self.action_length_unknown(cue, run),
             Input::CueLengths { lengths } => {
+                let mut changed = Vec::new();
                 for (cue, length) in lengths {
                     let old = match length {
                         Some(frames) => self.lengths.insert(cue, frames),
@@ -974,8 +975,10 @@ impl CueEngine {
                     };
                     if old != length {
                         self.lengths_changed.push(cue);
+                        changed.push(cue);
                     }
                 }
+                self.aim_again(&changed, cx);
             }
             Input::CuePassLengths { lengths } => {
                 for (cue, length) in lengths {

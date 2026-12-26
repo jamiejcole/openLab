@@ -132,22 +132,27 @@ sanitize-thread:
 #   a_guests_history_and_each_step_of_it_are_bounded (megabytes of notes): ran 90 minutes without finishing.
 #   an_edits_cost_counts_cues_texts_and_the_size_of_the_show: not reached in that time, and builds more text
 #   still beside 10,000 cues. Both run natively and under both sanitizers.
+#   a_list_is_cut_at_the_most_names_and_bytes: 10,001 names and 1.2 MB of long ones, to pass both limits;
+#     more than 11 minutes without finishing. a_list_names_only_what_is_in_the_show_folder stays under Miri.
 MIRI_SKIP := --skip too_many_workspaces_are_truncated_quickly --skip the_largest_stage_set_fits_one_line \
 	--skip too_many_warp_points_are_refused --skip more_warped_regions_than_the_link_carries_are_refused \
 	--skip stepping_mesh_splits_up_leaves_the_picture_as_it_was \
 	--skip no_region_is_drawn_in_more_than_the_most_vertices \
 	--skip partly_overlapping_regions_keep_the_brightness_constant \
 	--skip a_guests_history_and_each_step_of_it_are_bounded \
-	--skip an_edits_cost_counts_cues_texts_and_the_size_of_the_show
+	--skip an_edits_cost_counts_cues_texts_and_the_size_of_the_show \
+	--skip a_list_is_cut_at_the_most_names_and_bytes
 # Miri's parts (SAN_PART): three slow modules by name filter, and `rest` skips the same filters, so every
 # test is in one. Empty is the whole.
 MIRI_SEL_collab := collab::
 MIRI_SEL_histories := histories::
 MIRI_SEL_still := still::
 MIRI_SEL_rest := --skip $(MIRI_SEL_collab) --skip $(MIRI_SEL_histories) --skip $(MIRI_SEL_still)
+# MIRI_ARGS adds to the test binary's arguments, to run one test: MIRI_ARGS="--exact module::tests::name".
+MIRI_ARGS ?=
 miri:
 	@test -z "$(SAN_PART)" || test -n "$(MIRI_SEL_$(SAN_PART))" || { echo "SAN_PART=$(SAN_PART): use collab, histories, still or rest"; exit 2; }
-	cd engine && PROPTEST_CASES=4 MIRIFLAGS="-Zmiri-disable-isolation" $(CAPPED)cargo +$(SAN_TOOLCHAIN) miri test -p openlab-core --lib --locked -- $(MIRI_SEL_$(SAN_PART)) $(MIRI_SKIP)
+	cd engine && PROPTEST_CASES=4 MIRIFLAGS="-Zmiri-disable-isolation" $(CAPPED)cargo +$(SAN_TOOLCHAIN) miri test -p openlab-core --lib --locked -- $(MIRI_SEL_$(SAN_PART)) $(MIRI_SKIP) $(MIRI_ARGS)
 
 # Two test processes one after the other: $(1) names the target in messages, $(2) the first selection, $(3)
 # the second. The second does not start after a run cut short by a proven stall (exit 75 of

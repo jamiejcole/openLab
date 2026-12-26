@@ -969,13 +969,12 @@ fn a_remaining_child_with_no_known_end_cancels_the_follow() {
 }
 
 #[test]
-fn a_remaining_group_that_loops_or_chains_by_continues_has_no_known_end() {
+fn a_remaining_group_that_loops_or_picks_by_chance_has_no_known_end() {
     for mode in [
         GroupMode::Playlist {
             loop_: true,
             shuffle: false,
         },
-        GroupMode::StartFirstAndGoToNext,
         GroupMode::StartRandom,
     ] {
         let inner = grp(12, mode, vec![wait(20, 1.0)]);
@@ -983,8 +982,10 @@ fn a_remaining_group_that_loops_or_chains_by_continues_has_no_known_end() {
         rig.tick(20_000);
         assert!(rig.engine.next_deadline().is_none(), "{mode:?}");
     }
-    // A timeline or plain playlist inside has one: its longest child, the sum of its children.
+    // Others have one: a timeline its longest child, a plain playlist the sum of its children, a
+    // start-first group the chain from its first.
     for (mode, end) in [
+        (GroupMode::StartFirstAndGoToNext, 22_000),
         (GroupMode::Timeline, 23_000),
         (
             GroupMode::Playlist {

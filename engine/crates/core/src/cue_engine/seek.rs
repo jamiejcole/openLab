@@ -89,6 +89,7 @@ impl CueEngine {
                 pre_wait_total: pre_wait,
                 voice,
                 seek: Some(position),
+                aim: None,
             }),
         );
         self.report(cue, before, cx.now, cx);

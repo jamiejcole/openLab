@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use common::media::*;
 use common::*;
-use gate::{Gate, Gates};
+use gate::{Gate, Gates, times_over};
 use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, EffectCommand, EffectParam, Event, Fade, GainTarget, Media,
@@ -909,6 +909,52 @@ fn a_gate_that_is_over_samples_again_and_slow_code_still_fails() {
         .sum();
     assert_eq!(again, 7);
     assert!(fails(gates));
+}
+
+/// A ratio, or several gates measured by one round, takes more rounds while any of them is over,
+/// within the same bounds.
+#[test]
+fn a_round_is_taken_again_while_a_gate_of_it_is_over() {
+    let ms = Duration::from_millis;
+    let (step, quick) = (Gate::time(ms(10)), Duration::ZERO);
+    assert!(step.over_time(&[ms(11)]) && !step.over_time(&[ms(11), ms(9)]));
+    assert!(!step.by_worst().over_time(&[ms(11)]));
+    // Over by the ratio of the bests, until a round brings a quicker sample.
+    let mut samples = (vec![ms(30)], vec![ms(10)]);
+    assert!(times_over(2.0, &samples.0, &samples.1));
+    let over = |(a, b): &(Vec<Duration>, Vec<Duration>)| times_over(2.0, a, b);
+    let mut gates = Gates::new(100, quick);
+    let mut next = [(40, 11), (19, 12)].into_iter();
+    gates.again_while(&mut samples, over, |(a, b)| {
+        let (more, base) = next.next().unwrap();
+        a.push(ms(more));
+        b.push(ms(base));
+    });
+    assert_eq!(samples.0.len(), 3);
+    gates.judge_times("ratio", 2.0, &samples.0, &samples.1);
+    gates.finish();
+    // A ratio is not let off by one lucky round (a slow base): all are taken, and the bests judged.
+    let slow = || (vec![ms(40)], vec![ms(10)]);
+    let (mut samples, mut round) = (slow(), 0);
+    let mut gates = Gates::new(100, quick);
+    gates.again_in_full(&mut samples, over, |(a, b)| {
+        round += 1;
+        a.push(ms(40));
+        b.push(ms(if round == 1 { 30 } else { 10 }));
+    });
+    assert_eq!(round, 12);
+    assert!(over(&samples));
+    // Under from the start: none.
+    gates.again_in_full(&mut (vec![ms(10)], vec![ms(10)]), over, |_| round += 1);
+    assert_eq!(round, 12);
+    // Never under: the rounds one gate may take, then what is left of the run's.
+    let mut gates = Gates::new(20, quick);
+    let taken = [0; 3].map(|_| {
+        let mut rounds = 0;
+        gates.again_while(&mut rounds, |_| true, |rounds| *rounds += 1);
+        rounds
+    });
+    assert_eq!(taken, [12, 8, 0]);
 }
 
 #[test]

@@ -12,9 +12,9 @@ use crate::tree;
 use super::audition::Route;
 use super::operations::StopHow;
 use super::repeats::Act;
-use super::run::{Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
+use super::run::{Aim, Aimed, Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
 use super::time::SampleTime;
-use super::types::EngineWarning;
+use super::types::{Action, EngineWarning};
 use super::{Ctx, CueEngine};
 
 /// A cue's sequence (see [`CueEngine::sequence`]).
@@ -184,7 +184,6 @@ impl CueEngine {
             Some(Slot::Active(run)) => run.action_offset,
             _ => 0,
         };
-        let spent = |span: Option<SampleTime>| offset > 0 && span.is_some_and(|s| offset >= s);
         let route = self.route_of(group);
         match mode {
             GroupMode::Timeline => {
@@ -200,16 +199,22 @@ impl CueEngine {
             }
             GroupMode::Playlist { loop_, .. } => {
                 if !self.playlist_spent(children, *loop_, offset, cx) {
+                    self.start_at_aim(group, offset, cx);
                     self.playlist_next(group, at, cx);
+                    self.cut_broken_wait(group, at, cx);
                 }
             }
             GroupMode::StartRandom => {
-                if let Some(child) = self.pick_random(group, children) {
-                    let span = children
-                        .iter()
-                        .find(|c| c.id == child)
-                        .and_then(|c| self.nominal_span(c, 1, cx));
-                    if !spent(span) {
+                self.start_at_aim(group, offset, cx);
+                let aimed = match self.slots.run(&group) {
+                    Some(Run { group: Some(g), .. }) => {
+                        g.aim.as_ref().and_then(|a| a.child).map(|a| a.cue)
+                    }
+                    _ => None,
+                };
+                if let Some(child) = aimed.or_else(|| self.pick_random(group, children)) {
+                    self.count_pick(group, child);
+                    if !self.random_spent(children, child, offset, cx) {
                         self.start(child, at, route, cx);
                     }
                 }
@@ -248,16 +253,11 @@ impl CueEngine {
     /// cycle starts, which never opens with the child picked last when there is another. With
     /// no playable child at all the same rule runs over every child that is not skipped (a
     /// disarmed child with "skip if disarmed"), so one child is picked whenever there is one
-    /// (its start then reports it disarmed or broken).
+    /// (its start then reports it disarmed or broken). [`Self::count_pick`] makes it a turn.
     fn pick_random(&mut self, group: CueId, children: &[Cue]) -> Option<CueId> {
         let playable: Vec<CueId> = children
             .iter()
-            .filter(|c| {
-                self.is_armed(c)
-                    && !self.has_problems(c.id)
-                    && !self.busy(c.id)
-                    && !self.plays_in_show(c.id)
-            })
+            .filter(|c| self.can_be_picked(c))
             .map(|c| c.id)
             .collect();
         let pool = if playable.is_empty() {
@@ -281,17 +281,304 @@ impl CueEngine {
             .filter(|id| !cycle.played.contains(id))
             .collect();
         if candidates.is_empty() {
-            cycle.played.clear();
             candidates = pool
                 .iter()
                 .copied()
                 .filter(|id| pool.len() < 2 || Some(*id) != cycle.last)
                 .collect();
         }
-        let pick = *candidates.get(self.rng.below(candidates.len()))?;
-        cycle.played.insert(pick);
+        candidates.get(self.rng.below(candidates.len())).copied()
+    }
+
+    /// Armed, without static problems and not already busy.
+    fn can_be_picked(&self, c: &Cue) -> bool {
+        self.is_armed(c)
+            && !self.has_problems(c.id)
+            && !self.busy(c.id)
+            && !self.plays_in_show(c.id)
+    }
+
+    /// The random group `group` plays `pick`: it is not picked again in this cycle. One that has
+    /// been opens a new cycle.
+    fn count_pick(&mut self, group: CueId, pick: CueId) {
+        let cycle = self.random_cycles.entry(group).or_default();
+        if !cycle.played.insert(pick) {
+            cycle.played = BTreeSet::from([pick]);
+        }
         cycle.last = Some(pick);
-        Some(pick)
+    }
+
+    /// Whether a random group loaded to `offset` samples into its action is past all that its child
+    /// `pick` plays. One with a continue of its own is not: what it starts takes the time on.
+    fn random_spent(&self, children: &[Cue], pick: CueId, offset: SampleTime, cx: &Ctx) -> bool {
+        let child = self
+            .position_in(children, pick)
+            .and_then(|i| children.get(i));
+        offset > 0
+            && child.is_some_and(|c| {
+                self.effective_continue(cx.ws, c) == ContinueMode::DoNotContinue
+                    && self.nominal_span(c, 1, cx).is_some_and(|s| offset >= s)
+            })
+    }
+
+    /// The child of a playlist that `offset` samples into its action fall in: each child in turn
+    /// (`order`; empty: as they stand) takes its nominal span, a looping playlist going round. One
+    /// that is not there or broken at run time is passed over, and one whose span is unknown or
+    /// endless takes all that is left. None at or past the end, or if no child has a length.
+    pub(super) fn child_at(
+        &self,
+        children: &[Cue],
+        loop_: bool,
+        order: &[CueId],
+        offset: SampleTime,
+        cx: &Ctx,
+    ) -> Option<Aimed> {
+        if self.playlist_spent(children, loop_, offset, cx) {
+            return None;
+        }
+        let pass: Vec<(usize, &Cue)> = if order.is_empty() {
+            children.iter().enumerate().collect()
+        } else {
+            let known = |id: &CueId| children.get(self.position_in(children, *id)?);
+            (order.iter().enumerate())
+                .filter_map(|(place, id)| Some((place, known(id)?)))
+                .collect()
+        };
+        let walk = |mut left: SampleTime| {
+            for (place, c) in &pass {
+                if self.is_skipped(c) || matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
+                    continue;
+                }
+                match self.nominal_span(c, 1, cx) {
+                    Some(span) if left > 0 && left >= span => left -= span,
+                    _ => {
+                        let (cue, place) = (c.id, *place);
+                        return Ok(Aimed {
+                            cue,
+                            place,
+                            from: left,
+                        });
+                    }
+                }
+            }
+            Err(left)
+        };
+        walk(offset)
+            .or_else(|left| {
+                let round = offset - left;
+                if loop_ && round > 0 {
+                    walk(left % round)
+                } else {
+                    Err(left)
+                }
+            })
+            .ok()
+    }
+
+    /// What `group` starts with when its action starts `offset` samples in, as it stands now; what
+    /// `old` has drawn by chance is kept while it holds.
+    fn aim_at(&mut self, group: CueId, old: Aim, offset: SampleTime, cx: &Ctx) -> Aim {
+        let Some(CueKind::Group { mode, children }) = self.cue_in(cx.ws, group).map(|g| &g.kind)
+        else {
+            return Aim::default();
+        };
+        if offset == 0 {
+            return Aim::default();
+        }
+        match mode {
+            GroupMode::Playlist { loop_, shuffle } => {
+                let order = match (*shuffle, old.order.is_empty()) {
+                    (false, _) => Vec::new(),
+                    (true, false) => old.order,
+                    (true, true) => self.shuffled(children),
+                };
+                let child = self.child_at(children, *loop_, &order, offset, cx);
+                Aim { order, child }
+            }
+            GroupMode::StartRandom => {
+                let kept = (old.child.map(|a| a.cue))
+                    .and_then(|id| children.get(self.position_in(children, id)?))
+                    .filter(|c| self.can_be_picked(c))
+                    .map(|c| c.id);
+                let child = kept.or_else(|| self.pick_random(group, children));
+                Aim {
+                    order: Vec::new(),
+                    child: child.map(|cue| Aimed {
+                        cue,
+                        place: 0,
+                        from: offset,
+                    }),
+                }
+            }
+            GroupMode::Timeline
+            | GroupMode::StartFirstAndEnter
+            | GroupMode::StartFirstAndGoToNext => Aim::default(),
+        }
+    }
+
+    /// The child to load for `aim`, with its time, or none if it would play nothing. The other
+    /// children an earlier load left part way in are unloaded, or they would start there when their
+    /// turn comes.
+    fn clear_for_aim(
+        &mut self,
+        group: CueId,
+        aim: &Aim,
+        offset: SampleTime,
+        cx: &mut Ctx,
+    ) -> Option<(CueId, f64)> {
+        let Some(CueKind::Group { mode, children }) = self.cue_in(cx.ws, group).map(|g| &g.kind)
+        else {
+            return None;
+        };
+        if !matches!(mode, GroupMode::Playlist { .. } | GroupMode::StartRandom) {
+            return None;
+        }
+        let aimed = aim.child;
+        for c in children {
+            if aimed.is_none_or(|a| a.cue != c.id)
+                && matches!(self.slots.get(&c.id), Some(Slot::Loaded(_)))
+                && !self.stands_at_top(c.id)
+            {
+                self.unload_tree(c.id, cx);
+            }
+        }
+        let random = *mode == GroupMode::StartRandom;
+        aimed
+            .filter(|a| !random || !self.random_spent(children, a.cue, offset, cx))
+            .filter(|a| !self.has_problems(a.cue))
+            .map(|a| (a.cue, self.seconds(a.from)))
+    }
+
+    /// The action of `group` starts `offset` samples in: a playlist takes its place in the pass
+    /// there, and the child it starts with is loaded to its time unless the group's load has done
+    /// that already (an edit, a length told or a stop since may have changed it).
+    fn start_at_aim(&mut self, group: CueId, offset: SampleTime, cx: &mut Ctx) {
+        let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group) else {
+            return;
+        };
+        if offset == 0 {
+            return;
+        }
+        let old = g.aim.take().map_or_else(Aim::default, |a| *a);
+        let was = old.child;
+        let aim = self.aim_at(group, old, offset, cx);
+        // One that runs already takes the start as a second trigger, and cannot be loaded.
+        let ready = aim.child.is_none_or(|a| match self.slots.get(&a.cue) {
+            Some(Slot::Loaded(_)) => aim.child == was,
+            Some(_) => true,
+            None => false,
+        });
+        if !ready && let Some((child, time)) = self.clear_for_aim(group, &aim, offset, cx) {
+            self.load_aimed(child, time, self.route_of(group), cx);
+        }
+        let playlist = matches!(
+            self.cue_in(cx.ws, group).and_then(group_mode),
+            Some(GroupMode::Playlist { .. })
+        );
+        if let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group) {
+            if playlist && let Some(Aimed { place, .. }) = aim.child {
+                g.playlist = Some(PlaylistRun {
+                    current: None,
+                    index: place,
+                    order: aim.order.clone(),
+                    pos: place,
+                });
+            }
+            g.aim = Some(Box::new(aim));
+        }
+    }
+
+    /// A child with static problems is not loaded, only timed: started at a time inside its pre-wait,
+    /// it waits what is left of that.
+    fn cut_broken_wait(&mut self, group: CueId, at: SampleTime, cx: &Ctx) {
+        let aimed = match self.slots.run(&group) {
+            Some(Run { group: Some(g), .. }) => g.aim.as_ref().and_then(|a| a.child),
+            _ => None,
+        };
+        let Some(Aimed { cue, from, .. }) = aimed else {
+            return;
+        };
+        let pre_wait = self.cue_in(cx.ws, cue).map_or(0.0, |c| c.pre_wait);
+        let left = cx.secs(pre_wait, &self.config).saturating_sub(from);
+        if let Some(Run {
+            static_broken: true,
+            phase: Phase::PreWait { until },
+            started,
+            ..
+        }) = self.slots.run_mut(&cue)
+            && *started == at
+        {
+            *until = at.saturating_add(left);
+        }
+    }
+
+    /// The lengths of `cues` have changed: a playlist around one of them that is loaded to a time
+    /// may stand in another child now, or elsewhere in the same one, which is loaded there.
+    pub(super) fn aim_again(&mut self, cues: &[CueId], cx: &mut Ctx) {
+        let tree = self.problems.tree();
+        let loaded =
+            |g: &CueId| matches!(self.slots.get(g), Some(Slot::Loaded(l)) if l.action_offset > 0);
+        let mut seen = HashSet::new();
+        let mut groups = Vec::new();
+        for cue in cues {
+            let mut around: Vec<CueId> = tree.ancestors(*cue).filter(loaded).collect();
+            // The outer ones first, as they load the inner ones afresh.
+            around.reverse();
+            groups.extend(around.into_iter().filter(|g| seen.insert(*g)));
+        }
+        for group in groups {
+            let Some(Slot::Loaded(l)) = self.slots.get(&group) else {
+                continue;
+            };
+            let offset = l.action_offset;
+            let old = l.aim.as_deref().cloned().unwrap_or_default();
+            let was = old.child;
+            let aim = self.aim_at(group, old, offset, cx);
+            if aim.child == was {
+                continue;
+            }
+            let route = self.route_of(group);
+            let child = self.clear_for_aim(group, &aim, offset, cx);
+            self.set_aim(group, aim);
+            if let Some((child, time)) = child {
+                self.load_aimed(child, time, route, cx);
+            }
+        }
+    }
+
+    /// Loads what a group stands at now. Nobody asked for this load, so it says nothing of a child
+    /// it leaves alone (one that plays already, or is broken).
+    fn load_aimed(&mut self, child: CueId, time: f64, route: Route, cx: &mut Ctx) {
+        let said = cx.out.len();
+        self.load_tree(child, time, true, route, cx);
+        let loaded = cx.out.split_off(said);
+        let quiet = |a: &Action| !matches!(a, Action::Warning(_));
+        cx.out.extend(loaded.into_iter().filter(quiet));
+    }
+
+    /// Unloads the cue and every descendant that is loaded. What has a run is left alone: a cue
+    /// inside a loaded group may have been started on its own.
+    fn unload_tree(&mut self, cue: CueId, cx: &mut Ctx) {
+        let inside = self.inside(cue, cx);
+        self.slots.look(inside.len());
+        for id in inside.into_iter().rev().chain([cue]) {
+            if matches!(self.slots.get(&id), Some(Slot::Loaded(_))) {
+                self.stop_one(id, StopHow::Ring, cx);
+            }
+        }
+    }
+
+    fn set_aim(&mut self, group: CueId, aim: Aim) {
+        if let Some(Slot::Loaded(l)) = self.slots.get_mut(&group) {
+            l.aim = Some(Box::new(aim));
+        }
+    }
+
+    /// The children in an order drawn by chance.
+    fn shuffled(&mut self, children: &[Cue]) -> Vec<CueId> {
+        let mut order: Vec<CueId> = children.iter().map(|c| c.id).collect();
+        self.rng.shuffle(&mut order);
+        order
     }
 
     /// Starts the playlist's next child on `at` (its first when nothing has played yet); a
@@ -359,8 +646,7 @@ impl CueEngine {
                     wrapped = true;
                     let mut order = Vec::new();
                     if *shuffle {
-                        order = children.iter().map(|c| c.id).collect();
-                        self.rng.shuffle(&mut order);
+                        order = self.shuffled(children);
                         // A new pass never opens with the child that closed the last one.
                         let last = state.as_ref().and_then(|p| p.current).map(|(c, _)| c);
                         if order.len() > 1 && order.first().copied() == last {
@@ -741,16 +1027,21 @@ impl CueEngine {
                         GroupMode::Timeline => children
                             .iter()
                             .try_fold(0, |acc: SampleTime, c| Some(acc.max(span(c)?)))?,
-                        GroupMode::Playlist { loop_, .. } if !*loop_ || children.is_empty() => {
-                            children.iter().try_fold(0, |acc: SampleTime, c| {
+                        GroupMode::Playlist { loop_, .. } => {
+                            let pass = children.iter().try_fold(0, |acc: SampleTime, c| {
                                 Some(acc.saturating_add(span(c)?))
-                            })?
+                            })?;
+                            // One that takes no time to go round is ended (`playlist_next`).
+                            if *loop_ && pass > 0 {
+                                return None;
+                            }
+                            pass
                         }
-                        // Looping, or children chaining by their own continues: no known end.
-                        GroupMode::Playlist { .. }
-                        | GroupMode::StartFirstAndEnter
-                        | GroupMode::StartFirstAndGoToNext
-                        | GroupMode::StartRandom => return None,
+                        GroupMode::StartFirstAndEnter | GroupMode::StartFirstAndGoToNext => {
+                            self.chain_span(children, depth.saturating_add(1), cx)?
+                        }
+                        // It depends on the child it picks.
+                        GroupMode::StartRandom => return None,
                     }
                 }
                 CueKind::Memo
@@ -767,6 +1058,39 @@ impl CueEngine {
             }
         };
         Some(pre.saturating_add(action))
+    }
+
+    /// How long a start-first group of `children` runs: its first child and those their continues
+    /// start in turn, until the last of them, a post-wait included, is over. `None` if that is
+    /// unknown or endless.
+    fn chain_span(&self, children: &[Cue], depth: usize, cx: &Ctx) -> Option<SampleTime> {
+        let mut at: SampleTime = 0;
+        let mut end: SampleTime = 0;
+        let mut rest = children.iter().filter(|c| !self.is_skipped(c)).peekable();
+        while let Some(c) = rest.next() {
+            // Its start is refused, so nothing follows it.
+            if matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
+                break;
+            }
+            let over = at.saturating_add(self.nominal_span(c, depth, cx)?);
+            end = end.max(over);
+            if super::starts_next_on_devamp(c, self.is_armed(c) && !self.has_problems(c.id)) {
+                // The next one waits on a loop being left.
+                if rest.peek().is_some() {
+                    return None;
+                }
+                break;
+            }
+            at = match c.continue_mode {
+                ContinueMode::AutoContinue => at
+                    .saturating_add(cx.secs(c.pre_wait, &self.config))
+                    .saturating_add(cx.secs(c.effective_post_wait(), &self.config)),
+                ContinueMode::AutoFollow => over,
+                ContinueMode::DoNotContinue => break,
+            };
+            end = end.max(at);
+        }
+        Some(end)
     }
 
     /// `cue`, a child of `group`, completed (or broke) on `at` while its group has no run (it
@@ -1130,7 +1454,9 @@ impl CueEngine {
     /// started, and one the time does not reach at its top (left as it is if it already stands
     /// there). A group also loads the children its action will start first (timeline: all;
     /// start-first modes and an unshuffled playlist: the first), with their own sequences when
-    /// `sequence` is set, at the time left after the group's pre-wait. Iterative over nested
+    /// `sequence` is set or there is time to carry on, at the time left after the group's pre-wait.
+    /// A playlist or random group loaded into its action loads the child that time falls in, there
+    /// (`Loaded::aim`). Iterative over nested
     /// groups; each cue is loaded at most once, so a duplicate id cannot make it loop.
     pub(super) fn load_tree(
         &mut self,
@@ -1149,7 +1475,7 @@ impl CueEngine {
         let mut done = HashSet::new();
         while let Some((first, time)) = work.pop() {
             let mut later = Vec::new();
-            let cues = if sequence {
+            let cues = if sequence || (first != cue && time > 0.0) {
                 self.sequence(first, cx).cues
             } else {
                 vec![(first, 0)]
@@ -1180,9 +1506,12 @@ impl CueEngine {
                 }
                 let time = time.max(0.0);
                 self.load(id, time, route, cx);
-                if !matches!(self.slots.get(&id), Some(Slot::Loaded(_))) {
-                    break;
-                }
+                let offset = match self.slots.get(&id) {
+                    Some(Slot::Loaded(l)) => l.action_offset,
+                    // A broken child is not loaded, but its group carries the time on past it.
+                    _ if id != cue && self.has_problems(id) => continue,
+                    _ => break,
+                };
                 let Some(CueKind::Group { mode, children }) =
                     self.cue_in(cx.ws, id).map(|m| &m.kind)
                 else {
@@ -1197,6 +1526,24 @@ impl CueEngine {
                     | GroupMode::Playlist { shuffle: false, .. } => 1,
                     GroupMode::Playlist { shuffle: true, .. } | GroupMode::StartRandom => 0,
                 };
+                if offset > 0 {
+                    self.slots.look(children.len());
+                }
+                let aim = self.aim_at(id, Aim::default(), offset, cx);
+                // An auto-load is a head start only: it moves no child loaded by hand.
+                let aimed = if sequence || offset > 0 {
+                    self.clear_for_aim(id, &aim, offset, cx)
+                } else {
+                    None
+                };
+                if offset > 0 {
+                    self.set_aim(id, aim);
+                }
+                if offset > 0 && matches!(mode, GroupMode::Playlist { .. } | GroupMode::StartRandom)
+                {
+                    later.extend(aimed);
+                    continue;
+                }
                 let present = children.iter().filter(|c| !self.is_skipped(c));
                 later.extend(present.take(starts).map(|c| (c.id, inner)));
             }
