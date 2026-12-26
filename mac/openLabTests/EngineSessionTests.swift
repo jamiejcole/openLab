@@ -766,6 +766,8 @@ final class EngineSessionTests: XCTestCase {
         let sub = s.events.sink { events.append($0) }
         defer { sub.cancel() }
         try await runs.crash()
+        // What the engine still sent, a list that names the copy among it, is read, and held, first.
+        await assertEventually { s.appClient.state != .connected }
         tap.holdLists = false
         tap.holdSnapshots = false
         try await runs.start()
