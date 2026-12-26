@@ -249,7 +249,7 @@ impl Control {
     /// waited longest first: what another guest sends without end keeps none waiting.
     pub(super) fn guest_stops(&mut self, wake: &mut Wake<'_>) {
         let mut left = STOPS_PER_WAKE;
-        let mut waiting = self.eng.guests.in_turn();
+        let mut waiting = self.eng.guests.in_turn(self.eng.guests.turn);
         waiting.sort_by_cached_key(|&guest| {
             let stop = (self.eng.guests.seat(guest)).and_then(|s| s.stops.front());
             Reverse(stop.map_or(0, |s| s.wakes))
@@ -567,7 +567,7 @@ impl Control {
             self.guest_read(wake);
             self.eng.guests.read_next = wake.put_off;
         }
-        let mut waiting = self.eng.guests.in_turn();
+        let mut waiting = self.eng.guests.in_turn(self.eng.guests.turn);
         while !waiting.is_empty() && !wake.over() {
             waiting.retain(|&guest| !wake.over() && self.next_effect(guest, wake));
         }
@@ -605,16 +605,16 @@ impl Control {
         wake.worked = true;
         wake.any = true;
         self.eng.guests.read_next = true;
+        self.eng.guests.turn = Some(guest);
         self.next_edit(guest, now);
-        self.rest(guest, wake.clock, now);
+        self.rest(wake.clock, now);
         true
     }
 
-    /// Guests' work begun at `began` is done: the next is another's turn, after a rest.
-    fn rest(&mut self, guest: GuestId, clock: &HostClock, began: Instant) {
+    /// Guests' work begun at `began` is done: the next comes after a rest.
+    fn rest(&mut self, clock: &HostClock, began: Instant) {
         let done = clock.now();
         let cost = done.saturating_duration_since(began);
-        self.eng.guests.turn = Some(guest);
         self.eng.guests.rest_until = done.checked_add(rest_after(cost));
     }
 
@@ -834,7 +834,7 @@ impl Control {
         {
             return;
         }
-        for guest in self.eng.guests.in_turn() {
+        for guest in self.eng.guests.in_turn(self.eng.guests.read_turn) {
             let Some(at) = self.read_due(guest, now) else {
                 continue;
             };
@@ -847,7 +847,8 @@ impl Control {
             if let Some(next) = next {
                 self.do_read(guest, next.message, now);
             }
-            self.rest(guest, wake.clock, now);
+            self.eng.guests.read_turn = Some(guest);
+            self.rest(wake.clock, now);
             return;
         }
     }

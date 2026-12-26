@@ -299,8 +299,11 @@ pub(super) struct Guests {
     /// Stops took all of the last wake's time: the other work goes first in this one, so that
     /// stops without end do not keep it waiting.
     work_next: bool,
-    /// The guest whose work was done last: the next one's turn is after it.
+    /// The guest whose edit was done last: the next one's turn is after it.
     turn: Option<GuestId>,
+    /// The guest whose read was done last. Reads have a turn of their own: with one for both, the
+    /// reads of one guest between another's edits would give that one every turn to edit.
+    read_turn: Option<GuestId>,
     /// No guest's work before this.
     rest_until: Option<Instant>,
     /// When the first stop of the whole show since the last wake's work was begun.
@@ -361,6 +364,7 @@ impl Guests {
             read_next: false,
             work_next: false,
             turn: None,
+            read_turn: None,
             rest_until: None,
             stopped_from: None,
             others: Duration::ZERO,
@@ -474,9 +478,9 @@ impl Guests {
     }
 
     /// The seats in turn, the one after the last served first.
-    fn in_turn(&self) -> Vec<GuestId> {
+    fn in_turn(&self, turn: Option<GuestId>) -> Vec<GuestId> {
         let mut ids: Vec<GuestId> = self.seats.iter().map(|s| s.id).collect();
-        let first = ids.iter().position(|id| Some(*id) > self.turn).unwrap_or(0);
+        let first = ids.iter().position(|id| Some(*id) > turn).unwrap_or(0);
         ids.rotate_left(first);
         ids
     }

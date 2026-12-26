@@ -2292,6 +2292,40 @@ fn guests_edits_and_reads_leave_the_wake_of_a_dear_go_alone() {
     assert!(edits >= 10 && reads >= 10, "{edits} edits, {reads} reads");
 }
 
+/// One guest edits and another reads without end: a third one's edits have their turns all the same,
+/// and so do a third one's reads.
+#[test]
+fn edits_and_reads_without_end_leave_a_third_guest_its_turns() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut guests: Vec<_> = (1..=3).map(|n| r.join(n, CollabRights::ALL)).collect();
+    guests.iter_mut().for_each(|guest| drop(guest.outputs()));
+    // Whatever is done takes 3 ms, so a wake does one piece.
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(3, Ordering::Release);
+    let ask = |id| ClientMessage::Request {
+        id,
+        request: Request::Snapshot,
+    };
+    for reads in [[false, true, false], [true, false, true]] {
+        let mut done = [0; 3];
+        for wake in 0..60 {
+            r.wait(6000);
+            let now = Some(r.door.clock().now_ms());
+            for (guest, read) in guests.iter_mut().zip(reads) {
+                match read {
+                    true => guest.send(ask, now),
+                    false => guest.send(|id| edit(id, rename(1, &format!("{wake}"))), now),
+                };
+            }
+            r.s.tick();
+            for (guest, done) in guests.iter_mut().zip(&mut done) {
+                *done += guest.results().len();
+            }
+        }
+        assert!(done.iter().all(|done| *done >= 10), "{reads:?}: {done:?}");
+    }
+}
+
 /// Every message, request, action and command the protocol has a sample of (and it has one of each
 /// kind there is), from a guest without the right for it: refused by its reason, and nothing of
 /// the show, this computer's settings or its files changes. With every right, what is the show
