@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Find (ED-09): a bar in the place of the cue-type row that finds the cues of the shown cue list
-//! whose number, name, notes, file name or Network message hold the typed text, ignoring case.
+//! whose number, name, notes, file name, Network message or Text cue's words hold the typed text,
+//! ignoring case.
 //! Next and Previous select a found cue as a click would, wrapping round; Select Found selects
 //! them all. There is no replace, and it is closed in Show Mode.
 
@@ -74,29 +75,32 @@ pub fn matches(store: &Store, cues: &[Cue], text: &str) -> Vec<CueId> {
     found
 }
 
+/// Whether a field of the cue holds `text`, which is in lower case. The short fields are looked at
+/// first and nothing is copied that need not be: this runs each frame the bar is up.
 fn holds(store: &Store, cue: &Cue, text: &str) -> bool {
+    let has = |field: &str| field.to_lowercase().contains(text);
     let file = cue
         .kind
         .media()
-        .and_then(|m| m.as_str().rsplit(['/', '\\']).find(|p| !p.is_empty()))
-        .unwrap_or_default();
-    let mut fields = vec![
-        cue.number.clone().unwrap_or_default(),
-        cue.name.clone(),
-        cues::label(store, cue).into_owned(),
-        cue.notes.clone(),
-        file.to_owned(),
-    ];
-    if let CueKind::Network { address, args, .. } = &cue.kind {
-        fields.push(address.clone());
-        fields.extend(args.iter().map(|a| match a {
-            OscArg::Int { value } => value.to_string(),
-            OscArg::Float { value } => value.to_string(),
-            OscArg::String { value } => value.clone(),
-            OscArg::Bool { value } => value.to_string(),
-        }));
-    }
-    fields.iter().any(|f| f.to_lowercase().contains(text))
+        .and_then(|m| m.as_str().rsplit(['/', '\\']).find(|p| !p.is_empty()));
+    cue.number.as_deref().is_some_and(has)
+        || has(&cue.name)
+        || has(&cues::label(store, cue))
+        || file.is_some_and(has)
+        || has(&cue.notes)
+        || match &cue.kind {
+            CueKind::Network { address, args, .. } => {
+                has(address)
+                    || args.iter().any(|a| match a {
+                        OscArg::Int { value } => has(&value.to_string()),
+                        OscArg::Float { value } => has(&value.to_string()),
+                        OscArg::String { value } => has(value),
+                        OscArg::Bool { value } => has(&value.to_string()),
+                    })
+            }
+            CueKind::Text { style, .. } => has(&style.text),
+            _ => false,
+        }
 }
 
 /// Where Next (`forward`) or Previous goes in `matches` from the current one, wrapping. With none

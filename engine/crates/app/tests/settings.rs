@@ -3613,6 +3613,45 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
     assert!(!s.shows(strings::FIND_LABEL));
 }
 
+/// A Text cue with a name of its own is found by the words it draws, on any line of them (QLab 5
+/// manual p. 153).
+#[test]
+fn find_searches_all_the_words_of_a_text_cue() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("rain.wav");
+    wav(&file, 1.0);
+    s.drop_files(&[file]);
+    s.until("the cue", |s| s.store().durations.len() == 1);
+    let ws = s.store().workspace();
+    let list = ws.cue_lists[0].id;
+    let mut cue = openlab_app::cues::new_cue("text", ws, None).unwrap();
+    cue.name = "Surtitle".into();
+    if let CueKind::Text { style, .. } = &mut cue.kind {
+        style.text = "To be, or not to be\nthat is the QUESTION".into();
+    }
+    let id = cue.id;
+    s.edit(Command::AddCue {
+        at: Position {
+            list,
+            parent: None,
+            index: 1,
+        },
+        cue,
+        auto_number: false,
+    });
+    s.click_at(s.row("1 \u{b7} rain.wav").center(), NONE);
+    s.settle();
+
+    s.key(CTRL, Key::F);
+    s.type_text("question");
+    s.settle();
+    assert!(s.shows(&strings::find_found(1)));
+    assert_eq!(s.window().find.matches, [id]);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!(s.window().selection.one(), Some(id));
+}
+
 // MIDI: the Windows half of each flow of the MIDI issue, on the real engine's virtual devices.
 
 const KEYS: &str = "Keys";
