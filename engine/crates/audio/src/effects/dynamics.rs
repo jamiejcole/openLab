@@ -47,6 +47,18 @@ pub(super) struct Dynamics {
     reduction: f64,
     /// The limiter's gain.
     limit: f64,
+    /// No peak up to this one is reduced on this tick. A little less than the least there is, so that
+    /// no rounding matters.
+    untouched: f64,
+    /// The last level in dB and its gain: at rest it is the same frame after frame.
+    level: (f64, f64),
+}
+
+/// The highest peak that is certainly under the knee from the values `now` until `end`.
+fn untouched(now: &[f64; 8], end: &[f64; 8]) -> f64 {
+    // Both ends of a straight line are its extremes. A millionth is far more than any rounding.
+    let [a, b] = [now, end].map(|[threshold, _, half_knee, ..]| threshold - half_knee);
+    gain(a.min(b)) * (1.0 - 1e-6)
 }
 
 /// The step per frame of a one-pole approach with this time constant.
@@ -89,18 +101,29 @@ pub(super) const LET_GO: Held = [0.0, 0.0, 1.0];
 
 impl Dynamics {
     pub(super) fn new(rate: f64, params: &Params) -> Self {
+        let set = settings(params, rate);
         Dynamics {
             rate,
-            set: Lines::new(settings(params, rate)),
+            set: Lines::new(set),
             limiter_step: approach(LIMITER_RELEASE_SECONDS, rate),
             held: 0.0,
             reduction: 0.0,
             limit: 1.0,
+            untouched: untouched(&set, &set),
+            level: (0.0, 1.0),
         }
     }
 
     pub(super) fn aim(&mut self, params: &Params) {
-        self.set.aim(settings(params, self.rate));
+        let end = settings(params, self.rate);
+        self.set.aim(end);
+        self.untouched = untouched(&self.set.now, &end);
+    }
+
+    pub(super) fn jump(&mut self, params: &Params) {
+        let set = settings(params, self.rate);
+        self.set = Lines::new(set);
+        self.untouched = untouched(&set, &set);
     }
 
     pub(super) fn clear(&mut self) {
@@ -151,7 +174,7 @@ impl Dynamics {
             attack,
             release,
         ] = self.set.next();
-        let wanted = if slope > 0.0 && peak > 0.0 {
+        let wanted = if slope > 0.0 && peak > self.untouched {
             curve(20.0 * peak.log10() - threshold, slope, half_knee)
         } else {
             0.0
@@ -164,7 +187,10 @@ impl Dynamics {
         let nearer = self.reduction + (self.held - self.reduction) * attack;
         self.reduction = nearer.min(self.held);
         let db = makeup - self.reduction;
-        let mut g = if db == 0.0 { 1.0 } else { gain(db) };
+        if db != self.level.0 {
+            self.level = (db, gain(db));
+        }
+        let (_, mut g) = self.level;
         let mut most = f32::MAX;
         if limiting > 0.0 {
             self.limit += (1.0 - self.limit) * self.limiter_step;

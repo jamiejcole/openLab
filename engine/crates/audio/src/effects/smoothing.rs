@@ -142,7 +142,7 @@ impl Glide {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Lines<const N: usize> {
     pub(super) now: [f64; N],
-    inc: [f64; N],
+    pub(super) inc: [f64; N],
     end: [f64; N],
     moving: bool,
 }

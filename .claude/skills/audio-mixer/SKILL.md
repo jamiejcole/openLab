@@ -227,6 +227,9 @@ A patch's cue output or device output, or a pair of neighbours, has one chain fo
 - The reverb runs one network per pair of channels, so a channel is never heard in another pair.
   - It takes up to a tick of frames through each stage together, at about half the cost of frame by frame, and never more than its shortest line holds (`Reverb::at_once`): a stage reads only what was written before. A shorter line or a new stage must go into that limit.
   - Its delay lines (`Lanes`) lie one after another in memory, not interleaved as the delay's `Ring`: 48 reverbs do not fit the processor's caches, and a read should wait for its own lane only.
+- The EQ runs its stages two at a time, the second one frame behind the first (`Svf::run_two`), and the two channels of a pair side by side. It leaves out what is out, and what is flat once it has rung out in every channel.
+- The delay takes as many frames together as its line can be read before one of them is written (`Tap::readable`): down to one while a very short time moves.
+- The compressor asks for no logarithm under its knee (`Dynamics::untouched`, a safe bound a tick), and for no gain while its level in dB stays the same.
 
 ## Reference files
 - `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `RampPatch`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.

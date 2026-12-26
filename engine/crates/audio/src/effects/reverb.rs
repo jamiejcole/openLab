@@ -348,9 +348,24 @@ fn sum_and_difference<const N: usize>(a: &mut [f32; N], b: &mut [f32; N]) {
     }
 }
 
+impl Moving {
+    /// At rest where the parameters lead to.
+    fn new(params: &Params, rate: f64) -> Self {
+        let s = settings(params, rate);
+        Moving {
+            levels: Lines::new(s.levels),
+            gains: Lines::new(s.gains),
+            memory: Lines::new(s.memory),
+            low_cut: Svf::new(low_cut(params, rate)),
+            pre_delay: Tap::new(pre_delay_frames(params.target(PRE_DELAY), rate), TAP_SPEED),
+            taps: lengths(params.target(SIZE), rate).map(|n| Tap::new(n, TAP_SPEED)),
+            rise: Rise::DONE,
+        }
+    }
+}
+
 impl Reverb {
     pub(super) fn new(rate: f64, channels: usize, params: &Params) -> Result<Self, BuildError> {
-        let s = settings(params, rate);
         let mut nets = Vec::new();
         nets.try_reserve_exact(channels.div_ceil(2))
             .map_err(|_| BuildError::OutOfMemory)?;
@@ -359,15 +374,7 @@ impl Reverb {
         }
         let mut reverb = Reverb {
             rate,
-            moving: Moving {
-                levels: Lines::new(s.levels),
-                gains: Lines::new(s.gains),
-                memory: Lines::new(s.memory),
-                low_cut: Svf::new(low_cut(params, rate)),
-                pre_delay: Tap::new(pre_delay_frames(params.target(PRE_DELAY), rate), TAP_SPEED),
-                taps: lengths(params.target(SIZE), rate).map(|n| Tap::new(n, TAP_SPEED)),
-                rise: Rise::DONE,
-            },
+            moving: Moving::new(params, rate),
             diffusers: DIFFUSER_MS.map(|side| side.map(|ms| frames(ms, rate))),
             at_once: 1,
             nets,
@@ -403,9 +410,11 @@ impl Reverb {
         self.fit();
     }
 
-    pub(super) fn snap(&mut self) {
-        self.moving.pre_delay.snap();
-        self.moving.taps.iter_mut().for_each(Tap::snap);
+    pub(super) fn jump(&mut self, params: &Params) {
+        let rise = self.moving.rise;
+        self.moving = Moving::new(params, self.rate);
+        self.moving.rise = rise;
+        self.fit();
     }
 
     pub(super) fn clear(&mut self) {

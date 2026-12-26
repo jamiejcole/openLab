@@ -97,13 +97,11 @@ impl Effect {
 
     /// Moves to the parameters' present values at once.
     fn jump(&mut self, p: &Params) {
-        // The second call starts where the first one leads to.
-        self.aim(p);
-        self.aim(p);
         match self {
-            Effect::Eq(_) | Effect::Compressor(_) => {}
-            Effect::Delay(e) => e.snap(),
-            Effect::Reverb(e) => e.snap(),
+            Effect::Eq(e) => e.jump(p),
+            Effect::Compressor(e) => e.jump(p),
+            Effect::Delay(e) => e.jump(p),
+            Effect::Reverb(e) => e.jump(p),
         }
     }
 
