@@ -122,6 +122,32 @@ extension VideoCueTests {
         await soon("fixed") { self.brokenTip(id) == nil }
     }
 
+    // MARK: Flow: Find a Text cue by its words
+
+    /// A Text cue with a name of its own is found by a word of its second line, which the list does not show.
+    func testFindGoesToANamedTextCueByAWordOfItsSecondLine() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        try typeText("Welcome\nThe HARBOUR bell")
+        await soon("typed") { self.textKind(id)?["text"]?.stringValue == "Welcome\nThe HARBOUR bell" }
+        await send(.setProperty(id, .name("Surtitle 1")), "a name")
+        await soon("named") { self.cell(id, "name") == "Surtitle 1" }
+        let added = await wc.editor.add(.memo)
+        let other = try XCTUnwrap(added)
+        await soon("another cue is selected") { self.wc.cueList.selectedIDs() == [other] }
+
+        wc.openFind()
+        let bar = wc.findBar
+        bar.field.stringValue = "harbour"
+        bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: bar.field))
+        XCTAssertTrue(bar.nextButton.isEnabled, "found")
+        bar.nextButton.performClick(nil)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [id])
+        XCTAssertEqual(bar.countLabel.stringValue, "1 of 1")
+        let row = wc.cueList.outlineView.selectedRow
+        XCTAssertEqual((wc.cueList.outlineView.item(atRow: row) as? CueNode)?.id, id, "its row is selected")
+    }
+
     func send(_ command: Command, _ what: String) async {
         guard case .success = await store.send(command: command) else { return XCTFail(what) }
     }
