@@ -1605,12 +1605,16 @@ final class CartTests: ListWindowHarness {
     /// list's Start, Fade and Stop cues are aimed at its cues by number.
     func testACartIsRenamedAndOpenedFromItsMenuAndAListsCuesAreAimedIntoIt() async throws {
         try await showCart()
+        // The menu is a row's in the sidebar, and its question a sheet: both need the window on screen.
+        wc.setVisible(.sidebar, true)
+        wc.window?.makeKeyAndOrderFront(nil)
         let side = wc.sidebar
         func choose(_ which: SidebarViewController.ListMenuItem) throws {
             let menu = NSMenu()
             side.prepareListMenu(menu, row: try sidebarRow(cart))
             let items = menu.items + menu.items.flatMap { $0.submenu?.items ?? [] }
-            let item = try XCTUnwrap(items.first { $0.tag == which.rawValue && $0.action != nil })
+            // A submenu's own item has an action too, and the first tag: performing it throws.
+            let item = try XCTUnwrap(items.first { $0.tag == which.rawValue && $0.action != nil && !$0.hasSubmenu })
             XCTAssertTrue(item.isEnabled)
             _ = item.target?.perform(item.action, with: item)
         }
