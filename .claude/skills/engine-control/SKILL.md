@@ -121,7 +121,7 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - Settings, cue list, patch and network patch edits add those upserts/deletes first (a reordered collection sends every item at its final index), tell the engine with `model_changed()` (patches decide which cues are broken; lists own playheads) and call `sync_patches`.
 - Coalescing: `History::execute_coalescing`; a key over 128 bytes is `bad_request`.
 - `Workspace::apply_changes` is the reference client; property tests assert mirror == engine workspace after random command/undo/redo sequences.
-  - It and `BatchSet` cost by the cues named: many cues are found in one walk (`tree::find_paths`), never one by one with `find_path`, and one that stays where it is is replaced in place. Adding many cues to a copy still costs by their square.
+  - It and `BatchSet` cost by the cues named: many cues are found in one walk (`tree::find_paths`), never one by one with `find_path`, and one that stays where it is is replaced in place. New cues side by side (a paste) go in together (`Run`), looked for in ids collected once; new cues apart from each other each move what is behind them.
 
 ## Time and wake
 - `block` = frames per device callback, the largest of the devices that play (offline: step size). **`now = master clock + block`** is the earliest sample a command can still hit. `EngineConfig::lookahead = block`, so a call commits deadlines in `now .. now + block` and no voice start is scheduled beyond it.
