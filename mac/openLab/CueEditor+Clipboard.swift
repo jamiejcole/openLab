@@ -325,17 +325,45 @@ extension CueEditor {
         } else {
             place = Self.insertion(selected: selectedNodes(of: cues), roots: cueList?.roots ?? [])
         }
+        await sendPaste(of: clipboard, sourceDir: Self.clipboardSourceDir(text), to: place, in: list)
+    }
+
+    /// Sends a paste of `cues` to `place` of `list` and selects what it added.
+    private func sendPaste(
+        of cues: [JSONValue], sourceDir: String?, to place: (parent: ModelID?, index: Int), in list: ModelID
+    ) async {
         let at = Command.position(list: list, parent: place.parent, index: place.index)
-        guard
-            report(
-                await store.send(
-                    command: .pasteClipboard(at: at, cues: clipboard, sourceDir: Self.clipboardSourceDir(text))))
-        else { return }
+        let command = Command.pasteClipboard(at: at, cues: cues, sourceDir: sourceDir)
+        guard ((try? command.json.text())?.utf8.count ?? 0) <= Self.maxEditBytes else {
+            return notify(loc("edit.error.tooMuchToCopy"))
+        }
+        guard report(await store.send(command: command)) else { return }
         // The engine made the ids; the cues it added are the ones now at the place pasted to (its
         // `model_changed` arrives before the result).
         selectAnswered(in: list) {
-            Array((children(of: place.parent, in: list) ?? []).dropFirst(place.index).prefix(clipboard.count))
+            Array((children(of: place.parent, in: list) ?? []).dropFirst(place.index).prefix(cues.count))
         }
+    }
+
+    /// Cues dropped with Option held: copies of those of `ids` still in the list, as they are now and in list
+    /// order, go before child `index` of `parent` in the list they were dropped on (`asked`), as a paste of them
+    /// would put them there. The pasteboard is left as it is.
+    func copy(_ ids: [ModelID], to parent: ModelID?, at index: Int, in asked: ModelID?) async {
+        // Ending what was typed waits for the engine, and the list can change meanwhile.
+        let anchor = asked.flatMap { children(of: parent, in: $0) }?.dropFirst(max(0, index)).first
+        guard let list = await beginInList(asked), let cueList, let siblings = children(of: parent, in: list) else {
+            return
+        }
+        let cues = Self.inListOrder(Set(ids), in: cueList.roots).map(Self.fullJSON)
+        guard !cues.isEmpty else { return }
+        let index = anchor.map { siblings.firstIndex(of: $0) ?? min(index, siblings.count) } ?? siblings.count
+        await sendPaste(
+            of: cues, sourceDir: Self.sourceDir(showPath: store.document?.path), to: (parent, index), in: list)
+    }
+
+    /// The cues of `ids` under `nodes`, in list order; one inside another of them goes with it.
+    private static func inListOrder(_ ids: Set<ModelID>, in nodes: [CueNode]) -> [CueNode] {
+        nodes.flatMap { ids.contains($0.id) ? [$0] : inListOrder(ids, in: $0.children) }
     }
 
     /// Copied cues as a paste into a cart lays them out: the first on `tile` when one is chosen, the others

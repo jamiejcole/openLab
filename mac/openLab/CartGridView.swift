@@ -232,6 +232,8 @@ final class CartGridView: NSView, NSDraggingSource {
         guard let what = dropped(info), let at = position(at: convert(info.draggingLocation, from: nil)),
             accepts(what, at: at)
         else { return nil }
+        // A tile is moved, never copied: with Option held it goes nowhere.
+        if case .cue = what, !info.draggingSourceOperationMask.contains(.move) { return nil }
         return (at, what)
     }
 
