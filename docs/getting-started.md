@@ -97,6 +97,21 @@ and where it differs from QLab 5.
 - The show file is a `.openlab` JSON file; its format is in [`file-format.md`](file-format.md).
 - **Help > Show Crash Reports in Finder** opens the folder to attach when reporting a problem.
 
+## Newer versions
+
+openLab needs no internet connection and by itself sends nothing. Two things ask whether a newer version is out:
+
+- **openLab > Look for a Newer Version** (on Windows in the **Help** menu) asks once, when you choose it. It is off in
+  Show Mode and while cues play.
+- With **Tell me when a newer openLab is out** ticked in Preferences (off at first), openLab asks by itself some seconds
+  after it starts, at most once a day. If a show is on by then, a workspace in Show Mode or a cue playing, it does not
+  ask until the next start. A newer version is named in a line at the foot of the window, which you can leave alone.
+
+Asking is one HTTPS request to the public list of openLab's releases on GitHub. The app's name, `openLab`, is all it
+says: no version, no identifier, nothing about your computer or your shows, and no cookies. As with any web request,
+GitHub sees the address it came from. Nothing is downloaded or installed: the button opens the release's page in your
+browser. Do not change versions in the middle of a run.
+
 ## On Windows
 
 ### Installing

@@ -6,6 +6,8 @@ format may change between releases, and openLab is not yet meant for production 
 
 ## Unreleased
 
+- openLab can tell you that a newer version is out: tick it in Preferences (off at first), or choose Look for a Newer
+  Version in the app menu (Help on Windows). It never looks during a show, and downloads and installs nothing.
 - VoiceOver and Narrator read the cue list, carts and transport buttons: a row says its cue, state, target and times,
   GO names the cue it fires, and a cue that breaks, Show Mode and a lost engine are told once each.
 - Cue lists and carts can be put in another order: drag one up or down in the sidebar.
