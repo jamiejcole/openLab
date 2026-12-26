@@ -23,6 +23,7 @@
 {"type":"raise_monitor","stage":"00000000-0000-0000-0000-000000000001"}
 {"type":"app","connected":true,"pid":501}
 {"type":"app","connected":false,"pid":null}
+{"type":"show_on","on":true}
 {"type":"stages","stages":[{"id":"00000000-0000-0000-0000-000000000001","width":1920,"height":1080,"regions":[{"route":"00000000-0000-0000-0000-000000000001","x":0,"y":0,"width":1920,"height":1080}],"keep_black":true}],"routes":[{"id":"00000000-0000-0000-0000-000000000001","width":1920,"height":1080,"rotation":270,"scaling":"fit","display":"D1","guide":{"name":"Output 1","colour":"#00c8ff"}}]}
 {"type":"ramp","picture":1,"param":"rotation","ramp":{"from":0.0,"to":150.0,"at":0,"frames":48000,"curve":"linear","turn":{"base":{"w":1.0,"x":0.0,"y":0.0,"z":0.0},"axis":[0.0,1.0,0.0]}}}
 {"type":"ramp","picture":1,"param":"rotation","ramp":{"from":0.0,"to":-720.0,"at":48000,"frames":96000,"curve":"s_curve","turn":{"base":{"w":0.7071067811865476,"x":0.0,"y":0.0,"z":0.7071067811865476},"axis":[1.0,0.0,0.0]}}}

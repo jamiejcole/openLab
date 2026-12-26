@@ -1346,11 +1346,13 @@ impl Engine {
         self.bus_peaks.get(at..at + rows).unwrap_or(&[])
     }
 
-    /// Says on `config.awake` whether the computer must stay awake, when that changes. Never
+    /// Says on `config.awake` whether the computer must stay awake, when that changes, and tells the
+    /// stage hosts, which the system is not to slow down meanwhile. Never
     /// blocks (unbounded channel; a power thread that is gone is ignored).
     fn keep_awake(&mut self, awake: bool) {
         if awake != self.awake {
             self.awake = awake;
+            self.tell_stage_hosts_show_on(awake);
             if let Some(tx) = &self.config.awake {
                 let _ = tx.send(awake);
             }
