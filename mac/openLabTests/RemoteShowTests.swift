@@ -33,8 +33,9 @@ private final class Computer {
         app.noteRecent = { _ in }
         app.recentURLs = { [] }
         app.beep = {}
-        app.keyWindow = { [unowned self] in key }
-        app.presentEnded = { [unowned self] in ended.append($0) }
+        // Weak: the app can live on for a moment after its test, and may still ask.
+        app.keyWindow = { [weak self] in self?.key }
+        app.presentEnded = { [weak self] in self?.ended.append($0) }
         session.start()
         guard await eventually({ session.connectionState == .connected }) else { throw TestEngineError.notConnected }
     }
@@ -637,11 +638,11 @@ final class RemoteShowTests: XCTestCase {
 
         init() {
             connect = ConnectWindowController(
-                join: { [unowned self] address, code, _, found in
-                    asked.append((address, code, found))
+                join: { [weak self] address, code, _, found in
+                    self?.asked.append((address, code, found))
                     return .failure(.engine(code: .codeNeeded, message: ""))
                 },
-                findShows: { [unowned self] in .success(found) },
+                findShows: { [weak self] in .success(self?.found ?? FoundShows()) },
                 listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         }
 
