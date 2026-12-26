@@ -12120,6 +12120,7 @@ fn video_flow_18_an_imports_effects_and_blend_modes_are_named_in_its_notes() {
         assert!(notes.contains(named), "{named} in {notes}");
     }
     s.click(words::QLAB_NOTES_DONE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
     s.settle();
     let video = (0..s.row_names().len()).find(|row| {
         let cue = s.store().cue(cue_at(&s, *row)).unwrap();

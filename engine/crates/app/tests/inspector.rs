@@ -6766,6 +6766,7 @@ fn x6_a_qlab_workspace_whose_cues_name_a_list_and_a_cart() {
     let notes = notes.replace("list-targets", "");
     assert!(!notes.contains("target"), "{notes}");
     s.click(words::QLAB_NOTES_DONE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
     s.settle();
     let lists = &s.store().workspace().cue_lists;
     let [effects, spots] = [1, 2].map(|at| Some(lists[at].id.as_target()));
