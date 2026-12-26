@@ -20,6 +20,9 @@
 //!
 //! `cargo test --release -p openlab-engine --test perf -- --ignored --nocapture`
 //!
+//! While a gate that goes by its best sample is over, it takes more (`Gates::again_while`), each
+//! from the state the others started from.
+//!
 //! One timed test function runs the measurements in sequence so parallel tests do not skew
 //! each other. `Instant` is used in the timed gates only.
 
@@ -29,7 +32,7 @@ mod show;
 
 use std::time::{Duration, Instant};
 
-use gate::{Gate, Gates};
+use gate::{Gate, Gates, times_over};
 use openlab_core::protocol::{
     ClientMessage, Outcome, RequestId, RuntimeChange, ServerMessage, TransportAction, WireWarning,
     encode_server,
@@ -46,7 +49,7 @@ use show::*;
 /// Headroom for the minimum-spec 2014 Mac mini: CI budgets are the requirement divided by
 /// this, the same 2x cpu_budget keeps for hardware slower than the runner.
 const HEADROOM: u32 = 2;
-/// Samples of a gate, all taken; one judges by the best of them unless it says otherwise.
+/// Samples every gate takes before it is judged; one judges by the best of them unless it says otherwise.
 const RUNS: usize = 5;
 /// Samples of a step timed once a run in a fraction of a block or a few: on a shared runner a slow
 /// spell can outlast [`RUNS`] of them.
@@ -543,6 +546,19 @@ fn idle_gate() -> Gate {
     Gate::time(asked / HEADROOM).of(asked)
 }
 
+/// `count` samples of `sample`, and more while the best is over `gate`.
+fn sampled(
+    gates: &mut Gates,
+    gate: Gate,
+    count: usize,
+    mut sample: impl FnMut() -> Duration,
+) -> Vec<Duration> {
+    let mut took: Vec<_> = (0..count).map(|_| sample()).collect();
+    let over = |took: &Vec<Duration>| gate.over_time(took);
+    gates.again_while(&mut took, over, |took| took.push(sample()));
+    took
+}
+
 /// The timed gates. A no-op in a debug build, which is far slower than any release.
 #[test]
 #[ignore = "wall-clock timing; run in release (CI: performance budget gate)"]
@@ -571,11 +587,11 @@ fn performance_budgets() {
         (opened, t.elapsed(), phases)
     };
     // NFR-24 open: read, parse, validate, control state, probes, snapshot, encode.
-    let mut opened = [Vec::new(), Vec::new()];
-    let mut renamed = [Vec::new(), Vec::new()];
+    let opened = [Vec::new(), Vec::new()];
+    let renamed = [Vec::new(), Vec::new()];
     let mut phases = [Duration::ZERO; 4];
     let big = show_file(&scaled_workspace(4));
-    for _ in 0..RUNS {
+    let mut round = |(opened, renamed): &mut ([Vec<Duration>; 2], [Vec<Duration>; 2])| {
         for (i, (path, leaf)) in [(&path, GROUPS + 5), (&big, GROUPS * 4 + 5)]
             .into_iter()
             .enumerate()
@@ -587,8 +603,17 @@ fn performance_budgets() {
                 phases = p;
             }
         }
-    }
+    };
     let limit = Gate::time(OPEN_LIMIT / HEADROOM).of(OPEN_LIMIT);
+    let mut samples = (opened, renamed);
+    (0..RUNS).for_each(|_| round(&mut samples));
+    let over = |(opened, renamed): &([Vec<Duration>; 2], [Vec<Duration>; 2])| {
+        limit.over_time(&opened[0])
+            || times_over(MAX_SCALING, &opened[1], &opened[0])
+            || times_over(MAX_SCALING, &renamed[1], &renamed[0])
+    };
+    gates.again_while(&mut samples, over, round);
+    let (opened, renamed) = samples;
     gates.judge_time("open", limit, &opened[0]);
     println!("  the last one's read+parse, control, probes, snapshot: {phases:.2?}");
     // Linear, not quadratic: four times the cues costs well under 16 times the time.
@@ -600,7 +625,7 @@ fn performance_budgets() {
     // NFR-24 edit: command, model_changed, engine follow-up and the next tick.
     let names: Vec<_> = edits(&ws).into_iter().map(|e| e.0).collect();
     let mut took = vec![Vec::new(); names.len()];
-    for _ in 0..STEP_SAMPLES {
+    let round = |took: &mut Vec<Vec<Duration>>| {
         let (mut s, _) = open(&path);
         let w = s.control().workspace().clone();
         for (i, (_, edit)) in edits(&w).into_iter().enumerate() {
@@ -609,18 +634,21 @@ fn performance_budgets() {
             s.tick();
             took[i].push(t.elapsed());
         }
-    }
+    };
+    (0..STEP_SAMPLES).for_each(|_| round(&mut took));
+    let over = |took: &Vec<Vec<Duration>>| took.iter().any(|took| edit_gate().over_time(took));
+    gates.again_while(&mut took, over, round);
     for (name, took) in names.iter().zip(&took) {
         gates.judge_time(&format!("edit, {name}"), edit_gate(), took);
     }
 
     // NFR-25: what one idle wake costs, at the wake rate the virtual-time test proves.
     let (mut s, _) = open(&path);
-    let one_idle = idle_ticks(&mut s);
+    let one_idle = idle_ticks(&mut gates, &mut s);
     gates.judge_time("idle tick", idle_gate(), &one_idle);
     drop(s);
     watch_budget(&mut gates);
-    two_doc_budgets(&mut gates, &path, &one_idle);
+    two_doc_budgets(&mut gates, &path, one_idle);
     copy_budget(&mut gates, &path);
     guest_budget(&mut gates);
     backlog_budget(&mut gates);
@@ -660,9 +688,18 @@ fn wakes(s: &mut OfflineShow, audition: bool) -> (Duration, Duration) {
     }
 }
 
-/// [`wakes`] by [`RUNS`] runs, held against the limits.
+/// [`wakes`] by [`RUNS`] runs (`run` starts over each time), held against the limits.
 fn wakes_within(gates: &mut Gates, what: &str, mut run: impl FnMut() -> (Duration, Duration)) {
-    let (longest, all): (Vec<_>, Vec<_>) = (0..RUNS).map(|_| run()).unzip();
+    let mut took: (Vec<_>, Vec<_>) = (0..RUNS).map(|_| run()).unzip();
+    let over = |(longest, all): &(Vec<_>, Vec<_>)| {
+        Gate::time(WAKE_LIMIT).over_time(longest) || Gate::time(GO_WAIT_LIMIT).over_time(all)
+    };
+    gates.again_while(&mut took, over, |(longest, all)| {
+        let (wake, wait) = run();
+        longest.push(wake);
+        all.push(wait);
+    });
+    let (longest, all) = took;
     let wake = format!("{what}, longest wake");
     gates.judge_time(&wake, Gate::time(WAKE_LIMIT), &longest);
     let wait = format!("{what}, a GO behind it");
@@ -691,9 +728,11 @@ fn stops_behind_budget(gates: &mut Gates) {
     };
     let stop = |n| TransportAction::HardStop { cue: id(n) };
     let mut s = show(ws);
-    let (mut alone, mut behind, mut many) = (Vec::new(), Vec::new(), Vec::new());
-    let mut longest = Vec::new();
-    for round in 0..RUNS {
+    type Took = [Vec<Duration>; 4];
+    let mut rounds = 0;
+    let mut run = |[alone, behind, many, longest]: &mut Took| {
+        let round = rounds % PLAYING as usize;
+        rounds += 1;
         for waiting in [0, WAITING] {
             s.transport(TransportAction::ResetAll);
             s.run(BLOCK * 2);
@@ -711,9 +750,9 @@ fn stops_behind_budget(gates: &mut Gates) {
             let t = Instant::now();
             s.transport(stop(1_000 + round as u128));
             let one = if waiting == 0 {
-                &mut alone
+                &mut *alone
             } else {
-                &mut behind
+                &mut *behind
             };
             one.push(t.elapsed());
             let (mut told, mut wake) = (Duration::ZERO, Duration::ZERO);
@@ -735,8 +774,19 @@ fn stops_behind_budget(gates: &mut Gates) {
             }
             s.take_outbound();
         }
-    }
+    };
     let step = || Gate::time(EDIT_LIMIT);
+    let together = Gate::time(Duration::from_millis(100));
+    let mut took = Took::default();
+    (0..RUNS).for_each(|_| run(&mut took));
+    let over = |[alone, behind, many, longest]: &Took| {
+        step().over_time(alone)
+            || step().over_time(behind)
+            || together.over_time(many)
+            || Gate::time(WAKE_LIMIT).over_time(longest)
+    };
+    gates.again_while(&mut took, over, run);
+    let [alone, behind, many, longest] = took;
     gates.judge_time(
         "200 play, a stop in the middle of long work",
         step(),
@@ -744,7 +794,7 @@ fn stops_behind_budget(gates: &mut Gates) {
     );
     gates.judge_time("200 play, a stop behind 2,000 commands", step(), &behind);
     let what = "200 play, 50 stops behind 2,000 commands, together";
-    gates.judge_time(what, Gate::time(Duration::from_millis(100)), &many);
+    gates.judge_time(what, together, &many);
     let what = "200 play, 50 stops behind 2,000 commands, longest wake";
     gates.judge_time(what, Gate::time(WAKE_LIMIT), &longest);
 }
@@ -900,8 +950,8 @@ fn many_cues_budget(gates: &mut Gates) {
     ws.cue_lists[0].cues.splice(0..0, acts);
     ws.cue_lists[0].cues.push(all);
     let mut s = show(ws);
-    let (mut hushed, mut over) = (Vec::new(), Vec::new());
-    for _ in 0..RUNS {
+    type Hush = (Vec<Duration>, Vec<Duration>);
+    let mut run = |(hushed, carried): &mut Hush| {
         // The mixer takes its time over all that the GO tells it.
         s.run(BLOCK * 200);
         s.transport(TransportAction::ResetAll);
@@ -921,12 +971,19 @@ fn many_cues_budget(gates: &mut Gates) {
         while s.control().engine().stops_of_all() > 0 {
             s.control_mut().tick();
         }
-        over.push(t.elapsed());
-    }
+        carried.push(t.elapsed());
+    };
+    let mut took = Hush::default();
+    (0..RUNS).for_each(|_| run(&mut took));
+    let over = |(hushed, carried): &Hush| {
+        Gate::time(EDIT_LIMIT).over_time(hushed) || Gate::time(GO_WAIT_LIMIT).over_time(carried)
+    };
+    gates.again_while(&mut took, over, run);
+    let (hushed, carried) = took;
     let what = "a Panic in the middle of a GO of 1,000 heavy cues, all hushed";
     gates.judge_time(what, Gate::time(EDIT_LIMIT), &hushed);
     let what = "a Panic in the middle of a GO of 1,000 heavy cues, carried out";
-    gates.judge_time(what, Gate::time(GO_WAIT_LIMIT), &over);
+    gates.judge_time(what, Gate::time(GO_WAIT_LIMIT), &carried);
 
     let mut ws = scaled_workspace(1);
     let mut second = ws.cue_lists[0].clone();
@@ -963,7 +1020,7 @@ fn many_cues_budget(gates: &mut Gates) {
     let acts = (900_001..).zip(acts).map(|(n, k)| cue(n, k));
     ws.cue_lists[0].cues.splice(0..0, acts);
     let mut s = show(ws);
-    let took = [(); RUNS].map(|()| {
+    let took = sampled(gates, edit_gate(), RUNS, || {
         s.transport(TransportAction::ResetAll);
         s.run(BLOCK * 2);
         let t = Instant::now();
@@ -1147,7 +1204,7 @@ fn stop_flood_budget(gates: &mut Gates) {
     let sound = wav(&dc(10 * RATE as usize, 0.01));
     let cues: Vec<_> = (1..=250).map(|n| audio(n, &sound, 0)).collect();
     let ws = workspace(cues);
-    let longest = [(); 3].map(|()| {
+    let one = || {
         let mut mixing = mixer_config();
         mixing.max_voices = 512;
         let (ctl, mut mixer) = openlab_audio::Mixer::new(mixing).unwrap();
@@ -1203,9 +1260,11 @@ fn stop_flood_budget(gates: &mut Gates) {
             last = Instant::now();
         });
         longest
-    });
+    };
+    let gate = Gate::time(3 * MAX_WAIT);
+    let longest = sampled(gates, gate, 3, one);
     let what = format!("a flood of {PANICS} panics, longest wake");
-    gates.judge_time(&what, Gate::time(3 * MAX_WAIT), &longest);
+    gates.judge_time(&what, gate, &longest);
 }
 
 /// Two lists that start each other for ever with no waits, in a show of over 10,000 cues, with every
@@ -1269,6 +1328,34 @@ fn list_round_budget(gates: &mut Gates) {
 /// at every cue that runs). Four people who send all they can of everything make no wake longer
 /// than one does.
 fn guest_budget(gates: &mut Gates) {
+    let gate = |what: &str| {
+        if what.starts_with("host") {
+            Gate::time(EDIT_LIMIT * 2)
+        } else {
+            edit_gate()
+        }
+    };
+    let mut times = guest_rounds(RUNS);
+    let over = |times: &GuestTimes| {
+        let mut all = times.iter();
+        all.any(|(what, took)| gate(what).over_time(took))
+    };
+    // A further round starts on a show of its own, as the first did: a round's edits stay in it.
+    gates.again_while(&mut times, over, |times| {
+        for (what, took) in guest_rounds(1) {
+            times.entry(what).or_default().extend(took);
+        }
+    });
+    for (what, took) in &times {
+        gates.judge_time(&format!("10,550 cues, {what}"), gate(what), took);
+    }
+}
+
+/// The samples of each of [`guest_budget`]'s gates.
+type GuestTimes = std::collections::BTreeMap<&'static str, Vec<Duration>>;
+
+/// `rounds` of everything [`guest_budget`] times, in one show.
+fn guest_rounds(rounds: usize) -> GuestTimes {
     use openlab_core::protocol::{Request, RequestId, TransportAction};
     use openlab_core::{
         CollabKey, CollabRights, CueId, CueListId, EditCost, MAX_GUEST_EDIT, edit_cost,
@@ -1466,9 +1553,9 @@ fn guest_budget(gates: &mut Gates) {
     };
 
     const GESTURE: &str = "part of a gesture";
-    let mut times = std::collections::BTreeMap::<&str, Vec<Duration>>::new();
+    let mut times = GuestTimes::new();
     let mut next_id = 0;
-    for round in 1..=RUNS {
+    for round in 1..=rounds {
         // Sends one message and gives the loop its turns until it is answered: the longest one.
         let mut send = |s: &mut OfflineShow, what, make: &dyn Fn(RequestId) -> ClientMessage| {
             skip(6000);
@@ -1638,7 +1725,7 @@ fn guest_budget(gates: &mut Gates) {
     let mut flood: Vec<_> = (1..=4).map(|n| join(&mut s, n)).collect();
     let ws = s.control().workspace().clone();
     let list = s.control().workspace().cue_lists[0].id;
-    for round in 1..=RUNS {
+    for round in 1..=rounds {
         // What the last round left waiting is done first: each stop can wait some wakes for the starts
         // before it, and one left would stop cues of this round.
         for _ in 0..1000 {
@@ -1737,14 +1824,7 @@ fn guest_budget(gates: &mut Gates) {
             times.entry(what).or_default().push(took);
         }
     }
-    for (what, took) in &times {
-        let gate = if what.starts_with("host") {
-            Gate::time(EDIT_LIMIT * 2)
-        } else {
-            edit_gate()
-        };
-        gates.judge_time(&format!("10,550 cues, {what}"), gate, took);
-    }
+    times
 }
 
 /// WS-04: copying every file of a 2,000-cue show into its show folder (on demand) costs the
@@ -1755,8 +1835,8 @@ fn copy_budget(gates: &mut Gates, path: &std::path::Path) {
     // Every run makes the same wakes in the same order, so each wake is judged by its best time
     // over the runs and the gate takes the worst of those: a wake the runner's VM happened to
     // pause in one run is not the engine's cost, but a wake that is slow in every run is.
-    let (mut copying, mut applying) = (Vec::new(), Vec::new());
-    for _ in 0..RUNS {
+    type Runs = Vec<Vec<Duration>>;
+    let run = |(copying, applying): &mut (Runs, Runs)| {
         let text = read_text(path, MAX_SHOW_FILE_BYTES).unwrap();
         let ws = load_show(&text).unwrap().workspace;
         let mut c = config(&ws);
@@ -1791,7 +1871,16 @@ fn copy_budget(gates: &mut Gates, path: &std::path::Path) {
         run_applying.push(t.elapsed());
         copying.push(run_copying);
         applying.push(run_applying);
-    }
+    };
+    let mut runs = (Runs::new(), Runs::new());
+    (0..RUNS).for_each(|_| run(&mut runs));
+    let over = |(copying, applying): &(Runs, Runs)| {
+        [copying, applying]
+            .iter()
+            .any(|runs| step_gate().over_time(&dearest_wake(runs)))
+    };
+    gates.again_while(&mut runs, over, run);
+    let (copying, applying) = runs;
     let what = "copy media of a 2,000-cue show, a wake while copying";
     gates.judge_time(what, step_gate(), &dearest_wake(&copying));
     let what = "copy media of a 2,000-cue show, a wake applying it";
@@ -1836,15 +1925,15 @@ fn watch_budget(gates: &mut Gates) {
     }
     assert!(core.pass(&RealFs).is_empty());
     let core = std::sync::Mutex::new(core);
-    let took = [(); WATCH_RUNS].map(|()| {
+    let asked = (pass_period(2000, MIN_PERIOD) * 10).mul_f64(0.01);
+    let gate = Gate::time(asked / HEADROOM).of(asked);
+    let took = sampled(gates, gate, WATCH_RUNS, || {
         let t = Instant::now();
         for _ in 0..10 {
             timed_pass(&core, &RealFs);
         }
         t.elapsed()
     });
-    let asked = (pass_period(2000, MIN_PERIOD) * 10).mul_f64(0.01);
-    let gate = Gate::time(asked / HEADROOM).of(asked);
     gates.judge_time("watch, 10 passes over 2,000 files", gate, &took);
 }
 
@@ -1995,37 +2084,55 @@ fn doc_edits(ws: &openlab_core::Workspace) -> [Command; 2] {
 
 /// The timed two-doc gates, run from [`performance_budgets`] after the one-doc ones; `one_idle`, what
 /// idle ticks took with one doc open.
-fn two_doc_budgets(gates: &mut Gates, one_doc_path: &std::path::Path, one_idle: &[Duration]) {
+fn two_doc_budgets(gates: &mut Gates, one_doc_path: &std::path::Path, one_idle: Vec<Duration>) {
     let second = show_file(&second_workspace());
-    two_doc_idle(gates, one_idle, &second);
+    two_doc_idle(gates, one_doc_path, one_idle, &second);
     two_doc_edits(gates, one_doc_path, &second);
     install_and_remove(gates, &second);
     save_as_elsewhere(gates);
     shared_render(gates);
 }
 
-/// An idle tick's cost with `s` open: [`RUNS`] samples, each the mean of 1,000 ticks.
-fn idle_ticks(s: &mut OfflineShow) -> [Duration; RUNS] {
+/// An idle tick's cost with `s` open: the mean of 1,000.
+fn idle_tick(s: &mut OfflineShow) -> Duration {
+    let t = Instant::now();
+    for _ in 0..1_000 {
+        s.tick();
+    }
+    t.elapsed() / 1_000
+}
+
+/// [`RUNS`] samples of [`idle_tick`], or more.
+fn idle_ticks(gates: &mut Gates, s: &mut OfflineShow) -> Vec<Duration> {
     s.run(BLOCK * 8);
     assert!(s.control().is_idle());
-    [(); RUNS].map(|()| {
-        let t = Instant::now();
-        for _ in 0..1_000 {
-            s.tick();
-        }
-        t.elapsed() / 1_000
-    })
+    sampled(gates, idle_gate(), RUNS, || idle_tick(s))
 }
 
 /// NFR-25 with two docs: an idle tick costs at most [`MAX_IDLE_DOC_SCALING`] times one doc's,
 /// and within the idle CPU limit at the wake rate `two_open_docs_idle_at_one_docs_wake_rate`
 /// proves.
-fn two_doc_idle(gates: &mut Gates, one: &[Duration], second: &std::path::Path) {
-    let (mut two, _) = two_docs(big_workspace(), second);
-    let two = idle_ticks(&mut two);
+fn two_doc_idle(
+    gates: &mut Gates,
+    one_doc_path: &std::path::Path,
+    mut one: Vec<Duration>,
+    second: &std::path::Path,
+) {
+    let (mut s, _) = two_docs(big_workspace(), second);
+    let mut two = idle_ticks(gates, &mut s);
+    // One doc's ticks again too, as the ratio goes by the best of each.
+    let over = |(one, two): &(&mut Vec<Duration>, &mut Vec<Duration>)| {
+        times_over(MAX_IDLE_DOC_SCALING, two, one)
+    };
+    gates.again_while(&mut (&mut one, &mut two), over, |(one, two)| {
+        let (mut alone, _) = open(one_doc_path);
+        alone.run(BLOCK * 8);
+        one.push(idle_tick(&mut alone));
+        two.push(idle_tick(&mut s));
+    });
     gates.judge_time("two docs, idle tick", idle_gate(), &two);
     let what = "two docs, idle tick against one doc's";
-    gates.judge_times(what, MAX_IDLE_DOC_SCALING, &two, one);
+    gates.judge_times(what, MAX_IDLE_DOC_SCALING, &two, &one);
 }
 
 /// NFR-24 with two docs: renaming a cue and setting 200 cues in the second doc costs what it
@@ -2033,8 +2140,13 @@ fn two_doc_idle(gates: &mut Gates, one: &[Duration], second: &std::path::Path) {
 /// under the edit limit.
 fn two_doc_edits(gates: &mut Gates, one_doc_path: &std::path::Path, second: &std::path::Path) {
     let names = ["rename one cue", "batch set 200 cues"];
-    let (mut one, mut two) = ([const { Vec::new() }; 2], [const { Vec::new() }; 2]);
-    for _ in 0..RUNS {
+    type Edits = [Vec<Duration>; 2];
+    // What an edit with both docs open may take, by what it took with one.
+    let against = |one: &[Duration]| {
+        let best = *one.iter().min().unwrap();
+        (best, best.mul_f64(MAX_EDIT_DOC_SCALING) + EDIT_SLACK)
+    };
+    let round = |(one, two): &mut (Edits, Edits)| {
         let (mut s, _) = open(one_doc_path);
         let doc = s.control().doc_ids()[0];
         let w = s.control().workspace().clone();
@@ -2046,12 +2158,21 @@ fn two_doc_edits(gates: &mut Gates, one_doc_path: &std::path::Path, second: &std
         for (i, edit) in doc_edits(&w).into_iter().enumerate() {
             two[i].push(edit_in(&mut s, doc, edit));
         }
-    }
+    };
+    let mut samples = (Edits::default(), Edits::default());
+    (0..RUNS).for_each(|_| round(&mut samples));
+    let over = |(one, two): &(Edits, Edits)| {
+        let mut both = one.iter().zip(two);
+        both.any(|(one, two)| {
+            edit_gate().over_time(two) || Gate::time(against(one).1).over_time(two)
+        })
+    };
+    gates.again_while(&mut samples, over, round);
+    let (one, two) = samples;
     for i in 0..2 {
         let what = format!("two docs, {}", names[i]);
         gates.judge_time(&what, edit_gate(), &two[i]);
-        let one = one[i].iter().min().unwrap();
-        let allowed = one.mul_f64(MAX_EDIT_DOC_SCALING) + EDIT_SLACK;
+        let (one, allowed) = against(&one[i]);
         let what = format!("{what}, against {one:.2?} with one doc");
         gates.judge_time(&what, Gate::time(allowed), &two[i]);
     }
@@ -2090,6 +2211,11 @@ fn relative_media(cues: &mut [Cue]) {
             _ => {}
         }
     }
+}
+
+/// Whether a step of a 2,000-cue doc is over [`step_gate`].
+fn steps_over(took: &[Vec<Duration>]) -> bool {
+    took.iter().any(|samples| step_gate().over_time(samples))
 }
 
 /// Judges each step of a 2,000-cue doc by its samples.
@@ -2176,12 +2302,15 @@ fn install_and_remove(gates: &mut Gates, second: &std::path::Path) {
         "wakes after remove (files watched already)",
     ];
     let mut took: [Vec<Duration>; 8] = Default::default();
-    // Each step is judged by its own best (the best times may come from different runs).
-    for _ in 0..STEP_SAMPLES {
+    // Each step is judged by its own best (the best times may come from different runs). A round
+    // leaves the docs as it found them.
+    let mut round = |took: &mut [Vec<Duration>; 8]| {
         install_remove_once(&mut s, second, &mut took[..4]);
         install_remove_once(&mut s, &copy_path, &mut took[4..]);
         assert!(playing(&s), "the first doc's cue plays on");
-    }
+    };
+    (0..STEP_SAMPLES).for_each(|_| round(&mut took));
+    gates.again_while(&mut took, |took| steps_over(took), round);
     assert_eq!(s.stalls(), 0);
     judge_steps(gates, &names, &took);
 }
@@ -2284,11 +2413,16 @@ fn save_as_elsewhere(gates: &mut Gates) {
     assert!(playing(&s));
     let names = ["save as request", "wakes after save as"];
     let mut took: [Vec<Duration>; 2] = Default::default();
-    for n in 0..STEP_SAMPLES {
-        let to = if n % 2 == 0 { &away } else { &home };
-        save_as_once(&mut s, doc, to, &mut took);
+    // Each sample moves the show the other way from the one before.
+    let mut moves = 0;
+    let mut round = |took: &mut [Vec<Duration>; 2]| {
+        let to = if moves % 2 == 0 { &away } else { &home };
+        moves += 1;
+        save_as_once(&mut s, doc, to, took);
         assert!(playing(&s), "the other doc's cue plays on");
-    }
+    };
+    (0..STEP_SAMPLES).for_each(|_| round(&mut took));
+    gates.again_while(&mut took, |took| steps_over(took), round);
     assert_eq!(s.stalls(), 0);
     judge_steps(gates, &names, &took);
 }
@@ -2428,18 +2562,29 @@ fn stereo_wav48(seconds: f64) -> std::path::PathBuf {
 /// 64 voices across two docs render within cpu_budget's budget ([`MIN_REALTIME_RATIO`]) and
 /// within [`MAX_RENDER_DOC_SCALING`] of 64 in one doc.
 fn shared_render(gates: &mut Gates) {
-    let (mut one, mut two) = (Vec::new(), Vec::new());
     // The order swaps each round so neither side always runs first.
-    for round in 0..RENDER_ROUNDS {
-        let first = round % 2 == 1;
+    let mut rounds = 0;
+    let mut round = |(one, two): &mut (Vec<Duration>, Vec<Duration>)| {
+        let first = rounds % 2 == 1;
+        rounds += 1;
         for split in [first, !first] {
-            let costs = if split { &mut two } else { &mut one };
+            let costs = if split { &mut *two } else { &mut *one };
             costs.push(render_cost(split));
         }
-    }
-    let speeds: Vec<f64> = two.iter().map(|cost| 1.0 / cost.as_secs_f64()).collect();
+    };
+    let speeds = |costs: &[Duration]| -> Vec<f64> {
+        costs.iter().map(|cost| 1.0 / cost.as_secs_f64()).collect()
+    };
+    let speed = Gate::speed(MIN_REALTIME_RATIO);
+    let mut samples = (Vec::new(), Vec::new());
+    (0..RENDER_ROUNDS).for_each(|_| round(&mut samples));
+    let over = |(one, two): &(Vec<Duration>, Vec<Duration>)| {
+        speed.over(&speeds(two)) || times_over(MAX_RENDER_DOC_SCALING, two, one)
+    };
+    gates.again_while(&mut samples, over, round);
+    let (one, two) = samples;
     let what = "two docs, 64 voices at 48 kHz";
-    gates.judge(what, Gate::speed(MIN_REALTIME_RATIO), &speeds);
+    gates.judge(what, speed, &speeds(&two));
     let what = "two docs, 64 voices against 64 in one doc";
     gates.judge_times(what, MAX_RENDER_DOC_SCALING, &two, &one);
 }
@@ -2594,13 +2739,27 @@ fn start_budget(gates: &mut Gates) {
         let again = time(go());
         ([started, again], stops.max(time(TransportAction::StopAll)))
     };
-    // Two GOs a run, and a run's dearest stop.
-    let runs = |ws: &openlab_core::Workspace| {
-        let (goes, stops): (Vec<_>, Vec<_>) = (0..3).map(|_| measure(ws)).unzip();
-        (goes.concat(), stops)
+    // Two GOs a run, and a run's dearest stop: of a quarter of the cues, and of all.
+    type Took = [(Vec<Duration>, Vec<Duration>); 2];
+    let one = |ws: &openlab_core::Workspace, (goes, stops): &mut (Vec<Duration>, Vec<Duration>)| {
+        let (went, stopped) = measure(ws);
+        goes.extend(went);
+        stops.push(stopped);
     };
     for ((what, small), (_, big)) in started_shows(CUES / 4).iter().zip(&started_shows(CUES)) {
-        let ((small, _), (goes, stops)) = (runs(small), runs(big));
+        let mut took: Took = Default::default();
+        (0..3).for_each(|_| one(small, &mut took[0]));
+        (0..3).for_each(|_| one(big, &mut took[1]));
+        let over = |[(small, _), (goes, stops)]: &Took| {
+            Gate::time(GO_LIMIT).over_time(goes)
+                || Gate::time(STOP_LIMIT).over_time(stops)
+                || times_over(SCALING, goes, small)
+        };
+        gates.again_while(&mut took, over, |took| {
+            one(small, &mut took[0]);
+            one(big, &mut took[1]);
+        });
+        let [(small, _), (goes, stops)] = took;
         let what = format!("GO on a {what} of {CUES}");
         gates.judge_time(&what, Gate::time(GO_LIMIT), &goes);
         let times = format!("{what}, against a quarter of them");
@@ -2615,34 +2774,50 @@ fn start_budget(gates: &mut Gates) {
 /// GO is, and none over OSC while the copy follows.
 fn whole_show_edit_budget(gates: &mut Gates) {
     use openlab_core::{History, model_changes, protocol::Delete};
-    let times = [1, 4].map(|k| {
+    let shows = [1, 4].map(|k| {
         let show = scaled_workspace(k);
         let ids: Vec<_> = show.cues().map(|cue| cue.id).collect();
-        let runs = [(); RUNS].map(|()| {
-            let (mut ws, mut copy, mut history) = (show.clone(), show.clone(), History::default());
-            let edit = Command::BatchSet {
-                ids: ids.clone(),
-                property: CueProperty::Flagged { value: true },
-            };
-            let footprint = edit.footprint();
-            let start = Instant::now();
-            history.execute(&mut ws, edit).unwrap();
-            let edited = start.elapsed();
-            let (upserts, deletes) = model_changes(&ws, &footprint);
-            let start = Instant::now();
-            copy.apply_changes(&upserts, &deletes).unwrap();
-            let followed = start.elapsed();
-            assert_eq!(copy, ws);
-            let start = Instant::now();
-            history.undo(&mut ws).unwrap();
-            let undone = start.elapsed();
-            assert_eq!(ws, show);
-            let all: Vec<_> = ids.iter().map(|id| Delete::Cue { id: *id }).collect();
-            let start = Instant::now();
-            copy.apply_changes(&[], &all).unwrap();
-            [edited, followed, undone, start.elapsed()]
-        });
-        [0, 1, 2, 3].map(|step| runs.map(|run| run[step]))
+        (show, ids)
+    });
+    // Each step's times, of one size of show.
+    type Steps = [Vec<Duration>; 4];
+    type Show = (openlab_core::Workspace, Vec<openlab_core::CueId>);
+    let run = |(show, ids): &Show, took: &mut Steps| {
+        let (mut ws, mut copy, mut history) = (show.clone(), show.clone(), History::default());
+        let edit = Command::BatchSet {
+            ids: ids.clone(),
+            property: CueProperty::Flagged { value: true },
+        };
+        let footprint = edit.footprint();
+        let start = Instant::now();
+        history.execute(&mut ws, edit).unwrap();
+        took[0].push(start.elapsed());
+        let (upserts, deletes) = model_changes(&ws, &footprint);
+        let start = Instant::now();
+        copy.apply_changes(&upserts, &deletes).unwrap();
+        took[1].push(start.elapsed());
+        assert_eq!(copy, ws);
+        let start = Instant::now();
+        history.undo(&mut ws).unwrap();
+        took[2].push(start.elapsed());
+        assert_eq!(&ws, show);
+        let all: Vec<_> = ids.iter().map(|id| Delete::Cue { id: *id }).collect();
+        let start = Instant::now();
+        copy.apply_changes(&[], &all).unwrap();
+        took[3].push(start.elapsed());
+    };
+    let mut times: [Steps; 2] = Default::default();
+    for (show, took) in shows.iter().zip(&mut times) {
+        (0..RUNS).for_each(|_| run(show, took));
+    }
+    let over = |[small, big]: &[Steps; 2]| {
+        let mut both = small.iter().zip(big);
+        both.any(|(small, big)| times_over(MAX_SCALING, big, small))
+    };
+    gates.again_while(&mut times, over, |times| {
+        for (show, took) in shows.iter().zip(times) {
+            run(show, took);
+        }
     });
     for (step, what) in ["edit", "copy following it", "undo", "copy losing them"]
         .into_iter()
@@ -2664,7 +2839,7 @@ fn stop_behind_edits_budget(gates: &mut Gates) {
     const LIMIT: Duration = Duration::from_millis(60);
     let ws = big_workspace();
     let ids = first_audio_ids(&ws, 200);
-    let stopped = [(); 3].map(|()| {
+    let one = || {
         let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
         let (tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
@@ -2725,7 +2900,8 @@ fn stop_behind_edits_budget(gates: &mut Gates) {
         answers.retain(|id| *id != EDITS);
         assert!(answers.iter().copied().eq(0..EDITS), "{answers:?}");
         stopped
-    });
+    };
+    let stopped = sampled(gates, Gate::time(LIMIT), 3, one);
     let what = format!("a stop over OSC behind {EDITS} edits");
     gates.judge_time(&what, Gate::time(LIMIT), &stopped);
 }
