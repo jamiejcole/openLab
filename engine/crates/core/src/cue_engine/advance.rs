@@ -457,8 +457,8 @@ impl CueEngine {
         let state = self.state(cue);
         if state != before {
             cx.out.push(Action::StateChanged { cue, state, at });
-            self.settle_problems(cue, state, cx);
         }
+        self.settle_problems(cue, cx);
     }
 
     pub(super) fn new_run(&mut self) -> RunId {

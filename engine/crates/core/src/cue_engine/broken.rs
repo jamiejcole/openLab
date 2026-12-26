@@ -49,7 +49,8 @@ use super::types::{Action, BrokenReason, CueProblem, MediaStatus, SliceProblem};
 use super::{Ctx, CueEngine};
 
 /// Shown for a cue whose problems were fixed while the run it was started broken with is still
-/// pending: it reports `broken` until that run ends, and the UI needs a reason.
+/// pending: it reports `broken` until that run ends, and the UI needs a reason. Shown alone, also
+/// when a problem that lets the cue play is left: this run plays nothing.
 const STARTED_BROKEN: &[CueProblem] = &[CueProblem::StartedBroken];
 
 /// What the model says about one cue that can have problems.
@@ -353,6 +354,14 @@ impl Problems {
         own
     }
 
+    /// The cues shown with problems, each once, in no order.
+    fn shown(&self) -> impl Iterator<Item = CueId> + '_ {
+        let started = self.started_broken.iter();
+        (self.current.keys())
+            .chain(started.filter(|cue| !self.current.contains_key(cue)))
+            .copied()
+    }
+
     /// Whether `cue` has a problem that keeps it from starting.
     fn stops(&self, cue: CueId) -> bool {
         (self.current.get(&cue)).is_some_and(|found| found.iter().any(|p| !p.lets_play()))
@@ -501,11 +510,10 @@ impl CueEngine {
 
     /// The cue's static problems (CUE-06); empty when it has none.
     pub fn problems(&self, cue: CueId) -> &[CueProblem] {
-        match self.problems.current.get(&cue) {
-            Some(p) => p,
-            None if self.problems.started_broken.contains(&cue) => STARTED_BROKEN,
-            None => &[],
+        if self.problems.started_broken.contains(&cue) {
+            return STARTED_BROKEN;
         }
+        self.problems.current.get(&cue).map_or(&[], Vec::as_slice)
     }
 
     /// Every cue shown with static problems and its problems, in workspace order (lists in
@@ -514,10 +522,8 @@ impl CueEngine {
     pub fn broken_cues(&self) -> Vec<(CueId, &[CueProblem])> {
         let mut out: Vec<(CueId, &[CueProblem])> = self
             .problems
-            .current
-            .keys()
-            .chain(&self.problems.started_broken)
-            .map(|id| (*id, self.problems(*id)))
+            .shown()
+            .map(|id| (id, self.problems(id)))
             .collect();
         self.in_workspace_order(&mut out, |(id, _)| *id);
         out
@@ -525,8 +531,7 @@ impl CueEngine {
 
     /// The cues of [`Self::broken_cues`], in no order.
     pub(super) fn cues_with_problems(&self) -> impl Iterator<Item = CueId> + '_ {
-        let p = &self.problems;
-        p.current.keys().chain(&p.started_broken).copied()
+        self.problems.shown()
     }
 
     /// Sorts `cues` as the workspace has them. Ranking every cue of the show is left out where there
@@ -1035,8 +1040,8 @@ impl CueEngine {
         p.recounting = false;
         p.flips.clear();
         let mut below: BTreeMap<CueId, usize> = BTreeMap::new();
-        for cue in p.current.keys().chain(&p.started_broken) {
-            for group in p.model.tree.ancestors(*cue) {
+        for cue in p.shown() {
+            for group in p.model.tree.ancestors(cue) {
                 let n = below.entry(group).or_default();
                 *n = n.saturating_add(1);
             }
@@ -1155,8 +1160,8 @@ impl CueEngine {
             return Err("the cues' problems differ from a rebuild".to_owned());
         }
         let mut below: BTreeMap<CueId, usize> = BTreeMap::new();
-        for cue in p.current.keys().chain(&p.started_broken) {
-            for group in fresh.tree.ancestors(*cue) {
+        for cue in p.shown() {
+            for group in fresh.tree.ancestors(cue) {
                 let n = below.entry(group).or_default();
                 *n = n.saturating_add(1);
             }
@@ -1376,15 +1381,12 @@ impl CueEngine {
                 .get(&cue)
                 .map(|f| judge(cue, f, p))
                 .unwrap_or_default();
-            let started_broken = new.is_empty()
-                && matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.static_broken);
-            let shown_now: &[CueProblem] = match () {
-                _ if !new.is_empty() => &new,
-                _ if started_broken => STARTED_BROKEN,
-                _ => &[],
-            };
-            // What is shown follows from the stored problems, so nothing else changes either.
-            if self.problems(cue) == shown_now {
+            let started_broken =
+                new.iter().all(CueProblem::lets_play) && self.runs_started_broken(cue);
+            let shown_now: &[CueProblem] = if started_broken { STARTED_BROKEN } else { &new };
+            let same = self.problems(cue) == shown_now;
+            let held = (self.problems.current.get(&cue)).map_or(&[][..], Vec::as_slice);
+            if same && held == new.as_slice() {
                 if let Some(before) = cleared {
                     self.report(cue, before, cx.now, cx);
                 }
@@ -1404,7 +1406,7 @@ impl CueEngine {
                 p.started_broken.remove(&cue);
             }
             let shown = self.problems(cue).to_vec();
-            if self.problems.model.tree.contains(cue) {
+            if !same && self.problems.model.tree.contains(cue) {
                 cx.out.push(Action::ProblemsChanged {
                     cue,
                     problems: shown.clone(),
@@ -1423,15 +1425,22 @@ impl CueEngine {
         }
     }
 
-    /// A state change was reported: a cue shown as started broken whose run has ended has no
-    /// problem left to show.
-    pub(super) fn settle_problems(&mut self, cue: CueId, state: super::CueState, cx: &mut Ctx) {
-        if state != super::CueState::Broken && self.problems.started_broken.remove(&cue) {
-            cx.out.push(Action::ProblemsChanged {
-                cue,
-                problems: Vec::new(),
-            });
-            self.note_shown(cue, false, cx);
+    /// Whether the cue has a run that was started broken, or broke before its action.
+    fn runs_started_broken(&self, cue: CueId) -> bool {
+        matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.static_broken)
+    }
+
+    /// The cue's runtime may have changed: one shown as started broken whose run has ended shows
+    /// the problems it has left, if any.
+    pub(super) fn settle_problems(&mut self, cue: CueId, cx: &mut Ctx) {
+        if self.problems.started_broken.contains(&cue) && !self.runs_started_broken(cue) {
+            self.problems.started_broken.remove(&cue);
+            let problems = self.problems(cue).to_vec();
+            let shown = !problems.is_empty();
+            cx.out.push(Action::ProblemsChanged { cue, problems });
+            if !shown {
+                self.note_shown(cue, false, cx);
+            }
         }
     }
 }

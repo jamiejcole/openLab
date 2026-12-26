@@ -2924,3 +2924,48 @@ fn a_marked_cue_loads_starts_alone_and_is_refused_only_for_what_stops_it() {
     let again = rig.start(5000, 10);
     assert_eq!(voice_starts(&again), vec![(id(10), 5000, 0)]);
 }
+
+fn told(actions: &[Action], n: u128) -> Vec<Vec<CueProblem>> {
+    (actions.iter())
+        .filter_map(|a| match a {
+            Action::ProblemsChanged { cue, problems } if *cue == id(n) => Some(problems.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_marked_cue_started_broken_says_so_until_that_run_ends_and_then_shows_its_mark() {
+    let child = timed(sound(10), 1.0, 0.0, AC);
+    let mut rig = Rig::checked(vec![grp(1, TIMELINE, vec![child, wait(11, 5.0)])]);
+    let file = MediaRef::new("media/a.wav");
+    if let CueKind::Audio { media, .. } = &mut rig.find_mut(10).kind {
+        *media = Some(file.clone());
+    }
+    let status = |status| Input::MediaStatus {
+        media: file.clone(),
+        status,
+    };
+    rig.at(10, status(MediaStatus::Missing));
+    rig.go(100);
+    // The file is found in the pre-wait: that run stays silent.
+    let found = rig.at(200, status(MediaStatus::Available));
+    let started = || vec![CueProblem::StartedBroken];
+    assert_eq!(rig.problems(10), started());
+    assert_eq!(told(&found, 10), [started()]);
+    assert_eq!(rig.engine.broken_cues(), [(id(10), &started()[..])]);
+    let end = rig.tick(1100);
+    assert!(voice_starts(&end).is_empty());
+    assert_eq!(told(&end, 10), [vain()]);
+    assert_eq!(rig.problems(10), vain());
+    assert_eq!(rig.engine.broken_cues().len(), 1);
+    // It plays from now on; and with its continue gone nothing of the mark is left.
+    let again = rig.start(1200, 10);
+    assert_eq!(running_at(&again, 10), None, "its pre-wait first");
+    assert_eq!(voice_starts(&rig.tick(2200)), vec![(id(10), 2200, 0)]);
+    rig.ended(2500, 10, 2500);
+    rig.find_mut(10).continue_mode = ContinueMode::DoNotContinue;
+    rig.tick(2600);
+    assert_eq!(rig.state(10), CueState::Idle);
+    assert!(!rig.engine.has_broken_descendant(id(1)));
+}

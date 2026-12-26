@@ -17,7 +17,7 @@ Problems are found before a cue is triggered (NFR-07), so the operator sees them
 - `continue_in_timeline`: a cue directly inside a Timeline group set to continue (QLab 5 manual p. 144), whatever its kind, armed or not, the last child too; a cue deeper inside is judged by its own group. Listed last. A playlist ignores continues too and marks nothing.
   - The one problem that lets the cue play (`CueProblem::lets_play`): cue and group are shown broken, but the cue starts, loads, previews and auditions as one with no problem, its continue ignored (skill `qlab-behaviour` Q2055).
   - `has_problems` and `refuses` say what keeps a cue from playing, `shows_problems` what it shows: a new use picks the right one.
-- `started_broken`: shown alone while a cue triggered with problems, fixed since, still has that run pending.
+- `started_broken`: shown alone while a cue triggered with problems, fixed since, still has that run pending; `continue_in_timeline` may be left by then and shows once the run ends.
 
 - Not problems: damaged media that plays (the binary reports it `available`); a trigger cycle (validation warns; the engine bounds it at run time because a timed loop of Start cues is legitimate); a disarmed cue (still broken if it has problems); an unresolved network host.
 - `CueProblem` implements `Display` (English, for logs); the UI localises from the variant.
