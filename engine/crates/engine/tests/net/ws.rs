@@ -33,11 +33,11 @@ type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 /// Hang guard for one wait on the network. It bounds the whole wait: the server's pings must
 /// not keep a wait for a message that never comes alive (that hung CI on Windows).
-const GUARD: Duration = Duration::from_secs(20);
+const GUARD: Duration = crate::common::HANG;
 
 /// Hang guard for a wait that includes the fan-out encoding a message over the frame cap. That is
 /// pure CPU work on 33 MiB: an unoptimised build takes 0.7 s on an Apple M4, ThreadSanitizer 9.4 s,
-/// and a loaded CI runner past [`GUARD`].
+/// and a loaded CI runner over 20 s.
 const ENCODE_GUARD: Duration = Duration::from_secs(300);
 
 /// `dead_after` and `write_timeout` for a test with a client it does not read for as long as CPU
