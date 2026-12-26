@@ -271,6 +271,9 @@ impl DocCx<'_> {
     /// already stopping to that sample, is not there to cut. A run the cue started since is
     /// left alone.
     pub(super) fn end_sounds(&mut self, actions: &[Action], fx: &mut Effects) {
+        if !self.doc.voices.any_sounding() {
+            return;
+        }
         for action in actions {
             let Action::StateChanged { cue, state, at } = *action else {
                 continue;

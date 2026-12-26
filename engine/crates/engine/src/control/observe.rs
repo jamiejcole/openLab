@@ -1027,13 +1027,24 @@ fn wire_device_state(d: &super::devices::Device) -> DeviceState {
 /// it has when it has only one, or its type when it has neither.
 pub(super) fn cue_label_of(cue: &Cue) -> String {
     let name = cue.display_name();
-    match cue.number.as_deref().filter(|n| !n.is_empty()) {
-        Some(number) if name.is_empty() => format!("cue {number}"),
-        Some(number) => format!("cue {number} \"{name}\""),
-        None if name.is_empty() => format!(
+    let number = cue.number.as_deref().filter(|n| !n.is_empty());
+    if number.is_none() && name.is_empty() {
+        return format!(
             "{} cue with no number or name",
             cue.kind.type_name().replace('_', " ")
-        ),
-        None => format!("cue \"{name}\""),
+        );
     }
+    // In one piece, with room for what the caller says of it: a stop of thousands makes one for each.
+    let mut label = String::with_capacity(name.len() + number.map_or(0, str::len) + 24);
+    label.push_str("cue");
+    if let Some(number) = number {
+        label.push(' ');
+        label.push_str(number);
+    }
+    if !name.is_empty() {
+        label.push_str(" \"");
+        label.push_str(&name);
+        label.push('"');
+    }
+    label
 }
