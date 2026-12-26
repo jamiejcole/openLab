@@ -1335,8 +1335,8 @@ fn strip(
 fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
     // What a tab shows may be read all the same in Show Mode and in another computer's show. Those of
     // effects lock their own parts, so that another effect can be opened or chosen to be read; so
-    // does I/O, whose stage can still be watched.
-    let reads = matches!(tab, Tab::AudioFx | Tab::VideoFx | Tab::Io);
+    // do I/O, whose stage can still be watched, and Basics, whose target can still be shown.
+    let reads = matches!(tab, Tab::Basics | Tab::AudioFx | Tab::VideoFx | Tab::Io);
     if !reads && view.doc.show_mode() {
         ui.disable();
     }

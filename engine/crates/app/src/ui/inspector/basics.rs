@@ -176,15 +176,17 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     });
     ui.add_space(6.0);
     caption(ui, strings::TARGET);
+    let aimed = chosen.iter().all(|c| c.kind.has_target());
     ui.horizontal(|ui| {
-        if !edits {
+        // A target can still be shown: its row locks its own parts.
+        if !edits && !aimed {
             ui.disable();
         }
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.set_min_height(Size::Regular.field_height());
         if chosen.iter().all(|c| c.kind.has_media()) {
             file(ui, view, chosen);
-        } else if chosen.iter().all(|c| c.kind.has_target()) {
+        } else if aimed {
             target(ui, view, chosen);
         } else if chosen.many() {
             several_box(ui, 90.0, "", false, &view.look);
@@ -623,6 +625,7 @@ fn target_patch(kind: &mut CueKind) -> Option<(&mut TargetType, &mut Option<Patc
 fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let store = &view.doc.store;
     let look = view.look;
+    let edits = !view.doc.edit_locked();
     let now = chosen.same(|c| target_type(&c.kind));
     if chosen.iter().all(|c| target_type(&c.kind).is_some()) {
         let types = [
@@ -635,7 +638,10 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             .map(|(_, t)| ctl::text_width(ui, t, Size::Small).ceil())
             .fold(0.0, f32::max)
             + 40.0;
-        if let Some(to) = pick(ui, strings::TARGET_TYPE, width, now.as_ref(), &types) {
+        let picked = ui.add_enabled_ui(edits, |ui| {
+            pick(ui, strings::TARGET_TYPE, width, now.as_ref(), &types)
+        });
+        if let Some(to) = picked.inner {
             let first = store.workspace().patches.first().map(|p| p.id);
             change(view, chosen, None, |kind| {
                 if let Some((target_type, patch)) = target_patch(kind) {
@@ -662,7 +668,10 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 .map(|(_, t)| ctl::text_width(ui, t, Size::Small).ceil() + 40.0)
                 .fold(90.0, f32::max)
                 .min(220.0);
-            if let Some(to) = pick(ui, strings::TARGET_PATCH, width, now.as_ref(), &items) {
+            let picked = ui.add_enabled_ui(edits, |ui| {
+                pick(ui, strings::TARGET_PATCH, width, now.as_ref(), &items)
+            });
+            if let Some(to) = picked.inner {
                 change(view, chosen, None, |kind| {
                     if let Some((_, patch)) = target_patch(kind) {
                         *patch = to;
@@ -678,15 +687,17 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if chosen.iter().any(|c| !c.kind.target_type().is_cue()) {
         return;
     }
-    entry(
-        ui,
-        view,
-        chosen,
-        strings::TARGET,
-        |cue| Field::Target.text(store, cue),
-        |store, cue, text| Field::Target.command(store, cue, text),
-        Entry::new(90.0),
-    );
+    ui.add_enabled_ui(edits, |ui| {
+        entry(
+            ui,
+            view,
+            chosen,
+            strings::TARGET,
+            |cue| Field::Target.text(store, cue),
+            |store, cue, text| Field::Target.command(store, cue, text),
+            Entry::new(90.0),
+        );
+    });
     // The name beside it and its buttons are one cue's.
     if chosen.many() {
         return;
@@ -708,7 +719,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ui.spacing_mut().item_spacing.x = 4.0;
     let set_one = target.is_some_and(|t| t.is_some());
     let clear = ui
-        .add_enabled_ui(set_one, |ui| {
+        .add_enabled_ui(set_one && edits, |ui| {
             glyph(ui, "field-clear", strings::CLEAR_TARGET)
         })
         .inner;
