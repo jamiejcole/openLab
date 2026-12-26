@@ -133,8 +133,22 @@ impl Engine {
         cue: Option<CueId>,
         source: Option<String>,
     ) {
+        let now = self.config.clock.now_ms();
+        self.record_at(now, kind, level, message, cue, source);
+    }
+
+    /// [`Self::record`], of time `now`: what one call changed is read off the clock once.
+    fn record_at(
+        &mut self,
+        now: i64,
+        kind: LogKind,
+        level: LogLevel,
+        message: String,
+        cue: Option<CueId>,
+        source: Option<String>,
+    ) {
         let entry = LogEntry {
-            time_ms: self.config.clock.now_ms(),
+            time_ms: now,
             show_time: Some(self.show_time()),
             level,
             kind,
@@ -147,7 +161,6 @@ impl Engine {
             return;
         }
         let (seq, entry) = self.config.show_log.record_copy(entry);
-        let now = self.config.clock.now_ms();
         self.push(now, ServerMessage::LogEntry { seq, entry });
     }
 
@@ -669,6 +682,14 @@ impl DocCx<'_> {
         self.eng.record(kind, level, message, cue, source);
     }
 
+    /// That `cue` started or stopped, at `now`: a stop of thousands makes a record of each.
+    fn record_cue(&mut self, now: i64, kind: LogKind, message: String, cue: CueId) {
+        let message = self.tagged(message);
+        let level = LogLevel::Info;
+        self.eng
+            .record_at(now, kind, level, message, Some(cue), None);
+    }
+
     pub(super) fn log_kind(&mut self, kind: LogKind, level: LogLevel, message: String) {
         let message = self.tagged(message);
         self.eng.log_kind(kind, level, message);
@@ -904,22 +925,20 @@ impl DocCx<'_> {
     pub(super) fn observe_changes(&mut self, changes: &[RuntimeChange]) {
         use WireCueState::{Broken, Fading, Idle, Loaded, Paused, PostWaiting};
         use WireCueState::{PreWaiting, Running, Stopping};
+        let now = self.eng.config.clock.now_ms();
         for change in changes {
             match change {
                 RuntimeChange::CueState {
                     cue, state, reason, ..
                 } => {
                     let at = (self.doc.id, *cue);
-                    let before = self.eng.observe.states.get(&at).copied();
-                    let (before, had_failed) = (before.map(|b| b.0), before.is_some_and(|b| b.1));
-                    if *state == Idle {
-                        self.eng.observe.states.remove(&at);
+                    let states = &mut self.eng.observe.states;
+                    let before = if *state == Idle {
+                        states.remove(&at)
                     } else {
-                        self.eng
-                            .observe
-                            .states
-                            .insert(at, (*state, *state == Broken && reason.is_some()));
-                    }
+                        states.insert(at, (*state, *state == Broken && reason.is_some()))
+                    };
+                    let (before, had_failed) = (before.map(|b| b.0), before.is_some_and(|b| b.1));
                     match (*state, before) {
                         // Static problems break a cue without a reason; those are not run-time
                         // failures and arrive as `problems`. A cue broken by one of those can
@@ -947,13 +966,7 @@ impl DocCx<'_> {
                                 self.missed_time_made_up(Missed::Cue(*cue));
                             }
                             let label = self.cue_label(*cue);
-                            self.record(
-                                LogKind::CueStart,
-                                LogLevel::Info,
-                                label + " started",
-                                Some(*cue),
-                                None,
-                            );
+                            self.record_cue(now, LogKind::CueStart, label + " started", *cue);
                         }
                         // A cue shown broken at rest (a problem that lets it play, or one it got
                         // while it ran; a group, for a cue inside it) ends as broken.
@@ -962,13 +975,7 @@ impl DocCx<'_> {
                             Some(PreWaiting | Running | Paused | PostWaiting | Fading | Stopping),
                         ) => {
                             let label = self.cue_label(*cue);
-                            self.record(
-                                LogKind::CueStop,
-                                LogLevel::Info,
-                                label + " stopped",
-                                Some(*cue),
-                                None,
-                            );
+                            self.record_cue(now, LogKind::CueStop, label + " stopped", *cue);
                         }
                         _ => {}
                     }
