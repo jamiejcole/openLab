@@ -15,7 +15,7 @@
 
 use crate::gain::{Curve, Fade, Param, Shapes, sanitize_gain};
 
-use super::commands::Outbox;
+use super::commands::{Outbox, slot_of};
 use super::inserts::{AdmittedEffects, EffectParam, Inserts, Sound};
 use super::voice::Voice;
 use super::{MAX_CUE_OUTPUTS, Mixer, Patch, SampleTime, VoiceId};
@@ -717,8 +717,11 @@ impl Mixer {
         let Some(patch) = self.patches.get_mut(k) else {
             return;
         };
+        if patch.closing.is_none() && patch.chains.is_empty() {
+            return;
+        }
         // One the silence was meant for too fades with the rest.
-        let v = self.voices.iter().find(|v| v.is_active() && v.id == voice);
+        let v = slot_of(&self.voices, &self.names, voice).and_then(|k| self.voices.get(k));
         if v.is_none_or(|v| patch.silenced_after(v)) {
             return;
         }
