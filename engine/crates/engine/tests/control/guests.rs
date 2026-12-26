@@ -1793,6 +1793,43 @@ fn the_stops_of_a_batch_called_off_are_carried_out_though_its_sender_left() {
     }
 }
 
+/// Its edits are dropped as it leaves, and with them the save that was to come after them.
+#[test]
+fn a_save_of_a_computer_that_left_is_not_made() {
+    let mut r = rig((1..=3).map(long).collect());
+    r.host(Request::Save);
+    r.s.settle_docs();
+    let on_disk = |r: &Rig| {
+        let files = std::fs::read_dir(r.env.show_dir()).unwrap();
+        let texts = files.filter_map(|f| std::fs::read_to_string(f.unwrap().path()).ok());
+        texts.into_iter().any(|t| t.contains("half done"))
+    };
+    let mut g = r.join(1, CollabRights::ALL);
+    start(&mut r.s, 1);
+    let revision = r.s.control().revision();
+    r.host_edit(rename(3, "half done"));
+    r.s.tick();
+    assert!(r.s.control().revision() > revision && !on_disk(&r));
+    let now = Some(r.door.clock().now_ms());
+    for name in ["a", "b"] {
+        assert!(g.send(|id| edit(id, rename(1, name)), now));
+    }
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let stop = |n| TransportAction::HardStop { cue: id(n) };
+    let actions = vec![stop(1), start_cue(2)];
+    assert!(g.send(transport(TransportAction::Batch { actions }), now));
+    assert!(g.send(transport(stop(2)), now));
+    let request = Request::Save;
+    assert!(g.send(|id| ClientMessage::Request { id, request }, now));
+    drop(g);
+    for _ in 0..5 {
+        r.wait(20);
+        r.s.tick();
+    }
+    r.s.settle_docs();
+    assert!(!r.active(1) && !on_disk(&r));
+}
+
 /// A stop of one cue leaves the guest's GO for another alone: the GO is made first, as it was
 /// sent. Only behind an edit is it called off, as nobody knows what it will start.
 #[test]

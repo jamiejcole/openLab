@@ -242,9 +242,11 @@ impl Seat {
         self.all_stopped = self.all_stopped.max(seq);
     }
 
-    /// It left: the stops of its batches that were called off wait for nothing it sent before them,
-    /// as none of that is done any more.
+    /// It left: nothing else it sent is done any more, a save included, so the stops of its batches
+    /// that were called off wait for nothing.
     fn stops_come_first(&mut self) {
+        self.reads.clear();
+        self.still = None;
         for mut stop in std::mem::take(&mut self.effects) {
             // One whose turn never came was not cut to its stops yet.
             let kept = stop.stops_left || (stop.seq < self.called_off && stop.keep_stops());
