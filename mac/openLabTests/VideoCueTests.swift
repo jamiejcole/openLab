@@ -468,6 +468,20 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(Double(try XCTUnwrap(shown)), 25, accuracy: 4, "the picture is a second in")
         XCTAssertFalse(grid.drop(.files([movie]), at: at), "the tile is taken")
 
+        await app.perform(.pauseAll).value
+        try await play(1)
+        await soon("paused") { tile.content.stateLabel == CueStateStyle.style(for: .paused).label }
+        XCTAssertEqual(CueTime.parse(tile.content.time) ?? -1, 1, accuracy: 0.2, "the time stands still")
+        guard
+            case .success = await store.send(
+                command: .setProperty(id, .kindFields(["last_slice_play_count": SlicePlay.endless.json])))
+        else { return XCTFail("loop") }
+        await app.perform(.resumeAll).value
+        // Past its four seconds: it is in its next pass.
+        try await play(4)
+        await soon("it plays on, looping") { self.store.cueStates[id]?.state == .running }
+        XCTAssertNotNil(tile.content.progress)
+
         await app.perform(.panic).value
         try await play(5)
         await soon("ended") { self.store.cueStates[id]?.state == .idle && tile.content.progress == nil }

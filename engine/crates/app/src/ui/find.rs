@@ -89,6 +89,11 @@ fn holds(store: &Store, cue: &Cue, text: &str) -> bool {
         || file.is_some_and(has)
         || has(&cue.notes)
         || match &cue.kind {
+            CueKind::Network { send, .. }
+                if !cues::message_type(store.workspace(), cue).is_osc() =>
+            {
+                has(&send.text)
+            }
             CueKind::Network { address, args, .. } => {
                 has(address)
                     || args.iter().any(|a| match a {

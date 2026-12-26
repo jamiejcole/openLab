@@ -183,15 +183,18 @@ fn a_cue_with_no_name_is_logged_by_its_files_name_its_number_or_its_type() {
         audio(1, &path, 0),
         cue(2, CueKind::Memo),
         cue(3, CueKind::Memo),
+        cue(4, CueKind::Memo),
     ];
     for cue in &mut cues {
         cue.name.clear();
     }
     cues[2].number = None;
+    cues[3].number = None;
+    cues[3].name = "Look".into();
     let ws = workspace(cues);
     let (c, _) = timed(&ws);
     let mut s = show_with(ws, c);
-    for n in 1..=3 {
+    for n in 1..=4 {
         start(&mut s, n);
     }
     let file = path.file_name().unwrap().to_str().unwrap();
@@ -206,6 +209,7 @@ fn a_cue_with_no_name_is_logged_by_its_files_name_its_number_or_its_type() {
             format!("start: cue 1 \"{file}\""),
             "start: cue 2".to_owned(),
             "start: memo cue with no number or name".to_owned(),
+            "start: cue \"Look\"".to_owned(),
         ]
     );
 }

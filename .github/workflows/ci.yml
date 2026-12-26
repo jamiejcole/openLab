@@ -137,7 +137,7 @@ jobs:
     # Backstop: a hung test fails the job instead of holding the runner for hours (arm64 also
     # builds and runs the release suite; Intel's debug step is the longest). More than each runner's
     # step limits and the cache's together.
-    timeout-minutes: 125
+    timeout-minutes: 145
     defaults:
       run:
         working-directory: engine
@@ -178,7 +178,7 @@ jobs:
       - name: Tests (release)
         if: matrix.os == 'macos-26'
         # The build alone takes 12 to 19 minutes, and 23 on a slow runner (2026-12-24, no test had failed).
-        timeout-minutes: 40
+        timeout-minutes: 60 # 39 on a slow macOS runner
         run: ../scripts/rust-checks.sh test-release-no-video
 
   # The release-only gates, on the slowest runner (macOS Intel), never on a pull request. A job of their
@@ -464,6 +464,21 @@ jobs:
       - timeout-minutes: ${{ matrix.shard == 'full' && 150 || (matrix.shard == 'unit' && 30 || 45) }}
         if: ${{ !cancelled() && matrix.target != '' }}
         run: make ${{ matrix.target }}
+      # A message of the runner's own system over the app fails the UI tests that look or click there: this
+      # names the program that put each window on the screen, and where.
+      - name: What is on the screen
+        if: ${{ !cancelled() && matrix.shard == 'full' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          osascript -l JavaScript <<'JS'
+          ObjC.import("CoreGraphics");
+          const list = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0);
+          ObjC.deepUnwrap(ObjC.castRefToObject(list)).map(w => {
+            const b = w.kCGWindowBounds;
+            return `${w.kCGWindowOwnerName}: layer ${w.kCGWindowLayer}, ${b.Width}x${b.Height} at ${b.X},${b.Y}`;
+          }).join("\n");
+          JS
       # A hung or crashed test run leaves its result bundle (stacks, per-test logs) here; keep it a few days.
       - uses: actions/upload-artifact@v4
         if: failure()

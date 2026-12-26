@@ -649,10 +649,11 @@ fn picture(
     };
     // The peaks for the stretch shown at this width. Each read decodes a whole file and the engine
     // queues a few: one is out at a time, and what is shown when it comes back is asked for then.
-    // None in Show Mode, whose show must not pay for it.
+    // None in Show Mode, whose show must not pay for it; who may only view another computer's show
+    // sees them too.
     let state = &view.win.inspector.wave;
     if sounds
-        && free
+        && !view.doc.notes_locked()
         && !state.failed
         && !view.win.inspector.wave_reading
         && view.bound

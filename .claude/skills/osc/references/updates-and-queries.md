@@ -51,4 +51,5 @@ An OSC message to the sender at `/reply` + the address sent (prefix included) wi
 | `/playheadID` | id of the cue at the active playhead, or `"none"` |
 | `/playheadId` | same, replied at `/playheadID` with `"deprecated":true` and a `warning` |
 
-Cue object keys (QLab's): `number`, `uniqueID`, `cues` (group children), `colorName/live`, `flagged`, `listName`, `type`, `colorName`, `name`, `armed`. `listName` is the name; `colorName/live` the colour. `type` is `Audio`, `Group`, `Cue List`; names for other kinds (`Fade`, `Start`, `Stop`, `Pause`, `Load`, `Reset`, `Devamp`, `GoTo`, `Arm`, `Disarm`, `Wait`, `Memo`, `Network`) are ours. State properties (`isRunning`...) use the same states as the queries.
+Cue object keys (QLab's): `number`, `uniqueID`, `cues` (group children), `colorName/live`, `flagged`, `listName`, `type`, `colorName`, `name`, `armed`. `listName` is the name shown (`Cue::display_name`: the typed one, else the default); the colours go by QLab's names (`CueColor::shared_name`).
+`type` is `Audio`, `Group`, `Cue List`; names for other kinds (`Fade`, `Start`, `Stop`, `Pause`, `Load`, `Reset`, `Devamp`, `GoTo`, `Arm`, `Disarm`, `Wait`, `Memo`, `Network`) are ours. State properties (`isRunning`...) use the same states as the queries.

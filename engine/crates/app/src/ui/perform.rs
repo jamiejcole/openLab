@@ -4,7 +4,7 @@
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
-use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Target};
+use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Position, Target};
 
 use super::actions::{self, Action};
 use super::files::Wanted;
@@ -181,6 +181,10 @@ impl App {
                         self.add_at(key, kind, at, tile);
                     }
                 }
+                Do::CopyAtIn(id, cues, at) => {
+                    self.in_list_window(ctx, key, id, |app, _, key| app.copy_at(key, &cues, at));
+                }
+                Do::CopyAt(cues, at) => self.copy_at(key, &cues, at),
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.dismiss_alarm(),
             }
@@ -189,7 +193,7 @@ impl App {
 
     /// Sends an edit of the show. One that sends a whole value is held until it is answered, so
     /// the next edit of that value builds on it.
-    fn edit(&mut self, key: DocKey, command: Command, coalesce: Option<String>) {
+    pub(super) fn edit(&mut self, key: DocKey, command: Command, coalesce: Option<String>) {
         let held = sent::whole(&command).then(|| command.clone());
         let command = self.as_sent(key, command);
         let call = self.client.edit(key, command, coalesce);
@@ -283,7 +287,7 @@ impl App {
         self.trade_list_window(key, id);
     }
 
-    fn trade_list_window(&mut self, key: DocKey, id: u64) {
+    pub(super) fn trade_list_window(&mut self, key: DocKey, id: u64) {
         if let Some(window) = self.window_mut(key) {
             let mut all = std::mem::take(&mut window.list_windows);
             if let Some(lw) = all.iter_mut().find(|l| l.id == id) {
@@ -444,7 +448,7 @@ impl App {
     }
 
     /// Reads a workspace and its window together.
-    fn with<T>(
+    pub(super) fn with<T>(
         &mut self,
         key: DocKey,
         read: impl FnOnce(&crate::client::Doc, &mut super::Window) -> Option<T>,
@@ -746,7 +750,7 @@ impl App {
 
     /// Whether this workspace cannot be edited (Show Mode, or another computer's show that does not
     /// allow it); says why.
-    fn locked(&mut self, key: DocKey) -> bool {
+    pub(super) fn locked(&mut self, key: DocKey) -> bool {
         let code = self.doc(key).and_then(Doc::edit_refusal);
         self.refuses(key, code) || self.in_show_mode(key)
     }
@@ -772,7 +776,7 @@ impl App {
     }
 
     /// A file of this computer is of no use to another computer's show: says so.
-    fn refuses_dropped(&mut self, key: DocKey) -> bool {
+    pub(super) fn refuses_dropped(&mut self, key: DocKey) -> bool {
         let remote = self.doc(key).is_some_and(Doc::is_remote);
         if remote {
             self.refuse_remote(key, strings::collab::DROPPED.to_owned(), None);
@@ -785,55 +789,6 @@ impl App {
         let first = self.windows.first().map(|w| w.key);
         if let Some(key) = key.or(first) {
             self.say(key, text);
-        }
-    }
-
-    fn files(&mut self, key: DocKey, files: &[std::path::PathBuf]) {
-        let (shows, media): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| {
-            f.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(super::files::EXTENSION))
-        });
-        for show in shows {
-            self.open(show, None);
-        }
-        if media.is_empty() || self.refuses_dropped(key) || self.locked(key) {
-            return;
-        }
-        let made = self.with(key, |doc, window| {
-            let store = &doc.store;
-            if !store.list(window.list).is_some_and(|l| l.is_cart()) {
-                let selected = window.selected(doc);
-                let at = cues::insertion(store, window.list, &selected);
-                return Some(cues::add_files(store, &media, at, None));
-            }
-            // In a cart the files go on the tile they were dropped on, else the empty tile
-            // chosen, else the first free one; a tile that holds a cue takes nothing.
-            let tile = match window.tile_under {
-                Some(at) if cues::cart_cue(store, window.list, at).is_some() => {
-                    return Some(Err(strings::TILE_TAKEN));
-                }
-                Some(at) => Some(at),
-                None => window.chosen_tile,
-            };
-            Some(cues::add_files(
-                store,
-                &media,
-                cues::end_of(store, window.list),
-                tile,
-            ))
-        });
-        match made {
-            Some(Ok((command, ids, left_out))) => {
-                self.edit(key, command, None);
-                if let Some(window) = self.window_mut(key) {
-                    window.awaited.made = ids;
-                }
-                if left_out > 0 {
-                    self.say(key, strings::left_out(left_out));
-                }
-            }
-            Some(Err(why)) => self.say(key, why),
-            None => {}
         }
     }
 
@@ -853,13 +808,31 @@ impl App {
             cues::paste(&doc.store, window.list, &selected, text, window.chosen_tile)
         });
         match made {
-            Some((command, at, count)) => {
-                let call = self.client.edit_call(key, command);
-                if let Some(window) = self.window_mut(key) {
-                    window.awaited.paste(call, at, count);
-                }
-            }
+            Some(paste) => self.send_paste(key, paste),
             None => self.say(key, strings::NOTHING_TO_PASTE),
+        }
+    }
+
+    /// Sends a paste, whose cues are selected in the window once they are there.
+    fn send_paste(&mut self, key: DocKey, (command, at, count): (Command, Position, usize)) {
+        if cues::is_too_long(&command) {
+            self.say(key, strings::TOO_MUCH_TO_COPY);
+            return;
+        }
+        let call = self.client.edit_call(key, command);
+        if let Some(window) = self.window_mut(key) {
+            window.awaited.paste(call, at, count);
+        }
+    }
+
+    /// Copies of dragged cues, where they were let go. The clipboard is left as it is.
+    fn copy_at(&mut self, key: DocKey, dragged: &[CueId], at: Position) {
+        if self.locked(key) {
+            return;
+        }
+        let made = self.with(key, |doc, _| cues::copies(&doc.store, dragged, at));
+        if let Some(paste) = made {
+            self.send_paste(key, paste);
         }
     }
 

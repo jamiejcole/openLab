@@ -65,6 +65,10 @@ pub enum Do {
         Option<openlab_core::Position>,
         Option<CartPosition>,
     ),
+    /// Cues dragged with Alt held were let go in the list: copies of them are made there.
+    CopyAt(Vec<CueId>, openlab_core::Position),
+    /// As [`Do::CopyAt`], in the list window of this id.
+    CopyAtIn(u64, Vec<CueId>, openlab_core::Position),
     /// Files were dropped on the window.
     Files(Vec<std::path::PathBuf>),
     /// As [`Do::Files`], on the list window of this id.
@@ -174,6 +178,9 @@ pub struct Window {
     /// A window of its own that takes this workspace's keys (a list window, the inspector's)
     /// had the system's keys in this pass.
     pub tool_has_keys: bool,
+    /// The operator types, has a menu open, holds the button or sets a key in any window of the
+    /// app: cues that come by themselves are not chosen.
+    pub app_busy: bool,
     pub effect_windows: super::effect_window::State,
     /// Which of this workspace's windows of their own had the system's keys in this pass.
     pub front: Option<super::tool_window::Front>,
@@ -346,6 +353,7 @@ impl Window {
             keys_in: None,
             acting_in: None,
             tool_has_keys: false,
+            app_busy: false,
             effect_windows: Default::default(),
             front: None,
             asking: false,
@@ -462,7 +470,7 @@ impl Window {
             self.editing = None;
         }
 
-        let came = self.awaited.arrived(store, self.list);
+        let came = (self.awaited).arrived(store, self.list, &self.selection, self.app_busy);
         if !came.is_empty() {
             self.select(doc, &came);
             chose = true;

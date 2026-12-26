@@ -168,6 +168,25 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(b.store.document?.dirty, true)
     }
 
+    /// What a destination sends comes in with the network settings, and a destination of OSC messages, whose
+    /// file says nothing about it, puts one that was changed back to OSC.
+    func testWhatADestinationSendsComesWithTheNetworkSettings() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        for type in ["text", "osc"] {
+            guard
+                case .success = await a.store.send(
+                    command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "message", .string(type)))
+            else { return XCTFail("type") }
+            let sc = wcB.settingsWindow
+            let sheet = try await importFile(try await export(wcA), into: sc)
+            key("a", in: sheet.table)
+            sheet.importButton.performClick(nil)
+            await sc.edits.answered()
+            XCTAssertEqual(NetworkMessageType(patch: b.store.model!.networkPatches[0].raw).rawValue, type)
+        }
+    }
+
     func testChecklistKeysMoveTickAllAndNoneAndOnlyTickedGroupsChange() async throws {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()

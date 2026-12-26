@@ -290,17 +290,18 @@ All need Control and take no argument unless shown.
 
 ### Cue properties
 
-Send the address with **no argument to read** the value; with one argument to change it. Reading
-needs View; changing needs Edit (notes: View).
+Send the address with **no argument to read** the value; with one argument to change it (a position, a size
+and a level take more: see their rows). Reading needs View; changing needs Edit (notes: View). A change goes
+the same way as one made in the app, Show Mode or not: it is the Edit right that keeps a remote from editing.
 
 | Address | Value | Notes |
 |---|---|---|
 | `/cue/{number}/name` | string | |
 | `/cue/{number}/notes` | string | |
-| `/cue/{number}/number` | string, int or float | an empty string clears the number; a number in use is refused |
+| `/cue/{number}/number` | string, int or float | an empty string clears the number; a number in use is an `error` |
 | `/cue/{number}/preWait` | seconds, 0 to 86400 | |
 | `/cue/{number}/postWait` | seconds, 0 to 86400 | a Wait cue's post-wait is its duration: reading or changing one is the other |
-| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only a Wait, Fade or Network cue's duration (a Network cue with a duration resends or fades its message over it). Reads a Wait, Fade or Network cue's duration, an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error` |
+| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only the duration of a Wait, Fade, Network, Mic or Timecode cue (a Network cue with a duration resends or fades its message over it; a Mic or Timecode cue with 0 runs until it is stopped). Reads that duration (an `error` for a Mic or Timecode cue that runs until stopped), an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error`, and so does a Network cue on a patch that sends text or hex, read or written |
 | `/cue/{number}/armed` | 1 or 0, or true or false | |
 | `/cue/{number}/flagged` | 1 or 0, or true or false | |
 | `/cue/{number}/uniqueID` | read only | the cue's unique id, for `/cue_id/` |
@@ -310,7 +311,27 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/isBroken` | read only | |
 | `/cue/{number}/isAuditioning` | read only | true while it runs or previews on the audition outputs |
 | `/cue/{number}/isChildAuditioning` | read only | true while a cue inside it does, at any depth. Groups, cue lists and carts only: any other cue answers `error` |
-| `/cue/{number}/opacity` | 0 to 1 | Video cues only (as are the rows below) |
+| `/cue/{number}/colorName` | string | `none`, `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple`, `magenta`, `crimson`, `peach`, `olive`, `forest`, `sky blue`, `midnight`, `indigo`, `lavender`, `plum`, `berry`, `hot pink` or `gray`. Another name is an `error` |
+| `/cue/{number}/continueMode` | 0, 1 or 2 | does not continue, auto-continue, auto-follow |
+| `/cue/{number}/fileTarget` | string | An Audio or Video cue's file: a whole path, one from the home folder of the computer openLab runs on (`~/...`), or one from the show's folder once the show is saved. `none` or empty text clears it. A file that is not there is taken and the cue shows broken. A path to another computer by its network name (`//...`) is an `error`. Reads the whole path, empty for none (in a show never saved, the path as the show has it) |
+| `/cue/{number}/startTime` | seconds, 0 to 86400 | Where in its file an Audio or Video cue starts |
+| `/cue/{number}/endTime` | seconds, 0 to 86400 | Where it ends. One at or before the start is an `error`. Reads the end of the file when none is set (an `error` while that is not known) |
+| `/cue/{number}/playCount` | whole number, 1 or more | How often an Audio or Video cue plays. A cue with slices has a count for each of them and none of its own: `error`, as for `infiniteLoop` |
+| `/cue/{number}/infiniteLoop` | 1 or 0, or true or false | Plays over and over until stopped or devamped. Turned off, the cue plays once |
+| `/cue/{number}/level` | row, column, dB | One level of an Audio, Video or Mic cue. Row 0 is the main row, row 1 the file's first channel (up to 64); column 0 is the main column, column 1 the cue's first output (as many as its patch has). So `0 0` is the main level, `0 2` output 2, `1 2` what channel 1 sends to output 2. dB up to 12; `-inf` or anything under -120 is silence, which reads as -120. The limits of the workspace hold. With only a row and a column it reads. Only that one level moves, not those ganged with it |
+| `/cue/{number}/level/{row}/{column}` | dB | the same, with the place in the address |
+| `/cue/{number}/levels` | read only | every level: a list for each row, the main row first, the main column first in each |
+| `/cue/{number}/sliderLevel` | column, dB | the main row alone: `sliderLevel 2 -10` is `level 0 2 -10`. With only a column it reads |
+| `/cue/{number}/sliderLevel/{column}` | dB | the same, with the column in the address |
+| `/cue/{number}/sliderLevels` | read only | the main row as one list, the main level first |
+| `/cue/{number}/text` | string | A Text cue's text, up to 32768 bytes. A new text is all in the cue's own style: styled parts of the old one are gone |
+| `/cue/{number}/translation` | x and y, pixels | Where a Video or Text cue's picture sits, from the middle of its stage; each within 65536 either way. Reads `[x, y]` |
+| `/cue/{number}/translation/x` | pixels | x alone; y stays |
+| `/cue/{number}/translation/y` | pixels | y alone |
+| `/cue/{number}/scale` | x and y | How large the picture is, 1 its own size; each within 100 either way (below 0 is mirrored). Reads `[x, y]`. Both are taken as sent, with the scale lock on too |
+| `/cue/{number}/scale/x` | number | x alone; y stays |
+| `/cue/{number}/scale/y` | number | y alone |
+| `/cue/{number}/opacity` | 0 to 1 | Video and Text cues only, as `layer` and `preserveAspectRatio`; the other rows down to `cropRight` are for Video cues only |
 | `/cue/{number}/layer` | whole number, 0 (bottom) to 1000 (top) | |
 | `/cue/{number}/fillStage` | 1 or 0, or true or false | fill the stage (true) or custom geometry |
 | `/cue/{number}/fillStyle` | 0 fit, 1 fill, 2 stretch | an int |
@@ -325,7 +346,7 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/patchTargetID` | string | The unique id of the output patch a Fade or Reset cue acts on when its `targetMode` is `1` (empty: none). A patch the workspace lacks is accepted and the cue shows broken. Fade and Reset cues only |
 | `/cue/{number}/cueTargetNumber` | cue number (text or a number) | The cue, cue list or cart the cue is aimed at, by number; a cue comes before a list with the same number. Empty text clears it. A number nothing has, a target the cue cannot act on, or a cue that takes no target is an error and changes nothing. Reads empty for a target with no number, or none |
 | `/cue/{number}/cueTargetID` | string | The same by unique id; `none` or empty text clears it. Reads `none` when there is no target |
-| `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only (every Network patch sends OSC, so every Network cue can fade) |
+| `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only; on a patch that sends text or hex nothing fades, and this and the other fade addresses below are an `error`, read or written |
 | `/cue/{number}/fadeFrom` | number, within 1e9 either way | A 1D fade's start value. A write on a cue not set to a 1D fade changes nothing (no error); a read gives the stored value. Network cues only |
 | `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.
 | `/cue/{number}/fadeNumberType` | int | How a fade's values are written: `0` whole numbers, `1` floats. Another value is an `error`; a write on a cue set to no fade changes nothing. Network cues only |
@@ -336,10 +357,63 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/cartRows` | read only | A cart's rows. Only a cart answers: name it by its number, by its id (`/cue_id/{id}/cartRows`) or with a pattern. A cue, or a cue list that is not a cart, has none (`error`). Change the grid in the app |
 | `/cue/{number}/cartColumns` | read only | A cart's columns, as `cartRows` |
 
+What a cue is and does, for a remote that shows it. All are read only:
+
+| Address | Reads | Notes |
+|---|---|---|
+| `/cue/{number}/type` | string | the kind of cue (`Audio`, `Fade`, `Group` ...); `Cue List` or `Cart` for one named by its number or id |
+| `/cue/{number}/defaultName` | string | the name the cue has while none is typed: its file's name, the first line of a Text cue, a Timecode cue's start; empty for other cues |
+| `/cue/{number}/displayName` | string | the typed name, else the default one |
+| `/cue/{number}/listName` | string | the same: what the cue list shows |
+| `/cue/{number}/colorName/live` | string | the colour, as `colorName` |
+| `/cue/{number}/currentDuration` | seconds | as `duration`, and an `error` where that is one |
+| `/cue/{number}/preWaitElapsed` | seconds | how long the pre-wait has run; 0 when it is not running |
+| `/cue/{number}/percentPreWaitElapsed` | 0 to 1 | that as a share of the whole pre-wait |
+| `/cue/{number}/actionElapsed` | seconds | how long the cue's action has run; 0 when it is not running. It stands still while the cue is paused |
+| `/cue/{number}/percentActionElapsed` | 0 to 1 | that as a share of the whole action; 0 where no end is known (an endless loop) |
+| `/cue/{number}/postWaitElapsed` | seconds | how long the post-wait has run; 0 when it is not running |
+| `/cue/{number}/percentPostWaitElapsed` | 0 to 1 | that as a share of the whole post-wait |
+| `/cue/{number}/isActionRunning` | true or false | true while the action itself runs: not in a wait, not paused |
+| `/cue/{number}/isOverridden` | true or false | true while a switch of the Override Controls window holds back what the cue sends (Network, MIDI and Timecode cues) |
+| `/cue/{number}/isTailingOut` | true or false | true while the cue's audio effects still sound after it |
+| `/cue/{number}/isNextInPlaylist` | true or false | true for the cue its playlist group plays next |
+| `/cue/{number}/isChildFlagged` | true or false | whether a cue inside it is flagged, at any depth. Groups, cue lists and carts only |
+| `/cue/{number}/hasFileTargets` | true or false | whether the cue can have a file (Audio and Video cues) |
+| `/cue/{number}/hasCueTargets` | true or false | whether the cue can be aimed at another |
+| `/cue/{number}/allowsEditingDuration` | true or false | whether `duration` can be changed here |
+| `/cue/{number}/children` | list | the cues of a group, or of a cue list or cart named by its number or id, each as in `/cueLists`; empty for any other cue |
+| `/cue/{number}/children/shallow` | list | the same without `cues`, what is inside them |
+| `/cue/{number}/children/uniqueIDs` | list | only the `uniqueID` and `cues` of each |
+| `/cue/{number}/children/uniqueIDs/shallow` | list | only the `uniqueID` of each |
+| `/cue/{number}/valuesForKeys` | object | several values at once: see below |
+| `/cue/{number}/valuesForKeysWithArguments` | object | the same, for words that take arguments: see below |
+
+There is no address for the time that is left (QLab 5 has none either): it is `currentDuration` less
+`actionElapsed`. The elapsed values move at most 30 times a second and send no update: ask for them as
+often as you show them.
+
+`valuesForKeys` takes one text, a JSON list of the words above, and answers with an object of their
+values. A word openLab does not know, or that the cue has no value for, is left out. A text that is no
+such list, or longer than 8192 bytes, is an `error`. One message with a pattern is answered with at
+most about 16,000 values: the cues after those are left out.
+
+```
+/cue/12/valuesForKeys '["number","displayName","isRunning","actionElapsed"]'
+    replies {"status":"ok", ..., "data":{"number":"12","displayName":"Rain","isRunning":true,"actionElapsed":3.2}}
+```
+
+`valuesForKeysWithArguments` takes a JSON object instead: each word with the list of what it is asked with.
+It never changes anything.
+
+```
+/cue/12/valuesForKeysWithArguments '{"level":[0,2],"displayName":[]}'
+    replies {"status":"ok", ..., "data":{"displayName":"Rain","level":-10.0}}
+```
+
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
-Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A
-Load cue's load time has no OSC address (as in QLab 5); set it in the app. A Video cue's
-position, scale, rotation and anchor have no OSC address yet; set them in the app.
+Audio cue, an opacity on a Fade cue) gets an `error` reply and changes nothing. A
+Load cue's load time has no OSC address (as in QLab 5); set it in the app. A picture's
+rotation and anchor have no OSC address yet; set them in the app.
 Every change is one step in the workspace's undo history, as if made in the app.
 
 Examples:
@@ -424,8 +498,9 @@ should ask again when it sees `__root__`.
 
 ## Where openLab differs from QLab 5
 
-- **Only what is listed here is answered.** Levels, slices, `/new`, `/save`, most workspace
-  settings and many queries of QLab 5 are not there yet.
+- **Only what is listed here is answered.** The levels of a Fade cue, slices, `/new`, `/save`, most workspace
+  settings and many queries of QLab 5 are not there yet. The words under a cue that are left out are
+  [below](#cue-words-of-qlab-5-that-are-left-out).
 - A value out of range is refused whole with an `error` and changes nothing. QLab 5 sets a
   negative duration to 0 (and answers `error`), and takes a string as 0 without a reply.
 - `/cue/{number}/duration` answers `error` for a Group cue; QLab 5 answers the group's length.
@@ -435,4 +510,22 @@ should ask again when it sees `__root__`.
 - A reply too big for a datagram is an `error`; QLab 5 sends nothing.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group and Cue List are
   openLab's.
+- **A level is moved alone**, whatever it is ganged with, and an output is named by its number, not its name.
+  Words that nudge a value up or down (`+`, `-`) or change only the running cue (`/live`) are not answered.
 - A cue has no OSC trigger address of its own; start it by number or id.
+- `defaultName` knows no name for a cue that acts on another (a Fade, a Stop): the app names those after
+  their target, in the computer's language.
+
+### Cue words of QLab 5 that are left out
+
+| Words after `/cue/{number}/` | Why |
+|---|---|
+| `isWarning` | every fault openLab finds in a cue breaks it (`isBroken`); there are no lesser ones |
+| `isPanicking`, `isCrossfadingOut` | the engine tells of a cue that is fading out and stopping, not of what asked for it |
+| `currentCueTarget`, `currentCueTargetID`, `currentCueTargetNumber`, `tempCueTargetID`, `tempCueTargetNumber`, `tempDuration` | the temporary targets and durations of a run are not told to remotes |
+| `go`, `hardPause`, `togglePause`, `panicInTime`, `soloCueInTime`, `loadAt`, `loadActionAt`, `loadFileAt`, `loadAndSetPlayhead`, `startAndAutoloadNext` | actions, not values: only the actions [listed above](#acting-on-a-cue) are answered |
+| `playhead`, `playheadID`, `playbackPosition`, `playbackPositionID`, `parent`, `maxTimeInCueSequence` | where a list's playhead is comes from `/playheadID` and the updates |
+| `secondColorName`, `useSecondColor`, `colorCondition`, `autoLoad`, `skipIfDisarmed`, `secondTriggerAction`, `secondTriggerOnRelease`, `timecodeTrigger`, `fadeAndStopOthers`, `duckOthers` and their settings | openLab has them; not asked for by remotes so far. Set them in the app |
+| the words of slices, audio effects, video effects, output patches, stages, maps, objects, gangs, mutes, Network and MIDI messages, fades and timecode | openLab has most of them in a form of its own; set them in the app |
+| the words of Light, Camera, Script and MIDI File cues | openLab has no such cues |
+

@@ -190,7 +190,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `PreviewStart` / `PreviewStop` | as start (offset 0, never a primed stream) / stop, on the cue's own patch |
 | `SetArmed` | applied to the model through its guard (engine told) before the engine's next call, then `model_changed` with each changed cue; not an undo step; honoured for the rest of that call |
 | `SetListArmed` | the same for a list's or cart's `settings.armed`; the `model_changed` carries the list. The cue engine is told that no cue changed, so nothing is rebuilt |
-| `SendOsc` | to the destination's worker (never control-thread I/O, never audio thread); a failure is a warning, not feedback; names are looked up off-thread; the destination is never probed. See skill `osc` |
+| `SendNetwork` | to the destination's worker (never control-thread I/O, never audio thread); a failure is a warning, not feedback; names are looked up off-thread; the destination is never probed. See skill `osc` |
 
 **Audition (PB-09).** `control/auditions.rs`; the cue engine's side is skill `cue-engine`, reference `audition.md`. Pictures and the windows: `control/audition_pictures.rs`, skill `video`, reference `auditions.md`.
 - **A table of their own.** The auditions' voices are in `Doc::auditions`, a second `Voices` (`for_auditions`), so nothing done to the show's voices, primes, seek gates or picture sequences finds one.

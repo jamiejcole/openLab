@@ -207,8 +207,11 @@ impl CueEngine {
         };
         let frames = fade_out.map_or(0, |f| cx.secs(f.duration, &self.config));
         let rate = self.config.sample_rate().get();
-        self.release_moved_runs(cue, cx.ws);
-        let busy_children = self.any_busy_child(cue);
+        let children = !self.runs_no_children(cue);
+        if children {
+            self.release_moved_runs(cue, cx.ws);
+        }
+        let busy_children = children && self.any_busy_child(cue);
         match self.slots.get_mut(&cue) {
             None | Some(Slot::Broken(_)) => return,
             Some(Slot::Active(run)) if run.broken.is_some() => {

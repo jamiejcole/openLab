@@ -646,6 +646,7 @@ impl Converter<'_, '_> {
                     NetworkProtocol::Udp
                 },
                 interface,
+                message: Default::default(),
             });
             self.net_patches.push((qlab_id, id, osc));
         }
@@ -2774,31 +2775,10 @@ fn plays(ar: &Archive<'_>, f: &Fields<'_>) -> Result<PlayCount, QlabError> {
     })
 }
 
-/// QLab's colour names to openLab's (the twenty of QLab 5.2, in menu order).
+/// QLab's colour names to openLab's; none for one openLab does not know.
 fn colour(name: Option<&str>) -> CueColor {
-    match name.unwrap_or("none") {
-        "red" => CueColor::Red,
-        "orange" => CueColor::Orange,
-        "yellow" => CueColor::Yellow,
-        "green" => CueColor::Green,
-        "cyan" => CueColor::Cyan,
-        "blue" => CueColor::Blue,
-        "purple" => CueColor::Purple,
-        "magenta" => CueColor::Magenta,
-        "crimson" => CueColor::DarkRed,
-        "peach" => CueColor::Apricot,
-        "olive" => CueColor::Olive,
-        "forest" => CueColor::DarkGreen,
-        "sky blue" => CueColor::LightBlue,
-        "midnight" => CueColor::Navy,
-        "indigo" => CueColor::Indigo,
-        "lavender" => CueColor::Lilac,
-        "plum" => CueColor::Plum,
-        "berry" => CueColor::Raspberry,
-        "hot pink" => CueColor::Pink,
-        "gray" | "grey" => CueColor::Grey,
-        _ => CueColor::None,
-    }
+    name.and_then(CueColor::from_shared_name)
+        .unwrap_or(CueColor::None)
 }
 
 /// The openLab hotkey for QLab's key character and modifiers (shift, control, option,

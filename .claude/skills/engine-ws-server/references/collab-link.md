@@ -13,6 +13,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - **No secret is printed.** `CollabCode`, `Proof`, `Identity` and `Link` have redacted `Debug`; errors and log lines never name a code. `HostState::code` holds the live code: for the local screen only, never for a link or the show log.
 - **No cryptography of our own.** TLS is rustls; keys, PBKDF2 and HMAC are ring. Change a construction only for another published one.
 - A code is tested and used up in one step under one lock (`Desk::redeem`).
+- The code shown is the one that is open: both change under one lock (`Shared::set_code`). A wake of `code_gone` may be left over from an earlier code, so `keep_code` looks at the desk and never withdraws a code for the wake alone.
 - **A remote show never reaches the control thread.** It is no `Doc`: its windows are served by the relay's own threads (`openlab-join`, started by the first join). The control loop only keeps the list of hosts and hands out the doc id (`control/hosts.rs`), so a fault, flood or stall of one costs no show here anything. A lost link is an `info` log line: no alarm, no relaunch, no recovery offer.
 - **Nothing is ever sent twice** (`Outbox::fail`), and **a code is only used for the join it was typed for**: every later try has the pinned key.
 
@@ -97,3 +98,4 @@ Announces the shared shows and lists others' by multicast DNS (`_openlab-show._t
 ## Tests
 Unit tests sit in the modules (`listener.rs` runs both sides over loopback, with an impostor and hostile peers; `relay/tests.rs` plays a show computer that says what no engine would). `share.rs` meets hostile and deaf guests in `tests/control/guests.rs`;
   Two real engines work on one show in `tests/net/collab.rs`, over a network that stalls, drops and repeats (`cable`, `tests/common`), and five at once. The fuzz body `fuzz/src/collab_input.rs` (target `collab`, seeds `fuzz/collab-seeds`) runs on stable in `tests/fuzz_protocol.rs`.
+  The unit tests' waits end by `testing.rs`'s `guard` (120 s), and the limits a test is not about are `LONG`: under the thread sanitizer the whole test process was seen to stand still for 56 s.

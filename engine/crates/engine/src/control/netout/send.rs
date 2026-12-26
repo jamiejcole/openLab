@@ -1,10 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::drain::{DRAIN_POLL, DRAIN_TIME};
 use super::*;
 
+use crossbeam_channel::RecvTimeoutError;
+
 impl NetOut {
-    /// Hands a message to its destination's worker.
+    /// Hands an OSC packet to its destination's worker.
     pub fn send(&mut self, patch: &NetworkPatch, cue: CueId, packet: Vec<u8>) -> SendOutcome {
+        self.queue(patch, cue, packet, false)
+    }
+
+    /// Hands the bytes of a text or hex message to its destination's worker.
+    pub fn send_raw(&mut self, patch: &NetworkPatch, cue: CueId, bytes: Vec<u8>) -> SendOutcome {
+        self.queue(patch, cue, bytes, true)
+    }
+
+    fn queue(
+        &mut self,
+        patch: &NetworkPatch,
+        cue: CueId,
+        packet: Vec<u8>,
+        raw: bool,
+    ) -> SendOutcome {
         if self.disabled() {
             return SendOutcome::Suppressed;
         }
@@ -48,6 +66,7 @@ impl NetOut {
         match link.tx.try_send(Job {
             cue,
             packet,
+            raw,
             queued_ms,
         }) {
             Ok(()) => SendOutcome::Queued,
@@ -98,9 +117,36 @@ impl NetOut {
             .spawn(move || {
                 // Ends when the control thread drops the link (a destination that changed, or
                 // shutdown), after sending what is queued.
-                while let Ok(job) = rx.recv() {
+                let failed = |cue, raw, reason, from_transport| {
+                    let _ = inbox.send(Inbox::Net(
+                        doc,
+                        NetAnswer::SendFailed {
+                            cue,
+                            patch,
+                            destination: dest.clone(),
+                            reason,
+                            from_transport,
+                            raw,
+                        },
+                    ));
+                };
+                let mut draining = false;
+                loop {
+                    let next = if draining {
+                        rx.recv_timeout(DRAIN_POLL)
+                    } else {
+                        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+                    };
+                    let job = match next {
+                        Ok(job) => job,
+                        Err(RecvTimeoutError::Timeout) => {
+                            draining = transport.drain(&dest);
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
                     // Counts the job off even if the transport panics and the worker unwinds.
-                    let _done = JobDone {
+                    let done = JobDone {
                         pending: &busy,
                         outstanding: &outstanding,
                     };
@@ -111,22 +157,28 @@ impl NetOut {
                         Err(("destination too late".to_owned(), false))
                     } else {
                         let found = crate::lock(&resolved).clone();
-                        transport
-                            .send(&dest, &found, &job.packet)
-                            .map_err(|e| (e, true))
+                        let sent = if job.raw {
+                            transport.send_raw(&dest, &found, &job.packet)
+                        } else {
+                            transport.send(&dest, &found, &job.packet)
+                        };
+                        sent.map_err(|e| (e, true))
                     };
                     if let Err((reason, from_transport)) = outcome {
-                        let _ = inbox.send(Inbox::Net(
-                            doc,
-                            NetAnswer::SendFailed {
-                                cue: job.cue,
-                                patch,
-                                destination: dest.clone(),
-                                reason,
-                                from_transport,
-                            },
-                        ));
+                        failed(job.cue, job.raw, reason, from_transport);
                     }
+                    // Counted off by now, so nothing waits for this.
+                    drop(done);
+                    draining = transport.drain(&dest);
+                }
+                // The show closed or the destination changed: nobody waits for this thread, and
+                // the last messages' connections still close in order.
+                let end = Instant::now() + DRAIN_TIME;
+                while draining {
+                    thread::sleep(DRAIN_POLL);
+                    // Asked before the last look, which then finds every one past its time.
+                    let over = Instant::now() >= end;
+                    draining = transport.drain(&dest) && !over;
                 }
             })?;
         Ok(Link {

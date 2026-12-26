@@ -3,7 +3,9 @@
 //! The words of Workspace Settings, Preferences and the little windows beside them.
 
 use openlab_core::protocol::WireResolution;
-use openlab_core::{NetworkProtocol, OscAddressProblem, QlabCueAction, RouteScaling, WarpKind};
+use openlab_core::{
+    NetworkMessageType, NetworkProtocol, OscAddressProblem, QlabCueAction, RouteScaling, WarpKind,
+};
 
 use crate::ui::settings::transfer::Group;
 
@@ -245,6 +247,8 @@ pub const NEW_DESTINATION: &str = "New Destination";
 pub const COL_HOST: &str = "Address";
 pub const COL_PORT: &str = "Port";
 pub const COL_PROTOCOL: &str = "Network";
+/// What the cues on a destination send: OSC, text or bytes.
+pub const COL_SENDS: &str = "Sends";
 pub const COL_INTERFACE: &str = "Interface";
 /// An empty interface: the system chooses the connection.
 pub const INTERFACE_AUTOMATIC: &str = "Automatic";
@@ -257,6 +261,14 @@ pub fn interface_item(name: &str, address: std::net::Ipv4Addr) -> String {
 /// An interface a destination names that this machine does not have.
 pub fn interface_missing(name: &str) -> String {
     format!("{name} \u{2014} missing")
+}
+
+pub fn message_type(message: NetworkMessageType) -> &'static str {
+    match message {
+        NetworkMessageType::Osc => "OSC",
+        NetworkMessageType::Text => "Text",
+        NetworkMessageType::Hex => "Hex",
+    }
 }
 
 pub fn protocol(protocol: NetworkProtocol) -> &'static str {

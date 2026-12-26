@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A doc's network output: a Network cue's OSC message handed to [`netout::NetOut`], its
+//! A doc's network output: a Network cue's message handed to [`netout::NetOut`], its
 //! answers and reports, and the operator's switch that disables all network output.
 
 use std::sync::atomic::Ordering;
 
 use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
-use openlab_core::{CueId, CueKind, NetworkFadeType, NetworkPatchId, OscArg};
+use openlab_core::{
+    CueId, CueKind, NetworkFadeType, NetworkMessage, NetworkMessageType, NetworkPatchId, OscArg,
+};
 
-use crate::osc::log_text_of;
+use crate::osc::{MAX_LOG_TEXT_CHARS, log_text_of};
 
 use super::netout::{self, NetAnswer, SendOutcome};
 use super::{DocCx, Engine, notice};
@@ -20,6 +22,27 @@ fn osc_arg_text(arg: &OscArg) -> String {
         OscArg::Float { value } => value.to_string(),
         OscArg::String { value } => format!("{:?}", value.chars().take(240).collect::<String>()),
         OscArg::Bool { value } => value.to_string(),
+    }
+}
+
+/// A message as a log line writes it: an address and its arguments, a text with its control
+/// characters escaped, or hex pairs; cut to a length.
+fn message_text(message: &NetworkMessage) -> String {
+    match message {
+        NetworkMessage::Osc { address, args } => {
+            log_text_of(address, args.iter().map(osc_arg_text))
+        }
+        NetworkMessage::Bytes { bytes, hex } => {
+            // No more than a line shows, and one so that it says there is more.
+            let shown = bytes.iter().take(MAX_LOG_TEXT_CHARS + 1);
+            let text = if *hex {
+                let pairs: Vec<String> = shown.map(|b| format!("{b:02X}")).collect();
+                pairs.join(" ")
+            } else {
+                shown.map(|b| char::from(*b)).collect()
+            };
+            log_text_of(&text, [])
+        }
     }
 }
 
@@ -57,13 +80,13 @@ impl DocCx<'_> {
     /// A Network cue's turn (CT-30): encodes the message and hands it to its destination's
     /// worker. Whatever goes wrong is a warning; the cue completes regardless (QLab: a Network
     /// cue does not wait for, or learn of, delivery).
-    pub(super) fn send_osc(
+    pub(super) fn send_network(
         &mut self,
         cue: CueId,
         destination: NetworkPatchId,
-        address: &str,
-        args: &[OscArg],
+        message: &NetworkMessage,
     ) {
+        let raw = matches!(message, NetworkMessage::Bytes { .. });
         let Some(patch) = self
             .doc
             .model
@@ -74,19 +97,23 @@ impl DocCx<'_> {
             .cloned()
         else {
             // Cannot happen: a cue without its patch has a problem and does not send.
-            self.net_warning(cue, "network patch missing".to_owned());
+            self.net_warning(cue, raw, "network patch missing".to_owned());
             return;
         };
         if self.doc.net.disabled() {
-            let Some(more) = self.reportable(cue) else {
+            let Some(more) = self.reportable(cue, raw) else {
                 return;
             };
             let label = self.cue_label(cue);
+            let text = match message {
+                NetworkMessage::Osc { address, .. } => address.clone(),
+                NetworkMessage::Bytes { .. } => message_text(message),
+            };
             self.record(
                 LogKind::Engine,
                 LogLevel::Info,
                 format!(
-                    "{label}: network output is disabled, {address} to {} not sent{}",
+                    "{label}: network output is disabled, {text} to {} not sent{}",
                     patch.name,
                     more_text(more)
                 ),
@@ -95,17 +122,26 @@ impl DocCx<'_> {
             );
             return;
         }
-        let packet = match netout::packet(address, args, patch.protocol) {
-            Ok(p) => p,
-            Err(e) => return self.net_warning(cue, format!("message not sent: {e}")),
+        let sent = match message {
+            NetworkMessage::Osc { address, args } => {
+                match netout::packet(address, args, patch.protocol) {
+                    Ok(packet) => self.doc.net.send(&patch, cue, packet),
+                    Err(e) => {
+                        return self.net_warning(cue, raw, format!("message not sent: {e}"));
+                    }
+                }
+            }
+            NetworkMessage::Bytes { bytes, .. } => {
+                self.doc.net.send_raw(&patch, cue, bytes.clone())
+            }
         };
-        match self.doc.net.send(&patch, cue, packet) {
+        match sent {
             // Only while the workspace's OSC output log is on (QLab's Logs tab tick); off, not
             // even the text is built.
             SendOutcome::Queued if self.doc.model.ws().settings.log_osc_out => {
-                // Address and arguments as the cue holds them, so the log shows what the desk
-                // was sent; a failed delivery is its own warning later.
-                let text = log_text_of(address, args.iter().map(osc_arg_text));
+                // The message as it was handed over, so the log shows what the device was sent;
+                // a failed delivery is its own warning later.
+                let text = message_text(message);
                 self.eng.observe_osc(
                     LogKind::OscOut,
                     format!("network: {}", patch.name),
@@ -114,7 +150,11 @@ impl DocCx<'_> {
             }
             SendOutcome::Queued | SendOutcome::Suppressed => {}
             SendOutcome::Refused(why) => {
-                self.net_warning(cue, format!("message to {} not sent: {why}", patch.name));
+                self.net_warning(
+                    cue,
+                    raw,
+                    format!("message to {} not sent: {why}", patch.name),
+                );
             }
         }
     }
@@ -127,12 +167,13 @@ impl DocCx<'_> {
                 cue,
                 ref destination,
                 ref reason,
+                raw,
                 ..
             } => {
                 let message = format!("message to {destination} not sent: {reason}");
                 // A TCP failure also asks for a fresh look-up of the host.
                 self.doc.net.answer(answer, now);
-                self.net_warning(cue, message);
+                self.net_warning(cue, raw, message);
             }
             lookup @ NetAnswer::Lookup { .. } => {
                 self.doc.net.answer(lookup, now);
@@ -158,10 +199,11 @@ impl DocCx<'_> {
     /// gone unreported before it. A Network cue that resends or fades sends up to 120 messages
     /// a second, as does the live preview of a 2D fade whatever its duration, so its problems are
     /// reported at most once a second; a cue that sends once has every one reported.
-    fn reportable(&mut self, cue: CueId) -> Option<u32> {
-        let repeats =
-            self.doc.cue(cue).is_some_and(
-                |c| matches!(&c.kind, CueKind::Network { send, .. } if send.is_timed() || send.fade_type == NetworkFadeType::Fade2d),
+    /// So does one that sends text or hex (`raw`).
+    fn reportable(&mut self, cue: CueId, raw: bool) -> Option<u32> {
+        let repeats = !raw
+            && self.doc.cue(cue).is_some_and(
+                |c| matches!(&c.kind, CueKind::Network { send, .. } if send.is_timed(NetworkMessageType::Osc) || send.fade_type == NetworkFadeType::Fade2d),
             );
         if !repeats {
             return Some(0);
@@ -171,8 +213,8 @@ impl DocCx<'_> {
     }
 
     /// A show-time notice (`network_send_failed`) for a Network cue, logged and sent to clients.
-    fn net_warning(&mut self, cue: CueId, message: String) {
-        let Some(more) = self.reportable(cue) else {
+    fn net_warning(&mut self, cue: CueId, raw: bool, message: String) {
+        let Some(more) = self.reportable(cue, raw) else {
             return;
         };
         let message = format!("{message}{}", more_text(more));

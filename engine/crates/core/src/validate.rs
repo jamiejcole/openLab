@@ -413,6 +413,7 @@ fn field_words(field: &str) -> (String, bool) {
         "q_path" => ("MSC cue path", false),
         "sysex" => ("SysEx message", false),
         "address" => ("message address", false),
+        "message_text" => ("text or hex message (at most 64 KiB)", false),
         "args" => ("message arguments", true),
         "args.value" => ("longest text argument", false),
         "notes" => ("notes", true),

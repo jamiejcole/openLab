@@ -4,7 +4,8 @@ import AppKit
 import Combine
 
 /// The Network tab of the workspace settings (CT-30): the destinations Network cues send to, one
-/// row each with its name, host, port, UDP or TCP and a delete button, and a button that adds one.
+/// row each with its name, what it sends, host, port, UDP or TCP and a delete button, and a button that
+/// adds one.
 /// Every control sends its edit to the engine and the table is drawn from what the engine then
 /// holds, so a refused edit shows the old state again.
 extension WorkspaceSettingsWindowController {
@@ -21,7 +22,8 @@ extension WorkspaceSettingsWindowController {
         top.orientation = .horizontal
         top.spacing = 12
 
-        let headers = ["grip", "name", "protocol", "interface", "host", "port", "delete"].map { key -> NSView in
+        let headers = ["grip", "name", "message", "protocol", "interface", "host", "port", "delete"].map {
+            key -> NSView in
             let label = NSTextField(labelWithString: key == "grip" ? "" : loc("settings.network.col.\(key)"))
             label.font = .systemFont(ofSize: 12, weight: .semibold)
             return label
@@ -32,7 +34,8 @@ extension WorkspaceSettingsWindowController {
         // Each cell is centred on its row, so the remove button sits on the fields' middle.
         networkGrid.yPlacement = .center
         for (c, width) in [
-            Self.gripWidth, Self.networkNameMin, 64, Self.networkInterfaceWidth, Self.networkHostMin, 52, 24,
+            Self.gripWidth, Self.networkNameMin, Self.networkMessageWidth, 64, Self.networkInterfaceWidth,
+            Self.networkHostMin, 52, 24,
         ]
         .enumerated() {
             networkGrid.column(at: c).width = width
@@ -86,6 +89,8 @@ extension WorkspaceSettingsWindowController {
     }
 
     static let networkNameMin: CGFloat = 70
+    /// The longest type ("Text") whole in its pop-up.
+    static let networkMessageWidth: CGFloat = 76
     static let networkHostMin: CGFloat = 96
     static let networkInterfaceWidth: CGFloat = 136
     /// The widest the Interface column takes, so a usual choice ("en0 (192.168.1.20)") reads whole.
@@ -99,7 +104,8 @@ extension WorkspaceSettingsWindowController {
     func fitNetworkColumns() {
         guard let scroll = networkScroll else { return }
         let room =
-            scroll.contentView.bounds.width - 16 - (Self.gripWidth + 52 + 64 + 24) - 6 * networkGrid.columnSpacing
+            scroll.contentView.bounds.width - 16 - (Self.gripWidth + Self.networkMessageWidth + 52 + 64 + 24)
+            - 7 * networkGrid.columnSpacing
         let interface = min(
             Self.networkInterfaceMost,
             max(Self.networkInterfaceWidth, (room - Self.networkNameMin - Self.networkHostMin).rounded(.down)))
@@ -110,8 +116,8 @@ extension WorkspaceSettingsWindowController {
         for c in networkHostWidths { c.constant = host }
         for c in networkInterfaceWidths { c.constant = interface }
         networkGrid.column(at: 1).width = name
-        networkGrid.column(at: 4).width = host
-        networkGrid.column(at: 3).width = interface
+        networkGrid.column(at: 5).width = host
+        networkGrid.column(at: 4).width = interface
     }
 
     /// Draws the table: the rows built again when they changed, else drawn in place (`keepsRows`).
@@ -132,6 +138,10 @@ extension WorkspaceSettingsWindowController {
         for (i, transport) in networkTransportPopups.enumerated() {
             let row = rows.first { $0.id.raw == transport.identifier?.rawValue }
             let interface = networkInterfacePopups[i]
+            let message = networkMessagePopups[i]
+            if let row, !edits.isWaiting(Self.networkKey(row.id, "message")) {
+                message.selectItem(at: NetworkMessageType.allCases.firstIndex(of: row.message) ?? 0)
+            }
             if let row, !edits.isWaiting(Self.networkKey(row.id, "protocol")) {
                 transport.selectItem(
                     at: WorkspaceSettingsModel.networkTransports.firstIndex(of: row.transport) ?? 0)
@@ -145,10 +155,11 @@ extension WorkspaceSettingsWindowController {
                 }
                 interface.selectItem(at: choices.firstIndex { $0.value == row.interface } ?? 0)
             }
-            for control in [transport, interface, networkDeleteButtons[i]] {
+            for control in [message, transport, interface, networkDeleteButtons[i]] {
                 control.isEnabled = enabled && row != nil
             }
             let name = row?.name ?? ""
+            message.setAccessibilityLabel("\(name), \(loc("settings.network.col.message"))")
             transport.setAccessibilityLabel("\(name), \(loc("settings.network.col.protocol"))")
             interface.setAccessibilityLabel("\(name), \(loc("settings.network.col.interface"))")
             networkDeleteButtons[i].setAccessibilityLabel("\(loc("settings.network.delete")) \(name)")
@@ -167,6 +178,7 @@ extension WorkspaceSettingsWindowController {
             networkGrid.removeRow(at: networkGrid.numberOfRows - 1)
         }
         networkFields = []
+        networkMessagePopups = []
         networkTransportPopups = []
         networkInterfacePopups = []
         networkDeleteButtons = []
@@ -198,6 +210,14 @@ extension WorkspaceSettingsWindowController {
                 networkFields.append(f)
                 return f
             }
+            let message = NSPopUpButton(frame: .zero, pullsDown: false)
+            for t in NetworkMessageType.allCases {
+                message.addItem(withTitle: loc("settings.network.message.\(t.rawValue)"))
+            }
+            message.target = self
+            message.action = #selector(networkMessageChosen(_:))
+            message.widthAnchor.constraint(equalToConstant: Self.networkMessageWidth).isActive = true
+            message.setAX("\(AX.settingsNetwork)-message-\(n)", label: "")
             let popup = NSPopUpButton(frame: .zero, pullsDown: false)
             for t in WorkspaceSettingsModel.networkTransports { popup.addItem(withTitle: t.uppercased()) }
             popup.target = self
@@ -219,13 +239,15 @@ extension WorkspaceSettingsWindowController {
             delete.isBordered = false
             delete.imagePosition = .imageOnly
             delete.setAX("\(AX.settingsNetwork)-delete-\(n)", label: "")
-            for control in [popup, interface, delete] { control.identifier = NSUserInterfaceItemIdentifier(id.raw) }
+            for control in [message, popup, interface, delete] {
+                control.identifier = NSUserInterfaceItemIdentifier(id.raw)
+            }
             networkGrid.addRow(with: [
                 makeGrip(kind: .network, id: id, number: n),
                 field("name", width: Self.networkNameMin, text: \.name) { [model] in
                     await model.setNetworkPatchName(id, $0)
                 },
-                popup, interface,
+                message, popup, interface,
                 field("host", width: Self.networkHostMin, text: \.host) { [model] in
                     await model.setNetworkPatchHost(id, $0)
                 },
@@ -234,6 +256,7 @@ extension WorkspaceSettingsWindowController {
                 },
                 delete,
             ])
+            networkMessagePopups.append(message)
             networkTransportPopups.append(popup)
             networkInterfacePopups.append(interface)
             networkDeleteButtons.append(delete)
@@ -259,6 +282,12 @@ extension WorkspaceSettingsWindowController {
 
     @objc private func networkDeleteClicked(_ sender: NSButton) {
         networkAct(sender, "delete", gone: true) { await $0.removeNetworkPatch($1) }
+    }
+
+    @objc private func networkMessageChosen(_ sender: NSPopUpButton) {
+        guard NetworkMessageType.allCases.indices.contains(sender.indexOfSelectedItem) else { return }
+        let type = NetworkMessageType.allCases[sender.indexOfSelectedItem]
+        networkAct(sender, "message") { await $0.setNetworkPatchMessage($1, type) }
     }
 
     @objc private func networkTransportChosen(_ sender: NSPopUpButton) {

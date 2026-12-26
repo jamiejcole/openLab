@@ -160,13 +160,15 @@ impl CueEngine {
                     return self.warn_refused(cue, route, cx);
                 }
                 // One message, also for a cue with a duration: its first.
-                let (address, args) = send.single_message(address, args);
-                let action = Action::SendOsc {
+                let on = cx.ws.network_message_type(*destination);
+                let Ok(message) = send.single_message(on, address, args) else {
+                    return cx.warn(EngineWarning::CueBroken { cue });
+                };
+                let action = Action::SendNetwork {
                     cue,
                     at: cx.now,
                     destination: *destination,
-                    address,
-                    args,
+                    message,
                 };
                 return cx.out.extend(route.send(action));
             }

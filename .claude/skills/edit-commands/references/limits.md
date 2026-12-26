@@ -10,6 +10,7 @@ Rule for all limits: they apply to the **value being set only**. Load keeps an o
 | Cue name | 1024 bytes (`MAX_CUE_NAME_BYTES`; 256 characters of any script at 4 bytes each; deliberately not raised with the names above) | `InvalidCue`, `TooLarge { field: "name" }` | `TooLarge` warning |
 | Cue notes | 64 KiB (`MAX_CUE_NOTES_BYTES`, the bound on a Network string argument); free text, newlines allowed | `InvalidCue`, `TooLarge { field: "notes" }` | `TooLarge` warning |
 | Network cue address | 64 KiB | `InvalidMessage(reason)`; on add/paste/kind change `InvalidCue` (`TooLarge`) | `TooLarge` warning; cue shows broken (`network_message_invalid`) |
+| Network cue `text` | 64 KiB (`MAX_NETWORK_TEXT_BYTES`); at most 8192 bytes are sent, more shows broken (`network_text_invalid`) | `InvalidCue` | cut, `InvalidValue` warning (`message_text`) |
 | Network cue arguments | 1024 arguments; each string argument 64 KiB; no non-finite float (JSON cannot hold one) | as above | as above |
 | Effects (`effects.rs`) | 8 in one list of a cue (a Video cue has two: sound and picture), 4 on an output of a patch; one openLab does not have: `state` of a plug-in 256 KiB, 272 KiB whole, 16 levels deep | `InvalidCue` or `InvalidModel` (`Effect`) | extras removed; a long one kept (`TooLarge`), a deep one cut |
 | OSC passcode (via command) | 1 to 32 ASCII digits; at most 16 rows | `InvalidValue(&'static str)` (the table is not changed); a bad index is `IndexOutOfRange` | a show file may hold other text; kept with a warning |

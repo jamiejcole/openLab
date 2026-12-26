@@ -3251,6 +3251,294 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
     real.stop();
 }
 
+/// Flow: a remote shows how far a cue is while it runs, several values in one request, and nothing once it
+/// has stopped. A change that is refused leaves a line in the show log.
+#[tokio::test]
+async fn a_remote_follows_a_running_cue_and_reads_several_values_at_once() {
+    let mut ws = workspace(vec![cue(1, CueKind::Wait { duration: 1000.0 })]);
+    ws.cue_lists[0].cues[0].color = openlab_core::CueColor::Raspberry;
+    // A remote with a passcode has no byte budget, so every one of its reads is answered.
+    ws.settings.osc_access = single_passcode("show");
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/connect", vec![OscType::String("show".into())]))
+        .await;
+    let joined = body(&real.recv_at("/reply/connect").await);
+    assert_eq!(joined["status"], json!("ok"));
+    let keys = r#"["displayName","type","colorName","isActionRunning","actionElapsed","percentActionElapsed"]"#;
+    let ask = async || {
+        real.send(msg(
+            "/cue/1/valuesForKeys",
+            vec![OscType::String(keys.to_owned())],
+        ))
+        .await;
+        body(&real.recv_at("/reply/cue/1/valuesForKeys").await)
+    };
+    let idle = ask().await;
+    assert_eq!(idle["status"], json!("ok"));
+    assert_eq!(idle["data"]["type"], json!("Wait"));
+    assert_eq!(idle["data"]["colorName"], json!("berry"));
+    assert_eq!(idle["data"]["isActionRunning"], json!(false));
+    assert_eq!(idle["data"]["actionElapsed"], json!(0.0));
+
+    // The show's clock stands still here, so it is the time loaded to that is read.
+    real.send(msg("/cue/1/load", vec![OscType::Float(250.0)]))
+        .await;
+    real.send(msg("/cue/1/start", vec![])).await;
+    let running = guard("the elapsed time to be told", async {
+        loop {
+            let now = ask().await["data"].clone();
+            if now["actionElapsed"].as_f64().unwrap() > 0.0 {
+                return now;
+            }
+        }
+    })
+    .await;
+    assert_eq!(running["isActionRunning"], json!(true));
+    assert_eq!(running["actionElapsed"], json!(250.0));
+    assert_eq!(running["percentActionElapsed"], json!(0.25));
+
+    real.send(msg("/cue/1/hardStop", vec![])).await;
+    guard("the cue to stop", async {
+        while ask().await["data"]["isActionRunning"] != json!(false) {}
+    })
+    .await;
+    assert_eq!(ask().await["data"]["actionElapsed"], json!(0.0));
+    real.stop();
+}
+
+/// A real control loop with an Audio cue (1), a Video cue (2), a Text cue (3), a Mic cue (4) and a memo (5),
+/// and a remote connected with a passcode, which has no byte budget, so every one of its reads is answered.
+async fn real_with_a_remote() -> RealLoop {
+    let video = CueKind::Video {
+        picture: Default::default(),
+        media: None,
+        stage: None,
+        duration: None,
+        geometry: Default::default(),
+        timing: Default::default(),
+        sound: Default::default(),
+    };
+    let text = CueKind::Text {
+        stage: None,
+        geometry: Default::default(),
+        style: Default::default(),
+        picture: Default::default(),
+    };
+    let sound = show::audio(1, std::path::Path::new("a.wav"), 0);
+    let mic = CueKind::Mic {
+        input_patch: None,
+        channels: 1,
+        first_channel: 1,
+        duration: 0.0,
+        patch: None,
+        levels: Box::new(sound.kind.levels().unwrap().clone()),
+        effects: Default::default(),
+    };
+    let mut ws = workspace(vec![
+        sound,
+        cue(2, video),
+        cue(3, text),
+        cue(4, mic),
+        cue(5, CueKind::Memo),
+    ]);
+    ws.settings.osc_access = single_passcode("show");
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/connect", vec![OscType::String("show".into())]))
+        .await;
+    let joined = body(&real.recv_at("/reply/connect").await);
+    assert_eq!(joined["status"], json!("ok"));
+    real
+}
+
+/// Waits until a read of `field` answers `value`.
+async fn reads(real: &RealLoop, number: &str, field: &str, value: Value) {
+    guard(&format!("{number} {field} to be {value}"), async {
+        while real.read(number, field).await["data"] != value {}
+    })
+    .await;
+}
+
+/// Flow: a remote sets what an operator sets most, and each reads back; what cannot be is refused with an
+/// error and leaves the cue as it was.
+#[tokio::test]
+async fn an_osc_client_sets_and_reads_what_a_cue_plays_and_how_it_looks() {
+    use OscType::{Bool, Double, Float, Int};
+    let real = real_with_a_remote().await;
+    let text = |t: &str| OscType::String(t.to_owned());
+    for (number, field, args, read) in [
+        ("1", "colorName", vec![text("sky blue")], json!("sky blue")),
+        ("1", "continueMode", vec![Int(2)], json!(2)),
+        ("1", "startTime", vec![Float(1.5)], json!(1.5)),
+        ("1", "endTime", vec![Int(9)], json!(9.0)),
+        ("1", "playCount", vec![Int(3)], json!(3)),
+        ("1", "infiniteLoop", vec![Bool(true)], json!(true)),
+        ("1", "infiniteLoop", vec![Int(0)], json!(false)),
+        ("1", "playCount", vec![Int(1)], json!(1)),
+        ("1", "fileTarget", vec![text("/x/b.wav")], json!("/x/b.wav")),
+        ("1", "fileTarget", vec![text("none")], json!("")),
+        ("2", "endTime", vec![Double(4.0)], json!(4.0)),
+        (
+            "2",
+            "translation",
+            vec![Int(-20), Float(5.5)],
+            json!([-20.0, 5.5]),
+        ),
+        ("2", "translation/x", vec![Int(7)], json!(7.0)),
+        ("2", "scale", vec![Float(0.5), Int(2)], json!([0.5, 2.0])),
+        ("2", "scale/y", vec![Int(3)], json!(3.0)),
+        ("3", "text", vec![text("Act two")], json!("Act two")),
+        ("3", "opacity", vec![Float(0.5)], json!(0.5)),
+        ("3", "translation/y", vec![Int(9)], json!(9.0)),
+        ("4", "duration", vec![Int(12)], json!(12.0)),
+    ] {
+        real.send(msg(&format!("/cue/{number}/{field}"), args))
+            .await;
+        reads(&real, number, field, read).await;
+    }
+    // One part of a pair leaves the other.
+    reads(&real, "2", "translation", json!([7.0, 5.5])).await;
+    reads(&real, "2", "scale", json!([0.5, 3.0])).await;
+
+    for (number, field, args) in [
+        ("1", "colorName", vec![text("puce")]),
+        ("1", "continueMode", vec![Int(3)]),
+        ("1", "startTime", vec![Float(f32::NAN)]),
+        ("1", "startTime", vec![Int(-1)]),
+        ("1", "endTime", vec![Double(1e300)]),
+        ("1", "playCount", vec![Int(0)]),
+        ("1", "playCount", vec![Float(1.5)]),
+        ("1", "infiniteLoop", vec![Int(2)]),
+        ("1", "fileTarget", vec![text("//elsewhere/share/a.wav")]),
+        ("1", "fileTarget", vec![text("\\\\elsewhere\\share\\a.wav")]),
+        ("1", "fileTarget", vec![text("/a\u{7}.wav")]),
+        // The show has no folder yet to look in.
+        ("1", "fileTarget", vec![text("a.wav")]),
+        ("5", "fileTarget", vec![text("/x/b.wav")]),
+        ("2", "translation", vec![Int(1), Int(1), Int(1)]),
+        ("2", "translation", vec![Int(1)]),
+        ("2", "translation/x", vec![Float(f32::INFINITY)]),
+        ("2", "scale", vec![Int(1), Int(101)]),
+        ("1", "text", vec![text("a")]),
+        ("1", "translation", vec![Int(1), Int(1)]),
+    ] {
+        let addr = format!("/cue/{number}/{field}");
+        real.send(msg(&addr, args.clone())).await;
+        let reply = body(&real.recv_at(&format!("/reply{addr}")).await);
+        assert_eq!(reply["status"], json!("error"), "{addr} {args:?}");
+    }
+    // An end at or before the start is refused by the engine itself.
+    real.send(msg("/cue/1/endTime", vec![Float(1.0)])).await;
+    let reply = body(&real.recv_at("/reply/cue/1/endTime").await);
+    assert_eq!(reply["status"], json!("error"));
+    for (number, field, value) in [
+        ("1", "endTime", json!(9.0)),
+        ("1", "startTime", json!(1.5)),
+        ("1", "colorName", json!("sky blue")),
+        ("1", "fileTarget", json!("")),
+        ("2", "translation", json!([7.0, 5.5])),
+        ("3", "text", json!("Act two")),
+    ] {
+        assert_eq!(real.read(number, field).await["data"], value, "{field}");
+    }
+    real.stop();
+}
+
+/// Flow: a remote's faders set a cue's levels, several sent at once, and none undoes another. Undo takes back
+/// one, and Show Mode is no more in the way than of the other words.
+#[tokio::test]
+async fn an_osc_client_sets_a_cues_levels_one_by_one_and_all_of_them_hold() {
+    let real = real_with_a_remote().await;
+    let text = |t: &str| OscType::String(t.to_owned());
+    let (int, db) = (OscType::Int, OscType::Float);
+    let whole = real.read("1", "levels").await["data"].clone();
+    let main = whole[0].as_array().unwrap().len();
+    assert!(main > 2, "{whole}");
+    let before = real.read("1", "level/1/1").await["data"].clone();
+    assert_ne!(before, json!(-120.0));
+    for (addr, args) in [
+        ("/cue/1/level/0/0", vec![db(-3.0)]),
+        ("/cue/1/level", vec![int(0), int(1), db(-6.0)]),
+        ("/cue/1/sliderLevel/2", vec![db(-9.0)]),
+        ("/cue/1/level/1/2", vec![db(-12.0)]),
+        ("/cue/1/level/2/0", vec![db(-1.0)]),
+        ("/cue/1/sliderLevel", vec![int(1), text("-inf")]),
+        ("/cue/1/level/1/1", vec![db(-500.0)]),
+    ] {
+        real.send(msg(addr, args)).await;
+    }
+    reads(&real, "1", "level/1/1", json!(-120.0)).await;
+    for (field, value) in [
+        ("level/0/0", json!(-3.0)),
+        ("sliderLevel/0", json!(-3.0)),
+        ("level/0/1", json!(-120.0)),
+        ("level/0/2", json!(-9.0)),
+        ("level/1/2", json!(-12.0)),
+        ("level/2/0", json!(-1.0)),
+        ("level/1/0", json!(0.0)),
+    ] {
+        let reply = real.read("1", field).await;
+        assert_eq!(reply["data"], value, "{field}");
+        assert!(reply["address"].as_str().unwrap().ends_with(field));
+    }
+    let whole = real.read("1", "levels").await["data"].clone();
+    assert_eq!(whole[0], real.read("1", "sliderLevels").await["data"]);
+    assert_eq!(whole[0][2], json!(-9.0));
+    assert_eq!(whole[1][2], json!(-12.0));
+    assert!(
+        whole
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.as_array().unwrap().len() == main)
+    );
+
+    // Read with arguments, alone and among other values.
+    real.send(msg("/cue/1/level", vec![int(1), int(2)])).await;
+    let one = body(&real.recv_at("/reply/cue/1/level").await);
+    assert_eq!(one["data"], json!(-12.0));
+    let ask = r#"{"level":[0,2],"sliderLevel":[0],"name":[],"levels":[1]}"#;
+    let several = "/cue/1/valuesForKeysWithArguments";
+    real.send(msg(several, vec![text(ask)])).await;
+    let got = body(&real.recv_at(&format!("/reply{several}")).await);
+    let name = real.read("1", "name").await["data"].clone();
+    assert_eq!(
+        got["data"],
+        json!({"level": -9.0, "sliderLevel": -3.0, "name": name})
+    );
+
+    for (addr, args) in [
+        ("/cue/1/level/0/0", vec![db(f32::NAN)]),
+        ("/cue/1/level/0/0", vec![db(13.0)]),
+        ("/cue/1/level/0/0", vec![text("loud")]),
+        ("/cue/1/level/0/0", vec![int(1), int(2)]),
+        ("/cue/1/level/0/200", vec![db(-1.0)]),
+        ("/cue/1/level/65/0", vec![db(-1.0)]),
+        ("/cue/1/level", vec![int(-1), int(0), db(-1.0)]),
+        ("/cue/1/level", vec![db(0.5), int(0), db(-1.0)]),
+        ("/cue/1/level", vec![int(0)]),
+        ("/cue/1/levels", vec![db(-1.0)]),
+        ("/cue/5/level/0/0", vec![db(-1.0)]),
+        ("/cue/5/sliderLevel/0", vec![]),
+        (several, vec![text("[]")]),
+        (several, vec![text(r#"{"level":1}"#)]),
+    ] {
+        real.send(msg(addr, args.clone())).await;
+        let reply = body(&real.recv_at(&format!("/reply{addr}")).await);
+        assert_eq!(reply["status"], json!("error"), "{addr} {args:?}");
+    }
+
+    real.edit(None).await;
+    reads(&real, "1", "level/1/1", before).await;
+    assert_eq!(real.read("1", "level/0/1").await["data"], json!(-120.0));
+
+    real.ask(Request::SetShowMode { on: true }).await;
+    real.send(msg("/cue/1/level/0/0", vec![db(-20.0)])).await;
+    real.send(msg("/cue/1/name", vec![text("later")])).await;
+    reads(&real, "1", "name", json!("later")).await;
+    assert_eq!(real.read("1", "level/0/0").await["data"], json!(-20.0));
+    real.stop();
+}
+
 /// Flow (CT-30, QLab 5 manual pp. 553-556): `/cue/{n}/duration` reads a Network cue's send time
 /// (0 when it sends once) and a write sets it: a positive one on a cue with no duration makes
 /// it resend. The cue's new kind reaches the clients the inspector draws from. A value out of

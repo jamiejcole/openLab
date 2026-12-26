@@ -240,6 +240,10 @@ pub enum WireProblem {
     NetworkMessageInvalid {
         reason: String,
     },
+    /// The message of a Network cue on a text or hex patch cannot be sent.
+    NetworkTextInvalid {
+        problem: crate::NetworkTextProblem,
+    },
     /// A MIDI cue with no MIDI patch.
     MidiPatchUnset,
     /// A MIDI cue's patch is not in the workspace.
@@ -376,6 +380,9 @@ impl From<&CueProblem> for WireProblem {
             CueProblem::NetworkMessageInvalid { reason } => Self::NetworkMessageInvalid {
                 reason: problem_text(reason),
             },
+            CueProblem::NetworkTextInvalid { problem } => {
+                Self::NetworkTextInvalid { problem: *problem }
+            }
             CueProblem::MidiPatchUnset => Self::MidiPatchUnset,
             CueProblem::MidiPatchMissing { patch } => Self::MidiPatchMissing { patch: *patch },
             CueProblem::MidiDeviceMissing { patch, device } => Self::MidiDeviceMissing {
@@ -1038,7 +1045,7 @@ impl RuntimeChange {
             | Action::PreviewStart { .. }
             | Action::PreviewStop { .. }
             | Action::Audition { .. }
-            | Action::SendOsc { .. }
+            | Action::SendNetwork { .. }
             | Action::SendMidi { .. } => return None,
         })
     }
