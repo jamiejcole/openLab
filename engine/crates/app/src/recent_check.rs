@@ -64,6 +64,11 @@ impl RecentCheck {
         }
     }
 
+    /// How a file is looked at, for a look of the caller's own.
+    pub fn looks(&self) -> Exists {
+        Arc::clone(&self.exists)
+    }
+
     pub fn state(&self, path: &str) -> Reach {
         self.states.get(path).copied().unwrap_or(Reach::Checking)
     }

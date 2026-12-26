@@ -361,13 +361,8 @@ impl Mirror {
         if revision != self.revision + 1 {
             return Applied::Resync;
         }
-        // One more than are told one by one is enough to know that they are not.
         let mut touched: Vec<CueId> = Vec::new();
-        let mut touch = |id| {
-            if touched.len() <= MAX_CUE_UPDATES {
-                push_unique(&mut touched, id);
-            }
-        };
+        let mut touch = |id| push_told(&mut touched, id);
         let mut root = false;
         for delete in deletes {
             match delete {
@@ -470,7 +465,7 @@ impl Mirror {
                     if !is_active(was) && is_active(Some(*state)) {
                         updates.dashboard = true;
                     }
-                    push_unique(&mut states, *cue);
+                    push_told(&mut states, *cue);
                 }
                 RuntimeChange::Auditioning { cue, active } => {
                     if *active {
@@ -478,7 +473,7 @@ impl Mirror {
                     } else {
                         self.auditioning.remove(cue);
                     }
-                    push_unique(&mut states, *cue);
+                    push_told(&mut states, *cue);
                 }
                 RuntimeChange::PlaylistNext { group, cue } => {
                     let before = match cue {
@@ -486,7 +481,7 @@ impl Mirror {
                         None => self.playlist_next.remove(group),
                     };
                     for changed in [before, *cue].into_iter().flatten() {
-                        push_unique(&mut states, changed);
+                        push_told(&mut states, changed);
                     }
                 }
                 RuntimeChange::MediaDuration(media) => {
@@ -589,7 +584,23 @@ impl Mirror {
     }
 }
 
+/// Adds a cue a change is to tell of. One more than are told one by one is enough to know that they are
+/// not: past it no more are kept, or thousands of cues in one change would take their number squared.
+fn push_told(cues: &mut Vec<CueId>, cue: CueId) {
+    if cues.len() <= MAX_CUE_UPDATES {
+        push_unique(cues, cue);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Items [`push_unique`] had to look through (a cost measure).
+    static LOOKED_THROUGH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
+    #[cfg(test)]
+    LOOKED_THROUGH.set(LOOKED_THROUGH.get() + items.len());
     if !items.contains(&item) {
         items.push(item);
     }
@@ -1585,6 +1596,35 @@ mod tests {
             m.runtime(1, &changes),
             Applied::Updates(vec![root(), Update::Dashboard])
         );
+    }
+
+    /// A Stop All over thousands of cues: each costs the same however many there are, and what is sent
+    /// goes by how many different cues changed, up to the cap and past it.
+    #[test]
+    fn cues_changing_state_at_once_cost_by_their_number() {
+        let looked_through = |n: u128| {
+            let mut m = mirror(n);
+            let running: Vec<_> = (1..=n).map(|i| state(i, WireCueState::Running)).collect();
+            m.runtime(1, &running);
+            let stopped: Vec<_> = (1..=n).map(|i| state(i, WireCueState::Idle)).collect();
+            LOOKED_THROUGH.set(0);
+            assert_eq!(m.runtime(2, &stopped), Applied::Updates(vec![root()]));
+            assert!(m.states.is_empty(), "every one is taken in");
+            LOOKED_THROUGH.get()
+        };
+        for n in [1000, 4000] {
+            let count = looked_through(n);
+            assert!(count <= n as usize * (MAX_CUE_UPDATES + 1), "{n}: {count}");
+        }
+        // As many as are told one by one, each twice: all of them, in the order they first came.
+        let n = MAX_CUE_UPDATES as u128;
+        let mut m = mirror(n + 1);
+        let back = (1..=n).rev().map(|i| state(i, WireCueState::Loaded));
+        let twice: Vec<_> = back.clone().chain(back).collect();
+        let mut told: Vec<_> = (1..=n).rev().map(id).collect();
+        told.insert(1, list());
+        told.push(root());
+        assert_eq!(m.runtime(1, &twice), Applied::Updates(told));
     }
 
     #[test]

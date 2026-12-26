@@ -24,6 +24,9 @@ struct LaunchPreferences {
     private static let filesKey = "launch-open-files"
     private static let askOpenCueKey = "ask-before-open-cue"
     private static let holdKeysKey = "hold-keys-in-show-mode"
+    private static let tellOfUpdatesKey = "tell-of-updates"
+    private static let updateDayKey = "update-last-looked-day"
+    private static let updateLeftOutKey = "update-left-out"
 
     var behavior: LaunchBehavior {
         get { defaults?.string(forKey: Self.behaviorKey).flatMap(LaunchBehavior.init) ?? .launcher }
@@ -41,6 +44,24 @@ struct LaunchPreferences {
     var holdKeysInShowMode: Bool {
         get { defaults?.object(forKey: Self.holdKeysKey) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Self.holdKeysKey) }
+    }
+
+    /// Look by itself for a newer openLab (`UpdateCheck`); off until chosen.
+    var tellOfUpdates: Bool {
+        get { defaults?.bool(forKey: Self.tellOfUpdatesKey) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Self.tellOfUpdatesKey) }
+    }
+
+    /// The day it last looked by itself, as a count of days.
+    var updateDay: Int? {
+        get { defaults?.object(forKey: Self.updateDayKey) as? Int }
+        nonmutating set { defaults?.set(newValue, forKey: Self.updateDayKey) }
+    }
+
+    /// The version not to be told of again, nor any older one.
+    var updateLeftOut: String? {
+        get { defaults?.string(forKey: Self.updateLeftOutKey) }
+        nonmutating set { defaults?.set(newValue, forKey: Self.updateLeftOutKey) }
     }
 
     /// The saved files open at the last quit, in open order.

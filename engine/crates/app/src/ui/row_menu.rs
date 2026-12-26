@@ -4,14 +4,15 @@
 //! chosen cues, then what can be done with them and with the clicked cue's file. An item with
 //! nothing to do is greyed.
 
-use eframe::egui::{Button, Ui};
-use openlab_core::protocol::{TransportAction, WireProblem};
+use eframe::egui::Ui;
+use openlab_core::protocol::TransportAction;
 use openlab_core::{ContinueMode, Cue, CueColor, CueId, CueProperty};
 
 use super::actions::Action;
-use super::inspector::basics::{open_file, whole_path};
+use super::controls::{self, Tick, menu_item};
+use super::inspector::basics::{cue_file, is_missing};
+use super::transport;
 use super::window::{Do, View};
-use super::{controls, transport};
 use crate::{cues, strings};
 
 /// The menu for `clicked`, one of the chosen cues.
@@ -32,30 +33,20 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     // Panic also silences effects that ring on after their cue.
     let playing =
         store.active().next().is_some() || !store.previewing.is_empty() || store.any_tail();
-    let problems = store.problems(clicked);
-    let missing = problems
-        .iter()
-        .any(|p| matches!(p, WireProblem::MediaMissing { .. }));
-    // Only a file the engine can play is handed to another app: a show file can name anything,
-    // a program included.
-    let refused = problems
-        .iter()
-        .any(|p| matches!(p, WireProblem::MediaUnsupported { .. }));
-    let file = (cue.kind.media())
-        .map(|media| media.as_str())
-        .filter(|media| !missing && !media.is_empty() && !remote)
-        .map(|media| whole_path(store, media));
+    let missing = is_missing(store, clicked);
+    let file = cue_file(view.doc, clicked).filter(|_| !missing);
+    let copied = view.copied.is_some();
     let is_playhead = store.playhead(list) == Some(clicked);
     let title = cues::title(store, cue);
 
     controls::menu_rows(ui);
-    ui.add_enabled(false, Button::new(title));
+    ui.add_enabled(false, menu_item(title));
     controls::submenu(ui, strings::ROW_EDIT, |ui| {
         ui.add_enabled_ui(noted, |ui| edit(ui, view, &ids, cart, editable));
     });
     controls::menu_separator(ui);
     let item = |ui: &mut Ui, title: &str, on: bool| {
-        let clicked = ui.add_enabled(on, Button::new(title)).clicked();
+        let clicked = ui.add_enabled(on, menu_item(title)).clicked();
         if clicked {
             ui.close();
         }
@@ -89,12 +80,13 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     if item(ui, strings::ROW_REVEAL_FILE, file.is_some())
         && let Some(file) = &file
     {
-        view.out.push(Do::RevealFile(file.clone()));
+        view.out.push(Do::RevealFile(file.path.clone()));
     }
-    if item(ui, strings::ROW_OPEN_FILE, file.is_some() && !refused)
+    let opens = file.as_ref().is_some_and(|f| f.opens);
+    if item(ui, strings::ROW_OPEN_FILE, opens)
         && let Some(file) = file
     {
-        open_file(file);
+        view.out.push(Do::OpenFile(file.path));
     }
     if item(ui, strings::ROW_FIND_FILE, missing && editable && !remote) {
         view.act(Action::FindMissing);
@@ -103,8 +95,8 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     for (action, on) in [
         (Action::Cut, chosen && editable),
         (Action::Copy, chosen && editable),
-        (Action::Paste, view.copied && editable),
-        (Action::PasteProperties, view.copied && chosen && editable),
+        (Action::Paste, copied && editable),
+        (Action::PasteProperties, copied && chosen && editable),
         (Action::Delete, chosen && editable),
     ] {
         if item(ui, strings::action(action), on) {
@@ -113,13 +105,13 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     }
 }
 
-/// What the chosen cues have of something: all, none, or (`None`) some of them.
-fn mark(chosen: &[&Cue], has: impl Fn(&Cue) -> bool) -> Option<bool> {
+/// What the chosen cues have of something: all, none, or some of them.
+fn mark(chosen: &[&Cue], has: impl Fn(&Cue) -> bool) -> Tick {
     let n = chosen.iter().filter(|c| has(c)).count();
     match n {
-        0 => Some(false),
-        n if n == chosen.len() => Some(true),
-        _ => None,
+        0 => Tick::Off,
+        n if n == chosen.len() => Tick::On,
+        _ => Tick::Mixed,
     }
 }
 
@@ -131,11 +123,10 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool, editable: b
     let chosen: Vec<&Cue> = ids.iter().filter_map(|id| store.cue(*id)).collect();
     let mut set = None;
     controls::menu_rows(ui);
-    let item_on = |ui: &mut Ui, title: &str, now: Option<bool>, on: bool| {
-        ui.add_enabled(on, Button::new((controls::mark_atom(now), title)))
-            .clicked()
+    let item_on = |ui: &mut Ui, title: &str, now: Tick, on: bool| {
+        ui.add_enabled(on, menu_item(title).mark(now)).clicked()
     };
-    let item = |ui: &mut Ui, title: &str, now: Option<bool>| item_on(ui, title, now, editable);
+    let item = |ui: &mut Ui, title: &str, now: Tick| item_on(ui, title, now, editable);
     // A cart's cues never continue, so a tile's menu has no continue modes.
     if !cart {
         for value in [
@@ -152,31 +143,29 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool, editable: b
     }
     let flagged = mark(&chosen, |c| c.flagged);
     if item_on(ui, strings::FLAGGED, flagged, true) {
-        let value = flagged != Some(true);
+        let value = flagged != Tick::On;
         set = Some(CueProperty::Flagged { value });
     }
     let armed = mark(&chosen, |c| c.armed);
     if item(ui, strings::ARMED, armed) {
-        let value = armed != Some(true);
+        let value = armed != Tick::On;
         set = Some(CueProperty::Armed { value });
     }
     controls::menu_separator(ui);
-    let room = || controls::mark_atom(Some(false));
-    controls::submenu(ui, (room(), strings::INSPECTOR_COLOUR), |ui| {
-        controls::menu_rows(ui);
+    controls::submenu(ui, strings::INSPECTOR_COLOUR, |ui| {
         if !editable {
             ui.disable();
         }
         // On while a second colour is set: choosing it takes the colour away, and one picked
         // below puts it on.
         let second = mark(&chosen, |c| c.second_color != CueColor::None);
-        ui.add_enabled_ui(second != Some(false), |ui| {
+        ui.add_enabled_ui(second != Tick::Off, |ui| {
             if item(ui, strings::ROW_USE_SECOND_COLOUR, second) {
                 let value = CueColor::None;
                 set = Some(CueProperty::SecondColor { value });
             }
         });
-        controls::submenu(ui, (room(), strings::ROW_SECOND_COLOUR), |ui| {
+        controls::submenu(ui, strings::ROW_SECOND_COLOUR, |ui| {
             if let Some(value) = colours(ui, &chosen, |c| c.second_color) {
                 set = Some(CueProperty::SecondColor { value });
             }
@@ -201,8 +190,8 @@ fn colours(ui: &mut Ui, chosen: &[&Cue], of: fn(&Cue) -> CueColor) -> Option<Cue
             controls::menu_separator(ui);
         }
         let now = mark(chosen, |c| of(c) == value);
-        let button = Button::new((controls::mark_atom(now), strings::colour(value)));
-        if ui.add(button).clicked() {
+        let item = menu_item(strings::colour(value)).mark(now);
+        if ui.add(item).clicked() {
             picked = Some(value);
         }
     }

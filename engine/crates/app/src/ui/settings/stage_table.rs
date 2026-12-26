@@ -619,14 +619,17 @@ pub fn tools(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scen
             let mut picked: Option<Option<RouteId>> = None;
             for route in scene.routes {
                 let title = words::new_region_on(&store.route_title(route));
-                if ui.button(title).clicked() {
+                if ui.add(controls::menu_item(title)).clicked() {
                     picked = Some(Some(route.id));
                 }
             }
             if !scene.routes.is_empty() {
                 controls::menu_separator(ui);
             }
-            if ui.button(words::NEW_REGION_NONE).clicked() {
+            if ui
+                .add(controls::menu_item(words::NEW_REGION_NONE))
+                .clicked()
+            {
                 picked = Some(None);
             }
             picked

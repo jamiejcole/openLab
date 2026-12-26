@@ -25,6 +25,55 @@ actor ManualScheduler: Scheduler {
     }
 }
 
+/// The list of releases as a test has it: nothing goes online. An app that asks while the test has given no answer
+/// fails the test.
+actor ReleasesStandIn: ReleaseSource {
+    enum Answer {
+        case given(Data)
+        case offline
+        /// None until `answerLate`.
+        case late
+    }
+
+    private var answers: [Answer]
+    private(set) var asked = 0
+    private var waiting: CheckedContinuation<Data, Error>?
+
+    init(_ answers: Answer...) { self.answers = answers }
+
+    func give(_ answer: Answer) { answers.append(answer) }
+    var isWaiting: Bool { waiting != nil }
+
+    /// Answers the request left without one; it may have been given up meanwhile.
+    func answerLate(_ answer: Data) {
+        waiting?.resume(returning: answer)
+        waiting = nil
+    }
+
+    func list() async throws -> Data {
+        asked += 1
+        guard !answers.isEmpty else {
+            XCTFail("the app asked for the list of releases, and this test has none")
+            throw URLError(.notConnectedToInternet)
+        }
+        switch answers.removeFirst() {
+        case .given(let data): return data
+        case .offline: throw URLError(.notConnectedToInternet)
+        case .late: return try await withCheckedThrowingContinuation { waiting = $0 }
+        }
+    }
+
+    /// The list of these releases, the newest first, as it is answered.
+    static func list(_ tags: String...) -> Answer {
+        .given(data(tags))
+    }
+
+    static func data(_ tags: [String]) -> Data {
+        let list = tags.map { ["tag_name": $0, "draft": false, "prerelease": $0.contains("-")] as [String: Any] }
+        return (try? JSONSerialization.data(withJSONObject: list)) ?? Data()
+    }
+}
+
 /// The golden protocol files written by the Rust tests (engine/fixtures/protocol).
 enum Fixtures {
     private final class Anchor {}
@@ -244,6 +293,8 @@ final class TestEngine {
     /// An engine started ahead for the next `start` of the same `displays` ("" for none) with no
     /// settings: never used before it is handed out. Ended when the class's tests are done.
     private static var spares: [String: Task<TestEngine, Error>] = [:]
+    /// The engines `start` handed to the running test.
+    private static var handedOut: [TestEngine] = []
     /// Engines being ended off the main thread (`stopInBackground`).
     private static let ending = DispatchGroup()
 
@@ -275,6 +326,15 @@ final class TestEngine {
         finder: UInt16? = nil
     ) async throws -> TestEngine {
         try skipIfOff()
+        let engine = try await handOut(
+            displays: displays, settings: settings, osc: osc, collaboration: collaboration, finder: finder)
+        handedOut.append(engine)
+        return engine
+    }
+
+    private static func handOut(
+        displays: String?, settings: Data?, osc: Bool, collaboration: String?, finder: UInt16?
+    ) async throws -> TestEngine {
         if let collaboration {
             return try await launch(
                 displays: displays, settings: settings, osc: osc, collaboration: collaboration, finder: finder)
@@ -311,6 +371,9 @@ final class TestEngine {
             "openlab-unit-\(UUID().uuidString)", isDirectory: true)
         let support = folder.appendingPathComponent("support", isDirectory: true)
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        // Until the engine is handed out, a failure here is the only thing that can remove the folder.
+        var handed = false
+        defer { if !handed { try? FileManager.default.removeItem(at: folder) } }
         if let settings {
             let dir = support.appendingPathComponent("openLab", isDirectory: true)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -351,6 +414,7 @@ final class TestEngine {
             transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: infoURL) },
             workspace: nil)
         let engine = TestEngine(folder: folder, process: process, stdin: stdin, info: found, app: app)
+        handed = true
         app.start()
         guard await eventually({ app.state == .connected }) else {
             engine.stop()
@@ -497,6 +561,7 @@ final class TestEngine {
         app.stop()
         try? stdin.fileHandleForWriting.close()
         if Self.current === self { Self.current = nil }
+        Self.handedOut.removeAll { $0 === self }
         return EngineEnd(process: process, folder: folder)
     }
 
@@ -518,7 +583,13 @@ final class TestEngine {
         (try? String(contentsOf: support.appendingPathComponent("openLab/Logs/openlab.log"), encoding: .utf8)) ?? ""
     }
 
-    fileprivate static func testEnded() async { await current?.closeTestDocuments() }
+    /// A test's own engines are ended with it, whether or not it ended them: one left running would outlive
+    /// the test process's run and leave its folder behind.
+    fileprivate static func testEnded() async {
+        for engine in handedOut { engine.stopInBackground() }
+        handedOut = []
+        await current?.closeTestDocuments()
+    }
     fileprivate static func classEnded() async {
         current?.stop()
         await endSpares()
@@ -579,6 +650,9 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         // that is not on screen they can hold it for many tests: a closed window would look leaked.
         UserDefaults.standard.register(defaults: ["NSAutomaticWindowAnimationsEnabled": false])
         XCTestObservationCenter.shared.addTestObserver(self)
+        GitHubReleases.refuseInTests = {
+            XCTFail("a test asked for the list of releases and has no stand-in for it")
+        }
     }
 
     /// Whether the font panel has been shown once, before the first test.

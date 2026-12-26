@@ -908,6 +908,41 @@ pub fn nudge(store: &Store, ids: &[CueId], down: bool) -> Option<Command> {
     all(commands)
 }
 
+/// `id` when it is a Playlist group, and how many cues it has.
+pub fn playlist(store: &Store, id: CueId) -> Option<(CueId, usize)> {
+    match &store.cue(id)?.kind {
+        CueKind::Group {
+            mode: GroupMode::Playlist { .. },
+            ..
+        } => Some((id, store.index().kids(CueContainer::Group(id)).len())),
+        _ => None,
+    }
+}
+
+/// The edit that puts the cues of a group in a new random order, never the one they have. Only
+/// their places change: one that plays goes on.
+pub fn shuffle(store: &Store, group: CueId) -> Option<Command> {
+    let mut now = store.index().kids(CueContainer::Group(group)).to_vec();
+    let mut order: Vec<(uuid::Uuid, CueId)> =
+        now.iter().map(|id| (uuid::Uuid::new_v4(), *id)).collect();
+    order.sort_unstable();
+    let mut order: Vec<CueId> = order.into_iter().map(|(_, id)| id).collect();
+    if order == now {
+        let step = order.len().min(1);
+        order.rotate_left(step);
+    }
+    let mut commands = Vec::new();
+    for (index, id) in order.into_iter().enumerate() {
+        if now.get(index) == Some(&id) {
+            continue;
+        }
+        commands.push(Command::MoveCue { id, index });
+        now.retain(|c| *c != id);
+        now.insert(index.min(now.len()), id);
+    }
+    all(commands)
+}
+
 /// The edit that deletes `ids`, and the cue the selection goes to: the next one, else the one
 /// before, else their group.
 pub fn delete(store: &Store, ids: &[CueId]) -> Option<(Command, Option<CueId>)> {

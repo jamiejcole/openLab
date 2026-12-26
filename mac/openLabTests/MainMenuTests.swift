@@ -77,6 +77,12 @@ final class MainMenuTests: XCTestCase {
             ])
         let live = try XCTUnwrap(tools.firstIndex(of: loc("menu.tools.liveFadePreview")))
         XCTAssertEqual(tools[live + 1], loc("menu.tools.highlightRelated"))
+        XCTAssertEqual(
+            menus.tools.items.suffix(4).map { $0.isSeparatorItem ? "-" : $0.title },
+            [
+                loc("menu.tools.alwaysAudition"), "-", loc("menu.tools.blackOutDesktops"),
+                loc("menu.tools.restoreDesktops"),
+            ])
         let app = try XCTUnwrap(menus.bar.items[0].submenu)
         XCTAssertTrue(app.items.contains { $0.submenu === menus.services })
     }

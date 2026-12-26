@@ -80,6 +80,8 @@ pub struct Shared {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Own {
     pub launch: Launch,
+    /// Look for a newer version after each start.
+    pub tell_updates: bool,
     pub ask_open_cue: bool,
     /// The keys that switch to another program are held in Show Mode.
     pub hold_keys: bool,
@@ -436,6 +438,11 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
     );
     y += ROW_GAP;
     for (on, name, note) in [
+        (
+            &mut own.tell_updates,
+            strings::updates::TELL,
+            strings::updates::TELL_NOTE,
+        ),
         (&mut own.hold_keys, words::HOLD_KEYS, words::HOLD_KEYS_NOTE),
         (
             &mut own.ask_open_cue,

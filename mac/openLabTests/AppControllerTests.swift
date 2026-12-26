@@ -6435,6 +6435,328 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(LaunchPreferences(defaults: app.launchDefaults).holdKeysInShowMode)
     }
 
+    // MARK: Whether a newer openLab is out
+
+    /// The show of `build` with its cue stopped, version 0.1.0 of the app over it, the time and the list of releases
+    /// the test's own; what the menus send goes to the delegate.
+    private func quietShowWithReleases(
+        tick: Bool, _ releases: ReleasesStandIn
+    ) async throws -> (wc: WorkspaceWindowController, time: ManualScheduler, delegate: AppDelegate) {
+        let (_, wc) = try await quietShow()
+        // It goes with this function.
+        app.showHoldSystem = nil
+        let time = ManualScheduler()
+        app.updates.scheduler = time
+        app.updates.source = releases
+        app.updates.own = "0.1.0"
+        app.updates.day = { 20_000 }
+        app.updates.open = { _ in }
+        wc.updateStrip.scheduleSettled = { _, _ in }
+        app.presentUpdate = { _ in }
+        app.preferencesWindow.reload()
+        if tick { app.preferencesWindow.tellOfUpdatesCheck.performClick(nil) }
+        let delegate = AppDelegate()
+        delegate.appController = app
+        return (wc, time, delegate)
+    }
+
+    /// The app has started; `seconds` later is up to the caller (`time.fire`).
+    private func start(_ time: ManualScheduler) async {
+        let before = await time.requested.count
+        await app.applyLaunchBehavior()
+        await assertEventually("it waits") { await time.requested.count == before + 1 }
+        let asked = await time.requested.last
+        XCTAssertEqual(asked, UpdateCheck.afterStart, "some seconds, not at once")
+    }
+
+    /// Lets what the app does by itself after `time.fire` run its course.
+    private func letItLook() async { for _ in 0..<200 { await Task.yield() } }
+
+    private let updateItem = NSMenuItem(
+        title: "", action: #selector(AppDelegate.lookForUpdate(_:)), keyEquivalent: "")
+
+    private func updateWords() -> [String] {
+        (app.updateAlert?.window.contentView).map(launcherTexts) ?? []
+    }
+
+    private func pressInUpdateWindow(_ title: String, line: UInt = #line) throws {
+        XCTAssertTrue(pressButton(title, in: try XCTUnwrap(app.updateAlert).window), line: line)
+    }
+
+    /// Flow off_until_chosen (U1): a fresh install, a new release out -> start and wait: nothing is asked, nothing
+    /// shown, and the box in Preferences is off. Ticked, it is kept.
+    func testOffUntilChosen() async throws {
+        let releases = ReleasesStandIn()  // with no answer ready a request fails the test
+        let (wc, time, _) = try await quietShowWithReleases(tick: false, releases)
+        let box = app.preferencesWindow.tellOfUpdatesCheck
+        XCTAssertEqual(box.state, .off)
+        await start(time)
+        await time.fire()
+        await letItLook()
+        let asked = await releases.asked
+        XCTAssertEqual(asked, 0)
+        XCTAssertTrue(wc.updateStrip.isHidden)
+        XCTAssertTrue(app.launcher.updateStrip.isHidden)
+        XCTAssertNil(app.updateAlert)
+        box.performClick(nil)
+        XCTAssertTrue(LaunchPreferences(defaults: app.launchDefaults).tellOfUpdates)
+        app.preferencesWindow.reload()
+        XCTAssertEqual(box.state, .on)
+    }
+
+    /// Flow on_it_says_so_once (U2): ticked, a newer release -> some seconds after the start a line over the footer
+    /// names it; the caret stays where it is and Space is GO. Its page is opened by its button. Left out, it is not
+    /// told of again, but the next one is.
+    func testOnItSaysSoOnce() async throws {
+        let releases = ReleasesStandIn(ReleasesStandIn.list("v0.2.0", "v0.1.0"))
+        let (wc, time, _) = try await quietShowWithReleases(tick: true, releases)
+        var pages: [String] = []
+        app.updates.open = { pages.append($0.absoluteString) }
+        var settled: [@MainActor () -> Void] = []
+        wc.updateStrip.scheduleSettled = { _, work in settled.append(work) }
+        let strip = wc.updateStrip
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(wc.masthead.notesView))
+        let (caret, front) = (window.firstResponder, NSApp.keyWindow)
+
+        await start(time)
+        await time.fire()
+        await assertEventually("the line") { !strip.isHidden }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertEqual(strip.line.stringValue, "openLab 0.2.0 is out")
+        XCTAssertGreaterThan(strip.line.frame.width, 0)
+        XCTAssertEqual(app.launcher.updateStrip.version, AppVersion("0.2.0"))
+        XCTAssertTrue(window.firstResponder === caret, "typing goes on")
+        XCTAssertTrue(NSApp.keyWindow === front)
+        XCTAssertTrue(window.attachedSheet == nil && app.updateAlert == nil, "no dialog")
+        XCTAssertTrue(strip.buttons.allSatisfy { !$0.isEnabled }, "a click meant for what was there does nothing")
+        for work in settled { work() }
+        XCTAssertTrue(strip.buttons.allSatisfy { $0.isEnabled && $0.refusesFirstResponder })
+        strip.buttons[0].performClick(nil)
+        await assertEventually("the page") {
+            pages == ["https://github.com/jamiejcole/openLab/releases/tag/v0.2.0"]
+        }
+        XCTAssertTrue(strip.isHidden)
+        XCTAssertTrue(app.launcher.updateStrip.isHidden, "put away in every window")
+
+        // The same day it is not asked again; the next day it is, and told, until it is left out.
+        await start(time)
+        await time.fire()
+        await letItLook()
+        var asked = await releases.asked
+        XCTAssertEqual(asked, 1)
+        func nextDay(_ day: Int, _ tags: String...) async {
+            app.updates.day = { day }
+            await releases.give(.given(ReleasesStandIn.data(tags)))
+            let before = asked
+            await start(time)
+            await time.fire()
+            await assertEventually("asked") { await releases.asked == before + 1 }
+            asked = before + 1
+            await letItLook()
+        }
+        await nextDay(20_001, "v0.2.0")
+        await assertEventually("told again") { !strip.isHidden }
+        for work in settled { work() }
+        strip.buttons[1].performClick(nil)
+        XCTAssertTrue(strip.isHidden)
+        await nextDay(20_002, "v0.2.0")
+        await assertEventually("answered") { !self.app.updates.isAsking }
+        XCTAssertTrue(strip.isHidden, "left out")
+        await nextDay(20_003, "v0.2.1", "v0.2.0")
+        await assertEventually("the one after it") { strip.version == AppVersion("0.2.1") }
+
+        // Space is GO with the line up, and the show it starts takes the line away.
+        XCTAssertTrue(window.makeFirstResponder(wc.cueList.outlineView))
+        keyDoc = "1"
+        if case .failure(let e) = await wc.store.transport(.setPlayhead(list: list, cue: intro)) { XCTFail("\(e)") }
+        await assertEventually("standing by") { wc.store.engineHeads[self.list] == self.intro }
+        XCTAssertNil(app.handleKeyDown(try keyEvent(" ")), "taken as GO")
+        await assertEventually("a cue plays") { wc.store.cueStates[self.intro]?.state == .running }
+        await assertEventually { strip.isHidden }
+    }
+
+    /// Flow asked_by_hand (U3): the box off -> the menu item says that a newer one is out, that this is the newest,
+    /// or that it could not look. The app is usable meanwhile, and chosen twice it asks once.
+    func testAskedByHand() async throws {
+        let releases = ReleasesStandIn(.late)
+        let (wc, time, delegate) = try await quietShowWithReleases(tick: false, releases)
+        var pages: [String] = []
+        app.updates.open = { pages.append($0.absoluteString) }
+        XCTAssertTrue(delegate.validateMenuItem(updateItem))
+        let front = NSApp.keyWindow
+        delegate.lookForUpdate(nil)
+        XCTAssertTrue(updateWords().contains(loc("update.looking")), "\(updateWords())")
+        await assertEventually("asked") { await releases.isWaiting }
+        delegate.lookForUpdate(nil)
+        // The app is usable: a cue is added while it looks.
+        guard case .success = await wc.store.send(command: .setProperty(fade, .notes("while it looks"))) else {
+            return XCTFail("edit")
+        }
+        XCTAssertTrue(NSApp.keyWindow === front)
+        XCTAssertNil(wc.window?.attachedSheet)
+        await releases.answerLate(ReleasesStandIn.data(["v0.2.0"]))
+        await assertEventually("newer") { self.updateWords().contains("openLab 0.2.0 is out") }
+        var asked = await releases.asked
+        XCTAssertEqual(asked, 1, "chosen twice it asks once")
+        try pressInUpdateWindow(loc("update.openPage"))
+        await assertEventually { pages.count == 1 }
+        XCTAssertNil(app.updateAlert)
+
+        func look(_ answer: ReleasesStandIn.Answer, says words: String) async throws {
+            await releases.give(answer)
+            delegate.lookForUpdate(nil)
+            await assertEventually(words) { self.updateWords().contains(words) }
+            try pressInUpdateWindow(loc("alert.dismiss"))
+            XCTAssertNil(app.updateAlert)
+        }
+        try await look(ReleasesStandIn.list("v0.1.0"), says: loc("update.newest"))
+        try await look(.offline, says: loc("update.unknown"))
+
+        // No answer for ten seconds is none.
+        await time.fire()
+        await letItLook()
+        await releases.give(.late)
+        delegate.lookForUpdate(nil)
+        await assertEventually { await time.waitingCount == 1 }
+        let limit = await time.requested.last
+        XCTAssertEqual(limit, UpdateCheck.giveUp)
+        await time.fire()
+        await assertEventually("given up") { self.updateWords().contains(loc("update.unknown")) }
+        await releases.answerLate(ReleasesStandIn.data(["v0.2.0"]))
+        await letItLook()
+        XCTAssertTrue(updateWords().contains(loc("update.unknown")), "too late")
+        try pressInUpdateWindow(loc("alert.dismiss"))
+
+        // Closed while it looks, it stays closed.
+        await releases.give(.late)
+        delegate.lookForUpdate(nil)
+        await assertEventually { await releases.isWaiting }
+        try pressInUpdateWindow(loc("alert.dismiss"))
+        await releases.answerLate(ReleasesStandIn.data(["v0.2.0"]))
+        await letItLook()
+        XCTAssertNil(app.updateAlert)
+        asked = await releases.asked
+        XCTAssertEqual(asked, 5)
+
+        // A browser that does not open is said, in the same window.
+        app.updates.open = { _ in throw URLError(.unsupportedURL) }
+        await releases.give(ReleasesStandIn.list("v0.2.0"))
+        delegate.lookForUpdate(nil)
+        await assertEventually { self.updateWords().contains(loc("update.openPage")) }
+        try pressInUpdateWindow(loc("update.openPage"))
+        await assertEventually("said") { self.updateWords().contains(loc("update.notOpened")) }
+        app.updates.closeWindow()
+    }
+
+    /// Flow never_in_a_show (U4): ticked -> Show Mode, or a cue that plays, before it is due: nothing is asked or
+    /// shown, also once the show is over. An answer that comes after the show began shows nothing. The menu item is
+    /// off in Show Mode.
+    func testNeverInAShow() async throws {
+        let releases = ReleasesStandIn()
+        let (wc, time, delegate) = try await quietShowWithReleases(tick: true, releases)
+        func show(_ on: Bool) async {
+            await wc.requestShowMode(on)
+            await assertEventually { wc.isShowMode == on && self.app.isShowOn == on }
+        }
+        await start(time)
+        await show(true)
+        XCTAssertFalse(delegate.validateMenuItem(updateItem))
+        delegate.lookForUpdate(nil)
+        XCTAssertNil(app.updateAlert)
+        await show(false)
+        await time.fire()
+        await letItLook()
+        var asked = await releases.asked
+        XCTAssertEqual(asked, 0, "left for the next start")
+        XCTAssertNil(app.launchPreferences.updateDay)
+
+        // A show in Show Mode is open already as the app starts.
+        await show(true)
+        await start(time)
+        await time.fire()
+        await letItLook()
+        await show(false)
+
+        // A cue that plays.
+        await start(time)
+        guard case .success = await wc.store.go(list: list) else { return XCTFail("go") }
+        await assertEventually { self.app.isShowOn }
+        await time.fire()
+        await letItLook()
+        asked = await releases.asked
+        XCTAssertEqual(asked, 0)
+        if case .failure(let e) = await wc.store.transport(.hardStopAll) { XCTFail("\(e)") }
+        try await real.advance(seconds: 0.1)
+        await assertEventually { !self.app.isShowOn }
+
+        // The answer comes after the show began.
+        await releases.give(.late)
+        await start(time)
+        await time.fire()
+        await assertEventually { await releases.isWaiting }
+        await show(true)
+        await releases.answerLate(ReleasesStandIn.data(["v0.2.0"]))
+        await letItLook()
+        XCTAssertTrue(wc.updateStrip.isHidden)
+        await show(false)
+        XCTAssertTrue(wc.updateStrip.isHidden)
+
+        // What is up goes as the show comes on.
+        await releases.give(ReleasesStandIn.list("v0.2.0"))
+        delegate.lookForUpdate(nil)
+        await assertEventually { self.updateWords().contains("openLab 0.2.0 is out") }
+        let window = try XCTUnwrap(app.updateAlert?.window)
+        await show(true)
+        XCTAssertNil(app.updateAlert)
+        XCTAssertFalse(window.isVisible)
+    }
+
+    /// Flow odd_answers (U5): whatever comes back there is no notice and the app goes on; asked for by hand it says
+    /// that it could not look, or that no newer version is out.
+    func testOddAnswers() async throws {
+        let endless = Data(repeating: 0x20, count: ReleaseList.mostBytes + 1)
+        let releases = ReleasesStandIn(.given(endless))
+        let (wc, time, delegate) = try await quietShowWithReleases(tick: true, releases)
+        await start(time)
+        await time.fire()
+        await assertEventually { await releases.asked == 1 }
+        await assertEventually { !self.app.updates.isAsking }
+        XCTAssertTrue(wc.updateStrip.isHidden)
+        var odd = 0
+        for one in try UpdateCases.answers() where one.says != "newer" {
+            odd += 1
+            app.updates.own = one.own
+            await releases.give(.given(one.answer))
+            delegate.lookForUpdate(nil)
+            let words = loc(one.says == "newest" ? "update.newest" : "update.unknown")
+            await assertEventually(one.name) { self.updateWords().contains(words) }
+            XCTAssertFalse(updateWords().contains(loc("update.openPage")), one.name)
+            try pressInUpdateWindow(loc("alert.dismiss"))
+        }
+        XCTAssertGreaterThan(odd, 10)
+        XCTAssertTrue(wc.updateStrip.isHidden)
+    }
+
+    /// The line gives way to a computer that asks to join, and comes back after it.
+    func testTheLineOfANewerVersionGivesWayToAComputerThatAsks() async throws {
+        let (wc, _, _) = try await quietShowWithReleases(tick: false, ReleasesStandIn())
+        let least = try XCTUnwrap(wc.window?.minSize.height)
+        wc.show(update: AppVersion("0.2.0"))
+        XCTAssertEqual(wc.window?.minSize.height, least + QuietStrip.height)
+        func asks(_ guests: String) throws {
+            let state = #"{"sharing":true,"guests":[],"addresses":[],"ask_first":true,"asking":[\#(guests)]}"#
+            let message = try ServerMessage.decode(#"{"type":"collaboration","state":\#(state)}"#)
+            XCTAssertEqual(wc.store.receive(message), .applied)
+        }
+        try asks(#"{"key":"k","name":"Laptop","address":"10.0.0.2"}"#)
+        XCTAssertTrue(wc.updateStrip.isHidden)
+        XCTAssertFalse(wc.askStrip.isHidden)
+        XCTAssertEqual(wc.window?.minSize.height, least + QuietStrip.height)
+        try asks("")
+        XCTAssertFalse(wc.updateStrip.isHidden)
+    }
+
     /// Two workspaces in Show Mode: the keyboard is given back when the last leaves it, and the same as a workspace
     /// in Show Mode closes with one in Edit Mode still open.
     func testTheKeyboardIsGivenBackWithTheLastShowMode() async throws {

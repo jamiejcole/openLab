@@ -132,6 +132,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let remoteStrip = RemoteStrip()
     /// The question whether a new computer may join this show.
     let askStrip = AskStrip(id: "ask-strip")
+    /// The line that a newer openLab is out; the ask strip has the place first.
+    let updateStrip = UpdateStrip()
     /// The last answer to it (tests wait for it).
     var answering: Task<Void, Never>?
     /// What the window follows of such a show, and of who else is on ours (`+Remote`).
@@ -977,7 +979,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
         // The strip over another computer's show, and the one that asks, take their room beside them, not from them.
         let strip =
-            (remoteStrip.isHidden ? 0 : RemoteStrip.height) + (askStrip.isHidden ? 0 : AskStrip.height)
+            (remoteStrip.isHidden ? 0 : RemoteStrip.height)
+            + (askStrip.isHidden && updateStrip.isHidden ? 0 : QuietStrip.height)
         window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra + strip)
         if cueList.showsCart { makeRoomForCartRow() } else { restoreInspectorHeightAfterCart() }
     }
@@ -1324,11 +1327,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspectorHeightConstraint = inspectorHeight
 
         remoteStrip.isHidden = true
-        let stack = NSStackView(views: [remoteStrip, verticalSplit, askStrip, footer])
+        let stack = NSStackView(views: [remoteStrip, verticalSplit, updateStrip, askStrip, footer])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.distribution = .fill
-        for v in [remoteStrip, verticalSplit, askStrip, footer] {
+        for v in [remoteStrip, verticalSplit, updateStrip, askStrip, footer] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         footer.heightAnchor.constraint(equalToConstant: 36).isActive = true

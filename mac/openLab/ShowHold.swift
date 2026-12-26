@@ -205,6 +205,7 @@ extension AppController {
 
     /// Asks the system for what the open workspaces and the Preferences tick now want.
     func syncShowHold() {
+        if isShowOn { updates.showCameOn() }
         let wanted = ShowHold.wanted(for: shows.values, tick: launchPreferences.holdKeysInShowMode)
         guard wanted != showHold else { return }
         showHold = wanted

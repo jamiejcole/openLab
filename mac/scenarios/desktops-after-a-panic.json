@@ -1,0 +1,39 @@
+{
+  "about": "Desktops turned black in Show Mode with a Video cue on the second display, then a panic: the picture goes and the footer has nothing to say.",
+  "show": "Video",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "media": {
+    "media/clip.mov": 4,
+    "media/still.png": 1,
+    "media/card.jpg": 1,
+    "media/A very long name for a projection clip used in the second act.mov": 2
+  },
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000000f0": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000f1": {
+            "display": "V1",
+            "name": "Virtual V1",
+            "width": 1920,
+            "height": 1080
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 0.5},
+    {"tool": "black_out_desktops"},
+    {"shot": "playing", "display": "V1"},
+    {"key": "escape"},
+    {"advance": 6},
+    {"shot": "after-the-panic", "display": "V1"}
+  ]
+}

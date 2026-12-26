@@ -263,6 +263,10 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     /// Why something did not open (shown under the recents; empty: hidden).
     let noticeLabel = NSTextField(wrappingLabelWithString: "")
 
+    /// At the window's foot, below it while hidden.
+    let updateStrip = UpdateStrip()
+    private var updateStripBottom: NSLayoutConstraint?
+
     private(set) var engineState = LauncherEngineState.ready
 
     static let defaultSize = NSSize(width: 640, height: 400)
@@ -292,18 +296,26 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         let line = separator()
         let right = rightColumn()
         let content = NSView()
+        content.addSubview(updateStrip)
         for v in [left, line, right] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
             v.topAnchor.constraint(equalTo: content.topAnchor).isActive = true
-            v.bottomAnchor.constraint(equalTo: content.bottomAnchor).isActive = true
+            v.bottomAnchor.constraint(equalTo: updateStrip.topAnchor).isActive = true
         }
+        updateStrip.translatesAutoresizingMaskIntoConstraints = false
+        let stripBottom = updateStrip.bottomAnchor.constraint(
+            equalTo: content.bottomAnchor, constant: UpdateStrip.height)
+        updateStripBottom = stripBottom
         NSLayoutConstraint.activate([
             left.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             line.leadingAnchor.constraint(equalTo: left.trailingAnchor),
             line.widthAnchor.constraint(equalToConstant: 1),
             right.leadingAnchor.constraint(equalTo: line.trailingAnchor),
             right.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            updateStrip.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            updateStrip.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            stripBottom,
         ])
         window.contentView = content
         // The list's tabs sit on the app name's line.
@@ -318,6 +330,14 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// The line that a newer openLab is out, or none. The list gives it its room; nothing else moves.
+    func show(update version: AppVersion?) {
+        updateStrip.show(version)
+        let strip = updateStrip.isHidden ? 0 : UpdateStrip.height
+        updateStripBottom?.constant = UpdateStrip.height - strip
+        window?.contentMinSize = NSSize(width: Self.leastSize.width, height: Self.leastSize.height + strip)
+    }
 
     // MARK: Layout
 

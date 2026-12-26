@@ -97,6 +97,7 @@ fn a_workspace_is_made_edited_played_saved_and_closed() {
 #[test]
 fn a_workspace_is_never_there_before_its_connection_is_up() {
     let dir = tempfile::tempdir().unwrap();
+    let _ended = common::EngineEnded(dir.path().to_owned());
     let (told, news) = mpsc::channel();
     let (go_on, taken_in) = mpsc::channel::<()>();
     let turn = Mutex::new((told, taken_in));

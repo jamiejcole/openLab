@@ -32,6 +32,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     /// Milliseconds within which a repeated OSC message is dropped.
     let duplicateField = NSTextField()
     let duplicateLabel = NSTextField(labelWithString: loc("prefs.general.duplicate"))
+    /// Look for a newer openLab by itself (`UpdateCheck`).
+    let tellOfUpdatesCheck = NSButton(checkboxWithTitle: loc("prefs.general.updates"), target: nil, action: nil)
     /// Ask before a workspace's open cue runs (QLab 5 keeps it in its General preferences).
     let askOpenCueCheck = NSButton(checkboxWithTitle: loc("prefs.general.askOpenCue"), target: nil, action: nil)
     /// Keep the keyboard with openLab in Show Mode, and who acts on a change of it.
@@ -220,6 +222,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         generalMessage.setAX(AX.preferencesGeneralMessage)
         generalMessage.isHidden = true
 
+        tellOfUpdatesCheck.target = self
+        tellOfUpdatesCheck.action = #selector(tellOfUpdatesChanged)
+        tellOfUpdatesCheck.setAX(AX.preferencesTellOfUpdates)
         askOpenCueCheck.target = self
         askOpenCueCheck.action = #selector(askOpenCueChanged)
         askOpenCueCheck.setAX(AX.preferencesAskOpenCue)
@@ -228,6 +233,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         holdKeysCheck.setAX(AX.preferencesHoldKeys)
         let grid = Self.formGrid([
             (loc("prefs.launch.label"), Self.cell(launchPopup, [launchHelp])),
+            ("", Self.cell(tellOfUpdatesCheck, [Self.help(loc("prefs.general.updates.note"))])),
             ("", Self.cell(holdKeysCheck, [Self.help(loc("prefs.general.holdKeys.note"))])),
             ("", Self.cell(askOpenCueCheck, [Self.help(loc("prefs.general.askOpenCue.note"))])),
             (
@@ -372,6 +378,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     /// Shows the stored choices (the window is reused between openings) and reads the devices.
     func reload() {
         launchPopup.selectItem(at: LaunchBehavior.allCases.firstIndex(of: preferences.behavior) ?? 0)
+        tellOfUpdatesCheck.state = preferences.tellOfUpdates ? .on : .off
         askOpenCueCheck.state = preferences.askBeforeOpenCue ? .on : .off
         holdKeysCheck.state = preferences.holdKeysInShowMode ? .on : .off
         renderAudio()
@@ -553,6 +560,10 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
 
     @objc private func askOpenCueChanged() {
         preferences.askBeforeOpenCue = askOpenCueCheck.state == .on
+    }
+
+    @objc private func tellOfUpdatesChanged() {
+        preferences.tellOfUpdates = tellOfUpdatesCheck.state == .on
     }
 
     @objc private func holdKeysChanged() {

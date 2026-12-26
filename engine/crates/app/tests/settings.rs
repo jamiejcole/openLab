@@ -2224,6 +2224,14 @@ fn preferences_show_what_the_engine_keeps_and_change_it() {
             .and_then(|m| m.values)
             .map(|v| v.0)
     };
+    // The window is as high as its rows.
+    let last = s.h.get_by_label(words::LOG_LEVEL_NOTE).rect().bottom();
+    let first = s.h.get_by_role_and_label(Role::ComboBox, words::AT_LAUNCH);
+    let height = Tool::Preferences.spec().size.y;
+    assert!(
+        last - first.rect().top() + 52.0 < height,
+        "{last} of {height}"
+    );
     typed(&mut s, words::AUTOSAVE_AFTER, "45");
     s.until("the new value", |s| autosave(s) == Some(45));
     // Out of range: said, and not sent.
@@ -3257,6 +3265,15 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
             value: Some(MediaRef::new(missing.to_str().unwrap())),
         },
     };
+    // The menu's item is there to choose only while a file is missing.
+    let offered = |s: &mut Screen| {
+        s.click(strings::menu::TOOLS);
+        let item = s.h.get_by_label_contains(strings::menu::FIND_MISSING);
+        let on = !item.accesskit_node().is_disabled();
+        s.click(strings::menu::TOOLS);
+        on
+    };
+    assert!(!offered(&mut s));
     s.h.state_mut().client.edit(key, set, None);
     s.until("the missing file", |s| {
         s.store()
@@ -3264,6 +3281,7 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
             .iter()
             .any(|p| matches!(p, openlab_core::protocol::WireProblem::MediaMissing { .. }))
     });
+    assert!(offered(&mut s));
     s.menu(strings::menu::TOOLS, strings::menu::FIND_MISSING);
     s.picks.borrow_mut().push_back(found.clone());
     s.click(strings::MISSING_CHOOSE);
@@ -3284,6 +3302,7 @@ fn missing_files_are_found_in_a_folder_and_relinked() {
     // Close puts the window away, as the Mac's.
     s.click(strings::MISSING_CLOSE);
     assert!(!s.shows(strings::MISSING_CHOOSE));
+    assert!(!offered(&mut s));
 }
 
 /// A stage's missing mask is found and relinked as a cue's file is: the Warnings row leads to the
@@ -5190,4 +5209,320 @@ fn an_open_cue_marked_only_for_a_continue_in_it_still_starts() {
     assert!(!notices(&s).contains(&strings::open_cue_broken("1")));
     let store = s.store();
     assert!(!store.cannot_play(store.cue(cue_id(1)).unwrap()));
+}
+
+/// The app started on this computer with the tick for newer versions as it is kept in `dir`, with a workspace
+/// open where `workspace`, and the list of releases ready to answer with `tags`.
+fn started_with(tick: bool, workspace: bool, tags: &[&str], dir: tempfile::TempDir) -> Screen {
+    let mut prefs = openlab_app::prefs::Prefs::load(dir.path());
+    prefs.set_tell_updates(tick);
+    let mut s = Screen::with(common::Look::default(), dir);
+    if !tags.is_empty() {
+        s.releases.borrow_mut().next(tags);
+    }
+    if workspace {
+        s.click("New Workspace");
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        s.settle();
+    }
+    s
+}
+
+/// Some seconds go by.
+fn seconds(s: &mut Screen, seconds: u64) {
+    s.pass(seconds);
+    for _ in 0..3 {
+        s.frame();
+    }
+}
+
+/// The app ends: a folder with what it keeps on this computer, for its next start.
+fn next_start(s: Screen) -> tempfile::TempDir {
+    let old = s.killed();
+    let dir = tempfile::tempdir().unwrap();
+    let kept = "openLab/windows-app.json";
+    std::fs::create_dir_all(dir.path().join("openLab")).unwrap();
+    std::fs::copy(old.path().join(kept), dir.path().join(kept)).unwrap();
+    dir
+}
+
+fn look_by_hand(s: &mut Screen) {
+    s.menu(strings::menu::HELP, up::LOOK);
+    s.frame();
+}
+
+fn asks(s: &Screen) -> usize {
+    s.releases.borrow().asked
+}
+
+use openlab_app::strings::updates as up;
+
+/// U1: a fresh install, a new release out -> start and wait: nothing is asked, nothing shown, and the box in
+/// Preferences is off.
+#[test]
+fn off_until_chosen() {
+    // No answer is ready: a request would fail the test.
+    let mut s = Screen::workspace();
+    seconds(&mut s, 15);
+    seconds(&mut s, 86_400);
+    assert_eq!(asks(&s), 0);
+    assert!(!s.shows(up::OPEN_PAGE));
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    s.until("the window", |s| s.shows(up::TELL));
+    let ticked = |s: &Screen| {
+        let tick = s.h.get_by_role_and_label(Role::CheckBox, up::TELL);
+        tick.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    assert!(!ticked(&s));
+    s.click(up::TELL);
+    assert!(ticked(&s));
+    assert!(openlab_app::prefs::Prefs::load(s.dir.path()).tell_updates());
+    // Ticked now, it looks after the next start.
+    seconds(&mut s, 60);
+    assert_eq!(asks(&s), 0);
+}
+
+/// U2: ticked, a newer release -> some seconds after the start the notice names it, the keys stay where they are
+/// and Space is GO. Its page is opened by its button. Left out it is not told of again, but the next one is.
+#[test]
+fn on_it_says_so_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = started_with(true, true, &["v0.2.0", "v0.1.0"], dir);
+    s.add_waits(&[1.0, 30.0]);
+    s.key(NONE, Key::ArrowUp);
+    seconds(&mut s, 9);
+    assert_eq!(asks(&s), 0, "not at once");
+    // A name is being typed as it comes.
+    s.key(NONE, Key::N);
+    s.key(CTRL, Key::A);
+    s.type_text("Stand");
+    let (selected, typing) = (s.selected(), s.h.ctx.memory(|m| m.focused()));
+    assert!(typing.is_some());
+    seconds(&mut s, 2);
+    assert_eq!(asks(&s), 1);
+    assert!(s.shows(&up::is_out("0.2.0")));
+    assert!(s.h.state().question().is_none(), "no dialog");
+    assert_eq!(s.h.ctx.memory(|m| m.focused()), typing, "the caret stays");
+    assert_eq!(s.selected(), selected);
+    s.type_text(" by");
+    s.key(NONE, Key::Enter);
+    s.until("the name", |s| {
+        s.row_names().iter().any(|n| n.contains("Stand by"))
+    });
+    // A press as it comes chooses nothing; a moment later it does.
+    let open = s.at(up::OPEN_PAGE).center();
+    s.click_at(open, NONE);
+    assert!(s.releases.borrow().opened.is_empty());
+    for _ in 0..60 {
+        s.frame();
+    }
+    s.click(up::OPEN_PAGE);
+    assert_eq!(
+        s.releases.borrow().opened,
+        ["https://github.com/jamiejcole/openLab/releases/tag/v0.2.0"]
+    );
+    assert!(!s.shows(&up::is_out("0.2.0")));
+    s.settle();
+
+    // The same day it is not asked again; the next day it is, and told, until it is left out.
+    let mut s = started_with(true, true, &[], next_start(s));
+    seconds(&mut s, 12);
+    assert_eq!(asks(&s), 0);
+    let mut s = started_with(true, true, &["v0.2.0"], next_start(s));
+    s.releases.borrow_mut().day = 1;
+    s.add_waits(&[1.0, 30.0]);
+    seconds(&mut s, 12);
+    assert!(s.shows(&up::is_out("0.2.0")));
+    for _ in 0..60 {
+        s.frame();
+    }
+    s.click(up::LEAVE_OUT);
+    assert!(!s.shows(&up::is_out("0.2.0")));
+    let mut s = started_with(true, true, &["v0.2.0"], next_start(s));
+    s.releases.borrow_mut().day = 2;
+    seconds(&mut s, 12);
+    assert_eq!(asks(&s), 1);
+    assert!(!s.shows(up::OPEN_PAGE));
+    let mut s = started_with(true, true, &["v0.2.1", "v0.2.0"], next_start(s));
+    s.releases.borrow_mut().day = 3;
+    s.add_waits(&[1.0, 30.0]);
+    seconds(&mut s, 12);
+    assert!(s.shows(&up::is_out("0.2.1")));
+    // Space is GO with the notice up, and the show it starts takes the notice away.
+    s.key(NONE, Key::ArrowUp);
+    s.key(NONE, Key::Space);
+    s.until("a cue plays", |s| s.store().active().next().is_some());
+    assert!(!s.shows(&up::is_out("0.2.1")));
+}
+
+/// With no workspace open the notice is at the launcher's foot, over none of its rows.
+#[test]
+fn the_launcher_says_so_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = started_with(true, false, &["v0.2.0"], dir);
+    let before = s.at("New Workspace");
+    seconds(&mut s, 12);
+    assert!(s.shows(&up::is_out("0.2.0")));
+    assert_eq!(s.at("New Workspace"), before);
+    for _ in 0..60 {
+        s.frame();
+    }
+    s.click(up::NOT_NOW);
+    assert!(!s.shows(&up::is_out("0.2.0")));
+    s.click("New Workspace");
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    assert!(!s.shows(&up::is_out("0.2.0")), "put away in every window");
+}
+
+/// U3: the box off -> the menu item says that a newer one is out, that this is the newest, or that it could not
+/// look. The app is usable meanwhile, and chosen twice it asks once.
+#[test]
+fn asked_by_hand() {
+    let mut s = started_with(false, true, &[], tempfile::tempdir().unwrap());
+    s.releases.borrow_mut().answers.push_back(None);
+    look_by_hand(&mut s);
+    assert!(s.shows(up::LOOKING));
+    look_by_hand(&mut s);
+    assert_eq!(asks(&s), 1, "asked once");
+    // The keys are the list's: a cue is added while it looks.
+    s.key(CTRL, Key::Num3);
+    s.settle();
+    assert_eq!(s.row_names().len(), 1);
+    assert!(s.releases.borrow_mut().answer_late(&["v0.2.0"]));
+    s.frame();
+    assert!(!s.shows(up::LOOKING));
+    assert!(s.shows(&up::is_out("0.2.0")));
+    s.click(up::OPEN_PAGE);
+    assert_eq!(s.releases.borrow().opened.len(), 1);
+    assert!(!s.shows(&up::is_out("0.2.0")));
+
+    s.releases.borrow_mut().next(&["v0.1.0"]);
+    look_by_hand(&mut s);
+    s.frame();
+    assert!(s.shows(up::NEWEST));
+    s.click(strings::DISMISS);
+    assert!(!s.shows(up::NEWEST));
+
+    let offline = Some(Err("offline".into()));
+    s.releases.borrow_mut().answers.push_back(offline);
+    look_by_hand(&mut s);
+    s.frame();
+    assert!(s.shows(up::UNKNOWN));
+    s.click(strings::DISMISS);
+
+    // No answer for ten seconds is none; closed before, it is given up.
+    s.releases.borrow_mut().answers.extend([None, None]);
+    look_by_hand(&mut s);
+    seconds(&mut s, 9);
+    assert!(s.shows(up::LOOKING));
+    seconds(&mut s, 2);
+    assert!(s.shows(up::UNKNOWN));
+    s.click(strings::DISMISS);
+    look_by_hand(&mut s);
+    s.click(strings::DISMISS);
+    s.frame();
+    assert!(!s.releases.borrow_mut().answer_late(&["v0.2.0"]));
+    s.frame();
+    assert!(!s.shows(&up::is_out("0.2.0")));
+    assert_eq!(asks(&s), 5);
+}
+
+/// U4: ticked -> Show Mode, or a cue that plays, before it is due: nothing is asked or shown, also once the show
+/// is over. An answer that comes after the show began shows nothing. The menu item is off in Show Mode.
+#[test]
+fn never_in_a_show() {
+    let ticked = |tags: &[&str]| started_with(true, true, tags, tempfile::tempdir().unwrap());
+    let mut s = ticked(&[]);
+    show_mode(&mut s, true);
+    seconds(&mut s, 12);
+    show_mode(&mut s, false);
+    seconds(&mut s, 60);
+    assert_eq!(asks(&s), 0);
+    assert_eq!(
+        openlab_app::prefs::Prefs::load(s.dir.path()).update_day(),
+        None,
+        "left for the next start"
+    );
+
+    let mut s = ticked(&[]);
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.until("a cue plays", |s| s.store().active().next().is_some());
+    seconds(&mut s, 12);
+    assert_eq!(asks(&s), 0);
+
+    let mut s = ticked(&[]);
+    s.releases.borrow_mut().answers.push_back(None);
+    seconds(&mut s, 11);
+    assert_eq!(asks(&s), 1);
+    show_mode(&mut s, true);
+    assert!(
+        !s.releases.borrow_mut().answer_late(&["v0.2.0"]),
+        "given up"
+    );
+    s.frame();
+    assert!(!s.shows(&up::is_out("0.2.0")));
+    // The menu item is off; asked for some other way it asks nothing either.
+    look_by_hand(&mut s);
+    assert_eq!(asks(&s), 1);
+    assert!(!s.shows(up::LOOKING));
+    show_mode(&mut s, false);
+    assert!(!s.shows(&up::is_out("0.2.0")));
+
+    // A window that is up goes as the show comes on.
+    s.releases.borrow_mut().next(&["v0.2.0"]);
+    look_by_hand(&mut s);
+    s.frame();
+    assert!(s.shows(&up::is_out("0.2.0")));
+    show_mode(&mut s, true);
+    assert!(!s.shows(&up::is_out("0.2.0")));
+}
+
+/// U5: whatever comes back, there is no notice and the app goes on; asked for by hand it says that it could not
+/// look, or that no newer version is out.
+#[test]
+fn odd_answers() {
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/updates/cases.json")).unwrap();
+    let mut s = started_with(true, true, &[], tempfile::tempdir().unwrap());
+    let endless = vec![b' '; openlab_app::updates::MOST_BYTES + 1];
+    s.releases.borrow_mut().answers.push_back(Some(Ok(endless)));
+    seconds(&mut s, 12);
+    assert_eq!(asks(&s), 1);
+    assert!(!s.shows(up::OPEN_PAGE));
+    let mut odd = 0;
+    for case in cases["answers"].as_array().unwrap() {
+        if case["says"] == "newer" {
+            continue;
+        }
+        odd += 1;
+        let answer = match case.get("text") {
+            Some(text) => text.as_str().unwrap().to_owned(),
+            None => case["list"].to_string(),
+        };
+        s.h.state_mut()
+            .updates
+            .run_as(case["own"].as_str().unwrap());
+        let answer = Some(Ok(answer.into_bytes()));
+        s.releases.borrow_mut().answers.push_back(answer);
+        look_by_hand(&mut s);
+        s.frame();
+        let says = if case["says"] == "newest" {
+            up::NEWEST
+        } else {
+            up::UNKNOWN
+        };
+        assert!(s.shows(says), "{}", case["name"]);
+        assert!(!s.shows(up::OPEN_PAGE), "{}", case["name"]);
+        s.click(strings::DISMISS);
+    }
+    assert!(odd > 10);
+}
+
+/// The stand-in is what keeps the tests off the internet: without an answer ready it fails the test.
+#[test]
+#[should_panic(expected = "this test has none")]
+fn asking_with_no_answer_ready_fails_the_test() {
+    let mut s = Screen::workspace();
+    look_by_hand(&mut s);
 }

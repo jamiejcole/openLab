@@ -1,0 +1,29 @@
+{
+  "about": "A newer openLab is out (#229), light: the box in Preferences, the line over the footer beside a selected cue and in the least window, the line at the launcher's foot, and what the window of the menu item says.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {"focus": "preferences"},
+    {"shot": "preference"},
+    {"focus": "workspace"},
+    {"update": "notice"},
+    {"shot": "line"},
+    {"resize": [800, 536]},
+    {"shot": "line-least"},
+    {"resize": [1200, 800]},
+    {"update": "looking"},
+    {"shot": "looking"},
+    {"update": "newer"},
+    {"shot": "newer"},
+    {"update": "newest"},
+    {"shot": "newest"},
+    {"update": "unknown"},
+    {"shot": "unknown"},
+    {"focus": "launcher", "recents": ["Hamlet", "Lear", "A Midsummer Night's Dream"]},
+    {"update": "notice"},
+    {"shot": "launcher"},
+    {"focus": "launcher", "recents": ["Hamlet", "Lear", "Old Season@/Volumes/Backup", "A Midsummer Night's Dream"], "state": "failed", "size": [560, 416]},
+    {"update": "notice"},
+    {"shot": "launcher-least"}
+  ]
+}

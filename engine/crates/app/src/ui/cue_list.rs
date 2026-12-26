@@ -326,6 +326,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if let Some(grid) = view.doc.store.list(view.win.list).and_then(|l| l.cart) {
         return super::cart::show(ui, view, grid);
     }
+    super::related::follow(&view.doc.store, view.win);
     let look = view.look;
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
     let width = ui.available_width();
@@ -1081,7 +1082,8 @@ fn draw_row(
     });
     spoken::hold(response, parts.moved);
 
-    // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
+    // The band, the cue's colour over it, Find's yellow or a related cue's grey over that; the
+    // selection over them all.
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, band_colour(parts.at, &look));
     let colour = if store.played.contains(&cue.id) && cue.second_color != CueColor::None {
@@ -1102,6 +1104,8 @@ fn draw_row(
         painter.rect_filled(rect, 0.0, fill);
     } else if view.win.find.found(cue.id) {
         painter.rect_filled(rect, 0.0, look.yellow.gamma_multiply(0.45));
+    } else if view.win.related.holds(view.win.list, cue.id) {
+        painter.rect_filled(rect, 0.0, look.grey.gamma_multiply(0.4));
     }
     let ink = if on_accent {
         Ink {

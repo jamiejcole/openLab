@@ -105,6 +105,11 @@ fn shown_from(folder: Option<&str>, path: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
+/// Whether a cue or a stage's mask is missing its file.
+pub fn any(store: &Store) -> bool {
+    still_missing(store, &[]) > 0
+}
+
 /// How many files are missing now, but for those of `but`.
 fn still_missing(store: &Store, but: &[Owner]) -> usize {
     let cues = store.broken().filter(|(id, problems)| {

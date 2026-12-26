@@ -14,6 +14,7 @@
 
 "menu.app" = "openLab";
 "menu.app.about" = "About openLab";
+"menu.app.lookForUpdate" = "Look for a Newer Version…";
 "about.name" = "openLab";
 "about.version" = "Version %@ (%@)";
 "about.description" = "Show playback for live theatre";
@@ -2403,6 +2404,19 @@
 
 /* Audition (PB-09) */
 "menu.tools.alwaysAudition" = "Always Audition";
+"menu.tools.blackOutDesktops" = "Turn Desktops Black";
+"menu.tools.restoreDesktops" = "Put Desktop Pictures Back";
+"desktop.display" = "Display %d";
+"desktop.notKept" = "The desktops are left as they are: their pictures could not be noted first.";
+"desktop.noAnswer" = "The desktop pictures cannot be reached. Try again.";
+"desktop.unread" = "Desktop left as it is, since its picture cannot be told: %@.";
+"desktop.changed" = "Desktop left as it is, since another picture came to the front meanwhile: %@. Choose this again.";
+"desktop.blackOut.failed" = "Desktop not turned black: %@.";
+"desktop.restore.lost" = "Desktop still black, since its picture is gone: %@.";
+"desktop.restore.failed" = "Desktop picture not put back: %@.";
+"desktop.restore.noneBlack" = "No desktop shown now is black. To put back another Space's, go to that Space and choose this again.";
+"desktop.restore.noNote" = "Desktop black with no picture noted for it, so choose one in the system's settings: %@.";
+"desktop.restore.away" = "The displays whose desktop pictures are to be put back are not connected.";
 "cue.auditioning" = "Auditioning";
 "cue.audition.preWaiting" = "Auditioning, pre-waiting";
 "cue.audition.postWaiting" = "Auditioning, post-waiting";
@@ -2883,3 +2897,18 @@
 "spoken.showModeOff" = "Show Mode off";
 "spoken.broken" = "Cue broken: %1$@. %2$@";
 "spoken.manyBroken" = "%@ cues broken";
+"prefs.general.updates" = "Tell me when a newer openLab is out";
+"prefs.general.updates.note" = "Looks at most once a day, soon after openLab starts and never during a show, at the public list of releases on GitHub. Nothing but the app’s name is sent, and nothing is downloaded.";
+"update.isOut" = "openLab %@ is out";
+"update.openPage" = "Open Its Page";
+"update.leaveOut" = "Leave This One Out";
+"update.notNow" = "Not Now";
+"update.looking" = "Looking for a newer version";
+"update.looking.note" = "This takes ten seconds at most.";
+"update.newer.note" = "This is openLab %@. The newer version is not downloaded or installed by itself.";
+"update.newest" = "No newer version is out";
+"update.newest.note" = "This is openLab %@.";
+"update.unknown" = "Could not look for a newer version";
+"update.unknown.note" = "The list of releases could not be read. This Mac may not be online. Nothing in openLab needs it to be.";
+"update.notOpened" = "The page was not opened";
+"update.notOpened.note" = "%@ could not be opened in the browser.";

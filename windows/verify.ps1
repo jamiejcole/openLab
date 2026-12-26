@@ -115,6 +115,8 @@ $systemDlls = @(
     "bcryptprimitives.dll", "combase.dll", "dwmapi.dll", "dxgi.dll", "gdi32.dll", "imm32.dll", "iphlpapi.dll",
     "kernel32.dll", "mmdevapi.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll", "opengl32.dll",
     "setupapi.dll", "shell32.dll", "uiautomationcore.dll", "user32.dll", "uxtheme.dll", "winmm.dll", "ws2_32.dll",
+    # The request for the list of releases (every Windows since XP).
+    "winhttp.dll",
     # The stage host's graphics and text (Direct3D 11, its shader compiler, Direct2D,
     # DirectComposition, DirectWrite) and the property store its movie reading uses: all in
     # System32 on every Windows 10.
