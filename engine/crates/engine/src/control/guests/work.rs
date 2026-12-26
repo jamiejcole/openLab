@@ -7,7 +7,9 @@
 //! - A stop goes ahead of everything, once, and calls off the guest's starts that were sent
 //!   before it, still wait and may be the ones it was meant for ([`before_stop`]). A GO no edit
 //!   holds up is made first instead, as it was sent; the stop waits a few wakes for it if this
-//!   one can start no more. A panic or another stop of the whole show waits in no queue at all.
+//!   one can start no more. Of a batch only what starts or loads something, or moves a playhead, is
+//!   called off: its stops and pauses keep its place. A panic or another stop of the whole show
+//!   waits in no queue at all.
 //! - What only reads the show, or saves it, waits for what was sent before it and holds nothing
 //!   up behind it.
 //!
@@ -27,15 +29,15 @@ use openlab_core::protocol::{
 use openlab_core::{
     CollabRights, CueId, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT, MediaRef,
     ShowFileKind, admit, edit_cost, may_only_stop, message_class, release_only_stops,
-    stops_of_late,
+    stops_of_batch,
 };
 
 use super::super::docs::folder_of;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{rest_after, stopped_cues};
-use super::stops::{Before, Stopped, before_stop, may_start};
-use super::{Checking, GuestMail, HostClock, Listing, Pace};
+use super::stops::{Before, Stopped, answer_in_part, before_stop, may_start};
+use super::{Checking, GuestMail, HostClock, Listing, Pace, ShowStop};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
@@ -72,8 +74,26 @@ pub(super) struct Waiting {
     pub(super) sent: Option<u64>,
     /// The guest is told how it went.
     pub(super) answered: bool,
+    /// The starts of this batch were called off: these are its stops and pauses.
+    pub(super) stops_left: bool,
     /// Wakes it was the guest's next stop in and was not carried out.
     pub(super) wakes: u32,
+}
+
+impl Waiting {
+    /// Calls off the starts of a batch and leaves its stops and pauses, in its place. `false`: it
+    /// has none.
+    fn keep_stops(&mut self) -> bool {
+        let ClientMessage::Transport { action, .. } = &mut self.message else {
+            return false;
+        };
+        let Some(stops) = stops_of_batch(action) else {
+            return false;
+        };
+        *action = stops;
+        self.stops_left = true;
+        true
+    }
 }
 
 /// One wake's work so far.
@@ -160,7 +180,7 @@ impl Control {
                 && let Some(seat) = guests.seat(guest)
                 && stopped.iter().any(|(doc, _)| *doc == seat.doc)
             {
-                seat.called_off = seat.called_off.max(seq.saturating_add(1));
+                seat.stopped_before(seq.saturating_add(1));
             }
             return;
         };
@@ -172,7 +192,11 @@ impl Control {
         let Some(seat) = self.eng.guests.seat(guest) else {
             return;
         };
-        seat.called_off = seat.called_off.max(seq);
+        if stop == ShowStop::PauseAll {
+            seat.called_off = seat.called_off.max(seq);
+        } else {
+            seat.stopped_before(seq);
+        }
         let message = ClientMessage::Transport {
             id: answer.unwrap_or(RequestId(0)),
             action: stop.action(),
@@ -265,7 +289,9 @@ impl Control {
     ) -> bool {
         while let Some(first) = self.before_a_go(guest, doc, stop) {
             if first == Before::Meant {
-                let start = (self.eng.guests.seat(guest)).and_then(|s| s.effects.pop_front());
+                // The stops left of a batch are then what comes first.
+                let start = (self.eng.guests.seat(guest))
+                    .and_then(|s| s.effects.pop_front_if(|first| !first.keep_stops()));
                 if let Some(start) = start {
                     self.call_off(guest, &start);
                 }
@@ -300,7 +326,8 @@ impl Control {
         before.first().copied()
     }
 
-    /// Takes away the waiting starts sent before `stop` that it may be meant for.
+    /// Takes away the waiting starts sent before `stop` that it may be meant for. What a batch of
+    /// them stops or pauses stays in its place.
     fn starts_meant(&mut self, guest: GuestId, doc: DocId, stop: &Waiting) -> VecDeque<Waiting> {
         let show = self.docs.iter().find(|d| d.id == doc);
         let (Some(show), ClientMessage::Transport { action, .. }) = (show, &stop.message) else {
@@ -310,13 +337,18 @@ impl Control {
         let Some(seat) = self.eng.guests.seat(guest) else {
             return VecDeque::new();
         };
-        let (off, left) = std::mem::take(&mut seat.effects)
-            .into_iter()
-            .partition(|w| {
-                w.seq < stop.seq
-                    && matches!(&w.message, ClientMessage::Transport { action, .. }
-                    if before_stop(action, &stopped) != Before::Apart)
-            });
+        let mut off = VecDeque::new();
+        let mut left = VecDeque::new();
+        for mut waiting in std::mem::take(&mut seat.effects) {
+            let meant = waiting.seq < stop.seq
+                && matches!(&waiting.message, ClientMessage::Transport { action, .. }
+                    if before_stop(action, &stopped) != Before::Apart);
+            if meant && !waiting.keep_stops() {
+                off.push_back(waiting);
+            } else {
+                left.push_back(waiting);
+            }
+        }
         seat.effects = left;
         off
     }
@@ -332,9 +364,19 @@ impl Control {
     }
 
     fn do_transport(&mut self, guest: GuestId, waiting: Waiting, clock: &HostClock) {
-        let (unread, _) = reply_channel();
-        let to = (!waiting.answered).then_some(&unread);
-        self.guest_transport(guest, waiting.message, clock.age_ms(waiting.sent), to);
+        let (to, mut answer) = reply_channel();
+        let own = waiting.answered && !waiting.stops_left;
+        let sender = self.sender(guest, &waiting.message);
+        let age = clock.age_ms(waiting.sent);
+        self.guest_transport(guest, waiting.message, age, (!own).then_some(&to));
+        if waiting.answered
+            && waiting.stops_left
+            && let Some((_, id, theirs)) = sender
+            && let Ok(ServerMessage::Result { outcome, .. }) = answer.try_recv()
+        {
+            let outcome = answer_in_part(outcome);
+            reply(&theirs, ServerMessage::Result { id, outcome });
+        }
     }
 
     /// Carries out a transport action if the guest may give it; `to`: where the answer goes in
@@ -407,7 +449,7 @@ impl Control {
 
     /// Carries out the stops of a guest's batch that was refused for the starts in it, as too late.
     fn stop_what_is_late(&mut self, guest: GuestId, doc: DocId, refused: &TransportAction) {
-        let Some(action) = stops_of_late(refused) else {
+        let Some(action) = stops_of_batch(refused) else {
             return;
         };
         let name = self.eng.guests.seat(guest).map(|s| s.name.clone());
@@ -441,7 +483,7 @@ impl Control {
     pub(in super::super) fn may_stop_the_show(
         &self,
         guest: GuestId,
-        stop: super::ShowStop,
+        stop: ShowStop,
     ) -> Option<DocId> {
         let seat = self.eng.guests.seats.iter().find(|s| s.id == guest)?;
         let message = ClientMessage::Transport {
@@ -539,25 +581,34 @@ impl Control {
     fn ordered_transport(&mut self, guest: GuestId, clock: &HostClock) {
         let next = (self.eng.guests.seat(guest)).and_then(|s| {
             let called_off = s.called_off;
-            Some((s.doc, called_off, s.effects.pop_front()?))
+            let all_stopped = s.all_stopped;
+            Some((s.doc, called_off, all_stopped, s.effects.pop_front()?))
         });
-        let Some((doc, called_off, waiting)) = next else {
+        let Some((doc, called_off, all_stopped, mut waiting)) = next else {
             return;
         };
         let Some(engine) = (self.docs.iter().find(|d| d.id == doc)).map(|d| d.model.engine())
         else {
             return;
         };
-        let ClientMessage::Transport { action, .. } = &waiting.message else {
-            return;
+        let starts = matches!(&waiting.message, ClientMessage::Transport { action, .. }
+            if may_start(action));
+        let off = if waiting.seq < all_stopped {
+            starts || waiting.stops_left
+        } else {
+            waiting.seq < called_off && starts && !waiting.keep_stops()
         };
-        if waiting.seq < called_off && may_start(action) {
+        if off {
             if let Some(mut cx) = self.cx_of(doc) {
                 cx.tell_called_off();
             }
             return self.call_off(guest, &waiting);
         }
-        if let TransportAction::Batch { actions } = action {
+        if let ClientMessage::Transport {
+            action: TransportAction::Batch { actions },
+            ..
+        } = &waiting.message
+        {
             // Each looks at every cue that runs, those before it among them.
             let runs = engine.runs().saturating_add(actions.len());
             if actions.len().saturating_mul(1 + runs / 100) > MAX_START_WORK {
@@ -673,6 +724,7 @@ impl Control {
                         message: sent,
                         sent: sent_at,
                         answered: true,
+                        stops_left: false,
                         wakes: 0,
                     };
                     return self.check_files(guest, waiting, (folder, new_files), now);

@@ -1674,6 +1674,96 @@ fn the_stops_of_a_late_batch_are_carried_out_and_its_starts_are_not() {
     assert!(r.sounds_on(1) && !r.active(3));
 }
 
+/// A stop calls off what a waiting batch starts. What the batch stops and pauses is done in its place,
+/// once: what the guest starts again after it plays on.
+#[test]
+fn the_stops_of_a_batch_called_off_are_carried_out_in_their_place() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut g = r.join(1, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let batch = |actions| transport(TransportAction::Batch { actions });
+    let pause = |n| TransportAction::Pause { cue: id(n) };
+    let resume = |n| TransportAction::Resume { cue: id(n) };
+    let stop = |n| TransportAction::HardStop { cue: id(n) };
+    let state = |r: &Rig, n| r.s.control().engine().state(id(n));
+    let turns = |r: &mut Rig| {
+        for _ in 0..5 {
+            r.wait(20);
+            r.s.tick();
+        }
+    };
+    for n in [1, 2, 3] {
+        start(&mut r.s, n);
+    }
+    assert_eq!(r.transport(&mut g, pause(2)), Ok(()));
+    let now = Some(r.door.clock().now_ms());
+    // Edits hold the batch up, so the stop goes ahead of it.
+    let behind_edits = |g: &mut Guest| {
+        for name in ["a", "b"] {
+            assert!(g.send(|id| edit(id, rename(1, name)), now));
+        }
+    };
+    behind_edits(&mut g);
+    assert!(g.send(batch(vec![pause(1), stop(3), resume(2)]), now));
+    let asked = RequestId(g.next);
+    assert!(g.send(transport(start_cue(3)), now));
+    assert!(g.send(transport(stop(2)), now));
+    turns(&mut r);
+    assert_eq!(state(&r, 1), CueState::Paused, "its pause was lost");
+    assert!(!r.active(2), "the resume that was called off was made");
+    assert!(r.sounds_on(3), "started again after the batch");
+    let Some(Outcome::Error(told)) = g.answer_to(asked) else {
+        panic!("told that all of it was done, or nothing");
+    };
+    assert_eq!(told.code, ErrorCode::CommandRefused);
+    assert!(told.message.contains("only its stops"), "{told:?}");
+
+    // Ahead of a GO that is made before the stop, no edit being in the way.
+    let list = list_id();
+    let go = TransportAction::Go {
+        list,
+        audition: false,
+    };
+    let to = TransportAction::SetPlayhead {
+        list,
+        cue: Some(id(4)),
+    };
+    let now = Some(r.door.clock().now_ms());
+    assert!(g.send(transport(to), now));
+    assert!(g.send(batch(vec![stop(3), resume(1)]), now));
+    assert!(g.send(transport(go), now) && g.send(transport(stop(1)), now));
+    r.s.tick();
+    r.s.tick();
+    assert!(!r.active(1) && !r.sounds_on(3) && r.sounds_on(4));
+    let off = Err(ErrorCode::CommandRefused);
+    assert_eq!(g.results(), [Ok(()), off, Ok(()), Ok(())]);
+
+    // Pause All leaves a cue there to be stopped; after a stop of everything nothing is left.
+    let now = Some(r.door.clock().now_ms());
+    behind_edits(&mut g);
+    assert!(g.send(
+        batch(vec![
+            stop(4),
+            TransportAction::Preview {
+                cue: id(2),
+                audition: false
+            }
+        ]),
+        now
+    ));
+    assert!(g.send(transport(TransportAction::PauseAll), now));
+    turns(&mut r);
+    assert!(!r.active(4) && !r.active(2));
+    let now = Some(r.door.clock().now_ms());
+    behind_edits(&mut g);
+    assert!(g.send(batch(vec![pause(1), start_cue(2)]), now));
+    assert!(g.send(transport(TransportAction::Panic), now));
+    r.s.tick();
+    start(&mut r.s, 1);
+    turns(&mut r);
+    assert!(r.sounds_on(1) && !r.active(2));
+}
+
 /// A stop of one cue leaves the guest's GO for another alone: the GO is made first, as it was
 /// sent. Only behind an edit is it called off, as nobody knows what it will start.
 #[test]

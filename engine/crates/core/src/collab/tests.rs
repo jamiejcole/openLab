@@ -177,7 +177,7 @@ fn each_right_allows_its_own_and_nothing_else() {
         ],
     });
     let left = |message: &ClientMessage| match message {
-        ClientMessage::Transport { action, .. } => stops_of_late(action),
+        ClientMessage::Transport { action, .. } => stops_of_batch(action),
         _ => None,
     };
     let stops = TransportAction::Batch {

@@ -6,7 +6,8 @@
 //!
 //! Messages go in the order they were asked for, but for stops: those go ahead of everything
 //! that waits here, between the parts of a long message if need be, and call off the starts
-//! asked for before them, by the rule the show computer has too (`control::guests::stops`).
+//! asked for before them, by the rule the show computer has too (`control::guests::stops`). Of a
+//! batch called off so its stops and pauses are left, in its place.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -14,11 +15,11 @@ use openlab_core::protocol::{
     ClientMessage, ErrorBody, ErrorCode, Outcome, Request, RequestId, ServerMessage,
     TransportAction, encode_client,
 };
-use openlab_core::{CueIndex, GuestClass, GuestRefusal, Workspace, message_class};
+use openlab_core::{CueIndex, GuestClass, GuestRefusal, Workspace, message_class, stops_of_batch};
 use tokio::time::Instant;
 
 use super::wire::{Cut, End, FromGuest, PART_BYTES, Stream};
-use crate::control::guests::stops::{Before, Stopped, before_stop, may_start};
+use crate::control::guests::stops::{Before, Stopped, answer_in_part, before_stop, may_start};
 use crate::control::guests::{Lane, ShowStop};
 use crate::control::{ReplyTx, reply};
 
@@ -68,9 +69,32 @@ struct Waiting {
     message: Cut,
     length: usize,
     asked: Vec<Asked>,
+    /// The starts of this batch were called off: these are its stops and pauses.
+    stops_left: bool,
 }
 
 impl Waiting {
+    /// Calls off the starts of a batch and leaves its stops and pauses, to be sent from the
+    /// beginning. `false`: it has none.
+    fn keep_stops(&mut self) -> bool {
+        let Some(action) = self.action.as_ref().and_then(stops_of_batch) else {
+            return false;
+        };
+        let message = ClientMessage::Transport {
+            id: RequestId(self.ticket),
+            action: action.clone(),
+        };
+        let Ok(text) = encode_client(&message) else {
+            return false;
+        };
+        self.lane = Lane::of(&message);
+        self.action = Some(action);
+        self.length = text.len();
+        self.message = Cut::new(text);
+        self.stops_left = true;
+        true
+    }
+
     fn refuse(&self, code: ErrorCode, why: &str) {
         for asked in &self.asked {
             asked.refuse(code, why);
@@ -122,6 +146,8 @@ pub(super) struct Outbox {
 struct Sent {
     lane: Lane,
     asked: Vec<Asked>,
+    /// It was what is left of a batch whose starts were called off.
+    stops_left: bool,
     /// The first parts of its answer that came.
     partials: u32,
 }
@@ -261,15 +287,19 @@ impl Outbox {
             length: text.len(),
             message: Cut::new(text),
             asked,
+            stops_left: false,
         })
     }
 
     /// A stop of the whole show goes ahead of everything, calls off every start that was not
     /// sent, and is refused for no limit.
     fn ask_show_stop(&mut self, stop: ShowStop, waiting: Waiting) {
-        call_off(&mut self.stops, Waiting::starts);
-        call_off(&mut self.ordered, Waiting::starts);
-        self.take_back_if(Waiting::starts);
+        // What is only paused can still be stopped. After any other nothing is left to stop.
+        let keep = stop == ShowStop::PauseAll;
+        let off = |w: &Waiting| w.starts() || (w.stops_left && !keep);
+        call_off(&mut self.stops, off, keep);
+        call_off(&mut self.ordered, off, keep);
+        self.take_back_if(off, keep);
         let same = |w: &&mut Waiting| w.show_stop() == Some(stop);
         if self.stops.iter_mut().filter(same).count() < stop.most() {
             let others = self.stops.iter().take_while(|w| w.show_stop().is_some());
@@ -288,7 +318,7 @@ impl Outbox {
     }
 
     /// Makes the GOs asked for before `stop` go first if no edit is ahead of them, and calls off
-    /// the other starts it may be meant for.
+    /// the other starts it may be meant for, but for what a batch of them stops or pauses.
     fn starts_before(&mut self, stop: &Waiting, index: &CueIndex) {
         let Some(action) = &stop.action else {
             return;
@@ -296,9 +326,9 @@ impl Outbox {
         let stopped = Stopped::by(action, index);
         let is = |w: &Waiting, what| w.before(&stopped) == Some(what);
         let meant = |w: &Waiting| is(w, Before::Meant);
-        call_off(&mut self.stops, meant);
-        call_off(&mut self.ordered, meant);
-        self.take_back_if(|w| meant(w) || is(w, Before::Unnamed));
+        call_off(&mut self.stops, meant, true);
+        call_off(&mut self.ordered, meant, true);
+        self.take_back_if(|w| meant(w) || is(w, Before::Unnamed), true);
         if self.begun.as_ref().is_none_or(|w| w.action.is_some()) {
             let no_edit = self.ordered.iter().take_while(|w| w.action.is_some());
             let free = no_edit.collect::<Vec<_>>();
@@ -306,14 +336,19 @@ impl Outbox {
             let first = self.ordered.drain(..last.map_or(0, |last| last + 1));
             self.stops.extend(first);
         }
-        call_off(&mut self.ordered, |w| is(w, Before::Unnamed));
+        call_off(&mut self.ordered, |w| is(w, Before::Unnamed), true);
     }
 
-    /// Calls off the message whose parts are being sent, if `which` says so.
-    fn take_back_if(&mut self, which: impl Fn(&Waiting) -> bool) {
-        if let Some(waiting) = self.begun.take_if(|w| which(w)) {
-            waiting.call_off();
+    /// Calls off the message whose parts are being sent, if `which` says so. `keep`: what stops or
+    /// pauses in a batch is the next to be sent.
+    fn take_back_if(&mut self, which: impl Fn(&Waiting) -> bool, keep: bool) {
+        if let Some(mut waiting) = self.begun.take_if(|w| which(w)) {
             self.take_back = true;
+            if keep && waiting.keep_stops() {
+                self.ordered.push_front(waiting);
+            } else {
+                waiting.call_off();
+            }
         }
     }
 
@@ -350,6 +385,7 @@ impl Outbox {
             let sent = Sent {
                 lane: whole.lane,
                 asked: whole.asked,
+                stops_left: whole.stops_left,
                 partials: 0,
             };
             self.sent.insert(whole.ticket, sent);
@@ -387,7 +423,10 @@ impl Outbox {
         };
         for asked in &sent.asked {
             if length <= sent.longest_answer() {
-                asked.answer(outcome.clone());
+                asked.answer(match sent.stops_left {
+                    true => answer_in_part(outcome.clone()),
+                    false => outcome.clone(),
+                });
             } else {
                 let why = "the show computer's answer cannot be read";
                 asked.refuse(ErrorCode::OutcomeUnknown, why);
@@ -434,10 +473,10 @@ impl Outbox {
 /// Why what is asked of a show whose link is down is refused.
 pub(super) const NOT_SENT: &str = "the show computer cannot be reached: this was not sent";
 
-/// Answers and takes out what `which` says.
-fn call_off(queue: &mut VecDeque<Waiting>, which: impl Fn(&Waiting) -> bool) {
-    queue.retain(|w| {
-        let off = which(w);
+/// Answers and takes out what `which` says. `keep`: what stops or pauses in a batch stays.
+fn call_off(queue: &mut VecDeque<Waiting>, which: impl Fn(&Waiting) -> bool, keep: bool) {
+    queue.retain_mut(|w| {
+        let off = which(w) && !(keep && w.keep_stops());
         if off {
             w.call_off();
         }

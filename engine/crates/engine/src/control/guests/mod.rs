@@ -209,8 +209,10 @@ struct Seat {
     stops: VecDeque<Waiting>,
     effects: VecDeque<Waiting>,
     reads: VecDeque<Waiting>,
-    /// Starts sent before this are called off: it stopped the whole show then.
+    /// Starts sent before this are called off: it stopped or paused the whole show then.
     called_off: u64,
+    /// The whole show was stopped, not only paused: nothing sent before this has a cue left to stop.
+    all_stopped: u64,
     checking: Option<Checking>,
     listing: Option<Listing>,
     /// Which colour stands for it on every computer.
@@ -232,6 +234,12 @@ impl Seat {
             ClientMessage::Request { .. } => &mut self.reads,
             _ => &mut self.effects,
         }
+    }
+
+    /// The whole show was stopped after what was sent before `seq`.
+    fn stopped_before(&mut self, seq: u64) {
+        self.called_off = self.called_off.max(seq);
+        self.all_stopped = self.all_stopped.max(seq);
     }
 
     /// Puts `waiting` among the others in the place it was sent at.
@@ -343,7 +351,7 @@ impl Guests {
             if stopped.iter().any(|(doc, _)| *doc == seat.doc)
                 && let Some(last) = seat.effects.back()
             {
-                seat.called_off = seat.called_off.max(last.seq.saturating_add(1));
+                seat.stopped_before(last.seq.saturating_add(1));
             }
         }
     }
@@ -368,6 +376,7 @@ impl Guests {
                     message: *message,
                     sent,
                     answered,
+                    stops_left: false,
                     wakes: 0,
                 };
                 let lane = Lane::of(&waiting.message);
@@ -735,6 +744,7 @@ impl Control {
             effects: VecDeque::new(),
             reads: VecDeque::new(),
             called_off: 0,
+            all_stopped: 0,
             checking: None,
             listing: None,
             colour,

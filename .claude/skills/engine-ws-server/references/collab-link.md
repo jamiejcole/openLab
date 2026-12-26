@@ -65,7 +65,7 @@ Announces the shared shows and lists others' by multicast DNS (`_openlab-show._t
 - The port is core's `COLLAB_PORT`. Off by default is the caller's: core's `is_shared` says whether an open show is shared.
 - Broadcasts for guests: `WsServer::broadcasts`, handed to `GuestDoor::listener_config`.
 - Joining side: `ServerConfig::joins` (a `RelayConfig`) and `ControlConfig::joins_shows`.
-- What an app asks of a joined show is dated by its `timing` (`ShowHandle::ask`), not by when this engine read it, or a press made before this computer stood still would be new to the show computer. One past its time is refused here (`overdue`) unless it only stops something; of a `batch` the stops go on (core `stops_of_late`, which the show computer goes by too for one that is `too_late`).
+- What an app asks of a joined show is dated by its `timing` (`ShowHandle::ask`), not by when this engine read it, or a press made before this computer stood still would be new to the show computer. One past its time is refused here (`overdue`) unless it only stops something; of a `batch` the stops go on (core `stops_of_batch`, which the show computer goes by too for one that is `too_late`).
 - `stop` waits up to `STOP_WAIT` (2 s). `Control::shutdown` runs it beside the final recovery writes, so it is not added to `EXIT_DEADLINE`: that would pass the 25 s after which the app kills the engine.
 - The control loop's side (`control/guests/link.rs`: `People`, `HostLink`, `GuestDoor::listener_config`): skill `engine-control`, "Guests".
 
@@ -82,6 +82,7 @@ Announces the shared shows and lists others' by multicast DNS (`_openlab-show._t
 - What the others have selected (`selections`) is kept beside the copy, sent again with each snapshot and taken away as the link drops; what is selected here goes one at a time in a lane of its own.
 - The copy numbers revisions and seqs itself, on and on; a gap, or a change that is not sound, asks for one new snapshot. A new `RuntimeChange` or field of `Snapshot` goes into `Copy`.
 - **Order of what is asked** (`outbox.rs`): as asked for, held back at the host's limits per kind; stops ahead of everything, by the host's own rule (`control/guests/stops.rs`), and a message half sent is taken back (`End::TakenBack`) if a stop calls it off. The joining side's socket buffer is small (64 KiB): what the system holds, no stop can overtake.
+  - Of a batch called off the stops and pauses stay in its place (`Waiting::keep_stops`), written anew under its ticket; the host's yes to them is told as `answer_in_part`.
   - Each message has a number of the link's own (a ticket) in place of its window's id.
 - **An edit is read here and written again for the show computer**, so what reading notes beside a value is lost there. Effects that could not be read whole, and an OSC argument whose number is not finite, are refused before they are sent, in the host's words (core `Command::damaged_values`); a new lenient reader, or a new `f32` (a larger JSON number reads as infinity and is written as `null`), needs the same.
 - What is asked is dated on the host's clock from its pings (`HostTime`), never ahead of it: on a slow link a GO looks older than it is and is refused, never made late.

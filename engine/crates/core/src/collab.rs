@@ -337,9 +337,9 @@ pub fn expires(action: &TransportAction, workspace: &Workspace) -> bool {
     }
 }
 
-/// What is still carried out of a `batch` that holds something a guest sent too late: its stops and
-/// pauses. `None`: it has none, or `action` is no batch.
-pub fn stops_of_late(action: &TransportAction) -> Option<TransportAction> {
+/// What is still carried out of a guest's `batch` whose starts are not, as they came too late or were
+/// called off: its stops and pauses. `None`: it has none, or `action` is no batch.
+pub fn stops_of_batch(action: &TransportAction) -> Option<TransportAction> {
     let TransportAction::Batch { actions } = action else {
         return None;
     };

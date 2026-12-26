@@ -223,6 +223,70 @@ fn a_stop_never_arrives_before_a_start_it_is_meant_for() {
     assert_eq!(r.told(), []);
 }
 
+/// A batch whose starts a stop calls off still stops and pauses what it names, once and in its place:
+/// before what was asked for after it. Whoever asked is told so once the show computer did it.
+#[test]
+fn the_stops_of_a_batch_called_off_are_still_sent() {
+    let mut r = rig();
+    let batch = |actions: &[TransportAction]| TransportAction::Batch {
+        actions: actions.to_vec(),
+    };
+    let pause = |n| TransportAction::Pause { cue: id(n) };
+    let resume = |n| TransportAction::Resume { cue: id(n) };
+    let tickets = |arrived: &[ClientMessage]| -> Vec<_> {
+        (arrived.iter())
+            .filter_map(ClientMessage::request_id)
+            .collect()
+    };
+    let yes = Outcome::Ok(Default::default());
+    r.transport(1, batch(&[pause(1), resume(2)]));
+    r.transport(2, start(1));
+    r.transport(3, stop(2));
+    assert_eq!(r.told(), [], "it is not done yet");
+    let arrived = r.arrives();
+    let actions: Vec<_> = (arrived.iter())
+        .map(|m| match m {
+            ClientMessage::Transport { action, .. } => action.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(actions, [stop(2), batch(&[pause(1)]), start(1)]);
+    for ticket in tickets(&arrived) {
+        r.outbox.answered(ticket, &yes, 10);
+    }
+    assert_eq!(r.told(), [(3, Ok(())), (1, OFF), (2, Ok(()))]);
+
+    // One half sent is taken back, and what is left of it goes instead. What the show computer
+    // refuses of it is refused so.
+    let mut many: Vec<_> = (10..=400).map(start).collect();
+    many.extend([pause(1), resume(2)]);
+    r.transport(4, batch(&many));
+    assert_eq!(r.part(), Some(None));
+    r.transport(5, go());
+    r.transport(6, stop(2));
+    let arrived = r.arrives();
+    let kept = ClientMessage::Transport {
+        id: tickets(&arrived)[0],
+        action: batch(&[pause(1)]),
+    };
+    assert_eq!((arrived.len(), &arrived[0]), (3, &kept));
+    let refusal = ErrorBody::new(ErrorCode::NeedsControl, "no");
+    let refused = Outcome::Error(refusal);
+    r.outbox.answered(tickets(&arrived)[0], &refused, 10);
+    assert_eq!(r.told(), [(4, Err(ErrorCode::NeedsControl))]);
+
+    // What is only paused is still stopped by one. After a stop of everything nothing is left.
+    r.transport(7, batch(&[stop(1), start(2)]));
+    r.transport(8, TransportAction::PauseAll);
+    assert_eq!(r.actions(), [TransportAction::PauseAll, batch(&[stop(1)])]);
+    r.notes(9, 1);
+    r.transport(10, batch(&[stop(1), start(2)]));
+    r.transport(11, stop(2));
+    r.transport(12, TransportAction::Panic);
+    assert_eq!(r.told(), [(10, OFF)]);
+    assert_eq!(r.actions(), [TransportAction::Panic, stop(2)]);
+}
+
 /// Panics that wait are two at most, as more do nothing, and whoever asked for one more learns
 /// what became of those.
 #[test]
