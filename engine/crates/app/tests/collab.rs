@@ -2675,15 +2675,12 @@ fn a_file_missing_on_the_host_is_named_so_and_another_can_be_chosen_here() {
             value: Some(MediaRef::new("gone.wav")),
         },
     });
+    // The cue had a problem before, having no file: the words say that this one is missing.
     pair.until("it is missing", |_, l| {
-        !l.store().problems(cue_id(77)).is_empty() && its_file(l).is_some()
+        let drawn = l.drawn_words();
+        drawn.iter().any(|(w, ..)| w == words::FILE_MISSING) && its_file(l).is_some()
     });
     let laptop = &pair.laptop;
-    let drawn = laptop.drawn_words();
-    assert!(
-        drawn.iter().any(|(w, ..)| w == words::FILE_MISSING),
-        "{drawn:?}"
-    );
     assert!(laptop.enabled(Role::Button, strings::CHOOSE));
     assert!(laptop.enabled(Role::Button, strings::CLEAR_TARGET));
 }
