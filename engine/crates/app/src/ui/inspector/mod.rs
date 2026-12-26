@@ -369,6 +369,34 @@ pub fn template_tab(ui: &mut Ui, view: &mut View<'_>, tab: Tab, template: &Templ
     }
 }
 
+/// The notes of a type's template, filling `ui`: a cue's notes, whose edits are made template edits.
+pub fn template_notes(ui: &mut Ui, view: &mut View<'_>, name: &str, template: &Template) {
+    let refs = [&template.cue];
+    let Some(chosen) = Chosen::new(&refs) else {
+        return;
+    };
+    view.win.inspector.template = Some(template.clone());
+    let size = ui.available_size();
+    let ink = view.look.label;
+    let draw = Draw::notes(Size::Regular.font(), ink);
+    words::field(
+        ui,
+        view,
+        chosen,
+        name,
+        Of::Notes,
+        &draw,
+        |ui, edit, id, _| {
+            let edit = edit
+                .frame(Frame::NONE)
+                .font(ctl::font(Size::Regular))
+                .margin(egui::Vec2::ZERO);
+            notes_keys(ui, id, edit, |ui, edit| ui.add_sized(size, edit))
+        },
+    );
+    view.win.inspector.template = None;
+}
+
 /// The edit typed text makes to one cue, as [`cues::Field::command`].
 type Commit = Box<dyn Fn(&Store, &Cue, Typed<'_>) -> Result<Option<Command>, &'static str>>;
 

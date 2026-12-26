@@ -12,7 +12,6 @@ use openlab_core::{Command, ContinueMode, Cue, CueColor, CueKind, CueProperty};
 use super::{Form, set, tick_of};
 use crate::cues;
 use crate::strings::{self, settings as words};
-use crate::styled::Words;
 use crate::times;
 use crate::ui::actions;
 use crate::ui::controls::{self, Button, Size, Tab};
@@ -175,13 +174,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             })
             .inner;
         send(view, chosen, edits);
-    } else if let Some((mut cue, stored)) = template_of(view, chosen) {
-        cue.id = template_id(chosen);
-        let template = inspector::Template {
-            kind: chosen,
-            cue,
-            stored,
-        };
+    } else if let Some(template) = as_shown(view, chosen) {
         let room = Rect::from_min_max(
             pos2(page.left(), page.top() + form.y),
             pos2(page.right(), ui.clip_rect().bottom()),
@@ -225,6 +218,13 @@ fn template_of(view: &View<'_>, kind: &str) -> Option<(Cue, bool)> {
     cue.triggers.hotkey = None;
     cue.triggers.hotkey_enabled = false;
     Some((cue, false))
+}
+
+/// The type's template as the inspector's own parts show it.
+fn as_shown(view: &View<'_>, kind: &'static str) -> Option<inspector::Template> {
+    let (mut cue, stored) = template_of(view, kind)?;
+    cue.id = template_id(kind);
+    Some(inspector::Template { kind, cue, stored })
 }
 
 /// The Basics of the type's template, as the inspector lays them out: times and Continue at the
@@ -382,14 +382,7 @@ fn editor(
         pos2(form_pos(form, MIDDLE_X, 0.0).x, notes_top),
         pos2(form_pos(form, middle_right, 0.0).x, notes_bottom),
     );
-    if let Some(value) = notes_box(ui, view, notes, &template.notes) {
-        // What is not touched keeps the styles it has.
-        let notes = Words::new(&*template.notes, &template.notes_runs).retyped(&value);
-        edits.push(CueProperty::Notes {
-            value: notes.text,
-            runs: notes.runs,
-        });
-    }
+    notes_box(ui, view, notes, kind);
 
     // Colour and Flagged at the top right; the ticks at the foot of the notes.
     form.y = top;
@@ -502,26 +495,16 @@ fn colour(ui: &mut Ui, now: CueColor) -> Option<CueColor> {
     chosen
 }
 
-/// The notes in a bordered box filling `rect`: the text typed, once typing ends.
-fn notes_box(ui: &mut Ui, view: &mut View<'_>, rect: Rect, now: &str) -> Option<String> {
+/// The notes in a bordered box filling `rect`: the inspector's own field, which sends what was
+/// typed, with its styles, once typing ends.
+fn notes_box(ui: &mut Ui, view: &mut View<'_>, rect: Rect, kind: &'static str) {
+    let Some(template) = as_shown(view, kind) else {
+        return;
+    };
     super::list_border(ui, rect);
     let mut cell = super::part(ui, rect.shrink(4.0), ui.clip_rect());
     let name = words::template_field(strings::NOTES);
-    let id = cell.make_persistent_id(&name);
-    let state = &mut view.win.settings;
-    let mut text = state.draft.text(id, now);
-    let look = view.look;
-    let response = cell.add_sized(
-        rect.shrink(4.0).size(),
-        eframe::egui::TextEdit::multiline(&mut text)
-            .id(id)
-            .frame(eframe::egui::Frame::NONE)
-            .font(controls::font(Size::Regular))
-            .text_color(look.label)
-            .margin(eframe::egui::Vec2::ZERO),
-    );
-    super::named(&response, &name, &text);
-    state.draft.drawn(&response, text, now)
+    inspector::template_notes(&mut cell, view, &name, &template);
 }
 
 /// Sends the edits: to the stored template, or, the first time, the template openLab makes

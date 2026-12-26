@@ -5242,3 +5242,71 @@ fn an_open_cue_marked_only_for_a_continue_in_it_still_starts() {
     let store = s.store();
     assert!(!store.cannot_play(store.cue(cue_id(1)).unwrap()));
 }
+
+/// A letter typed at each end of a template's notes in one visit, with a bold word between them,
+/// which stays bold; undone and made again as it is typed; and a word made bold from Edit > Format.
+#[test]
+fn a_templates_notes_typed_in_at_two_places_keep_the_style_between() {
+    use strings::{format as f, menu as m};
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let notes = words::template_field(strings::NOTES);
+    let pre_wait = words::template_field(strings::PRE_WAIT);
+    let bold = |start| openlab_core::TextRun {
+        start,
+        length: 3,
+        bold: true,
+        ..Default::default()
+    };
+    typed_unanswered(&mut s, &pre_wait, "1.5");
+    s.settle();
+    s.edit(Command::SetCueTemplateProperty {
+        kind: "fade".into(),
+        property: CueProperty::Notes {
+            value: "one TWO three".into(),
+            runs: vec![bold(4)],
+        },
+    });
+    s.settle();
+    let stored = |s: &Screen| {
+        let template = &s.store().workspace().settings.cue_templates["fade"];
+        (template.notes.clone(), template.notes_runs.clone())
+    };
+    let go_to_field = |s: &mut Screen, name: &str| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        s.click_at(at.center(), NONE);
+    };
+    go_to_field(&mut s, &notes);
+    s.key(NONE, Key::Home);
+    s.type_text("A");
+    s.key(NONE, Key::End);
+    s.type_text("Z");
+    // Both letters undone in the field, and made again.
+    s.key(CTRL, Key::Z);
+    s.key(CTRL, Key::Z);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    go_to_field(&mut s, &pre_wait);
+    s.settle();
+    assert_eq!(stored(&s), ("Aone TWO threeZ".into(), vec![bold(5)]));
+
+    // The visit is one undo step of the settings window's.
+    s.key(NONE, Key::Enter);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(stored(&s), ("one TWO three".into(), vec![bold(4)]));
+
+    // The menu acts on the word selected.
+    go_to_field(&mut s, &notes);
+    s.key(NONE, Key::Home);
+    for _ in 0..3 {
+        s.key(Modifiers::SHIFT, Key::ArrowRight);
+    }
+    s.click(m::EDIT);
+    s.choose_in_menu(&[f::FORMAT, f::FONT]);
+    s.click_at(s.menu_row(f::BOLD).row.center(), NONE);
+    s.settle();
+    go_to_field(&mut s, &pre_wait);
+    s.settle();
+    assert_eq!(stored(&s), ("one TWO three".into(), vec![bold(0), bold(4)]));
+}
