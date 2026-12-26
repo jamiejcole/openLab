@@ -438,6 +438,8 @@ impl Engine {
             timecode_output_disabled: self.timecode_disabled(),
             midi_overrides: self.midi.overrides,
             timecode_input_disabled: self.timecode_input_disabled,
+            network_external_input_disabled: self.network_external_input_disabled,
+            network_local_input_disabled: self.network_local_input_disabled,
         }
     }
 
@@ -518,6 +520,8 @@ impl Engine {
             timecode_output_disabled: self.timecode_disabled(),
             midi_overrides: self.midi.overrides,
             timecode_input_disabled: self.timecode_input_disabled,
+            network_external_input_disabled: self.network_external_input_disabled,
+            network_local_input_disabled: self.network_local_input_disabled,
             device,
             outputs: self.output_statuses(),
             cpu_seconds: (self.config.cpu_probe)(),

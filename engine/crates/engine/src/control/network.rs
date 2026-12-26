@@ -46,6 +46,47 @@ fn message_text(message: &NetworkMessage) -> String {
     }
 }
 
+impl super::Control {
+    /// The network input overrides, for every doc: OSC from other devices, and from this computer.
+    pub(super) fn set_network_input_disabled(&mut self, external: bool, local: bool) {
+        let eng = &mut self.eng;
+        let mut said = Vec::new();
+        for (off, now, whose) in [
+            (
+                external,
+                &mut eng.network_external_input_disabled,
+                "other devices",
+            ),
+            (
+                local,
+                &mut eng.network_local_input_disabled,
+                "this computer",
+            ),
+        ] {
+            if *now == off {
+                continue;
+            }
+            *now = off;
+            let text = if off {
+                format!("network input from {whose} disabled: OSC from there is held back")
+            } else {
+                format!("network input from {whose} enabled")
+            };
+            said.push(text);
+        }
+        if said.is_empty() {
+            return;
+        }
+        for text in said {
+            self.eng.log_override(text);
+        }
+        // Every workspace's list says it while it is so.
+        for doc in &mut self.docs {
+            doc.warnings_dirty = true;
+        }
+    }
+}
+
 impl Engine {
     /// PB-10, for every doc.
     pub(super) fn set_network_disabled(&mut self, disabled: bool) {

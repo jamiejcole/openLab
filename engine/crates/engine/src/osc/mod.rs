@@ -10,6 +10,7 @@ mod dedupe;
 mod dispatch;
 #[doc(hidden)]
 pub mod fuzz;
+mod input_off;
 mod pattern;
 mod session;
 mod text;
@@ -34,9 +35,10 @@ pub use dispatch::{
     MAX_KEYS_BYTES, MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, MAX_VALUES, Named,
     OscInput, OscShow, OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES,
     STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Setting, Target, Verb, WORDS,
-    find_doc, is_allowed, is_heavy_query, override_message, parse_address, reply_message, resolve,
-    upper,
+    find_doc, heard_with_input_off, is_allowed, is_heavy_query, override_message, parse_address,
+    reply_message, resolve, upper,
 };
+pub use input_off::{INPUT_OFF, WARN_EVERY, WARNED_SENDERS};
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,
     has_pattern_chars,
@@ -96,6 +98,8 @@ pub struct OscStats {
     pub queries_refused: u64,
     /// Inputs not produced because one call already had [`MAX_INPUTS_PER_CALL`].
     pub inputs_capped: u64,
+    /// Messages held back while the network input they came by was off.
+    pub held_back: u64,
 }
 
 /// IP and UDP headers, counted against the reply budget.
@@ -279,6 +283,10 @@ pub struct Osc {
     log_received: bool,
     /// The Override Controls switches that are off ([`OverrideSwitch::bit`]).
     overrides_off: u16,
+    /// The input switch the messages being handled come under; `None`: none.
+    input: Option<OverrideSwitch>,
+    /// Who was told of in the log for sending while input was off.
+    held_back: input_off::Warned,
     /// Per doc, the capture wait that already took its message: the copy says a wait is on
     /// until the engine's answer comes back, and a second message must not fill it again.
     captured: HashMap<DocId, u64>,
@@ -341,6 +349,8 @@ impl Osc {
             call_match_budget: MATCH_BUDGET,
             log_received: false,
             overrides_off: 0,
+            input: None,
+            held_back: input_off::Warned::default(),
             captured: HashMap::new(),
             heavy: HeavyQueries::Answered,
             queries: VecDeque::new(),
@@ -1034,13 +1044,26 @@ impl Osc {
         now: Duration,
         arrived: Duration,
         message: &OscMessage,
-        docs: &[DocShow<'_>],
+        all: &[DocShow<'_>],
         out: &mut Outcome,
     ) {
         self.stats.messages += 1;
+        let parsed = parse_address(&message.addr);
+        let heard;
+        let (docs, held) = match self.heard_by(parsed.as_ref(), all) {
+            None => (all, false),
+            Some(some) => {
+                heard = some;
+                (&heard[..], heard.is_empty())
+            }
+        };
         if self.log_received {
             if out.received.len() < MAX_RECEIVED_LISTED_PER_CALL {
-                out.received.push(log_text(message));
+                let mut text = log_text(message);
+                if held {
+                    text.push_str(input_off::LOG_MARK);
+                }
+                out.received.push(text);
             } else {
                 out.received_more += 1;
             }
@@ -1052,10 +1075,13 @@ impl Osc {
             self.stats.duplicates_dropped += 1;
             return;
         }
-        let Some(parsed) = parse_address(&message.addr) else {
+        let Some(parsed) = parsed else {
             self.stats.bad_address += 1;
             return;
         };
+        if held {
+            return self.hold_back(peer, now, &message.addr, &parsed.path, all, out);
+        }
         // Application-level questions need no passcode, and are answered once.
         if let Some(reply) = dispatch::app_reply(docs, &self.info, &parsed.address) {
             let ask = self.app_asked(peer, now, &message.addr, &parsed.path, docs);
@@ -1192,8 +1218,10 @@ impl Osc {
             return counted;
         }
         // Capture takes the next message whatever the peer's rights (a device that cannot send
-        // `/connect` is what it is for), and only fills the field: it does nothing else here.
-        if let Some(capture) = show.osc_capture()
+        // `/connect` is what it is for), and only fills the field: it does nothing else here. What is
+        // heard with input off is there to act.
+        if !self.is_input_off()
+            && let Some(capture) = show.osc_capture()
             && self.captured.get(&doc) != Some(&capture)
         {
             self.captured.insert(doc, capture);

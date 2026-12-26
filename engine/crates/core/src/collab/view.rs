@@ -373,6 +373,9 @@ fn guest_status(mut status: SystemStatus) -> SystemStatus {
         timecode_output_disabled: _,
         // Told: why incoming timecode starts nothing in the show it sees.
         timecode_input_disabled: _,
+        // Told: why remotes start nothing in it.
+        network_external_input_disabled: _,
+        network_local_input_disabled: _,
         midi_overrides: _,
     } = &status;
     let DeviceStatus {

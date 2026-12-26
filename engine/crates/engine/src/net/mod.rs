@@ -14,6 +14,7 @@ mod liveness;
 mod order;
 mod osc;
 mod osc_mirror;
+mod own_addresses;
 mod refusals;
 mod relaunch;
 mod stopping;
@@ -28,6 +29,7 @@ pub use osc::{
     Members, OscConfig, OscListenerStats, OscPorts, OscServer, OscState, TAP_QUEUE, WorkspacePorts,
 };
 pub(crate) use osc_mirror::access_in_force;
+pub use own_addresses::OwnAddresses;
 pub use relaunch::{AppProcess, ProcessNameFn, Relaunch, RelaunchFn};
 pub use stopping::Stopping;
 pub use token::{constant_time_eq, generate_token};

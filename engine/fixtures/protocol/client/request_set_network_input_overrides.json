@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 117,
+  "request": {
+    "type": "set_network_input_overrides",
+    "external_disabled": true,
+    "local_disabled": false
+  }
+}

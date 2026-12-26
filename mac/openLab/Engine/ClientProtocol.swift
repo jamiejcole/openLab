@@ -375,6 +375,10 @@ enum Request: Hashable, Sendable, Codable {
     /// The timecode input override: while `disabled`, incoming LTC and MTC start, pause and stop nothing.
     /// Engine-wide, in memory only; no other request changes it.
     case setTimecodeInputOverride(disabled: Bool)
+    /// The network input overrides: while one is `disabled`, OSC and plain text from other devices
+    /// (`external`) or from the engine's own computer (`local`) act on nothing but a stop of everything and
+    /// the overrides. Engine-wide, in memory only; no other request changes them.
+    case setNetworkInputOverrides(externalDisabled: Bool, localDisabled: Bool)
     /// TRG-02: the MIDI input and output devices this machine has. App-scope.
     case listMidiDevices
     /// CT-02: the audio input devices this machine has and the microphone access. App-scope.
@@ -585,6 +589,10 @@ enum Request: Hashable, Sendable, Codable {
             return ("set_output_overrides", f)
         case .setTimecodeInputOverride(let disabled):
             return ("set_timecode_input_override", [("disabled", disabled)])
+        case .setNetworkInputOverrides(let external, let local):
+            return (
+                "set_network_input_overrides", [("external_disabled", external), ("local_disabled", local)]
+            )
         case .listMidiDevices: return ("list_midi_devices", [])
         case .listInputDevices: return ("list_input_devices", [])
         case .setMidiCapture(let on): return ("set_midi_capture", [("on", on)])
@@ -760,6 +768,10 @@ enum Request: Hashable, Sendable, Codable {
                 midi: try c.decodeIfPresent(MidiOverrides.self, forKey: "midi") ?? MidiOverrides())
         case "set_timecode_input_override":
             self = .setTimecodeInputOverride(disabled: try c.decode(Bool.self, forKey: "disabled"))
+        case "set_network_input_overrides":
+            self = .setNetworkInputOverrides(
+                externalDisabled: try c.decode(Bool.self, forKey: "external_disabled"),
+                localDisabled: try c.decode(Bool.self, forKey: "local_disabled"))
         case "list_midi_devices": self = .listMidiDevices
         case "list_input_devices": self = .listInputDevices
         case "set_midi_capture": self = .setMidiCapture(on: try c.decode(Bool.self, forKey: "on"))
