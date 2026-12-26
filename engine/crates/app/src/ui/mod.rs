@@ -151,6 +151,7 @@ pub struct App {
     pub client: Client,
     prefs: Prefs,
     picker: Picker,
+    reveal_file: Box<dyn FnMut(String)>,
     wake: Waker,
     windows: Vec<Window>,
     pending: Vec<(Call, AppThen)>,
@@ -191,6 +192,7 @@ pub struct App {
     /// then: the system's clipboard is not read every frame to know whether it holds cues.
     copied: bool,
     started: Instant,
+    clock: Clock,
     /// The launcher is shown beside the open workspaces (Window > Launcher Window).
     launcher_open: bool,
     /// The launcher's tab, and what is selected in its lists.
@@ -241,8 +243,12 @@ pub struct App {
     modifiers: egui::Modifiers,
 }
 
+/// The computer's steady clock in milliseconds ([`openlab_adapters::steady_ms`]; tests give another).
+pub type Clock = Box<dyn Fn() -> Option<u64>>;
+
 /// What [`App::new`] is given.
 pub struct Setup {
+    pub clock: Clock,
     pub client: Client,
     pub prefs: Prefs,
     pub picker: Picker,
@@ -253,13 +259,17 @@ pub struct Setup {
 }
 
 impl App {
-    pub fn new(setup: Setup) -> Self {
+    pub fn new(mut setup: Setup) -> Self {
+        if (setup.clock)().is_some() {
+            setup.client.times_are_steady();
+        }
         let launcher_first = setup.open.is_empty();
         let recent_check = RecentCheck::new(Arc::clone(&setup.wake));
         Self {
             client: setup.client,
             prefs: setup.prefs,
             picker: setup.picker,
+            reveal_file: Box::new(inspector::basics::reveal_file),
             wake: setup.wake,
             windows: Vec::new(),
             pending: Vec::new(),
@@ -284,6 +294,7 @@ impl App {
             held: keys::Held::default(),
             copied: false,
             started: Instant::now(),
+            clock: setup.clock,
             launcher_open: false,
             launcher_chosen: launcher::Chosen::default(),
             templates: templates::State::default(),
@@ -352,7 +363,10 @@ impl App {
     }
 
     fn now(&self) -> f64 {
-        self.started.elapsed().as_secs_f64()
+        match (self.clock)() {
+            Some(ms) => ms as f64 / 1000.0,
+            None => self.started.elapsed().as_secs_f64(),
+        }
     }
 
     fn then(&mut self, call: Call, then: impl FnOnce(&mut Self, Answer) + 'static) {
@@ -631,6 +645,11 @@ impl App {
             self.launcher_listed = now;
         }
         listed
+    }
+
+    /// What showing a cue's file in the file browser does (a test notes it and opens nothing).
+    pub fn set_reveal_file(&mut self, reveal: Box<dyn FnMut(String)>) {
+        self.reveal_file = reveal;
     }
 
     /// How the launcher looks at a recent workspace's file (a disk that does not answer, in a

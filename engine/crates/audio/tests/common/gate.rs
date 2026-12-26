@@ -2,9 +2,11 @@
 #![allow(clippy::panic, clippy::print_stdout, dead_code)]
 
 //! How every wall-clock gate is judged and printed (the engine's `perf.rs` and `soak.rs`, and
-//! `cpu_budget.rs`). A gate times a fixed number of samples, whatever the first ones say, and prints
-//! its best, median and worst, the limit, what the requirement asks if the limit is tighter than that,
-//! and how much of the limit is left by the sample it goes by. All gates are printed before any fails.
+//! `cpu_budget.rs`). It prints its best, median and worst sample, the limit, what the requirement asks
+//! if the limit is tighter than that, and how much of the limit is left by the sample it goes by.
+//! While the best is over the limit, a gate can take more samples ([`Gates::sample_again`]; a ratio
+//! or several gates measured together: [`Gates::again_while`]). All gates are printed before any
+//! fails.
 
 use std::time::Duration;
 
@@ -86,6 +88,16 @@ impl Gate {
         self
     }
 
+    /// Whether more samples could bring these under the limit: over it, by the best.
+    pub fn over(&self, samples: &[f64]) -> bool {
+        !self.worst && !self.line("", samples).1
+    }
+
+    /// [`Self::over`] for a [`Gate::time`].
+    pub fn over_time(&self, samples: &[Duration]) -> bool {
+        self.over(&seconds(samples))
+    }
+
     /// The line printed for `samples`, and whether they pass.
     pub fn line(&self, what: &str, samples: &[f64]) -> (String, bool) {
         let mut sorted = samples.to_vec();
@@ -139,13 +151,90 @@ fn summary(sorted: &[f64]) -> [f64; 3] {
     ]
 }
 
+/// Most samples taken again for one gate, and the wait before each: some seconds in all, as what else a
+/// machine does comes in bursts.
+const AGAIN: usize = 12;
+const PAUSE: Duration = Duration::from_millis(500);
+/// Most of them in a whole run, however many of its gates are over: some minutes.
+const AGAIN_IN_ALL: usize = 100;
+/// Most time they may take in a whole run, the last one begun under it: one sample can be seconds.
+const AGAIN_TIME: Duration = Duration::from_secs(360);
+
 /// The gates judged so far.
-#[derive(Default)]
 pub struct Gates {
     failed: Vec<String>,
+    /// What is left of [`AGAIN_IN_ALL`].
+    spare: usize,
+    /// What has gone of [`AGAIN_TIME`].
+    spent: Duration,
+    pause: Duration,
+}
+
+impl Default for Gates {
+    fn default() -> Self {
+        Self::new(AGAIN_IN_ALL, PAUSE)
+    }
 }
 
 impl Gates {
+    /// With other bounds than the usual ones, for a test of this.
+    pub fn new(spare: usize, pause: Duration) -> Self {
+        Self {
+            failed: Vec::new(),
+            spare,
+            spent: Duration::ZERO,
+            pause,
+        }
+    }
+
+    /// While the best of `samples` is over the limit of `gate`, takes another with `sample`: other load
+    /// makes a sample slower, never quicker, so one under the limit shows what the code itself
+    /// takes. Code that is too slow every time stays over; code that is over only in some samples
+    /// can pass. A gate that goes by the worst sample is left as it is.
+    pub fn sample_again(
+        &mut self,
+        gate: Gate,
+        samples: &mut Vec<f64>,
+        mut sample: impl FnMut() -> f64,
+    ) {
+        let over = |samples: &Vec<f64>| gate.over(samples);
+        self.again_while(samples, over, |samples| samples.push(sample()));
+    }
+
+    /// [`Self::sample_again`] for whatever `samples` holds: `more` adds to it while `over` says that
+    /// a gate of it is over, and is to measure from the same state each time.
+    pub fn again_while<S>(
+        &mut self,
+        samples: &mut S,
+        over: impl Fn(&S) -> bool,
+        mut more: impl FnMut(&mut S),
+    ) {
+        for _ in 0..AGAIN {
+            if !over(samples) || self.spare == 0 || self.spent >= AGAIN_TIME {
+                return;
+            }
+            self.spare -= 1;
+            let began = std::time::Instant::now();
+            std::thread::sleep(self.pause);
+            more(samples);
+            self.spent += began.elapsed();
+        }
+    }
+
+    /// [`Self::again_while`] for gates of which one is a ratio: once over, all the rounds are taken
+    /// before it is judged. A burst of load on the smaller side alone makes a ratio look better than
+    /// the code is, so the first round that brings it under proves nothing; the bests of many do.
+    pub fn again_in_full<S>(
+        &mut self,
+        samples: &mut S,
+        over: impl Fn(&S) -> bool,
+        more: impl FnMut(&mut S),
+    ) {
+        if over(samples) {
+            self.again_while(samples, |_| true, more);
+        }
+    }
+
     /// Prints how `samples` stand against `gate`.
     pub fn judge(&mut self, what: &str, gate: Gate, samples: &[f64]) {
         self.note(gate.line(what, samples));
@@ -156,17 +245,9 @@ impl Gates {
         self.judge(what, gate, &seconds(samples));
     }
 
-    /// Holds the best of `samples` under `limit` times the best of `base`, as what else the machine
-    /// does can fall on either. The median and worst printed are the medians' and the worsts' likewise.
+    /// Holds the best of `samples` under `limit` times the best of `base` ([`times_line`]).
     pub fn judge_times(&mut self, what: &str, limit: f64, samples: &[Duration], base: &[Duration]) {
-        let of = |samples| {
-            let mut sorted = seconds(samples);
-            sorted.sort_by(f64::total_cmp);
-            summary(&sorted)
-        };
-        let ([a, b, c], [x, y, z]) = (of(samples), of(base));
-        let line = Gate::times(limit).line_of(what, [a / x, b / y, c / z], samples.len());
-        self.note(line);
+        self.note(times_line(what, limit, samples, base));
     }
 
     fn note(&mut self, (line, passed): (String, bool)) {
@@ -180,6 +261,23 @@ impl Gates {
     pub fn finish(self) {
         assert!(self.failed.is_empty(), "over the limit: {:#?}", self.failed);
     }
+}
+
+/// Whether [`Gates::judge_times`] would find these over.
+pub fn times_over(limit: f64, samples: &[Duration], base: &[Duration]) -> bool {
+    !times_line("", limit, samples, base).1
+}
+
+/// The best of `samples` against `limit` times the best of `base`, as what else the machine does can
+/// fall on either. The median and worst printed are the medians' and the worsts' likewise.
+fn times_line(what: &str, limit: f64, samples: &[Duration], base: &[Duration]) -> (String, bool) {
+    let of = |samples| {
+        let mut sorted = seconds(samples);
+        sorted.sort_by(f64::total_cmp);
+        summary(&sorted)
+    };
+    let ([a, b, c], [x, y, z]) = (of(samples), of(base));
+    Gate::times(limit).line_of(what, [a / x, b / y, c / z], samples.len())
 }
 
 fn seconds(samples: &[Duration]) -> Vec<f64> {

@@ -7,14 +7,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use openlab_core::{CueId, CueListId, OscAccess, OscPasscode, OscRights, WorkspaceId};
+use openlab_core::{CueId, CueListId, CueProperty, OscAccess, OscPasscode, OscRights, WorkspaceId};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use openlab_core::protocol::DocId;
 
 use super::{
-    CueField, DocShow, Osc, OscShow, Outcome, Peer, SlipDecoder, Target, decode_packet,
+    CueField, DocShow, Osc, OscShow, Outcome, Peer, Setting, SlipDecoder, Target, decode_packet,
     encode_message,
 };
 
@@ -46,6 +46,13 @@ impl OscShow for FuzzShow {
     }
     fn cue_property(&self, _id: CueId, _field: CueField) -> Option<Value> {
         Some(json!("x"))
+    }
+    fn worked_out(&self, _id: CueId, _field: CueField, to: Setting) -> Option<CueProperty> {
+        let value = match to {
+            Setting::Db(db) => db,
+            Setting::On(on) => f64::from(u8::from(on)),
+        };
+        Some(CueProperty::PreWait { value })
     }
     fn top_level_list(&self, cue: CueId) -> Option<CueListId> {
         self.cue_exists(cue)

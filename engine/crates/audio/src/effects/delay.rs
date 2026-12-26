@@ -9,8 +9,8 @@
 use super::filter::one_pole;
 use super::line::{Ring, Tap};
 use super::params::{ParamSpec, Params};
-use super::smoothing::{Channel, Lines, Rise, flush};
-use super::{BuildError, MAX_CHANNELS, filled};
+use super::smoothing::{Channel, Lines, Rise, TICK_FRAMES, flush};
+use super::{BuildError, filled};
 
 pub(super) const PARAMS: [ParamSpec; 5] = [
     ParamSpec::even("time", 1.0, 2_000.0, 350.0),
@@ -26,9 +26,9 @@ const HIGH_CUT: usize = 2;
 const PING_PONG: usize = 3;
 const MIX: usize = 4;
 
-/// How fast the read position moves while the time changes: the echoes sound up to a fifth higher
-/// or an octave lower meanwhile.
-const TAP_SPEED: f64 = 0.5;
+/// How fast the read position moves while the time changes, in eighths of a frame per frame: the
+/// echoes sound up to a fifth higher or an octave lower meanwhile.
+const TAP_SPEED: u32 = 4;
 
 pub(super) struct Delay {
     rate: f64,
@@ -81,8 +81,9 @@ impl Delay {
         self.set.aim(settings(params, self.rate));
     }
 
-    pub(super) fn snap(&mut self) {
-        self.tap.snap();
+    pub(super) fn jump(&mut self, params: &Params) {
+        self.tap = Tap::new(time_frames(params.target(TIME), self.rate), TAP_SPEED);
+        self.set = Lines::new(settings(params, self.rate));
     }
 
     pub(super) fn clear(&mut self) {
@@ -100,55 +101,175 @@ impl Delay {
         self.tap.longest()
     }
 
-    pub(super) fn process(&mut self, block: &mut [Channel], frames: usize) {
-        let stereo = self.echoes.len() == 2;
-        let silent = self.set.rests_at_zero_wet();
-        for f in 0..frames {
-            let at = self.tap.next();
-            let [dry, wet, feedback, cut, ping_pong] = self.set.next().map(|v| v as f32);
-            let rise = self.rise.next();
-            // What goes into the lines this frame.
-            let mut frame = [0.0f32; MAX_CHANNELS];
-            for (lane, ((channel, echo), to)) in block
-                .iter_mut()
-                .zip(&mut self.echoes)
-                .zip(&mut frame)
-                .enumerate()
-            {
-                let Some(x) = channel.get_mut(f) else {
-                    continue;
-                };
-                let input = flush(*x);
-                *echo = flush(*echo + cut * (self.ring.read_smooth(lane, at) - *echo));
-                let recorded = input * rise;
-                *to = flush(recorded + feedback * *echo);
-                if !silent {
-                    *x = input * dry + *echo * wet;
-                }
-                if stereo && ping_pong > 0.0 {
-                    // Held until both channels are known.
-                    *to = recorded;
-                }
+    pub(super) fn process(&mut self, block: &mut [Channel], n: usize) {
+        let mut done = 0;
+        while done < n {
+            // No frame is read before it is written.
+            let part = (n - done).min(self.tap.readable());
+            // The arrays it works in are as long as the part, near enough.
+            match part {
+                0..=2 => self.run::<2>(block, done, part),
+                3..=16 => self.run::<16>(block, done, part),
+                17..=32 => self.run::<32>(block, done, part),
+                _ => self.run::<TICK_FRAMES>(block, done, part),
             }
-            if stereo && ping_pong > 0.0 {
-                cross(&mut frame, &self.echoes, feedback, ping_pong);
-            }
-            self.ring.write(&frame);
+            done += part;
         }
+    }
+
+    /// `n` frames of `block` from `at` on, at most `N`.
+    fn run<const N: usize>(&mut self, block: &mut [Channel], at: usize, n: usize) {
+        let silent = self.set.rests_at_zero_wet();
+        let mut set = Set {
+            dry: [0.0; N],
+            wet: [0.0; N],
+            feedback: [0.0; N],
+            cut: [0.0; N],
+            ping_pong: [0.0; N],
+            rise: [0.0; N],
+        };
+        for f in 0..n {
+            let values = self.set.next().map(|v| v as f32);
+            let Set {
+                dry,
+                wet,
+                feedback,
+                cut,
+                ping_pong,
+                rise,
+            } = &mut set;
+            let to = [dry, wet, feedback, cut, ping_pong];
+            for (to, v) in to.into_iter().zip(values) {
+                if let Some(to) = to.get_mut(f) {
+                    *to = v;
+                }
+            }
+            if let Some(to) = rise.get_mut(f) {
+                *to = self.rise.next();
+            }
+        }
+        let crossing = block.len() == 2 && set.ping_pong.iter().any(|v| *v > 0.0);
+        for (i, channels) in block.chunks_mut(2).enumerate() {
+            let lane = 2 * i;
+            match channels {
+                [a, b] => {
+                    let [mut left, mut right] = self.run_lanes([a, b], lane, (at, n), &set, silent);
+                    if crossing {
+                        cross(&mut left, &mut right, &set);
+                    }
+                    self.ring.write(lane, first(&left.to, n));
+                    self.ring.write(lane + 1, first(&right.to, n));
+                }
+                [a] => {
+                    let [only] = self.run_lanes([a], lane, (at, n), &set, silent);
+                    self.ring.write(lane, first(&only.to, n));
+                }
+                _ => {}
+            }
+        }
+        self.ring.advance(n);
+        self.tap.advance(n);
+    }
+
+    /// Plays `C` channels' echoes, and returns what goes into their lines.
+    #[inline]
+    fn run_lanes<const C: usize, const N: usize>(
+        &mut self,
+        channels: [&mut Channel; C],
+        lane: usize,
+        (at, n): (usize, usize),
+        set: &Set<N>,
+        silent: bool,
+    ) -> [Lane<N>; C] {
+        let mut read = [[0.0f32; C]; N];
+        let read = read.get_mut(..n).unwrap_or_default();
+        self.ring.read_smooth(lane, &self.tap, read);
+        let mut lanes = [Lane {
+            echo: [0.0; N],
+            recorded: [0.0; N],
+            to: [0.0; N],
+        }; C];
+        let held = self.echoes.get_mut(lane..lane + C);
+        let Some(held) = held.and_then(|held| held.first_chunk_mut::<C>()) else {
+            return lanes;
+        };
+        let mut now = *held;
+        for (f, (read, cut)) in read.iter().zip(&set.cut).enumerate() {
+            for ((now, x), lane) in now.iter_mut().zip(read).zip(&mut lanes) {
+                *now = flush(*now + cut * (x - *now));
+                if let Some(echo) = lane.echo.get_mut(f) {
+                    *echo = *now;
+                }
+            }
+        }
+        *held = now;
+        for (channel, lane) in channels.into_iter().zip(&mut lanes) {
+            let x = channel.get_mut(at..at + n).unwrap_or_default();
+            let mut input = [0.0; N];
+            for (to, x) in input.iter_mut().zip(&*x) {
+                *to = flush(*x);
+            }
+            let recorded = lane.recorded.iter_mut().zip(&input).zip(&set.rise);
+            for ((recorded, x), rise) in recorded {
+                *recorded = x * rise;
+            }
+            let back = lane.echo.iter().zip(&set.feedback);
+            for ((to, recorded), (echo, feedback)) in
+                lane.to.iter_mut().zip(&lane.recorded).zip(back)
+            {
+                *to = flush(recorded + feedback * echo);
+            }
+            if silent {
+                continue;
+            }
+            let levels = set.dry.iter().zip(&set.wet);
+            for (((x, input), echo), (dry, wet)) in
+                x.iter_mut().zip(&input).zip(&lane.echo).zip(levels)
+            {
+                *x = input * dry + echo * wet;
+            }
+        }
+        lanes
     }
 }
 
-/// Turns the two inputs in `frame` into what the two lines take: `amount` of the way from each line
-/// feeding itself to each feeding the other.
-fn cross(frame: &mut [f32; MAX_CHANNELS], echoes: &[f32], feedback: f32, amount: f32) {
-    let (&[left, right], [to_left, to_right, ..]) = (echoes, frame) else {
-        return;
-    };
-    let (a, b) = (*to_left, *to_right);
-    let own = 1.0 - amount;
-    let middle = (a + b) * 0.5;
-    *to_left = flush(own * (a + feedback * left) + amount * (middle + feedback * right));
-    *to_right = flush(own * (b + feedback * right) + amount * feedback * left);
+/// What the parameters give for each frame of a part.
+struct Set<const N: usize> {
+    dry: [f32; N],
+    wet: [f32; N],
+    feedback: [f32; N],
+    cut: [f32; N],
+    ping_pong: [f32; N],
+    rise: [f32; N],
+}
+
+/// One channel of a part: its echoes, its input as it is recorded, and what its line takes.
+#[derive(Clone, Copy)]
+struct Lane<const N: usize> {
+    echo: [f32; N],
+    recorded: [f32; N],
+    to: [f32; N],
+}
+
+fn first<const N: usize>(x: &[f32; N], n: usize) -> &[f32] {
+    x.get(..n).unwrap_or(x)
+}
+
+/// Sets what two lines take to `ping_pong` of the way from each feeding itself to each feeding the
+/// other.
+fn cross<const N: usize>(left: &mut Lane<N>, right: &mut Lane<N>, set: &Set<N>) {
+    let amounts = set.feedback.iter().zip(&set.ping_pong);
+    let left = left.recorded.iter().zip(&left.echo).zip(&mut left.to);
+    let right = right.recorded.iter().zip(&right.echo).zip(&mut right.to);
+    for ((((a, left), to_left), ((b, right), to_right)), (feedback, amount)) in
+        left.zip(right).zip(amounts)
+    {
+        let amount = amount.max(0.0);
+        let own = 1.0 - amount;
+        let middle = (a + b) * 0.5;
+        *to_left = flush(own * (a + feedback * left) + amount * (middle + feedback * right));
+        *to_right = flush(own * (b + feedback * right) + amount * feedback * left);
+    }
 }
 
 impl Lines<5> {

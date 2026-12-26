@@ -1,0 +1,29 @@
+{
+  "about": "A cue of a Timeline group set to follow: its row and the group's are marked broken, the tooltip and Warnings say why, and both play on GO; set back, the marks go.",
+  "show": "Groups",
+  "window": {"width": 1400, "height": 900},
+  "steps": [
+    {"select": "2.3"},
+    {"tab": "basics"},
+    {"choose": "inspector-continue", "item": "Auto-follow"},
+    {"advance": 0.5},
+    {"shot": "marked"},
+    {"hover": "cue-list", "row": "2.3", "at": [0.02, 0.5]},
+    {"shot": "why"},
+    {"select": "2"},
+    {"hover": "cue-list", "row": "2", "at": [0.02, 0.5]},
+    {"shot": "group-why"},
+    {"key": "space"},
+    {"advance": 1},
+    {"select": "2.3"},
+    {"shot": "plays"},
+    {"focus": "status"},
+    {"shot": "warnings"},
+    {"focus": "workspace"},
+    {"key": "escape"},
+    {"advance": 6},
+    {"choose": "inspector-continue", "item": "Do not continue"},
+    {"advance": 0.5},
+    {"shot": "set-back"}
+  ]
+}

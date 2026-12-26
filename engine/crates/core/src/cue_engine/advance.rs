@@ -455,10 +455,18 @@ impl CueEngine {
     pub(super) fn report(&mut self, cue: CueId, before: CueState, at: SampleTime, cx: &mut Ctx) {
         self.end_duck_if_over(cue, at, cx);
         let state = self.state(cue);
-        if state != before {
+        // A cue shown broken at rest stays so as it fails, and as the failure is cleared: told all
+        // the same, as the reason goes with the state.
+        let failed = state == CueState::Broken && self.broken_reason(cue).is_some();
+        let was_failed = if failed {
+            !self.told_failed.insert(cue)
+        } else {
+            self.told_failed.remove(&cue)
+        };
+        if state != before || failed != was_failed {
             cx.out.push(Action::StateChanged { cue, state, at });
-            self.settle_problems(cue, state, cx);
         }
+        self.settle_problems(cue, cx);
     }
 
     pub(super) fn new_run(&mut self) -> RunId {

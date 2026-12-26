@@ -152,6 +152,8 @@ pub struct CueEngine {
     temp_target_changes: u64,
     /// Static problems (CUE-06) and what they are computed from.
     problems: broken::Problems,
+    /// The cues last reported broken for a failure of their run ([`Self::broken_reason`]).
+    told_failed: BTreeSet<CueId>,
     /// The panic fade under way: the sample it came on and the one it ends on.
     panic: Option<(SampleTime, SampleTime)>,
     /// `model_changed` was called (or the engine is new) since the last call: the next call
@@ -333,6 +335,7 @@ impl CueEngine {
             duck_order: others::DuckOrder::new(),
             duck_all: false,
             ended_ahead: BTreeMap::new(),
+            told_failed: BTreeSet::new(),
             continued: BTreeSet::new(),
             armed: BTreeMap::new(),
             armed_lists: BTreeMap::new(),
@@ -704,7 +707,7 @@ impl CueEngine {
     pub fn state(&self, cue: CueId) -> CueState {
         match self.slots.get(&cue) {
             Some(slot) => slot.state(),
-            None if self.has_problems(cue) || self.has_broken_descendant(cue) => CueState::Broken,
+            None if self.shows_problems(cue) || self.has_broken_descendant(cue) => CueState::Broken,
             None => CueState::Idle,
         }
     }
@@ -793,6 +796,12 @@ impl CueEngine {
             Slot::Active(run) => run.broken,
             Slot::Loaded(_) | Slot::Lost(_) => None,
         }
+    }
+
+    /// Whether something keeps the cue from playing: a failure of its run, or a static problem that
+    /// does not let it play ([`CueProblem::lets_play`]). A cue may read `broken` without.
+    pub fn cannot_play(&self, cue: CueId) -> bool {
+        self.broken_reason(cue).is_some() || self.problems(cue).iter().any(|p| !p.lets_play())
     }
 
     /// Why a cue shows `state`, as the clients get it: the run-time failure of a broken cue
@@ -958,6 +967,7 @@ impl CueEngine {
             Input::ActionLength { cue, run, frames } => self.action_length(cue, run, frames),
             Input::ActionLengthUnknown { cue, run } => self.action_length_unknown(cue, run),
             Input::CueLengths { lengths } => {
+                let mut changed = Vec::new();
                 for (cue, length) in lengths {
                     let old = match length {
                         Some(frames) => self.lengths.insert(cue, frames),
@@ -965,8 +975,10 @@ impl CueEngine {
                     };
                     if old != length {
                         self.lengths_changed.push(cue);
+                        changed.push(cue);
                     }
                 }
+                self.aim_again(&changed, cx);
             }
             Input::CuePassLengths { lengths } => {
                 for (cue, length) in lengths {

@@ -15,7 +15,7 @@ A message names a cue by `cue_label_of`: its number and the name shown for it (`
 | `go` | A GO, before it runs; `cue` = the cue at the playhead, or none (the engine then warns) |
 | `transport` | Every other transport action |
 | `cue_start` | A cue's state becomes `pre_waiting` or `running` from idle, loaded or broken. A resume or the end of a pre-wait is not a start |
-| `cue_stop` | A cue returns to idle after running, pausing, waiting, fading or stopping |
+| `cue_stop` | A cue returns to idle after running, pausing, waiting, fading or stopping, or to `broken` with no failure: one with a problem that lets it play, or a group with a broken cue inside |
 | `cue_fail` | A cue breaks **at run time** (`voice_rejected`, `stream_failed`, `device_lost`). Static problems are not run-time failures |
 | `device` | Device lost, reopen attempts, restored, stuck list |
 | `document` | Workspace opened or created, saved, save failed |

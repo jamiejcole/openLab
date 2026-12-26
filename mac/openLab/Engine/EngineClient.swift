@@ -102,10 +102,19 @@ final class EngineClient: ObservableObject {
     private let infoProvider: @MainActor () -> Result<EngineConnectionInfo, EngineConnectionInfo.LoadError>
     private let scheduler: Scheduler
     private let handshakeScheduler: Scheduler
-    private let requestScheduler: Scheduler
-    /// Deadline timers of the live requests in flight.
-    private var deadlines: [UInt64: Task<Void, Never>] = [:]
+    /// Settable for tests only.
+    var requestScheduler: Scheduler
+    /// The computer's steady clock in milliseconds, which the engine reads too. Settable for tests only.
+    var clock: () -> UInt64 = SteadyClock.milliseconds
+    /// The live requests in flight: the timer of each deadline, and when it is on `clock`.
+    private var deadlines: [UInt64: (timer: Task<Void, Never>, at: UInt64)] = [:]
     private var timeoutsInARow = 0
+    /// When the last `result` came, or the connection was made, on `clock`.
+    private var heardAt: UInt64 = 0
+    /// Every `result` this client has had, to know whether any came since some moment.
+    private var results: UInt64 = 0
+    /// Gives the connection up once the engine has answered nothing for as long as a request may wait.
+    private var silence: Task<Void, Never>?
     private var handshakeTimedOut = false
     private let policy: ReconnectPolicy
     private let clientName: String
@@ -284,7 +293,7 @@ final class EngineClient: ObservableObject {
         if case .request(_, let r) = message { answersWithSnapshot = r.answersWithSnapshot }
         if answersWithSnapshot && snapshotRequest != nil { return completion(.failure(.snapshotAlreadyPending)) }
         let text: String
-        do { text = try message.text() } catch { return completion(.failure(.encoding("\(error)"))) }
+        do { text = try message.text(timing: timing()) } catch { return completion(.failure(.encoding("\(error)"))) }
         pending[id] = completion
         partials[id] = partial
         switch message {
@@ -295,18 +304,45 @@ final class EngineClient: ObservableObject {
         }
         if answersWithSnapshot { snapshotRequest = id }
         if message.hasDeadline, !waitsForAnotherComputer {
-            deadlines[id] = Task { [weak self, requestScheduler, timeout = policy.requestTimeout] in
+            let at = clock() + wait
+            let timer = Task { [weak self, requestScheduler, results, timeout = policy.requestTimeout] in
                 do { try await requestScheduler.sleep(seconds: timeout) } catch { return }
-                if !Task.isCancelled { self?.timedOut(id, on: connection) }
+                if !Task.isCancelled { self?.timedOut(id, on: connection, resultsWhenSent: results) }
             }
+            deadlines[id] = (timer, at)
         }
         connection.send(text)
     }
 
+    /// `ReconnectPolicy.requestTimeout`, in milliseconds.
+    private var wait: UInt64 { UInt64(policy.requestTimeout * 1000) }
+
+    /// Until when what is sent now waits for its answer: then the operator is told that there was none, or
+    /// sooner, if by then the connection is given up. A little less, as timers are not exact: the engine must
+    /// not start anything the operator was told it did not.
+    private func timing() -> Timing {
+        let now = clock()
+        var until = now + wait
+        let more = policy.deadAfterTimeouts - timeoutsInARow
+        let runOut = deadlines.values.map(\.at).sorted()
+        if more <= 0 {
+            until = min(until, heardAt + wait)
+        } else if runOut.count >= more {
+            until = min(until, max(runOut[more - 1], heardAt + wait))
+        }
+        return Timing(sentMs: now, untilMs: max(until, Self.timerSlack) - Self.timerSlack)
+    }
+
+    private static let timerSlack: UInt64 = 50
+
     /// A live request got no answer in time: it fails (the caller beeps and logs, as for a lost
     /// connection). Several in a row with no result between mean the engine stopped answering on
     /// an open socket: the connection is closed, which fails the rest and reconnects.
-    private func timedOut(_ id: UInt64, on conn: any EngineConnection) {
+    ///
+    /// Requests sent together run out together, though the engine may be working through them and have
+    /// answered the one before a moment ago. Closing then would throw away what it has yet to read, a GO
+    /// among it. So the connection goes once the engine has answered nothing for as long as a request may wait.
+    private func timedOut(_ id: UInt64, on conn: any EngineConnection, resultsWhenSent: UInt64) {
         deadlines[id] = nil
         partials[id] = nil
         guard connection === conn, let completion = pending.removeValue(forKey: id) else { return }
@@ -315,11 +351,31 @@ final class EngineClient: ObservableObject {
         onPress?(id, .overdue)
         engineLog.error("request \(id) got no result in \(self.policy.requestTimeout) s")
         completion(.failure(.timeout))
-        if timeoutsInARow >= policy.deadAfterTimeouts {
-            engineLog.error("engine stopped answering on an open connection: reconnecting")
-            timeoutsInARow = 0
-            conn.close()
+        guard timeoutsInARow >= policy.deadAfterTimeouts else { return }
+        if results == resultsWhenSent { return giveUp(on: conn) }
+        guard silence == nil else { return }
+        let silentFor = max(clock(), heardAt) - heardAt
+        let left = Double(wait - min(wait, silentFor)) / 1000
+        silence = Task { [weak self, requestScheduler] in
+            do { try await requestScheduler.sleep(seconds: left) } catch { return }
+            guard !Task.isCancelled, let self, connection === conn else { return }
+            silence = nil
+            giveUp(on: conn)
         }
+    }
+
+    /// The engine has answered: it is not silent.
+    private func heard() {
+        heardAt = clock()
+        timeoutsInARow = 0
+        silence?.cancel()
+        silence = nil
+    }
+
+    private func giveUp(on conn: any EngineConnection) {
+        engineLog.error("engine stopped answering on an open connection: reconnecting")
+        timeoutsInARow = 0
+        conn.close()
     }
 
     private func failPending(_ error: EngineError) {
@@ -327,8 +383,10 @@ final class EngineClient: ObservableObject {
         pending = [:]
         partials = [:]
         snapshotRequest = nil
-        for (_, timer) in deadlines { timer.cancel() }
+        for (_, deadline) in deadlines { deadline.timer.cancel() }
         deadlines = [:]
+        silence?.cancel()
+        silence = nil
         for (_, completion) in all { completion(.failure(error)) }
         onLost?()
     }
@@ -421,6 +479,7 @@ final class EngineClient: ObservableObject {
                     switch message {
                     case .welcome, .appWelcome:
                         welcomed = true
+                        heard()
                         timer.cancel()
                         connectedRun = info
                         if workspace != nil, runToken == nil { runToken = info.token }
@@ -458,7 +517,7 @@ final class EngineClient: ObservableObject {
         else { return }
         if snapshotRequest == stub.id { snapshotRequest = nil }
         onPress?(stub.id, .unreadable)
-        deadlines.removeValue(forKey: stub.id)?.cancel()
+        deadlines.removeValue(forKey: stub.id)?.timer.cancel()
         partials[stub.id] = nil
         pending.removeValue(forKey: stub.id)?(.failure(.encoding("undecodable result")))
     }
@@ -470,8 +529,9 @@ final class EngineClient: ObservableObject {
         case .result(let id, let outcome):
             onPress?(id, .answered(outcome))
             if snapshotRequest == id { snapshotRequest = nil }
-            timeoutsInARow = 0
-            deadlines.removeValue(forKey: id)?.cancel()
+            heard()
+            results += 1
+            deadlines.removeValue(forKey: id)?.timer.cancel()
             partials[id] = nil
             guard let completion = pending.removeValue(forKey: id) else { return }
             switch outcome {
@@ -509,6 +569,12 @@ final class EngineClient: ObservableObject {
             if delegate?.engineClient(self, didReceive: message) == .gap { requestSnapshot() }
         }
     }
+}
+
+/// The computer's steady clock: every program reads the same time on it, nobody can set it, and it counts
+/// while the computer sleeps.
+enum SteadyClock {
+    static func milliseconds() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000 }
 }
 
 /// What became of a message the operator fired.

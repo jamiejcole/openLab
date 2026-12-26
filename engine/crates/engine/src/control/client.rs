@@ -85,15 +85,16 @@ impl Control {
                 reply(&to, ok(id, None));
             }
             Inbox::Conn {
-                doc: Some(doc),
+                doc,
                 message,
+                timing,
                 reply: to,
-            } => return self.client(Addr::Doc(Some(doc)), message, &to),
-            Inbox::Conn {
-                doc: None,
-                message,
-                reply: to,
-            } => return self.client(Addr::App, message, &to),
+            } => {
+                let from = doc.map_or(Addr::App, |doc| Addr::Doc(Some(doc)));
+                if let Some(message) = self.in_time(doc, message, timing, &to) {
+                    return self.client(from, message, &to);
+                }
+            }
             Inbox::Probe(doc, answer) => {
                 if let Some(mut cx) = self.cx_of(doc) {
                     cx.probe_answer(answer);
@@ -782,7 +783,7 @@ impl Control {
                 let told = self.eng.called_off_told;
                 match phase {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
-                    HotkeyPhase::Up => self.hotkey_released(&hotkey),
+                    HotkeyPhase::Up => self.hotkey_released(&hotkey, |_, _| true),
                 }
                 for (doc, mark) in marks {
                     if let Some(mut cx) = self.cx_of(doc) {
@@ -914,7 +915,7 @@ impl DocCx<'_> {
             ClientMessage::Transport { id, action } => {
                 if self.calls_off(&action) == Some(CalledOff::Refused) {
                     if !self.eng.by_console {
-                        self.press_lost(who, &action);
+                        self.press_lost(who, Some(&action));
                     }
                     fail(to, id, ErrorCode::CommandRefused, CALLED_OFF);
                     return Flow::Continue;

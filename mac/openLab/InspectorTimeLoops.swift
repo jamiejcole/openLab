@@ -179,7 +179,10 @@ extension InspectorViewController {
             let kind = store.model?.cue(id)?.kindType, Self.timeLoopsKinds.contains(kind)
         else { return }
         let problems = store.problems[id] ?? []
-        guard (store.cueStates[id]?.state ?? (problems.isEmpty ? .idle : .broken)) != .broken else { return }
+        let run = store.cueStates[id]
+        // Marked broken, but by nothing that keeps it from playing.
+        let plays = !problems.isEmpty && problems.allSatisfy(\.letsPlay) && run?.reason == nil
+        guard plays || (run?.state ?? (problems.isEmpty ? .idle : .broken)) != .broken else { return }
         if store.refuses(store.controlRefusal) { return }
         let answer = store.press(.seek(cue: id, position: position))
         Task { [store] in

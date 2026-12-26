@@ -15,7 +15,7 @@ A Group is a cue like any other (pre-wait, post-wait, continue, operations, seco
 
 | Mode | On action start | Children's continues | Playhead after GO on the group |
 |---|---|---|---|
-| `Timeline` | every child at `A` | ignored | after the group's continue chain |
+| `Timeline` | every child at `A` | ignored, and marked (`continue_in_timeline`) | after the group's continue chain |
 | `StartFirstAndGoToNext` | first child | apply, chain within the group | after the group's chain |
 | `StartFirstAndEnter` | first child | apply | into the group: after the first child's chain (disarmed: past the group) |
 | `Playlist` | first child (shuffled: first of a pass) | ignored | after the group's chain |
@@ -34,6 +34,7 @@ A Group is a cue like any other (pre-wait, post-wait, continue, operations, seco
   - A run of its own is kept as the playing child (also a broken one, or one fading out in a panic) unless it is playing or waiting and its second trigger ends it (stop, hard stop, a panic that stops it at once, by the panic's own `panic_keeps`, or a play next or previous that leaves a playlist no child to go on to, `skip_ends`); hard stop and restart counts as a new run; a paused run resumes.
 - Next child, looping: it goes round as `playlist_next` does: a running one at the end of its pass, and again after every pass that plays none but started a run, the runs it ended counting as new; a round that ended no run plays none.
 - Next child, idle, passed over: `Slot::Broken`, `Slot::Lost` unless `lost_may_clear`, skipped, and a new run with static problems (it keeps only its timing); none if shuffled, disarmed or loaded past its span (`playlist_spent`, below). Playing: the one after the current as `playlist_next` picks it (wrapping on loop, the current child as a new run; shuffled: the pass's next); none while stopping, devamped, halted, post-waiting, past the last child.
+- Next child, idle, loaded into its action: counted from the child that time falls in (`child_at`), also shuffled.
 - Loaded past its span (`playlist_spent`): looked at again when a child's `CueLengths` changes, and on every load of the group (`loaded_now`), since loading a loaded group again reports no state change.
 - The marks are checked at the end of each call for the groups with a run, lost or broken cues and their groups (a device's return or a broken run settling change no state), the groups around a run whose voice start or a committed command is ahead (the panic test reads `now`).
   - Also for the groups above a playlist its trigger has moved on, the cues whose state, arming or problems changed and every group above them, and every group above a cue whose `CueLengths` changed (`playlist_spent` counts nested children).
@@ -45,8 +46,8 @@ Trigger: the current child of a running playlist breaks while playing (`ActionFa
 - No further child starts. The action goes on, with no busy child, until the broken child's nominal end, then completes. It is `running` until then; `is_halted(cue)`.
 - Nominal end = the child's known end (`ActionLength`), else action start + nominal length (`CueLengths`). If the broken child's own end is unknown the group completes at once, no follow.
 - Auto-follow is kept. It fires on the sample the playlist would have ended on had every child played nominally: that end plus, for each child it would still have played (list order after the broken one; shuffled: rest of the pass), its pre-wait + nominal action.
-- Nominal action: audio from `CueLengths`; Wait/Fade/Network their duration; memo, control 0; disarmed or static-problem child: pre-wait only; child broken at run time and not reset: nothing; nested timeline: longest child; nested non-looping playlist: sum of children.
-- Follow is cancelled (group completes at the nominal end and stops) when the playlist loops, or any needed length is unknown or endless (unprobed or looping audio, nested looping playlist, nested random or start-first group).
+- Nominal action: audio from `CueLengths`; Wait/Fade/Network their duration; memo, control 0; disarmed or static-problem child: pre-wait only; child broken at run time and not reset: nothing; nested timeline: longest child; nested non-looping playlist, or a looping one whose pass takes no time: sum of children; nested start-first group: the chain its first child leads, post-waits included (`chain_span`).
+- Follow is cancelled (group completes at the nominal end and stops) when the playlist loops, or any needed length is unknown or endless (unprobed or looping audio, nested looping playlist, nested random group, a start-first chain past a Devamp that starts the next cue).
 - Between completion and follow the group shows `post-waiting` (no finished state with a pending deadline). Stop, Pause/Resume (the wait moves by the pause), Reset and Panic act on that wait as on a post-wait.
 - Follow time is fixed when the halt starts; later edits and `CueLengths` do not move it. The group's own auto-continue keeps its schedule.
 - A child started on its own during the halt is a busy child: stopping it stops the group and cancels the follow (QLab unknown).
@@ -75,7 +76,7 @@ Starting a cue inside a group (`Start`, GO on a child, a Start cue, a hotkey) do
 - Stop: every descendant with a runtime, children before groups, then the group. Hard: idle at once. With fade: each playing voice fades (silent actions stop at once); a group in its action with a child still fading is `stopping` until its last child stopped. A group not yet in its action (pre-waiting, loaded) stops at once and never starts children. A second stop is hard. A stopping group cannot be paused.
 - Pause: the group and every active descendant (`PauseVoice`); timers keep their remaining time. Resume (also Start/GO on a paused group, whatever its option): the group and every paused descendant; a group whose last child left while paused ends then.
 - Reset: every descendant (clears broken children) and the group.
-- Load: the group and the children its action starts first: timeline all; start-first modes and unshuffled playlist the first; shuffled playlist and random none. Load to `t` loads them `max(t - group pre-wait, 0)` in. Past the nominal span: `timing.md`.
+- Load: the group and the children its action starts first: timeline all; start-first modes and unshuffled playlist the first; shuffled playlist and random none. Load to `t` loads them `max(t - group pre-wait, 0)` in; a playlist or random group loaded into its action loads the one child that time falls in: `timing.md`.
 - Start on an active group applies the group's second-trigger option to the group as a whole.
 - Nesting is bounded by `MAX_GROUP_DEPTH` (32, `validate.rs`), enforced by validation and commands. Engine walks are iterative; `Workspace::find_cue` / `tree::find_path` recurse, bounded by that depth in any validated workspace.
 

@@ -18,8 +18,8 @@ use crate::common::env;
 use crate::show::*;
 use crate::video_effects::{stage_id, text_cue};
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Mover, Outcome, Request, RequestId, RuntimeChange, ServerMessage,
-    TransportAction,
+    ClientMessage, ErrorCode, HotkeyPhase, Mover, Outcome, Request, RequestId, RuntimeChange,
+    ServerMessage, Timing, TransportAction,
 };
 use openlab_core::{
     ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueListId,
@@ -32,7 +32,8 @@ use openlab_engine::control::guests::{
 };
 use openlab_engine::control::midi::{MidiConfig, VirtualMidi};
 use openlab_engine::control::{
-    Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    Backend, Control, Inbox, OUTBOUND_CAPACITY, SteadyClock, outbound_channel, reply_channel,
+    runner,
 };
 use proptest::prelude::*;
 
@@ -338,6 +339,7 @@ fn run(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> Ran {
             .send(Inbox::Conn {
                 doc: Some(doc),
                 message,
+                timing: None,
                 reply,
             })
             .unwrap();
@@ -441,6 +443,7 @@ fn run(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> Ran {
             .send(Inbox::Conn {
                 doc: Some(doc),
                 message,
+                timing: None,
                 reply: reply.clone(),
             })
             .unwrap();
@@ -1299,4 +1302,239 @@ proptest! {
             prop_assert!(up.iter().all(|cue| all.contains(cue)), "block {}: {:?}", k, up);
         }
     }
+}
+
+/// A show of `cues` waits and what its app sends it, on a steady clock at `ms` that each look puts `step` on.
+struct Late {
+    show: openlab_engine::control::offline::OfflineShow,
+    ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Late {
+    fn new(cues: Vec<Cue>, step: u64) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        let ws = workspace(cues);
+        let ms = std::sync::Arc::new(AtomicU64::new(100_000));
+        let mut config = config(&ws);
+        let clock = ms.clone();
+        config.steady_clock = SteadyClock::new(move || Some(clock.fetch_add(step, SeqCst)));
+        let show = show_with(ws, config);
+        Self { show, ms }
+    }
+
+    /// Whether each of `messages` was done, or why not: together, each sent at its time and waited for ten
+    /// seconds.
+    fn sent(&mut self, messages: Vec<(u64, ClientMessage)>) -> Vec<Result<(), ErrorCode>> {
+        let doc = self.show.control_mut().doc_ids()[0];
+        let (reply, mut replies) = reply_channel();
+        let count = messages.len();
+        let messages = messages.into_iter().map(|(sent_ms, message)| Inbox::Conn {
+            doc: Some(doc),
+            message,
+            timing: Some(Timing {
+                sent_ms,
+                until_ms: sent_ms + 10_000,
+            }),
+            reply: reply.clone(),
+        });
+        self.show.arrive_together(messages.collect());
+        self.show.run(BLOCK);
+        let mut answers = vec![None; count];
+        while let Ok(message) = replies.try_recv() {
+            if let ServerMessage::Result { id, outcome } = message {
+                let done = match outcome {
+                    Outcome::Ok(_) => Ok(()),
+                    Outcome::Error(why) => Err(why.code),
+                };
+                let first = answers[id.0 as usize].replace(done);
+                assert_eq!(first, None, "answered twice");
+            }
+        }
+        answers.into_iter().map(Option::unwrap).collect()
+    }
+
+    /// As [`Self::sent`], of transport actions.
+    fn pressed(&mut self, actions: Vec<(u64, TransportAction)>) -> Vec<Result<(), ErrorCode>> {
+        let messages = (0..).zip(actions).map(|(id, (at, action))| {
+            let id = RequestId(id);
+            (at, ClientMessage::Transport { id, action })
+        });
+        self.sent(messages.collect())
+    }
+
+    fn at(&self, ms: u64) {
+        self.ms.store(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn playing(&mut self) -> Vec<u128> {
+        let engine = self.show.control_mut();
+        let engine = engine.engine();
+        (1..=9)
+            .filter(|n| engine.state(id(*n)).is_active())
+            .collect()
+    }
+
+    fn playhead(&mut self) -> Option<CueId> {
+        self.show.control_mut().engine().playhead(list_id())
+    }
+}
+
+fn waits(count: u128) -> Vec<Cue> {
+    (1..=count)
+        .map(|n| cue(n, CueKind::Wait { duration: 60.0 }))
+        .collect()
+}
+
+const OVERDUE: Result<(), ErrorCode> = Err(ErrorCode::Overdue);
+
+/// The app gave up on a GO after ten seconds and said so, and the operator pressed again: the engine, back at
+/// work, starts one cue.
+#[test]
+fn a_go_its_operator_was_told_got_no_answer_starts_nothing() {
+    let mut late = Late::new(waits(4), 0);
+    late.at(110_100);
+    let presses = vec![(100_000, go_action()), (110_000, go_action())];
+    assert_eq!(late.pressed(presses), [OVERDUE, Ok(())]);
+    assert_eq!(late.playing(), [1]);
+    assert_eq!(late.playhead(), Some(id(2)));
+    // A moment before the end is in time.
+    late.at(120_099);
+    assert_eq!(late.pressed(vec![(110_100, go_action())]), [Ok(())]);
+    late.at(130_100);
+    assert_eq!(late.pressed(vec![(120_100, go_action())]), [OVERDUE]);
+    assert_eq!(late.playing(), [1, 2]);
+}
+
+/// It is judged as its turn comes, not as it arrives: each of these takes the engine two seconds.
+#[test]
+fn a_go_that_waited_behind_others_too_long_starts_nothing() {
+    let mut late = Late::new(waits(9), 2000);
+    let answers = late.pressed(vec![(100_000, go_action()); 8]);
+    let done = answers.iter().take_while(|a| a.is_ok()).count();
+    assert!((1..=5).contains(&done), "{answers:?}");
+    assert!(answers[done..].iter().all(|a| *a == OVERDUE), "{answers:?}");
+    assert_eq!(late.playing().len(), done);
+}
+
+/// Every stop, pause and hush is better late than never, and so is the panic.
+#[test]
+fn what_stops_is_done_however_late() {
+    let cue = id(1);
+    for (stop, plays) in [
+        (TransportAction::Panic, false),
+        (TransportAction::StopAll, false),
+        (TransportAction::ResetAll, false),
+        (
+            TransportAction::Stop {
+                cue,
+                fade_out: None,
+            },
+            false,
+        ),
+        (TransportAction::Pause { cue }, true),
+        (
+            TransportAction::Batch {
+                actions: vec![TransportAction::Stop {
+                    cue,
+                    fade_out: None,
+                }],
+            },
+            false,
+        ),
+    ] {
+        let mut late = Late::new(waits(2), 0);
+        assert_eq!(late.pressed(vec![(100_000, go_action())]), [Ok(())]);
+        late.at(900_000);
+        assert_eq!(late.pressed(vec![(110_000, stop.clone())]), [Ok(())]);
+        late.show.run(5 * u64::from(RATE));
+        assert_eq!(late.playing() == [1], plays, "{stop:?}");
+        let state = late.show.control_mut().engine().state(cue);
+        assert!(state != CueState::Running, "{stop:?} {state:?}");
+    }
+    let mut late = Late::new(waits(2), 0);
+    late.pressed(vec![(100_000, go_action())]);
+    late.at(900_000);
+    let panic = ClientMessage::Panic { id: RequestId(0) };
+    assert_eq!(late.sent(vec![(110_000, panic)]), [Ok(())]);
+    late.show.run(5 * u64::from(RATE));
+    assert!(late.playing().is_empty());
+    // What of a batch stops something is done, and what starts something is not.
+    late.at(900_000);
+    late.pressed(vec![(
+        899_000,
+        TransportAction::Start {
+            cue,
+            audition: false,
+        },
+    )]);
+    let actions = vec![
+        TransportAction::Stop {
+            cue,
+            fade_out: None,
+        },
+        TransportAction::Start {
+            cue: id(2),
+            audition: false,
+        },
+    ];
+    let batch = TransportAction::Batch { actions };
+    late.at(920_000);
+    assert_eq!(late.pressed(vec![(900_001, batch)]), [OVERDUE]);
+    assert!(late.playing().is_empty());
+}
+
+/// A GO was for the cue a playhead move before it was to put there: when the move comes too late, the GO, sent
+/// before anybody was told so, starts no other cue.
+#[test]
+fn a_go_behind_an_overdue_playhead_move_starts_nothing() {
+    let mut late = Late::new(waits(4), 0);
+    let to_three = TransportAction::SetPlayhead {
+        list: list_id(),
+        cue: Some(id(3)),
+    };
+    late.at(110_500);
+    let presses = vec![(100_000, to_three.clone()), (101_000, go_action())];
+    assert_eq!(late.pressed(presses), [OVERDUE, OVERDUE]);
+    assert!(late.playing().is_empty());
+    // Pressed again, once told.
+    let presses = vec![(110_500, to_three), (110_500, go_action())];
+    assert_eq!(late.pressed(presses), [Ok(()), Ok(())]);
+    assert_eq!(late.playing(), [3]);
+}
+
+/// A cue's hotkey the same: down starts nothing late; up, which ends what the key holds, always does.
+#[test]
+fn a_late_hotkey_starts_nothing_and_its_release_still_stops() {
+    let mut cues = waits(2);
+    let key = openlab_core::Hotkey {
+        key: "j".into(),
+        modifiers: Default::default(),
+    };
+    cues[0].triggers.hotkey = Some(key);
+    cues[0].second_trigger = SecondTrigger::HardStop;
+    cues[0].second_trigger_on_release = true;
+    let mut late = Late::new(cues, 0);
+    let hotkey = |phase| ClientMessage::Hotkey {
+        id: RequestId(0),
+        key: "j".into(),
+        modifiers: Default::default(),
+        phase,
+    };
+    late.at(110_000);
+    assert_eq!(
+        late.sent(vec![(100_000, hotkey(HotkeyPhase::Down))]),
+        [OVERDUE]
+    );
+    assert!(late.playing().is_empty());
+    assert_eq!(
+        late.sent(vec![(110_000, hotkey(HotkeyPhase::Down))]),
+        [Ok(())]
+    );
+    assert_eq!(late.playing(), [1]);
+    late.at(150_000);
+    assert_eq!(
+        late.sent(vec![(111_000, hotkey(HotkeyPhase::Up))]),
+        [Ok(())]
+    );
+    assert!(late.playing().is_empty());
 }

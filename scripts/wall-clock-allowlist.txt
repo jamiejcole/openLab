@@ -10,6 +10,7 @@
 # any(test, ..)).
 # Real-time gates are the point of their tests and run only as ignored, release-mode jobs.
 engine/crates/audio/tests/cpu_budget.rs | permanent: the CPU budget gate measures real render time (`Instant::now()`); ignored test, release only
+engine/crates/audio/tests/common/gate.rs | permanent: bounds the time the wall-clock gates of those release-only tests spend taking samples again (`let began = std::time::Instant::now();`)
 engine/crates/engine/tests/perf.rs | permanent: the performance budget gate measures real time (`Instant::now()`); ignored test, release only
 engine/crates/engine/tests/soak_rt.rs | permanent: the real-time soak runs against the wall clock by design (`Instant::now()`); ignored test, run on demand
 engine/crates/audio/src/resample.rs | permanent: an ignored benchmark that prints real render time (`let t = std::time::Instant::now();`)

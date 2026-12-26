@@ -1077,10 +1077,51 @@ enum ClientMessage: Hashable, Sendable, Codable {
         }
     }
 
-    func text() throws -> String {
+    /// `timing` goes with a transport action or a hotkey only.
+    func text(timing: Timing? = nil) throws -> String {
         let enc = JSONEncoder()
         enc.outputFormatting = [.withoutEscapingSlashes]
-        return String(decoding: try enc.encode(self), as: UTF8.self)
+        switch self {
+        case .transport, .hotkey:
+            return String(decoding: try enc.encode(TimedMessage(message: self, timing: timing)), as: UTF8.self)
+        default: return String(decoding: try enc.encode(self), as: UTF8.self)
+        }
+    }
+}
+
+/// When a transport action or a hotkey was sent, and until when its answer is waited for, on the computer's
+/// steady clock in milliseconds: what would start something is not carried out after that.
+struct Timing: Hashable, Sendable, Codable {
+    let sentMs: UInt64
+    let untilMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case sentMs = "sent_ms"
+        case untilMs = "until_ms"
+    }
+}
+
+/// A message with its `timing` beside its own fields.
+struct TimedMessage: Codable {
+    let message: ClientMessage
+    let timing: Timing?
+
+    private enum CodingKeys: String, CodingKey { case timing }
+
+    init(message: ClientMessage, timing: Timing?) {
+        self.message = message
+        self.timing = timing
+    }
+
+    init(from decoder: Decoder) throws {
+        message = try ClientMessage(from: decoder)
+        timing = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(Timing.self, forKey: .timing)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try message.encode(to: encoder)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(timing, forKey: .timing)
     }
 }
 

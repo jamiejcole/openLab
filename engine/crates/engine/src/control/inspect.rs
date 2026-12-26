@@ -463,6 +463,11 @@ impl Control {
         self.eng.pictures_waiting()
     }
 
+    /// Answers of the thread that makes guests' pictures which no tick has looked at yet.
+    pub fn stills_unseen(&self) -> usize {
+        self.eng.guests.stills_unseen()
+    }
+
     /// Memory taken from the first doc's preload budget.
     pub fn preload_reserved(&self) -> u64 {
         self.first().map_or(0, |d| d.media.preload_reserved())

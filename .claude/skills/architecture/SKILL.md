@@ -34,7 +34,7 @@ engine process
 
 ## Crates
 - `crates/core` (`openlab-core`): model, commands/undo, cue state machine, scheduler, show-file (de)serialisation and migrations, protocol types. No I/O, threads, clocks. `#![forbid(unsafe_code)]`.
-- `crates/adapters` (`openlab-adapters`): the Windows adapter list, the choice of the one a destination names (pure), and the socket option that sends by it. Used by the engine and the Windows app; no thread of its own.
+- `crates/adapters` (`openlab-adapters`): the Windows adapter list, the choice of the one a destination names (pure), the socket option that sends by it, and the steady clock that an app and its engine both read, on every system (`steady_ms`). Used by the engine and the Windows app; no thread of its own.
 - `crates/audio`: device layer, decode/resample, disk streaming, real-time mixer, offline render driver.
 - `crates/engine` (binary): control thread, wiring core to audio, WebSocket server, OSC, persistence I/O, logging, lifecycle.
 - Other dirs: `fuzz/` (fuzz targets), `engine/fixtures/` (golden JSON), `mac/` (app, XcodeGen), `mac/TestShows/`.

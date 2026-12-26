@@ -10,7 +10,7 @@ use crate::cue::{Cue, CueKind, GroupMode, SecondTrigger};
 use crate::model::{CueId, Workspace};
 
 use super::operations::StartPath;
-use super::run::{Phase, Run, Slot};
+use super::run::{Aim, Phase, Run, Slot};
 use super::slot_index::SlotFacts;
 use super::time::SampleTime;
 use super::{Action, Ctx, CueEngine};
@@ -281,14 +281,38 @@ impl CueEngine {
             }
             next
         };
+        // Of a shuffled pass, from its place `from` on.
+        let ordered = |order: &[CueId], from: usize| {
+            (order.iter().skip(from))
+                .filter_map(|id| children.get(self.position_in(children, *id)?))
+                .find(|c| self.child_meets(c, false, now, ws) == Meet::Plays)
+                .map(|c| c.id)
+        };
         // A disarmed group keeps only its timing: its start plays no child.
         let plays_children = !*shuffle && self.is_armed(group);
         let first = || plays_children.then(|| walk(0, None, true)).flatten();
+        // Loaded to a time: from the child that falls in, then as a running one goes on.
+        let from = |offset: SampleTime, aim: Option<&Aim>| {
+            if offset == 0 || !self.is_armed(group) {
+                return first();
+            }
+            let order = aim.map_or(&[][..], |a| &a.order);
+            if *shuffle && order.is_empty() {
+                return None;
+            }
+            let order = if *shuffle { order } else { &[] };
+            match self.child_at(children, *loop_, order, offset, cx) {
+                Some(a) if *shuffle => ordered(order, a.place),
+                Some(a) => walk(a.place, None, false),
+                None => first(),
+            }
+        };
         let run = match self.slots.get(&group.id) {
             // Loaded to a time at or past its span, its start plays no child either.
             Some(Slot::Loaded(l)) if self.playlist_spent(children, *loop_, l.action_offset, cx) => {
                 return None;
             }
+            Some(Slot::Loaded(l)) => return from(l.action_offset, l.aim.as_deref()),
             Some(Slot::Active(run)) => run,
             _ => return first(),
         };
@@ -299,7 +323,7 @@ impl CueEngine {
             return None;
         }
         match run.phase {
-            Phase::PreWait { .. } => return first(),
+            Phase::PreWait { .. } => return from(run.action_offset, g.aim.as_deref()),
             Phase::Done => return None,
             Phase::Action { .. } => {}
         }
@@ -312,13 +336,7 @@ impl CueEngine {
             } else {
                 p.pos
             };
-            return p
-                .order
-                .iter()
-                .skip(from)
-                .filter_map(|id| children.get(self.position_in(children, *id)?))
-                .find(|c| self.child_meets(c, false, now, ws) == Meet::Plays)
-                .map(|c| c.id);
+            return ordered(&p.order, from);
         }
         // As the group stands now: after the current child, or the one that took its place.
         let from = p

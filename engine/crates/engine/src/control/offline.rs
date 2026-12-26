@@ -419,6 +419,7 @@ impl OfflineShow {
         let _ = self.control.handle(Inbox::Conn {
             doc: None,
             message,
+            timing: None,
             reply: tx,
         });
         if self.control.docs_busy() > 0 {

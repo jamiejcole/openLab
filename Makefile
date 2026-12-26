@@ -90,14 +90,30 @@ fuzz:
 #   the sanitizer job has run without it. It passes under ASan, so only the thread leg skips it.
 # The Windows app (openlab-app) is left out: its file dialogs have no Linux backend, so it does not build on the
 # Linux runner; it is checked on macOS and Windows.
-SAN_TEST := $(CAPPED)cargo +$(SAN_TOOLCHAIN) test -Zbuild-std --target $(SAN_TARGET) --workspace --exclude openlab-app --locked --lib --tests --no-fail-fast
+# SAN_PART picks one part of a run, as CI does (the whole takes it past a job's time limit); empty is the
+# whole. The parts of a sanitizer: `control` is the engine's control tests, `engine` its other tests, `core`
+# openlab-core's, `rest` every other package's. `rest` is what is left after naming the two crates, and
+# `engine` names every test file there is but control, so a new crate or test file is in a part by itself.
+SAN_PART ?=
+ENGINE_TESTS_DIR := engine/crates/engine/tests
+ENGINE_TESTS_BUT_CONTROL := $(filter-out control,$(patsubst $(ENGINE_TESTS_DIR)/%.rs,%,$(wildcard $(ENGINE_TESTS_DIR)/*.rs)) \
+	$(patsubst $(ENGINE_TESTS_DIR)/%/main.rs,%,$(wildcard $(ENGINE_TESTS_DIR)/*/main.rs)))
+SAN_SEL_ := --workspace --exclude openlab-app --lib --tests
+SAN_SEL_control := -p openlab-engine --test control
+SAN_SEL_engine := -p openlab-engine --lib --bins $(addprefix --test ,$(ENGINE_TESTS_BUT_CONTROL))
+SAN_SEL_core := -p openlab-core --lib --tests
+SAN_SEL_rest := --workspace --exclude openlab-app --exclude openlab-engine --exclude openlab-core --lib --tests
+SAN_PART_CHECK = @test -n "$(SAN_SEL_$(SAN_PART))" || { echo "SAN_PART=$(SAN_PART): use control, engine, core or rest"; exit 2; }
+SAN_TEST = $(CAPPED)cargo +$(SAN_TOOLCHAIN) test -Zbuild-std --target $(SAN_TARGET) $(SAN_SEL_$(SAN_PART)) --locked --no-fail-fast
 sanitize: sanitize-address sanitize-thread miri
 
 sanitize-address:
+	$(SAN_PART_CHECK)
 	cd engine && RUSTFLAGS="-Zsanitizer=address" RUSTDOCFLAGS="-Zsanitizer=address" $(SAN_TEST)
 
 # TSan needs every crate instrumented, hence -Zbuild-std; on macOS it is not supported for all targets.
 sanitize-thread:
+	$(SAN_PART_CHECK)
 	cd engine && TSAN_OPTIONS="suppressions=$(CURDIR)/engine/tsan.supp" RUSTFLAGS="-Zsanitizer=thread" RUSTDOCFLAGS="-Zsanitizer=thread" $(SAN_TEST) -- --skip long_start_chains_validate_in_linear_time
 
 # Subset: core unit tests with a short proptest budget (Miri is ~100x slower). Skipped by name:
@@ -113,13 +129,30 @@ sanitize-thread:
 #   20,000 points at three gammas): 20 to 45 minutes each, over 85% of a run that then passed the job's 2 h
 #   limit on a slow runner. Plain arithmetic in safe code: smaller meshes, splits and overlaps stay under Miri
 #   in the modules' other tests, and these run natively and under both sanitizers.
+#   a_guests_history_and_each_step_of_it_are_bounded (megabytes of notes): ran 90 minutes without finishing.
+#   an_edits_cost_counts_cues_texts_and_the_size_of_the_show: not reached in that time, and builds more text
+#   still beside 10,000 cues. Both run natively and under both sanitizers.
+#   a_list_is_cut_at_the_most_names_and_bytes: 10,001 names and 1.2 MB of long ones, to pass both limits;
+#     more than 11 minutes without finishing. a_list_names_only_what_is_in_the_show_folder stays under Miri.
 MIRI_SKIP := --skip too_many_workspaces_are_truncated_quickly --skip the_largest_stage_set_fits_one_line \
 	--skip too_many_warp_points_are_refused --skip more_warped_regions_than_the_link_carries_are_refused \
 	--skip stepping_mesh_splits_up_leaves_the_picture_as_it_was \
 	--skip no_region_is_drawn_in_more_than_the_most_vertices \
-	--skip partly_overlapping_regions_keep_the_brightness_constant
+	--skip partly_overlapping_regions_keep_the_brightness_constant \
+	--skip a_guests_history_and_each_step_of_it_are_bounded \
+	--skip an_edits_cost_counts_cues_texts_and_the_size_of_the_show \
+	--skip a_list_is_cut_at_the_most_names_and_bytes
+# Miri's parts (SAN_PART): three slow modules by name filter, and `rest` skips the same filters, so every
+# test is in one. Empty is the whole.
+MIRI_SEL_collab := collab::
+MIRI_SEL_histories := histories::
+MIRI_SEL_still := still::
+MIRI_SEL_rest := --skip $(MIRI_SEL_collab) --skip $(MIRI_SEL_histories) --skip $(MIRI_SEL_still)
+# MIRI_ARGS adds to the test binary's arguments, to run one test: MIRI_ARGS="--exact module::tests::name".
+MIRI_ARGS ?=
 miri:
-	cd engine && PROPTEST_CASES=4 MIRIFLAGS="-Zmiri-disable-isolation" $(CAPPED)cargo +$(SAN_TOOLCHAIN) miri test -p openlab-core --lib --locked -- $(MIRI_SKIP)
+	@test -z "$(SAN_PART)" || test -n "$(MIRI_SEL_$(SAN_PART))" || { echo "SAN_PART=$(SAN_PART): use collab, histories, still or rest"; exit 2; }
+	cd engine && PROPTEST_CASES=4 MIRIFLAGS="-Zmiri-disable-isolation" $(CAPPED)cargo +$(SAN_TOOLCHAIN) miri test -p openlab-core --lib --locked -- $(MIRI_SEL_$(SAN_PART)) $(MIRI_SKIP) $(MIRI_ARGS)
 
 # Two test processes one after the other: $(1) names the target in messages, $(2) the first selection, $(3)
 # the second. The second does not start after a run cut short by a proven stall (exit 75 of

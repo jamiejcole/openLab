@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "overdue",
+  "message": "message",
+  "protocol_version": 8
+}

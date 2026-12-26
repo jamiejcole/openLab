@@ -69,9 +69,20 @@ pub fn launch(app_support: &Path) -> EngineLaunch {
     EngineLaunch {
         program: engine_program(),
         app_support: app_support.to_owned(),
-        arguments: vec!["--virtual-device".into(), "stepped".into()],
+        arguments: vec![
+            "--virtual-device".into(),
+            "stepped".into(),
+            "--virtual-clock".into(),
+            ahead(app_support).to_string_lossy().into_owned(),
+        ],
         ends_with_app: true,
     }
+}
+
+/// The file of the milliseconds that the app and its engine in `app_support` are ahead of the computer's
+/// steady clock; none: they go by that.
+fn ahead(app_support: &Path) -> PathBuf {
+    app_support.join("ahead")
 }
 
 /// As [`launch`], for an engine that may share its shows and join others' as the computer `name`:
@@ -420,12 +431,17 @@ impl Screen {
             builder = builder.wgpu().with_render_cursor(false);
         }
         let prefs = Prefs::load(dir.path());
+        let ahead = ahead(dir.path());
         let chosen = picks.clone();
         let h = builder.build_eframe(move |cc| {
             assert!(ui::theme::install(&cc.egui_ctx), "no font on this machine");
             cc.egui_ctx.set_theme(look.theme);
             ui::first_frames::set_host(&cc.egui_ctx, &engine);
             App::new(Setup {
+                clock: Box::new(move || {
+                    let text = std::fs::read_to_string(&ahead).unwrap_or_default();
+                    Some(openlab_adapters::steady_ms()? + text.parse().unwrap_or(0))
+                }),
                 client: Client::new(session),
                 prefs,
                 picker: picker(chosen),
@@ -1110,6 +1126,14 @@ impl Screen {
             "the engine did not stop"
         );
         PausedEngine(info.pid)
+    }
+
+    /// The steady clock is `seconds` further on, for the app and for its engine.
+    pub fn pass(&mut self, seconds: u64) {
+        let file = ahead(self.dir.path());
+        let before = std::fs::read_to_string(&file).unwrap_or_default();
+        let ms = before.parse().unwrap_or(0) + seconds * 1000;
+        std::fs::write(file, ms.to_string()).unwrap();
     }
 
     /// Types text a character at a time.

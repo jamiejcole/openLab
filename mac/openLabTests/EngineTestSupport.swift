@@ -462,6 +462,13 @@ final class TestEngine {
         }
     }
 
+    /// The steady clock presses are dated by is `ms` further on, for the engine.
+    func pass(_ ms: UInt64) throws {
+        let file = support.appendingPathComponent("ahead")
+        let before = (try? String(contentsOf: file, encoding: .utf8)).flatMap(UInt64.init) ?? 0
+        try String(before + ms).write(to: file, atomically: true, encoding: .utf8)
+    }
+
     /// Ends the engine as a crash does: SIGKILL, its `engine.json` left behind.
     func kill() {
         if process.isRunning { Darwin.kill(process.processIdentifier, SIGKILL) }
@@ -650,6 +657,7 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         autoreleasepool {
             for window in NSApp.windows where isNew(window) { suspects.append(Suspect(test: test, window: window)) }
         }
+        closeShownAgain()
         suspects.removeAll { $0.window == nil }
         for suspect in suspects { suspect.testsSince += 1 }
         // Two tests of a fast class last well under a second, which a reply still on its way (a request
@@ -659,6 +667,7 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         // so the last tests of a run are checked too.
         for suspect in suspects where suspect.testsSince > 2 {
             while suspect.window != nil && ProcessInfo.processInfo.systemUptime - suspect.since < Self.leakGrace {
+                closeShownAgain()
                 autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)) }
             }
             guard let window = suspect.window else { continue }
@@ -667,6 +676,15 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
                     + " and \(Int(Self.leakGrace)) s later")
         }
         suspects.removeAll { $0.testsSince > 2 }
+    }
+
+    /// The app of a finished test lives until its last request is answered, or fails as its engine goes. Told by
+    /// then that its show is closed, it shows its launcher, already closed, once more, and a window on screen
+    /// is held by AppKit for good.
+    @MainActor private func closeShownAgain() {
+        autoreleasepool {
+            for suspect in suspects where suspect.window?.isVisible == true { suspect.window?.close() }
+        }
     }
 
     /// A window a finished test left alive, held weakly.
@@ -926,6 +944,8 @@ final class WireTap: EngineTransport {
     private let inner = WebSocketTransport()
     /// Every message the app sent, with the doc of the connection it went on (nil: an app connection).
     private(set) var sentOn: [(doc: ModelID?, message: ClientMessage)] = []
+    /// The last one as the engine was sent it.
+    private(set) var lastText = ""
     /// Every message the app sent, in order.
     var sent: [ClientMessage] { sentOn.map(\.message) }
     /// The commands sent, in order.
@@ -960,7 +980,10 @@ final class WireTap: EngineTransport {
     /// what is heard there, which the app's meters (the cue outputs themselves) do not show.
     private(set) var devicePeaks: [ModelID: [Float]] = [:]
 
-    func resetDevicePeaks() { devicePeaks = [:] }
+    /// The loudest peak each cue reported on its cue outputs since `resetDevicePeaks`.
+    private(set) var cuePeaks: [ModelID: [Float]] = [:]
+
+    func resetDevicePeaks() { (devicePeaks, cuePeaks) = ([:], [:]) }
 
     /// Where the engine put each thing fired in a doc's order of events, as its answers name it (`seq`).
     private(set) var places: [(message: ClientMessage, doc: ModelID, seq: UInt64)] = []
@@ -981,14 +1004,20 @@ final class WireTap: EngineTransport {
 
     fileprivate func noteMeters(_ text: String) {
         guard let v = JSONValue.parse(text), v["type"]?.stringValue == "meters" else { return }
-        for m in v["outputs"]?.arrayValue ?? [] {
-            guard let patch = m["patch"]?.stringValue else { continue }
-            let peaks = (m["peaks"]?.arrayValue ?? []).map { Float($0.doubleValue ?? 0) }
-            var kept = devicePeaks[ModelID(patch)] ?? []
-            for (i, p) in peaks.enumerated() {
+        func louder(_ m: JSONValue, than kept: [Float]?) -> [Float] {
+            var kept = kept ?? []
+            for (i, p) in (m["peaks"]?.arrayValue ?? []).map({ Float($0.doubleValue ?? 0) }).enumerated() {
                 if i < kept.count { kept[i] = max(kept[i], p) } else { kept.append(p) }
             }
-            devicePeaks[ModelID(patch)] = kept
+            return kept
+        }
+        for m in v["outputs"]?.arrayValue ?? [] {
+            guard let patch = m["patch"]?.stringValue.map({ ModelID($0) }) else { continue }
+            devicePeaks[patch] = louder(m, than: devicePeaks[patch])
+        }
+        for m in v["cues"]?.arrayValue ?? [] {
+            guard let cue = m["cue"]?.stringValue.map({ ModelID($0) }) else { continue }
+            cuePeaks[cue] = louder(m, than: cuePeaks[cue])
         }
     }
 
@@ -1002,6 +1031,7 @@ final class WireTap: EngineTransport {
         guard let m = try? JSONDecoder().decode(ClientMessage.self, from: Data(text.utf8)) else { return }
         if case .hello(let h) = m { c.doc = h.workspace }
         sentOn.append((c.doc, m))
+        if case .hello = m {} else { lastText = text }
         sentBy.append((c, m))
     }
 

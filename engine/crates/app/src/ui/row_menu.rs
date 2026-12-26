@@ -9,7 +9,7 @@ use openlab_core::protocol::{TransportAction, WireProblem};
 use openlab_core::{ContinueMode, Cue, CueColor, CueId, CueProperty};
 
 use super::actions::Action;
-use super::inspector::basics::{open_file, reveal_file, whole_path};
+use super::inspector::basics::{open_file, whole_path};
 use super::window::{Do, View};
 use super::{controls, transport};
 use crate::{cues, strings};
@@ -89,7 +89,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     if item(ui, strings::ROW_REVEAL_FILE, file.is_some())
         && let Some(file) = &file
     {
-        reveal_file(file.clone());
+        view.out.push(Do::RevealFile(file.clone()));
     }
     if item(ui, strings::ROW_OPEN_FILE, file.is_some() && !refused)
         && let Some(file) = file

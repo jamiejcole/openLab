@@ -316,7 +316,7 @@
          "armed": true,
          "pre_wait": 0.0,
          "post_wait": 0.0,
-         "continue_mode": "auto_follow",
+         "continue_mode": "do_not_continue",
          "triggers": {
           "hotkey": null,
           "osc": null

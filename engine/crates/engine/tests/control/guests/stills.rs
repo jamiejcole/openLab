@@ -840,9 +840,11 @@ fn a_reader_whose_answer_is_seen_late_is_not_counted_as_stuck() {
         p.until("it is being read", |p| p.studio.made().len() == n as usize);
         drop(gate);
         // Its answer comes in, with no turn of the loop that looks at it.
-        for _ in 0..20 {
+        let here = (0..15_000).any(|_| {
             p.r.s.wait_step();
-        }
+            p.r.s.control().stills_unseen() == 1
+        });
+        assert!(here, "never read: {n}");
         p.r.wait(3_600_000);
         let mut answer = None;
         p.until("it is answered", |p| {

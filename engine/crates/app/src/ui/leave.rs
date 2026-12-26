@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use eframe::egui::Context;
 use openlab_core::CueId;
-use openlab_core::protocol::{ErrorCode, TransportAction, WireCueState};
+use openlab_core::protocol::{ErrorCode, TransportAction};
 
 use super::App;
 use super::questions::{Kind, Question, Reply};
@@ -307,7 +307,7 @@ impl App {
             .unwrap_or_else(|| cues::title(store, cue));
         let why = if !cue.armed {
             Some(strings::close_cue_disarmed(&number))
-        } else if store.state(id).state == WireCueState::Broken || !store.problems(id).is_empty() {
+        } else if store.cannot_play(cue) {
             Some(strings::close_cue_broken(&number))
         } else {
             None

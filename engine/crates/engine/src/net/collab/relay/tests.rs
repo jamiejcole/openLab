@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The relay against a show computer the test plays, over the loopback: it says and leaves out
-//! what no engine would. No time is measured; a [`GUARD`] only ends a test that hangs.
+//! what no engine would. No time is measured; a [`guard`] only ends a test that hangs.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -14,22 +14,12 @@ use tokio_rustls::TlsAcceptor;
 
 use super::super::keys::{Side, new_code, stretch};
 use super::super::link::{Link, host_tls};
-use super::super::testing::{group, id, list, memo, show};
+use super::super::testing::{LONG, group, guard, id, list, memo, show};
 use super::super::wire::{Cut, FromHost, MAX_PART_FRAME_BYTES, Parts};
 use super::super::wires::{Moved, Wires};
 use super::*;
 use crate::control::{ReplyRx, reply_channel};
 use crate::net::hub::{Kind, Registration};
-
-const GUARD: Duration = Duration::from_secs(60);
-const LONG: Duration = Duration::from_secs(3600);
-
-async fn guard<F: Future>(what: &str, f: F) -> F::Output {
-    match timeout(GUARD, f).await {
-        Ok(out) => out,
-        Err(_) => panic!("hang: {what}"),
-    }
-}
 
 /// What a control loop was asked for besides.
 #[derive(Default)]
@@ -208,7 +198,7 @@ struct Window {
 impl Window {
     fn ask(&mut self, make: impl FnOnce(RequestId) -> ClientMessage) -> u64 {
         self.next += 1;
-        self.show.ask(make(RequestId(self.next)), &self.to);
+        self.show.ask(make(RequestId(self.next)), None, &self.to);
         self.next
     }
 
@@ -915,6 +905,58 @@ async fn esc_overtakes_what_waits_for_a_show_computer_that_does_not_read() {
     assert!(edits < 8, "it waited for {edits} edits");
     let sent = sent.expect("dated");
     assert!((49_000..50_000 + 60_000).contains(&sent), "{sent}");
+    here.left_alone();
+}
+
+/// A press that lay here unread, as this computer stood still, is dated when the app sent it: the show
+/// computer sees how old it is. One the app has given up on goes nowhere, but for a stop, also one beside a
+/// start in a batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_press_read_late_here_is_as_old_as_it_is() {
+    let (here, host) = (here(|_| {}), host().await);
+    let (mut window, mut line) = here.joined(&host).await;
+    let steady = openlab_adapters::steady_ms().unwrap();
+    let pressed = |id, action, ago| {
+        let sent_ms = steady - ago;
+        let timing = Timing {
+            sent_ms,
+            until_ms: sent_ms + 10_000,
+        };
+        let id = RequestId(id);
+        let message = ClientMessage::Transport { id, action };
+        window.show.ask(message, Some(timing), &window.to);
+    };
+    pressed(1, go(), 30_000);
+    pressed(2, TransportAction::StopAll, 30_000);
+    pressed(3, go(), 5000);
+    pressed(4, go(), 0);
+    let pause = TransportAction::Pause { cue: id(1) };
+    let stop = TransportAction::Stop {
+        cue: id(2),
+        fade_out: None,
+    };
+    let start = TransportAction::Start {
+        cue: id(3),
+        audition: false,
+    };
+    let actions = vec![pause.clone(), start, stop.clone()];
+    pressed(5, TransportAction::Batch { actions }, 30_000);
+    assert_eq!(window.answer().await, (1, Err(ErrorCode::Overdue)));
+    assert_eq!(window.answer().await, (5, Err(ErrorCode::Overdue)));
+    let mut dates = Vec::new();
+    for wanted in [TransportAction::StopAll, go(), go()] {
+        let (message, sent) = guard("a message", line.message()).await.unwrap();
+        assert!(matches!(&message, ClientMessage::Transport { action, .. } if *action == wanted));
+        dates.push(sent.expect("dated"));
+    }
+    let apart = dates[2] - dates[1];
+    assert!((4990..6000).contains(&apart), "{dates:?}");
+    let (stops, _) = guard("the stops", line.message()).await.unwrap();
+    let actions = vec![pause, stop];
+    assert!(
+        matches!(&stops, ClientMessage::Transport { action, .. } if *action == TransportAction::Batch { actions: actions.clone() }),
+        "{stops:?}"
+    );
     here.left_alone();
 }
 

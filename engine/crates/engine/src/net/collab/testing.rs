@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Small shows for this module's unit tests.
+//! Small shows and the hang guard for this module's unit tests.
+
+use std::time::Duration;
 
 use openlab_core::{
     Cue, CueId, CueKind, CueListId, GroupMode, NetworkPatchId, PatchId, Workspace, WorkspaceId,
 };
 use uuid::Uuid;
+
+/// Ends a test that hangs; nothing is timed by it. As long as `tests/common`'s: the thread
+/// sanitizer's process was seen to stand still for 56 s.
+const HANG: Duration = Duration::from_secs(120);
+/// For a limit a test is not about.
+pub(super) const LONG: Duration = Duration::from_secs(3600);
+
+pub(super) async fn guard<F: Future>(what: &str, f: F) -> F::Output {
+    match tokio::time::timeout(HANG, f).await {
+        Ok(out) => out,
+        Err(_) => panic!("hang: {what} took longer than {HANG:?}"),
+    }
+}
 
 pub(super) fn id(n: u128) -> CueId {
     CueId(Uuid::from_u128(n))

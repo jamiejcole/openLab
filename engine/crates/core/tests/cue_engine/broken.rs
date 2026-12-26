@@ -706,10 +706,11 @@ fn a_group_warning_follows_model_edits() {
 
 #[test]
 fn a_group_warning_lasts_while_a_child_shows_started_broken() {
-    let mut rig = Rig::new(vec![cue(
-        1,
-        group(vec![timed(sound(2), 1.0, 0.5, AC), memo(3)]),
-    )]);
+    let kind = CueKind::Group {
+        mode: GroupMode::StartFirstAndGoToNext,
+        children: vec![timed(sound(2), 1.0, 0.5, AC), memo(3)],
+    };
+    let mut rig = Rig::new(vec![cue(1, kind)]);
     rig.media(0, "media/a.wav", MediaStatus::Missing);
     rig.start(10, 2);
     // Fixed while its skipped run is pending: it still shows started_broken, so the warning stays.

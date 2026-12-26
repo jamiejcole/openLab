@@ -839,6 +839,8 @@ pub struct Mixer {
     /// Voices of the pool that are not guests': the first ones.
     show_voices: usize,
     voices: Vec<Voice>,
+    /// The id of each of `voices`, the last one's where none is active ([`commands::slot_of`]).
+    names: Box<[VoiceId]>,
     patches: Vec<Patch>,
     /// Per device output; a disabled output is silent.
     out_health: Vec<Health>,
@@ -961,6 +963,7 @@ impl Mixer {
                 shared: Arc::clone(&shared),
             },
             show_voices,
+            names: vec![VoiceId(0); max_voices].into(),
             voices: (0..max_voices)
                 .map(|k| Voice::new(k, cue_outputs, max_voice_channels, block, dezip as usize))
                 .collect(),

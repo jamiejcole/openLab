@@ -13,8 +13,8 @@ use crossbeam_channel::Sender;
 use futures_util::{SinkExt, StreamExt};
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorBody, ErrorCode, LogLevel, MAX_CLIENT_FRAME_BYTES, Outcome,
-    PROTOCOL_VERSION, ProtocolError, Request, RequestId, ServerMessage, decode_client,
-    decode_hello, encode_server, request_id_of_frame,
+    PROTOCOL_VERSION, ProtocolError, Request, RequestId, ServerMessage, Timing,
+    decode_client_timed, decode_hello, encode_server, request_id_of_frame,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
@@ -797,10 +797,9 @@ impl Conn {
 
     fn ask_snapshot(&mut self) -> Result<(), Closed> {
         self.snapshot_waits.push((INTERNAL_ID, Instant::now()));
-        self.to_control(ClientMessage::Request {
-            id: INTERNAL_ID,
-            request: Request::Snapshot,
-        })
+        let request = Request::Snapshot;
+        let id = INTERNAL_ID;
+        self.to_control(ClientMessage::Request { id, request }, None)
     }
 
     /// Whether the client's next frame is read. A show on another computer may leave many
@@ -817,7 +816,7 @@ impl Conn {
 
     /// Hands a message to the control loop, or to another computer's show, for the doc this
     /// connection is bound to.
-    fn to_control(&self, message: ClientMessage) -> Result<(), Closed> {
+    fn to_control(&self, message: ClientMessage, timing: Option<Timing>) -> Result<(), Closed> {
         let relay = self.shared.relay.as_ref();
         match message {
             ClientMessage::Close { id, doc, .. }
@@ -854,24 +853,25 @@ impl Conn {
             }
             // The engine's end and another doc's are the control loop's, wherever they come from.
             message @ (ClientMessage::Goodbye { .. } | ClientMessage::Close { .. }) => {
-                self.to_inbox(message)
+                self.to_inbox(message, None)
             }
             message => match &self.remote {
                 Some(show) => {
-                    show.ask(message, &self.reply_tx);
+                    show.ask(message, timing, &self.reply_tx);
                     Ok(())
                 }
-                None => self.to_inbox(message),
+                None => self.to_inbox(message, timing),
             },
         }
     }
 
-    fn to_inbox(&self, message: ClientMessage) -> Result<(), Closed> {
+    fn to_inbox(&self, message: ClientMessage, timing: Option<Timing>) -> Result<(), Closed> {
         self.shared
             .inbox
             .send(Inbox::Conn {
                 doc: self.doc,
                 message,
+                timing,
                 reply: self.reply_tx.clone(),
             })
             .map_err(|_| Closed)
@@ -1025,8 +1025,8 @@ impl Conn {
     }
 
     async fn text(&mut self, text: &str) -> Result<(), Closed> {
-        let message = match decode_client(text) {
-            Ok(message) => message,
+        let (message, timing) = match decode_client_timed(text) {
+            Ok(decoded) => decoded,
             Err(e) => {
                 let code = match e {
                     ProtocolError::UnknownType(_) => ErrorCode::UnknownMessage,
@@ -1050,7 +1050,7 @@ impl Conn {
                     self.shared.config.stopping.begin();
                     // The control loop stops the show and ends; the process
                     // exit is the host's.
-                    let _ = self.to_control(ClientMessage::Goodbye { shutdown: true });
+                    let _ = self.to_control(ClientMessage::Goodbye { shutdown: true }, None);
                 }
                 Err(Closed)
             }
@@ -1080,7 +1080,7 @@ impl Conn {
                         detail: super::describe(&other),
                     });
                 }
-                if self.to_control(other).is_err() {
+                if self.to_control(other, timing).is_err() {
                     let _ = self
                         .send(&error_message(
                             ErrorCode::Internal,

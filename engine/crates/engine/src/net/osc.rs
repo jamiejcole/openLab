@@ -32,7 +32,7 @@ use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 
 use super::hub::{Tap, TapSlot};
-use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
+use super::osc_mirror::{Applied, Followed, LatestProgress, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
 use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
 use crate::control::hush::stops_all;
@@ -147,6 +147,9 @@ pub struct OscConfig {
     /// operating system does for a datagram it cannot send (no portable destination makes the
     /// real call fail on every system). They are counted like any other failed send.
     pub fail_udp_sends: u32,
+    /// Test support: the copies fall behind the show for as long as a test says.
+    #[cfg(feature = "test-support")]
+    pub behind: Arc<Behind>,
     /// A TCP connection that has sent nothing for this long, and has not asked for updates, may
     /// be closed to make room when the table is full (a peer that vanished without a FIN or
     /// RST would otherwise hold its slot for good). Connections that are subscribed to
@@ -198,6 +201,8 @@ impl Default for OscConfig {
             max_inflight: 2048,
             write_timeout: Duration::from_secs(10),
             fail_udp_sends: 0,
+            #[cfg(feature = "test-support")]
+            behind: Arc::default(),
             tcp_idle_evict: Duration::from_secs(60),
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
@@ -213,6 +218,16 @@ impl Default for OscConfig {
             serve_osc: true,
         }
     }
+}
+
+/// Test support: while `on`, a listener takes no broadcast, and its input comes as while it follows a
+/// long line of them.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Default)]
+pub struct Behind {
+    pub on: AtomicBool,
+    /// How many inputs were taken by the last look at them while `on`.
+    pub inputs: AtomicU64,
 }
 
 /// The workspaces a listener of a port workspaces set for themselves serves. The server changes
@@ -407,7 +422,9 @@ pub fn start(
     let (tap_tx, tap_rx) = mpsc::channel(TAP_QUEUE);
     let lagged = Arc::new(AtomicBool::new(false));
     let wake = Arc::new(Notify::new());
+    let progress = Arc::new(LatestProgress::default());
     let tap = Tap {
+        progress: progress.clone(),
         tx: tap_tx,
         lagged: lagged.clone(),
         wake: wake.clone(),
@@ -480,6 +497,7 @@ pub fn start(
         lagged: false,
         held_input: VecDeque::new(),
         held_input_bytes: 0,
+        progress,
         cut: HashSet::new(),
         closing: HashSet::new(),
         held_tap: VecDeque::new(),
@@ -1158,6 +1176,7 @@ struct Problems {
     capped: u64,
     overload: u64,
     queries: u64,
+    writes: u64,
     unlogged: u64,
 }
 
@@ -1171,6 +1190,7 @@ impl Problems {
             capped: s.osc.matches_capped + s.osc.inputs_capped,
             overload: s.udp_dropped + s.inputs_dropped + s.send_failed,
             queries: s.osc.queries_refused,
+            writes: s.osc.writes_refused,
             unlogged: s.received_not_logged,
         }
     }
@@ -1198,6 +1218,10 @@ impl Problems {
             (
                 self.queries.saturating_sub(before.queries),
                 "queries refused (too many at once)",
+            ),
+            (
+                self.writes.saturating_sub(before.writes),
+                "changes to a cue refused (a wrong value, or a cue that does not take it)",
             ),
             (
                 self.unlogged.saturating_sub(before.unlogged),
@@ -1416,6 +1440,8 @@ struct Actor {
     docs: Vec<DocCopy>,
     /// The first list of open docs has been heard.
     listed: bool,
+    /// How far the cues of each doc are.
+    progress: Arc<LatestProgress>,
     shared: Arc<Shared>,
     config: Arc<OscConfig>,
     inbox: Sender<Inbox>,
@@ -1530,7 +1556,11 @@ impl Actor {
             }
             let room = self.held_input.len() < MAX_HELD_INPUTS
                 && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
-            if tap.is_empty() && room {
+            #[cfg(feature = "test-support")]
+            let behind = self.config.behind.on.load(Ordering::Acquire);
+            #[cfg(not(feature = "test-support"))]
+            let behind = false;
+            if tap.is_empty() && room && !behind {
                 // Behind the broadcasts made before it, as from the queues.
                 if let Some((event, taken)) = self.arrived.pop_front() {
                     self.arrived_bytes = self.arrived_bytes.saturating_sub(cost_of(&event));
@@ -1545,6 +1575,13 @@ impl Actor {
                 {
                     self.look_at(event);
                 }
+            }
+            #[cfg(feature = "test-support")]
+            if behind {
+                let inputs = &self.config.behind.inputs;
+                inputs.store(self.inputs, Ordering::Release);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                continue;
             }
             tokio::select! {
                 biased;
@@ -1634,6 +1671,7 @@ impl Actor {
                 id,
                 request: Request::Snapshot,
             },
+            timing: None,
             reply: self.reply_tx.clone(),
         })
         .is_ok()
@@ -1793,6 +1831,11 @@ impl Actor {
         if let Some(old) = &copy.mirror {
             new.inherit(old);
         }
+        new.follow(Followed {
+            doc,
+            progress: self.progress.clone(),
+            overrides_off: self.config.overrides_off.clone(),
+        });
         let (updates, reset, end) = match &copy.mirror {
             Some(old) => (
                 old.updates_to(&new),
@@ -2790,7 +2833,9 @@ impl Actor {
         let id = self.next_id();
         let may_fail = match &input {
             OscInput::Transport(action) => called_off(action, false) == Some(CalledOff::Refused),
-            input => matches!(input, OscInput::Here(_)),
+            // An edit too: only the engine knows some of what is wrong with one (an end before the start, a
+            // number in use).
+            input => matches!(input, OscInput::Here(_) | OscInput::Command(_)),
         };
         let stops = matches!(&input, OscInput::Transport(action) if stops_all(action));
         let judged = stops.then(|| self.judged(peer, doc)).flatten();

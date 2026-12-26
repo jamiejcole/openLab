@@ -1029,3 +1029,133 @@ fn what_is_at_rest_and_sound_costs_no_allocation() {
         }
     }
 }
+
+/// A cue of a Timeline group set to continue is marked by whatever edit makes it so and cleared by
+/// whatever ends it, undo included, with the group's mark.
+#[test]
+fn a_continue_in_a_timeline_group_follows_every_edit_that_makes_or_ends_it() {
+    let vain = || vec![CueProblem::ContinueInTimeline];
+    let on = ContinueMode::AutoContinue;
+    let follows = |n: u128| timed(memo(n), AF);
+    let mode = |value| set(1, CueProperty::GroupMode { value });
+    let mut twin = Twin::new(vec![
+        grp(1, GroupMode::Timeline, vec![memo(10), memo(11)]),
+        follows(2),
+        grp(3, GroupMode::StartFirstAndGoToNext, vec![follows(30)]),
+    ]);
+    let marked = |twin: &Twin, cues: &[u128], groups: &[u128]| {
+        let found: Vec<CueId> = twin.inc.broken_cues().iter().map(|(c, _)| *c).collect();
+        assert_eq!(found, cues.iter().map(|n| id(*n)).collect::<Vec<_>>());
+        let around: Vec<CueId> = groups.iter().map(|n| id(*n)).collect();
+        assert_eq!(twin.inc.groups_with_problems(), around);
+        for n in cues {
+            assert_eq!(twin.problems(*n), vain(), "{n}");
+        }
+    };
+    marked(&twin, &[], &[]);
+
+    // The cue's own mode, set and undone, and set on two at once.
+    twin.edit(set(10, CueProperty::ContinueMode { value: on }));
+    marked(&twin, &[10], &[1]);
+    twin.undo();
+    marked(&twin, &[], &[]);
+    twin.edit(Command::BatchSet {
+        ids: vec![id(10), id(11)],
+        property: CueProperty::ContinueMode { value: on },
+    });
+    marked(&twin, &[10, 11], &[1]);
+
+    // The group's mode: only the group is in the footprint.
+    twin.edit(mode(GroupMode::StartFirstAndGoToNext));
+    marked(&twin, &[], &[]);
+    twin.edit(mode(GroupMode::Timeline));
+    marked(&twin, &[10, 11], &[1]);
+    twin.undo();
+    marked(&twin, &[], &[]);
+    twin.undo();
+    twin.undo();
+    marked(&twin, &[], &[]);
+
+    // Dragged in, on, out and back by undo.
+    twin.edit(Command::ReparentCue {
+        id: id(2),
+        to: at(Some(1), 0),
+    });
+    marked(&twin, &[2], &[1]);
+    twin.edit(Command::MoveCue {
+        id: id(2),
+        index: 2,
+    });
+    marked(&twin, &[2], &[1]);
+    twin.edit(Command::ReparentCue {
+        id: id(2),
+        to: at(Some(3), 0),
+    });
+    marked(&twin, &[], &[]);
+    twin.undo();
+    marked(&twin, &[2], &[1]);
+    // A whole group moved in is marked for its own continue only, and what is in it is not.
+    twin.edit(Command::ReparentCue {
+        id: id(3),
+        to: at(Some(1), 0),
+    });
+    marked(&twin, &[2], &[1]);
+    twin.edit(set(3, CueProperty::ContinueMode { value: on }));
+    marked(&twin, &[3, 2], &[1]);
+
+    // Pasted, removed and undone.
+    let copied = twin.ws.find_cue(id(1)).unwrap().clone();
+    let mut next = 100;
+    let cues = prepare_paste(&twin.ws, &[copied], || {
+        next += 1;
+        id(next)
+    })
+    .unwrap();
+    twin.edit(Command::Paste {
+        at: at(None, 1),
+        cues,
+    });
+    assert_eq!(twin.inc.broken_cues().len(), 4);
+    assert_eq!(twin.inc.groups_with_problems().len(), 2);
+    twin.undo();
+    marked(&twin, &[3, 2], &[1]);
+    twin.edit(Command::RemoveCue { id: id(1) });
+    marked(&twin, &[], &[]);
+    twin.undo();
+    marked(&twin, &[3, 2], &[1]);
+}
+
+/// What an edit of a big Timeline group costs: its own look, and the cues in it only when it
+/// becomes one or is one no more, and of them only those that continue.
+#[test]
+fn an_edit_of_a_big_timeline_group_looks_at_the_cues_in_it_only_for_its_mode() {
+    let children = (1..=10_000)
+        .map(|n| {
+            let continues = n % 100 == 0;
+            timed(
+                memo(n),
+                if continues {
+                    AC
+                } else {
+                    ContinueMode::DoNotContinue
+                },
+            )
+        })
+        .collect();
+    let mut twin = Twin::new(vec![grp(20_000, GroupMode::Timeline, children)]);
+    assert_eq!(twin.inc.broken_cues().len(), 100);
+    let mut cost = |property| {
+        let before = twin.inc.problem_checks();
+        twin.edit(set(20_000, property));
+        let checks = twin.inc.problem_checks() - before;
+        (checks, twin.inc.broken_cues().len())
+    };
+    assert_eq!(cost(CueProperty::Name { value: "a".into() }), (1, 100));
+    let first = GroupMode::StartFirstAndEnter;
+    assert_eq!(cost(CueProperty::GroupMode { value: first }), (101, 0));
+    let timeline = GroupMode::Timeline;
+    assert_eq!(cost(CueProperty::GroupMode { value: timeline }), (101, 100));
+    let before = twin.inc.problem_checks();
+    twin.edit(set(7, CueProperty::Name { value: "b".into() }));
+    assert_eq!(twin.inc.problem_checks(), before + 1);
+}

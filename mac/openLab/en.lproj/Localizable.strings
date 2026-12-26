@@ -1191,6 +1191,7 @@
 "problem.midi_sysex_invalid.status_byte" = "Its SysEx message holds a byte of 80 or above, which a SysEx body cannot carry (leave out F0 and F7).";
 "problem.midi_sysex_invalid.too_long" = "Its SysEx message is longer than 1024 bytes.";
 "problem.slices_unplayable" = "Its slices and loops cannot be played with this file. Check them on the Timing & Loops tab.";
+"problem.continue_in_timeline" = "Nothing follows this cue: the cues in a Timeline group all start together. It still plays. Set Continue to “Do not continue” on the Basics tab.";
 "problem.nothing_plays" = "Every slice is skipped, so no part of the file plays. Give at least one slice a play count above 0.";
 "problem.no_new_target" = "No new target is set: type a cue number in its New Target tab.";
 "problem.new_target_missing" = "Its new target no longer exists. Choose another on the New Target tab.";
@@ -2007,6 +2008,7 @@
 "error.common.busy" = "openLab is busy with another workspace, or too many are open. Wait a moment or close one, then try again.";
 "error.common.notConnected" = "openLab cannot reach its engine right now. Wait for it to restart, then try again.";
 "error.common.timeout" = "The engine did not answer in time. Try again in a moment.";
+"error.common.overdue" = "Not done: the engine was held up and got to it too late. Try again.";
 "error.common.other" = "Something unexpected went wrong. Try again; if it keeps happening, check the log.";
 "engine.alarm.autosaves.one" = "1 autosaved workspace can be restored.";
 "warning.cue.untitled" = "%@ cue";

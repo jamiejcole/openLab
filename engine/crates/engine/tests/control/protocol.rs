@@ -549,6 +549,7 @@ fn a_flood_is_carried_out_in_order_and_never_holds_back_the_ticks() {
             .send(Inbox::Conn {
                 doc: Some(doc),
                 message,
+                timing: None,
                 reply: reply.clone(),
             })
             .unwrap();

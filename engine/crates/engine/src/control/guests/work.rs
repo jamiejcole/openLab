@@ -27,6 +27,7 @@ use openlab_core::protocol::{
 use openlab_core::{
     CollabRights, CueId, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT, MediaRef,
     ShowFileKind, admit, edit_cost, may_only_stop, message_class, release_only_stops,
+    stops_of_late,
 };
 
 use super::super::docs::folder_of;
@@ -356,7 +357,12 @@ impl Control {
                 if let ClientMessage::Transport { action, .. } = &asked
                     && let Some(mut cx) = self.cx_of(doc)
                 {
-                    cx.press_lost(Some(guest), action);
+                    cx.press_lost(Some(guest), Some(action));
+                }
+                if let ClientMessage::Transport { action, .. } = &asked
+                    && refusal == GuestRefusal::TooLate
+                {
+                    self.stop_what_is_late(guest, doc, action);
                 }
                 return reply(to, failed(id, refusal.into()));
             }
@@ -396,6 +402,28 @@ impl Control {
             if let Some(cue) = released {
                 seat.held.remove(&cue);
             }
+        }
+    }
+
+    /// Carries out the stops of a guest's batch that was refused for the starts in it, as too late.
+    fn stop_what_is_late(&mut self, guest: GuestId, doc: DocId, refused: &TransportAction) {
+        let Some(action) = stops_of_late(refused) else {
+            return;
+        };
+        let name = self.eng.guests.seat(guest).map(|s| s.name.clone());
+        let message = ClientMessage::Transport {
+            id: RequestId(0),
+            action: action.clone(),
+        };
+        self.eng.observe_trigger(
+            format!("computer \"{}\"", name.unwrap_or_default()),
+            crate::net::describe(&message),
+        );
+        if let Some(mut cx) = self.cx_of(doc) {
+            cx.doc.guest_acts = Some(guest);
+            let now = cx.now();
+            cx.transport(action, now);
+            cx.doc.guest_acts = None;
         }
     }
 

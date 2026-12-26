@@ -2391,6 +2391,11 @@ fn the_open_cue_box_is_ticked_first_then_takes_a_number_and_unticking_keeps_the_
 /// A workspace whose open cue is cue 1 (a wait), saved and closed: the launcher is back.
 fn saved_with_open_cue(s: &mut Screen, file: &std::path::Path) {
     s.add_waits(&[30.0]);
+    saved_with_open_cue_1(s, file);
+}
+
+/// [`saved_with_open_cue`], cue 1 being there already.
+fn saved_with_open_cue_1(s: &mut Screen, file: &std::path::Path) {
     let key = s.window().key;
     let setting = openlab_core::WorkspaceSetting::OpenCue {
         on: true,
@@ -3611,6 +3616,45 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
     s.settle();
     s.key(CTRL, Key::F);
     assert!(!s.shows(strings::FIND_LABEL));
+}
+
+/// A Text cue with a name of its own is found by the words it draws, on any line of them (QLab 5
+/// manual p. 153).
+#[test]
+fn find_searches_all_the_words_of_a_text_cue() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("rain.wav");
+    wav(&file, 1.0);
+    s.drop_files(&[file]);
+    s.until("the cue", |s| s.store().durations.len() == 1);
+    let ws = s.store().workspace();
+    let list = ws.cue_lists[0].id;
+    let mut cue = openlab_app::cues::new_cue("text", ws, None).unwrap();
+    cue.name = "Surtitle".into();
+    if let CueKind::Text { style, .. } = &mut cue.kind {
+        style.text = "To be, or not to be\nthat is the QUESTION".into();
+    }
+    let id = cue.id;
+    s.edit(Command::AddCue {
+        at: Position {
+            list,
+            parent: None,
+            index: 1,
+        },
+        cue,
+        auto_number: false,
+    });
+    s.click_at(s.row("1 \u{b7} rain.wav").center(), NONE);
+    s.settle();
+
+    s.key(CTRL, Key::F);
+    s.type_text("question");
+    s.settle();
+    assert!(s.shows(&strings::find_found(1)));
+    assert_eq!(s.window().find.matches, [id]);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!(s.window().selection.one(), Some(id));
 }
 
 // MIDI: the Windows half of each flow of the MIDI issue, on the real engine's virtual devices.
@@ -5057,4 +5101,38 @@ fn the_stages_stand_back_until_the_last_of_two_questions_is_answered() {
     s.until("the stage's window covers", |s| {
         said(s, "covers its display again")
     });
+}
+
+/// A pre-show Timeline group with a cue set to continue in it is marked broken and plays: as the open
+/// cue it still starts by itself, and as the close cue it is still offered.
+#[test]
+fn an_open_cue_marked_only_for_a_continue_in_it_still_starts() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("marked.openlab");
+    let mut follows = common::cue(2, CueKind::Wait { duration: 30.0 });
+    follows.continue_mode = openlab_core::ContinueMode::AutoFollow;
+    let kind = CueKind::Group {
+        mode: openlab_core::GroupMode::Timeline,
+        children: vec![follows],
+    };
+    let at = openlab_core::Position {
+        list: s.window().list,
+        parent: None,
+        index: 0,
+    };
+    s.edit(Command::AddCue {
+        at,
+        cue: common::cue(1, kind),
+        auto_number: true,
+    });
+    saved_with_open_cue_1(&mut s, &file);
+
+    s.open_recent("marked");
+    s.until("the open cue plays", |s| {
+        !s.h.state().windows().is_empty() && open_cue_state(s) == WireCueState::Running
+    });
+    assert_eq!(s.store().problems(cue_id(2)).len(), 1);
+    assert!(!notices(&s).contains(&strings::open_cue_broken("1")));
+    let store = s.store();
+    assert!(!store.cannot_play(store.cue(cue_id(1)).unwrap()));
 }

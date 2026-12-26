@@ -45,7 +45,7 @@ use crate::model::{
 use crate::network::MessageIssue;
 use crate::osc_access::OscRights;
 use crate::picture::BlendMode;
-use crate::tree::{find_path, height, walk_mut};
+use crate::tree::{find_path, find_paths, height, walk_mut};
 use crate::validate::{IssueKind, MAX_GROUP_DEPTH, ValidationIssue, visit};
 use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, StageProperty};
 pub use effects::EffectEdit;
@@ -56,7 +56,7 @@ pub use properties::{PARTIAL_KIND_FIELDS, omitted_kind_field};
 pub(crate) use lists::{list_settings_commands, set_list_property};
 use numbers::{next_number_between, renumber, set_numbers};
 pub(crate) use properties::blank_cue;
-use properties::{batch_set, set_property};
+use properties::{batch_set, set_property, set_property_at};
 use structure::{Run, Taken, insert, position_of, relocate, remove};
 use templates::{set_template, set_template_property};
 
@@ -805,6 +805,14 @@ fn transaction_with(
     let mut taken: Option<Taken> = None;
     // Adds side by side, held back and put in together.
     let mut run = Run::default();
+    // Of many cues' new values (the undo of a batch edit) no cue moves, so all are found at once.
+    let values = commands.iter().map(|command| match command {
+        Command::SetCueProperty { id, .. } => Some(*id),
+        _ => None,
+    });
+    let paths = values
+        .collect::<Option<Vec<_>>>()
+        .map(|ids| find_paths(ws, ids));
     for (index, command) in commands.into_iter().enumerate() {
         let adds = matches!(command, Command::AddCue { .. } | Command::Paste { .. });
         // Anything but the next add of the run sees the workspace with the held-back cues in.
@@ -819,7 +827,13 @@ fn transaction_with(
                 add(ws, command, restoring, taken, &mut run)
             } else {
                 taken = None;
-                single(ws, command, restoring)
+                match (command, &paths) {
+                    (Command::SetCueProperty { id, property }, Some(paths)) => {
+                        let path = paths.get(&id).ok_or(CommandError::CueNotFound(id))?;
+                        set_property_at(ws, path, id, property, restoring)
+                    }
+                    (command, _) => single(ws, command, restoring),
+                }
             }
         });
         // The last command puts the cues still held back in.

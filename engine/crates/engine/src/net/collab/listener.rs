@@ -370,7 +370,8 @@ struct Shared {
     door: Mutex<Door>,
     links: Mutex<Links>,
     next_link: AtomicU64,
-    /// The code was used or withdrawn: make the next.
+    /// Wakes [`keep_code`] once the code was used or withdrawn. The wake may be an old one: what
+    /// `desk` holds says whether a code is open.
     code_gone: Notify,
     refusals: Mutex<Refusals>,
 }
@@ -431,9 +432,23 @@ impl Shared {
         );
     }
 
+    /// Opens a code and shows it, or takes both away. Under one lock, so the code on the screen
+    /// is always the one that lets a computer in, whichever thread changes it last.
+    fn set_code(&self, open: Option<(OpenCode, CollabCode)>) {
+        let changed = {
+            let mut desk = lock(&self.desk);
+            let (open, shown) = open.unzip();
+            desk.code = open;
+            let mut state = lock(&self.state);
+            std::mem::replace(&mut state.code, shown) != state.code
+        };
+        if changed {
+            (self.config.changed)();
+        }
+    }
+
     fn withdraw_code(&self) {
-        lock(&self.desk).code = None;
-        self.show(|s| s.code = None);
+        self.set_code(None);
         self.code_gone.notify_one();
     }
 
@@ -796,20 +811,18 @@ async fn keep_code(shared: &Shared) {
             continue;
         };
         let until = shared.now().saturating_add(CODE_LIFE);
-        lock(&shared.desk).code = Some(OpenCode { key, until });
-        shared.show(|s| s.code = Some(code));
-        while shared.now() < until {
+        shared.set_code(Some((OpenCode { key, until }, code)));
+        while shared.now() < until && lock(&shared.desk).code.is_some() {
             // Looked at every second, as this clock may stand still while the machine sleeps.
             let left = until
                 .saturating_sub(shared.now())
                 .min(Duration::from_secs(1));
             tokio::select! {
-                () = shared.code_gone.notified() => break,
+                () = shared.code_gone.notified() => {}
                 () = sleep(left) => {}
             }
         }
-        lock(&shared.desk).code = None;
-        shared.show(|s| s.code = None);
+        shared.set_code(None);
     }
 }
 
@@ -988,24 +1001,15 @@ async fn judge(
 mod tests {
     use std::collections::HashSet;
     use std::sync::atomic::AtomicBool;
+    use std::sync::{OnceLock, Weak};
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::super::door::UNPACED;
     use super::super::link::{Credential, Ended, JoinError, Joined, connect};
+    use super::super::testing::{LONG, guard};
     use super::super::wire::MAX_FRAME_BYTES;
     use super::*;
-
-    /// A hang guard: nothing here is timed by it.
-    const GUARD: Duration = Duration::from_secs(60);
-    const LONG: Duration = Duration::from_secs(3600);
-
-    async fn guard<F: Future>(what: &str, f: F) -> F::Output {
-        match timeout(GUARD, f).await {
-            Ok(out) => out,
-            Err(_) => panic!("hang: {what}"),
-        }
-    }
 
     /// The list of admitted computers, in memory.
     #[derive(Default)]
@@ -1074,6 +1078,9 @@ mod tests {
             config.rejoin_after = Duration::ZERO;
             // The clock stands still, so an allowance never comes back.
             config.handshakes = UNPACED;
+            // Not what a test is about unless it says so: a machine that stands still a while.
+            config.hello_timeout = LONG;
+            config.write_timeout = LONG;
             config.retry = Duration::from_millis(10);
             tune(&mut config);
             Self {
@@ -1267,6 +1274,39 @@ mod tests {
         let withdrawn = host.join(&someone(), Credential::Code(next)).await;
         assert_eq!(refusal(withdrawn), Refusal::WrongCode);
         host.first_join(&someone()).await;
+    }
+
+    /// A code is good from the moment it is shown. A new one was asked for while none was open,
+    /// which is what is left over too when sharing stops right after a join used a code up.
+    #[tokio::test]
+    async fn the_first_code_shown_is_not_taken_back() {
+        let first = Arc::new(Mutex::new(None));
+        let (seen, shared) = (first.clone(), Arc::new(OnceLock::<Weak<Shared>>::new()));
+        let of = shared.clone();
+        let host = Host::new(|c| {
+            let changed = c.changed.clone();
+            c.changed = Arc::new(move || {
+                let shared = of.get().and_then(Weak::upgrade).unwrap();
+                let shown = lock(&shared.state).code.clone();
+                let mut first = lock(&seen);
+                *first = first.take().or(shown);
+                changed();
+            });
+        });
+        let _ = shared.set(Arc::downgrade(&host.listener.shared));
+        host.listener.new_code();
+        host.listener.set(Some(0));
+        let code = host.code().await;
+        assert!(
+            lock(&first).as_ref() == Some(&code),
+            "a code was taken back"
+        );
+        host.first_join(&someone()).await;
+
+        // Asked for while others can join, the one shown gives way.
+        let shown = host.code().await;
+        host.listener.new_code();
+        assert_ne!(host.code().await, shown);
     }
 
     #[tokio::test]
@@ -1494,11 +1534,11 @@ mod tests {
         let host = Host::on(|c| {
             c.hello_timeout = Duration::from_millis(500);
             c.ping_interval = Duration::from_millis(20);
-            c.dead_after = GUARD;
+            c.dead_after = LONG;
         })
         .await;
         // What is closed for what it sent, not for being late.
-        let patient = Host::on(|c| c.hello_timeout = LONG).await;
+        let patient = Host::on(|_| {}).await;
         let mut anna = host.first_join(&someone()).await;
         let knock = async |at: &Host| TcpStream::connect(("127.0.0.1", at.port())).await.unwrap();
         // The start of a TLS record that promises 16 KiB.
@@ -1580,7 +1620,7 @@ mod tests {
     /// and one that is connected notices nothing.
     #[tokio::test]
     async fn silent_connections_never_keep_a_known_computer_out() {
-        let host = Host::on(|c| c.hello_timeout = LONG).await;
+        let host = Host::on(|_| {}).await;
         let anna = someone();
         let key = host.first_join(&anna).await.host.key;
         let mut ben = host.first_join(&someone()).await;
@@ -1747,26 +1787,28 @@ mod tests {
 
     #[tokio::test]
     async fn quitting_tells_connected_computers_and_waits_for_nobody() {
-        let host = Host::on(|c| {
-            c.hello_timeout = LONG;
-            c.write_timeout = LONG;
-        })
-        .await;
+        let host = Host::on(|_| {}).await;
         let mut anna = host.first_join(&someone()).await;
         let _never_reads = host.first_join(&someone()).await;
         let mut stranger = TcpStream::connect(("127.0.0.1", host.port()))
             .await
             .unwrap();
         assert_eq!(host.listener.state().connected.len(), 2);
-        let listener = host.listener;
-        let stopped = spawn_blocking(move || {
-            listener.stop();
-            listener.state()
-        });
+        let Host {
+            listener, changed, ..
+        } = host;
+        let shared = listener.shared.clone();
+        let stopped = spawn_blocking(move || listener.stop());
         assert!(matches!(ended(&mut anna).await, Ended::Bye(Bye::Off)));
         closed(&mut stranger).await;
-        let state = guard("the listener to stop", stopped).await.unwrap();
-        assert_eq!(state, HostState::default());
+        guard("the listener to stop", stopped).await.unwrap();
+        // On a machine that stood still, `stop` may have given its thread up first.
+        guard("nothing to be shown", async {
+            while *lock(&shared.state) != HostState::default() {
+                changed.notified().await;
+            }
+        })
+        .await;
     }
 
     #[tokio::test]

@@ -15,8 +15,9 @@
 use crate::devices::{DEV2_NAME, map_patch, on_both, two_device_show};
 use crate::playback_rate::rate_fade;
 use crate::show::*;
-use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction};
-use openlab_core::{Command, Cue, CueKind, CueProperty, CueState, DevampMode, FadeCurve, FadeSpec};
+use openlab_core::protocol::{ClientMessage, LogKind, Outcome, ServerMessage, TransportAction};
+use openlab_core::{Command, ContinueMode, Cue, CueKind, CueProperty, CueState, DevampMode};
+use openlab_core::{FadeCurve, FadeSpec, GroupMode};
 use openlab_engine::control::offline::OfflineShow;
 use proptest::prelude::*;
 
@@ -496,5 +497,42 @@ fn pausing_everything_looks_no_cue_up_for_the_log() {
         s.transport(action);
         let looked = s.control().cue_lookups() - before;
         assert!(looked < 100, "{looked} cues looked up");
+    }
+}
+
+/// The log's starts, stops and failures of cue `n`, in order.
+fn logged(s: &OfflineShow, n: u128) -> Vec<LogKind> {
+    (s.control().show_log().tail(500).into_iter())
+        .filter(|e| e.cue == Some(id(n)))
+        .map(|e| e.kind)
+        .filter(|k| matches!(k, LogKind::CueStart | LogKind::CueStop | LogKind::CueFail))
+        .collect()
+}
+
+/// Flow: a Timeline group with one sound is started and hard stopped. The log has the start and the
+/// stop of both, also when the sound is set to follow, for which both are shown broken at rest.
+#[test]
+fn the_log_has_the_stops_of_a_group_and_its_child_that_are_shown_broken_at_rest() {
+    let path = wav(&dc(RATE as usize * 4, LEVEL));
+    for (mode, at_rest) in [
+        (ContinueMode::DoNotContinue, CueState::Idle),
+        (ContinueMode::AutoFollow, CueState::Broken),
+    ] {
+        let mut child = audio(1, &path, 0);
+        child.continue_mode = mode;
+        let kind = CueKind::Group {
+            mode: GroupMode::Timeline,
+            children: vec![child],
+        };
+        let mut s = show(workspace(vec![cue(10, kind)]));
+        go(&mut s);
+        s.run(BLOCK * 8);
+        s.transport(TransportAction::HardStop { cue: id(10) });
+        s.run(BLOCK * 8);
+        for n in [1, 10] {
+            assert_eq!(s.control().engine().state(id(n)), at_rest, "{mode:?} {n}");
+            let log = logged(&s, n);
+            assert_eq!(log, [LogKind::CueStart, LogKind::CueStop], "{mode:?} {n}");
+        }
     }
 }

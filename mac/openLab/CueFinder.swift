@@ -6,7 +6,8 @@ import Foundation
 /// Pure: the window controller owns the state and the bar.
 enum CueFinder {
     /// The cues of `roots` (depth first, in list order, collapsed groups included) whose number,
-    /// name, notes, audio file name or Network message contain `query`, ignoring case. Blank text finds nothing.
+    /// name, notes, file name, Network message or Text cue's words contain `query`, ignoring case. Blank
+    /// text finds nothing.
     static func matches(_ query: String, in roots: [CueNode], shownName: (Cue) -> String) -> [ModelID] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return [] }
@@ -33,10 +34,11 @@ enum CueFinder {
         return fields.contains { $0.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
     }
 
-    /// A Network cue's address and arguments (QLab searches the contents of Network cues). The
-    /// model has no Text, Video or Script cues yet; their contents join here when it does.
+    /// What is in the cue: a Text cue's words, a Network cue's address and arguments.
     private static func message(of cue: Cue) -> [String] {
-        guard cue.kindType == "network", let kind = cue.raw["kind"] else { return [] }
+        guard let kind = cue.raw["kind"] else { return [] }
+        if cue.kindType == "text" { return [kind["text"]?.stringValue ?? ""] }
+        guard cue.kindType == "network" else { return [] }
         let args = (kind["args"]?.arrayValue ?? []).compactMap { arg -> String? in
             guard let value = arg["value"] else { return nil }
             return value.stringValue ?? (try? value.text())

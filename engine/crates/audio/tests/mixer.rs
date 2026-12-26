@@ -645,6 +645,67 @@ fn an_output_trim_past_the_width_is_kept_quiet_and_reset_by_the_next_start() {
     assert_eq!(out[200 * 2 + 1], 1.0, "a new voice's output trim is unity");
 }
 
+/// A start sets only the inputs the last voice of its slot had: none keeps a level or a route from the
+/// voice before, also after a narrower one between them.
+#[test]
+fn a_wide_voice_after_a_narrow_one_keeps_no_input_level_or_route_of_the_wide_one_before() {
+    let (mut ctl, mut r) = setup(MixerConfig {
+        max_voices: 1,
+        ..config(2)
+    });
+    let pair = |id, routes: &[(u16, u16)]| {
+        let mut v = VoiceStart::new(VoiceId(id), source(&vec![1.0; 2 * 400]), 2, 2);
+        for &(i, o) in routes {
+            v.set_crosspoint(usize::from(i), usize::from(o), 1.0);
+        }
+        v
+    };
+    send_start(&mut ctl, 0, pair(1, &[(0, 0), (1, 1)]));
+    ctl.send(50, ramp(1, GainTarget::Input(1), 0.25, Fade::NONE));
+    assert_eq!(r.render(500, &[64])[350 * 2..351 * 2], [1.0, 0.25]);
+    let mut narrow = VoiceStart::new(VoiceId(2), mono_dc(400), 1, 2);
+    narrow.set_crosspoint(0, 0, 1.0);
+    send_start(&mut ctl, 500, narrow);
+    assert_eq!(r.render(500, &[64])[300 * 2..301 * 2], [1.0, 0.0]);
+    // Its second input goes nowhere at first, then at full level.
+    send_start(&mut ctl, 1_000, pair(3, &[(0, 0)]));
+    let (input, output) = (1, 0);
+    let to = GainTarget::Crosspoint { input, output };
+    ctl.send(1_050, ramp(3, to, 1.0, Fade::NONE));
+    let out = r.render(500, &[64]);
+    assert_eq!(out[20 * 2..21 * 2], [1.0, 0.0], "no route is left");
+    assert_eq!(out[350 * 2..351 * 2], [2.0, 0.0], "no level is left");
+}
+
+/// Commands find their voice by its id whatever its slot held before: an ended voice's id reaches
+/// nobody, also not the voice now there, and the same id may play again in another slot.
+#[test]
+fn a_command_finds_its_voice_after_slots_and_ids_were_used_again() {
+    let (mut ctl, mut r) = setup(MixerConfig {
+        max_voices: 20,
+        ..config(1)
+    });
+    for id in 0..20 {
+        start(&mut ctl, 0, id, mono_dc(if id < 9 { 50 } else { 5_000 }), 1);
+    }
+    r.render(100, &[64]);
+    // Voice 12 ends too; then the slots of 0 to 8 and 12 hold other voices, one of them named 12.
+    ctl.send(100, stop(12, Fade::NONE));
+    start(&mut ctl, 200, 12, mono_dc(5_000), 1);
+    for id in 30..39 {
+        start(&mut ctl, 200, id, mono_dc(5_000), 1);
+    }
+    let full = r.render(400, &[64])[399];
+    assert_eq!(full, 20.0);
+    ctl.send(500, stop(3, Fade::NONE));
+    assert_eq!(r.render(100, &[64])[99], 20.0, "an ended voice's id");
+    for (k, id) in [12, 38, 19, 30].into_iter().enumerate() {
+        let at = 600 + 100 * k as u64;
+        ctl.send(at, stop(id, Fade::NONE));
+        assert_eq!(r.render(100, &[64])[99], 19.0 - k as f32, "voice {id}");
+    }
+}
+
 #[test]
 fn patch_routing_maps_cue_outputs_to_device_outputs() {
     let (mut ctl, mut r) = setup(config(2));

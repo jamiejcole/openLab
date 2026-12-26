@@ -16,6 +16,7 @@ The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `
 - Every snapshot fits one frame: the engine keeps each workspace within `MAX_WORKSPACE_WEIGHT` (skill `edit-commands`, its size limits), so no accepted workspace is one an app cannot connect to.
 - A pre-auth peer cannot make the engine buffer large data (16 KiB cap before `hello`).
 - A frame that cannot be read does not close the connection (32 in a row do).
+- The `timing` of a press goes on with it to the control loop, which judges it: a frame may lie in the socket or the inbox for long (skill `engine-control`).
 - Every refusal is counted and logged at a bounded rate, so a UI that cannot connect can be diagnosed.
 
 ## Shape
@@ -56,6 +57,7 @@ Each client has a bounded queue (`CLIENT_QUEUE`, 1024). The fan-out task encodes
 - Dead peers: `ping` every `ping_interval` (10 s); a connection that leaves the pings of `dead_after` (30 s: 3 pings) unanswered is closed at the next one, with a `warn` log line. Anything it sends answers them (a `pong` counts).
 - Silence is counted in pings sent (`liveness.rs`), never on the clock: a ping timer that comes late (the engine starved, suspended, or the machine asleep) sends one ping and counts one, so the engine's own lateness cannot drop a healthy client. Pings sent while the connection is not being read (64 requests in flight) are not counted.
 - A test that must not depend on the machine's speed sends each ping itself (`ServerConfig::ping_on`, `test-support` builds only).
+- An engine on the stepped virtual device (`test-support` builds only) pings but never closes a client for silence: its time is its test's, which may stand still or leave a connection unread while it starts another engine.
 - An engine started with `--virtual-news FILE` (`test-support` builds only, `hub::hold_news`) holds each `runtime` message whose `seq` is above the number in the file, and every broadcast behind it, until the number is raised or the file goes: a test then sees answers overtake the news in the order it chooses.
 
 ## Tap for OSC

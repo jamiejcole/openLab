@@ -29,6 +29,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 getrandom = "0.4"
 # This computer's network addresses, for finding shared shows on each network it is on (std has no such list).
 if-addrs = "0.15"
+openlab-adapters = { version = "0.1.0", path = "../adapters" }
 openlab-audio = { version = "0.1.0", path = "../audio" }
 openlab-core = { version = "0.1.0", path = "../core" }
 # Collaboration's link between two engines: the key pair, the code's key derivation and proofs. Also
@@ -47,10 +48,6 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 # Parses `/cue_id/{id}` addresses (the id types wrap a Uuid).
 uuid = { version = "1.29.0", default-features = false }
-
-# Which adapter a network patch's messages leave by (Windows).
-[target.'cfg(windows)'.dependencies]
-openlab-adapters = { version = "0.1.0", path = "../adapters" }
 
 # MIDI devices (TRG-02, CT-31) on macOS: CoreMIDI, with one client for the engine's life whose
 # thread runs its run loop, so devices plugged in later are seen; already in the tree through midir.

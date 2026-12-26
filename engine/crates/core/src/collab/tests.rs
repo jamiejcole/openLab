@@ -159,7 +159,7 @@ fn each_right_allows_its_own_and_nothing_else() {
     };
     assert_eq!(result(&go, &watching), Err(NeedsControl));
 
-    // Late: a start is refused, one mixed with stops too; a stop is not.
+    // Late: a start is refused, one mixed with stops too, of which the stops are left; a stop is not.
     let late = |age_ms| GuestCx {
         age_ms,
         ..cx(&ws, CollabRights::ALL)
@@ -176,6 +176,18 @@ fn each_right_allows_its_own_and_nothing_else() {
             },
         ],
     });
+    let left = |message: &ClientMessage| match message {
+        ClientMessage::Transport { action, .. } => stops_of_late(action),
+        _ => None,
+    };
+    let stops = TransportAction::Batch {
+        actions: vec![TransportAction::Stop {
+            cue: id(1),
+            fade_out: None,
+        }],
+    };
+    assert_eq!(left(&batch), Some(stops));
+    assert_eq!(left(&go), None);
     assert_eq!(result(&go, &late(MAX_GUEST_START_AGE_MS)), Ok(()));
     for age in [MAX_GUEST_START_AGE_MS + 1, u64::MAX] {
         assert_eq!(result(&go, &late(age)), Err(TooLate));

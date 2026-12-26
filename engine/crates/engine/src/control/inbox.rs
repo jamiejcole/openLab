@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openlab_audio::{MediaError, Preloaded, Probed, Waveform, WaveformError, WaveformPartial};
-use openlab_core::protocol::{ClientMessage, LogLevel, ServerMessage};
+use openlab_core::protocol::{ClientMessage, LogLevel, ServerMessage, Timing};
 use tokio::sync::mpsc::{self, error::TrySendError};
 
 /// One [`Inbox::OscReceived`] waiting in the inbox: counted from when the OSC task takes it until
@@ -90,6 +90,8 @@ pub enum Inbox {
     Conn {
         doc: Option<super::DocId>,
         message: ClientMessage,
+        /// Until when its sender waits for the answer to a press.
+        timing: Option<Timing>,
         reply: ReplyTx,
     },
     /// A message for `doc` that came over OSC, answered as [`Inbox::Conn`] is.

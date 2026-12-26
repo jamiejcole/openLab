@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use common::media::*;
 use common::*;
-use gate::{Gate, Gates};
+use gate::{Gate, Gates, times_over};
 use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, EffectCommand, EffectParam, Event, Fade, GainTarget, Media,
@@ -57,7 +57,7 @@ const CURVES: [Curve; 5] = [
 /// (Intel CI runner) must be at least this.
 const MIN_REALTIME_RATIO: f64 = 10.0;
 
-/// Samples of every gate at block 512, each a run of its own.
+/// First samples of every gate at block 512, each a run of its own; more if all are over.
 const GATE_RUNS: usize = 3;
 
 const RATE: u32 = 48_000;
@@ -495,16 +495,16 @@ fn dense(voices: usize, fade: Fade, shapes: usize) -> Result<Dense, String> {
 /// A dense case's worst block against the block's own length: over it, the device hears a dropout
 /// on every output.
 fn gate_dense(gates: &mut Gates, name: &str, voices: usize, fade: Fade, shapes: usize) {
-    let worst: Vec<Duration> = (0..GATE_RUNS)
-        .map(|_| {
-            let d = dense(voices, fade, shapes).expect("the dense workload must run cleanly");
-            Duration::from_secs_f64(d.worst_ms / 1e3)
-        })
-        .collect();
+    let sample = || {
+        let d = dense(voices, fade, shapes).expect("the dense workload must run cleanly");
+        d.worst_ms / 1e3
+    };
+    let mut worst: Vec<f64> = (0..GATE_RUNS).map(|_| sample()).collect();
     // The best run: an overrun of the mixer's own comes in each.
     let gate = Gate::time(Duration::from_secs_f64(DENSE_BUDGET_MS / 1e3));
     let what = format!("{name}, {voices}x{DENSE_MATRIX}x{DENSE_MATRIX}: worst block");
-    gates.judge_time(&what, gate, &worst);
+    gates.sample_again(gate, &mut worst, sample);
+    gates.judge(&what, gate, &worst);
 }
 
 fn report_dense(name: &str, voices: usize, d: &Dense) {
@@ -756,13 +756,15 @@ fn output_chains_load(block: usize) -> Result<[f64; 3], String> {
 
 /// The worst block of [`output_chains_load`], playing or ringing.
 fn gate_output_chains(gates: &mut Gates, block: usize) {
-    let (mut worsts, mut middle) = (Vec::new(), f64::MAX);
-    for _ in 0..SHORT_BLOCK_RUNS {
+    let mut middle = f64::MAX;
+    let mut sample = || {
         let [share, worst, ringing] =
             output_chains_load(block).expect("the output effects must run cleanly");
-        worsts.push(worst.max(ringing));
         middle = middle.min(share);
-    }
+        worst.max(ringing)
+    };
+    let mut worsts: Vec<f64> = (0..SHORT_BLOCK_RUNS).map(|_| sample()).collect();
+    gates.sample_again(Gate::block(), &mut worsts, sample);
     let what = format!(
         "output effects {OUTPUT_CHAINS}x2ch block={block} (middle block {:.0} %): worst block",
         middle * 100.0
@@ -793,11 +795,23 @@ const WHOLE_BLOCK: usize = 512;
 fn gate_effects(gates: &mut Gates, name: &str, kinds: &[EffectKind], channels: u16, block: usize) {
     let whole = block >= WHOLE_BLOCK;
     let runs = if whole { GATE_RUNS } else { SHORT_BLOCK_RUNS };
-    let loads: Vec<EffectsLoad> = (0..runs)
-        .map(|_| {
-            effects_load(kinds, channels, block).expect("the effects workload must run cleanly")
-        })
-        .collect();
+    let mut loads: Vec<EffectsLoad> = Vec::new();
+    let mut sample = || {
+        let l =
+            effects_load(kinds, channels, block).expect("the effects workload must run cleanly");
+        let share = if whole {
+            // With many voices such parts mostly wait for memory, each voice's in turn, for every
+            // part again: reported only. 48 reverbs take about all of the block.
+            let cut = if kinds.len() > 1 { l.cut } else { 0.0 };
+            l.worst.max(l.worst_burst).max(cut)
+        } else {
+            l.playing.max(l.burst).max(l.starts)
+        };
+        loads.push(l);
+        share
+    };
+    let mut shares: Vec<f64> = (0..runs).map(|_| sample()).collect();
+    gates.sample_again(Gate::block(), &mut shares, sample);
     let least = |of: fn(&EffectsLoad) -> f64| {
         let shares = loads.iter().map(of);
         shares.fold(f64::MAX, f64::min) * 100.0
@@ -811,18 +825,6 @@ fn gate_effects(gates: &mut Gates, name: &str, kinds: &[EffectKind], channels: u
         least(|l| l.starts),
         least(|l| l.cut)
     );
-    let shares: Vec<f64> = (loads.iter())
-        .map(|l| {
-            if whole {
-                // With many voices such parts mostly wait for memory, each voice's in turn, for every
-                // part again: reported only. 48 reverbs take about all of the block.
-                let cut = if kinds.len() > 1 { l.cut } else { 0.0 };
-                l.worst.max(l.worst_burst).max(cut)
-            } else {
-                l.playing.max(l.burst).max(l.starts)
-            }
-        })
-        .collect();
     let voices = loads.first().map_or(0, |l| l.voices);
     let what = format!("effects {name} x{channels}ch block={block}, {voices} voices");
     // The best run: a late block of the mixer's own comes in each.
@@ -867,6 +869,94 @@ fn report_only(name: &str, block: usize, feed: Feed) {
     }
 }
 
+/// Other load makes samples slower, so a gate that is over takes more; code that is itself too slow
+/// is over in all of them and fails, and the whole run stays bounded.
+#[test]
+fn a_gate_that_is_over_samples_again_and_slow_code_still_fails() {
+    let (spare, quick) = (100, Duration::ZERO);
+    let take = |gates: &mut Gates, gate, first: &[f64], more: &[f64]| {
+        let (mut samples, mut more) = (first.to_vec(), more.iter().cycle());
+        gates.sample_again(gate, &mut samples, || *more.next().unwrap());
+        gates.judge("work", gate, &samples);
+        samples.len() - first.len()
+    };
+    // Under the limit at once, and only on the third time again.
+    let mut gates = Gates::new(spare, quick);
+    assert_eq!(take(&mut gates, Gate::block(), &[1.4, 0.9], &[]), 0);
+    assert_eq!(
+        take(&mut gates, Gate::block(), &[1.4, 1.3], &[2.0, 1.1, 0.8]),
+        3
+    );
+    assert_eq!(take(&mut gates, Gate::speed(10.0), &[8.0], &[9.0, 12.0]), 2);
+    gates.finish();
+    let fails = |gates: Gates| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gates.finish())).is_err()
+    };
+    // A little too slow each time, whatever else the machine does.
+    let mut gates = Gates::new(spare, quick);
+    let slow = [1.01, 1.7, 3.0];
+    let again = take(&mut gates, Gate::block(), &[1.02, 1.5], &slow);
+    assert!((5..=20).contains(&again), "{again} samples again");
+    assert!(fails(gates));
+    // By the worst one nothing is taken again, and all gates together take no more than there are.
+    let mut gates = Gates::new(spare, quick);
+    let worst = Gate::block().by_worst();
+    assert_eq!(take(&mut gates, worst, &[0.5, 1.2], &[0.5]), 0);
+    assert!(fails(gates));
+    let mut gates = Gates::new(7, quick);
+    let again: usize = (0..3)
+        .map(|_| take(&mut gates, Gate::block(), &[1.2], &[1.1]))
+        .sum();
+    assert_eq!(again, 7);
+    assert!(fails(gates));
+}
+
+/// A ratio, or several gates measured by one round, takes more rounds while any of them is over,
+/// within the same bounds.
+#[test]
+fn a_round_is_taken_again_while_a_gate_of_it_is_over() {
+    let ms = Duration::from_millis;
+    let (step, quick) = (Gate::time(ms(10)), Duration::ZERO);
+    assert!(step.over_time(&[ms(11)]) && !step.over_time(&[ms(11), ms(9)]));
+    assert!(!step.by_worst().over_time(&[ms(11)]));
+    // Over by the ratio of the bests, until a round brings a quicker sample.
+    let mut samples = (vec![ms(30)], vec![ms(10)]);
+    assert!(times_over(2.0, &samples.0, &samples.1));
+    let over = |(a, b): &(Vec<Duration>, Vec<Duration>)| times_over(2.0, a, b);
+    let mut gates = Gates::new(100, quick);
+    let mut next = [(40, 11), (19, 12)].into_iter();
+    gates.again_while(&mut samples, over, |(a, b)| {
+        let (more, base) = next.next().unwrap();
+        a.push(ms(more));
+        b.push(ms(base));
+    });
+    assert_eq!(samples.0.len(), 3);
+    gates.judge_times("ratio", 2.0, &samples.0, &samples.1);
+    gates.finish();
+    // A ratio is not let off by one lucky round (a slow base): all are taken, and the bests judged.
+    let slow = || (vec![ms(40)], vec![ms(10)]);
+    let (mut samples, mut round) = (slow(), 0);
+    let mut gates = Gates::new(100, quick);
+    gates.again_in_full(&mut samples, over, |(a, b)| {
+        round += 1;
+        a.push(ms(40));
+        b.push(ms(if round == 1 { 30 } else { 10 }));
+    });
+    assert_eq!(round, 12);
+    assert!(over(&samples));
+    // Under from the start: none.
+    gates.again_in_full(&mut (vec![ms(10)], vec![ms(10)]), over, |_| round += 1);
+    assert_eq!(round, 12);
+    // Never under: the rounds one gate may take, then what is left of the run's.
+    let mut gates = Gates::new(20, quick);
+    let taken = [0; 3].map(|_| {
+        let mut rounds = 0;
+        gates.again_while(&mut rounds, |_| true, |rounds| *rounds += 1);
+        rounds
+    });
+    assert_eq!(taken, [12, 8, 0]);
+}
+
 #[test]
 #[ignore = "wall-clock CPU budget gate (NFR-23, QA-06); run with --release -- --ignored --nocapture"]
 fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
@@ -875,20 +965,22 @@ fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
         return;
     }
     let mut gates = Gates::default();
-    let speeds: Vec<f64> = (1..=GATE_RUNS)
-        .map(|run_no| {
-            let s = run(512, Feed::Rings, MEASURED_GROUPS)
-                .expect("the gated workload must run cleanly");
-            report(&format!("rings  #{run_no}"), 512, &s);
-            assert_eq!(
-                s.underrun_frames, 0,
-                "a starved voice would flatter the ratio"
-            );
-            s.ratio
-        })
-        .collect();
+    let mut run_no = 0;
+    let mut sample = || {
+        let s =
+            run(512, Feed::Rings, MEASURED_GROUPS).expect("the gated workload must run cleanly");
+        run_no += 1;
+        report(&format!("rings  #{run_no}"), 512, &s);
+        assert_eq!(
+            s.underrun_frames, 0,
+            "a starved voice would flatter the ratio"
+        );
+        s.ratio
+    };
+    let mut speeds: Vec<f64> = (0..GATE_RUNS).map(|_| sample()).collect();
     // The best run: a noisy neighbour slows some, a mixer that costs more slows each.
     let (what, gate) = ("64 voices (NFR-23, QA-06)", Gate::speed(MIN_REALTIME_RATIO));
+    gates.sample_again(gate, &mut speeds, sample);
     gates.judge(what, gate, &speeds);
     // A whole-matrix edit (its 10 ms ramp) and a half-second Fade of every
     // gain on dense matrices: gated on the worst block, since one overrun is a dropout.
