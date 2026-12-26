@@ -145,6 +145,7 @@ impl App {
                 Do::ChooseCue(cue) => self.choose_cue(key, cue),
                 Do::ShowTarget(target) => self.show_target(key, target),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
+                Do::RevealFile(file) => (self.reveal_file)(file),
                 Do::ListShowFiles => self.list_show_files(key),
                 Do::UseShowFile(file) => self.use_show_file(key, file),
                 Do::Pick(wanted, then) => {

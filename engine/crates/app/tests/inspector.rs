@@ -22,6 +22,8 @@ use openlab_core::{
     PathAxis, Position,
     protocol::{WireCueState, WireProblem},
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const PLAIN: Modifiers = Modifiers::NONE;
 const CONTROL: Modifiers = Modifiers::COMMAND;
@@ -5380,6 +5382,28 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     for name in pop_ups {
         assert!(!enabled(&s, Role::ComboBox, name), "{name}");
     }
+}
+
+/// In Show Mode a popped-out inspector still shows an Audio cue's file in the file browser, as the
+/// Mac's (`InspectorTabs.swift`, `syncTargetRow`), and changes nothing of it.
+#[test]
+fn the_file_of_a_cue_is_shown_in_show_mode() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let noted = asked.clone();
+    s.h.state_mut()
+        .set_reveal_file(Box::new(move |file| noted.borrow_mut().push(file)));
+    press(&mut s, Role::Button, strings::POP_OUT);
+    s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    for name in [strings::CLEAR_TARGET, strings::CHOOSE] {
+        assert!(!enabled(&s, Role::Button, name), "{name}");
+    }
+    press(&mut s, Role::Button, strings::REVEAL_FILE);
+    let asked = asked.borrow();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].ends_with("tone.wav"), "{asked:?}");
 }
 
 // What the operator does with cues aimed at a list and then sees: Main in the workspace window, and

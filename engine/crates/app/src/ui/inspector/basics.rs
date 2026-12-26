@@ -177,14 +177,15 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     ui.add_space(6.0);
     caption(ui, strings::TARGET);
     let aimed = chosen.iter().all(|c| c.kind.has_target());
+    let filed = chosen.iter().all(|c| c.kind.has_media());
     ui.horizontal(|ui| {
-        // A target can still be shown: its row locks its own parts.
-        if !edits && !aimed {
+        // A target or a file can still be shown: their rows lock their own parts.
+        if !edits && !aimed && !filed {
             ui.disable();
         }
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.set_min_height(Size::Regular.field_height());
-        if chosen.iter().all(|c| c.kind.has_media()) {
+        if filed {
             file(ui, view, chosen);
         } else if aimed {
             target(ui, view, chosen);
@@ -560,13 +561,13 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         })
         .inner;
     if reveal.clicked() {
-        reveal_file(whole_path(store, &path));
+        view.out.push(Do::RevealFile(whole_path(store, &path)));
     }
     if !choose_button {
         return;
     }
     let choose = ui
-        .add_enabled_ui(!chosen.many() && why_not.is_none(), |ui| {
+        .add_enabled_ui(!chosen.many() && why_not.is_none() && !locked, |ui| {
             ctl::Button::icon("field-choose", strings::CHOOSE)
                 .width(60.0)
                 .show(ui)
