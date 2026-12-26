@@ -3298,6 +3298,80 @@ fn a_playlist_loaded_to_a_child_that_plays_goes_on_after_it_as_from_the_top() {
     }
 }
 
+/// A start-first group lasts as long as the chain it plays, so a time past that is in the child
+/// after it. A looping playlist whose pass takes no time ends at once, and holds no time either.
+#[test]
+fn a_playlist_loaded_past_a_start_first_group_starts_what_comes_after_it() {
+    let follows = |n, mode| timed(sound(n), 0.0, 0.0, mode);
+    let devamp = cue(
+        22,
+        CueKind::Devamp {
+            target: Some(id(12)),
+            start_next_cue: true,
+            stop_target_when_slice_ends: false,
+            devamp_mode: Default::default(),
+        },
+    );
+    // What the inner group holds, and how long it plays: `None` for ever, or not known.
+    let cases = [
+        ("one sound", ENTER, vec![sound(20)], Some(10.0)),
+        (
+            "ends after the first",
+            GO_NEXT,
+            vec![sound(20), sound(21)],
+            Some(10.0),
+        ),
+        (
+            "a follow",
+            GO_NEXT,
+            vec![follows(20, AF), sound(21)],
+            Some(20.0),
+        ),
+        (
+            "a continue",
+            ENTER,
+            vec![timed(sound(20), 1.0, 2.0, AC), sound(21)],
+            Some(13.0),
+        ),
+        (
+            "a post-wait with nothing after it",
+            ENTER,
+            vec![timed(sound(20), 1.0, 14.0, AC)],
+            Some(15.0),
+        ),
+        ("a devamp", ENTER, vec![devamp, sound(20)], None),
+        (
+            "no known length",
+            ENTER,
+            vec![follows(30, AF), sound(20)],
+            None,
+        ),
+        ("a loop", playlist(true, false), vec![sound(20)], None),
+        (
+            "a loop of nothing",
+            playlist(true, false),
+            vec![memo(20)],
+            Some(0.0),
+        ),
+    ];
+    for (what, mode, kids, span) in cases {
+        let inner = grp(5, mode, kids);
+        let mut rig = ten_second_sounds(playlist(false, false), vec![inner, sound(12)]);
+        load_to(&mut rig, 10, span.unwrap_or(100.0) + 5.0);
+        let go = rig.start(1000, 1);
+        let plays_on = voice_starts(&go) == vec![(id(12), 1000, 5000)];
+        assert_eq!(plays_on, span.is_some(), "{what}: {go:?}");
+    }
+    // One whose first child is broken at run time ends at once.
+    let inner = grp(5, ENTER, vec![follows(20, AF), sound(21)]);
+    let mut rig = ten_second_sounds(playlist(false, false), vec![inner, sound(12)]);
+    rig.start(10, 20);
+    rig.failed(20, 20);
+    load_to(&mut rig, 30, 5.0);
+    let go = rig.start(1000, 1);
+    assert_eq!(voice_starts(&go), vec![(id(12), 1000, 5000)]);
+}
+
 // ----- random shows loaded to a time -----
 
 struct Draw(u64);
@@ -3368,6 +3442,63 @@ type Lengths = std::collections::BTreeMap<u128, u64>;
 fn tell(rig: &mut Rig, now: SampleTime, lengths: &Lengths) -> Vec<Action> {
     let lengths = (lengths.iter()).map(|(n, l)| (id(*n), Some(*l))).collect();
     rig.at(now, Input::CueLengths { lengths })
+}
+
+/// Starts group 1 on `at` and plays it on: each sound heard between `from` and `until`, with the
+/// sample its start would have been on and the one it ends on.
+fn heard(
+    rig: &mut Rig,
+    lengths: &Lengths,
+    at: SampleTime,
+    from: SampleTime,
+    until: SampleTime,
+) -> Vec<(i128, u128, SampleTime)> {
+    let mut ends = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut actions = rig.start(at, 1);
+    for _ in 0..3000 {
+        for (cue, at, offset) in voice_starts(&actions) {
+            let n = cue.0.as_u128();
+            let end = at + lengths[&n].saturating_sub(offset);
+            ends.insert((end, n));
+            // One started past its end is not heard.
+            if end > from.max(at) && at < until {
+                out.push((i128::from(at) - i128::from(offset), n, end));
+            }
+        }
+        let due = rig.engine.next_deadline().unwrap_or(SampleTime::MAX);
+        let ended = ends.first().copied();
+        let now = due.min(ended.map_or(SampleTime::MAX, |(end, _)| end));
+        if now >= until {
+            break;
+        }
+        actions = match ended {
+            Some((end, n)) if end == now => {
+                ends.pop_first();
+                rig.ended(now, n, now)
+            }
+            _ => rig.tick(now),
+        };
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Loaded to a time and started, a group sounds as it does when it has played up to that time.
+#[test]
+fn a_random_group_of_cues_loaded_to_a_time_plays_what_a_whole_run_plays_from_there() {
+    for seed in 1..=600_u64 {
+        let mut draw = Draw(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let (mut whole, lengths, _) = draw.show();
+        let time = draw.below(40) * 500 + 250;
+        let mut loaded = Rig::new(whole.ws.cue_lists[0].cues.clone());
+        tell(&mut loaded, 0, &lengths);
+        let go = 1000 + time;
+        let want = heard(&mut whole, &lengths, 1000, go, go + 8000);
+        load_to(&mut loaded, 10, time as f64 / 1000.0);
+        let have = heard(&mut loaded, &lengths, go, go, go + 8000);
+        assert_eq!(have, want, "seed {seed}, {time}: {:?}", loaded.ws.cue_lists);
+    }
 }
 
 /// With cues inside it started on their own, no load, no length that arrives and no GO on the

@@ -1027,16 +1027,21 @@ impl CueEngine {
                         GroupMode::Timeline => children
                             .iter()
                             .try_fold(0, |acc: SampleTime, c| Some(acc.max(span(c)?)))?,
-                        GroupMode::Playlist { loop_, .. } if !*loop_ || children.is_empty() => {
-                            children.iter().try_fold(0, |acc: SampleTime, c| {
+                        GroupMode::Playlist { loop_, .. } => {
+                            let pass = children.iter().try_fold(0, |acc: SampleTime, c| {
                                 Some(acc.saturating_add(span(c)?))
-                            })?
+                            })?;
+                            // One that takes no time to go round is ended (`playlist_next`).
+                            if *loop_ && pass > 0 {
+                                return None;
+                            }
+                            pass
                         }
-                        // Looping, or children chaining by their own continues: no known end.
-                        GroupMode::Playlist { .. }
-                        | GroupMode::StartFirstAndEnter
-                        | GroupMode::StartFirstAndGoToNext
-                        | GroupMode::StartRandom => return None,
+                        GroupMode::StartFirstAndEnter | GroupMode::StartFirstAndGoToNext => {
+                            self.chain_span(children, depth.saturating_add(1), cx)?
+                        }
+                        // It depends on the child it picks.
+                        GroupMode::StartRandom => return None,
                     }
                 }
                 CueKind::Memo
@@ -1053,6 +1058,39 @@ impl CueEngine {
             }
         };
         Some(pre.saturating_add(action))
+    }
+
+    /// How long a start-first group of `children` runs: its first child and those their continues
+    /// start in turn, until the last of them, a post-wait included, is over. `None` if that is
+    /// unknown or endless.
+    fn chain_span(&self, children: &[Cue], depth: usize, cx: &Ctx) -> Option<SampleTime> {
+        let mut at: SampleTime = 0;
+        let mut end: SampleTime = 0;
+        let mut rest = children.iter().filter(|c| !self.is_skipped(c)).peekable();
+        while let Some(c) = rest.next() {
+            // Its start is refused, so nothing follows it.
+            if matches!(self.slots.get(&c.id), Some(Slot::Broken(_))) {
+                break;
+            }
+            let over = at.saturating_add(self.nominal_span(c, depth, cx)?);
+            end = end.max(over);
+            if super::starts_next_on_devamp(c, self.is_armed(c) && !self.has_problems(c.id)) {
+                // The next one waits on a loop being left.
+                if rest.peek().is_some() {
+                    return None;
+                }
+                break;
+            }
+            at = match c.continue_mode {
+                ContinueMode::AutoContinue => at
+                    .saturating_add(cx.secs(c.pre_wait, &self.config))
+                    .saturating_add(cx.secs(c.effective_post_wait(), &self.config)),
+                ContinueMode::AutoFollow => over,
+                ContinueMode::DoNotContinue => break,
+            };
+            end = end.max(at);
+        }
+        Some(end)
     }
 
     /// `cue`, a child of `group`, completed (or broke) on `at` while its group has no run (it
