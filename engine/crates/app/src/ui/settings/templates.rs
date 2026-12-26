@@ -12,6 +12,7 @@ use openlab_core::{Command, ContinueMode, Cue, CueColor, CueKind, CueProperty};
 use super::{Form, set, tick_of};
 use crate::cues;
 use crate::strings::{self, settings as words};
+use crate::styled::Words;
 use crate::times;
 use crate::ui::actions;
 use crate::ui::controls::{self, Button, Size, Tab};
@@ -382,9 +383,11 @@ fn editor(
         pos2(form_pos(form, middle_right, 0.0).x, notes_bottom),
     );
     if let Some(value) = notes_box(ui, view, notes, &template.notes) {
+        // What is not touched keeps the styles it has.
+        let notes = Words::new(&*template.notes, &template.notes_runs).retyped(&value);
         edits.push(CueProperty::Notes {
-            value,
-            runs: Vec::new(),
+            value: notes.text,
+            runs: notes.runs,
         });
     }
 
