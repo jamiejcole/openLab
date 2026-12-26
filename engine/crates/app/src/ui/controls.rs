@@ -12,6 +12,7 @@ use eframe::egui::{
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use super::menu_highlight;
 use super::theme::Look;
 
 /// AppKit's control sizes.
@@ -903,7 +904,7 @@ impl MenuItem<'_> {
 impl egui::Widget for MenuItem<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         use eframe::egui::containers::menu::SubMenuButton;
-        use eframe::egui::{Button, RichText, accesskit, widget_style::WidgetState};
+        use eframe::egui::{Button, RichText, accesskit};
         let Self {
             mark,
             words,
@@ -914,17 +915,14 @@ impl egui::Widget for MenuItem<'_> {
         let mut atoms = words;
         atoms.push_left(mark_atom(mark.unwrap_or(Tick::Off)));
         let mut button = Button::new(atoms);
+        let enabled = ui.is_enabled();
+        // One row of the menus is blue, whatever the pointer rests on and the keys are at.
+        let lit = enabled && menu_highlight::is_lit(ui.ctx(), ui.next_auto_id());
         if !keys.is_empty() {
             said = format!("{said} {keys}");
-            // The button colours its words by what it was in the last pass, and the keys go with
-            // them: quieter, but on the blue row as white as the name.
-            let was = ui
-                .ctx()
-                .read_response(ui.next_auto_id())
-                .map(|r| r.widget_state());
-            let lit = matches!(was, Some(WidgetState::Hovered | WidgetState::Active));
+            // Quieter than the name, but on the blue row as white.
             let keys = RichText::new(keys);
-            button = button.right_text(if lit && ui.is_enabled() {
+            button = button.right_text(if lit {
                 keys.color(Look::from(ui).on_selection)
             } else {
                 keys.weak()
@@ -933,8 +931,16 @@ impl egui::Widget for MenuItem<'_> {
         if opens {
             button = button.right_text(SubMenuButton::arrow_atom(None));
         }
+        let resting = ui.visuals().widgets.clone();
+        let widgets = &mut ui.visuals_mut().widgets;
+        let face = if lit {
+            resting.hovered
+        } else {
+            resting.inactive
+        };
+        (widgets.inactive, widgets.hovered, widgets.active) = (face, face, face);
         let response = ui.add(button);
-        let enabled = ui.is_enabled();
+        ui.visuals_mut().widgets = resting;
         response.widget_info(|| match mark {
             None => WidgetInfo::labeled(Role::Button, enabled, &said),
             Some(mark) => WidgetInfo::selected(Role::Button, enabled, mark == Tick::On, &said),
@@ -1085,6 +1091,10 @@ pub fn submenu<'a, R>(
     let mut anchor = response.clone();
     let rect = response.interact_rect;
     anchor.interact_rect = Rect::from_min_max(pos2(rect.right() - 1.0, rect.top()), rect.max);
+    // The pointer resting on it opens it no more once the keys have gone to another item.
+    if menu_highlight::is_by_keys(ui.ctx()) {
+        anchor.rect = Rect::NOTHING;
+    }
     let shown = SubMenu::new().show(ui, &anchor, |ui| {
         menu_rows(ui);
         content(ui)

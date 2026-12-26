@@ -37,6 +37,7 @@ mod load_bar;
 mod log;
 mod masthead;
 mod matrix;
+mod menu_highlight;
 mod menus;
 mod midi;
 mod missing_files;

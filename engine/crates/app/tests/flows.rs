@@ -10214,6 +10214,65 @@ fn the_format_menu_is_on_for_styled_words_only() {
     assert!(on(&mut s, Some("Name")).is_empty(), "a name has no styles");
 }
 
+/// Edit > Format from the menu bar acts on the words selected and leaves them selected: what is
+/// typed next takes their place. Edit's Copy and Paste carry the style
+/// too, and Paste and Match Style does not. With no such field typed in Format is greyed.
+#[test]
+fn format_from_the_menu_bar_acts_on_the_selection_and_leaves_it_selected() {
+    use strings::{format as f, menu as m};
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "one two", Vec::new());
+    s.key(NONE, Key::End);
+    select_back(&mut s, 3);
+    format(&mut s, f::FONT, f::BOLD);
+    format(&mut s, f::FONT, f::UNDERLINE);
+    s.type_text("2");
+    select_back(&mut s, 1);
+    let edit = |s: &mut Screen, item: &str, keys: &str| {
+        let item = format!("{item} {keys}");
+        s.click(m::EDIT);
+        s.until("the engine has the notes", |s| {
+            !s.menu_item(&item).accesskit_node().is_disabled()
+        });
+        s.click_at(s.menu_item(&item).rect().center(), NONE);
+        s.settle();
+    };
+    edit(&mut s, m::COPY, "Ctrl+C");
+    assert_eq!(s.clipboard, "2");
+    s.key(NONE, Key::Home);
+    edit(&mut s, m::PASTE_MATCH_STYLE, "Ctrl+Alt+Shift+V");
+    s.paste();
+    edit(&mut s, m::PASTE, "Ctrl+V");
+    s.paste();
+    s.key(NONE, Key::Enter);
+    let (text, runs) = styled_notes(&s, 1);
+    let bold = |start, length| TextRun {
+        start,
+        length,
+        bold: true,
+        underline: true,
+        ..TextRun::default()
+    };
+    assert_eq!(text, "22one 2");
+    assert_eq!(runs, vec![bold(1, 1), bold(6, 1)]);
+
+    let greyed = |s: &mut Screen| {
+        s.click(m::EDIT);
+        s.choose_in_menu(&[f::FORMAT, f::FONT]);
+        let off = [f::BOLD, f::ITALIC, f::UNDERLINE]
+            .map(|item| s.menu_item(item).accesskit_node().is_disabled());
+        s.key(NONE, Key::Escape);
+        s.key(NONE, Key::Escape);
+        s.key(NONE, Key::Escape);
+        off == [true; 3]
+    };
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    assert!(greyed(&mut s), "no caret");
+    let name = s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    s.click_at(name.center(), NONE);
+    assert!(greyed(&mut s), "a field of plain text");
+}
+
 /// The keys: Bigger and Smaller, Copy and Paste Style. Paste of words copied here brings their
 /// styles; Paste and Match Style, and words from elsewhere, take those where they go.
 #[test]
@@ -16789,4 +16848,213 @@ fn a_dead_device_does_not_hold_the_show() {
         .collect();
     assert!(of_it.iter().any(|m| m.contains("not sent")), "{of_it:?}");
     assert!(of_it.iter().all(|m| m.contains("not sent")), "{of_it:?}");
+}
+
+/// With the caret in a field the menus are the Mac's: what acts on the cues is off, its keys too,
+/// and Cut, Copy, Paste and Select All are the field's.
+#[test]
+fn a_menu_opened_while_a_name_is_typed_leaves_the_selected_cue_alone() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b"], 5.0);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 2);
+    let ids = list_cues(&s);
+    s.edit(Command::SetCueProperty {
+        id: ids[1],
+        property: CueProperty::Name {
+            value: "Rain".into(),
+        },
+    });
+    select_row(&mut s, ids[0]);
+    s.copy();
+    select_row(&mut s, ids[1]);
+    let menus: [(&str, &[&str]); 3] = [
+        (m::EDIT, &[m::PASTE_PROPERTIES, m::DELETE]),
+        (
+            m::TOOLS,
+            &[
+                m::DELETE_NUMBERS,
+                m::JUMP_TO_TARGETS,
+                m::PASTE_LEVELS,
+                m::PASTE_FADE_SHAPE,
+                m::TAKE_LEVELS,
+                m::TAKE_GEOMETRY,
+                m::REVERT_FADE,
+            ],
+        ),
+        (
+            m::VIEW,
+            &[
+                m::SELECT_CUE,
+                m::SELECT_NEXT,
+                m::SELECT_PREVIOUS,
+                m::NEXT_TAB,
+                m::PREVIOUS_TAB,
+                m::MOVE_PLAYHEAD_TO_CUE,
+                m::PLAYHEAD_NEXT,
+                m::PLAYHEAD_PREVIOUS,
+                m::NEXT_SEQUENCE,
+                m::PREVIOUS_SEQUENCE,
+            ],
+        ),
+    ];
+    let edit = menu_items(&mut s, m::EDIT, menus[0].1);
+    assert!(edit.iter().all(|i| i.1), "on with no caret: {edit:?}");
+    let levels = menu_items(&mut s, m::TOOLS, &[m::PASTE_LEVELS, m::PASTE_FADE_SHAPE]);
+    assert!(levels.iter().all(|i| i.1), "on with no caret: {levels:?}");
+    let view = menu_items(&mut s, m::VIEW, menus[2].1);
+    assert!(view.iter().all(|i| i.1), "on with no caret: {view:?}");
+
+    let field = |s: &Screen| s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    for (menu, items) in menus {
+        s.click_at(field(&s).center(), NONE);
+        let on = menu_items(&mut s, menu, items);
+        let on: Vec<_> = items.iter().zip(on).filter(|(_, i)| i.1).collect();
+        assert!(on.is_empty(), "{menu}: {on:?}");
+    }
+    s.click_at(field(&s).center(), NONE);
+    let before = s.store().revision();
+    s.click(m::TOOLS);
+    let at = s.menu_row(m::PASTE_LEVELS).row.center();
+    s.click_at(at, NONE);
+    s.key(NONE, Key::Escape);
+    assert_eq!(s.store().revision(), before, "a greyed row is never run");
+
+    // The keys: the prompt and the playhead's wait, moving the cue does not.
+    s.click_at(field(&s).center(), NONE);
+    s.key(CTRL, Key::J);
+    assert!(!s.shows(strings::PROMPT_SELECT));
+    s.key(CTRL | SHIFT, Key::J);
+    assert!(!s.shows(strings::PROMPT_MOVE));
+    s.key(CTRL | Modifiers::ALT, Key::ArrowUp);
+    s.until("the cue is moved up", |s| list_cues(s) == [ids[1], ids[0]]);
+
+    // Edit > Select All, Cut and Paste, the caret in the name.
+    s.click_at(field(&s).center(), NONE);
+    s.menu(m::EDIT, m::SELECT_ALL);
+    assert_eq!(s.window().selection.one(), Some(ids[1]), "not the cues");
+    s.menu(m::EDIT, m::CUT);
+    assert_eq!(field_text(&s, "Name"), "");
+    assert_eq!(list_cues(&s).len(), 2, "no cue is cut");
+    assert_eq!(s.clipboard, "Rain");
+    s.type_text("Heavy ");
+    s.click(m::EDIT);
+    let paste = format!("{} Ctrl+V", m::PASTE);
+    s.until("the engine has the name", |s| {
+        !s.menu_item(&paste).accesskit_node().is_disabled()
+    });
+    let at = s.menu_item(&paste).rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.paste();
+    assert_eq!(field_text(&s, "Name"), "Heavy Rain");
+    assert_eq!(list_cues(&s).len(), 2, "no cue is pasted");
+
+    // A cell of the list closes as the menu opens: nothing is left to cut from, and not the cue instead.
+    let cues = [m::CUT, m::COPY, m::PASTE, m::DELETE, m::SELECT_ALL];
+    select_row(&mut s, ids[0]);
+    s.key(NONE, Key::N);
+    s.type_text("7");
+    let on = menu_items(&mut s, m::EDIT, &cues);
+    assert!(on.iter().all(|i| !i.1), "typed in the cell: {on:?}");
+    s.until("the number is kept", |s| {
+        s.store()
+            .cue(ids[0])
+            .is_some_and(|c| c.number.as_deref() == Some("7"))
+    });
+    select_row(&mut s, ids[0]);
+    let on = menu_items(&mut s, m::EDIT, &cues);
+    assert!(on.iter().all(|i| i.1), "back in the list: {on:?}");
+}
+
+/// The rows of the open menu that are blue.
+fn blue_rows(s: &Screen, items: &[&str]) -> Vec<String> {
+    let blue = items.iter().filter(|i| s.menu_row(i).fill.a() != 0);
+    blue.map(|i| (*i).to_owned()).collect()
+}
+
+/// One row of a menu is highlighted, the pointer's or the keys', whichever moved last, and Return
+/// runs it; so in a submenu and a cue's own menu.
+#[test]
+fn the_pointer_and_the_keys_share_one_highlighted_row_and_return_runs_it() {
+    use strings::menu as m;
+    let mut s = Screen::workspace();
+    let rows = [
+        m::INSPECTOR,
+        m::CUE_TOOLBAR,
+        m::GO_AREA,
+        m::TOOLBOX,
+        m::SIDEBAR,
+    ];
+    s.click(m::VIEW);
+    s.settle();
+    let at = |s: &Screen, item: &str| s.menu_row(item).row.center();
+    let go_area = at(&s, m::GO_AREA);
+    s.point(go_area);
+    s.frame();
+    assert_eq!(blue_rows(&s, &rows), [m::GO_AREA]);
+    // The keys go on from the pointer's row, and the pointer resting there does not take it back.
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(blue_rows(&s, &rows), [m::TOOLBOX]);
+    s.point(go_area);
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(blue_rows(&s, &rows), [m::SIDEBAR]);
+    // Moved, it does, and Return runs its row, not the keys'.
+    let inspector = at(&s, m::INSPECTOR);
+    s.point(inspector);
+    s.frame();
+    assert_eq!(blue_rows(&s, &rows), [m::INSPECTOR]);
+    let before = s.window().layout.clone();
+    assert!(before.inspector);
+    s.key(NONE, Key::Enter);
+    let after = s.window().layout.clone();
+    assert!(!after.inspector, "the pointer's row is run");
+    assert_eq!(after.sidebar, before.sidebar, "the keys' row is not");
+    assert!(!s.shows(m::ENTER_FULL_SCREEN), "the menu is closed");
+
+    // A greyed row is never blue and never run.
+    s.click(m::VIEW);
+    s.settle();
+    s.point(at(&s, m::MOVE_UP));
+    s.frame();
+    assert!(blue_rows(&s, &[m::MOVE_UP]).is_empty());
+    s.key(NONE, Key::Enter);
+    assert!(s.shows(m::ENTER_FULL_SCREEN), "nothing is run");
+    s.key(NONE, Key::Escape);
+
+    // A submenu opened by the pointer closes as the keys go on, and stays so under it.
+    s.click(m::FILE);
+    s.settle();
+    s.point(at(&s, m::SHOW_FILES));
+    s.settle();
+    s.point(at(&s, m::COPY_MEDIA));
+    s.frame();
+    let inside = [m::SHOW_FILES, m::COPY_MEDIA, m::TEMPLATES];
+    assert_eq!(blue_rows(&s, &inside[1..]), [m::COPY_MEDIA]);
+    s.point(at(&s, m::SHOW_FILES));
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.settle();
+    s.frame();
+    assert!(!s.shows(m::COPY_MEDIA), "its submenu is closed");
+    assert_eq!(
+        blue_rows(&s, &[m::SHOW_FILES, m::TEMPLATES]),
+        [m::TEMPLATES]
+    );
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+
+    // A cue's own menu.
+    s.add_waits(&[1.0]);
+    let row = s.row("1 \u{b7} cue 1").center();
+    s.click_at(row, NONE);
+    s.right_click_at(row);
+    s.settle();
+    let items = [strings::ROW_LOAD, m::CUT];
+    s.point(at(&s, items[0]));
+    s.frame();
+    assert_eq!(blue_rows(&s, &items), [items[0]]);
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(blue_rows(&s, &items), [items[1]]);
 }

@@ -2,7 +2,7 @@
 
 //! Carries out what the operator asked for.
 
-use eframe::egui::{Context, ViewportCommand, ViewportId};
+use eframe::egui::{Context, Event, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
 use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Position, Target};
 
@@ -1429,14 +1429,13 @@ impl App {
                         }
                     });
                 }
-                if action == Action::Redo {
-                    if let Some((doc, window)) = self
+                if action == Action::Redo
+                    && let Some((doc, window)) = self
                         .client
                         .doc(key)
                         .zip(self.windows.iter_mut().find(|w| w.key == key))
-                    {
-                        window.awaited.redo(call, &doc.store, window.list);
-                    }
+                {
+                    window.awaited.redo(call, &doc.store, window.list);
                 }
             }
             Action::Copy => {
@@ -1455,12 +1454,14 @@ impl App {
             Action::PasteFadeShape => {
                 self.ask_paste(ctx, key, Some(PasteFor::Only(paste::Prop::BuiltInFades)));
             }
-            Action::PasteMatchStyle => {
+            Action::PasteText | Action::PasteMatchStyle => {
                 if self.takes_text(key)
                     && let Some(field) = super::typing::left_for_menu(ctx)
                 {
-                    ctx.memory_mut(|m| m.request_focus(field));
-                    super::format::paste_plain(ctx);
+                    super::typing::send_back(ctx, field, None);
+                    if action == Action::PasteMatchStyle {
+                        super::format::paste_plain(ctx);
+                    }
                     self.ask_paste(ctx, key, Some(PasteFor::Field));
                 }
             }
@@ -1471,6 +1472,21 @@ impl App {
                 {
                     window.inspector.ask_format_in(field, Ask::Item(item));
                     ctx.request_repaint();
+                }
+            }
+            Action::CutText | Action::CopyText | Action::SelectText => {
+                if self.takes_text(key)
+                    && let Some(field) = super::typing::left_for_menu(ctx)
+                {
+                    let event = match action {
+                        Action::CutText => Some(Event::Cut),
+                        Action::CopyText => Some(Event::Copy),
+                        _ => None,
+                    };
+                    super::typing::send_back(ctx, field, event);
+                    if action == Action::SelectText {
+                        super::cue_list::select_all(ctx, field);
+                    }
                 }
             }
             Action::ShuffleGroup => {

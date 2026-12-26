@@ -67,6 +67,11 @@ pub enum Action {
     PasteMatchStyle,
     /// An item of Edit > Format, for the words the menu was opened from.
     Format(super::format::Format),
+    /// The Edit menu's Cut, Copy, Paste and Select All, opened from a field: of its text.
+    CutText,
+    CopyText,
+    PasteText,
+    SelectText,
     Delete,
     SelectAll,
 
@@ -368,6 +373,33 @@ pub fn is_host_only(action: Action) -> bool {
             | Action::LiveFadePreview
             | Action::AlwaysAudition
             | Action::Overrides
+    )
+}
+
+/// Whether the command is off while text is typed, its menu item and its key: the cues are not what
+/// the caret is in (AppDelegate.swift, `validateMenuItem`).
+pub fn is_off_typing(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Delete
+            | Action::PasteProperties
+            | Action::PasteLevels
+            | Action::PasteFadeShape
+            | Action::DeleteNumbers
+            | Action::JumpToTargets
+            | Action::RevertFade
+            | Action::TakeLevels
+            | Action::TakeGeometry
+            | Action::SelectCue
+            | Action::SelectNext
+            | Action::SelectPrevious
+            | Action::NextTab
+            | Action::PreviousTab
+            | Action::MovePlayheadToCue
+            | Action::PlayheadNext
+            | Action::PlayheadPrevious
+            | Action::NextSequence
+            | Action::PreviousSequence
     )
 }
 
