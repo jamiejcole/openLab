@@ -36,6 +36,9 @@ final class CueEditor {
     /// Asked before cues are deleted while another person can edit the show, when nothing brings them back.
     var confirmFinalDelete: (Int) async -> Bool = { _ in true }
     var commitPending: () async -> Bool = { true }
+    /// Whether the operator types, sets a hotkey, has a menu open or holds a control: what comes by itself
+    /// then (a drop read in the background) moves neither the focus nor the selection.
+    var isOperatorBusy: () -> Bool = { false }
     /// Tells the operator why an edit was refused (a sheet in the app; recorded by tests).
     var notify: (String) -> Void = { _ in NSSound.beep() }
     /// Tells the operator something about a dropped folder in the footer: it is read after the drop, and a sheet
@@ -178,7 +181,7 @@ final class CueEditor {
         return mayEdit(notes: notes)
     }
 
-    private func mayEdit(notes: Bool) -> Bool {
+    func mayEdit(notes: Bool) -> Bool {
         guard notes ? isNotesLocked() : isLocked() else { return true }
         _ = store.refuses(notes ? store.noteRefusal : store.editRefusal)
         return false

@@ -338,6 +338,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         editor.isNotesLocked = { [weak self] in self?.isNotesLocked ?? true }
         editor.confirmFinalDelete = { [weak self] cues in await self?.confirmFinalDelete(cues: cues) ?? false }
         editor.commitPending = { [weak self] in await self?.commitPendingEdits() ?? true }
+        editor.isOperatorBusy = { [weak self] in self?.isOperatorBusy ?? false }
         editor.notify = { [weak self] message in self?.showNotice(message) }
         editor.footnote = { [weak self] in self?.quietNotice($0, error: false) }
         // Where the operator can see it: the inspector's message line, or a sheet when the inspector is hidden.
@@ -1110,6 +1111,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     @objc private func resumeAllClicked() { if !isAsking { onResumeAll?() } }
     @objc private func panicClicked() { onPanic?() }
     @objc private func resetAllClicked() { if !isAsking { onResetAll?() } }
+
+    /// Whether the operator types in the key window, whichever it is, or in a window of this workspace whose
+    /// typing an edit or another selection would end; has a menu open; or holds a control.
+    var isOperatorBusy: Bool {
+        let lists = [cueList] + listWindows.map(\.cueList)
+        let windows = lists.map { $0.view.window } + [inspectorWindow?.window, keyWindow()]
+        return windows.contains { $0.map(CueListViewController.isTyping) ?? false }
+            || lists.contains(where: \.isFollowOnHold)
+    }
 
     /// Commits what is typed in the inspector, in the cell being edited in the cue list or in a list window,
     /// and in the masthead notes, and waits for the engine's answers; false when an edit was invalid or

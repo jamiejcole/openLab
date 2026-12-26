@@ -107,7 +107,8 @@ extension CueEditor {
     /// movie or still a Video cue on the workspace's first stage.
     /// They land in the list they were dropped on (`asked`; nil: the one shown now), whichever is shown by
     /// the time they are added: only in the one shown are they selected and the playhead moved, and only
-    /// while what was selected at the drop still is, or the next GO would leave the cue it stood on.
+    /// while what was selected at the drop still is, or the next GO would leave the cue it stood on. While
+    /// the operator is busy (`isOperatorBusy`) nothing typed is committed and nothing is selected.
     @discardableResult
     func addFiles(
         _ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil,
@@ -129,8 +130,8 @@ extension CueEditor {
                 self?.footnote(loc("edit.drop.reading"))
             }
         }
-        guard cueList != nil, await begin() else { return [] }
-        let say = read.folders ? footnote : notify
+        guard cueList != nil, await beginLate() else { return [] }
+        let say = lateNotice(quiet: read.folders)
         guard let siblings = children(of: parent, in: list) else {
             say(loc("edit.error.dropPlaceGone"))
             return []
@@ -169,10 +170,25 @@ extension CueEditor {
         guard let command = Command.transaction(commands), report(await store.send(command: command), say) else {
             return []
         }
-        if cueList?.selectedIDs() == selected { selectAnswered(in: list) { ids } }
+        let busy = isOperatorBusy()
+        if !busy, cueList?.selectedIDs() == selected { selectAnswered(in: list) { ids } }
         // Say what a mixed drop left out, so the operator does not think a file was lost.
-        if let said = Self.dropNotice(read, made: ids.count, skipped: skipped, told: told) { say(said) }
+        let tells = told || (busy && read.folders)
+        if let said = Self.dropNotice(read, made: ids.count, skipped: skipped, told: tells) { say(said) }
         return ids
+    }
+
+    /// `begin` for what was dropped, once the disk has answered: that can be seconds later, and to end typing
+    /// begun meanwhile would make the next space typed a GO.
+    private func beginLate() async -> Bool { isOperatorBusy() ? mayEdit(notes: false) : await begin() }
+
+    /// Says something about a drop: in the footer when `quiet`, and while the operator is busy, as a sheet
+    /// that comes up by itself takes the keys.
+    private func lateNotice(quiet: Bool) -> (String) -> Void {
+        { [weak self] message in
+            guard let self else { return }
+            if quiet || isOperatorBusy() { footnote(message) } else { notify(message) }
+        }
     }
 
     /// Why a drop made no cue.
@@ -183,7 +199,7 @@ extension CueEditor {
     }
 
     /// What is said of a drop that made cues: what was left out and why, or that the folder the notice said
-    /// was being read (`told`) is; nil for nothing.
+    /// was being read, or whose cues are not selected, is read (`told`); nil for nothing.
     private static func dropNotice(_ read: DropReader.Answer, made: Int, skipped: Int, told: Bool) -> String? {
         var said: [String] = []
         let skipped = skipped + read.dropped.leftOut
@@ -222,18 +238,19 @@ extension CueEditor {
     func replaceFile(of id: ModelID, with url: URL) async {
         if store.refusesFiles() { return }
         let isFile = await !isFolder(url)
-        guard await begin() else { return }
-        guard isFile, let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
+        guard await beginLate() else { return }
+        let say = lateNotice(quiet: false)
+        guard isFile, let made = Self.cueKind(forFile: url) else { return say(loc("edit.error.dropNotMedia")) }
         guard cueList != nil else { return }  // its window is gone
         // Read from the show, not the list shown: another one can be up since the drop.
-        guard let cue = store.model?.cue(id) else { return notify(loc("cuelist.edit.cueGone")) }
+        guard let cue = store.model?.cue(id) else { return say(loc("cuelist.edit.cueGone")) }
         guard cue.takesFile else { return }
         guard made.wireType == cue.kindType else {
-            return notify(loc(made == .audio ? "edit.error.notAPicture" : "edit.error.notASound"))
+            return say(loc(made == .audio ? "edit.error.notAPicture" : "edit.error.notASound"))
         }
-        if isBusy(cue) { return notify(loc("edit.error.replaceBusy")) }
+        if isBusy(cue) { return say(loc("edit.error.replaceBusy")) }
         // The file alone: the cue's other settings are the engine's, not this copy of them.
-        _ = report(await store.send(command: .setProperty(id, .media(Self.mediaPath(url)))))
+        _ = report(await store.send(command: .setProperty(id, .media(Self.mediaPath(url)))), say)
     }
 
     // MARK: Copy, cut, paste

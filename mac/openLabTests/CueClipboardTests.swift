@@ -724,6 +724,121 @@ final class FolderDropTests: ListWindowHarness {
         XCTAssertEqual(top.count, before.count + 2)
     }
 
+    /// Presses the keys of `text` in `window`, as they reach the app there.
+    private func type(_ text: String, in window: NSWindow) throws {
+        for c in text {
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, characters: String(c), charactersIgnoringModifiers: String(c), isARepeat: false,
+                    keyCode: c == " " ? 49 : 0))
+            if let passed = app.handleKeyDown(event) { window.sendEvent(passed) }
+        }
+    }
+
+    /// Drops a folder of two sounds after the first cue, which stands by, and does `begin` while it is read; once
+    /// its cues are there, nothing else has changed.
+    private func aFolderComes(while begin: () throws -> Void) async throws {
+        keyDoc = app.windows.keys.first
+        app.isTextEditing = { [unowned self] in (app.keyWindow()?.firstResponder as? NSText)?.isEditable == true }
+        wc.cueList.selectAsUser([intro])
+        await assertEventually { self.store.engineHeads[self.list] == self.intro }
+        let before = top.count
+        let sounds = try folder("Sounds", ["a.wav", "b.wav"])
+        let disk = holdDisk()
+        drop([sounds], at: 1)
+        await assertEventually { disk.isAsked }
+        try begin()
+        let typedIn = app.keyWindow()?.firstResponder
+        let name = store.model?.cue(intro)?.name
+        disk.release()
+        await assertEventually { self.said == String(format: loc("edit.drop.read"), 2) }
+        await read(wc.editor.dropReader)
+        XCTAssertEqual(top.count, before + 2)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [intro], "the selection stays")
+        XCTAssertEqual(store.playheads[list], intro, "and the playhead")
+        XCTAssertTrue(app.keyWindow()?.firstResponder === typedIn, "and the focus")
+        XCTAssertEqual(store.model?.cue(intro)?.name, name, "nothing typed is committed")
+    }
+
+    private func assertNothingPlays(line: UInt = #line) async throws {
+        for _ in 0..<5 { try await real.advance(seconds: 0.05) }
+        XCTAssertFalse(store.cueStates.values.contains { $0.state == .running }, "a typed space was GO", line: line)
+    }
+
+    func testAFolderReadWhileACellIsTypedInLeavesTheTypingTheSelectionAndThePlayhead() async throws {
+        let window = try XCTUnwrap(wc.window)
+        try await aFolderComes {
+            XCTAssertTrue(wc.cueList.beginCellEdit(intro, column: "name"))
+            try type("Thunder", in: window)
+        }
+        try type(" roll", in: window)
+        try await assertNothingPlays()
+        window.makeFirstResponder(wc.cueList.outlineView)
+        await assertEventually { self.store.model?.cue(self.intro)?.name == "Thunder roll" }
+    }
+
+    func testAFolderReadWhileTheInspectorIsTypedInLeavesTheTypingTheSelectionAndThePlayhead() async throws {
+        let window = try XCTUnwrap(wc.window)
+        try await aFolderComes {
+            XCTAssertTrue(window.makeFirstResponder(wc.inspector.nameField))
+            try type("Thunder", in: window)
+        }
+        try type(" roll", in: window)
+        try await assertNothingPlays()
+        window.makeFirstResponder(wc.cueList.outlineView)
+        await assertEventually { self.store.model?.cue(self.intro)?.name == "Thunder roll" }
+    }
+
+    func testAFolderReadWhileAnotherWindowIsTypedInOrAMenuIsOpenLeavesTheSelectionAndThePlayhead() async throws {
+        let other = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 60), styleMask: .titled, backing: .buffered,
+            defer: true)
+        other.isReleasedWhenClosed = false
+        let field = NSTextField(frame: NSRect(x: 10, y: 10, width: 100, height: 22))
+        other.contentView?.addSubview(field)
+        try await aFolderComes {
+            keyWindowOverride = other
+            XCTAssertTrue(other.makeFirstResponder(field))
+        }
+        keyWindowOverride = nil
+        await wc.editor.undo()
+
+        wc.footer.showNotice("", error: false)
+        try await aFolderComes {
+            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu())
+        }
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: NSMenu())
+    }
+
+    /// The look for a folder at a file dropped on a cue takes as long: what is typed meanwhile is not ended,
+    /// and a refusal is said in the footer, not by a sheet that takes the keys.
+    func testAFileDroppedOnACueWhileACellIsTypedInLeavesTheTyping() async throws {
+        keyDoc = app.windows.keys.first
+        let window = try XCTUnwrap(wc.window)
+        let sounds = try folder("Sounds", ["a.wav", "poster.png"])
+        for (file, refused) in [("poster.png", true), ("a.wav", false)] {
+            var look: (() -> Void)?
+            wc.editor.folderFinder.run = { work, deliver in look = { deliver(work()) } }
+            wc.cueList.onFileDrop?(.replace(intro, sounds.appendingPathComponent(file)), 0)
+            await assertEventually { look != nil }
+            XCTAssertTrue(wc.cueList.beginCellEdit(fade, column: "name"))
+            let editor = window.firstResponder
+            XCTAssertTrue(editor is NSText)
+            look?()
+            if refused {
+                await assertEventually { self.said == loc("edit.error.notASound") }
+            } else {
+                await assertEventually {
+                    self.store.model?.cue(self.intro)?.raw["kind"]?["media"]?.stringValue?.hasSuffix("a.wav") == true
+                }
+            }
+            XCTAssertNil(window.attachedSheet)
+            XCTAssertTrue(window.firstResponder === editor, "still typed in")
+            window.makeFirstResponder(wc.cueList.outlineView)
+        }
+    }
+
     /// A second drop while the first is read is one of its own; a workspace closed meanwhile takes its drop
     /// with it.
     func testASecondDropAndACloseWhileAFolderIsRead() async throws {

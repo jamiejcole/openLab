@@ -1511,11 +1511,17 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// masthead's notes, a cell being edited in the list), or a hotkey is being recorded: moving the
     /// selection would take the operator's focus, and their next Space would fire GO.
     private var isTextEditing: Bool {
-        watchedWindows.contains { window in
-            let responder = window.firstResponder
-            return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
-        }
+        watchedWindows.contains(where: Self.isTyping)
     }
+
+    /// Whether text is typed or a hotkey is recorded in `window`.
+    static func isTyping(in window: NSWindow) -> Bool {
+        let responder = window.firstResponder
+        return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
+    }
+
+    /// A menu is open, or a control of this list's window is held.
+    var isFollowOnHold: Bool { !followHolds.isEmpty }
 
     /// Typing in one of those windows ended: a playhead move held meanwhile is followed now.
     @objc private func textEditingEnded(_ note: Notification) {
