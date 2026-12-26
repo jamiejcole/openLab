@@ -255,7 +255,7 @@ extension InspectorViewController {
         let isCueTarget = InspectorEdit.targetKinds.contains(kind) && !onPatch
         let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
         let targetID = isCueTarget ? cue.raw["kind"]?["target"]?.stringValue.map { ModelID($0) } : nil
-        let target = targetID.flatMap { model.targetCue($0) }
+        let target = targetID.flatMap { store.targetByID($0) }
         targetField.placeholderString = isFile && media.isEmpty ? loc("inspector.target.noFile") : nil
         // A file cue's field is not typed in, and a field that can be selected would swallow the double-click.
         if targetField.isEditable != isCueTarget {
@@ -310,7 +310,7 @@ extension InspectorViewController {
         } else if isCueTarget {
             // A target that is gone leaves the field empty and the note says so.
             targetNote.stringValue =
-                target.map { model.listName($0) }
+                target.map { $0.listName(lookup: store.targetByID) }
                 ?? loc(targetID == nil ? "inspector.target.none" : "inspector.target.missing")
         } else {
             targetNote.stringValue = loc("inspector.target.notApplicable")

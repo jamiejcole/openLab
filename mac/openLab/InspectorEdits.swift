@@ -126,8 +126,9 @@ enum InspectorEdit {
     /// list's in-place editor).
     static func display(
         _ field: InspectorField, cue: Cue, model: WorkspaceModel, media: CueMediaDuration? = nil,
-        inList: Bool = false
+        inList: Bool = false, find: ((ModelID) -> Cue?)? = nil
     ) -> String {
+        let find = find ?? { model.targetCue($0) }
         let shown: (Double) -> String = { inList ? CueTime.format($0) : CueTime.precise($0) }
         switch field {
         case .number: return cue.number ?? ""
@@ -177,12 +178,12 @@ enum InspectorEdit {
             guard let id = cue.raw["kind"]?["target"]?.stringValue else { return "" }
             // A target that is gone shows an empty field; the note beside it says why.
             // The number only; the name shows beside the field (QLab 5, manual p. 127).
-            return model.targetCue(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
+            return find(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
         case .newTarget:
             // Set by its number (QLab 5, manual p. 686); one that is gone or lost its number shows
             // empty, and the cue's problem says why.
             guard cue.kindType == "target", let id = cue.raw["kind"]?["new_target"]?.stringValue else { return "" }
-            return model.targetCue(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
+            return find(ModelID(id)).flatMap { model.targetNumber($0) } ?? ""
         case .fadeOthersTime: return shown(fadeOthers(cue).duration)
         case .duckDb: return OthersLevel.format(duckOthers(cue).db)
         case .duckTime: return shown(duckOthers(cue).duration)

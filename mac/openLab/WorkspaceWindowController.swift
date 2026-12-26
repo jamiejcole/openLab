@@ -933,11 +933,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func syncMasthead() {
-        let cue = standingByCue.flatMap { store.model?.cue($0) }
+        let cue = standingByCue.flatMap { store.cueByID($0) }
         let elsewhere = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
         masthead.showsCart = cueList.showsCart
         cueToolbar.refusesGroup = cueList.showsCart
-        masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) }, goList: elsewhere)
+        masthead.show(standby: cue, name: cue?.listName(lookup: store.targetByID), goList: elsewhere)
         applyMastheadShown()
         syncFooterGoList()
         cueList.syncPointer()

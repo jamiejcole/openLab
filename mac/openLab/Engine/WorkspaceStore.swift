@@ -36,10 +36,15 @@ enum StoreChange: Sendable {
 @MainActor
 final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var model: WorkspaceModel? {
-        didSet { cuesByID = nil }
+        didSet {
+            cuesByID = nil
+            hotkeysOn = nil
+        }
     }
     /// Every cue of `model` by its id, made at the first look-up after the model changed.
     private var cuesByID: [ModelID: Cue]?
+    /// `model.cueHotkeys`, made at the first look-up after the model changed.
+    private var hotkeysOn: [(cue: ModelID, chord: KeyChord)]?
     /// Counts the patch mappings this app changed (the engine sends nothing for one), so views showing
     /// where a patch plays read it again.
     @Published private(set) var patchMappingRevision = 0
@@ -254,7 +259,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     }
 
     /// The cue with `id` anywhere in any list, as `model.cue(_:)` finds it by searching the show: for views
-    /// that look up each running cue at every message about them.
+    /// that look up each running cue at every message about them, or the cues a selection shows.
     func cueByID(_ id: ModelID) -> Cue? {
         if let cuesByID { return cuesByID[id] }
         var found: [ModelID: Cue] = [:]
@@ -273,8 +278,16 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// What a cue's target `id` names, as `model.targetCue(_:)` finds it: the cue, else the cue list or cart as a
     /// stand-in cue.
     func targetByID(_ id: ModelID) -> Cue? {
-        if let cue = cueByID(id) { return cue }
-        return model?.cueLists.first { $0.id == id }.flatMap { ListAsCue.cue($0) }
+        cueByID(id) ?? model?.listStandIn(id)
+    }
+
+    /// The show's cue hotkeys, as `model.cueHotkeys`: every key press asks for them more than once, and a search
+    /// of a long show for each is what the press then costs.
+    var cueHotkeys: [(cue: ModelID, chord: KeyChord)] {
+        if let hotkeysOn { return hotkeysOn }
+        let found = model?.cueHotkeys ?? []
+        hotkeysOn = found
+        return found
     }
 
     /// The rate `cue` plays its file at now: what its progress shows, or until that is read the rate it
