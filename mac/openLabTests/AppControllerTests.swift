@@ -6379,8 +6379,10 @@ final class AppControllerTests: XCTestCase {
     @MainActor private final class AskedOfTheSystem {
         var options: [NSApplication.PresentationOptions] = []
         var activities = 0
+        var fullScreen = FullScreen.nowhere
         lazy var system = ShowHoldSystem(
             present: { [unowned self] in options.append($0) },
+            fullScreen: { [unowned self] in fullScreen },
             begin: { [unowned self] in
                 activities += 1
                 return NSObject()
@@ -6412,7 +6414,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(asked.options.isEmpty)
         await wc.requestShowMode(true)
         await assertEventually { wc.isShowMode }
-        XCTAssertEqual(asked.options, [ShowHold(keys: true).presentation])
+        XCTAssertEqual(asked.options, [ShowHold(keys: true).presentation(fullScreen: false)])
         XCTAssertEqual(asked.activities, 1)
         // Command-H does nothing, as a hidden app takes no GO.
         let delegate = AppDelegate()
@@ -6429,13 +6431,12 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(window.holdKeysCheck.state, .off)
 
         window.holdKeysCheck.performClick(nil)
-        XCTAssertEqual(asked.options.last, ShowHold(keys: true).presentation)
+        XCTAssertEqual(asked.options.last, ShowHold(keys: true).presentation(fullScreen: false))
         XCTAssertTrue(LaunchPreferences(defaults: app.launchDefaults).holdKeysInShowMode)
     }
 
     /// Two workspaces in Show Mode: the keyboard is given back when the last leaves it, and the same as a workspace
-    /// in Show Mode closes with one in Edit Mode still open. Leaving full screen, in which AppKit
-    /// drops what was asked for, it is asked for again, and only while it is wanted.
+    /// in Show Mode closes with one in Edit Mode still open.
     func testTheKeyboardIsGivenBackWithTheLastShowMode() async throws {
         let (asked, first) = try await quietShow()
         let doc = try await addWorkspace()
@@ -6444,19 +6445,78 @@ final class AppControllerTests: XCTestCase {
             await wc.requestShowMode(true)
             await assertEventually { wc.isShowMode }
         }
-        let held = ShowHold(keys: true).presentation
+        let held = ShowHold(keys: true).presentation(fullScreen: false)
         XCTAssertEqual(asked.options, [held], "asked for once")
-        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: first.window)
-        XCTAssertEqual(asked.options, [held, held])
         await first.requestShowMode(false)
         await assertEventually { !first.isShowMode }
-        XCTAssertEqual(asked.options.last, held)
+        XCTAssertEqual(asked.options, [held])
         guard case .success = await app.session.close(doc: doc, discardChanges: true) else { return XCTFail("close") }
         await assertEventually { self.app.windows[doc] == nil }
-        XCTAssertEqual(asked.options, [held, held, []])
+        XCTAssertEqual(asked.options, [held, []])
         XCTAssertEqual(asked.activities, 0)
-        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: first.window)
-        XCTAssertEqual(asked.options.count, 3)
+    }
+
+    /// Another space than the full screen window's: the keys are the system's there, as a hold would come along into
+    /// the full screen space and outlast Show Mode in it. Back there they are held again.
+    func testTheKeysAreNotHeldBesideAFullScreenSpace() async throws {
+        let (asked, wc) = try await quietShow()
+        func spaceChanged(_ to: FullScreen) async {
+            asked.fullScreen = to
+            let count = asked.options.count
+            NSWorkspace.shared.notificationCenter.post(
+                name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+            await assertEventually { asked.options.count == count + 1 }
+        }
+        await wc.requestShowMode(true)
+        await assertEventually { wc.isShowMode }
+        await spaceChanged(.elsewhere)
+        XCTAssertEqual(asked.options.last, [])
+        await spaceChanged(.here)
+        XCTAssertEqual(asked.options.last, ShowHold(keys: true).presentation(fullScreen: true))
+    }
+
+    /// A real window in full screen, AppKit asked itself: the menu bar comes to the pointer in Show Mode and after
+    /// it, the keys are given back as Show Mode ends there, and nothing is left on, whichever of Show Mode and full
+    /// screen came first.
+    func testTheMenuBarStaysWithinReachInFullScreen() async throws {
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 400, height: 300),
+            styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.collectionBehavior = .fullScreenPrimary
+        let system = ShowHoldSystem(begin: { NSObject() }, end: { _ in })
+        addTeardownBlock { @MainActor in
+            system.apply(ShowHold())
+            window.close()
+            NSApp.presentationOptions = []
+        }
+        window.makeKeyAndOrderFront(nil)
+        func options(_ keys: Bool, fullScreen: Bool, _ when: String, line: UInt = #line) async {
+            let wanted = ShowHold(keys: keys).presentation(fullScreen: fullScreen)
+            let done = await eventually {
+                window.styleMask.contains(.fullScreen) == fullScreen && NSApp.presentationOptions == wanted
+            }
+            let has = "\(window.styleMask.contains(.fullScreen)), \(NSApp.presentationOptions), \(FullScreen.now)"
+            XCTAssertTrue(done, "\(when): \(has)", line: line)
+        }
+        system.apply(ShowHold(keys: true))
+        await options(true, fullScreen: false, "Show Mode")
+        // A window still on its way in ignores being asked out again.
+        let isIn = expectation(description: "in full screen")
+        let sub = NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)
+            .sink { _ in isIn.fulfill() }
+        window.toggleFullScreen(nil)
+        await fulfillment(of: [isIn], timeout: 15)
+        sub.cancel()
+        await options(true, fullScreen: true, "full screen in Show Mode")
+        system.apply(ShowHold())
+        await options(false, fullScreen: true, "Show Mode over in full screen")
+        system.apply(ShowHold(keys: true))
+        await options(true, fullScreen: true, "Show Mode again there")
+        system.apply(ShowHold())
+        window.toggleFullScreen(nil)
+        await options(false, fullScreen: false, "all over")
+        XCTAssertEqual(NSApp.presentationOptions, [])
     }
 
     /// When the keyboard and the app's pace are held; the Windows app decides the same.
@@ -6481,11 +6541,20 @@ final class AppControllerTests: XCTestCase {
     /// one is asked of AppKit itself here, and what gets an operator out of trouble is in none.
     func testTheSystemAllowsEachFixedCombination() {
         addTeardownBlock { @MainActor in NSApp.presentationOptions = [] }
-        var fixed = [ShowHold.keyOptions, ShowHold().presentation, ShowHold(keys: true).presentation]
-        if #available(macOS 27.0, *) { fixed.append(ShowHold.keyOptionsAndCorners) }
+        var fixed = [ShowHold.keyOptions, ShowHold.keyOptionsInFullScreen, ShowHold.fullScreenOptions]
+        if #available(macOS 27.0, *) {
+            fixed += [ShowHold.keyOptionsAndCorners, ShowHold.keyOptionsAndCornersInFullScreen]
+        }
+        for keys in [true, false] {
+            for fullScreen in [true, false] {
+                let options = ShowHold(keys: keys).presentation(fullScreen: fullScreen)
+                XCTAssertTrue(options.isEmpty || fixed.contains(options))
+            }
+        }
         for options in fixed {
             NSApp.presentationOptions = options
-            XCTAssertEqual(NSApp.presentationOptions, options)
+            // AppKit takes the ones with full screen only there: `testTheMenuBarStaysWithinReachInFullScreen`.
+            if !options.contains(.fullScreen) { XCTAssertEqual(NSApp.presentationOptions, options) }
             XCTAssertTrue(
                 options.isDisjoint(with: [.disableForceQuit, .disableSessionTermination, .disableAppleMenu]))
         }
