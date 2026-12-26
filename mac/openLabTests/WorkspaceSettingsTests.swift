@@ -409,6 +409,31 @@ final class WorkspaceSettingsTests: XCTestCase {
         return (rig, sc)
     }
 
+    /// What a destination's cues send is chosen on its row, and at the least window the row's controls
+    /// keep clear of each other.
+    func testWhatADestinationSendsIsChosenOnItsRow() async throws {
+        let (rig, sc) = try await openNetwork()
+        let popup = try XCTUnwrap(sc.networkMessagePopups.first)
+        XCTAssertEqual(popup.titleOfSelectedItem, loc("settings.network.message.osc"))
+        for type in ["hex", "text", "osc"] {
+            popup.selectItem(withTitle: loc("settings.network.message.\(type)"))
+            XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+            await assertEventually {
+                NetworkMessageType(patch: rig.store.model!.networkPatches[0].raw).rawValue == type
+            }
+        }
+        let window = try XCTUnwrap(sc.window)
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let row: [NSView] =
+            [try networkField(sc, "name"), popup, sc.networkTransportPopups[0], sc.networkInterfacePopups[0]]
+            + [try networkField(sc, "host"), try networkField(sc, "port"), sc.networkDeleteButtons[0]]
+        let frames = row.map { $0.convert($0.bounds, to: sc.networkGrid) }
+        for (a, b) in zip(frames, frames.dropFirst()) { XCTAssertLessThanOrEqual(a.maxX, b.minX, "\(frames)") }
+        XCTAssertLessThanOrEqual(frames.last!.maxX, sc.networkGrid.bounds.maxX + 0.5)
+        XCTAssertGreaterThanOrEqual(popup.frame.width, popup.intrinsicContentSize.width, "its words are whole")
+    }
+
     /// Typed wrong, Tab to the next field, Shift-Tab back, the right value typed again, Tab on: the
     /// engine has the right value, whatever the table was drawn with.
     func testAnAddressTypedWrongThenRightAgainAcrossTabsEndsRightInTheEngine() async throws {
@@ -2970,7 +2995,8 @@ final class WorkspaceSettingsTests: XCTestCase {
         let titles = (0..<sc.networkGrid.numberOfColumns).compactMap {
             (sc.networkGrid.cell(atColumnIndex: $0, rowIndex: 0).contentView as? NSTextField)?.stringValue
         }
-        XCTAssertEqual(titles, ["", "Name", "Network", "Interface", "Address", "Port", ""], "the grip's column first")
+        XCTAssertEqual(
+            titles, ["", "Name", "Sends", "Network", "Interface", "Address", "Port", ""], "the grip's column first")
     }
 
     /// A stored interface this Mac lacks reads whole in the closed pop-up: its name and that it is missing.

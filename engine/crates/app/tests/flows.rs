@@ -3902,8 +3902,10 @@ fn choose_in(s: &mut Screen, popup: &str, items: &[&str]) {
     let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect();
     s.click_at(at.center(), NONE);
     for item in items {
+        // The menu is drawn last: the cue-type row may have a button of the same name.
         let at =
-            s.h.query_by_role_and_label(Role::Button, item)
+            s.h.query_all_by_role_and_label(Role::Button, item)
+                .last()
                 .or_else(|| s.h.query_by_role_and_label(Role::MenuItem, item))
                 .unwrap_or_else(|| panic!("{popup} offers no {item}"))
                 .rect();
@@ -9404,6 +9406,7 @@ fn network_cue() -> (Screen, std::net::UdpSocket) {
         port: socket.local_addr().unwrap().port(),
         protocol: openlab_core::NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     };
     s.edit(Command::AddNetworkPatch { index: 0, patch });
     s.menu(strings::menu::CUES, "Network");
@@ -14402,4 +14405,501 @@ fn a_continue_in_a_timeline_group_is_marked_and_the_group_plays() {
     s.until("no mark", |s| s.store().problems(id).is_empty());
     s.settle();
     assert!(!marked(&s, child) && !marked(&s, &group));
+}
+
+// Text and hex on a network patch
+
+/// Sets the type of the workspace's first destination on the settings' Network page.
+fn set_patch(s: &mut Screen, cells: &[(&str, &str)], port: u16) {
+    open_network(s);
+    for (cell, item) in cells {
+        choose_in(s, &words::row_field(cell, 0), &[item]);
+    }
+    type_in(s, &words::row_field(words::COL_HOST, 0), "127.0.0.1");
+    type_in(s, &words::row_field(words::COL_PORT, 0), &port.to_string());
+    s.click(words::DONE);
+    s.settle();
+}
+
+fn open_network(s: &mut Screen) {
+    s.key(CTRL, Key::Comma);
+    s.until("the settings", |s| s.window().settings_open);
+    let page = openlab_app::ui::settings::Page::Network;
+    let category = page.category().name();
+    let at = s.h.get_by_role_and_label(Role::ListItem, category).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    let at = s.h.get_by_role_and_label(Role::Tab, page.name()).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+}
+
+/// Types a message into the Settings tab, Shift-Enter for each new line, and Enter.
+fn type_message(s: &mut Screen, lines: &[&str]) {
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, strings::MESSAGE)
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.key(NONE, Key::Backspace);
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            s.key(SHIFT, Key::Enter);
+        }
+        if !line.is_empty() {
+            s.type_text(line);
+        }
+    }
+    s.key(NONE, Key::Enter);
+    s.settle();
+}
+
+/// The datagrams come in.
+fn datagrams(socket: &std::net::UdpSocket) -> Vec<Vec<u8>> {
+    let mut got = Vec::new();
+    let mut buffer = [0; 9000];
+    while let Ok(n) = socket.recv(&mut buffer) {
+        got.push(buffer[..n].to_vec());
+    }
+    got
+}
+
+/// GO, and what the listener gets over the next second.
+fn go_heard(s: &mut Screen, socket: &std::net::UdpSocket) -> Vec<Vec<u8>> {
+    s.key(NONE, Key::Space);
+    let mut got = Vec::new();
+    for _ in 0..10 {
+        s.advance(0.1);
+        got.extend(datagrams(socket));
+    }
+    got
+}
+
+fn stand_by(s: &mut Screen, id: CueId) {
+    let action = openlab_core::protocol::TransportAction::SetPlayhead {
+        list: s.window().list,
+        cue: Some(id),
+    };
+    let key = s.window().key;
+    s.h.state_mut().client.transport(key, action);
+    s.settle();
+}
+
+fn network_text(s: &Screen, id: CueId) -> String {
+    match &s.store().cue(id).unwrap().kind {
+        CueKind::Network { send, .. } => send.text.clone(),
+        _ => panic!("not a network cue"),
+    }
+}
+
+fn port_of(socket: &std::net::UdpSocket) -> u16 {
+    socket.local_addr().unwrap().port()
+}
+
+#[test]
+fn a_text_patch_sends_what_was_typed() {
+    let (mut s, socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
+    s.settle();
+    let wait = s.window().selection.one().unwrap();
+    s.edit(openlab_app::cues::set(
+        id,
+        CueProperty::ContinueMode {
+            value: ContinueMode::AutoFollow,
+        },
+    ));
+    set_patch(
+        &mut s,
+        &[(words::COL_SENDS, "Text"), (words::COL_PROTOCOL, "UDP")],
+        port_of(&socket),
+    );
+    select_row(&mut s, id);
+    tab(&mut s, "Settings");
+    type_message(&mut s, &["PLAY clip", "at 1"]);
+    assert_eq!(network_text(&s, id), "PLAY clip\nat 1");
+    for (role, name) in [
+        (Role::ComboBox, strings::NET_FADE),
+        (Role::ComboBox, strings::NET_RATE),
+        (Role::TextInput, strings::DURATION),
+    ] {
+        assert!(!enabled(&s, role, name), "{name}");
+    }
+    assert!(says(&s, strings::NET_HINT_TEXT), "{:?}", s.drawn_words());
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    assert!(title.ends_with("PLAY clip"), "{title}");
+    assert_eq!(s.cell_words(&title, Field::Duration), "");
+    assert!(!Field::Duration.is_typed(s.store(), s.store().cue(id).unwrap()));
+
+    // Send leaves the playhead where it is.
+    stand_by(&mut s, id);
+    let before = s.standby();
+    datagrams(&socket);
+    s.click(strings::SEND);
+    s.settle();
+    let mut sent = Vec::new();
+    for _ in 0..10 {
+        s.advance(0.1);
+        sent.extend(datagrams(&socket));
+    }
+    assert_eq!(sent, [b"PLAY clip\nat 1".to_vec()]);
+    assert_eq!(s.standby(), before);
+
+    let sent = go_heard(&mut s, &socket);
+    assert_eq!(sent, [b"PLAY clip\nat 1".to_vec()]);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+    assert!(playing(&s, wait), "the auto-follow goes on");
+}
+
+/// A listener on TCP that greets each connection before it reads; what it reads, as it comes.
+fn greeting_device() -> (u16, std::sync::mpsc::Receiver<Vec<u8>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tell, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = stream.write_all(b"READY 1.0\r\n");
+            let mut buffer = [0; 1024];
+            while let Ok(n) = stream.read(&mut buffer) {
+                if n == 0 {
+                    break;
+                }
+                if tell.send(buffer[..n].to_vec()).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    (port, heard)
+}
+
+#[test]
+fn a_hex_patch_sends_bytes() {
+    let (mut s, _socket) = network_cue();
+    let (port, heard) = greeting_device();
+    let first = s.window().selection.one().unwrap();
+    s.menu(strings::menu::CUES, "Network");
+    s.settle();
+    let second = s.window().selection.one().unwrap();
+    set_patch(
+        &mut s,
+        &[(words::COL_SENDS, "Hex"), (words::COL_PROTOCOL, "TCP")],
+        port,
+    );
+    for (id, typed) in [(first, "02 41 4f 0D"), (second, "02414f0D")] {
+        select_row(&mut s, id);
+        tab(&mut s, "Settings");
+        choose_in(&mut s, strings::DESTINATION, &["Rig"]);
+        type_message(&mut s, &[typed]);
+        assert_eq!(network_text(&s, id), typed, "kept as typed");
+    }
+    assert!(says(&s, strings::NET_HINT_HEX));
+    let no_gap = Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::MinGoInterval { value: 0.0 },
+    };
+    s.edit(no_gap);
+    stand_by(&mut s, first);
+    s.key(NONE, Key::Space);
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    let mut got = Vec::new();
+    s.until("the device hears both", |s| {
+        s.advance(0.1);
+        got.extend(heard.try_iter().flatten());
+        got.len() >= 8
+    });
+    assert_eq!(got, [0x02, 0x41, 0x4F, 0x0D, 0x02, 0x41, 0x4F, 0x0D]);
+}
+
+#[test]
+fn a_wrong_message_breaks_the_cue() {
+    use openlab_core::NetworkTextProblem as P;
+    let (mut s, socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    s.menu(strings::menu::CUES, &strings::menu::new_cue("wait"));
+    s.settle();
+    let wait = s.window().selection.one().unwrap();
+    let port = port_of(&socket);
+    set_patch(&mut s, &[(words::COL_SENDS, "Hex")], port);
+    let wrong = |s: &mut Screen, typed: &str, why: P| {
+        select_row(s, id);
+        tab(s, "Settings");
+        if typed.is_empty() {
+            type_message(s, &[]);
+        } else {
+            type_message(s, &[typed]);
+        }
+        assert_eq!(network_text(s, id), typed, "kept as typed");
+        assert!(selected_broken(s), "{typed}");
+        let words = strings::problem(
+            &openlab_core::protocol::WireProblem::NetworkTextInvalid { problem: why },
+            "network",
+            &|_| String::new(),
+        );
+        assert_eq!(problem_words(s, id), std::slice::from_ref(&words));
+        assert!(s.shows(&words), "the tab says why: {words}");
+        assert!(warnings_say(s, &words), "Warnings says it: {words}");
+    };
+    wrong(&mut s, "02 4G", P::NotHex);
+    wrong(&mut s, "02 4", P::OddDigits);
+    wrong(&mut s, "", P::Empty);
+    // GO passes over it: the next cue goes.
+    s.advance(1.0);
+    stand_by(&mut s, id);
+    assert!(go_heard(&mut s, &socket).is_empty());
+    let next = openlab_app::cues::title(s.store(), s.store().cue(wait).unwrap());
+    assert!(s.standby().is_some_and(|n| n.ends_with(&next)), "{next}");
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the cue after it", |s| playing(s, wait));
+
+    set_patch(&mut s, &[(words::COL_SENDS, "Text")], port);
+    wrong(&mut s, "caf\u{e9}", P::NotAscii);
+    select_row(&mut s, id);
+    type_message(&mut s, &["cafe"]);
+    assert!(!selected_broken(&s), "the mark goes at once");
+}
+
+#[test]
+fn changing_the_type_keeps_both_messages() {
+    let (mut s, socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    make_fade(&mut s, "/x #v#", "1D fade", "3");
+    stand_by(&mut s, id);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert!(playing(&s, id));
+    let to = |s: &mut Screen, item: &str| {
+        open_network(s);
+        choose_in(s, &words::row_field(words::COL_SENDS, 0), &[item]);
+        s.click(words::DONE);
+        s.settle();
+    };
+    to(&mut s, "Text");
+    // The run goes on as it began, to its last value.
+    let mut heard = received(&socket);
+    for _ in 0..35 {
+        s.advance(0.1);
+        heard.extend(received(&socket));
+    }
+    assert!(!playing(&s, id));
+    assert_eq!(heard.last().map(String::as_str), Some("/x f:1.000"));
+    assert!(heard.iter().all(|m| m.starts_with("/x f:")), "{heard:?}");
+
+    select_row(&mut s, id);
+    tab(&mut s, "Settings");
+    assert!(selected_broken(&s), "it has no text");
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+    assert_eq!(s.cell_words(&title, Field::Duration), "");
+    assert_eq!(field_text(&s, strings::MESSAGE), "");
+    let empty = openlab_core::protocol::WireProblem::NetworkTextInvalid {
+        problem: openlab_core::NetworkTextProblem::Empty,
+    };
+    assert!(says(
+        &s,
+        &strings::problem(&empty, "network", &|_| String::new())
+    ));
+    type_message(&mut s, &["PLAY"]);
+    assert!(!selected_broken(&s));
+
+    to(&mut s, "OSC");
+    select_row(&mut s, id);
+    assert_eq!(field_text(&s, strings::MESSAGE), "/x #v#");
+    assert_eq!(shown_in(&s, strings::NET_FADE), "1D fade");
+    assert!(enabled(&s, Role::ComboBox, strings::NET_FADE));
+    assert_eq!(field_text(&s, strings::DURATION), "00:03.000");
+    assert_eq!(network_text(&s, id), "PLAY", "kept for a text patch");
+
+    // One change at a time: the type, the message, the type.
+    let message = |s: &Screen| s.store().workspace().network_patches[0].message;
+    s.key(CTRL, Key::Z);
+    assert_eq!(message(&s), openlab_core::NetworkMessageType::Text);
+    assert_eq!(network_text(&s, id), "PLAY");
+    s.key(CTRL, Key::Z);
+    assert_eq!(network_text(&s, id), "");
+    s.key(CTRL, Key::Z);
+    assert_eq!(message(&s), openlab_core::NetworkMessageType::Osc);
+}
+
+#[test]
+fn text_cues_survive_save_paste_and_import() {
+    use openlab_core::NetworkMessageType as T;
+    let (mut s, _socket) = network_cue();
+    type_in(&mut s, strings::MESSAGE, "/x 1");
+    for (n, message, name, typed) in [
+        (901, T::Text, "Desk", "PLAY"),
+        (902, T::Hex, "Lamp", "02 41"),
+    ] {
+        let mut patch = s.store().workspace().network_patches[0].clone();
+        patch.id = openlab_core::NetworkPatchId(cue_id(n).0);
+        patch.name = name.into();
+        patch.message = message;
+        s.edit(Command::AddNetworkPatch { index: 0, patch });
+        s.menu(strings::menu::CUES, "Network");
+        tab(&mut s, "Settings");
+        choose_in(&mut s, strings::DESTINATION, &[name]);
+        type_message(&mut s, &[typed]);
+    }
+    let kinds = |s: &Screen| -> Vec<CueKind> {
+        let cues = &s.store().workspace().cue_lists[0].cues;
+        cues.iter().map(|c| c.kind.clone()).collect()
+    };
+    let patches = |s: &Screen| s.store().workspace().network_patches.clone();
+    let (kinds_before, patches_before) = (kinds(&s), patches(&s));
+    let types: Vec<T> = patches_before.iter().map(|p| p.message).collect();
+    assert_eq!(types[..3], [T::Hex, T::Text, T::Osc]);
+
+    // The network settings in a file of their own.
+    open_network(&mut s);
+    let settings = s.dir.path().join("rig.openlabsettings");
+    s.picks.borrow_mut().push_back(settings.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |_| settings.is_file());
+    s.click(words::DONE);
+    s.settle();
+
+    let file = s.dir.path().join("raw.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL | SHIFT, Key::S);
+    s.until("saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::O);
+    s.until("it is open", |s| {
+        !s.h.state().windows().is_empty() && s.row_names().len() == 3
+    });
+    assert_eq!(kinds(&s), kinds_before);
+    assert_eq!(patches(&s), patches_before);
+
+    // Copied, the workspace closed, and pasted into a new one once it has the destinations.
+    let first = s.row(&s.row_names()[0].clone()).center();
+    s.click_at(first, NONE);
+    let last = s.row(&s.row_names()[2].clone()).center();
+    s.click_at(last, SHIFT);
+    assert_eq!(s.selected().len(), 3);
+    s.copy();
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.click(strings::LAUNCH_NEW);
+    s.until("a new workspace", |s| !s.h.state().windows().is_empty());
+    // They are brought in, then again over one whose type was changed.
+    for again in [true, false] {
+        open_network(&mut s);
+        s.picks.borrow_mut().push_back(settings.clone());
+        s.click(words::IMPORT);
+        s.choose_in_menu(&[words::FROM_FILE]);
+        s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+        s.until_stages(true);
+        for _ in 0..5 {
+            s.key(NONE, Key::ArrowDown);
+        }
+        s.key(NONE, Key::Space);
+        s.click(words::IMPORT_GO);
+        s.settle();
+        s.until_stages(false);
+        assert!(!s.shows(words::IMPORT_KEYS));
+        s.settle();
+        s.click(words::DONE);
+        s.settle();
+        for patch in &patches_before {
+            let now = patches(&s).into_iter().find(|p| p.id == patch.id);
+            assert_eq!(now.as_ref(), Some(patch), "{:?}", patches(&s));
+        }
+        if again {
+            let value = T::Osc;
+            s.edit(Command::SetNetworkPatchProperty {
+                id: patches_before[1].id,
+                property: openlab_core::NetworkPatchProperty::Message { value },
+            });
+        }
+    }
+    s.paste();
+    s.until("the pasted cues", |s| s.row_names().len() == 3);
+    assert_eq!(kinds(&s), kinds_before);
+    let broken = |s: &Screen, id| s.store().state(id).state == WireCueState::Broken;
+    assert!(list_cues(&s).into_iter().all(|id| !broken(&s, id)));
+}
+
+#[test]
+fn a_dead_device_does_not_hold_the_show() {
+    let (mut s, _socket) = network_cue();
+    let id = s.window().selection.one().unwrap();
+    set_patch(
+        &mut s,
+        &[(words::COL_SENDS, "Text"), (words::COL_PROTOCOL, "TCP")],
+        9,
+    );
+    // A documentation address: nothing is there to answer.
+    open_network(&mut s);
+    type_in(&mut s, &words::row_field(words::COL_HOST, 0), "192.0.2.1");
+    s.click(words::DONE);
+    s.settle();
+    select_row(&mut s, id);
+    tab(&mut s, "Settings");
+    type_message(&mut s, &["PLAY"]);
+    let files = sounds(&s, &["thunder"], 5.0);
+    s.drop_files(&files);
+    s.until("the sound", |s| s.store().durations.len() == 1);
+    let sound = list_cues(&s)[1];
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+    let warnings = |s: &Screen| openlab_app::ui::warnings::count(s.store());
+    let before = warnings(&s);
+    stand_by(&mut s, id);
+    s.key(NONE, Key::Space);
+    s.advance(0.6);
+    assert_eq!(
+        s.store().state(id).state,
+        WireCueState::Idle,
+        "it completes"
+    );
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    assert!(playing(&s, sound), "the sound starts on time");
+    s.until("the warning", |s| warnings(s) > before);
+    assert!(s.h.state().question().is_none());
+    s.key(CTRL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let drawn = s.drawn_words();
+    let named = |t: &str| drawn.iter().any(|(w, _, _)| w.contains(t));
+    assert!(named("PLAY"), "it names the cue: {drawn:?}");
+    let key = key_of(&s);
+    s.h.state_mut().window_mut(key).unwrap().warnings_open = false;
+    s.key(NONE, Key::Escape);
+    play_until(&mut s, "stopped", |s| !playing(s, sound));
+
+    // The network's output off: both run, the row says so, and nothing is told.
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    let at = s.at(words::OVERRIDE_NETWORK).center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.until("the override", |s| {
+        s.advance(0.3);
+        let status = s.store().status.as_ref();
+        status.is_some_and(|st| st.network_output_disabled)
+    });
+    assert!(openlab_app::ui::cue_list::held_back(
+        s.store(),
+        s.store().cue(id).unwrap()
+    ));
+    assert!(
+        s.h.query_all_by_label_contains(", output switched off")
+            .count()
+            > 0
+    );
+    s.advance(1.0);
+    stand_by(&mut s, id);
+    let before = s.store().log.len();
+    s.key(NONE, Key::Space);
+    s.advance(0.6);
+    s.key(NONE, Key::Space);
+    play_until(&mut s, "the sound", |s| playing(s, sound));
+    let of_it: Vec<_> = (s.store().log.iter().skip(before))
+        .map(|(_, e)| e.message.clone())
+        .filter(|m| m.contains("PLAY"))
+        .collect();
+    assert!(of_it.iter().any(|m| m.contains("not sent")), "{of_it:?}");
+    assert!(of_it.iter().all(|m| m.contains("not sent")), "{of_it:?}");
 }

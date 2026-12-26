@@ -10,9 +10,10 @@ use openlab_core::protocol::{CueMediaDuration, MAX_CLIENT_FRAME_BYTES};
 use openlab_core::{
     CartPosition, Command, ContinueMode, Crosspoint, Cue, CueContainer, CueId, CueKind, CueLevels,
     CueList, CueListId, CueOutput, CueProperty, DevampMode, DuckOthers, FadeAndStopOthers,
-    FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef, NetworkPatch,
-    NetworkPatchId, NetworkProtocol, NumberAssignment, PatchId, PlayCount, Position, SecondTrigger,
-    StageId, Target, TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
+    FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef,
+    NetworkMessageType, NetworkPatch, NetworkPatchId, NetworkProtocol, NumberAssignment, PatchId,
+    PlayCount, Position, SecondTrigger, StageId, Target, TargetType, TimecodeRate, Triggers,
+    VideoSound, Workspace,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -42,7 +43,14 @@ fn name_at<'s>(store: &'s Store, cue: &'s Cue, depth: u8) -> Cow<'s, str> {
         CueKind::Wait { duration } => {
             return strings::wait_name(&times::running(*duration)).into();
         }
-        CueKind::Network { address, .. } => return address.as_str().into(),
+        CueKind::Network { address, send, .. } => {
+            let raw = !message_type(store.workspace(), cue).is_osc();
+            return if raw {
+                openlab_core::text_cue_name(&send.text).into()
+            } else {
+                address.as_str().into()
+            };
+        }
         CueKind::Midi { message, .. } => return strings::midi_cue_name(message).into(),
         _ => {}
     }
@@ -134,11 +142,22 @@ pub fn target_by_number<'s>(workspace: &'s Workspace, number: &str) -> Option<Ta
 
 // Durations
 
+/// What a Network cue's patch sends; OSC for any other cue.
+pub fn message_type(workspace: &Workspace, cue: &Cue) -> NetworkMessageType {
+    match cue.kind {
+        CueKind::Network { destination, .. } => workspace.network_message_type(destination),
+        _ => NetworkMessageType::Osc,
+    }
+}
+
 /// How long a cue takes when nothing stops it, as far as is known.
-pub fn duration(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
+pub fn duration(workspace: &Workspace, cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     match &cue.kind {
         CueKind::Fade { duration, .. } | CueKind::Wait { duration } => Some(*duration),
-        CueKind::Network { send, .. } => Some(send.duration),
+        // Text and hex go out at once, whatever length is kept for an OSC patch.
+        CueKind::Network { send, .. } => message_type(workspace, cue)
+            .is_osc()
+            .then_some(send.duration),
         // None plays until it is stopped.
         CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
         // A message sent once has no length; a fade has its own.
@@ -177,14 +196,18 @@ fn is_movie(media: Option<&CueMediaDuration>) -> bool {
 }
 
 /// Whether the cue's length is the operator's to type.
-pub fn duration_is_typed(cue: &Cue, media: Option<&CueMediaDuration>) -> bool {
+pub fn duration_is_typed(
+    workspace: &Workspace,
+    cue: &Cue,
+    media: Option<&CueMediaDuration>,
+) -> bool {
     match &cue.kind {
         CueKind::Midi { message, .. } => fades(message),
         CueKind::Wait { .. }
         | CueKind::Fade { .. }
-        | CueKind::Network { .. }
         | CueKind::Mic { .. }
         | CueKind::Timecode { .. } => true,
+        CueKind::Network { .. } => message_type(workspace, cue).is_osc(),
         CueKind::Video { .. } => !is_movie(media),
         _ => false,
     }
@@ -486,6 +509,7 @@ pub fn add(
             port: 53_000,
             protocol: NetworkProtocol::Udp,
             interface: None,
+            message: Default::default(),
         };
         network = Some(patch.id);
         commands.push(Command::AddNetworkPatch { index: 0, patch });
@@ -1146,7 +1170,7 @@ impl Field {
                 .to_owned(),
             Self::PreWait => times::precise(cue.pre_wait),
             Self::PostWait => times::precise(post_wait(store, cue)),
-            Self::Duration => duration(cue, store.durations.get(&cue.id))
+            Self::Duration => duration(store.workspace(), cue, store.durations.get(&cue.id))
                 .map(times::precise)
                 .unwrap_or_default(),
         }
@@ -1156,7 +1180,9 @@ impl Field {
     pub fn is_typed(self, store: &Store, cue: &Cue) -> bool {
         match self {
             Self::Target => cue.kind.has_target() && cue.kind.target_type().is_cue(),
-            Self::Duration => duration_is_typed(cue, store.durations.get(&cue.id)),
+            Self::Duration => {
+                duration_is_typed(store.workspace(), cue, store.durations.get(&cue.id))
+            }
             // An auto-follow cue goes on when it ends. A Wait cue's is its length: typing one sets both.
             Self::PostWait => cue.continue_mode != ContinueMode::AutoFollow,
             _ => true,
@@ -1248,7 +1274,7 @@ impl Field {
 /// What the Post-Wait column reads while nothing runs.
 pub fn post_wait(store: &Store, cue: &Cue) -> f64 {
     if cue.continue_mode == ContinueMode::AutoFollow
-        && let Some(length) = duration(cue, store.durations.get(&cue.id))
+        && let Some(length) = duration(store.workspace(), cue, store.durations.get(&cue.id))
     {
         return length;
     }

@@ -999,14 +999,23 @@ impl fmt::Display for SysExProblem {
     }
 }
 
-/// The bytes a SysEx cue's text names, between F0 and F7: hex digits, two to a byte, spaces
-/// (any white space) between bytes or not at all (manual p. 374).
-pub fn parse_sysex(text: &str) -> Result<Vec<u8>, SysExProblem> {
+/// Why a text of hex digit pairs names no bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HexIssue {
+    Empty,
+    /// Neither a hex digit nor white space.
+    Character,
+    /// A byte with one digit, or split by white space.
+    Odd,
+}
+
+/// The bytes a text of hex digits names: two to a byte, white space between bytes or not at all.
+pub(crate) fn hex_pairs(text: &str) -> Result<Vec<u8>, HexIssue> {
     if text
         .chars()
         .any(|c| !c.is_ascii_hexdigit() && !c.is_whitespace())
     {
-        return Err(SysExProblem::InvalidCharacters);
+        return Err(HexIssue::Character);
     }
     let digits: Vec<u8> = text
         .bytes()
@@ -1018,19 +1027,28 @@ pub fn parse_sysex(text: &str) -> Result<Vec<u8>, SysExProblem> {
         })
         .collect();
     if digits.is_empty() {
-        return Err(SysExProblem::Empty);
+        return Err(HexIssue::Empty);
     }
     // A byte's two digits may not be split by a space: "4 3" is two bytes, so it is odd.
     let words_odd = text.split_whitespace().any(|w| !w.len().is_multiple_of(2));
     if !digits.len().is_multiple_of(2) || words_odd {
-        return Err(SysExProblem::OddDigits);
+        return Err(HexIssue::Odd);
     }
-    let bytes: Vec<u8> = digits
+    Ok(digits
         .as_chunks::<2>()
         .0
         .iter()
         .map(|[hi, lo]| hi << 4 | lo)
-        .collect();
+        .collect())
+}
+
+/// The bytes a SysEx cue's text names, between F0 and F7 (manual p. 374).
+pub fn parse_sysex(text: &str) -> Result<Vec<u8>, SysExProblem> {
+    let bytes = hex_pairs(text).map_err(|e| match e {
+        HexIssue::Character => SysExProblem::InvalidCharacters,
+        HexIssue::Empty => SysExProblem::Empty,
+        HexIssue::Odd => SysExProblem::OddDigits,
+    })?;
     if bytes.iter().any(|b| *b >= 0x80) {
         return Err(SysExProblem::StatusByte);
     }

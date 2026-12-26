@@ -71,6 +71,7 @@ fn sample() -> Workspace {
         port: 9000,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     });
     ws.cue_lists.push(CueList {
         number: Some("E".into()),
@@ -215,6 +216,7 @@ fn everything() -> Vec<Command> {
                 port: 8000,
                 protocol: NetworkProtocol::Udp,
                 interface: None,
+                message: Default::default(),
             },
         },
         Command::SetNetworkPatchProperty {
@@ -490,6 +492,7 @@ fn with_loaded_port_zero() -> Workspace {
         port: 0,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     });
     ws.cue_lists[0].cues.push(cue(
         40,

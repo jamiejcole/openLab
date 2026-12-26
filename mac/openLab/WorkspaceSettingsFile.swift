@@ -496,7 +496,9 @@ struct SettingsFile: Equatable {
             guard out.count < Self.maxPatches, let id = Self.name(patch["id"]), !id.isEmpty, ids.insert(id).inserted,
                 Self.name(patch["name"]) != nil, Self.name(patch["host"]) != nil,
                 let port = Self.finite(patch["port"], in: 1...65535), port == port.rounded(),
-                let proto = patch["protocol"]?.stringValue, ["udp", "tcp"].contains(proto)
+                let proto = patch["protocol"]?.stringValue, ["udp", "tcp"].contains(proto),
+                patch["message"] == nil
+                    || patch["message"]?.stringValue.flatMap(NetworkMessageType.init(rawValue:)) != nil
             else {
                 drop("network_patches[\(i)]")
                 continue

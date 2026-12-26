@@ -30,7 +30,7 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 ## Outputs
 - An audition takes the rows as they are when it begins, for all that it starts; a loaded cue those of its load.
 - A row's patch or stage that is missing or unusable (`output_problem`): the cue is skipped as one with static problems, keeping its sequence's time, with `AuditionOutputUnusable`; never the cue's own output instead. A cue's own output counts only where the row is `unchanged`. Other problems (no file, no target) refuse it as in the show.
-- `none`: it runs, its voice actions carry `none`, and the binary keeps it silent; OSC and MIDI are not sent. Core redirects `SendOsc` and `SendMidi` itself; Fades and Resets aimed at a patch act only with `patch_cues` `unchanged`.
+- `none`: it runs, its voice actions carry `none`, and the binary keeps it silent; OSC and MIDI are not sent. Core redirects `SendNetwork` and `SendMidi` itself; Fades and Resets aimed at a patch act only with `patch_cues` `unchanged`.
 
 ## What comes out
 - Voice and picture actions come wrapped: `Action::Audition { outputs, action }`. A binary that does not unwrap one plays nothing, so a forgotten path is silent, not heard in the house.

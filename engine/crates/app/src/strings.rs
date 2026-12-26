@@ -1464,6 +1464,9 @@ pub const NET_HINT: &str = r#"Type an address and its arguments: /lights/go 5 2.
 pub const NET_HINT_1D: &str =
     "Type an address and its arguments, with #v# where the fade's value goes: /lights/3/level #v#";
 pub const NET_HINT_2D: &str = "Type an address and its arguments, with #x# and #y# where the path's two values go: /source/1/position #x# #y#";
+pub const NET_HINT_TEXT: &str = "Type the text to send, in plain ASCII. It goes out once, as it is; Shift-Enter starts a new line.";
+pub const NET_HINT_HEX: &str =
+    "Type the bytes to send, each as two hex digits: 02 41 4F 0D. They go out once.";
 pub const NET_AS: &str = "as";
 pub const NET_NUMBERS: &str = "How the values are sent";
 /// The fields' names, and the words drawn beside them.

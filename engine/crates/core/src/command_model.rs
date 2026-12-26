@@ -34,6 +34,7 @@ use crate::model::{
     Workspace, WorkspaceSettings, hotkey_field, is_reserved_key,
 };
 use crate::model::{InputPatchId, MidiPatchId, RegionId, RouteId};
+use crate::network_text::NetworkMessageType;
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
 use crate::validate::{
     IssueKind, ValidationIssue, host_problem, interface_problem, name_problem, patch_problems,
@@ -1401,6 +1402,10 @@ pub enum NetworkPatchProperty {
     Interface {
         value: Option<String>,
     },
+    /// What its cues send.
+    Message {
+        value: NetworkMessageType,
+    },
 }
 
 impl NetworkPatchProperty {
@@ -1419,6 +1424,9 @@ impl NetworkPatchProperty {
             Self::Interface { .. } => Self::Interface {
                 value: patch.interface.clone(),
             },
+            Self::Message { .. } => Self::Message {
+                value: patch.message,
+            },
         }
     }
 
@@ -1429,6 +1437,7 @@ impl NetworkPatchProperty {
             Self::Port { value } => patch.port = *value,
             Self::Protocol { value } => patch.protocol = *value,
             Self::Interface { value } => patch.interface.clone_from(value),
+            Self::Message { value } => patch.message = *value,
         }
     }
 }
@@ -1505,7 +1514,7 @@ fn set_network_patch_property(
             NetworkPatchProperty::Host { value } => {
                 host_problem(value).map_or(Ok(()), |why| Err(CommandError::InvalidValue(why)))?;
             }
-            NetworkPatchProperty::Protocol { .. } => {}
+            NetworkPatchProperty::Protocol { .. } | NetworkPatchProperty::Message { .. } => {}
             NetworkPatchProperty::Interface { value } => {
                 value
                     .as_deref()

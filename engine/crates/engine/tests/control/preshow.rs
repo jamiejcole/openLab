@@ -97,6 +97,7 @@ fn lighting(protocol: NetworkProtocol) -> NetworkPatch {
         port: 8000,
         protocol,
         interface: None,
+        message: Default::default(),
     }
 }
 

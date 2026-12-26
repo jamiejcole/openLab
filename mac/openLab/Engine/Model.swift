@@ -38,12 +38,31 @@ struct ModelObject: Hashable, Sendable, Decodable {
     }
 }
 
+/// What the cues on a network patch send (docs/file-format.md section 4.5 `message`, absent: OSC).
+enum NetworkMessageType: String, CaseIterable, Sendable {
+    case osc, text, hex
+
+    init(patch: JSONValue) {
+        self = patch["message"]?.stringValue.flatMap(NetworkMessageType.init(rawValue:)) ?? .osc
+    }
+
+    /// What a new line typed or pasted in a message is stored as: a text goes out as it is stored.
+    static func lines(_ text: String) -> String {
+        ["\r\n", "\r", "\u{2028}", "\u{2029}"].reduce(text) {
+            $0.replacingOccurrences(of: $1, with: "\n", options: .literal)
+        }
+    }
+}
+
 /// A cue. `raw` is the engine's cue object without the group's `kind.children`, which are held as
 /// `children` so the tree can be edited by id.
 struct Cue: Hashable, Sendable, Decodable {
     let id: ModelID
     var raw: JSONValue
     var children: [Cue]
+    /// What a Network cue's patch sends, kept here by the model (`WorkspaceModel.retype`) and never sent: a
+    /// text or hex cue has no length and no fade, whatever its `raw` keeps for an OSC patch.
+    var sends: NetworkMessageType = .osc
 
     var number: String? { raw["number"]?.stringValue }
     var name: String { raw["name"]?.stringValue ?? "" }
@@ -77,13 +96,7 @@ struct Cue: Hashable, Sendable, Decodable {
         if !typed.isEmpty { return typed }
         // A Text cue is named after its text's first line, as far as a name goes (core's `text_cue_name`).
         if kindType == "text" {
-            // Scalars, as core: "\r\n" is one Character but two scalars, and the cut is at 64 scalars.
-            let scalars = (raw["kind"]?["text"]?.stringValue ?? "").unicodeScalars
-            let line =
-                scalars.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? scalars[...]
-            var out = String.UnicodeScalarView()
-            out.append(contentsOf: line.prefix(64))
-            return String(out)
+            return firstLineOfText
         }
         // A Timecode cue is named after the time it starts at.
         if kindType == "timecode", let spec = TimecodeSpec(kind: raw["kind"]) { return spec.startLabel }
@@ -95,6 +108,17 @@ struct Cue: Hashable, Sendable, Decodable {
         while scalars.last == "/" { scalars = scalars.dropLast() }
         let name = scalars.split(separator: "/", omittingEmptySubsequences: false).last ?? Substring.UnicodeScalarView()
         return String(name)
+    }
+
+    /// The first line of a Text cue's words, or of a Network cue's text or hex message, as far as a name goes.
+    private var firstLineOfText: String {
+        // Scalars, as core: "\r\n" is one Character but two scalars, and the cut is at 64 scalars.
+        let scalars = (raw["kind"]?["text"]?.stringValue ?? "").unicodeScalars
+        let line =
+            scalars.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? scalars[...]
+        var out = String.UnicodeScalarView()
+        out.append(contentsOf: line.prefix(64))
+        return String(out)
     }
 
     /// Kinds whose default name is the kind and the name of the cue they act on (QLab 5, manual pp.
@@ -120,6 +144,7 @@ struct Cue: Hashable, Sendable, Decodable {
         // A MIDI cue reads what it sends ("MIDI note on"), as QLab's name hint does.
         if name.isEmpty, kindType == "midi", let spec = MidiCueSpec(kind: raw["kind"]) { return spec.summary }
         if name.isEmpty, kindType == "network" {
+            if sends != .osc { return firstLineOfText }
             let address = raw["kind"]?["address"]?.stringValue ?? ""
             return address.isEmpty
                 ? "" : NetworkMessage.format(address: address, args: raw["kind"]?["args"]?.arrayValue ?? [])
@@ -404,6 +429,53 @@ extension WorkspaceModel {
         routes = try c.decodeIfPresent([ModelObject].self, forKey: .routes) ?? []
         stages = try c.decodeIfPresent([ModelObject].self, forKey: .stages) ?? []
         cueLists = try c.decode([CueList].self, forKey: .cueLists)
+        if !networkMessageTypes.isEmpty { _ = retype(networkMessageTypes) }
+    }
+
+    /// What each network patch that does not send OSC sends.
+    var networkMessageTypes: [ModelID: NetworkMessageType] {
+        var types: [ModelID: NetworkMessageType] = [:]
+        for patch in networkPatches {
+            let type = NetworkMessageType(patch: patch.raw)
+            if type != .osc { types[patch.id] = type }
+        }
+        return types
+    }
+
+    /// Tells every cue what its patch sends by `types`; the cues it changes for, as the upserts that would
+    /// have changed them, so what shows them is told as of an edit.
+    mutating func retype(_ types: [ModelID: NetworkMessageType]) -> [Upsert] {
+        var changed: [Upsert] = []
+        func walk(_ cues: inout [Cue], list: ModelID, parent: ModelID?) {
+            for i in cues.indices {
+                let type = cues[i].messageType(types)
+                if cues[i].sends != type {
+                    cues[i].sends = type
+                    changed.append(.cue(list: list, parent: parent, index: i, cue: cues[i]))
+                }
+                if !cues[i].children.isEmpty { walk(&cues[i].children, list: list, parent: cues[i].id) }
+            }
+        }
+        for i in cueLists.indices { walk(&cueLists[i].cues, list: cueLists[i].id, parent: nil) }
+        return changed
+    }
+}
+
+extension Cue {
+    fileprivate func messageType(_ types: [ModelID: NetworkMessageType]) -> NetworkMessageType {
+        guard !types.isEmpty, kindType == "network", let id = raw["kind"]?["destination"]?.stringValue else {
+            return .osc
+        }
+        return types[ModelID(id)] ?? .osc
+    }
+
+    /// The cue and those in it, told what their patches send by `types`.
+    func typed(_ types: [ModelID: NetworkMessageType]) -> Cue {
+        guard !types.isEmpty else { return self }
+        var cue = self
+        cue.sends = messageType(types)
+        if !children.isEmpty { cue.children = children.map { $0.typed(types) } }
+        return cue
     }
 }
 

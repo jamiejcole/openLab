@@ -431,7 +431,7 @@
 "paste.property.devampStartNext" = "Start next cue";
 "paste.property.devampStopTarget" = "Stop target when its slice ends";
 "paste.property.networkDestination" = "Destination";
-"paste.property.networkMessage" = "Address and arguments";
+"paste.property.networkMessage" = "Message";
 "inspector.tab.basics" = "Basics";
 "inspector.tab.triggers" = "Triggers";
 "inspector.tab.mode" = "Mode";
@@ -900,6 +900,10 @@
 "settings.network.col.name" = "Name";
 "settings.network.col.host" = "Address";
 "settings.network.col.port" = "Port";
+"settings.network.col.message" = "Sends";
+"settings.network.message.osc" = "OSC";
+"settings.network.message.text" = "Text";
+"settings.network.message.hex" = "Hex";
 "settings.network.col.protocol" = "Network";
 "settings.network.col.interface" = "Interface";
 "settings.network.interfaceAutomatic" = "Automatic";
@@ -1191,6 +1195,12 @@
 "problem.midi_patch_missing" = "Its MIDI patch was deleted. Choose another patch on the Settings tab.";
 "problem.midi_device_missing" = "The device of MIDI patch {patch}, {device}, is not connected. Once it is connected, GO sends it.";
 "problem.midi_device_missing.none" = "MIDI patch {patch} has no output device. Choose one in Workspace Settings > MIDI.";
+"problem.network_text_invalid" = "Its message cannot be sent. Fix it on the Settings tab.";
+"problem.network_text_invalid.empty" = "It has no message to send. Type one on the Settings tab.";
+"problem.network_text_invalid.not_ascii" = "Its text holds a character that is not plain ASCII, such as an accented letter or a curly quote. Change it on the Settings tab.";
+"problem.network_text_invalid.not_hex" = "Its message holds characters that are not hex digits (0 to 9, A to F). Fix it on the Settings tab.";
+"problem.network_text_invalid.odd_digits" = "Its message has a byte with one hex digit or split by a space. Each byte is two hex digits.";
+"problem.network_text_invalid.too_long" = "Its message is longer than 8192 bytes.";
 "problem.midi_sysex_invalid" = "Its SysEx message cannot be sent. Fix it on the Settings tab.";
 "problem.midi_sysex_invalid.empty" = "Its SysEx message is empty. Type its bytes on the Settings tab.";
 "problem.midi_sysex_invalid.invalid_characters" = "Its SysEx message holds characters that are not hex digits. Fix it on the Settings tab.";
@@ -1730,6 +1740,8 @@
 "inspector.network.tokenHint1d" = "Type an address and its arguments, with #v# where the fade's value goes: /lights/3/level #v#";
 "inspector.network.tokenHint2d" = "Type an address and its arguments, with #x# and #y# where the path's two values go: /source/1/position #x# #y#";
 "inspector.network.hint" = "Type an address and its arguments: /lights/go 5 2.5 \"two words\"";
+"inspector.network.hintText" = "Type the text to send, in plain ASCII. It goes out once, as it is; Shift-Return starts a new line.";
+"inspector.network.hintHex" = "Type the bytes to send, each as two hex digits: 02 41 4F 0D. They go out once.";
 "inspector.network.as" = "as";
 "inspector.network.numberType" = "How the values are sent";
 "inspector.network.numberType.floats" = "decimals";

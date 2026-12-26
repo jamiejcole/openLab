@@ -807,6 +807,14 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                     if let self, let cue = self.cue, cues.contains(cue.id), cue.takesFile || cue.kindType == "mic" {
                         self.render()
                     }
+                    // Why a text or hex message cannot be sent stands on its tab.
+                    if let self, let model = self.store.model,
+                        self.selection.contains(where: {
+                            cues.contains($0) && model.cue($0).map { $0.sends != .osc } == true
+                        })
+                    {
+                        self.render()
+                    }
                     // A Fade's Levels tab comes and goes with its Video target's sound.
                     if let self, let cue = self.cue, cue.kindType == "fade",
                         let target = cue.raw["kind"]?["target"]?.stringValue, cues.contains(ModelID(target))
@@ -1431,7 +1439,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Only Wait and Fade cues, and stills, have a duration to type; others take theirs from content
         // or have none.
         durationField.isEnabled = InspectorEdit.editsDuration(cue, media: store.mediaDurations[cue.id])
-        networkDurationField.isEnabled = kind == "network"
+        networkDurationField.isEnabled = kind == "network" && cue.sends == .osc
+        networkMessageField.placeholderString = cue.sends == .osc ? loc("inspector.network.messageHint") : nil
         syncTabs(InspectorTabs.ids(for: cue, model: model, media: store.mediaDurations), kind: kind, cue: cue.id)
         showChoice(colourPopup, Self.colourItems, [cue.raw["color"]?.stringValue ?? "none"])
         let second = cue.raw["second_color"]?.stringValue ?? "none"
@@ -2047,6 +2056,11 @@ final class LinesField: NSTextField {
     fileprivate lazy var editor: NSTextView = {
         let view = LinesEditor()
         view.isFieldEditor = true
+        // What goes out is what was typed: no curly quotes or long dashes put in for the user.
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.isAutomaticSpellingCorrectionEnabled = false
         return view
     }()
 }

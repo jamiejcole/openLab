@@ -6,7 +6,7 @@
 use openlab_core::protocol::WireCueState;
 use openlab_core::{
     Crosspoint, Cue, CueId, CueKind, CueLevels, CueListId, CueOutput, CueProperty, MAX_CHANNELS,
-    MAX_CUE_OUTPUTS, NetworkFadeType, PlayCount, SILENCE_DB, Workspace,
+    MAX_CUE_OUTPUTS, NetworkFadeType, NetworkSend, PlayCount, SILENCE_DB, Workspace,
 };
 use uuid::Uuid;
 
@@ -29,20 +29,21 @@ pub fn new_target(ws: &Workspace, id: CueId, field: CueField, text: &str) -> Opt
 
 /// [`OscShow::writable`](super::OscShow::writable).
 pub fn writable(ws: &Workspace, id: CueId, field: CueField) -> bool {
-    ws.find_cue(id).is_some_and(|cue| takes(cue, field))
+    ws.find_cue(id).is_some_and(|cue| takes(ws, cue, field))
 }
 
 /// Whether a cue of `cue`'s kind has `field` to write.
-pub fn takes(cue: &Cue, field: CueField) -> bool {
+pub fn takes(ws: &Workspace, cue: &Cue, field: CueField) -> bool {
     match field {
-        CueField::Duration => matches!(
-            cue.kind,
-            CueKind::Wait { .. }
-                | CueKind::Fade { .. }
-                | CueKind::Network { .. }
-                | CueKind::Mic { .. }
-                | CueKind::Timecode { .. }
-        ),
+        CueField::Duration => {
+            matches!(
+                cue.kind,
+                CueKind::Wait { .. }
+                    | CueKind::Fade { .. }
+                    | CueKind::Mic { .. }
+                    | CueKind::Timecode { .. }
+            ) || osc_message(ws, &cue.kind).is_some()
+        }
         CueField::Opacity
         | CueField::Layer
         | CueField::PreserveAspectRatio
@@ -65,15 +66,14 @@ pub fn takes(cue: &Cue, field: CueField) -> bool {
         | CueField::CropLeft
         | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
         CueField::PathSmooth => {
-            matches!(cue.kind, CueKind::Fade { .. } | CueKind::Network { .. })
+            matches!(cue.kind, CueKind::Fade { .. }) || osc_message(ws, &cue.kind).is_some()
         }
-        // Every Network patch sends OSC, so every Network cue can fade (QLab: only a cue
-        // whose patch is an OSC message can).
+        // A text or hex message goes out once: only an OSC one can fade, as in QLab.
         CueField::FadeType
         | CueField::FadeFrom
         | CueField::FadeTo
         | CueField::FadeNumberType
-        | CueField::Fps => matches!(cue.kind, CueKind::Network { .. }),
+        | CueField::Fps => osc_message(ws, &cue.kind).is_some(),
         CueField::TargetMode | CueField::PatchTargetId => {
             matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
         }
@@ -225,6 +225,17 @@ fn with_level(ws: &Workspace, kind: &CueKind, at: (u8, u8), db: f64) -> Option<C
         }
     }
     Some(levels)
+}
+
+/// How a Network cue sends its message over time, if its patch sends OSC; `None` for one on a
+/// text or hex patch, which has no duration and no fade, and for any other cue.
+pub fn osc_message<'a>(ws: &Workspace, kind: &'a CueKind) -> Option<&'a NetworkSend> {
+    match kind {
+        CueKind::Network {
+            destination, send, ..
+        } if ws.network_message_type(*destination).is_osc() => Some(send),
+        _ => None,
+    }
 }
 
 /// [`OscShow::writes_take_effect`](super::OscShow::writes_take_effect).

@@ -32,6 +32,7 @@ fn net_with(n: u128, name: &str, host: &str) -> NetworkPatch {
         port: 8000,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     }
 }
 

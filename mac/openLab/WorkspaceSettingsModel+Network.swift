@@ -8,6 +8,8 @@ struct NetworkPatchRow: Equatable {
     var name: String
     var host: String
     var port: Int
+    /// What the cues on it send.
+    var message: NetworkMessageType = .osc
     /// `udp` or `tcp`.
     var transport: String
     /// The system's name for the interface it sends from (`en0`); nil: the system routes it.
@@ -24,7 +26,8 @@ extension WorkspaceSettingsModel {
         (store.model?.networkPatches ?? []).map { p in
             NetworkPatchRow(
                 id: p.id, name: p.raw["name"]?.stringValue ?? "", host: p.raw["host"]?.stringValue ?? "",
-                port: Int(p.raw["port"]?.doubleValue ?? 0), transport: p.raw["protocol"]?.stringValue ?? "udp",
+                port: Int(p.raw["port"]?.doubleValue ?? 0), message: NetworkMessageType(patch: p.raw),
+                transport: p.raw["protocol"]?.stringValue ?? "udp",
                 interface: p.raw["interface"]?.stringValue)
         }
     }
@@ -62,6 +65,11 @@ extension WorkspaceSettingsModel {
             return false
         }
         return await sendNetwork(.setNetworkPatch(id, "port", .int(Int64(port))))
+    }
+
+    @discardableResult
+    func setNetworkPatchMessage(_ id: ModelID, _ type: NetworkMessageType) async -> Bool {
+        await sendNetwork(.setNetworkPatch(id, "message", .string(type.rawValue)))
     }
 
     @discardableResult

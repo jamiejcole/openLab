@@ -262,6 +262,7 @@ impl Run<'_> {
                     "settings-midi-device" => {
                         named(Role::ComboBox, field(words::COL_OUTPUT_DEVICE))
                     }
+                    "settings-network-message" => named(Role::ComboBox, field(words::COL_SENDS)),
                     "settings-network-interface" => {
                         named(Role::ComboBox, field(words::COL_INTERFACE))
                     }
@@ -797,6 +798,7 @@ fn of_geometry(id: &str) -> Option<Named> {
 
 fn of_inspector(id: &str) -> Option<Named> {
     let (role, name) = match id {
+        "inspector-network-message" => (Role::TextInput, strings::MESSAGE),
         "inspector-network-number-type" => (Role::ComboBox, strings::NET_NUMBERS),
         "inspector-network-rate" => (Role::ComboBox, strings::NET_RATE),
         "inspector-network-curve" => (Role::ComboBox, strings::NET_SHAPE),

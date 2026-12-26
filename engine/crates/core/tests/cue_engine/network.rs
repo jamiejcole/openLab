@@ -31,8 +31,15 @@ pub(crate) fn network(n: u128) -> Cue {
 fn sends(actions: &[Action]) -> Vec<&Action> {
     actions
         .iter()
-        .filter(|a| matches!(a, Action::SendOsc { .. }))
+        .filter(|a| matches!(a, Action::SendNetwork { .. }))
         .collect()
+}
+
+fn osc(address: &str, args: Vec<OscArg>) -> NetworkMessage {
+    NetworkMessage::Osc {
+        address: address.into(),
+        args,
+    }
 }
 
 fn set_patch(rig: &mut Rig, f: impl FnOnce(&mut NetworkPatch)) {
@@ -45,12 +52,11 @@ fn go_sends_the_message_once_and_the_cue_completes_at_once() {
     let actions = rig.go(5);
     assert_eq!(
         sends(&actions),
-        vec![&Action::SendOsc {
+        vec![&Action::SendNetwork {
             cue: id(1),
             at: 5,
             destination: net_id(1),
-            address: "/lx/go".into(),
-            args: vec![OscArg::Int { value: 7 }],
+            message: osc("/lx/go", vec![OscArg::Int { value: 7 }]),
         }]
     );
     assert_eq!(rig.engine.state(id(1)), CueState::Idle);
@@ -70,7 +76,7 @@ fn a_pre_wait_delays_the_send_to_its_end() {
     let actions = rig.at(2000, Input::Tick);
     let sent = sends(&actions);
     assert_eq!(sent.len(), 1);
-    assert!(matches!(sent[0], Action::SendOsc { at: 2000, .. }));
+    assert!(matches!(sent[0], Action::SendNetwork { at: 2000, .. }));
     assert_eq!(rig.engine.state(id(1)), CueState::Idle);
 }
 
@@ -83,7 +89,10 @@ fn auto_follow_continues_to_the_next_cue_straight_away() {
     let addresses: Vec<&str> = sends(&actions)
         .into_iter()
         .filter_map(|a| match a {
-            Action::SendOsc { address, .. } => Some(address.as_str()),
+            Action::SendNetwork {
+                message: NetworkMessage::Osc { address, .. },
+                ..
+            } => Some(address.as_str()),
             _ => None,
         })
         .collect();
@@ -128,7 +137,7 @@ fn all_argument_types_are_sent() {
     let actions = rig.go(0);
     assert!(matches!(
         sends(&actions)[0],
-        Action::SendOsc { args: sent, .. } if *sent == args
+        Action::SendNetwork { message: NetworkMessage::Osc { args: sent, .. }, .. } if *sent == args
     ));
 }
 
@@ -242,7 +251,7 @@ fn a_broken_network_cue_with_auto_follow_is_skipped_like_other_broken_cues() {
     // Skipped for its problems, so the next cue starts (QLab: GO on a broken auto-follow cue).
     let sent = sends(&actions);
     assert_eq!(sent.len(), 1);
-    assert!(matches!(sent[0], Action::SendOsc { cue, .. } if *cue == id(2)));
+    assert!(matches!(sent[0], Action::SendNetwork { cue, .. } if *cue == id(2)));
 }
 
 #[test]
@@ -305,6 +314,7 @@ fn an_edited_network_cue_sends_the_edited_message() {
         port: 9000,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     });
     for property in [
         CueProperty::Destination { value: net_id(2) },
@@ -329,15 +339,17 @@ fn an_edited_network_cue_sends_the_edited_message() {
     assert!(rig.problems(1).is_empty());
     assert_eq!(
         sends(&rig.go(5)),
-        vec![&Action::SendOsc {
+        vec![&Action::SendNetwork {
             cue: id(1),
             at: 5,
             destination: net_id(2),
-            address: "/lx/[1-2]/go".into(),
-            args: vec![
-                OscArg::String { value: "q".into() },
-                OscArg::Float { value: 0.5 }
-            ],
+            message: osc(
+                "/lx/[1-2]/go",
+                vec![
+                    OscArg::String { value: "q".into() },
+                    OscArg::Float { value: 0.5 }
+                ]
+            ),
         }]
     );
 }
@@ -394,12 +406,11 @@ fn send_now_sends_the_message_once_and_touches_no_show_state() {
     let actions = rig.preview(40, 1);
     assert_eq!(
         sends(&actions),
-        vec![&Action::SendOsc {
+        vec![&Action::SendNetwork {
             cue: id(1),
             at: 40,
             destination: net_id(1),
-            address: "/lx/go".into(),
-            args: vec![OscArg::Int { value: 7 }],
+            message: osc("/lx/go", vec![OscArg::Int { value: 7 }]),
         }]
     );
     assert_eq!(actions.len(), 1, "no preview state, no warning");
@@ -482,8 +493,10 @@ fn sent_until(rig: &mut Rig, from: SampleTime, to: SampleTime, block: SampleTime
     let mut now = from;
     while now <= to {
         for a in rig.tick(now) {
-            if let Action::SendOsc {
-                at, address, args, ..
+            if let Action::SendNetwork {
+                at,
+                message: NetworkMessage::Osc { address, args },
+                ..
             } = a
             {
                 out.push((at, address, args));
@@ -500,8 +513,10 @@ fn go_sent(rig: &mut Rig, at: SampleTime, to: SampleTime) -> Sent {
         .go(at)
         .into_iter()
         .filter_map(|a| match a {
-            Action::SendOsc {
-                at, address, args, ..
+            Action::SendNetwork {
+                at,
+                message: NetworkMessage::Osc { address, args },
+                ..
             } => Some((at, address, args)),
             _ => None,
         })
@@ -958,7 +973,11 @@ fn a_late_tick_sends_the_latest_value_once_not_a_burst() {
     let sent: Vec<(SampleTime, &[OscArg])> = sends(&late)
         .into_iter()
         .filter_map(|a| match a {
-            Action::SendOsc { at, args, .. } => Some((*at, args.as_slice())),
+            Action::SendNetwork {
+                at,
+                message: NetworkMessage::Osc { args, .. },
+                ..
+            } => Some((*at, args.as_slice())),
             _ => None,
         })
         .collect();
@@ -980,7 +999,7 @@ fn a_fade_with_no_duration_sends_its_end_value_once() {
     let sent = sends(&actions);
     assert_eq!(sent.len(), 1);
     assert!(
-        matches!(sent[0], Action::SendOsc { args, .. } if args == &[OscArg::Float { value: 5.0 }])
+        matches!(sent[0], Action::SendNetwork { message: NetworkMessage::Osc { args, .. }, .. } if args == &[OscArg::Float { value: 5.0 }])
     );
     assert_eq!(rig.state(1), CueState::Idle);
 }
@@ -992,7 +1011,7 @@ fn send_now_on_a_timed_cue_sends_its_first_message_once() {
     let sent = sends(&actions);
     assert_eq!(sent.len(), 1);
     assert!(
-        matches!(sent[0], Action::SendOsc { args, .. } if args == &[OscArg::Float { value: 2.0 }])
+        matches!(sent[0], Action::SendNetwork { message: NetworkMessage::Osc { args, .. }, .. } if args == &[OscArg::Float { value: 2.0 }])
     );
     assert!(rig.engine.next_deadline().is_none());
     assert_eq!(rig.state(1), CueState::Idle);
@@ -1036,7 +1055,7 @@ fn an_hour_late_tick_sends_only_the_message_due_last_and_the_one_due_now() {
     let ats: Vec<SampleTime> = sends(&rig.tick(hour))
         .into_iter()
         .filter_map(|a| match a {
-            Action::SendOsc { at, .. } => Some(*at),
+            Action::SendNetwork { at, .. } => Some(*at),
             _ => None,
         })
         .collect();
@@ -1044,4 +1063,164 @@ fn an_hour_late_tick_sends_only_the_message_due_last_and_the_one_due_now() {
     // next, inside the lookahead.
     assert_eq!(ats, [hour - 8, hour, hour + 8]);
     assert_eq!(rig.state(1), CueState::Running);
+}
+
+// ----- Text and hex patches (QLab 5 manual pp. 369-371) -----
+
+/// A Network cue with `text`, on patch 1, that also has an OSC message fading over 3 s.
+fn text_cue(n: u128, text: &str) -> Cue {
+    let mut c = fade_1d(n, "/x", vec![token()], 0.0, 1.0);
+    send_of(&mut c).duration = 3.0;
+    send_of(&mut c).text = text.into();
+    c
+}
+
+fn on_type(kind: NetworkMessageType, cues: Vec<Cue>) -> Rig {
+    let mut ws = workspace(cues);
+    ws.network_patches[0].message = kind;
+    Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap())
+}
+
+fn raw(actions: &[Action]) -> Vec<(CueId, SampleTime, Vec<u8>)> {
+    sends(actions)
+        .into_iter()
+        .map(|a| match a {
+            Action::SendNetwork {
+                cue,
+                at,
+                message: NetworkMessage::Bytes { bytes, .. },
+                ..
+            } => (*cue, *at, bytes.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// It sends its bytes once and is over, so what follows it follows at once, whatever duration
+/// and fade it has stored for OSC.
+#[test]
+fn a_text_cue_sends_its_bytes_once_and_is_over_whatever_duration_is_stored() {
+    let mut first = text_cue(1, "PLAY\n1");
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut rig = on_type(NetworkMessageType::Text, vec![first, text_cue(2, "x")]);
+    let sent = raw(&rig.go(5));
+    assert_eq!(
+        sent,
+        [(id(1), 5, b"PLAY\n1".to_vec()), (id(2), 5, b"x".to_vec())]
+    );
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert!(rig.engine.next_deadline().is_none());
+    // Send: the same bytes, no state.
+    assert_eq!(raw(&rig.preview(50, 1)), [(id(1), 50, b"PLAY\n1".to_vec())]);
+}
+
+/// A playlist reckons a text cue as taking no time, also one whose stored 2D fade goes round for
+/// ever.
+#[test]
+fn a_playlist_loaded_past_a_text_cue_stands_on_what_follows() {
+    let mut looping = fade_2d(10, &[(0.0, 0.0), (100.0, 0.0)], |p| p.looped = true);
+    send_of(&mut looping).text = "go".into();
+    let mode = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    let children = vec![looping, wait(11, 5.0)];
+    let mut rig = on_type(
+        NetworkMessageType::Text,
+        vec![cue(1, CueKind::Group { mode, children })],
+    );
+    rig.at(
+        0,
+        Input::Load {
+            cue: id(1),
+            time: 2.0,
+        },
+    );
+    let started = rig.start(1_000, 1);
+    assert!(sends(&started).is_empty(), "{started:?}");
+    assert_eq!(rig.state(11), CueState::Running);
+    let left = (rig.engine.timers(1_000))
+        .find(|t| t.cue == id(11) && t.timer == Timer::Action)
+        .and_then(|t| t.remaining);
+    assert_eq!(left, Some(3_000));
+}
+
+/// Each message that cannot be sent breaks its cue with its own reason, sends nothing and lets
+/// the show go on; put right, the mark goes at once.
+#[test]
+fn a_text_or_hex_message_that_cannot_be_sent_breaks_the_cue_with_its_reason() {
+    use NetworkMessageType::{Hex, Text};
+    use NetworkTextProblem::{Empty, NotAscii, NotHex, OddDigits, TooLong};
+    let long = "00".repeat(MAX_RAW_MESSAGE_BYTES + 1);
+    for (kind, text, problem) in [
+        (Text, "", Empty),
+        (Text, "caf\u{e9}", NotAscii),
+        (Text, long.as_str(), TooLong),
+        (Hex, " ", Empty),
+        (Hex, "0G", NotHex),
+        (Hex, "024", OddDigits),
+        (Hex, long.as_str(), TooLong),
+    ] {
+        let mut rig = on_type(kind, vec![text_cue(1, text), text_cue(2, "41")]);
+        assert_eq!(
+            rig.problems(1),
+            [CueProblem::NetworkTextInvalid { problem }]
+        );
+        assert!(raw(&rig.preview(0, 1)).is_empty(), "{text}");
+        let sent = raw(&rig.go(5));
+        assert!(
+            sent.iter().all(|(cue, ..)| *cue == id(2)),
+            "{text}: {sent:?}"
+        );
+        send_of(rig.find_mut(1)).text = "41".into();
+        rig.engine.model_changed_cues(&Footprint::edited([id(1)]));
+        rig.tick(10);
+        assert!(rig.problems(1).is_empty(), "{text}");
+    }
+}
+
+/// A run goes on in the form it started with: an OSC fade whose patch becomes a text one ends as
+/// OSC, on its duration; the next GO sends the text. Changing it back brings the fade back.
+#[test]
+fn a_run_ends_in_the_form_it_started_with_when_its_patchs_type_changes() {
+    let mut rig = Rig::with_lookahead(vec![text_cue(1, "")], 10);
+    rig.go(0);
+    let before = sent_until(&mut rig, 0, 1_000, 10);
+    set_patch(&mut rig, |p| p.message = NetworkMessageType::Text);
+    rig.engine.model_changed_cues(&Footprint::edited([]));
+    // Every one an OSC message, down to the fade's end value on its end.
+    let after = sent_until(&mut rig, 1_010, 3_100, 10);
+    assert!(!before.is_empty());
+    assert_eq!(after.last().map(|s| s.0), Some(3_000));
+    assert_eq!(floats(&after).last(), Some(&1.0));
+    assert_eq!(
+        rig.problems(1),
+        [CueProblem::NetworkTextInvalid {
+            problem: NetworkTextProblem::Empty
+        }]
+    );
+    assert_eq!(rig.state(1), CueState::Broken);
+    send_of(rig.find_mut(1)).text = "PLAY".into();
+    rig.engine.model_changed_cues(&Footprint::edited([id(1)]));
+    assert_eq!(
+        raw(&rig.start(4_000, 1)),
+        [(id(1), 4_000, b"PLAY".to_vec())]
+    );
+    set_patch(&mut rig, |p| p.message = NetworkMessageType::Osc);
+    rig.engine.model_changed();
+    rig.start(5_000, 1);
+    assert_eq!(sent_until(&mut rig, 5_010, 8_100, 10).len(), 30);
+}
+
+/// Dragging the path a text cue has stored sends nothing.
+#[test]
+fn live_preview_of_a_path_sends_nothing_on_a_text_patch() {
+    let mut c = fade_2d(1, &[(0.0, 0.0), (0.0, 1.0)], |_| {});
+    send_of(&mut c).text = "PLAY".into();
+    let mut rig = on_type(NetworkMessageType::Text, vec![c]);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
+    send_of(&mut rig.ws.cue_lists[0].cues[0]).path.points[1].x = 5.0;
+    rig.engine.model_changed();
+    assert!(sends(&rig.tick(100)).is_empty());
 }

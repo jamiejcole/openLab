@@ -4281,3 +4281,120 @@ fn a_view_only_guest_shows_a_cues_target_and_changes_nothing() {
         Some(effects.as_target())
     );
 }
+
+/// A guest with Edit and Control types a hex message and presses GO: both windows show it, and the
+/// bytes leave the show computer, once. In the narrowest window the tab's pop-ups give way and
+/// nothing overlaps.
+#[test]
+fn a_guest_edits_and_the_show_computer_sends() {
+    let mut pair = Pair::new();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_millis(20)))
+        .unwrap();
+    let patch = openlab_core::NetworkPatch {
+        id: openlab_core::NetworkPatchId(cue_id(900).0),
+        name: "A lamp with quite a long name of its own".into(),
+        host: "127.0.0.1".into(),
+        port: socket.local_addr().unwrap().port(),
+        protocol: openlab_core::NetworkProtocol::Udp,
+        interface: None,
+        message: openlab_core::NetworkMessageType::Hex,
+    };
+    let destination = patch.id;
+    pair.booth
+        .edit(Command::AddNetworkPatch { index: 0, patch });
+    let list = pair.booth.window().list;
+    let kind = CueKind::Network {
+        destination,
+        address: String::new(),
+        args: Vec::new(),
+        send: Default::default(),
+    };
+    pair.booth.edit(Command::AddCue {
+        at: Position {
+            list,
+            parent: None,
+            index: 0,
+        },
+        cue: common::cue(50, kind),
+        auto_number: false,
+    });
+    let id = cue_id(50);
+    let key = pair.booth.window().key;
+    let first = openlab_core::protocol::TransportAction::SetPlayhead {
+        list,
+        cue: Some(id),
+    };
+    pair.booth.h.state_mut().client.transport(key, first);
+    pair.booth
+        .until("it stands by", |s| s.store().playhead(list) == Some(id));
+    pair.booth.key(CTRL, Key::S);
+    pair.booth
+        .until("it is saved", |s| !s.store().document.dirty);
+    let mut pair = pair.join(true, true);
+    pair.until("the cue there", |_, l| l.doc().store.cue(id).is_some());
+
+    let l = &mut pair.laptop;
+    let title = openlab_app::cues::title(l.store(), l.store().cue(id).unwrap());
+    let at = l.row(&title).center();
+    l.click_at(at, NONE);
+    let at = l.by_role(Role::Tab, "Settings").unwrap();
+    l.click_at(at, NONE);
+    l.type_in(strings::MESSAGE, "02 ff");
+    l.key_unanswered(NONE, Key::Enter);
+    let text = |s: &Screen| match &s.doc().store.cue(id).unwrap().kind {
+        CueKind::Network { send, .. } => send.text.clone(),
+        _ => String::new(),
+    };
+    pair.until("both show it", |b, l| {
+        [b, l]
+            .iter()
+            .all(|s| text(s) == "02 ff" && s.shows(&title_of(s, id)))
+    });
+
+    // The narrowest window, before the cue moves on.
+    let least = openlab_app::ui::window::MIN_SIZE;
+    pair.laptop.h.set_size(least);
+    pair.laptop.frame();
+    pair.laptop.frame();
+    let mut frames = Vec::new();
+    for (role, name) in [
+        (Role::ComboBox, strings::DESTINATION),
+        (Role::ComboBox, strings::NET_FADE),
+        (Role::ComboBox, strings::NET_RATE),
+        (Role::TextInput, strings::DURATION),
+        (Role::Button, strings::SEND),
+    ] {
+        let rect = pair.laptop.h.get_by_role_and_label(role, name).rect();
+        assert!(
+            rect.left() >= 0.0 && rect.right() <= least.x,
+            "{name} {rect:?}"
+        );
+        assert!(rect.width() >= 20.0, "{name} {rect:?}");
+        frames.push((name, rect));
+    }
+    for pair in frames.windows(2) {
+        let [(a, ra), (b, rb)] = pair else { continue };
+        assert!(!ra.shrink(1.0).intersects(*rb), "{a} and {b} overlap");
+    }
+
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until("the show computer plays past it", |b, _| {
+        b.standby().is_some_and(|s| s.ends_with("cue 1"))
+    });
+    let mut heard = Vec::new();
+    let mut buffer = [0; 64];
+    for _ in 0..10 {
+        pair.booth.advance(0.1);
+        while let Ok(n) = socket.recv(&mut buffer) {
+            heard.push(buffer[..n].to_vec());
+        }
+    }
+    assert_eq!(heard, [vec![0x02, 0xFF]]);
+}
+
+fn title_of(s: &Screen, id: CueId) -> String {
+    let store = &s.doc().store;
+    openlab_app::cues::title(store, store.cue(id).unwrap())
+}
