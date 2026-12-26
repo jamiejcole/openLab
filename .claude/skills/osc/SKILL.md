@@ -69,6 +69,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - One TCP connection holds at most 64 KiB of frames besides its largest one (`MAX_HELD_BYTES_PER_PEER`; each frame counts its length plus `HELD_FRAME_COST`, so thousands of tiny frames hit it too): held input is replayed in arrival order, so a flooding peer would otherwise put a console's `/connect` behind tens of thousands of its messages. The cap falls between frames, so a message up to the 1 MiB frame limit, and what follows it within the cap, is never cut.
 - A frame that was begun while input was held and finished live meets the 4 KiB limit of a stranger when it is handled, like a held one. Bound per connection: 64 KiB plus one 1 MiB frame held, plus the 1 MiB frame its decoder may have under way.
 - Frames past it are dropped whole, counted in `inputs_dropped`, and the connection closed with one log line, so the peer learns of the loss rather than missing messages on a stream it trusts; frames held before them are handled, nothing after them is.
+- A test that needs the copy behind holds it (`OscConfig::behind`, `Behind::on`, `test-support` builds only): the OSC task then takes no broadcast, only looks at what arrives and counts it. Never a big show and many edits to win time: how long they take is the machine's.
 - A lost `model_changed` is noticed only at the next broadcast; the copy can be stale until then. For this the engine refuses `go_from` for a cue no longer on that list (`not_in_list` warning) instead of firing the old playhead cue.
 
 ## Active cue list

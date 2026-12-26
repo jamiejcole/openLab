@@ -18,7 +18,7 @@ use openlab_core::{
 
 use crate::common::{Cable, Engine, cable};
 use crate::session::{
-    App, VRATE, Ws, advance_by, elapsed, end, go, ok_call, open_show, rename, request,
+    App, VRATE, Ws, advance_by, elapsed, end, go, guard, ok_call, open_show, rename, request,
     spawn_virtual_with, three_cue_show,
 };
 use crate::show::{dc, id, wav};
@@ -710,19 +710,22 @@ async fn two_that_find() -> (Computer, Computer) {
 
 /// Asks what is found, as an open connect window does, until `done`.
 async fn found(laptop: &mut Computer, done: impl Fn(&[FoundShow]) -> bool) -> Vec<FoundShow> {
-    // As many as a hang takes: each waits for nothing but the engine's answer and a moment.
-    for _ in 0..6_000 {
-        match laptop.ask(Request::FindShows).await {
-            Outcome::Ok(ok) => match ok.data {
-                Some(ResultData::FoundShows { shows, .. }) if done(&shows) => return shows,
-                Some(ResultData::FoundShows { .. }) => {}
-                other => panic!("{other:?}"),
-            },
-            Outcome::Error(e) => panic!("{e:?}"),
+    // By the clock: a number of answers is over in a moment on a fast computer, and says nothing
+    // of how long the other one had to be heard.
+    let asking = async {
+        loop {
+            match laptop.ask(Request::FindShows).await {
+                Outcome::Ok(ok) => match ok.data {
+                    Some(ResultData::FoundShows { shows, .. }) if done(&shows) => return shows,
+                    Some(ResultData::FoundShows { .. }) => {}
+                    other => panic!("{other:?}"),
+                },
+                Outcome::Error(e) => panic!("{e:?}"),
+            }
+            laptop.advance(0).await;
         }
-        laptop.advance(0).await;
-    }
-    panic!("never found");
+    };
+    guard("finding the shows", asking).await
 }
 
 /// Flows A and D (#949, finding shows): sharing on -> the other computer lists the show by its

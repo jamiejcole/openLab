@@ -11,8 +11,10 @@
 //! on the sockets or on a notification; the timeouts are hang guards only.
 
 use crate::common::{IN_USE, TRIES, port_listened_on, rights, test_port, text};
+use crate::session::Ws;
 use crate::show;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -32,7 +34,7 @@ use openlab_engine::control::{
     outbound_channel, runner,
 };
 use openlab_engine::net::{
-    HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
+    Behind, HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
     OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
 use openlab_engine::osc::{
@@ -1982,6 +1984,7 @@ struct RealLoop {
     /// The Override Controls switches the control loop itself has off (a bit each): an OSC read
     /// already counts what waits to be applied.
     overrides_off: Arc<std::sync::atomic::AtomicU16>,
+    behind: Arc<Behind>,
     _mixer: Mixer,
 }
 
@@ -2016,7 +2019,7 @@ impl RealLoop {
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let overrides_off = Arc::default();
+        let (overrides_off, behind) = (Arc::default(), Arc::<Behind>::default());
         let server = WsServer::start(
             inbox_tx.clone(),
             outbound,
@@ -2026,6 +2029,7 @@ impl RealLoop {
                     port: 0,
                     reply_port: client.local_addr().unwrap().port(),
                     overrides_off: Arc::clone(&overrides_off),
+                    behind: Arc::clone(&behind),
                     // Reads repeat within the real clock's 100 ms.
                     duplicate_window: Duration::ZERO,
                     max_input_age: NEVER_TOO_OLD,
@@ -2060,6 +2064,7 @@ impl RealLoop {
             target,
             asked: std::sync::atomic::AtomicI32::new(0),
             overrides_off,
+            behind,
             _mixer: mixer,
         }
     }
@@ -2297,6 +2302,27 @@ impl RealLoop {
             .send_to(&encode_message(&m).unwrap(), self.target)
             .await
             .unwrap();
+    }
+
+    /// Sends `m` while the OSC side is behind, and waits until it has looked at it.
+    async fn send_behind(&self, m: OscMessage) {
+        let before = self.behind.inputs.load(SeqCst);
+        self.send(m).await;
+        self.looked_at(before + 1).await;
+    }
+
+    async fn looked_at(&self, inputs: u64) {
+        guard("a look at the messages", async {
+            while self.behind.inputs.load(SeqCst) < inputs {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    /// The OSC side follows the show again.
+    fn catch_up(&self) {
+        self.behind.on.store(false, SeqCst);
     }
 
     async fn recv(&self) -> OscMessage {
@@ -6703,19 +6729,18 @@ async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_
     assert_eq!(actions(3), [TransportAction::Panic, start(2)]);
 }
 
-/// Cue 1 plays a file. The app makes `last`, the last of a burst of edits of a big show, and is told that
-/// it is done while the OSC side still follows the ones before it.
+/// Cue 1 plays a file. The app makes `last` and is told that it is done, and its news has come to the OSC
+/// side, which takes none until [`RealLoop::catch_up`]: as behind a long line of edits before it.
 async fn behind_edits(last: ClientMessage) -> RealLoop {
-    const MANY: std::ops::Range<u128> = 1000..4000;
     let file = show::wav(&show::dc(480_000, 0.5));
     let mut ws = test_workspace();
     let mut sound = show::audio(1, &file, 2);
     sound.number = Some("1".into());
     let mut other = cue(2, CueKind::Wait { duration: 600.0 });
     other.number = Some("2".into());
-    let many = MANY.map(|n| cue(n, CueKind::Wait { duration: 1.0 }));
-    ws.cue_lists[0].cues = [sound, other].into_iter().chain(many).collect();
+    ws.cue_lists[0].cues = vec![sound, other];
     let real = RealLoop::start(ws).await;
+    // Its first input: by the answer it has its copy of the show.
     real.send(msg("/version", vec![])).await;
     real.recv_at("/reply/version").await;
     guard("cue 1", async {
@@ -6729,29 +6754,21 @@ async fn behind_edits(last: ClientMessage) -> RealLoop {
         }
     })
     .await;
-    let (reply, _) = openlab_engine::control::reply_channel();
-    for n in 0..6 {
-        let command = openlab_core::Command::BatchSet {
-            ids: MANY.map(id).collect(),
-            property: openlab_core::CueProperty::Name {
-                value: format!("n{n}"),
-            },
-        };
-        let message = ClientMessage::Command {
-            id: RequestId(8),
-            command: Box::new(command),
-            coalesce: None,
-        };
-        let (doc, reply) = (Some(DOC), reply.clone());
-        real.inbox
-            .send(Inbox::Conn {
-                doc,
-                message,
-                reply,
-            })
-            .unwrap();
-    }
+    let server = real.server.as_ref().unwrap();
+    let (mut app, _) = Ws::connect_to(server.port(), server.token(), DOC).await;
+    real.behind.on.store(true, SeqCst);
+    // Its second, which has no answer, wakes it in case it waited for something to do. Once it has
+    // looked at it, it takes no news.
+    real.send(msg("/updates", vec![OscType::Int(0)])).await;
+    real.looked_at(2).await;
     real.call(last).await;
+    // An app hears of it after the OSC side.
+    let news = |m: &ServerMessage| match m {
+        ServerMessage::ModelChanged { .. } => true,
+        ServerMessage::Document { document } => document.osc_capture.is_some(),
+        _ => false,
+    };
+    app.wait("the news", |app| app.seen.iter().any(news)).await;
     real
 }
 
@@ -6778,7 +6795,8 @@ async fn a_stop_is_refused_once_its_senders_rights_are_gone() {
     for last in [off, no_rights] {
         for stop in ["/cue/1/stop", "/hardStop"] {
             let real = behind_edits(command(last.clone())).await;
-            real.send(msg(stop, vec![])).await;
+            real.send_behind(msg(stop, vec![])).await;
+            real.catch_up();
             let told = real.recv_at(&format!("/reply{stop}")).await;
             assert_eq!(body(&told)["status"], "denied", "{stop}");
             assert_eq!(runs(&real).await.0, [id(1)], "{last:?} {stop}");
@@ -6801,8 +6819,9 @@ async fn a_stop_its_sender_may_still_send_comes_once_after_the_rights_changed() 
             rights,
         }))
         .await;
-        real.send(msg(stop, vec![])).await;
-        real.send(msg("/cue/2/start", vec![])).await;
+        real.send_behind(msg(stop, vec![])).await;
+        real.send_behind(msg("/cue/2/start", vec![])).await;
+        real.catch_up();
         assert_eq!(runs(&real).await.0, [id(2)], "{stop}");
         real.stop();
     }
@@ -6816,7 +6835,8 @@ async fn a_stop_that_osc_capture_takes_while_it_waits_stops_nothing() {
         request: Request::SetOscCapture { on: true },
     })
     .await;
-    real.send(msg("/cue/1/stop", vec![])).await;
+    real.send_behind(msg("/cue/1/stop", vec![])).await;
+    real.catch_up();
     assert_eq!(runs(&real).await.0, [id(1)]);
     real.stop();
 }

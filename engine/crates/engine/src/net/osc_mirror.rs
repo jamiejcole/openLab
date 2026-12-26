@@ -220,11 +220,17 @@ impl Mirror {
         if revision != self.revision + 1 {
             return Applied::Resync;
         }
+        // One more than are told one by one is enough to know that they are not.
         let mut touched: Vec<CueId> = Vec::new();
+        let mut touch = |id| {
+            if touched.len() <= MAX_CUE_UPDATES {
+                push_unique(&mut touched, id);
+            }
+        };
         let mut root = false;
         for delete in deletes {
             match delete {
-                Delete::Cue { id } => push_unique(&mut touched, *id),
+                Delete::Cue { id } => touch(*id),
                 Delete::CueList { .. } => root = true,
                 Delete::Patch { .. }
                 | Delete::NetworkPatch { .. }
@@ -236,7 +242,7 @@ impl Mirror {
         }
         for upsert in upserts {
             match upsert {
-                Upsert::Cue { cue, .. } => push_unique(&mut touched, cue.id),
+                Upsert::Cue { cue, .. } => touch(cue.id),
                 Upsert::CueList { .. } => root = true,
                 Upsert::Patch { .. }
                 | Upsert::NetworkPatch { .. }
