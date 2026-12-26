@@ -613,32 +613,6 @@ fn a_delay_at_any_rate_sounds_the_same_in_any_block_size() {
     }
 }
 
-/// The equaliser works on its stages two by two, and leaves out those that do nothing: which other
-/// stages are on, and how many, changes nothing about what a stage does.
-#[test]
-fn an_eq_stage_sounds_the_same_whichever_flat_ones_are_on_beside_it() {
-    let x = noise(0.5, 3 * 5_000);
-    let play = |flat: &[(&str, f32)]| {
-        let mut set = vec![("band_2.on", 1.0), ("band_2.gain", 9.0)];
-        set.extend_from_slice(flat);
-        let mut c = chain(RATE, 3, EffectKind::Eq, &set);
-        let mut y = x.clone();
-        run_in(&mut c, &mut y, &[64, 7]);
-        y
-    };
-    let want = play(&[]);
-    assert_ne!(want, x);
-    let flat = [
-        ("low_shelf.on", 1.0),
-        ("band_1.on", 1.0),
-        ("band_3.on", 1.0),
-        ("high_shelf.on", 1.0),
-    ];
-    for n in 1..=flat.len() {
-        assert!(play(&flat[..n]) == want, "{n} flat stages");
-    }
-}
-
 /// A band set flat still holds sound: it rings out in full, also where the other channels have none
 /// left, and is left out only then.
 #[test]

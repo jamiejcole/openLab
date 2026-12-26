@@ -173,8 +173,8 @@ impl Gates {
 
     /// While the best of `samples` is over the limit of `gate`, takes another with `sample`: other load
     /// makes a sample slower, never quicker, so one under the limit shows what the code itself
-    /// takes. Code that is too slow is so every time, and stays over. A gate that goes by the
-    /// worst sample is left as it is.
+    /// takes. Code that is too slow every time stays over; code that is over only in some samples
+    /// can pass. A gate that goes by the worst sample is left as it is.
     pub fn sample_again(
         &mut self,
         gate: Gate,

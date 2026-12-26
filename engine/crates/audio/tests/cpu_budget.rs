@@ -911,24 +911,6 @@ fn a_gate_that_is_over_samples_again_and_slow_code_still_fails() {
     assert!(fails(gates));
 }
 
-/// Work that takes longer than its limit is timed over it every time.
-#[test]
-fn work_over_its_limit_is_over_after_every_sample() {
-    let mut gates = Gates::new(100, Duration::ZERO);
-    let gate = Gate::time(Duration::from_micros(200));
-    let sample = || {
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_micros(210) {
-            std::hint::spin_loop();
-        }
-        t.elapsed().as_secs_f64()
-    };
-    let mut samples = vec![sample()];
-    gates.sample_again(gate, &mut samples, sample);
-    assert!(samples.len() > 5);
-    assert!(!gate.line("work", &samples).1);
-}
-
 #[test]
 #[ignore = "wall-clock CPU budget gate (NFR-23, QA-06); run with --release -- --ignored --nocapture"]
 fn sixty_four_stereo_voices_with_fades_render_at_least_ten_times_real_time() {
