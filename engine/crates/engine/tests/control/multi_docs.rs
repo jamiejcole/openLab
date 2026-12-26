@@ -1347,6 +1347,69 @@ fn the_preload_budget_is_shared_by_every_doc() {
     assert!(!over(&s, c), "the closed doc's share did not come back");
 }
 
+/// A closed doc's share of the preload budget is free at once, not when another thread comes to
+/// drop the doc, and only once. The file that streams for want of it goes on streaming, as after
+/// an edit that frees budget. The closed doc's own preload may still be under way.
+#[test]
+fn a_closed_docs_share_of_the_preload_budget_is_free_at_once_and_once() {
+    let [fa, fb, fc, fd] = std::array::from_fn(|_| wav(&dc(1000, 0.25)));
+    let preload_on = |s: &mut OfflineShow, doc, n| {
+        let shown = s.control().doc(doc).unwrap();
+        let mut kind = shown.workspace().find_cue(id(n)).unwrap().kind.clone();
+        if let openlab_core::CueKind::Audio { preload, .. } = &mut kind {
+            *preload = true;
+        }
+        let rid = s.request_id();
+        let property = CueProperty::Kind { value: kind };
+        let command = Box::new(Command::SetCueProperty {
+            id: id(n),
+            property,
+        });
+        let replies = s.send_doc(
+            doc,
+            ClientMessage::Command {
+                id: rid,
+                command,
+                coalesce: None,
+            },
+        );
+        assert_eq!(result_error(&replies), None);
+    };
+    let streamed = |s: &OfflineShow, doc, f: &std::path::Path| {
+        let name = f.file_name().unwrap().to_str().unwrap();
+        let warnings = s.control().doc(doc).unwrap().warnings().to_vec();
+        warnings.iter().any(|w| {
+            matches!(w, WireWarning::Notice { code, message, .. }
+                if code == "preload_over_budget" && message.contains(name))
+        })
+    };
+    let (mut s, ids) = docs_show_with(
+        workspace(vec![audio(1, &fa, 0)]),
+        vec![
+            ws_n(1, vec![audio(1, &fb, 0), audio(2, &fc, 0)]),
+            ws_n(2, vec![audio(1, &fd, 0)]),
+        ],
+        |c| c.preload_budget = 4000,
+    );
+    preload_on(&mut s, ids[0], 1);
+    preload_on(&mut s, ids[1], 1);
+    s.run(BLOCK);
+    assert!(streamed(&s, ids[1], &fb), "the first doc has all of it");
+    // No wake of the loop between the two, so nothing let go of is dropped yet.
+    s.close_doc(ids[0], true).unwrap();
+    preload_on(&mut s, ids[1], 2);
+    s.settle_media();
+    s.run(BLOCK);
+    assert!(!streamed(&s, ids[1], &fc), "the closed doc's share is free");
+    assert!(streamed(&s, ids[1], &fb), "nothing asked for it again");
+    // The document worker opens this one once it has dropped the closed one.
+    s.open_doc(DocSource::Workspace(Box::new(ws_n(3, vec![]))))
+        .unwrap();
+    preload_on(&mut s, ids[2], 1);
+    s.run(BLOCK);
+    assert!(streamed(&s, ids[2], &fd), "the share came back twice");
+}
+
 /// A doc's mixer slot takes its gains at once when the doc opens: a GO on the sample it is
 /// installed is heard at its level, not faded in over the de-zipper.
 #[test]

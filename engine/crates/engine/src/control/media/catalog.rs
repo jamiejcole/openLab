@@ -679,8 +679,7 @@ impl MediaCatalog {
             std::mem::take(&mut self.unsent),
         );
         let claims = lock(&self.pool.gate).reset_doc(self.pool.doc, show_dir.clone());
-        let all = self.reserved;
-        give_back(&mut self.reserved, &self.pool.preloads, all);
+        self.leave_budget();
         self.show_dir = show_dir;
         let rest = self.sync_indexed(indexed);
         Box::new((forgotten, claims, rest))
@@ -1562,6 +1561,15 @@ impl MediaCatalog {
         self.cues_read
     }
 
+    /// The doc is closed (or starts again): its preloads' part of the engine's budget is free
+    /// from now on. Not left to the drop, which another thread does when it gets to it: a show
+    /// opened meanwhile would find the budget taken and stream for good. Whatever comes after
+    /// finds nothing left to give back.
+    pub fn leave_budget(&mut self) {
+        let all = self.reserved;
+        give_back(&mut self.reserved, &self.pool.preloads, all);
+    }
+
     /// Bytes of the workspace preload budget in use.
     pub fn preload_reserved(&self) -> u64 {
         self.reserved
@@ -1602,11 +1610,9 @@ impl MediaCatalog {
 }
 
 impl Drop for MediaCatalog {
-    /// A closed doc's preloads give their part of the engine's budget back (the catalog is
-    /// dropped off the control thread; the count is atomic).
+    /// For a catalog that goes without [`MediaCatalog::leave_budget`].
     fn drop(&mut self) {
-        let all = self.reserved;
-        give_back(&mut self.reserved, &self.pool.preloads, all);
+        self.leave_budget();
     }
 }
 
