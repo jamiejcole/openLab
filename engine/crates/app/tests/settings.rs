@@ -3588,6 +3588,43 @@ fn input_is_on_after_a_restart() {
     }
 }
 
+/// A switch clicked before the engine has answered the one before it leaves that one as clicked,
+/// and what a remote changes afterwards is shown.
+#[test]
+fn a_second_override_switch_keeps_the_first() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.overrides_known();
+    let paused = s.pause_engine();
+    for name in [
+        words::OVERRIDE_EXTERNAL_INPUT,
+        words::OVERRIDE_LOCAL_INPUT,
+        words::OVERRIDE_NETWORK,
+        words::OVERRIDE_TIMECODE,
+    ] {
+        s.click(name);
+    }
+    drop(paused);
+    s.settle();
+    s.until("all four are off", |s| {
+        s.advance(0.3);
+        let outputs = s.store().status.as_ref().is_some_and(|status| {
+            status.network_output_disabled && status.timecode_output_disabled
+        });
+        outputs && input_off(s) == (true, true)
+    });
+    let on = Request::SetNetworkInputOverrides {
+        external_disabled: false,
+        local_disabled: true,
+    };
+    s.request(on).unwrap();
+    s.until("the remote's change is ticked", |s| {
+        s.advance(0.3);
+        let node = s.h.get_by_label(words::OVERRIDE_EXTERNAL_INPUT);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    });
+}
+
 #[test]
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();

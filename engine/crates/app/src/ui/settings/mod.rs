@@ -338,6 +338,8 @@ pub struct State {
     pub show_files: Option<crate::ui::show_files::State>,
     pub show_files_asked: u64,
     pub overrides_open: bool,
+    /// What the Override Controls switches were clicked to and no status says yet.
+    pub(super) overrides_asked: super::show_tools::Asked,
     /// Why the engine gives no answer about who may join (it was started without that).
     collab_unavailable: Option<String>,
     /// What was asked with the page's boxes, the two above the computers and each computer's rights,

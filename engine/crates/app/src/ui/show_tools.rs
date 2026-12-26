@@ -12,8 +12,9 @@ use super::controls::{self, Size};
 use super::settings::{self, Form, NetworkInput};
 use super::theme::{Look, semibold};
 use super::tool_window::{self, Tool, Which};
-use super::window::View;
-use crate::strings::settings as words;
+use super::window::{Do, View};
+use crate::client::Answer;
+use crate::strings::{self, settings as words};
 
 pub fn windows(ctx: &egui::Context, view: &mut View<'_>) {
     overrides(ctx, view);
@@ -35,12 +36,78 @@ struct Switches {
     midi: MidiOverrides,
 }
 
+/// The switches clicked and not yet in a status. Each request says all of its group, and a status
+/// can be a quarter of a second behind a click: without this a second click would send the first
+/// switch as it was, and so turn it back.
+#[derive(Debug, Default)]
+pub(super) struct Asked {
+    input: Option<NetworkInput>,
+    timecode_in_off: Option<bool>,
+    outputs: Option<(bool, bool, MidiOverrides)>,
+    unanswered: usize,
+    /// The statuses that had come when the last answer did: the next one says what was done.
+    answered_at: u64,
+}
+
+impl Asked {
+    /// What the window shows: what the engine says, under what was clicked until it has said so.
+    fn over(&mut self, engine: Switches, statuses: u64) -> Switches {
+        if self.unanswered == 0 && self.answered_at != statuses {
+            self.release();
+        }
+        let (network_off, timecode_off, midi) =
+            (self.outputs).unwrap_or((engine.network_off, engine.timecode_off, engine.midi));
+        Switches {
+            input: self.input.unwrap_or(engine.input),
+            network_off,
+            timecode_in_off: self.timecode_in_off.unwrap_or(engine.timecode_in_off),
+            timecode_off,
+            midi,
+        }
+    }
+
+    /// A refused switch, or one with no answer, leaves no tick of its own.
+    fn answered(&mut self, taken: bool, statuses: u64) {
+        self.unanswered = self.unanswered.saturating_sub(1);
+        self.answered_at = statuses;
+        if !taken {
+            self.release();
+        }
+    }
+
+    fn release(&mut self) {
+        self.input = None;
+        self.timecode_in_off = None;
+        self.outputs = None;
+    }
+}
+
+/// [`settings::tell`] for a switch, which counts its answer.
+fn ask(view: &mut View<'_>, request: Request) {
+    view.win.settings.overrides_asked.unanswered += 1;
+    view.out.push(Do::Ask(
+        request,
+        Box::new(move |app, key, answer: Answer| {
+            let statuses = app.client.doc(key).map_or(0, |doc| doc.store.statuses);
+            let Some(window) = app.window_mut(key) else {
+                return;
+            };
+            let settings = &mut window.settings;
+            settings.overrides_asked.answered(answer.is_ok(), statuses);
+            if let Err(failure) = answer {
+                settings.problem = Some(strings::failure(&failure));
+            }
+            settings.refresh();
+        }),
+    ));
+}
+
 fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     if !view.win.settings.overrides_open {
         return;
     }
     let status = view.doc.store.status.as_ref();
-    let shown = Switches {
+    let engine = Switches {
         input: NetworkInput::of(&view.doc.store),
         network_off: status.is_some_and(|s| s.network_output_disabled),
         timecode_in_off: status.is_some_and(|s| s.timecode_input_disabled),
@@ -48,6 +115,8 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
         midi: status.map(|s| s.midi_overrides).unwrap_or_default(),
     };
     let known = status.is_some();
+    let statuses = view.doc.store.statuses;
+    let shown = view.win.settings.overrides_asked.over(engine, statuses);
     let mut open = true;
     let mut asked = shown;
     let which = Which::of(Tool::Overrides);
@@ -62,7 +131,8 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
         },
     );
     if asked.input != shown.input {
-        settings::tell(
+        view.win.settings.overrides_asked.input = Some(asked.input);
+        ask(
             view,
             Request::SetNetworkInputOverrides {
                 external_disabled: asked.input.external_off,
@@ -73,12 +143,14 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     // A request of its own, so it never resends the other switches.
     if asked.timecode_in_off != shown.timecode_in_off {
         let disabled = asked.timecode_in_off;
-        settings::tell(view, Request::SetTimecodeInputOverride { disabled });
+        view.win.settings.overrides_asked.timecode_in_off = Some(disabled);
+        ask(view, Request::SetTimecodeInputOverride { disabled });
     }
     // The engine sets the rest with each request, so what is sent is all that the window shows.
     let outputs = |s: &Switches| (s.network_off, s.timecode_off, s.midi);
     if outputs(&asked) != outputs(&shown) {
-        settings::tell(
+        view.win.settings.overrides_asked.outputs = Some(outputs(&asked));
+        ask(
             view,
             Request::SetOutputOverrides {
                 network_disabled: asked.network_off,
@@ -200,4 +272,37 @@ fn row(
 pub fn start_copy(view: &mut View<'_>) {
     view.win.settings.problem = None;
     settings::tell(view, Request::CopyMedia);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_is_shown_until_a_status_after_its_answer_or_a_refusal() {
+        let engine = Switches {
+            input: NetworkInput::default(),
+            network_off: false,
+            timecode_in_off: false,
+            timecode_off: false,
+            midi: MidiOverrides::default(),
+        };
+        let off = NetworkInput {
+            external_off: true,
+            local_off: false,
+        };
+        let click = |asked: &mut Asked| {
+            asked.input = Some(off);
+            asked.unanswered += 1;
+        };
+        let mut asked = Asked::default();
+        click(&mut asked);
+        assert!(asked.over(engine, 5).input == off);
+        asked.answered(true, 5);
+        assert!(asked.over(engine, 5).input == off);
+        assert!(asked.over(engine, 6).input == engine.input);
+        click(&mut asked);
+        asked.answered(false, 6);
+        assert!(asked.over(engine, 6).input == engine.input);
+    }
 }
