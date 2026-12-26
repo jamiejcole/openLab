@@ -441,6 +441,12 @@ final class CueCell: NSTableCellView {
         super.setFrameSize(newSize)
     }
 
+    /// A window moved to a screen of another scale has other whole pixels to stand on.
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        needsLayout = true
+    }
+
     #if DEBUG
         /// How often a cell was filled and laid out, for the test of what one key press costs; not in a Release build.
         static var fills = 0
