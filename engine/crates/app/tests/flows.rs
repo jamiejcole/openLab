@@ -3128,7 +3128,14 @@ fn paste_and_match_style_pastes_into_the_field_the_menu_was_opened_from() {
     s.click_at(field(&s).center(), NONE);
     s.key(CTRL, Key::A);
     s.type_text("Rain");
-    s.menu(m::EDIT, m::PASTE_MATCH_STYLE);
+    // The press on the menu sends the name; the item is off until the engine has it.
+    s.click(m::EDIT);
+    s.until("the item is on", |s| {
+        let item = s.h.get_by_label_contains(m::PASTE_MATCH_STYLE);
+        !item.accesskit_node().is_disabled()
+    });
+    s.click_at(s.menu_row(m::PASTE_MATCH_STYLE).row.center(), NONE);
+    s.settle();
     assert_eq!(asked(&s), 1);
     s.clipboard = " falls".to_owned();
     s.paste();
