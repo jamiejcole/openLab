@@ -20,12 +20,16 @@ struct DesktopHelper: DesktopSystem {
         var shown: String?
         var missing: Bool?
         var refused: String?
+        /// `NSApplication.ActivationPolicy` of the process as the system came to know it.
+        var policy: Int?
     }
 
     func displays() async throws -> [DesktopDisplay] {
-        guard let displays = try await Self.ask([Self.argument]).displays else { throw DesktopRefusal.noAnswer }
+        guard let displays = try await Self.read().displays else { throw DesktopRefusal.noAnswer }
         return displays
     }
+
+    static func read() async throws -> Answer { try await ask([argument]) }
 
     func set(_ picture: DesktopPicture, on display: String) async throws -> String? {
         let change = try JSONEncoder().encode(Change(display: display, picture: picture))
@@ -105,20 +109,40 @@ struct DesktopHelper: DesktopSystem {
     /// Does what this process was started for, if it is that; nil: it is the app.
     @MainActor static func runIfAsked(_ arguments: [String] = CommandLine.arguments) -> Int32? {
         guard arguments.count > 1, arguments[1] == argument else { return nil }
-        let answer: Answer
+        let policy = stayOutOfTheDock()
+        var answer: Answer
         if arguments.count == 2 {
-            answer = Answer(displays: read())
+            answer = Answer(displays: displaysNow())
         } else if let change = try? JSONDecoder().decode(Change.self, from: Data(arguments[2].utf8)) {
             answer = make(change)
         } else {
             return 2
         }
+        answer.policy = policy.rawValue
         guard let data = try? JSONEncoder().encode(answer) else { return 1 }
         FileHandle.standardOutput.write(data)
         return 0
     }
 
-    @MainActor private static func read() -> [DesktopDisplay] {
+    /// Makes this process one with no Dock icon that never comes to the front. The system takes what a process is
+    /// from its bundle as the first call that reaches the screen makes it known, and this bundle is an app's: a
+    /// policy set after that comes too late, with an icon there for a moment. So the bundle is made to say it, in
+    /// this process alone, before any such call. What the system then holds it for is given back, and set should it
+    /// not be that.
+    @MainActor private static func stayOutOfTheDock() -> NSApplication.ActivationPolicy {
+        if let info = CFBundleGetInfoDictionary(CFBundleGetMainBundle()) {
+            // The bundle's own dictionary, which Core Foundation makes a mutable one.
+            CFDictionarySetValue(
+                unsafeBitCast(info, to: CFMutableDictionary.self),
+                Unmanaged.passUnretained("LSBackgroundOnly" as CFString).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        let policy = NSApplication.shared.activationPolicy()
+        if policy != .prohibited { NSApplication.shared.setActivationPolicy(.prohibited) }
+        return policy
+    }
+
+    @MainActor private static func displaysNow() -> [DesktopDisplay] {
         NSScreen.screens.enumerated().compactMap { at, screen in
             guard let id = BlackBackstop.displayID(of: screen) else { return nil }
             let name = screen.localizedName
