@@ -22,7 +22,7 @@ use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_app::strings;
 use openlab_core::protocol::WireCueState;
-use openlab_core::{Command, ContinueMode, CueColor, CueKind, CueProperty};
+use openlab_core::{Command, ContinueMode, CueColor, CueKind, CueProperty, TextRun};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -9894,6 +9894,66 @@ fn the_notes_beside_go_have_a_hint_only_where_they_can_be_typed() {
     s.click(strings::action(Action::EditMode));
     s.settle();
     assert!(hinted(&s));
+}
+
+/// The notes of cue `n` as they are stored.
+fn styled_notes(s: &Screen, n: u128) -> (String, Vec<TextRun>) {
+    let cue = s.store().cue(cue_id(n)).unwrap();
+    (cue.notes.clone(), cue.notes_runs.clone())
+}
+
+fn red(start: u32, length: u32) -> TextRun {
+    TextRun {
+        start,
+        length,
+        colour: Some("#ff0000".to_owned()),
+        ..TextRun::default()
+    }
+}
+
+/// Gives cue 1 these notes and puts the caret in them, in the box beside GO.
+fn notes_to_edit(s: &mut Screen, text: &str, runs: Vec<TextRun>) {
+    s.add_waits(&[30.0]);
+    s.edit(Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::Notes {
+            value: text.to_owned(),
+            runs,
+        },
+    });
+    s.settle();
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, "Notes of the cue standing by")
+            .rect();
+    s.click_at(at.left_top() + egui::vec2(8.0, 8.0), NONE);
+}
+
+/// The last of three alike letters is red. With the middle one deleted a comparison of the text
+/// before and after cannot say which went, and the red one lost its style.
+#[test]
+fn deleting_one_of_repeated_letters_in_styled_notes_keeps_the_styles_of_the_others() {
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "aaa b", vec![red(2, 1)]);
+    s.key(NONE, Key::Home);
+    s.key(NONE, Key::ArrowRight);
+    s.key(NONE, Key::Delete);
+    s.key(NONE, Key::Enter);
+    assert_eq!(styled_notes(&s, 1), ("aa b".to_owned(), vec![red(1, 1)]));
+}
+
+/// Undo while notes are typed in brings back the words and their styles.
+#[test]
+fn undo_in_styled_notes_brings_back_a_styled_word_deleted() {
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "red b", vec![red(0, 3)]);
+    s.key(NONE, Key::Home);
+    for _ in 0..3 {
+        s.key(NONE, Key::Delete);
+    }
+    s.key(CTRL, Key::Z);
+    s.type_text("!");
+    s.key(NONE, Key::Enter);
+    assert_eq!(styled_notes(&s, 1), ("red! b".to_owned(), vec![red(0, 4)]));
 }
 
 /// Long notes are scrolled by their bar with the caret still in them, as a Mac text view's.

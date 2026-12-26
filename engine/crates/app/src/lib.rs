@@ -45,6 +45,7 @@ pub mod session;
 pub mod slices;
 pub mod store;
 pub mod strings;
+pub mod styled;
 pub mod supervisor;
 pub mod timecode;
 pub mod times;

@@ -69,7 +69,8 @@ impl App {
                 Do::Notes(command, cue, text) => {
                     self.forget_refusals(key, refused);
                     let command = self.as_sent(key, command);
-                    let call = self.client.edit_call(key, command);
+                    let call = self.client.edit_call(key, command.clone());
+                    self.hold(key, Some(command), call.clone());
                     self.then(call, move |app, answer| {
                         if let Err(why) = answer {
                             app.notes_refused(key, cue, text, &why);
@@ -1413,10 +1414,21 @@ impl App {
                     window.sent.clear();
                     window.settings.undone();
                 }
-                if action == Action::Undo {
-                    self.client.undo(key);
+                let typed = self.window_mut(key).and_then(|w| w.inspector.sent_words());
+                let call = if action == Action::Undo {
+                    self.client.undo(key)
                 } else {
-                    let call = self.client.redo(key);
+                    self.client.redo(key)
+                };
+                if let Some(typed) = typed {
+                    self.then(call.clone(), move |app, answer| {
+                        let window = app.window_mut(key).filter(|_| answer.is_ok());
+                        if let Some(window) = window {
+                            window.inspector.follow(&typed);
+                        }
+                    });
+                }
+                if action == Action::Redo {
                     if let Some((doc, window)) = self
                         .client
                         .doc(key)

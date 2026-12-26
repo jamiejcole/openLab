@@ -713,11 +713,11 @@ impl Client {
         })
     }
 
-    pub fn undo(&mut self, doc: DocKey) {
+    pub fn undo(&mut self, doc: DocKey) -> Call {
         if self.locked(doc, Report::Footer) {
-            return;
+            return Call::answered(Err(Failure::ShowMode));
         }
-        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Undo { id });
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Undo { id })
     }
 
     pub fn redo(&mut self, doc: DocKey) -> Call {

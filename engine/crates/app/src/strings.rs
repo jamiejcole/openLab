@@ -1118,6 +1118,8 @@ pub fn font_missing(font: &str) -> String {
 }
 pub const LINE_SPACING: &str = "Line Spacing:";
 pub const TEXT_PREVIEW: &str = "Preview:";
+pub const TOO_MANY_STYLES: &str =
+    "This text has as many styled parts as one can hold, so the style was not changed.";
 pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";
 pub const RANGE_TEXT_WIDTH: &str = "Type a width in pixels, or auto for as wide as the text.";
 pub const RANGE_LINE_SPACING: &str = "Line spacing is from 0.1 to 10.";

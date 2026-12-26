@@ -9,17 +9,18 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Color32, FontId, Galley, Layout, Rect, Stroke, TextBuffer, TextEdit, Ui, pos2,
+    self, Align, Color32, FontId, Galley, Layout, Rect, Stroke, TextBuffer, Ui, pos2,
     text::{LayoutJob, TextFormat},
     vec2,
 };
 use openlab_core::protocol::WireProblem;
 use openlab_core::{
-    Command, Cue, CueKind, CueProperty, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_WIDTH,
-    MIN_FONT_SIZE, MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
+    Command, Cue, CueKind, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_WIDTH, MIN_FONT_SIZE,
+    MIN_LINE_SPACING, TextAlign, TextStyle, parse_text_colour,
 };
 
-use super::{Chosen, Entry, basics, change, entry, pick_sized, send_as_typed, typed_in};
+use super::words::{self, Of};
+use super::{Chosen, Entry, change, entry, pick_sized, send_as_typed};
 use crate::store::Store;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::theme::Look;
@@ -185,22 +186,20 @@ fn editor(
     ui.add_space(INSET + lead);
     let typed = ui.horizontal_top(|ui| {
         ui.add_space(left);
-        typed_in(
+        words::field(
             ui,
             view,
             chosen,
             strings::TEXT_FIELD,
-            |c| style(c).map(|s| s.text.clone()).unwrap_or_default(),
-            text_command,
-            |ui, text, id, mixed| {
-                let mut edit = TextEdit::multiline(text)
-                    .id(id)
+            Of::Cue,
+            Some(&mut layouter),
+            |ui, edit, _, mixed| {
+                let mut edit = edit
                     .frame(egui::Frame::NONE)
                     .margin(egui::Vec2::ZERO)
                     .desired_width(wrap)
                     .align(egui::Align2([halign, Align::TOP]))
-                    .min_size(vec2(wrap, (area.height() - 8.0).max(0.0)))
-                    .layouter(&mut layouter);
+                    .min_size(vec2(wrap, (area.height() - 8.0).max(0.0)));
                 if mixed {
                     edit = edit.hint_text(strings::MIXED);
                 }
@@ -211,19 +210,11 @@ fn editor(
     // The words are on the stage as they are typed.
     if typed.inner.changed() {
         let join = format!("text-typing:{}", chosen.key);
-        send_as_typed(view, chosen, strings::TEXT_FIELD, join, words_command);
+        send_as_typed(view, chosen, strings::TEXT_FIELD, join, |cue, words| {
+            Of::Cue.command(cue, words)
+        });
     }
     typed.inner.id
-}
-
-/// The text typed whatever the cue has now: its styled parts kept where they were not typed over.
-fn words_command(cue: &Cue, text: &str) -> Option<Command> {
-    let old = style(cue)?;
-    let runs = basics::restyle(&old.runs, &old.text, text);
-    let mut value = serde_json::Map::new();
-    value.insert("text".to_owned(), text.into());
-    value.insert("runs".to_owned(), serde_json::to_value(runs).ok()?);
-    Some(cues::set(cue.id, CueProperty::KindFields { value }))
 }
 
 /// How far below the top of its first row egui must start the text for its first baseline to
@@ -240,11 +231,6 @@ fn first_line_drop(own: f32, natural: Option<f32>, drop: f32, spacing: f32) -> f
         0.0
     };
     (pad + line - natural + drop - (line - own) / 2.0).max(0.0)
-}
-
-fn text_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
-    let same = style(cue).is_none_or(|old| old.text == text);
-    Ok(if same { None } else { words_command(cue, text) })
 }
 
 fn small_label(ui: &mut Ui, look: &Look, text: &str) {

@@ -2,12 +2,10 @@
 
 //! Basics: what every cue has.
 
-use eframe::egui::{self, Align, Layout, Sense, Stroke, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Layout, Sense, Stroke, Ui, vec2};
 use openlab_core::protocol::WireProblem;
 use openlab_core::video_probe::ProbeReport;
-use openlab_core::{
-    Command, ContinueMode, Cue, CueColor, CueId, CueKind, CueProperty, PatchId, TargetType, TextRun,
-};
+use openlab_core::{ContinueMode, Cue, CueColor, CueId, CueKind, CueProperty, PatchId, TargetType};
 
 use super::{Chosen, Entry, caption, change, entry, label, label_sized, pick, set, tick};
 use crate::client::Doc;
@@ -218,15 +216,7 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     let room = (height - used - GAP).max(48.0);
     let writes = !view.doc.notes_locked();
     let response = ui.add_enabled_ui(writes, |ui| {
-        entry(
-            ui,
-            view,
-            chosen,
-            strings::NOTES,
-            |cue| cue.notes.clone(),
-            notes_command,
-            Entry::new(width).tall(room),
-        )
+        super::notes_entry(ui, view, chosen, vec2(width, room))
     });
     let response = response.inner;
     if std::mem::take(&mut view.win.inspector.focus_notes) {
@@ -259,16 +249,15 @@ pub fn notes(
         .id_salt(("notes", ui.scope_id()))
         .max_height(height)
         .show(ui, |ui| {
-            super::typed_in(
+            super::words::field(
                 ui,
                 view,
                 chosen,
                 field,
-                |cue| cue.notes.clone(),
-                notes_command,
-                |ui, text, id, _| {
-                    let edit = TextEdit::multiline(text)
-                        .id(id)
+                super::words::Of::Notes,
+                None,
+                |ui, edit, id, _| {
+                    let edit = edit
                         .hint_text(strings::NOTES)
                         .desired_width(width)
                         .min_size(vec2(width, height))
@@ -279,50 +268,6 @@ pub fn notes(
         });
     crate::ui::typing::own_scroll(ui, shown.inner.id, shown.inner_rect);
     shown.inner
-}
-
-pub fn notes_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
-    Ok((text != cue.notes).then(|| {
-        cues::set(
-            cue.id,
-            CueProperty::Notes {
-                value: text.to_owned(),
-                runs: restyle(&cue.notes_runs, &cue.notes, text),
-            },
-        )
-    }))
-}
-
-/// The styled parts of a text after an edit: this app shows notes plain, and typing in them keeps
-/// the styles another app gave the parts not typed over.
-pub fn restyle(runs: &[TextRun], old: &str, new: &str) -> Vec<TextRun> {
-    let (old, new): (Vec<u16>, Vec<u16>) =
-        (old.encode_utf16().collect(), new.encode_utf16().collect());
-    let same =
-        |pairs: &mut dyn Iterator<Item = (&u16, &u16)>| pairs.take_while(|(a, b)| a == b).count();
-    let head = same(&mut old.iter().zip(&new));
-    let tail = same(&mut old.iter().rev().zip(new.iter().rev()))
-        .min(old.len() - head)
-        .min(new.len() - head);
-    // A place in the old text, in the new one. What is put in just before a styled part is not in
-    // it: its start goes with what follows, its end stays with what is before.
-    let kept = |at: usize| (at <= head).then_some(at);
-    let pushed =
-        |at: usize| (at >= old.len() - tail).then(|| new.len() - (old.len() - at.min(old.len())));
-    runs.iter()
-        .filter_map(|run| {
-            let from = usize::try_from(run.start).ok()?;
-            let to = from.checked_add(usize::try_from(run.length).ok()?)?;
-            let from = pushed(from).or_else(|| kept(from)).unwrap_or(head);
-            let to = kept(to).or_else(|| pushed(to)).unwrap_or(head);
-            (to > from).then_some(())?;
-            Some(TextRun {
-                start: u32::try_from(from).ok()?,
-                length: u32::try_from(to - from).ok()?,
-                ..run.clone()
-            })
-        })
-        .collect()
 }
 
 /// A file's whole path, from the show's folder for one stored beside it.
@@ -966,35 +911,4 @@ fn swatch(ui: &Ui, rect: egui::Rect, colour: CueColor, look: &theme::Look) {
     }
     ui.painter()
         .circle_stroke(rect.center(), r, Stroke::new(1.0, look.dim));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn typing_in_styled_notes_keeps_the_styles_around_it() {
-        let run = |start, length| TextRun {
-            start,
-            length,
-            bold: true,
-            ..TextRun::default()
-        };
-        // "one TWO three", TWO bold; a word put in before it, one after it, and inside it.
-        let runs = [run(4, 3)];
-        assert_eq!(
-            restyle(&runs, "one TWO three", "one and TWO three"),
-            [run(8, 3)]
-        );
-        assert_eq!(
-            restyle(&runs, "one TWO three", "one TWO three four"),
-            [run(4, 3)]
-        );
-        assert_eq!(
-            restyle(&runs, "one TWO three", "one TWxO three"),
-            [run(4, 4)]
-        );
-        assert_eq!(restyle(&runs, "one TWO three", "one three"), []);
-        assert_eq!(restyle(&runs, "one TWO three", ""), []);
-    }
 }
