@@ -88,7 +88,7 @@ impl App {
             return;
         }
         let settled =
-            self.opening == 0 && self.restoring.is_empty() && !self.client.is_reattaching();
+            self.opening == 0 && self.restoring.is_empty() && self.client.knows_its_shows();
         let now = self.now();
         let wait = (self.updates).step(now, settled, &mut self.prefs, &self.wake);
         if let Some(wait) = wait {
