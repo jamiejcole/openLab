@@ -282,7 +282,12 @@ impl<'a> Run<'a> {
             "menu_bar" => {
                 self.close_menu();
                 self.s.click(value.as_str().unwrap_or(""));
-                self.note(format!("menu bar {value}"));
+                let path = step["path"].as_array().cloned().unwrap_or_default();
+                let path: Vec<&str> = path.iter().filter_map(Value::as_str).collect();
+                if !path.is_empty() {
+                    self.s.choose_in_menu(&path);
+                }
+                self.note(format!("menu bar {value} {}", step["path"]));
             }
             "type" if value == "find-field" => {
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
@@ -2084,6 +2089,7 @@ fn inspector_field(id: Option<&str>) -> Option<&'static str> {
         "inspector-name" => strings::NAME,
         "inspector-target" => strings::TARGET,
         "inspector-pre-wait" => "Pre-Wait",
+        "inspector-text-view" => strings::TEXT_FIELD,
         "fade-rate-to" => strings::FADE_RATE_TO,
         "inspector-duck-others-db" => strings::DUCK_LEVEL,
         _ => return None,
