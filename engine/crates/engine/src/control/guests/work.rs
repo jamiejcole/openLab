@@ -41,6 +41,9 @@ use super::{Checking, GuestMail, HostClock, Listing, Pace, ShowStop};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
+/// An edit or a read is the dearest piece there is: none begins once the wake, with what everybody
+/// else's messages took of it, is this old. It is put off so once, then only [`TIME_PER_WAKE`] counts.
+const TIME_BEFORE_WORK: Duration = Duration::from_millis(1);
 /// The most of it whatever the clock says: starts and playhead moves, and cues stopped.
 const STARTS_PER_WAKE: usize = 4;
 const STOPS_PER_WAKE: usize = 1000;
@@ -106,11 +109,23 @@ pub(super) struct Wake<'a> {
     starts: usize,
     /// An edit or a read was done: there is one a wake.
     worked: bool,
+    /// What the messages of everybody else took of it.
+    others: Duration,
+    /// The last wake put an edit or a read off.
+    waited: bool,
+    /// This one did.
+    put_off: bool,
 }
 
 impl<'a> Wake<'a> {
     /// `stopped`: when the whole show was stopped ahead of it, whose time counts as this wake's.
-    pub(super) fn new(clock: &'a HostClock, stopped: Option<Instant>) -> Self {
+    /// `others`: what everybody else's messages took; `waited`: the last wake put work off for them.
+    pub(super) fn new(
+        clock: &'a HostClock,
+        stopped: Option<Instant>,
+        others: Duration,
+        waited: bool,
+    ) -> Self {
         Self {
             clock,
             began: stopped.unwrap_or_else(|| clock.now()),
@@ -118,7 +133,26 @@ impl<'a> Wake<'a> {
             show_stopped: stopped.is_some(),
             starts: STARTS_PER_WAKE,
             worked: false,
+            others,
+            waited,
+            put_off: false,
         }
+    }
+
+    /// Whether an edit or a read that is due may begin; else it is put off to the next wake.
+    fn may_work(&mut self) -> bool {
+        let own = match self.any || self.show_stopped {
+            true => self.age(),
+            false => Duration::ZERO,
+        };
+        let old = own.saturating_add(self.others);
+        self.put_off = !self.waited && old >= TIME_BEFORE_WORK;
+        !self.put_off
+    }
+
+    /// Whether the next wake is to do an edit or a read whatever everybody else's messages take.
+    pub(super) fn puts_off(&self) -> bool {
+        self.put_off || (self.waited && !self.worked && self.over())
     }
 
     /// Whether nothing but a stop is done any more.
@@ -138,7 +172,11 @@ impl<'a> Wake<'a> {
     }
 
     fn late(&self) -> bool {
-        self.clock.now().saturating_duration_since(self.began) >= TIME_PER_WAKE
+        self.age() >= TIME_PER_WAKE
+    }
+
+    fn age(&self) -> Duration {
+        self.clock.now().saturating_duration_since(self.began)
     }
 }
 
@@ -526,6 +564,7 @@ impl Control {
         // After an edit a read goes first, so edits without end do not keep reads waiting.
         if !wake.over() && std::mem::take(&mut self.eng.guests.read_next) {
             self.guest_read(wake);
+            self.eng.guests.read_next = wake.put_off;
         }
         let mut waiting = self.eng.guests.in_turn();
         while !waiting.is_empty() && !wake.over() {
@@ -559,7 +598,7 @@ impl Control {
             return true;
         }
         let now = wake.clock.now();
-        if wake.worked || !self.work_due(guest, now) {
+        if wake.worked || !self.work_due(guest, now) || !wake.may_work() {
             return false;
         }
         wake.worked = true;
@@ -798,6 +837,9 @@ impl Control {
             let Some(at) = self.read_due(guest, now) else {
                 continue;
             };
+            if !wake.may_work() {
+                return;
+            }
             wake.worked = true;
             wake.any = true;
             let next = (self.eng.guests.seat(guest)).and_then(|seat| seat.reads.remove(at));

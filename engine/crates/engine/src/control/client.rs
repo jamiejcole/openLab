@@ -49,6 +49,16 @@ impl Control {
     /// driver) addresses the first open doc. A worker's answer goes to the doc it was for, and one for
     /// a doc closed since is dropped.
     pub fn handle(&mut self, msg: Inbox) -> Flow {
+        let began = match msg {
+            Inbox::Guest(_) => None,
+            _ => self.eng.guests.now(),
+        };
+        let flow = self.carry_out(msg);
+        self.eng.guests.others_took(began);
+        flow
+    }
+
+    fn carry_out(&mut self, msg: Inbox) -> Flow {
         #[cfg(feature = "test-support")]
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
