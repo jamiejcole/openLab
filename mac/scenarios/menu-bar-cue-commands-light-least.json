@@ -1,5 +1,5 @@
 {
-  "about": "The menu bar's commands on the selected cues: Tools with a playlist and a sound selected, Edit and View; the least window, light.",
+  "about": "The menu bar's commands on the selected cues: Tools with a playlist and a memo selected, Edit and View; the least window, light.",
   "show": "Groups",
   "appearance": "light",
   "window": {"width": 800, "height": 500},
@@ -9,7 +9,7 @@
     {"shot": "tools-playlist"},
     {"select": "1"},
     {"menu_bar": "Tools"},
-    {"shot": "tools-first-cue"},
+    {"shot": "tools-memo"},
     {"menu_bar": "Edit"},
     {"shot": "edit"},
     {"menu_bar": "View"},

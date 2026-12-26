@@ -2863,6 +2863,30 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
     assert!(!s.shows(m::SHUFFLE_GROUP) && !s.shows(m::OPEN_TARGET));
 }
 
+/// Every item of the longest menus is in the least window, under the menu bar.
+#[test]
+fn the_view_and_tools_menus_fit_the_least_window() {
+    use openlab_app::ui::window::MIN_SIZE;
+    use strings::menu as m;
+    let mut s = workspace_at(MIN_SIZE);
+    for (menu, first, last) in [
+        (m::VIEW, m::ENTER_FULL_SCREEN, m::SHOW_MODE),
+        (m::TOOLS, m::LOAD_TO_TIME, m::RESTORE_DESKTOPS),
+    ] {
+        let bar = s.at(menu).bottom();
+        s.click(menu);
+        let item = |name| {
+            let node = s.h.query_by_label_contains(name);
+            node.unwrap_or_else(|| panic!("{menu} has no {name}"))
+                .rect()
+        };
+        assert!(item(first).top() >= bar, "{menu}: {:?}", item(first));
+        // The menu's own edge is 5 below its last row.
+        assert!(item(last).bottom() + 5.0 <= MIN_SIZE.y, "{menu}");
+        s.click(menu);
+    }
+}
+
 #[test]
 fn menu_items_are_off_where_the_mac_turns_them_off() {
     use strings::menu as m;

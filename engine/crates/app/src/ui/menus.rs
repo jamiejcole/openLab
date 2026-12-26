@@ -418,8 +418,17 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
     }
 }
 
+/// The least height of a window that has room for the View menu with a guest's extra row.
+const VIEW_ROOM: f32 = 590.0;
+
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);
+    // The longest menu: closer rows where the window is too low for it.
+    if ui.ctx().content_rect().height() < VIEW_ROOM {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.y = 19.5;
+        spacing.button_padding.y = 1.0;
+    }
     let layout = items.view.win.layout.clone();
     let (edit, chosen) = (items.edit, items.chosen);
     let doc = items.view.doc;

@@ -1878,7 +1878,8 @@ mod window_tests {
                 Press::Paste("cues".to_owned())
             ]
         );
-        assert_eq!(pressed(true, false), []);
+        // The field has the text; the press only says that the clipboard has answered.
+        assert_eq!(pressed(true, false), [Press::FieldPasted]);
         assert_eq!(pressed(false, true), []);
     }
 
