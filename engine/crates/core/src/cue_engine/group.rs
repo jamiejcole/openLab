@@ -14,7 +14,7 @@ use super::operations::StopHow;
 use super::repeats::Act;
 use super::run::{Aim, Aimed, Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
 use super::time::SampleTime;
-use super::types::EngineWarning;
+use super::types::{Action, EngineWarning};
 use super::{Ctx, CueEngine};
 
 /// A cue's sequence (see [`CueEngine::sequence`]).
@@ -439,7 +439,7 @@ impl CueEngine {
                 && matches!(self.slots.get(&c.id), Some(Slot::Loaded(_)))
                 && !self.stands_at_top(c.id)
             {
-                self.stop_tree(c.id, StopHow::Ring, cx);
+                self.unload_tree(c.id, cx);
             }
         }
         let random = *mode == GroupMode::StartRandom;
@@ -469,7 +469,7 @@ impl CueEngine {
             None => false,
         });
         if !ready && let Some((child, time)) = self.clear_for_aim(group, &aim, offset, cx) {
-            self.load_tree(child, time, true, self.route_of(group), cx);
+            self.load_aimed(child, time, self.route_of(group), cx);
         }
         let playlist = matches!(
             self.cue_in(cx.ws, group).and_then(group_mode),
@@ -541,7 +541,29 @@ impl CueEngine {
             let child = self.clear_for_aim(group, &aim, offset, cx);
             self.set_aim(group, aim);
             if let Some((child, time)) = child {
-                self.load_tree(child, time, true, route, cx);
+                self.load_aimed(child, time, route, cx);
+            }
+        }
+    }
+
+    /// Loads what a group stands at now. Nobody asked for this load, so it says nothing of a child
+    /// it leaves alone (one that plays already, or is broken).
+    fn load_aimed(&mut self, child: CueId, time: f64, route: Route, cx: &mut Ctx) {
+        let said = cx.out.len();
+        self.load_tree(child, time, true, route, cx);
+        let loaded = cx.out.split_off(said);
+        let quiet = |a: &Action| !matches!(a, Action::Warning(_));
+        cx.out.extend(loaded.into_iter().filter(quiet));
+    }
+
+    /// Unloads the cue and every descendant that is loaded. What has a run is left alone: a cue
+    /// inside a loaded group may have been started on its own.
+    fn unload_tree(&mut self, cue: CueId, cx: &mut Ctx) {
+        let inside = self.inside(cue, cx);
+        self.slots.look(inside.len());
+        for id in inside.into_iter().rev().chain([cue]) {
+            if matches!(self.slots.get(&id), Some(Slot::Loaded(_))) {
+                self.stop_one(id, StopHow::Ring, cx);
             }
         }
     }

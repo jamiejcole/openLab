@@ -3172,3 +3172,244 @@ fn a_start_first_group_in_a_cart_carries_the_time_through_its_chain() {
     let go = rig.start(1000, 1);
     assert_eq!(voice_starts(&go), vec![(id(11), 1000, 4000)]);
 }
+
+// ----- a load leaves what plays alone -----
+
+/// What an input did to voices that sound, whether in the show or in an audition.
+fn voices_touched(actions: &[Action]) -> Vec<Action> {
+    let touched = |a: &&Action| {
+        let a = match a {
+            Action::Audition { action, .. } => action.as_ref(),
+            a => a,
+        };
+        matches!(
+            a,
+            Action::StopVoice { .. }
+                | Action::PauseVoice { .. }
+                | Action::ResumeVoice { .. }
+                | Action::SeekVoice { .. }
+        )
+    };
+    actions.iter().filter(touched).cloned().collect()
+}
+
+/// A cue inside a loaded group that has been started on its own is not the load's: loading again, a
+/// length that arrives and a GO that finds another child let go only of what is loaded.
+#[test]
+fn a_load_that_leaves_a_group_leaves_the_cue_playing_in_it() {
+    const HOWS: [&str; 6] = [
+        "plays",
+        "paused",
+        "waits",
+        "post-waits",
+        "fades",
+        "auditioned",
+    ];
+    const WAYS: [&str; 4] = [
+        "load on",
+        "load to the top",
+        "lengths",
+        "go after disarming",
+    ];
+    for (how, way) in HOWS.iter().flat_map(|h| WAYS.map(|w| (*h, w))) {
+        let mut inside = sound(21);
+        let mut mode = ENTER;
+        match how {
+            "waits" => inside.pre_wait = 9.0,
+            "post-waits" => inside = timed(memo(21), 0.0, 9.0, AC),
+            _ => mode = playlist(false, false),
+        }
+        let inner = grp(5, mode, vec![wait(20, 10.0), inside]);
+        let mut rig = ten_second_sounds(playlist(false, false), vec![inner, sound(12)]);
+        load_to(&mut rig, 10, 5.0);
+        assert_eq!(rig.state(20), CueState::Loaded);
+        if how == "auditioned" {
+            rig.at(100, Input::AuditionStart { cue: id(21) });
+        } else {
+            rig.start(100, 21);
+        }
+        match how {
+            "paused" => drop(rig.pause(110, 21)),
+            "fades" => {
+                let fade_out = Some(FadeSpec {
+                    duration: 5.0,
+                    curve: FadeCurve::Linear,
+                });
+                rig.at(
+                    110,
+                    Input::Stop {
+                        cue: id(21),
+                        fade_out,
+                    },
+                );
+            }
+            _ => {}
+        }
+        let shown = |rig: &Rig| (rig.state(21), rig.engine.audition_state(id(21)));
+        let was = shown(&rig);
+        assert!(was.0.is_active() || was.1.is_active(), "{how}");
+        let done = match way {
+            "load on" => load_to(&mut rig, 200, 25.0),
+            "load to the top" => load_to(&mut rig, 200, 0.0),
+            "lengths" => {
+                rig.find_mut(20).kind = CueKind::Wait { duration: 1.0 };
+                let lengths = vec![(id(21), Some(1000))];
+                rig.at(200, Input::CueLengths { lengths })
+            }
+            _ => {
+                rig.find_mut(5).armed = false;
+                rig.start(200, 1)
+            }
+        };
+        assert_eq!(voices_touched(&done), vec![], "{how}, {way}");
+        assert_eq!(warnings(&done), vec![], "{how}, {way}");
+        assert_eq!(shown(&rig), was, "{how}, {way}");
+        if way != "load to the top" {
+            assert!(!rig.state(20).is_active(), "{how}, {way}");
+        }
+        if way == "go after disarming" {
+            assert_eq!(voice_starts(&done), vec![(id(12), 200, 5000)], "{how}");
+        }
+    }
+}
+
+/// A GO that comes to a child already playing keeps it as the child playing, loaded there or not.
+#[test]
+fn a_playlist_loaded_to_a_child_that_plays_goes_on_after_it_as_from_the_top() {
+    let kids = || vec![sound(21), sound(12)];
+    for loaded in [false, true] {
+        let mut rig = ten_second_sounds(playlist(false, false), kids());
+        if loaded {
+            load_to(&mut rig, 10, 5.0);
+            rig.start(100, 21);
+            // Not asked for by anyone, so it says nothing of the child it finds playing.
+            let lengths = vec![(id(21), Some(9000))];
+            let told = rig.at(150, Input::CueLengths { lengths });
+            assert_eq!(warnings(&told), vec![]);
+        } else {
+            rig.start(100, 21);
+        }
+        let go = rig.start(200, 1);
+        assert_eq!(voice_starts(&go), vec![], "loaded: {loaded}");
+        assert_eq!(voices_touched(&go), vec![], "loaded: {loaded}");
+        assert_eq!(rig.state(1), CueState::Running);
+        let on = rig.ended(9000, 21, 9000);
+        assert_eq!(voice_starts(&on), vec![(id(12), 9000, 0)]);
+    }
+}
+
+// ----- random shows loaded to a time -----
+
+struct Draw(u64);
+
+impl Draw {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+
+    /// Up to four cues from the id `next` on, with groups `depth` deep; the length of each sound
+    /// goes into `lengths`.
+    fn cues(&mut self, next: &mut u128, lengths: &mut Lengths, depth: u32) -> Vec<Cue> {
+        (0..=self.below(4))
+            .map(|_| {
+                let n = *next;
+                *next += 1;
+                let mut c = match self.below(10) {
+                    0 | 1 if depth > 0 => {
+                        let mode = match self.below(6) {
+                            0 => TIMELINE,
+                            1 | 2 => playlist(false, false),
+                            3 => ENTER,
+                            4 => GO_NEXT,
+                            _ => playlist(true, false),
+                        };
+                        let mut kids = self.cues(next, lengths, depth - 1);
+                        // One disarmed further on in a chain is not loaded: its pre-wait is
+                        // waited out whole, so there is none here.
+                        let first = matches!(mode, ENTER | GO_NEXT);
+                        for c in kids.iter_mut().filter(|c| first && !c.armed) {
+                            c.pre_wait = 0.0;
+                        }
+                        grp(n, mode, kids)
+                    }
+                    2 | 3 => wait(n, [0.0, 1.0, 2.0, 3.0][self.below(4) as usize]),
+                    4 => memo(n),
+                    _ => {
+                        lengths.insert(n, 500 * (1 + self.below(8)));
+                        sound(n)
+                    }
+                };
+                c.pre_wait = [0.0, 0.0, 1.0, 1.5][self.below(4) as usize];
+                c.post_wait = [0.0, 0.0, 0.0, 2.5][self.below(4) as usize];
+                c.armed = self.below(8) > 0;
+                c.skip_if_disarmed = self.below(2) == 0;
+                c.continue_mode = [DNC, DNC, AF, AC][self.below(4) as usize];
+                c
+            })
+            .collect()
+    }
+
+    /// Group 1 of cues drawn, with the length of each sound told.
+    fn show(&mut self) -> (Rig, Lengths, u128) {
+        let (mut next, mut lengths) = (10, Lengths::new());
+        let kids = self.cues(&mut next, &mut lengths, 2);
+        let mode = [playlist(false, false), playlist(true, false), TIMELINE];
+        let mut rig = Rig::new(vec![grp(1, mode[self.below(3) as usize], kids)]);
+        tell(&mut rig, 0, &lengths);
+        (rig, lengths, next)
+    }
+}
+
+type Lengths = std::collections::BTreeMap<u128, u64>;
+
+fn tell(rig: &mut Rig, now: SampleTime, lengths: &Lengths) -> Vec<Action> {
+    let lengths = (lengths.iter()).map(|(n, l)| (id(*n), Some(*l))).collect();
+    rig.at(now, Input::CueLengths { lengths })
+}
+
+/// With cues inside it started on their own, no load, no length that arrives and no GO on the
+/// group touches one that plays, waits or is paused.
+#[test]
+fn a_random_group_of_cues_is_loaded_round_those_that_play() {
+    let mut met = 0;
+    for seed in 1..=600_u64 {
+        let mut draw = Draw(seed.wrapping_mul(0xa24b_aed4_963e_e407));
+        let (mut rig, mut lengths, next) = draw.show();
+        load_to(&mut rig, 10, draw.below(40) as f64 / 2.0);
+        for now in [20, 30, 40] {
+            let n = 10 + u128::from(draw.below((next - 10) as u64));
+            rig.start(now, n);
+            if draw.below(3) == 0 {
+                rig.pause(now + 1, n);
+            }
+        }
+        for now in (100..).step_by(10).take(6) {
+            let active = |rig: &Rig| -> Vec<(u128, CueState)> {
+                let of = (10..next).map(|n| (n, rig.state(n)));
+                of.filter(|(_, s)| s.is_active()).collect()
+            };
+            let before = active(&rig);
+            let done = if draw.below(2) == 0 {
+                load_to(&mut rig, now, draw.below(40) as f64 / 2.0)
+            } else {
+                for length in lengths.values_mut() {
+                    *length = 500 * (1 + draw.below(8));
+                }
+                let told = tell(&mut rig, now, &lengths);
+                assert_eq!(warnings(&told), vec![], "seed {seed}");
+                told
+            };
+            assert_eq!(voices_touched(&done), vec![], "seed {seed}");
+            assert_eq!(active(&rig), before, "seed {seed}");
+            met += before.len();
+        }
+        let go = rig.start(200, 1);
+        let resumed = |a: &Action| matches!(a, Action::ResumeVoice { .. });
+        let touched = voices_touched(&go);
+        assert!(touched.iter().all(resumed), "seed {seed}: {touched:?}");
+    }
+    assert!(met > 3000, "{met}");
+}
