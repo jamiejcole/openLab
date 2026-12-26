@@ -39,9 +39,10 @@
 ## CPU budget (NFR-23, QA-06)
 - NFR-23 target: at least 32 simultaneous stereo streamed cues with fades on a 2014 Mac mini or low-end Windows laptop. The gate demands 64 streaming stereo voices with active fades at **10x real time or better on one core of the Intel CI runner** (2x headroom over the target).
 - `engine/crates/audio/tests/cpu_budget.rs` is a wall-clock gate marked `#[ignore]` (and a no-op in debug builds). CI runs `cargo test --release -p openlab-audio --test cpu_budget -- --ignored --nocapture`, which prints ratio and per-block p50/p99/max.
-- Every gate takes all its samples and prints best, median, worst, limit and what is left (`tests/common/gate.rs`); one fails the test only after all are printed.
-- **Run it alone:** the single test function times its cases in sequence, and other load changes the figures.
-- **Throughput gate:** block 512, best of three runs. Blocks of 256 and 64 and the resampled variant are reported only. Block 64 is near 10x and deliberately not gated.
+- Every gate prints best, median, worst, limit and what is left (`tests/common/gate.rs`); one fails the test only after all are printed.
+- **Over the limit, a gate takes more samples** (`Gates::sample_again`): up to 12, half a second apart, until the best is under it. Other load makes a sample slower, never quicker, so code that is too slow is over in all of them. One run takes 100 at most, and a gate that goes by its worst sample takes none. The engine's gates measure once and take none.
+- **Run it alone:** the single ignored test function times its cases in sequence, and other load changes the figures.
+- **Throughput gate:** block 512, best of three runs or more. Blocks of 256 and 64 and the resampled variant are reported only. Block 64 is near 10x and deliberately not gated.
 - **Dense-matrix gate:** three voices of 64 channels with every crosspoint on 64 outputs at block 512, then a `RampSet` per voice moving every gain (a short linear edit, a half-second S-curve Fade, nine S-curve Fades at once of different lengths). Gated on the worst block, best of three, against the block's own 10.67 ms: one overrun is a dropout on every output. A machine too slow for this fails here, not in a show.
 - **Effects gate:** voices whose chains fill `EFFECTS_BUDGET`, every value moving, for each kind, a channel strip and 24 channels; then all of them ring while as many new ones start. Best of three, against the block's time.
   - At block 512: the worst block, and for the strips the middle one of blocks that commands cut into parts of two frames. The others are reported only: 48 reverbs cut up so take about the whole block, waiting for memory.

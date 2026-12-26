@@ -2,9 +2,10 @@
 #![allow(clippy::panic, clippy::print_stdout, dead_code)]
 
 //! How every wall-clock gate is judged and printed (the engine's `perf.rs` and `soak.rs`, and
-//! `cpu_budget.rs`). A gate times a fixed number of samples, whatever the first ones say, and prints
-//! its best, median and worst, the limit, what the requirement asks if the limit is tighter than that,
-//! and how much of the limit is left by the sample it goes by. All gates are printed before any fails.
+//! `cpu_budget.rs`). It prints its best, median and worst sample, the limit, what the requirement asks
+//! if the limit is tighter than that, and how much of the limit is left by the sample it goes by.
+//! While the best is over the limit, a gate can take more samples ([`Gates::sample_again`]). All
+//! gates are printed before any fails.
 
 use std::time::Duration;
 
@@ -139,13 +140,57 @@ fn summary(sorted: &[f64]) -> [f64; 3] {
     ]
 }
 
+/// Most samples taken again for one gate, and the wait before each: some seconds in all, as what else a
+/// machine does comes in bursts.
+const AGAIN: usize = 12;
+const PAUSE: Duration = Duration::from_millis(500);
+/// Most of them in a whole run, however many of its gates are over: some minutes.
+const AGAIN_IN_ALL: usize = 100;
+
 /// The gates judged so far.
-#[derive(Default)]
 pub struct Gates {
     failed: Vec<String>,
+    /// What is left of [`AGAIN_IN_ALL`].
+    spare: usize,
+    pause: Duration,
+}
+
+impl Default for Gates {
+    fn default() -> Self {
+        Self::new(AGAIN_IN_ALL, PAUSE)
+    }
 }
 
 impl Gates {
+    /// With other bounds than the usual ones, for a test of this.
+    pub fn new(spare: usize, pause: Duration) -> Self {
+        Self {
+            failed: Vec::new(),
+            spare,
+            pause,
+        }
+    }
+
+    /// While the best of `samples` is over the limit of `gate`, takes another with `sample`: other load
+    /// makes a sample slower, never quicker, so one under the limit shows what the code itself
+    /// takes. Code that is too slow is so every time, and stays over. A gate that goes by the
+    /// worst sample is left as it is.
+    pub fn sample_again(
+        &mut self,
+        gate: Gate,
+        samples: &mut Vec<f64>,
+        mut sample: impl FnMut() -> f64,
+    ) {
+        for _ in 0..AGAIN {
+            if gate.worst || gate.line("", samples).1 || self.spare == 0 {
+                return;
+            }
+            self.spare -= 1;
+            std::thread::sleep(self.pause);
+            samples.push(sample());
+        }
+    }
+
     /// Prints how `samples` stand against `gate`.
     pub fn judge(&mut self, what: &str, gate: Gate, samples: &[f64]) {
         self.note(gate.line(what, samples));
