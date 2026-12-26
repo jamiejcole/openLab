@@ -5075,8 +5075,11 @@ fn set_a_timecode_trigger_on_a_cue() {
 
 #[test]
 fn turn_on_sync_for_a_cue_list() {
-    let mut s = Screen::workspace();
+    let mut s = Screen::new();
+    plug_input(&mut s, DESK_IN, 2);
     s.plug(TC_IN, false);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
     list_timecode_tab(&mut s);
     assert!(!checked(&s, tc::SYNC));
     let at = s.h.get_by_role_and_label(Role::CheckBox, tc::SYNC).rect();
@@ -5091,7 +5094,7 @@ fn turn_on_sync_for_a_cue_list() {
     assert_eq!(shown_in(&s, tc::SOURCE), TC_IN);
     s.until("the line says it waits", |s| s.shows(tc::NOT_SYNCED));
 
-    // LTC reads an input patch: the MIDI input is not offered, and the MIDI choice is kept.
+    // LTC reads an input patch, chosen there: the MIDI input is not offered, and the MIDI choice is kept.
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Ltc)]);
     assert_eq!(list_timecode(&s).kind, TimecodeKind::Ltc);
     let at = s.h.get_by_role_and_label(Role::ComboBox, tc::SOURCE).rect();
@@ -5099,6 +5102,11 @@ fn turn_on_sync_for_a_cue_list() {
     assert!(s.h.query_by_role_and_label(Role::Button, TC_IN).is_none());
     s.click_at(at.center(), NONE);
     s.settle();
+    let desk = strings::mic_patch_item(DESK_IN, DESK_IN);
+    choose_in(&mut s, tc::SOURCE, &[&desk]);
+    let patch = s.store().workspace().input_patches[0].id;
+    assert_eq!(list_timecode(&s).input_patch, Some(patch));
+    assert_eq!(shown_in(&s, tc::SOURCE), desk);
     choose_in(&mut s, tc::KIND, &[tc::kind(TimecodeKind::Mtc)]);
     assert_eq!(list_timecode(&s).midi_device.as_deref(), Some(TC_IN));
 

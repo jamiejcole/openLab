@@ -827,6 +827,11 @@ final class MicCueTests: XCTestCase {
         XCTAssertEqual(kind(copy), before, "the copy keeps them")
         // Paste Cue Properties from an Audio cue.
         let audio = try await add(.audio)
+        var levels = try XCTUnwrap(kind(audio)?["levels"])
+        levels.set("master_db", .double(-9))
+        guard case .success = await store.send(command: .setProperty(audio, .kindFields(["levels": levels])))
+        else { return XCTFail("the Audio cue's own levels") }
+        await soon("-9 dB") { self.kind(audio)?["levels"]?["master_db"]?.doubleValue == -9 }
         let source = try XCTUnwrap(store.model?.cue(audio))
         let mic = try XCTUnwrap(store.model?.cue(id))
         let offered = PasteProperty.offered(from: source, to: [mic], model: store.model).flatMap(\.properties)
@@ -835,7 +840,7 @@ final class MicCueTests: XCTestCase {
         XCTAssertFalse(offered.contains(.rate), "a Mic cue has no rate")
         await wc.editor.pasteProperties([.levels], from: source, onto: [id])
         await soon("the Audio cue's levels") {
-            self.kind(id)?["levels"]?["master_db"] == source.raw["kind"]?["levels"]?["master_db"]
+            self.kind(id)?["levels"]?["master_db"]?.doubleValue == -9
                 && self.kind(id)?["channels"] == .int(2)
         }
     }
