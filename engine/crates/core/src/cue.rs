@@ -237,6 +237,11 @@ impl Cue {
     pub fn display_name(&self) -> Cow<'_, str> {
         display_name(self)
     }
+
+    /// The name it is shown by while none is typed.
+    pub fn default_name(&self) -> Cow<'_, str> {
+        default_name(&self.kind)
+    }
 }
 
 /// See [`Cue::display_name`].
@@ -244,7 +249,11 @@ pub fn display_name(cue: &Cue) -> Cow<'_, str> {
     if !cue.name.is_empty() {
         return Cow::Borrowed(&cue.name);
     }
-    match &cue.kind {
+    cue.default_name()
+}
+
+fn default_name(kind: &CueKind) -> Cow<'_, str> {
+    match kind {
         // Split on `/` only: a backslash is a legal macOS file-name character, and Windows
         // separators were converted when the `MediaRef` was made.
         CueKind::Audio {
@@ -302,6 +311,48 @@ pub enum CueColor {
     Raspberry,
     Pink,
     Grey,
+}
+
+impl CueColor {
+    /// Every colour, with the name QLab 5 has for it in its files and over OSC.
+    const SHARED_NAMES: [(Self, &str); 21] = [
+        (Self::None, "none"),
+        (Self::Red, "red"),
+        (Self::Orange, "orange"),
+        (Self::Yellow, "yellow"),
+        (Self::Green, "green"),
+        (Self::Cyan, "cyan"),
+        (Self::Blue, "blue"),
+        (Self::Purple, "purple"),
+        (Self::Magenta, "magenta"),
+        (Self::DarkRed, "crimson"),
+        (Self::Apricot, "peach"),
+        (Self::Olive, "olive"),
+        (Self::DarkGreen, "forest"),
+        (Self::LightBlue, "sky blue"),
+        (Self::Navy, "midnight"),
+        (Self::Indigo, "indigo"),
+        (Self::Lilac, "lavender"),
+        (Self::Plum, "plum"),
+        (Self::Raspberry, "berry"),
+        (Self::Pink, "hot pink"),
+        (Self::Grey, "gray"),
+    ];
+
+    /// Its name over OSC, which remotes made for QLab 5 know.
+    pub fn shared_name(self) -> &'static str {
+        (Self::SHARED_NAMES.iter())
+            .find(|(color, _)| *color == self)
+            .map_or("none", |(_, name)| name)
+    }
+
+    /// The colour of that name.
+    pub fn from_shared_name(name: &str) -> Option<Self> {
+        let name = if name == "grey" { "gray" } else { name };
+        (Self::SHARED_NAMES.iter())
+            .find(|(_, known)| *known == name)
+            .map(|(color, _)| *color)
+    }
 }
 
 impl CueColor {

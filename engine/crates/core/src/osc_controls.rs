@@ -62,6 +62,17 @@ pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
     ("ignore", 3),
 ];
 
+/// The words after `/cue/{number}/` and `/cue_id/{id}/` that have words or numbers after them in their
+/// turn (`/cue/1/children/shallow`): any address that goes on from one is the dictionary's.
+pub const OSC_DICTIONARY_DEEP_CUE_WORDS: &[&str] = &[
+    "children",
+    "colorName",
+    "level",
+    "sliderLevel",
+    "translation",
+    "scale",
+];
+
 /// A workspace action a custom OSC address or a workspace MIDI control can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -321,6 +332,7 @@ pub fn osc_address_problem(address: &str) -> Option<OscAddressProblem> {
     let dictionary = match parts.as_slice() {
         ["workspace", ..] => true,
         [word] => OSC_DICTIONARY_WORDS.contains(word),
+        ["cue" | "cue_id", _, word, _, ..] => OSC_DICTIONARY_DEEP_CUE_WORDS.contains(word),
         [head, ..] => OSC_DICTIONARY_SHAPES.contains(&(*head, parts.len())),
         [] => false,
     };

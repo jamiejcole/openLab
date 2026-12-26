@@ -11,18 +11,22 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
 
 use openlab_core::protocol::{
-    Delete, DocumentState, RuntimeChange, Snapshot, StageEntry, Upsert, WireCueState,
+    Delete, DocId, DocumentState, ProgressItem, RuntimeChange, ServerMessage, Snapshot, StageEntry,
+    Upsert, WaitProgress, WireCueState, WireWait,
 };
 use openlab_core::{
-    Cue, CueId, CueKind, CueList, CueListId, FillStyle, NetworkFadeType, NetworkNumberType,
-    OscAccess, OscRights, StageId, TargetType, Workspace, WorkspaceId,
+    ContinueMode, Cue, CueId, CueKind, CueList, CueListId, CueProperty, FillStyle, MAX_CHANNELS,
+    MidiMessageType, NetworkFadeType, NetworkNumberType, OscAccess, OscRights, PlayCount, StageId,
+    TargetType, Workspace, WorkspaceId,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::osc::writes::{self, is_running};
-use crate::osc::{CueField, OscShow, Target, upper};
+use crate::osc::{CueField, OscShow, OverrideSwitch, Setting, Target, upper};
 
 /// Most cues one change reports on one by one. Past it one `__root__` update ("ask again") is
 /// sent instead, so pasting 500 cues does not become 2000 datagrams for every subscriber.
@@ -85,6 +89,74 @@ pub enum Applied {
     Resync,
 }
 
+/// How far the cues of each doc are, as the last `progress` said: kept beside the copies, as only the
+/// latest is of use.
+#[derive(Debug, Default)]
+pub struct LatestProgress(Mutex<HashMap<DocId, DocProgress>>);
+
+type DocProgress = (Vec<ProgressItem>, Vec<WaitProgress>);
+
+impl LatestProgress {
+    /// Takes in a broadcast of `doc`'s.
+    pub fn note(&self, doc: DocId, message: &ServerMessage) {
+        match message {
+            ServerMessage::Progress { items, waits, .. } => {
+                crate::lock(&self.0).insert(doc, (items.clone(), waits.clone()));
+            }
+            // Nothing says how far the last cue got once none runs, and a cue started again must not be
+            // read as far as it was the time before.
+            ServerMessage::Runtime { changes, .. } => {
+                let mut docs = crate::lock(&self.0);
+                let Some((items, waits)) = docs.get_mut(&doc) else {
+                    return;
+                };
+                for change in changes {
+                    if let RuntimeChange::CueState { cue, state, .. } = change
+                        && *state == WireCueState::Idle
+                    {
+                        items.retain(|item| item.cue != *cue);
+                        waits.retain(|wait| wait.cue != *cue);
+                    }
+                }
+            }
+            ServerMessage::Closed { .. } => {
+                crate::lock(&self.0).remove(&doc);
+            }
+            _ => {}
+        }
+    }
+
+    /// Seconds since `part` of `cue` began, and what is left of it where that is known.
+    fn of(&self, doc: DocId, cue: CueId, part: Part) -> Option<(f64, Option<f64>)> {
+        let docs = crate::lock(&self.0);
+        let (items, waits) = docs.get(&doc)?;
+        match part {
+            Part::Action => (items.iter())
+                .find(|item| item.cue == cue)
+                .map(|item| (item.elapsed, item.remaining)),
+            Part::Wait(wait) => (waits.iter())
+                .find(|w| w.cue == cue && w.wait == wait)
+                .map(|w| (w.elapsed, Some(w.remaining))),
+        }
+    }
+}
+
+/// A part of a cue that takes time.
+#[derive(Clone, Copy)]
+enum Part {
+    Action,
+    Wait(WireWait),
+}
+
+/// What a copy reads where the engine keeps it, as no numbered broadcast says it.
+#[derive(Debug)]
+pub struct Followed {
+    pub doc: DocId,
+    pub progress: Arc<LatestProgress>,
+    /// The Override Controls switches that are off, a bit each.
+    pub overrides_off: Arc<AtomicU16>,
+}
+
 #[derive(Debug)]
 pub struct Mirror {
     workspace: Workspace,
@@ -100,12 +172,19 @@ pub struct Mirror {
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
     lengths: HashMap<CueId, f64>,
+    /// The length of each cue's file, and how many channels it has, where the engine knows them.
+    files: HashMap<CueId, (Option<f64>, Option<u16>)>,
     /// Cues running or previewing on the audition outputs.
     auditioning: HashSet<CueId>,
     /// The stages whose audition window is open, as the engine last said.
     windows: HashSet<StageId>,
     /// Whether the stage host has video output, where one has said.
     video: Option<bool>,
+    /// Cues whose audio effects still sound after them.
+    tailing: HashSet<CueId>,
+    /// The cue each playlist group plays next.
+    playlist_next: HashMap<CueId, CueId>,
+    live: Option<Followed>,
 }
 
 /// Where a cue sits: its list, the groups around it (outermost first) and its place among its
@@ -120,6 +199,14 @@ struct Location {
 impl Mirror {
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
         Self {
+            tailing: (snapshot.cue_states.iter())
+                .filter(|entry| entry.tailing)
+                .map(|entry| entry.cue)
+                .collect(),
+            playlist_next: (snapshot.playlist_next.iter())
+                .map(|entry| (entry.group, entry.cue))
+                .collect(),
+            live: None,
             active: snapshot.active_list,
             playheads: snapshot.playheads.iter().map(|p| (p.list, p.cue)).collect(),
             states: snapshot
@@ -135,6 +222,11 @@ impl Mirror {
                 .media_durations
                 .iter()
                 .filter_map(|m| Some((m.cue, m.duration?)))
+                .collect(),
+            files: snapshot
+                .media_durations
+                .iter()
+                .map(|m| (m.cue, (m.file, m.channels)))
                 .collect(),
             auditioning: snapshot.auditioning.into_iter().collect(),
             windows: HashSet::new(),
@@ -180,6 +272,55 @@ impl Mirror {
         }
         self.windows.clone_from(&old.windows);
         self.video = old.video;
+    }
+
+    /// Reads how far the cues are, and the Override Controls, there.
+    pub fn follow(&mut self, live: Followed) {
+        self.live = Some(live);
+    }
+
+    /// Seconds since `part` of `cue` began and that as a share of its whole length, 0 to 1; both 0 while
+    /// it does not run, and the share while no end is known.
+    fn progress(&self, cue: CueId, part: Part) -> (f64, f64) {
+        let known = (self.live.as_ref())
+            .filter(|_| is_active(self.running_state(cue)))
+            .and_then(|live| live.progress.of(live.doc, cue, part));
+        let Some((elapsed, remaining)) = known else {
+            return (0.0, 0.0);
+        };
+        let whole = remaining.map(|left| elapsed + left).filter(|w| *w > 0.0);
+        let share = whole.map_or(0.0, |whole| (elapsed / whole).clamp(0.0, 1.0));
+        (elapsed, share)
+    }
+
+    /// Whether an Override Controls switch holds back what the cue sends.
+    fn is_overridden(&self, cue: &Cue) -> bool {
+        let switch = match &cue.kind {
+            CueKind::Network { .. } => OverrideSwitch::NetworkOutput,
+            CueKind::Timecode { .. } => OverrideSwitch::TimecodeOutput,
+            CueKind::Midi { message, .. } => match message.message_type {
+                MidiMessageType::Voice => OverrideSwitch::MidiOutput,
+                MidiMessageType::Msc => OverrideSwitch::MscOutput,
+                MidiMessageType::Sysex => OverrideSwitch::SysexOutput,
+            },
+            _ => return false,
+        };
+        let off = (self.live.as_ref()).map_or(0, |live| live.overrides_off.load(Ordering::SeqCst));
+        off & switch.bit() != 0
+    }
+
+    /// The whole path of a cue's file; empty for none. `None`: it has no place for one.
+    fn file_target(&self, cue: &Cue) -> Option<String> {
+        let (CueKind::Audio { media, .. } | CueKind::Video { media, .. }) = &cue.kind else {
+            return None;
+        };
+        let Some(media) = media else {
+            return Some(String::new());
+        };
+        let show = self.document.path.as_deref().unwrap_or("");
+        let show = openlab_core::to_portable(show, openlab_core::PathStyle::host());
+        let folder = show.rfind('/').and_then(|end| show.get(..=end));
+        Some(openlab_core::resolve(media.as_str(), folder.unwrap_or("")))
     }
 
     /// What a replacement of this copy by `new` means for subscribers: the root changed if the
@@ -308,7 +449,17 @@ impl Mirror {
         let mut states: Vec<CueId> = Vec::new();
         for change in changes {
             match change {
-                RuntimeChange::CueState { cue, state, .. } => {
+                RuntimeChange::CueState {
+                    cue,
+                    state,
+                    tailing,
+                    ..
+                } => {
+                    if *tailing {
+                        self.tailing.insert(*cue);
+                    } else {
+                        self.tailing.remove(cue);
+                    }
                     let was = self.states.get(cue).copied();
                     if *state == WireCueState::Idle {
                         self.states.remove(cue);
@@ -329,14 +480,25 @@ impl Mirror {
                     }
                     push_unique(&mut states, *cue);
                 }
-                RuntimeChange::MediaDuration(media) => match media.duration {
-                    Some(length) => {
-                        self.lengths.insert(media.cue, length);
+                RuntimeChange::PlaylistNext { group, cue } => {
+                    let before = match cue {
+                        Some(cue) => self.playlist_next.insert(*group, *cue),
+                        None => self.playlist_next.remove(group),
+                    };
+                    for changed in [before, *cue].into_iter().flatten() {
+                        push_unique(&mut states, changed);
                     }
-                    None => {
-                        self.lengths.remove(&media.cue);
-                    }
-                },
+                }
+                RuntimeChange::MediaDuration(media) => {
+                    match (media.file, media.channels) {
+                        (None, None) => self.files.remove(&media.cue),
+                        known => self.files.insert(media.cue, known),
+                    };
+                    match media.duration {
+                        Some(length) => self.lengths.insert(media.cue, length),
+                        None => self.lengths.remove(&media.cue),
+                    };
+                }
                 // Only a move is news: the insert says what was there.
                 RuntimeChange::Playhead {
                     list, cue, active, ..
@@ -537,154 +699,114 @@ impl MirrorShow<'_> {
     }
 
     fn cue_json(&self, cue: &Cue, depth: usize) -> Value {
-        let color = serde_json::to_value(cue.color).unwrap_or_else(|_| json!("none"));
-        let children: Vec<Value> = if depth < MAX_OBJECT_DEPTH {
-            cue.children()
-                .iter()
-                .map(|child| self.cue_json(child, depth + 1))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        json!({
-            "number": cue.number.as_deref().unwrap_or(""),
-            "uniqueID": upper(cue.id),
-            "cues": children,
-            "colorName/live": color,
-            "flagged": cue.flagged,
-            "listName": cue.name,
-            "type": kind_name(&cue.kind),
-            "colorName": color,
-            "name": cue.name,
-            "armed": cue.armed,
-        })
-    }
-}
-
-/// What `/cue/{n}/duration` reports: a Wait or Fade cue's duration, an Audio or Video cue's
-/// action length as the engine last reported it, 0 for a cue whose action is instant; `None`
-/// (an error reply) for an Audio or Video cue whose length is unknown (not probed, missing,
-/// looping until devamped, a still shown until stopped) and for a Group, whose length this copy
-/// does not work out.
-fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
-    match &cue.kind {
-        CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
-        // How long it resends or fades its message; 0 when it sends once.
-        CueKind::Network { send, .. } => Some(send.duration),
-        // How long it fades its value; 0 when it sends once.
-        CueKind::Midi { message, .. } => Some(if message.is_timed() {
-            message.duration
-        } else {
-            0.0
-        }),
-        // Its typed duration; none while it runs until stopped.
-        CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
-        // A Video cue's: its movie's length or its still's typed duration, as the engine
-        // reports it (none while unknown, or for a still shown until stopped).
-        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
-            lengths.get(&cue.id).copied()
-        }
-        CueKind::Group { .. } => None,
-        // From its frames; none while it runs until stopped.
-        CueKind::Timecode {
-            rate,
-            start_frame,
-            end_frame,
-            ..
-        } => end_frame.map(|end| rate.seconds_between(*start_frame, end)),
-        CueKind::Memo
-        | CueKind::Start { .. }
-        | CueKind::Stop { .. }
-        | CueKind::Pause { .. }
-        | CueKind::Load { .. }
-        | CueKind::Reset { .. }
-        | CueKind::Devamp { .. }
-        | CueKind::GoTo { .. }
-        | CueKind::Arm { .. }
-        | CueKind::Disarm { .. }
-        | CueKind::Target { .. } => Some(0.0),
-    }
-}
-
-/// The cue's type as the cue objects name it. The names for kinds other than Audio, Group and
-/// Cue List are ours (QLab's were not measured).
-fn kind_name(kind: &CueKind) -> &'static str {
-    match kind {
-        CueKind::Audio { .. } => "Audio",
-        CueKind::Fade { .. } => "Fade",
-        CueKind::Group { .. } => "Group",
-        CueKind::Start { .. } => "Start",
-        CueKind::Stop { .. } => "Stop",
-        CueKind::Pause { .. } => "Pause",
-        CueKind::Load { .. } => "Load",
-        CueKind::Reset { .. } => "Reset",
-        CueKind::Devamp { .. } => "Devamp",
-        CueKind::GoTo { .. } => "GoTo",
-        CueKind::Arm { .. } => "Arm",
-        CueKind::Disarm { .. } => "Disarm",
-        CueKind::Target { .. } => "Target",
-        CueKind::Wait { .. } => "Wait",
-        CueKind::Memo => "Memo",
-        CueKind::Network { .. } => "Network",
-        CueKind::Video { .. } => "Video",
-        CueKind::Text { .. } => "Text",
-        CueKind::Timecode { .. } => "Timecode",
-        CueKind::Midi { .. } => "MIDI",
-        CueKind::Mic { .. } => "Mic",
-    }
-}
-
-impl OscShow for MirrorShow<'_> {
-    fn workspace_id(&self) -> WorkspaceId {
-        self.0.workspace.id
+        cue_json(cue, Listed::Children, depth)
     }
 
-    fn workspace_name(&self) -> std::borrow::Cow<'_, str> {
-        std::borrow::Cow::Owned(openlab_core::workspace_shown_name(
-            &self.0.workspace.name,
-            self.0.document.path.as_deref(),
-        ))
-    }
-
-    fn access(&self) -> &OscAccess {
-        self.0.access()
-    }
-
-    fn enabled(&self) -> bool {
-        self.0.workspace.settings.osc_enabled
-    }
-
-    /// The list whose playhead moved last, else the main list (the first that is not a cart).
-    fn active_list(&self) -> Option<CueListId> {
-        let ws = &self.0.workspace;
-        (self.0.active)
-            .filter(|id| ws.has_playhead(*id))
-            .or_else(|| ws.main_list())
-    }
-
-    /// The broadcasts can be behind.
-    fn knows_place(&self) -> bool {
-        false
-    }
-
-    fn cue_by_number(&self, number: &str) -> Option<CueId> {
-        self.find(|c| c.number.as_deref() == Some(number))
-    }
-
-    fn cue_exists(&self, id: CueId) -> bool {
-        self.0.workspace.find_cue(id).is_some()
-    }
-
-    fn cue_property(&self, id: CueId, field: CueField) -> Option<Value> {
-        let cue = self.0.workspace.find_cue(id)?;
+    /// The value `field` of `cue` reports.
+    fn property_of(&self, cue: &Cue, field: CueField) -> Option<Value> {
+        let id = cue.id;
         let state = self.0.running_state(id);
         Some(match field {
+            CueField::Type => json!(kind_name(&cue.kind)),
+            CueField::DefaultName => json!(cue.default_name()),
+            CueField::DisplayName | CueField::ListName => json!(cue.display_name()),
+            CueField::ColorName | CueField::LiveColorName => json!(cue.color.shared_name()),
+            CueField::ContinueMode => json!(match cue.continue_mode {
+                ContinueMode::DoNotContinue => 0,
+                ContinueMode::AutoContinue => 1,
+                ContinueMode::AutoFollow => 2,
+            }),
+            CueField::PreWaitElapsed => json!(self.0.progress(id, PRE_WAIT).0),
+            CueField::PercentPreWaitElapsed => json!(self.0.progress(id, PRE_WAIT).1),
+            CueField::PostWaitElapsed => json!(self.0.progress(id, POST_WAIT).0),
+            CueField::PercentPostWaitElapsed => json!(self.0.progress(id, POST_WAIT).1),
+            CueField::ActionElapsed => json!(self.0.progress(id, Part::Action).0),
+            CueField::PercentActionElapsed => json!(self.0.progress(id, Part::Action).1),
+            CueField::IsActionRunning => json!(matches!(
+                state,
+                Some(WireCueState::Running | WireCueState::Fading | WireCueState::Stopping)
+            )),
+            CueField::IsOverridden => json!(self.0.is_overridden(cue)),
+            CueField::IsTailingOut => json!(self.0.tailing.contains(&id)),
+            CueField::IsNextInPlaylist => {
+                json!(self.0.playlist_next.values().any(|next| *next == id))
+            }
+            CueField::HasFileTargets => json!(self.0.file_target(cue).is_some()),
+            CueField::HasCueTargets => json!(cue.kind.has_target()),
+            CueField::AllowsEditingDuration => {
+                json!(writes::takes(cue, CueField::Duration))
+            }
+            CueField::FileTarget => json!(self.0.file_target(cue)?),
+            CueField::Children
+            | CueField::ChildrenShallow
+            | CueField::ChildIds
+            | CueField::ChildIdsShallow => Listed::by(field)?.cues(cue.children()),
+            CueField::IsChildFlagged => match &cue.kind {
+                CueKind::Group { children, .. } => json!(any_flagged(children)),
+                _ => return None,
+            },
+            // Several of these: `cue_properties`.
+            CueField::ValuesForKeys | CueField::ValuesForKeysWithArguments => return None,
+            CueField::StartTime => match &cue.kind {
+                CueKind::Audio { start_time, .. } => json!(start_time),
+                CueKind::Video { timing, .. } => json!(timing.start_time),
+                _ => return None,
+            },
+            // The end of its file where none is set.
+            CueField::EndTime => {
+                let set = match &cue.kind {
+                    CueKind::Audio { end_time, .. } => *end_time,
+                    CueKind::Video { timing, .. } => timing.end_time,
+                    _ => return None,
+                };
+                json!(set.or_else(|| self.0.files.get(&id)?.0)?)
+            }
+            CueField::PlayCount => json!(match writes::own_loop(&cue.kind)? {
+                PlayCount::Times(n) => n.get(),
+                PlayCount::Endless => 1,
+                PlayCount::Skip => 0,
+            }),
+            CueField::InfiniteLoop => {
+                json!(writes::own_loop(&cue.kind)? == PlayCount::Endless)
+            }
+            CueField::Text => match &cue.kind {
+                CueKind::Text { style, .. } => json!(style.text),
+                _ => return None,
+            },
+            // Named by the message's arguments, which are taken into it before.
+            CueField::Level(None) | CueField::SliderLevel(None) => return None,
+            CueField::Level(Some(place)) => {
+                json!(writes::level(&self.0.workspace, &cue.kind, place)?)
+            }
+            CueField::SliderLevel(Some(output)) => {
+                json!(writes::level(&self.0.workspace, &cue.kind, (0, output))?)
+            }
+            CueField::SliderLevels => {
+                json!(writes::rows(&self.0.workspace, &cue.kind, 0)?.first()?)
+            }
+            CueField::Levels => {
+                let levels = cue.kind.levels()?;
+                let file = self.0.files.get(&id).and_then(|(_, channels)| *channels);
+                let mic = match &cue.kind {
+                    CueKind::Mic { channels, .. } => u32::from(*channels),
+                    _ => 0,
+                };
+                let routed = levels.crosspoints.iter().map(|c| c.input + 1).max();
+                let rows = (levels.input_db.len() as u32)
+                    .max(file.map_or(0, u32::from))
+                    .max(routed.unwrap_or(0))
+                    .max(mic)
+                    .min(MAX_CHANNELS);
+                json!(writes::rows(&self.0.workspace, &cue.kind, rows as usize)?)
+            }
             CueField::Name => json!(cue.name),
             CueField::Number => json!(cue.number.as_deref().unwrap_or("")),
             CueField::Notes => json!(cue.notes),
             CueField::PreWait => json!(cue.pre_wait),
             CueField::PostWait => json!(cue.effective_post_wait()),
-            CueField::Duration => json!(action_length(cue, &self.0.lengths)?),
+            CueField::Duration | CueField::CurrentDuration => {
+                json!(action_length(cue, &self.0.lengths)?)
+            }
             CueField::Armed => json!(cue.armed),
             CueField::Flagged => json!(cue.flagged),
             CueField::UniqueId => json!(upper(cue.id)),
@@ -762,10 +884,19 @@ impl OscShow for MirrorShow<'_> {
             ),
             CueField::CueTargetId => json!(cue.kind.target().map_or("none".to_owned(), upper)),
             geometry => {
-                let CueKind::Video { geometry: g, .. } = &cue.kind else {
-                    return None;
+                let g = match &cue.kind {
+                    CueKind::Video { geometry, .. } => geometry,
+                    // It has the rest too, but nothing of them shows on a text.
+                    CueKind::Text { geometry, .. } if writes::takes(cue, field) => geometry,
+                    _ => return None,
                 };
                 match geometry {
+                    CueField::Translation => json!([g.translation.x, g.translation.y]),
+                    CueField::TranslationX => json!(g.translation.x),
+                    CueField::TranslationY => json!(g.translation.y),
+                    CueField::Scale => json!([g.scale.x, g.scale.y]),
+                    CueField::ScaleX => json!(g.scale.x),
+                    CueField::ScaleY => json!(g.scale.y),
                     CueField::Opacity => json!(g.opacity),
                     CueField::Layer => json!(g.layer),
                     CueField::FillStage => json!(g.fill_stage),
@@ -784,6 +915,212 @@ impl OscShow for MirrorShow<'_> {
                 }
             }
         })
+    }
+
+    fn list(&self, id: CueListId) -> Option<&CueList> {
+        self.0.workspace.cue_lists.iter().find(|l| l.id == id)
+    }
+}
+
+/// How the cues inside a group, list or cart are written out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    Children,
+    ChildrenShallow,
+    Ids,
+    IdsShallow,
+}
+
+impl Listed {
+    fn by(field: CueField) -> Option<Self> {
+        Some(match field {
+            CueField::Children => Self::Children,
+            CueField::ChildrenShallow => Self::ChildrenShallow,
+            CueField::ChildIds => Self::Ids,
+            CueField::ChildIdsShallow => Self::IdsShallow,
+            _ => return None,
+        })
+    }
+
+    fn cues(self, cues: &[Cue]) -> Value {
+        Value::Array(cues.iter().map(|c| cue_json(c, self, 1)).collect())
+    }
+}
+
+fn cue_json(cue: &Cue, listed: Listed, depth: usize) -> Value {
+    let mut object = match listed {
+        Listed::Ids | Listed::IdsShallow => json!({ "uniqueID": upper(cue.id) }),
+        Listed::Children | Listed::ChildrenShallow => {
+            let color = cue.color.shared_name();
+            json!({
+                "number": cue.number.as_deref().unwrap_or(""),
+                "uniqueID": upper(cue.id),
+                "colorName/live": color,
+                "flagged": cue.flagged,
+                "listName": cue.display_name(),
+                "type": kind_name(&cue.kind),
+                "colorName": color,
+                "name": cue.name,
+                "armed": cue.armed,
+            })
+        }
+    };
+    if matches!(listed, Listed::Children | Listed::Ids)
+        && let Some(object) = object.as_object_mut()
+    {
+        let children: Vec<Value> = if depth < MAX_OBJECT_DEPTH {
+            (cue.children().iter())
+                .map(|child| cue_json(child, listed, depth + 1))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        object.insert("cues".to_owned(), Value::Array(children));
+    }
+    object
+}
+
+/// What `/cue/{n}/duration` reports: a Wait or Fade cue's duration, an Audio or Video cue's
+/// action length as the engine last reported it, 0 for a cue whose action is instant; `None`
+/// (an error reply) for an Audio or Video cue whose length is unknown (not probed, missing,
+/// looping until devamped, a still shown until stopped) and for a Group, whose length this copy
+/// does not work out.
+fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
+    match &cue.kind {
+        CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
+        // How long it resends or fades its message; 0 when it sends once.
+        CueKind::Network { send, .. } => Some(send.duration),
+        // How long it fades its value; 0 when it sends once.
+        CueKind::Midi { message, .. } => Some(if message.is_timed() {
+            message.duration
+        } else {
+            0.0
+        }),
+        // Its typed duration; none while it runs until stopped.
+        CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
+        // A Video cue's: its movie's length or its still's typed duration, as the engine
+        // reports it (none while unknown, or for a still shown until stopped).
+        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
+            lengths.get(&cue.id).copied()
+        }
+        CueKind::Group { .. } => None,
+        // From its frames; none while it runs until stopped.
+        CueKind::Timecode {
+            rate,
+            start_frame,
+            end_frame,
+            ..
+        } => end_frame.map(|end| rate.seconds_between(*start_frame, end)),
+        CueKind::Memo
+        | CueKind::Start { .. }
+        | CueKind::Stop { .. }
+        | CueKind::Pause { .. }
+        | CueKind::Load { .. }
+        | CueKind::Reset { .. }
+        | CueKind::Devamp { .. }
+        | CueKind::GoTo { .. }
+        | CueKind::Arm { .. }
+        | CueKind::Disarm { .. }
+        | CueKind::Target { .. } => Some(0.0),
+    }
+}
+
+const PRE_WAIT: Part = Part::Wait(WireWait::PreWait);
+const POST_WAIT: Part = Part::Wait(WireWait::PostWait);
+
+/// Whether one of `cues`, or of those inside them, is flagged.
+fn any_flagged(cues: &[Cue]) -> bool {
+    openlab_core::descendants(cues).any(|cue| cue.flagged)
+}
+
+fn list_type(list: &CueList) -> &'static str {
+    if list.is_cart() { "Cart" } else { "Cue List" }
+}
+
+/// The cue's type as the cue objects name it. The names for kinds other than Audio, Group and
+/// Cue List are ours (QLab's were not measured).
+fn kind_name(kind: &CueKind) -> &'static str {
+    match kind {
+        CueKind::Audio { .. } => "Audio",
+        CueKind::Fade { .. } => "Fade",
+        CueKind::Group { .. } => "Group",
+        CueKind::Start { .. } => "Start",
+        CueKind::Stop { .. } => "Stop",
+        CueKind::Pause { .. } => "Pause",
+        CueKind::Load { .. } => "Load",
+        CueKind::Reset { .. } => "Reset",
+        CueKind::Devamp { .. } => "Devamp",
+        CueKind::GoTo { .. } => "GoTo",
+        CueKind::Arm { .. } => "Arm",
+        CueKind::Disarm { .. } => "Disarm",
+        CueKind::Target { .. } => "Target",
+        CueKind::Wait { .. } => "Wait",
+        CueKind::Memo => "Memo",
+        CueKind::Network { .. } => "Network",
+        CueKind::Video { .. } => "Video",
+        CueKind::Text { .. } => "Text",
+        CueKind::Timecode { .. } => "Timecode",
+        CueKind::Midi { .. } => "MIDI",
+        CueKind::Mic { .. } => "Mic",
+    }
+}
+
+impl OscShow for MirrorShow<'_> {
+    fn workspace_id(&self) -> WorkspaceId {
+        self.0.workspace.id
+    }
+
+    fn workspace_name(&self) -> std::borrow::Cow<'_, str> {
+        std::borrow::Cow::Owned(openlab_core::workspace_shown_name(
+            &self.0.workspace.name,
+            self.0.document.path.as_deref(),
+        ))
+    }
+
+    fn access(&self) -> &OscAccess {
+        self.0.access()
+    }
+
+    fn enabled(&self) -> bool {
+        self.0.workspace.settings.osc_enabled
+    }
+
+    /// The list whose playhead moved last, else the main list (the first that is not a cart).
+    fn active_list(&self) -> Option<CueListId> {
+        let ws = &self.0.workspace;
+        (self.0.active)
+            .filter(|id| ws.has_playhead(*id))
+            .or_else(|| ws.main_list())
+    }
+
+    /// The broadcasts can be behind.
+    fn knows_place(&self) -> bool {
+        false
+    }
+
+    fn cue_by_number(&self, number: &str) -> Option<CueId> {
+        self.find(|c| c.number.as_deref() == Some(number))
+    }
+
+    fn cue_exists(&self, id: CueId) -> bool {
+        self.0.workspace.find_cue(id).is_some()
+    }
+
+    fn cue_property(&self, id: CueId, field: CueField) -> Option<Value> {
+        self.property_of(self.0.workspace.find_cue(id)?, field)
+    }
+
+    fn cue_properties(
+        &self,
+        id: CueId,
+        fields: &[(String, CueField)],
+    ) -> Option<Map<String, Value>> {
+        // One look through the show for all of them.
+        let cue = self.0.workspace.find_cue(id)?;
+        let value = |(name, field): &(String, CueField)| {
+            self.property_of(cue, *field).map(|v| (name.clone(), v))
+        };
+        Some(fields.iter().filter_map(value).collect())
     }
 
     fn live_fade_preview(&self) -> bool {
@@ -813,6 +1150,14 @@ impl OscShow for MirrorShow<'_> {
 
     fn new_target(&self, id: CueId, field: CueField, text: &str) -> Option<Option<CueId>> {
         writes::new_target(&self.0.workspace, id, field, text)
+    }
+
+    fn worked_out(&self, id: CueId, field: CueField, to: Setting) -> Option<CueProperty> {
+        writes::worked_out(&self.0.workspace, id, field, to)
+    }
+
+    fn has_folder(&self) -> bool {
+        self.0.document.path.is_some()
     }
 
     fn writable(&self, id: CueId, field: CueField) -> bool {
@@ -860,9 +1205,17 @@ impl OscShow for MirrorShow<'_> {
     }
 
     fn list_property(&self, list: CueListId, field: CueField) -> Option<Value> {
-        let lists = &self.0.workspace.cue_lists;
-        let settings = &lists.iter().find(|l| l.id == list)?.settings;
+        let list = self.list(list)?;
+        let settings = &list.settings;
         Some(match field {
+            CueField::Type => json!(list_type(list)),
+            CueField::DisplayName | CueField::ListName => json!(list.name),
+            CueField::ColorName | CueField::LiveColorName => json!(settings.color.shared_name()),
+            CueField::Children
+            | CueField::ChildrenShallow
+            | CueField::ChildIds
+            | CueField::ChildIdsShallow => Listed::by(field)?.cues(&list.cues),
+            CueField::IsChildFlagged => json!(any_flagged(&list.cues)),
             CueField::Notes => json!(settings.notes),
             CueField::Armed => json!(settings.armed),
             CueField::Flagged => json!(settings.flagged),
@@ -916,15 +1269,16 @@ impl OscShow for MirrorShow<'_> {
                 .cue_lists
                 .iter()
                 .map(|list| {
+                    let color = list.settings.color.shared_name();
                     json!({
                         "number": list.number.as_deref().unwrap_or(""),
                         "uniqueID": upper(list.id),
                         "cues": list.cues.iter().map(|c| self.cue_json(c, 1)).collect::<Vec<_>>(),
-                        "colorName/live": list.settings.color,
+                        "colorName/live": color,
                         "flagged": list.settings.flagged,
                         "listName": list.name,
-                        "type": if list.is_cart() { "Cart" } else { "Cue List" },
-                        "colorName": list.settings.color,
+                        "type": list_type(list),
+                        "colorName": color,
                         "name": list.name,
                         "armed": list.settings.armed,
                     })
@@ -1588,6 +1942,225 @@ mod tests {
         assert_eq!(lists[0]["number"], "");
         assert_eq!(lists[0]["cues"][0]["cues"][0]["name"], "cue 5");
         assert_eq!(lists[1]["cues"][0]["number"], "20");
+    }
+
+    /// What a remote shows of a cue, each kind of value once in the form the dictionary gives it.
+    #[test]
+    fn what_a_cue_is_reads_in_the_dictionarys_form() {
+        let mut m = mirror(3);
+        m.document.path = Some("/shows/Hamlet/Hamlet.openlab".into());
+        let cues = &mut m.workspace.cue_lists[0].cues;
+        let mut inner = cue(11);
+        inner.flagged = true;
+        inner.color = CueColor::LightBlue;
+        cues[0] = group(1, vec![group(10, vec![inner])]);
+        cues[1].name = String::new();
+        cues[1].continue_mode = ContinueMode::AutoFollow;
+        cues[1].kind = text_of("First line\nSecond");
+        m.workspace.cue_lists[0].settings.color = CueColor::DarkRed;
+        let show = MirrorShow(&m);
+        let read = |n, field| show.cue_property(cue_id(n), field);
+        assert_eq!(read(1, CueField::Type), Some(json!("Group")));
+        assert_eq!(read(2, CueField::DefaultName), Some(json!("First line")));
+        assert_eq!(read(2, CueField::ListName), Some(json!("First line")));
+        assert_eq!(read(3, CueField::DefaultName), Some(json!("")));
+        assert_eq!(read(3, CueField::DisplayName), Some(json!("cue 3")));
+        assert_eq!(read(11, CueField::ColorName), Some(json!("sky blue")));
+        assert_eq!(read(2, CueField::ContinueMode), Some(json!(2)));
+        assert_eq!(read(1, CueField::IsChildFlagged), Some(json!(true)));
+        assert_eq!(read(3, CueField::IsChildFlagged), None);
+        assert_eq!(read(3, CueField::HasFileTargets), Some(json!(false)));
+        assert_eq!(read(3, CueField::HasCueTargets), Some(json!(false)));
+        assert_eq!(read(3, CueField::FileTarget), None);
+        let id = |n| upper(cue_id(n));
+        assert_eq!(
+            read(1, CueField::ChildIds),
+            Some(json!([
+                {"uniqueID": id(10), "cues": [{"uniqueID": id(11), "cues": []}]}
+            ]))
+        );
+        assert_eq!(
+            read(1, CueField::ChildIdsShallow),
+            Some(json!([{"uniqueID": id(10)}]))
+        );
+        let whole = read(1, CueField::Children).unwrap();
+        assert_eq!(whole[0]["cues"][0]["colorName"], json!("sky blue"));
+        let shallow = read(1, CueField::ChildrenShallow).unwrap();
+        assert_eq!(shallow[0]["name"], json!("cue 10"));
+        assert!(shallow[0].get("cues").is_none());
+        assert_eq!(read(3, CueField::Children), Some(json!([])));
+        // The list itself, named by its id.
+        let list = |field| show.list_property(list_id(), field);
+        assert_eq!(list(CueField::Type), Some(json!("Cue List")));
+        assert_eq!(list(CueField::ColorName), Some(json!("crimson")));
+        assert_eq!(list(CueField::IsChildFlagged), Some(json!(true)));
+        let ids = list(CueField::ChildIdsShallow).unwrap();
+        assert_eq!(ids.as_array().unwrap().len(), 3);
+    }
+
+    /// A cue's file is read as its whole path, wherever the show lies; none reads empty.
+    #[test]
+    fn a_file_target_reads_as_the_whole_path() {
+        let mut m = mirror(1);
+        m.workspace.cue_lists[0].cues[0].kind = video_of(Some("audio/../a.mov"));
+        let read = |m: &Mirror| MirrorShow(m).cue_property(cue_id(1), CueField::FileTarget);
+        assert_eq!(read(&m), Some(json!("a.mov")));
+        m.document.path = Some("/shows/Hamlet.openlab".into());
+        assert_eq!(read(&m), Some(json!("/shows/a.mov")));
+        m.workspace.cue_lists[0].cues[0].kind = video_of(None);
+        assert_eq!(read(&m), Some(json!("")));
+    }
+
+    /// The state words follow the engine's broadcasts, and the Override Controls its switches.
+    #[test]
+    fn state_words_follow_what_the_engine_says() {
+        let mut m = mirror(2);
+        let off = Arc::new(AtomicU16::new(0));
+        m.follow(Followed {
+            doc: DocId(0),
+            progress: Arc::default(),
+            overrides_off: off.clone(),
+        });
+        let is = |m: &Mirror, n, field| {
+            MirrorShow(m).cue_property(cue_id(n), field) == Some(json!(true))
+        };
+        m.runtime(1, &[state(1, WireCueState::PreWaiting)]);
+        assert!(!is(&m, 1, CueField::IsActionRunning) && is(&m, 1, CueField::IsRunning));
+        m.runtime(2, &[state(1, WireCueState::Running)]);
+        assert!(is(&m, 1, CueField::IsActionRunning));
+        let tail = RuntimeChange::CueState {
+            cue: cue_id(1),
+            state: WireCueState::Idle,
+            reason: None,
+            tailing: true,
+        };
+        m.runtime(3, &[tail]);
+        assert!(is(&m, 1, CueField::IsTailingOut) && !is(&m, 1, CueField::IsActionRunning));
+        m.runtime(4, &[state(1, WireCueState::Idle)]);
+        assert!(!is(&m, 1, CueField::IsTailingOut));
+        let next = |cue| RuntimeChange::PlaylistNext {
+            group: cue_id(9),
+            cue,
+        };
+        m.runtime(5, &[next(Some(cue_id(2)))]);
+        assert!(is(&m, 2, CueField::IsNextInPlaylist) && !is(&m, 1, CueField::IsNextInPlaylist));
+        m.runtime(6, &[next(None)]);
+        assert!(!is(&m, 2, CueField::IsNextInPlaylist));
+
+        m.workspace.cue_lists[0].cues[0].kind = CueKind::Midi {
+            patch: None,
+            message: Default::default(),
+        };
+        off.store(OverrideSwitch::MscOutput.bit(), Ordering::SeqCst);
+        assert!(!is(&m, 1, CueField::IsOverridden));
+        off.store(OverrideSwitch::MidiOutput.bit(), Ordering::SeqCst);
+        assert!(is(&m, 1, CueField::IsOverridden) && !is(&m, 2, CueField::IsOverridden));
+    }
+
+    /// Elapsed times are the last progress's, 0 for what does not run, and never what the time before left.
+    #[test]
+    fn elapsed_times_are_the_last_progress_and_end_with_the_cue() {
+        let mut m = mirror(2);
+        let progress = Arc::new(LatestProgress::default());
+        m.follow(Followed {
+            doc: DocId(3),
+            progress: progress.clone(),
+            overrides_off: Arc::default(),
+        });
+        let read = |m: &Mirror, n, field| {
+            let value = MirrorShow(m).cue_property(cue_id(n), field);
+            value.and_then(|v| v.as_f64()).unwrap()
+        };
+        let at = |elapsed, remaining| ServerMessage::Progress {
+            items: vec![ProgressItem {
+                cue: cue_id(1),
+                elapsed,
+                remaining,
+                position: None,
+            }],
+            waits: vec![WaitProgress {
+                cue: cue_id(2),
+                wait: WireWait::PostWait,
+                elapsed: 3.0,
+                remaining: 1.0,
+            }],
+            patches: Vec::new(),
+        };
+        progress.note(DocId(3), &at(1.0, Some(3.0)));
+        // Of a cue that does not run (as far as the copy knows).
+        assert_eq!(read(&m, 1, CueField::ActionElapsed), 0.0);
+        let starts = [
+            state(1, WireCueState::Running),
+            state(2, WireCueState::PostWaiting),
+        ];
+        m.runtime(1, &starts);
+        assert_eq!(read(&m, 1, CueField::ActionElapsed), 1.0);
+        assert_eq!(read(&m, 1, CueField::PercentActionElapsed), 0.25);
+        assert_eq!(read(&m, 1, CueField::PreWaitElapsed), 0.0);
+        assert_eq!(read(&m, 2, CueField::PostWaitElapsed), 3.0);
+        assert_eq!(read(&m, 2, CueField::PercentPostWaitElapsed), 0.75);
+        // With no end known, or none at all, there is no share.
+        progress.note(DocId(3), &at(9.0, None));
+        assert_eq!(read(&m, 1, CueField::ActionElapsed), 9.0);
+        assert_eq!(read(&m, 1, CueField::PercentActionElapsed), 0.0);
+        progress.note(DocId(3), &at(0.0, Some(0.0)));
+        assert_eq!(read(&m, 1, CueField::PercentActionElapsed), 0.0);
+        // It ends and starts again before the next progress.
+        progress.note(DocId(3), &at(9.0, None));
+        let changes = vec![
+            state(1, WireCueState::Idle),
+            state(1, WireCueState::Running),
+        ];
+        progress.note(DocId(3), &ServerMessage::Runtime { seq: 2, changes });
+        assert_eq!(read(&m, 1, CueField::ActionElapsed), 0.0);
+        assert_eq!(read(&m, 2, CueField::PostWaitElapsed), 3.0);
+        progress.note(DocId(3), &ServerMessage::Closed { doc: DocId(3) });
+        assert_eq!(read(&m, 2, CueField::PostWaitElapsed), 0.0);
+    }
+
+    fn text_of(text: &str) -> CueKind {
+        CueKind::Text {
+            stage: None,
+            geometry: Default::default(),
+            style: Box::new(openlab_core::TextStyle {
+                text: text.into(),
+                ..Default::default()
+            }),
+            picture: Default::default(),
+        }
+    }
+
+    fn video_of(media: Option<&str>) -> CueKind {
+        CueKind::Video {
+            picture: Default::default(),
+            media: media.map(openlab_core::MediaRef::new),
+            stage: None,
+            duration: None,
+            geometry: Default::default(),
+            timing: Default::default(),
+            sound: Default::default(),
+        }
+    }
+
+    /// Everything of every cue of a big show is asked for: the answer stops at its limits.
+    #[test]
+    fn every_value_of_ten_thousand_cues_is_cut_short() {
+        let m = mirror(10_000);
+        let keys: Vec<String> = (crate::osc::CUE_VERBS.iter())
+            .map(|verb| verb.name().to_string())
+            .collect();
+        let keys = rosc::OscType::String(json!(keys).to_string());
+        let parsed = crate::osc::parse_address("/cue/*/valuesForKeys").unwrap();
+        let mut budget = crate::osc::MATCH_BUDGET;
+        let answer = crate::osc::resolve(&MirrorShow(&m), &parsed, &[keys], &mut budget);
+        let values = |r: &crate::osc::Reply| {
+            let data = r.data.as_ref().and_then(Value::as_object);
+            data.map_or(0, serde_json::Map::len)
+        };
+        let each = values(&answer.replies[0]);
+        let total: usize = answer.replies.iter().map(values).sum();
+        assert!(answer.capped && each > 20);
+        assert!(total <= crate::osc::MAX_VALUES + each, "{total}");
     }
 
     #[test]

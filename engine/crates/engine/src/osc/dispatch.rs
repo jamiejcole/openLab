@@ -5,14 +5,16 @@
 //! [`parse_address`] looks at the address text only; [`resolve`] looks cues up and builds the
 //! inputs and replies.
 
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, TransportAction};
 use openlab_core::{
-    Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_FADE_VALUE,
-    MAX_PLAYBACK_RATE, MAX_SEND_RATE, MAX_TIME, MIN_PLAYBACK_RATE, MIN_SEND_RATE, NumberAssignment,
-    OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight, OscRights, PatchId, TargetType,
-    WorkspaceId,
+    Command, ContinueMode, CueColor, CueId, CueListId, CueProperty, FillStyle, MAX_CROP,
+    MAX_CUE_LAYER, MAX_DB, MAX_FADE_VALUE, MAX_PLAYBACK_RATE, MAX_SCALE, MAX_SEND_RATE,
+    MAX_TEXT_CUE_BYTES, MAX_TIME, MAX_TRANSLATION, MIN_PLAYBACK_RATE, MIN_SEND_RATE, MediaRef,
+    NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight, OscRights,
+    PatchId, SILENCE_DB, TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -28,6 +30,9 @@ pub const MAX_ADDRESS_PARTS: usize = 8;
 /// Most cues one message may act on or answer for through a pattern (`/cue/*/...`) or
 /// `/cue/active/...`. The rest are left out and counted.
 pub const MAX_MATCHES: usize = 1024;
+/// Most values one `valuesForKeys` asks for, over all the cues its pattern reaches: a read of
+/// everything of everything must not hold up a GO behind it.
+pub const MAX_VALUES: usize = 16 * 1024;
 
 /// What the dispatcher needs to know about the open show. The runtime implements it over the
 /// OSC task's copy of the workspace; tests use a stand-in. The methods with a default are
@@ -57,6 +62,27 @@ pub trait OscShow {
     fn cue_exists(&self, id: CueId) -> bool;
     /// The value `/cue/{n}/{field}` reports; `None` when the cue has no such field.
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value>;
+    /// [`Self::cue_property`] of each of `fields` the cue has, by the name beside it. `None`: no such cue.
+    fn cue_properties(
+        &self,
+        id: CueId,
+        fields: &[(String, CueField)],
+    ) -> Option<Map<String, Value>> {
+        let value = |(name, field): &(String, CueField)| {
+            self.cue_property(id, *field).map(|v| (name.clone(), v))
+        };
+        Some(fields.iter().filter_map(value).collect())
+    }
+    /// What setting `field` of `id` to `to` comes to where that hangs on what the cue has now: one level
+    /// of its levels ([`CueField::Level`]), or its loop turned off ([`CueField::InfiniteLoop`]). `None`:
+    /// the cue does not take it.
+    fn worked_out(&self, _id: CueId, _field: CueField, _to: Setting) -> Option<CueProperty> {
+        None
+    }
+    /// Whether the show has a folder, which a file named without its own is looked for in.
+    fn has_folder(&self) -> bool {
+        true
+    }
     /// What writing `text` as the cue target of `id` sets ([`CueField::CueTargetNumber`] or
     /// [`CueField::CueTargetId`]): a cue, list or cart, or `Some(None)` for none. `None`: refused, as
     /// the cue takes no target, or not that one, or nothing is called so.
@@ -147,6 +173,13 @@ pub trait OscShow {
     }
 }
 
+/// What a value that hangs on the rest of the cue is set to ([`OscShow::worked_out`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Setting {
+    Db(f64),
+    On(bool),
+}
+
 /// One open workspace as the dispatcher sees it: the engine's doc and its show. A call gets every
 /// open doc, in open order (an un-prefixed message goes to each).
 #[derive(Clone, Copy)]
@@ -189,7 +222,8 @@ pub enum Target {
     Cue(CueId),
 }
 
-/// The cue properties OSC reads and writes. The `Is...` ones and `UniqueId` are read-only.
+/// The cue properties OSC reads and writes. The `Is...` ones and `UniqueId` are read-only, as are the rest that
+/// [`set_field`] takes nothing for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CueField {
     Name,
@@ -254,6 +288,69 @@ pub enum CueField {
     /// A cart's rows and columns; read-only, and answered only by a cart (pp. 478-481).
     CartRows,
     CartColumns,
+    /// What the cue is, and its name with nothing typed, as shown, and as the cue list shows it (QLab 5
+    /// manual pp. 463, 469, 477). Read-only.
+    Type,
+    DefaultName,
+    DisplayName,
+    ListName,
+    ColorName,
+    LiveColorName,
+    /// 0 none, 1 auto-continue, 2 auto-follow (p. 461).
+    ContinueMode,
+    CurrentDuration,
+    /// Seconds since each part began, and that as a share of its whole length, 0 to 1; 0 while the part does
+    /// not run.
+    PreWaitElapsed,
+    PercentPreWaitElapsed,
+    ActionElapsed,
+    PercentActionElapsed,
+    PostWaitElapsed,
+    PercentPostWaitElapsed,
+    /// Its action itself runs, not a wait.
+    IsActionRunning,
+    /// An Override Controls switch holds back what it sends.
+    IsOverridden,
+    IsTailingOut,
+    IsNextInPlaylist,
+    IsChildFlagged,
+    HasFileTargets,
+    HasCueTargets,
+    AllowsEditingDuration,
+    FileTarget,
+    /// The cues of a group, list or cart: whole or by their ids alone, with what is inside them or not
+    /// (pp. 458-460).
+    Children,
+    ChildrenShallow,
+    ChildIds,
+    ChildIdsShallow,
+    /// Several values at once, by a JSON list of words (pp. 477-478). Always a read.
+    ValuesForKeys,
+    /// The same by a JSON object: each word with the arguments its value is read with.
+    ValuesForKeysWithArguments,
+    /// The part of its file an Audio or Video cue plays, in seconds, and how often: the cue's own loop, which
+    /// one with slices has none of (pp. 502-512).
+    StartTime,
+    EndTime,
+    PlayCount,
+    InfiniteLoop,
+    /// A Text cue's text (p. 538).
+    Text,
+    /// Where a Video or Text cue's picture sits on its stage and how large: x and y, or one of them
+    /// (pp. 528-533).
+    Translation,
+    TranslationX,
+    TranslationY,
+    Scale,
+    ScaleX,
+    ScaleY,
+    /// One level in dB by input and output, 0 the main row or column (p. 504); `None`: named by the
+    /// message's arguments.
+    Level(Option<(u8, u8)>),
+    Levels,
+    /// The level of an output, 0 the main one (p. 514): the row of input 0.
+    SliderLevel(Option<u8>),
+    SliderLevels,
 }
 
 /// A switch of the Override Controls window, as OSC names it. Its bit in the engine's state word
@@ -354,7 +451,7 @@ impl Here {
             Address::Cue {
                 cue: CueRef::Selected | CueRef::Playhead,
                 verb,
-            } => !matches!(verb, Verb::Field(_)) || !args.is_empty(),
+            } => !verb.reads(args),
             Address::Playhead(target) | Address::Select(target) => {
                 matches!(target, PlayheadTarget::Next | PlayheadTarget::Previous)
             }
@@ -492,8 +589,8 @@ pub enum Verb {
 
 impl Verb {
     /// The address part for the verb.
-    pub fn name(self) -> &'static str {
-        match self {
+    pub fn name(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Self::Start => "start",
             Self::Stop => "stop",
             Self::HardStop => "hardStop",
@@ -505,8 +602,8 @@ impl Verb {
             Self::Preview => "preview",
             Self::AuditionGo => "auditionGo",
             Self::AuditionPreview => "auditionPreview",
-            Self::Field(field) => field.name(),
-        }
+            Self::Field(field) => return field.path(),
+        })
     }
 }
 
@@ -553,7 +650,107 @@ impl CueField {
             Self::CartPosition => "cartPosition",
             Self::CartRows => "cartRows",
             Self::CartColumns => "cartColumns",
+            Self::Type => "type",
+            Self::DisplayName => "displayName",
+            Self::DefaultName => "defaultName",
+            Self::ListName => "listName",
+            Self::ColorName => "colorName",
+            Self::LiveColorName => "colorName/live",
+            Self::ContinueMode => "continueMode",
+            Self::CurrentDuration => "currentDuration",
+            Self::PreWaitElapsed => "preWaitElapsed",
+            Self::PercentPreWaitElapsed => "percentPreWaitElapsed",
+            Self::PostWaitElapsed => "postWaitElapsed",
+            Self::PercentPostWaitElapsed => "percentPostWaitElapsed",
+            Self::ActionElapsed => "actionElapsed",
+            Self::PercentActionElapsed => "percentActionElapsed",
+            Self::IsActionRunning => "isActionRunning",
+            Self::IsOverridden => "isOverridden",
+            Self::IsTailingOut => "isTailingOut",
+            Self::IsNextInPlaylist => "isNextInPlaylist",
+            Self::IsChildFlagged => "isChildFlagged",
+            Self::HasFileTargets => "hasFileTargets",
+            Self::HasCueTargets => "hasCueTargets",
+            Self::AllowsEditingDuration => "allowsEditingDuration",
+            Self::FileTarget => "fileTarget",
+            Self::Children => "children",
+            Self::ChildrenShallow => "children/shallow",
+            Self::ChildIds => "children/uniqueIDs",
+            Self::ChildIdsShallow => "children/uniqueIDs/shallow",
+            Self::ValuesForKeys => "valuesForKeys",
+            Self::ValuesForKeysWithArguments => "valuesForKeysWithArguments",
+            Self::Level(_) => "level",
+            Self::SliderLevel(_) => "sliderLevel",
+            Self::StartTime => "startTime",
+            Self::EndTime => "endTime",
+            Self::PlayCount => "playCount",
+            Self::InfiniteLoop => "infiniteLoop",
+            Self::Text => "text",
+            Self::Translation => "translation",
+            Self::TranslationX => "translation/x",
+            Self::TranslationY => "translation/y",
+            Self::Scale => "scale",
+            Self::ScaleX => "scale/x",
+            Self::ScaleY => "scale/y",
+            Self::Levels => "levels",
+            Self::SliderLevels => "sliderLevels",
         }
+    }
+
+    /// Its address part whole, with the row and column of the level it names.
+    pub fn path(self) -> Cow<'static, str> {
+        match self {
+            Self::Level(Some((input, output))) => format!("level/{input}/{output}").into(),
+            Self::SliderLevel(Some(output)) => format!("sliderLevel/{output}").into(),
+            field => field.name().into(),
+        }
+    }
+
+    /// How many arguments only say what is read.
+    fn selectors(self) -> usize {
+        match self {
+            Self::Level(None) => 2,
+            Self::SliderLevel(None) => 1,
+            _ => 0,
+        }
+    }
+
+    /// Whether it answers for the words of a list.
+    fn is_values(self) -> bool {
+        matches!(self, Self::ValuesForKeys | Self::ValuesForKeysWithArguments)
+    }
+
+    /// The field and what is left of `args` once those that only name a level are taken into it. `None`:
+    /// they name none.
+    fn select(self, args: &[OscType]) -> Option<(Self, &[OscType])> {
+        Some(match (self, args) {
+            (Self::Level(None), [input, output, rest @ ..]) => {
+                let place = (index_arg(input)?, index_arg(output)?);
+                (Self::Level(Some(place)), rest)
+            }
+            (Self::SliderLevel(None), [output, rest @ ..]) => {
+                (Self::SliderLevel(Some(index_arg(output)?)), rest)
+            }
+            (Self::Level(None) | Self::SliderLevel(None), _) => return None,
+            _ => (self, args),
+        })
+    }
+
+    /// Whether a message about it with `args` asks for its value, by how many there are.
+    fn is_read(self, args: &[OscType]) -> bool {
+        args.len() <= self.selectors() || self.is_values()
+    }
+}
+
+impl Verb {
+    /// Whether it changes a property of its cue.
+    pub fn writes(self, args: &[OscType]) -> bool {
+        matches!(self, Self::Field(field) if !field.is_read(args))
+    }
+
+    /// Whether it asks for one.
+    fn reads(self, args: &[OscType]) -> bool {
+        matches!(self, Self::Field(field) if field.is_read(args))
     }
 }
 
@@ -670,7 +867,9 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
     if rest.iter().any(|p| has_pattern_chars(p)) {
         // Only the cue-number part of `/cue/{number}/{verb}` is a pattern.
         return match rest {
-            ["cue", number, verb] if has_pattern_chars(number) && !has_pattern_chars(verb) => {
+            ["cue", number, verb @ ..]
+                if has_pattern_chars(number) && !verb.iter().any(|p| has_pattern_chars(p)) =>
+            {
                 match verb_of(verb) {
                     Some(verb) => Address::Cue {
                         cue: CueRef::Pattern((*number).to_owned()),
@@ -685,6 +884,7 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
     // A longer address is one of the shapes `SHAPES` names, or nothing.
     if let [head, ..] = rest
         && rest.len() > 1
+        && !matches!(rest, ["cue" | "cue_id", _, _, ..])
         && !SHAPES.contains(&(*head, rest.len()))
     {
         return other();
@@ -716,7 +916,7 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
         ] => Address::Unsupported(NO_EVENTS),
         ["playhead", target] => Address::Playhead(target_of(target)),
         ["select", target] => Address::Select(target_of(target)),
-        ["cue", number, verb] => match verb_of(verb) {
+        ["cue", number, verb @ ..] => match verb_of(verb) {
             Some(verb) => Address::Cue {
                 cue: match *number {
                     "selected" => CueRef::Selected,
@@ -728,7 +928,7 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
             },
             None => other(),
         },
-        ["cue_id", id, verb] => match (verb_of(verb), cue_uuid(id)) {
+        ["cue_id", id, verb @ ..] => match (verb_of(verb), cue_uuid(id)) {
             (Some(verb), Some(uuid)) => Address::Cue {
                 cue: CueRef::Id(CueId(uuid)),
                 verb,
@@ -805,7 +1005,7 @@ pub const WORDS: &[(&str, Address)] = &[
 
 /// The addresses of more than one part, by first part and part count: `/playhead/{target}`,
 /// `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`. `parse_rest` answers no
-/// other, so a new shape is added here, where the reference test sees it.
+/// other but a verb of several words, so a new shape is added here, where the reference test sees it.
 pub const SHAPES: &[(&str, usize)] = OSC_DICTIONARY_SHAPES;
 
 /// Every verb after `/cue/{number}/` (and `/cue_id/{id}/`, `/cue/selected/` ...), by its name.
@@ -861,6 +1061,50 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::CartPosition),
     Verb::Field(CueField::CartRows),
     Verb::Field(CueField::CartColumns),
+    Verb::Field(CueField::Type),
+    Verb::Field(CueField::DisplayName),
+    Verb::Field(CueField::DefaultName),
+    Verb::Field(CueField::ListName),
+    Verb::Field(CueField::ColorName),
+    Verb::Field(CueField::LiveColorName),
+    Verb::Field(CueField::ContinueMode),
+    Verb::Field(CueField::CurrentDuration),
+    Verb::Field(CueField::PreWaitElapsed),
+    Verb::Field(CueField::PercentPreWaitElapsed),
+    Verb::Field(CueField::PostWaitElapsed),
+    Verb::Field(CueField::PercentPostWaitElapsed),
+    Verb::Field(CueField::ActionElapsed),
+    Verb::Field(CueField::PercentActionElapsed),
+    Verb::Field(CueField::IsActionRunning),
+    Verb::Field(CueField::IsOverridden),
+    Verb::Field(CueField::IsTailingOut),
+    Verb::Field(CueField::IsNextInPlaylist),
+    Verb::Field(CueField::IsChildFlagged),
+    Verb::Field(CueField::HasFileTargets),
+    Verb::Field(CueField::HasCueTargets),
+    Verb::Field(CueField::AllowsEditingDuration),
+    Verb::Field(CueField::FileTarget),
+    Verb::Field(CueField::Children),
+    Verb::Field(CueField::ChildrenShallow),
+    Verb::Field(CueField::ChildIds),
+    Verb::Field(CueField::ChildIdsShallow),
+    Verb::Field(CueField::ValuesForKeys),
+    Verb::Field(CueField::ValuesForKeysWithArguments),
+    Verb::Field(CueField::Level(None)),
+    Verb::Field(CueField::SliderLevel(None)),
+    Verb::Field(CueField::StartTime),
+    Verb::Field(CueField::EndTime),
+    Verb::Field(CueField::PlayCount),
+    Verb::Field(CueField::InfiniteLoop),
+    Verb::Field(CueField::Text),
+    Verb::Field(CueField::Translation),
+    Verb::Field(CueField::TranslationX),
+    Verb::Field(CueField::TranslationY),
+    Verb::Field(CueField::Scale),
+    Verb::Field(CueField::ScaleX),
+    Verb::Field(CueField::ScaleY),
+    Verb::Field(CueField::Levels),
+    Verb::Field(CueField::SliderLevels),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -872,8 +1116,25 @@ fn is_application(address: &Address) -> bool {
     )
 }
 
-fn verb_of(part: &str) -> Option<Verb> {
-    CUE_VERBS.iter().copied().find(|verb| verb.name() == part)
+/// The verb of the address parts after the cue; `None` for none by that name.
+fn verb_of(parts: &[&str]) -> Option<Verb> {
+    let digits = |part: &str| {
+        (part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse::<u8>().ok())
+            .flatten()
+    };
+    match parts {
+        ["level", input, output] => {
+            let place = (digits(input)?, digits(output)?);
+            return Some(Verb::Field(CueField::Level(Some(place))));
+        }
+        ["sliderLevel", output] => {
+            return Some(Verb::Field(CueField::SliderLevel(Some(digits(output)?))));
+        }
+        _ => {}
+    }
+    let named = |verb: &Verb| verb.name().split('/').eq(parts.iter().copied());
+    CUE_VERBS.iter().copied().find(named)
 }
 
 /// The right a message needs, judged on its address and argument count alone so that nothing
@@ -923,7 +1184,7 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         | Address::Pattern(_) => OscRight::Control,
         Address::Cue { verb, .. } => match verb {
             // A property without an argument is a read.
-            Verb::Field(_) if args.is_empty() => OscRight::View,
+            _ if verb.reads(args) => OscRight::View,
             Verb::Field(CueField::Notes) => OscRight::View,
             Verb::Field(_) => OscRight::Edit,
             _ => OscRight::Control,
@@ -1080,16 +1341,122 @@ pub fn app_reply(docs: &[DocShow<'_>], info: &ServerInfo, address: &Address) -> 
     Some(reply.scoped(Scope::App))
 }
 
+/// The longest list of words `valuesForKeys` takes: room for every word of the dictionary.
+pub const MAX_KEYS_BYTES: usize = 8 * 1024;
+
+/// Whether what a read was asked with is short enough to keep while it waits.
+fn is_short(args: &[OscType]) -> bool {
+    args.len() <= 2
+        && args.iter().all(|arg| match arg {
+            OscType::String(text) => text.len() <= MAX_KEYS_BYTES,
+            arg => number_arg(arg).is_some(),
+        })
+}
+
+/// What a `valuesForKeys` asks every cue it reaches for.
+#[derive(Default)]
+struct Keys {
+    /// The words a cue may answer to, each once and as it is written; the others are left out, as
+    /// QLab does. `None`: the argument is not the JSON it takes.
+    fields: Option<Vec<(String, CueField)>>,
+    /// All the words sent, those left out too: what one cue counts for against [`MAX_VALUES`].
+    asked: usize,
+}
+
+/// The words `verb` asks for, none for one that takes no list of words. Read once for a message, not
+/// for each cue it reaches: a View peer's long list for 1024 cues held up a GO behind it for seconds.
+fn keys_arg(verb: Verb, args: &[OscType]) -> Keys {
+    let Verb::Field(field) = verb else {
+        return Keys::default();
+    };
+    if !field.is_values() {
+        return Keys::default();
+    }
+    let Some(keys) = keys_sent(field, args) else {
+        return Keys::default();
+    };
+    let asked = keys.len();
+    Keys {
+        fields: Some(fields_of(keys)),
+        asked,
+    }
+}
+
+/// Each word sent with its own arguments. `None`: not the JSON it takes.
+fn keys_sent(field: CueField, args: &[OscType]) -> Option<Vec<(String, Vec<Value>)>> {
+    let [OscType::String(text)] = args else {
+        return None;
+    };
+    if !is_short(args) {
+        return None;
+    }
+    Some(if field == CueField::ValuesForKeys {
+        let keys: Vec<String> = serde_json::from_str(text).ok()?;
+        keys.into_iter().map(|key| (key, Vec::new())).collect()
+    } else {
+        let keys: std::collections::BTreeMap<String, Vec<Value>> =
+            serde_json::from_str(text).ok()?;
+        keys.into_iter().collect()
+    })
+}
+
+fn fields_of(keys: Vec<(String, Vec<Value>)>) -> Vec<(String, CueField)> {
+    let mut fields: Vec<(String, CueField)> = Vec::new();
+    for (key, args) in keys {
+        let parts: Vec<&str> = key.split('/').collect();
+        let Some(Verb::Field(field)) = verb_of(&parts) else {
+            continue;
+        };
+        let args: Vec<OscType> = (args.iter())
+            .map(|arg| arg.as_f64().map_or(OscType::Nil, OscType::Double))
+            .collect();
+        if let Some((field, [])) = field.select(&args)
+            && !field.is_values()
+            && !fields.iter().any(|(_, known)| *known == field)
+        {
+            fields.push((key, field));
+        }
+    }
+    fields
+}
+
+/// About how long `value` is as text.
+fn text_len(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 8,
+        Value::String(text) => text.len() + 3,
+        Value::Array(items) => 2 + items.iter().map(text_len).sum::<usize>(),
+        Value::Object(map) => {
+            2 + (map.iter())
+                .map(|(key, value)| key.len() + 4 + text_len(value))
+                .sum::<usize>()
+        }
+    }
+}
+
 /// Whether answering means reading the whole show or writing out many cues: the queries that
 /// give cue objects, and reading a property of every cue a pattern matches or that is running.
 /// Such a message only asks: it changes nothing, whatever its arguments.
 pub fn is_heavy_query(address: &Address, args: &[OscType]) -> bool {
     match address {
         Address::Query(query) => !matches!(query, Query::PlayheadId { .. }),
-        Address::Cue {
-            cue: CueRef::Pattern(_) | CueRef::Active,
-            verb: Verb::Field(_),
-        } => args.is_empty(),
+        Address::Cue { cue, verb } => {
+            // One group can hold the whole show.
+            let one_is_heavy = matches!(
+                verb,
+                Verb::Field(
+                    CueField::Children
+                        | CueField::ChildrenShallow
+                        | CueField::ChildIds
+                        | CueField::ChildIdsShallow
+                        | CueField::ValuesForKeys
+                        | CueField::ValuesForKeysWithArguments
+                )
+            );
+            let many = matches!(cue, CueRef::Pattern(_) | CueRef::Active);
+            // What it holds while it waits is bounded: one too long is refused at once.
+            (many || one_is_heavy) && verb.reads(args) && is_short(args)
+        }
         _ => false,
     }
 }
@@ -1475,18 +1842,25 @@ fn cue_message(
     }
     // Replies about a cue found by pattern or as "the playhead" name that cue, as QLab's do.
     let rewrite = !matches!(cue, CueRef::Number(_) | CueRef::Id(_));
+    let (mut written, mut values) = (0, 0);
+    let keys = keys_arg(verb, args);
     for target in targets {
+        // Past what one call sends, a further answer would be built only to be thrown away.
+        if written > super::MAX_REPLY_BYTES_PER_CALL || values > MAX_VALUES {
+            out.capped = true;
+            break;
+        }
         let before = out.replies.len();
         let sent = out.inputs.len();
         match target {
-            Target::Cue(id) => cue_verb(show, id, verb, args, &mut out),
+            Target::Cue(id) => cue_verb(show, id, verb, args, &keys, &mut out),
             Target::List(list) => {
                 // Named by its id or number, a list also starts and answers for its own settings,
                 // and is told when it has nothing to say; one a pattern reached is skipped, so
                 // `/cue/*/start` does not start lists.
                 let named = matches!(cue, CueRef::Id(_) | CueRef::Number(_));
                 if named {
-                    named_list_verb(show, list, verb, args, &mut out);
+                    named_list_verb(show, list, verb, args, &keys, &mut out);
                 }
                 let quiet =
                     |out: &Resolved| out.replies.len() == before && out.inputs.len() == sent;
@@ -1505,6 +1879,11 @@ fn cue_message(
                     reply.path = Some(path.clone());
                 }
             }
+        }
+        // A word nobody answers to has been looked up all the same.
+        values += keys.asked;
+        for data in (out.replies.iter().skip(before)).filter_map(|reply| reply.data.as_ref()) {
+            written += text_len(data);
         }
     }
     out
@@ -1603,6 +1982,7 @@ fn named_list_verb(
     list: CueListId,
     verb: Verb,
     args: &[OscType],
+    keys: &Keys,
     out: &mut Resolved,
 ) {
     match (verb, args) {
@@ -1611,12 +1991,37 @@ fn named_list_verb(
             out.inputs.push(OscInput::Transport(action));
         }
         (Verb::AuditionGo, []) => out.inputs.extend(audition_list(show, list).inputs),
+        (Verb::Field(field), _) if field.is_values() => {
+            let Some(fields) = &keys.fields else {
+                return out.replies.push(Reply::error());
+            };
+            let value = |(name, field): &(String, CueField)| {
+                let mut answer = Resolved::default();
+                let read = Verb::Field(*field);
+                named_list_verb(show, list, read, &[], &Keys::default(), &mut answer);
+                if answer.replies.is_empty() {
+                    list_verb(show, list, read, &[], &mut answer);
+                }
+                let value = answer.replies.pop()?.data?;
+                Some((name.clone(), value))
+            };
+            let values: Map<String, Value> = fields.iter().filter_map(value).collect();
+            out.replies.push(Reply::ok(Value::Object(values)));
+        }
         (Verb::Field(field), []) => {
             if let Some(value) = show.list_property(list, field) {
                 out.replies.push(Reply::ok(value));
             }
         }
-        (Verb::Field(field @ (CueField::Notes | CueField::Armed | CueField::Flagged)), _) => {
+        (
+            Verb::Field(
+                field @ (CueField::Notes
+                | CueField::Armed
+                | CueField::Flagged
+                | CueField::ColorName),
+            ),
+            _,
+        ) => {
             // Read as a cue's; only what the value is set on differs.
             if let Some(Command::SetCueProperty { property, .. }) =
                 set_field(CueId(list.0), field, args)
@@ -1629,7 +2034,14 @@ fn named_list_verb(
     }
 }
 
-fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &mut Resolved) {
+fn cue_verb(
+    show: &dyn OscShow,
+    cue: CueId,
+    verb: Verb,
+    args: &[OscType],
+    keys: &Keys,
+    out: &mut Resolved,
+) {
     let transport = |out: &mut Resolved, action| {
         out.inputs.push(OscInput::Transport(action));
     };
@@ -1708,7 +2120,16 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
             },
             _ => bad(out),
         },
+        Verb::Field(field) if field.is_values() => {
+            match (keys.fields.as_ref()).and_then(|keys| show.cue_properties(cue, keys)) {
+                Some(values) => out.replies.push(Reply::ok(Value::Object(values))),
+                None => bad(out),
+            }
+        }
         Verb::Field(field) => {
+            let Some((field, args)) = field.select(args) else {
+                return bad(out);
+            };
             if args.is_empty() {
                 match show.cue_property(cue, field) {
                     Some(value) => out.replies.push(Reply::ok(value)),
@@ -1716,9 +2137,18 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
                 }
                 return;
             }
+            if let CueField::Level(_) | CueField::SliderLevel(_) | CueField::InfiniteLoop = field {
+                return match set_worked_out(show, cue, field, args) {
+                    Some(input) => out.inputs.push(input),
+                    None => bad(out),
+                };
+            }
             let command = match field {
                 CueField::CueTargetNumber | CueField::CueTargetId => {
                     set_target(show, cue, field, args)
+                }
+                CueField::FileTarget => {
+                    set_file(show, cue, args).filter(|_| show.writable(cue, field))
                 }
                 _ => set_field(cue, field, args).filter(|_| show.writable(cue, field)),
             };
@@ -1729,6 +2159,65 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
             }
         }
     }
+}
+
+/// A write of what hangs on the rest of the cue. On the OSC side, whose copy may be behind, it goes on as it was
+/// asked, so that two sent back to back each find what the one before it left.
+fn set_worked_out(
+    show: &dyn OscShow,
+    cue: CueId,
+    field: CueField,
+    args: &[OscType],
+) -> Option<OscInput> {
+    let [arg] = args else { return None };
+    let to = match field {
+        CueField::InfiniteLoop => Setting::On(flag_arg(arg)?),
+        _ => Setting::Db(level_arg(arg)?),
+    };
+    let property = show.worked_out(cue, field, to)?;
+    if show.knows_place() {
+        let command = Command::SetCueProperty { id: cue, property };
+        return Some(OscInput::Command(Box::new(command)));
+    }
+    let address = Address::Cue {
+        cue: CueRef::Id(cue),
+        verb: Verb::Field(field),
+    };
+    let args = args.to_vec();
+    Some(OscInput::Here(Box::new(Here { address, args })))
+}
+
+/// The longest path of a file taken.
+const MAX_FILE_PATH_BYTES: usize = 4096;
+
+/// A file for the cue: a whole path, one in the home folder of this computer (`~/`), or one from the show's
+/// folder; empty or `none` for no file. Never one on another computer by its network name: asking for it
+/// would show that computer who is signed in here.
+fn set_file(show: &dyn OscShow, cue: CueId, args: &[OscType]) -> Option<Command> {
+    let [arg] = args else { return None };
+    let path = string_arg(arg)?;
+    let command = |value| Command::SetCueProperty {
+        id: cue,
+        property: CueProperty::Media { value },
+    };
+    if path.is_empty() || path == "none" {
+        return Some(command(None));
+    }
+    if path.len() > MAX_FILE_PATH_BYTES || path.chars().any(char::is_control) {
+        return None;
+    }
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => format!("{}/{rest}", dirs::home_dir()?.to_string_lossy()),
+        None => path,
+    };
+    let portable = openlab_core::to_portable(&path, openlab_core::PathStyle::host());
+    if portable.starts_with("//") || path.starts_with(r"\\") {
+        return None;
+    }
+    if !openlab_core::is_absolute(&portable) && !show.has_folder() {
+        return None;
+    }
+    Some(command(Some(MediaRef::new(portable))))
 }
 
 /// A cue target typed as a number (text, or a number as a cue number is) or as an id.
@@ -1752,10 +2241,32 @@ fn set_target(
 }
 
 fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
-    let [arg] = args else { return None };
     let set = |property| Command::SetCueProperty { id: cue, property };
+    // The parts of a position or size given; the engine leaves the other as it is, as with a crop's edges.
+    let pair = |key: &str, parts: &[(&str, &OscType)], most: f64| -> Option<Command> {
+        let mut value = Map::new();
+        for (part, arg) in parts {
+            let number = number_arg(arg).filter(|v| v.abs() <= most)?;
+            value.insert((*part).to_owned(), json!(number));
+        }
+        let mut fields = Map::new();
+        fields.insert(key.to_owned(), Value::Object(value));
+        Some(set(CueProperty::KindFields { value: fields }))
+    };
+    match (field, args) {
+        (CueField::Translation, [x, y]) => {
+            return pair("translation", &[("x", x), ("y", y)], MAX_TRANSLATION);
+        }
+        (CueField::Scale, [x, y]) => return pair("scale", &[("x", x), ("y", y)], MAX_SCALE),
+        (CueField::TranslationX, [x]) => return pair("translation", &[("x", x)], MAX_TRANSLATION),
+        (CueField::TranslationY, [y]) => return pair("translation", &[("y", y)], MAX_TRANSLATION),
+        (CueField::ScaleX, [x]) => return pair("scale", &[("x", x)], MAX_SCALE),
+        (CueField::ScaleY, [y]) => return pair("scale", &[("y", y)], MAX_SCALE),
+        _ => {}
+    }
+    let [arg] = args else { return None };
     // One field of a Video cue's kind; the engine refuses a value out of range too, but
-    // without a word to the peer, so the range is answered here.
+    // later: the range is answered here, at once.
     let kind_field = |key: &str, value: Value| {
         let mut fields = Map::new();
         fields.insert(key.to_owned(), value);
@@ -1788,7 +2299,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
                 }],
             }
         }
-        // Out of range is answered here: the engine would refuse it without a word to the peer.
+        // Out of range is answered here: the engine would refuse it later.
         CueField::PreWait => set(CueProperty::PreWait {
             value: time_arg(arg)?,
         }),
@@ -1882,8 +2393,43 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
             ),
         ),
         CueField::PreservePitch => kind_field("preserve_pitch", json!(flag_arg(arg)?)),
-        // Looked up in the show: `set_target`.
-        CueField::CueTargetNumber | CueField::CueTargetId => return None,
+        CueField::ColorName => set(CueProperty::Color {
+            value: CueColor::from_shared_name(&string_arg(arg)?)?,
+        }),
+        CueField::ContinueMode => set(CueProperty::ContinueMode {
+            value: match number_arg(arg)? {
+                0.0 => ContinueMode::DoNotContinue,
+                1.0 => ContinueMode::AutoContinue,
+                2.0 => ContinueMode::AutoFollow,
+                _ => return None,
+            },
+        }),
+        CueField::StartTime => kind_field("start_time", json!(time_arg(arg)?)),
+        CueField::EndTime => kind_field("end_time", json!(time_arg(arg)?)),
+        CueField::PlayCount => kind_field(
+            "last_slice_play_count",
+            json!(number_arg(arg).filter(|v| {
+                v.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(v)
+            })? as u32),
+        ),
+        CueField::Text => {
+            let text = string_arg(arg).filter(|text| text.len() <= MAX_TEXT_CUE_BYTES)?;
+            kind_field("text", json!(text))
+        }
+        // Looked up in the show: `set_target`, `set_file`, `set_worked_out`.
+        CueField::CueTargetNumber
+        | CueField::CueTargetId
+        | CueField::FileTarget
+        | CueField::InfiniteLoop
+        | CueField::Level(_)
+        | CueField::SliderLevel(_)
+        // Not one argument: above.
+        | CueField::Translation
+        | CueField::TranslationX
+        | CueField::TranslationY
+        | CueField::Scale
+        | CueField::ScaleX
+        | CueField::ScaleY => return None,
         // Read-only.
         CueField::UniqueId
         | CueField::IsLoaded
@@ -1894,7 +2440,35 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         | CueField::IsChildAuditioning
         | CueField::CartPosition
         | CueField::CartRows
-        | CueField::CartColumns => return None,
+        | CueField::CartColumns
+        | CueField::Type
+        | CueField::DisplayName
+        | CueField::DefaultName
+        | CueField::ListName
+        | CueField::LiveColorName
+        | CueField::CurrentDuration
+        | CueField::PreWaitElapsed
+        | CueField::PercentPreWaitElapsed
+        | CueField::PostWaitElapsed
+        | CueField::PercentPostWaitElapsed
+        | CueField::ActionElapsed
+        | CueField::PercentActionElapsed
+        | CueField::IsActionRunning
+        | CueField::IsOverridden
+        | CueField::IsTailingOut
+        | CueField::IsNextInPlaylist
+        | CueField::IsChildFlagged
+        | CueField::HasFileTargets
+        | CueField::HasCueTargets
+        | CueField::AllowsEditingDuration
+        | CueField::Children
+        | CueField::ChildrenShallow
+        | CueField::ChildIds
+        | CueField::ChildIdsShallow
+        | CueField::ValuesForKeys
+        | CueField::ValuesForKeysWithArguments
+        | CueField::Levels
+        | CueField::SliderLevels => return None,
     })
 }
 
@@ -1937,6 +2511,23 @@ fn fade_value_arg(arg: &OscType) -> Option<f64> {
 /// A time in seconds a cue can hold: 0 to a day.
 fn time_arg(arg: &OscType) -> Option<f64> {
     number_arg(arg).filter(|v| (0.0..=MAX_TIME).contains(v))
+}
+
+/// The number of a row or column of the levels.
+fn index_arg(arg: &OscType) -> Option<u8> {
+    let whole = |v: &f64| v.fract() == 0.0 && (0.0..=f64::from(u8::MAX)).contains(v);
+    number_arg(arg).filter(whole).map(|v| v as u8)
+}
+
+/// A level in dB; `-inf` in any case is silence, as is all below the lowest there is. The workspace's own limits
+/// are the engine's to keep.
+fn level_arg(arg: &OscType) -> Option<f64> {
+    if let OscType::String(text) = arg {
+        return text.eq_ignore_ascii_case("-inf").then_some(SILENCE_DB);
+    }
+    number_arg(arg)
+        .filter(|db| *db <= MAX_DB)
+        .map(|db| db.max(SILENCE_DB))
 }
 
 /// 0/1 as an integer, or an OSC boolean.

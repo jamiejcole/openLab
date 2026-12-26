@@ -246,6 +246,8 @@ fn encode(message: &ServerMessage) -> Option<Arc<str>> {
 /// open, in open order).
 pub struct Tap {
     pub tx: mpsc::Sender<Outgoing>,
+    /// How far the cues are: only the latest counts, so it takes no room in the queue and wakes nobody.
+    pub progress: Arc<super::osc_mirror::LatestProgress>,
     /// Set when a message did not fit: the copies are behind and must be rebuilt.
     pub lagged: Arc<AtomicBool>,
     /// Wakes the consumer so it notices `lagged` while idle.
@@ -259,6 +261,9 @@ impl Tap {
     }
 
     fn offer(&self, out: &Outgoing) {
+        if let Some(doc) = out.doc {
+            self.progress.note(doc, &out.message);
+        }
         let wanted = match (out.doc, &out.message) {
             (None, ServerMessage::Workspaces { .. }) => true,
             (
@@ -663,6 +668,7 @@ mod tap_tests {
         let (tx, rx) = mpsc::channel(capacity);
         (
             Tap {
+                progress: Arc::default(),
                 tx,
                 lagged: Arc::new(AtomicBool::new(false)),
                 wake: Arc::new(Notify::new()),
