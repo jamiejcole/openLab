@@ -4239,3 +4239,48 @@ fn lock_17_go_after_the_show_computers_engine_was_started_again() {
     let n = (1..=5).find(|n| cue_id(*n) == shown).unwrap();
     pair.until_plays(&[n]);
 }
+
+/// A View only guest goes to a cue's target list with the inspector's button, which changes
+/// nothing of the show, and nothing of what the show computer's operator sees.
+#[test]
+fn a_view_only_guest_shows_a_cues_target_and_changes_nothing() {
+    let mut pair = Pair::joined(false, false);
+    let effects = CueListId(uuid::Uuid::from_u128(0x11));
+    pair.booth.edit(Command::AddCueList {
+        index: 1,
+        id: effects,
+        name: "Effects".into(),
+    });
+    bare_cue(&mut pair, "start");
+    pair.booth.edit(Command::SetCueProperty {
+        id: cue_id(77),
+        property: CueProperty::Target {
+            value: Some(effects.as_target()),
+        },
+    });
+    pair.until("its target", |_, l| {
+        l.store().cue(cue_id(77)).unwrap().kind.cue_target() == Some(effects.as_target())
+    });
+    select(&mut pair.laptop, cue_id(77));
+    let before = pair.booth.store().revision();
+    let (booth_list, main) = (pair.booth.window().list, pair.laptop.window().list);
+    assert_ne!(main, effects);
+    pair.laptop.click_button(strings::SHOW_TARGET);
+    pair.laptop.settle();
+    assert_eq!(pair.laptop.window().list, effects);
+    pair.until("nothing more comes", |b, l| {
+        b.h.state().client.waiting() == 0 && l.h.state().client.waiting() == 0
+    });
+    assert_eq!(pair.laptop.strip(), "");
+    assert_eq!(pair.booth.store().revision(), before);
+    assert_eq!(pair.booth.window().list, booth_list);
+    assert_eq!(
+        pair.laptop
+            .store()
+            .cue(cue_id(77))
+            .unwrap()
+            .kind
+            .cue_target(),
+        Some(effects.as_target())
+    );
+}

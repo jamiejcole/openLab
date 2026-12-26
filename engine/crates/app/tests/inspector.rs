@@ -22,6 +22,8 @@ use openlab_core::{
     PathAxis, Position,
     protocol::{WireCueState, WireProblem},
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const PLAIN: Modifiers = Modifiers::NONE;
 const CONTROL: Modifiers = Modifiers::COMMAND;
@@ -5015,13 +5017,22 @@ fn the_sidebar_scrolls_while_a_list_is_carried_in_the_least_window() {
 
 #[test]
 fn t6_a_devamp_and_a_target_cue_refuse_a_list() {
-    let mut s = with_lists(&["Devamp", "Target"]);
-    for at in [0, 1] {
+    let mut s = with_lists(&["Devamp", "Target", "Audio", "Start"]);
+    for (at, held) in [(0, "3"), (1, "4")] {
         select(&mut s, &[at]);
-        fill(&mut s, "Target", "E");
-        assert!(s.shows(strings::WRONG_TARGET));
-        assert_eq!(target_cell(&s, at), strings::NO_TARGET);
-        assert_eq!(aimed_at(&s, at), None);
+        for shown in [strings::NO_TARGET, held] {
+            if shown == held {
+                fill(&mut s, "Target", held);
+                s.settle();
+                assert!(!s.shows(strings::WRONG_TARGET));
+            }
+            let before = aimed_at(&s, at);
+            assert_eq!(before.is_some(), shown == held);
+            fill(&mut s, "Target", "E");
+            assert!(s.shows(strings::WRONG_TARGET));
+            assert_eq!(target_cell(&s, at), shown);
+            assert_eq!(aimed_at(&s, at), before);
+        }
     }
 }
 
@@ -5106,7 +5117,11 @@ fn t10_the_list_deleted_and_brought_back() {
     let mut s = show.with(main, effects);
     go(&mut s);
     rows_say(&s, &[("Rain", "playing")]);
-    s.edit(Command::RemoveCueList { id: EFFECTS });
+    let at = list_row(&s, "Effects");
+    s.right_click_at(at);
+    s.click(strings::DELETE_LIST);
+    s.click(strings::action(openlab_app::ui::actions::Action::Delete));
+    s.until("the list is gone", |s| s.store().list(EFFECTS).is_none());
     s.advance(0.1);
     assert!(!s.store().is_playing());
     for title in ["Storm", "Fade"] {
@@ -5245,11 +5260,18 @@ fn d8_a_fade_aimed_at_a_list_has_a_group_fades_tabs_and_controls() {
     s.settle();
     assert_eq!(aimed_at(&s, 1), Some(EFFECTS.as_target()));
     assert_eq!((tabs(&s), controls(&mut s)), group);
-    // With only a rate to fade there is nothing on a list for it to do.
+    // With only a rate or an input's level to fade there is nothing on a list for it to do.
     let id = row(&s, 1).id;
-    for (main, broken) in [(Some(-20.0), false), (None, true)] {
-        let levels = serde_json::json!({ "master_db": main, "output_db": [], "crosspoints": [] });
-        let rate = serde_json::json!({ "on": true, "to": 2.0 });
+    let cases = [
+        (Some(-20.0), true, None, false),
+        (None, true, None, true),
+        (None, false, Some(-20.0), true),
+    ];
+    for (main, on, input, broken) in cases {
+        let levels = serde_json::json!({
+            "master_db": main, "output_db": [], "crosspoints": [], "input_db": [input],
+        });
+        let rate = serde_json::json!({ "on": on, "to": 2.0 });
         let fields = [("levels".to_owned(), levels), ("rate".to_owned(), rate)];
         s.edit(Command::SetCueProperty {
             id,
@@ -5257,13 +5279,15 @@ fn d8_a_fade_aimed_at_a_list_has_a_group_fades_tabs_and_controls() {
                 value: serde_json::Map::from_iter(fields),
             },
         });
-        assert_eq!(is_broken(&s, 1), broken, "main {main:?}");
+        assert_eq!(is_broken(&s, 1), broken, "main {main:?}, input {input:?}");
+        let words = says(&s, &title_of(&s, 1));
+        assert_eq!(words.starts_with("broken"), broken, "{words}");
     }
 }
 
 #[test]
 fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
-    let mut s = with_lists(&["Start"]);
+    let mut s = with_lists(&["Start", "Fade"]);
     let rain = common::cue(0x99, CueKind::Wait { duration: 60.0 });
     let (rain_id, at) = (
         rain.id,
@@ -5278,7 +5302,17 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
         cue: rain,
         auto_number: false,
     });
-    type_target(&mut s, 0, Some("E"));
+    let fade = row(&s, 1).id;
+    let levels = serde_json::json!({ "master_db": -20.0, "output_db": [], "crosspoints": [] });
+    s.edit(Command::SetCueProperty {
+        id: fade,
+        property: CueProperty::KindFields {
+            value: serde_json::Map::from_iter([("levels".to_owned(), levels)]),
+        },
+    });
+    for at in [0, 1] {
+        type_target(&mut s, at, Some("E"));
+    }
     select(&mut s, &[0]);
     s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
     s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
@@ -5295,10 +5329,81 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
         s.store().state(rain_id).state == WireCueState::Running
     });
     assert_eq!(s.window().list, main);
+    // So does the Fade, which stands by after it.
+    s.key(PLAIN, Key::Space);
+    s.advance(0.5);
+    assert_ne!(s.store().state(fade).state, WireCueState::Idle);
+    assert!(!is_broken(&s, 1));
     select(&mut s, &[0]);
     s.menu(strings::menu::TOOLS, strings::menu::JUMP_TO_TARGETS);
     s.settle();
     assert_eq!(s.window().list, EFFECTS);
+
+    // An inspector in its own window stays in Show Mode: its field is locked, its show button works.
+    show_list(&mut s, main);
+    s.key(CONTROL | Modifiers::SHIFT, Key::OpenBracket);
+    s.until("Edit Mode", |s| !s.h.state().client.docs()[0].show_mode());
+    select(&mut s, &[0]);
+    press(&mut s, Role::Button, strings::POP_OUT);
+    s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+    assert_eq!(field(&s, "Target"), "E");
+    let is_off = |role, name: &str| {
+        let node = s.h.get_by_role_and_label(role, name);
+        node.accesskit_node().is_disabled()
+    };
+    assert!(is_off(Role::TextInput, "Target"));
+    assert!(is_off(Role::Button, strings::CLEAR_TARGET));
+    press(&mut s, Role::Button, strings::SHOW_TARGET);
+    assert_eq!(s.window().list, EFFECTS);
+
+    // A Fade's pop-ups of what it is aimed at, a patch of it too, are locked there.
+    s.key(CONTROL | Modifiers::SHIFT, Key::OpenBracket);
+    s.until("Edit Mode", |s| !s.h.state().client.docs()[0].show_mode());
+    let patch = s.store().workspace().patches[0].id;
+    let fields = [
+        ("target_type", "patch".into()),
+        ("target_patch", serde_json::json!(patch)),
+    ];
+    s.edit(Command::SetCueProperty {
+        id: fade,
+        property: CueProperty::KindFields {
+            value: fields.map(|(k, v)| (k.to_owned(), v)).into_iter().collect(),
+        },
+    });
+    show_list(&mut s, main);
+    select(&mut s, &[1]);
+    let pop_ups = [strings::TARGET_TYPE, strings::TARGET_PATCH];
+    for name in pop_ups {
+        assert!(enabled(&s, Role::ComboBox, name), "{name}");
+    }
+    s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
+    for name in pop_ups {
+        assert!(!enabled(&s, Role::ComboBox, name), "{name}");
+    }
+}
+
+/// In Show Mode a popped-out inspector still shows an Audio cue's file in the file browser, as the
+/// Mac's (`InspectorTabs.swift`, `syncTargetRow`), and changes nothing of it.
+#[test]
+fn the_file_of_a_cue_is_shown_in_show_mode() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let noted = asked.clone();
+    s.h.state_mut()
+        .set_reveal_file(Box::new(move |file| noted.borrow_mut().push(file)));
+    press(&mut s, Role::Button, strings::POP_OUT);
+    s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    for name in [strings::CLEAR_TARGET, strings::CHOOSE] {
+        assert!(!enabled(&s, Role::Button, name), "{name}");
+    }
+    press(&mut s, Role::Button, strings::REVEAL_FILE);
+    let asked = asked.borrow();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].ends_with("tone.wav"), "{asked:?}");
 }
 
 // What the operator does with cues aimed at a list and then sees: Main in the workspace window, and
@@ -6247,13 +6352,32 @@ fn d1_and_d2_a_fade_of_a_list_and_a_cue_started_later() {
 }
 
 /// As the Fade that stops ends, all that runs in the list stops, a paused cue and one started meanwhile,
-/// at its own level till then, too; the playhead stays and the cue after the Fade starts.
+/// at its own level till then, and words on a stage too; the playhead stays and the cue after the Fade starts.
 #[test]
 fn d3_and_d4_a_fade_that_stops_the_list() {
     let show = Lists::new();
     let down = show.fade(2, EFFECTS, openlab_core::SILENCE_DB, true);
     let down = then(down, openlab_core::ContinueMode::AutoFollow);
     let mut s = fading(show, vec![down, wait_of(3, "After", 60.0)]);
+    // Words on a stage, started by a key: they run in the list with its sounds.
+    let stage = s.store().workspace().stages[0].id;
+    let words = serde_json::json!({ "type": "text", "stage": stage, "text": "Storm warning" });
+    let mut caption = named(19, "Caption", serde_json::from_value(words).unwrap());
+    caption.triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "f7".into(),
+        modifiers: Default::default(),
+    });
+    s.edit(Command::AddCue {
+        at: Position {
+            list: EFFECTS,
+            parent: None,
+            index: 3,
+        },
+        cue: caption,
+        auto_number: false,
+    });
+    s.key(PLAIN, Key::F7);
+    s.advance(0.1);
     press_active(&mut s, strings::PAUSE, "Rain");
     click_row(&mut s, "Fade");
     go(&mut s);
@@ -6265,6 +6389,7 @@ fn d3_and_d4_a_fade_that_stops_the_list() {
         ("Rain", "paused"),
         ("Storm", "playing"),
         ("Wind", "playing"),
+        ("Caption", "playing, standing by"),
     ];
     rows_say(&s, &playing);
     let own = s.store().workspace().cue_lists[0].id;
@@ -6273,7 +6398,7 @@ fn d3_and_d4_a_fade_that_stops_the_list() {
     s.advance(1.0);
     rows_say(&s, &[("Rain", ""), ("Storm", ""), ("Wind", "")]);
     rows_say(&s, &[("After", "playing"), ("Music", "playing")]);
-    assert_eq!(s.store().playhead(EFFECTS), None);
+    rows_say(&s, &[("Caption", "standing by")]);
 }
 
 /// A Fade aimed at its own list spares itself: its follow starts as the rest stops.
@@ -6440,6 +6565,14 @@ fn x3_saved_closed_and_opened() {
         main.push(fade);
     }
     let names: Vec<_> = main.iter().map(|c| c.name.clone()).collect();
+    let turns = [("new target E", EFFECTS), ("new target S", SPOTS)];
+    for (n, (name, list)) in (300..).zip(turns) {
+        let kind = CueKind::Target {
+            target: Some(cue_id(100)),
+            new_target: Some(list.as_target()),
+        };
+        main.push(named(n, name, kind));
+    }
     let mut s = show.with(main, vec![]);
     let file = s.dir.path().join("Pairs.openlab");
     s.picks.borrow_mut().push_back(file);
@@ -6458,8 +6591,16 @@ fn x3_saved_closed_and_opened() {
     for name in &names {
         let number = &name[name.len() - 1..];
         assert_eq!(s.cell_words(name, Field::Target), number, "{name}");
+    }
+    for name in names.iter().map(String::as_str).chain(turns.map(|t| t.0)) {
         assert!(!says(&s, name).starts_with("broken"), "{name}");
         assert_eq!(warned(&mut s, name), 0, "{name}");
+    }
+    for (name, list) in turns {
+        click_row(&mut s, name);
+        press(&mut s, Role::Tab, "New Target");
+        let number = s.store().list(list).unwrap().number.clone();
+        assert_eq!(Some(field(&s, strings::NEW_TARGET)), number, "{name}");
     }
 }
 

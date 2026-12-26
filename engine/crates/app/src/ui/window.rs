@@ -97,6 +97,8 @@ pub enum Do {
     ShowTarget(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
+    /// Shows a cue's file in this computer's file browser.
+    RevealFile(String),
     /// Reads the files of another computer's show again, for the window they are chosen in.
     ListShowFiles,
     /// Points that window's cue at this one of them.
