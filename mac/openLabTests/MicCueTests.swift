@@ -707,6 +707,35 @@ final class MicCueTests: XCTestCase {
         }
     }
 
+    /// A Mic cue in Show Mode starts by its hotkey, and by a Start cue that GO fires.
+    func testAMicCueStartsByItsHotkeyAndByAStartCueInShowMode() async throws {
+        let id = try await micOn()
+        guard
+            case .success = await store.send(
+                command: .setProperty(id, .triggers(hotkey: KeyChord("k").hotkeyJSON, enabled: true)))
+        else { return XCTFail("hotkey") }
+        let start = try await add(.start)
+        guard case .success = await store.send(command: .setProperty(start, .target(id))) else {
+            return XCTFail("target")
+        }
+        wc.setShowMode(true)
+        await soon("Show Mode") { self.wc.isShowMode && self.store.showMode }
+        wc.window?.makeFirstResponder(wc.cueList.outlineView)
+        let key = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
+        XCTAssertNil(app.handleKeyDown(key), "the hotkey is taken")
+        app.handleKeyUp(key)
+        await soon("the hotkey starts it") { self.running(id) }
+        await app.perform(.stopAll).value
+        await soon("stopped", advancing: 0.5) { !self.running(id) }
+        wc.cueList.selectAsUser([start])
+        await sync()
+        try await go()
+        await soon("the Start cue starts it") { self.running(id) }
+    }
+
     /// At the least window the Levels tab's second input row is drawn whole, not cut off under the
     /// tab's edge: the faders give up height before the boxes lose theirs.
     func testLevelsTabAtTheLeastWindowShowsBothInputRows() async throws {

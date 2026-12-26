@@ -429,6 +429,63 @@ final class QlabImportTests: XCTestCase {
         for row in [0, 2] { XCTAssertTrue(try cell(row, "status").images[1].isHidden, "row \(row) is not broken") }
     }
 
+    /// A QLab workspace with Mic cues opens with them: each on its input patch, channels and levels, the first
+    /// playable, the notes saying what of the inputs is to be looked at.
+    func testAQlabWorkspaceWithMicCuesOpensWithThem() async throws {
+        let app = try await startApp()
+        let engine = try XCTUnwrap(engine)
+        guard case .success = await engine.request(.inputPlug(name: "Desk Interface", channels: 8)) else {
+            return XCTFail("input")
+        }
+        let made = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("engine/fuzz/qlab-seeds/mic-cues.bin")
+        let file = engine.folder.appendingPathComponent("mics.qlab5")
+        try FileManager.default.copyItem(at: made, to: file)
+        app.pickQlabURL = { file }
+        app.chooseQlabImport = { report, devices, displays in
+            let c = QlabImportController(report: report, devices: devices, displays: displays)
+            c.window.contentView?.layoutSubtreeIfNeeded()
+            let table = self.find("qlab-outputs-table", in: c.window.contentView) as? NSTableView
+            let cell = table?.view(atColumn: 3, row: 0, makeIfNecessary: true)
+            let pop = cell?.subviews.compactMap { $0 as? NSPopUpButton }.first
+            pop?.selectItem(at: 1)
+            _ = pop?.target?.perform(pop?.action, with: pop)
+            c.createButton.performClick(nil)
+            return c.result
+        }
+        var notes: QlabNotesInfo?
+        app.showQlabNotes = { notes = $0 }
+        await app.newWorkspaceFromQlab()
+        await assertEventually { app.windows.count == 1 }
+        let wc = try XCTUnwrap(app.windows.values.first)
+        await assertEventually { wc.store.model != nil && wc.cueList.roots.count >= 3 }
+        XCTAssertTrue(notes?.plainText.contains("input channels") == true, notes?.plainText ?? "no notes")
+        let kinds = wc.cueList.roots.prefix(3).map { $0.cue.raw["kind"] }
+        let patches = try XCTUnwrap(wc.store.model?.inputPatches)
+        XCTAssertEqual(kinds[0]?["type"]?.stringValue, "mic")
+        XCTAssertEqual(kinds[0]?["input_patch"]?.stringValue, patches[0].id.raw)
+        XCTAssertEqual(kinds[1]?["input_patch"]?.stringValue, patches[1].id.raw)
+        XCTAssertNil(kinds[2]?["input_patch"]?.stringValue, "a patch the workspace does not have")
+        XCTAssertEqual(kinds[0]?["levels"]?["master_db"]?.doubleValue ?? 0, -6.02, accuracy: 0.01)
+        let first = wc.cueList.roots[0].cue.id
+        wc.cueList.selectAsUser([first])
+        await assertEventually { wc.inspector.cue?.id == first }
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "io")
+        await assertEventually("its two channels from the third") {
+            wc.inspector.micIO.channelsPopup.titleOfSelectedItem == "2"
+                && wc.inspector.micIO.firstPopup.titleOfSelectedItem == "3"
+        }
+        await assertEventually("it can play") {
+            try? await engine.advance(seconds: 0.1)
+            return wc.store.cueStates[first]?.state != .broken
+        }
+        _ = await wc.store.transport(.start(cue: first))
+        await assertEventually("it plays") {
+            try? await engine.advance(seconds: 0.1)
+            return wc.store.cueStates[first]?.state == .running
+        }
+    }
+
     /// #838 I3, I4 and I5 through the real engine: the report, devices and displays the engine
     /// sends fill the outputs step (Type column, "openLab Output" heading, a not-found row turning
     /// to a green Matched once a device is chosen) and the notes sheet (icons, taller wrapped rows).
