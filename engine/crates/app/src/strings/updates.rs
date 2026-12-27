@@ -3,7 +3,8 @@
 //! What is said of newer versions of openLab.
 
 pub const TELL: &str = "Tell me when a newer openLab is out";
-pub const TELL_NOTE: &str = "Looks at most once a day, soon after openLab starts and never during a show, at the public list of releases on GitHub. Nothing but the app\u{2019}s name is sent, and nothing is downloaded.";
+pub const TELL_NOTE: &str =
+    "Asks GitHub daily at most, never in a show. Only the app\u{2019}s name is sent.";
 pub const LOOK: &str = "Look for a Newer Version...";
 
 pub fn is_out(version: &str) -> String {

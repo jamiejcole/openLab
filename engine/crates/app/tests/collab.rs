@@ -3755,6 +3755,8 @@ fn settings_2_with_edit_a_value_shows_on_both_computers_and_what_plays_plays_on(
     assert_eq!(pair.booth.state_of(1), WireCueState::Running);
     let l = &mut pair.laptop;
     assert!(l.window().settings.problem.is_none());
+    assert!(l.enabled(Role::CheckBox, strings::settings::LOCK_PLAYHEAD));
+    settings(l, Page::Files);
     assert!(l.shows(words::SETTINGS_DISK_THEIRS));
     for off in [
         strings::settings::AUTOSAVE_THIS,
@@ -3765,7 +3767,6 @@ fn settings_2_with_edit_a_value_shows_on_both_computers_and_what_plays_plays_on(
     }
     assert!(!l.enabled(Role::Button, strings::settings::REVEAL_BACKUPS));
     assert!(!l.enabled(Role::Button, strings::settings::EXPORT));
-    assert!(l.enabled(Role::CheckBox, strings::settings::LOCK_PLAYHEAD));
 }
 
 /// Both type in the same field at once: the last to finish is what both have.

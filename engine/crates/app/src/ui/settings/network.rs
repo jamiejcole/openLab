@@ -32,7 +32,6 @@ const NAME_LEAST: f32 = 70.0;
 const HOST_LEAST: f32 = 96.0;
 const INTERFACE_LEAST: f32 = 136.0;
 const INTERFACE_MOST: f32 = 164.0;
-const NOTE_WIDTH: f32 = 300.0;
 const HEADER_FONT: f32 = 12.0;
 const PROTOCOLS: [NetworkProtocol; 2] = [NetworkProtocol::Udp, NetworkProtocol::Tcp];
 const LIST_LEAST: f32 = 200.0;
@@ -76,20 +75,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         let index = patches.len();
         set(view, Command::AddNetworkPatch { index, patch });
     }
-    let small = controls::font(Size::Small);
-    let note_x = add_size.x + STACK_GAP;
-    let note_w = NOTE_WIDTH.min(width - note_x).max(0.0);
-    let note_h = super::text_height(ui, words::NETWORK_NOTE, note_w, small.clone());
-    form.y = (add_size.y - note_h) / 2.0;
-    form.words(
-        ui,
-        note_x,
-        note_w,
-        words::NETWORK_NOTE,
-        small,
-        look.label_dim,
-    );
-    form.y = add_size.y.max(note_h) + STACK_GAP;
+    form.y = add_size.y + STACK_GAP;
 
     // The bordered list down to the bottom of the page.
     let top = page.top() + form.y;

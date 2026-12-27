@@ -7,7 +7,7 @@
 //! one is chosen. A button under the rows opens the windows auditioned pictures are shown in, which
 //! the engine keeps. Show Mode locks none of it, as the other output pages.
 
-use eframe::egui::{self, Role, Ui, WidgetInfo};
+use eframe::egui::{Role, Ui, WidgetInfo};
 use openlab_core::protocol::Request;
 use openlab_core::{
     AuditionOutput, AuditionPatchCues, AuditionRow, AuditionVideo, Command, PatchId, StageId,
@@ -24,7 +24,6 @@ use crate::ui::window::View;
 const STACK_GAP: f32 = 12.0;
 const GRID_GAP: f32 = 8.0;
 const POPUP: f32 = 300.0;
-const INTRO_FONT: f32 = 12.0;
 
 /// What a row's Edit opens.
 #[derive(Clone, Copy)]
@@ -172,10 +171,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let look = view.look;
     let width = ui.available_width();
     let mut form = Form::new(ui);
-    let intro = egui::FontId::proportional(INTRO_FONT);
-    let h = form.words(ui, 0.0, width, words::AUDITION_INTRO, intro, look.label);
-    form.y += h + STACK_GAP;
-
     let lines = lines(view);
     let font = controls::font(Size::Regular);
     let names = (lines.iter())
