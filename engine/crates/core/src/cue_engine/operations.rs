@@ -116,7 +116,7 @@ impl CueEngine {
         new.started = at;
         new.started_in = self.parent_of(cx.ws, cue);
         // A statically broken cue does not start, but keeps its timing as a disarmed cue does,
-        // so its auto-continue fires on schedule (user decision).
+        // so its auto-continue fires on schedule.
         let route = self.take_route(cue, voice, route);
         if self.refuses(cue, route, cx) {
             self.warn_refused(cue, route, cx);

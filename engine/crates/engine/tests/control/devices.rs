@@ -4549,8 +4549,8 @@ fn notice_messages(msgs: &[ServerMessage], code: &str) -> Vec<String> {
         .collect()
 }
 
-// AUD-07: a playing cue follows its patch to another device at once (QLab 5, measured by the
-// owner 2026-11-14).
+// AUD-07: a playing cue follows its patch to another device at once (as measured in
+// QLab 5).
 
 /// Puts `patch` on `device`, outputs 1 and 2; the request must be accepted.
 pub(super) fn map_patch(s: &mut DeviceShow, patch: openlab_core::PatchId, device: &str) {

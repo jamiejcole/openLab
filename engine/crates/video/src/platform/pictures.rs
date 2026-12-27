@@ -137,7 +137,7 @@ pub struct Limits {
     pub frame: Duration,
 }
 
-/// The limits a show runs with: an open on a slow disk (a 2014 Mac with a hard disk reading a
+/// The limits a show runs with: an open on a slow disk (an old Mac with a hard disk reading a
 /// movie's index while other cues stream) is well under 10 s, and a frame, even read from the
 /// keyframe before a jump, well under 5 s. A picture past them is on a stalled volume or a
 /// decoder that hung.

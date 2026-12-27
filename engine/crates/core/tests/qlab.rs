@@ -1244,7 +1244,7 @@ fn group_modes_continue_modes_and_triggers_convert() {
     assert!(go.modifiers.shift);
     assert_eq!(s.hotkeys.pause_all.as_ref().unwrap().key, "[");
     // QLab's key map has actions openLab lacks (audition, cycling the target type): dropped
-    // without a note (owner, 2026-11-26).
+    // without a note.
     assert!(
         import
             .report

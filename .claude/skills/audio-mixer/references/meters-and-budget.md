@@ -37,7 +37,7 @@
 - Uses: sample-level assertions (a fade at 50% is at the expected gain on the expected sample; two cues start on the same sample), accelerated soak tests checking memory, drift and invariants, and the CPU gate.
 
 ## CPU budget (NFR-23, QA-06)
-- NFR-23 target: at least 32 simultaneous stereo streamed cues with fades on a 2014 Mac mini or low-end Windows laptop. The gate demands 64 streaming stereo voices with active fades at **10x real time or better on one core of the Intel CI runner** (2x headroom over the target).
+- NFR-23 target: at least 32 simultaneous stereo streamed cues with fades on a dual-core Intel Mac or low-end Windows laptop. The gate demands 64 streaming stereo voices with active fades at **10x real time or better on one core of the Intel CI runner** (2x headroom over the target).
 - `engine/crates/audio/tests/cpu_budget.rs` is a wall-clock gate marked `#[ignore]` (and a no-op in debug builds). CI runs `cargo test --release -p openlab-audio --test cpu_budget -- --ignored --nocapture`, which prints ratio and per-block p50/p99/max.
 - Every gate prints best, median, worst, limit and what is left (`tests/common/gate.rs`); one fails the test only after all are printed.
 - **Over the limit, a gate takes more samples** (`Gates::sample_again`): up to 12, half a second apart, until the best is under it. Other load makes a sample slower, never quicker, so code that is too slow is over in all of them. One run takes 100 at most, and a gate that goes by its worst sample takes none.

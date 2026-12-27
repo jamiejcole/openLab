@@ -63,7 +63,7 @@ fn an_unplayable_file_breaks_its_cue_with_the_reason() {
     ));
 }
 
-/// Only damage the operator hears is listed (owner decision 2026-11-22): an MP3 with parts that
+/// Only damage the operator hears is listed: an MP3 with parts that
 /// play as silence is, and so is one that lost a block mid-file (it shows only as being shorter
 /// than its header); a WAV a few milliseconds short of its header is not, nor is an MP3 whose
 /// header counts one frame more than it holds (as whole libraries of good files do).

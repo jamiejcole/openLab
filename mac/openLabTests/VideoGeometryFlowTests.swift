@@ -483,7 +483,7 @@ extension VideoCueTests {
         await soon("after a reset") { self.angles(of: self.vg) == ["0", "0", "0"] }
     }
 
-    /// Flow "Rotation angle typed" (owner decision 2026-12-01): 45 typed in Z on an upright cue sets a
+    /// Flow "Rotation angle typed": 45 typed in Z on an upright cue sets a
     /// 45 degree turn about Z and Z reads 45; 45 typed again sends nothing (no undo step added);
     /// the typed angle is one undo step, and the fields read the angle again after undo and redo.
     func testATypedAngleSetsTheOrientation() async throws {

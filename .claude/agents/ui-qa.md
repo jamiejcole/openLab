@@ -12,7 +12,7 @@ Do not read `git diff`, `git log -p` or any source under `mac/openLab/` or `engi
 
 ## Work
 1. Read the issue (`gh issue view N`): what the feature is and its acceptance flows. Load skill `mac-app` for the scenario format.
-2. Find the matching QLab 5 surfaces in `~/qlab-ref/ui` (`README.md`, `surfaces.json`, `shots/`) and the behaviour pages (`~/qlab-ref/qlab-ref search "<words>"`). Look at the reference shots.
+2. Find the matching QLab 5 surfaces in the reference shots and the behaviour pages in the manual (a local copy of either, if you have one; else https://qlab.app/docs/v5/). Look at the reference shots.
 3. In the branch's worktree, run the scenarios in `mac/scenarios/` that cover the issue, then write your own in your scratchpad (never in the repo). Cover each flow and push on it:
    - during playback, at the end of a pass, looping, after a stop;
    - scrolled, zoomed in and out, at both ends of the range;

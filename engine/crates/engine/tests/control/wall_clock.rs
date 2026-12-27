@@ -22,7 +22,7 @@ use uuid::Uuid;
 const DAY: i64 = 86_400;
 /// 2026-01-05, a Monday: local midnight in local seconds.
 const MONDAY: i64 = 20_458 * DAY;
-/// The zone of most tests: eleven hours ahead of UTC (Sydney in summer).
+/// The zone of most tests: eleven hours ahead of UTC.
 const ZONE: i64 = 11 * 3600;
 
 /// Epoch milliseconds at local time `local` (seconds) plus `ms`, in a zone `zone` ahead of UTC.
@@ -529,7 +529,7 @@ fn times_that_came_while_the_engine_was_being_replaced_are_told_and_not_started_
     assert!(days[0].1.starts_with(due), "{days:?}");
 }
 
-/// Daylight saving starts (Sydney: 01:59:59 to 03:00:00 in one real second): the cue at
+/// Daylight saving starts (01:59:59 to 03:00:00 in one real second): the cue at
 /// 03:00:00 starts on that second, the one in the skipped hour is reported missed and does
 /// not start later.
 #[test]
