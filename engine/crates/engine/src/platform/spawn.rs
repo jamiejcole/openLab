@@ -69,8 +69,9 @@ mod tests {
     #[test]
     fn children_started_at_once_never_inherit_each_others_pipes() {
         let _serial = crate::diag::run_marker::tests::serialize_spawn_and_lock_release();
+        // Its own, and those this process was itself started with (cargo's).
         let alone = pipes_open_in_a_child();
-        assert_eq!(alone, 1);
+        assert!(alone >= 1);
         let threads: Vec<_> = (0..8)
             .map(|_| {
                 std::thread::spawn(|| (0..100).map(|_| pipes_open_in_a_child()).max().unwrap_or(0))
