@@ -201,7 +201,7 @@ else
 	$(MAC_TESTS_WITH_LIMIT) -- $(foreach c,$(SHARD1_CLASSES),-only-testing:openLabTests/$(c))
 endif
 
-# The everyday QLab-user flows on the real engine (scripts/core-flows.txt): nightly before the full suite,
+# The everyday QLab-user flows on the real engine (scripts/core-flows.txt): nightly before the UI suite,
 # and on demand after a big feature change. It waits for any other mac test run on this machine (the lock
 # `make prepush` and `make ui-shots` take).
 test-mac-core-flows: project

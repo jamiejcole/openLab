@@ -402,7 +402,7 @@ jobs:
 
   # Pull request or push: the format lint, and the Release bundle when the build changed; the app tests gate
   # on a developer's Mac instead (`mac-local` status, scripts/mac-local-gate.sh). Nightly and on demand: every app
-  # test in one job (see the `changes` job's matrix step).
+  # test in three jobs (see the `changes` job's matrix step).
   mac:
     name: ${{ matrix.name }}
     needs: changes
