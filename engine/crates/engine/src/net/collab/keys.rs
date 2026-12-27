@@ -182,7 +182,8 @@ fn keep_private(path: &Path) -> Result<(), PersistError> {
 /// eight digits, so the rounds stop only who comes unprepared: one graphics card tries about a tenth
 /// of the codes in those 10 minutes. With the keys of all codes made beforehand (the salt is the same
 /// everywhere) the code is found at once. What guards then is that the show computer asks its operator
-/// first, or lets a new computer watch only. One derivation is a few tenths of a second on an old Mac, so never on a shared thread.
+/// first, or lets a new computer watch only. One derivation is a few tenths of a second on an old Mac,
+/// so never on a shared thread.
 const ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(599_999); // 600 000
 /// Separates these keys from any other use of PBKDF2. Both sides know it before they meet, so it
 /// cannot be random, and keys made beforehand are of use (see [`ROUNDS`]).
