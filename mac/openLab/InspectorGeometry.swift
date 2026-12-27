@@ -64,7 +64,7 @@ extension Comparable {
 }
 
 /// What a Geometry tab's columns sit on: top-down, as a form reads.
-final class GeometryFieldsView: NSView {
+final class GeometryFieldsView: InspectorPageContent {
     nonisolated override var isFlipped: Bool { true }
 }
 

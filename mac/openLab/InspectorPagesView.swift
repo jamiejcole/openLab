@@ -65,3 +65,14 @@ final class InspectorPagesView: NSTabView {
         page.isHidden = false
     }
 }
+
+/// What a page shows, where something has to end when the page is left: a page left waits hidden, so nothing in it
+/// hears of leaving the window.
+class InspectorPageContent: NSView {
+    var onHide: (() -> Void)?
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        onHide?()
+    }
+}

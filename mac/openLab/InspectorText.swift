@@ -33,7 +33,7 @@ private struct SentText: Equatable {
 /// the picture comes out at, the line spacing and the preview zoom. The zoom only scales the editing area.
 @MainActor
 final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
-    let view = NSView()
+    let view = InspectorPageContent()
     let textView = TextEditorView()
     let scroll = NSScrollView()
     let fontButton = NSButton(title: "", target: nil, action: nil)
@@ -74,6 +74,11 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
 
     override init() {
         super.init()
+        // The colour panel left open is no longer theirs: a colour chosen for something else would be the cue's.
+        view.onHide = { [weak self] in
+            self?.colourWell.deactivate()
+            self?.backgroundWell.deactivate()
+        }
         build()
     }
 
