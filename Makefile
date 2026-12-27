@@ -111,10 +111,13 @@ sanitize-address:
 	$(SAN_PART_CHECK)
 	cd engine && RUSTFLAGS="-Zsanitizer=address" RUSTDOCFLAGS="-Zsanitizer=address" $(SAN_TEST)
 
+# Many times slower under TSan, and real connections keep real time limits (a handshake's 5 s): the engine's
+# tests run two at a time, or a busy runner misses them.
+TSAN_THREADS = $(if $(filter engine,$(SAN_PART)),--test-threads=2)
 # TSan needs every crate instrumented, hence -Zbuild-std; on macOS it is not supported for all targets.
 sanitize-thread:
 	$(SAN_PART_CHECK)
-	cd engine && TSAN_OPTIONS="suppressions=$(CURDIR)/engine/tsan.supp" RUSTFLAGS="-Zsanitizer=thread" RUSTDOCFLAGS="-Zsanitizer=thread" $(SAN_TEST) -- --skip long_start_chains_validate_in_linear_time
+	cd engine && TSAN_OPTIONS="suppressions=$(CURDIR)/engine/tsan.supp" RUSTFLAGS="-Zsanitizer=thread" RUSTDOCFLAGS="-Zsanitizer=thread" $(SAN_TEST) -- --skip long_start_chains_validate_in_linear_time $(TSAN_THREADS)
 
 # Subset: core unit tests with a short proptest budget (Miri is ~100x slower). Skipped by name:
 #   too_many_workspaces_are_truncated_quickly: serialises thousands of settings entries; hours under Miri.

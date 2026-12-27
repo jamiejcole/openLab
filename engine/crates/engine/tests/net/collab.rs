@@ -1190,7 +1190,15 @@ async fn a_continue_in_a_timeline_group_is_marked_on_both_computers_and_plays() 
 
     ok_call(&mut remote, |id| ClientMessage::Undo { id }).await;
     for ws in [&mut remote, &mut booth.window] {
-        let now = whole(ws).await;
-        assert!(now.problems.is_empty() && now.group_warnings.is_empty());
+        // The problems are worked out after the undo is answered, late on a slow computer.
+        guard("no problem to be left", async {
+            loop {
+                let now = whole(ws).await;
+                if now.problems.is_empty() && now.group_warnings.is_empty() {
+                    return;
+                }
+            }
+        })
+        .await;
     }
 }
