@@ -51,7 +51,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let page = ui.max_rect();
     let mut form = Form::new(ui);
 
-    // Add Patch, and the note beside it.
+    // Add Patch.
     let add_button = Button::new(words::NEW_MIDI_PATCH);
     let add_size = add_button.fitting(ui);
     let mut cell = form.cell(ui, 0.0, add_size.x, add_size.y);

@@ -51,7 +51,9 @@ fn main() {
 
 /// Workspace Settings' pages, the patch and stage editors, Preferences and the Tools windows.
 fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
+    use eframe::egui::Role;
     use openlab_app::strings::{self, settings as words};
+    use openlab_app::ui::settings::Page;
     let look = Look {
         size: [1280.0, 800.0],
         theme,
@@ -79,14 +81,15 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
         (words::PAGE_DISPLAY, "display"),
         (strings::PAGE_GENERAL, "general"),
     ] {
-        let tab = s.h.get_by_role_and_label(eframe::egui::Role::Tab, tab);
+        let tab = s.h.get_by_role_and_label(Role::Tab, tab);
         let at = tab.rect().center();
         s.click_at(at, Modifiers::NONE);
         shot(&mut s, scene);
     }
-    s.key(Modifiers::COMMAND, Key::Comma);
+    s.click(words::DONE);
     // A MIDI cue in each of its three message types, and a MIDI trigger.
     s.click("MIDI");
+    s.until("the cue", |s| s.h.query_by_label("Settings").is_some());
     s.click("Settings");
     shot(&mut s, "midi-cue-voice");
     pick_message(&mut s);
@@ -104,24 +107,34 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     shot(&mut s, "midi-cue-triggers");
     s.key(Modifiers::COMMAND, Key::Comma);
     for (page, scene) in [
-        (words::PAGE_KEYS, "keys"),
-        (words::PAGE_OSC_CONTROLS, "osc-controls"),
-        (words::PAGE_MIDI_CONTROLS, "midi-controls"),
-        (words::PAGE_MIDI_OUTPUTS, "midi-outputs"),
-        (words::PAGE_TEMPLATES, "templates"),
-        (words::PAGE_VIDEO, "video"),
-        (words::PAGE_VIDEO_OUTPUTS, "routing"),
-        (words::PAGE_NETWORK, "network"),
-        (words::PAGE_OSC, "osc"),
-        (words::PAGE_AUDIO, "audio"),
+        (Page::Keys, "keys"),
+        (Page::OscControls, "osc-controls"),
+        (Page::MidiControls, "midi-controls"),
+        (Page::MidiOutputs, "midi-outputs"),
+        (Page::Templates, "templates"),
+        (Page::Video, "video"),
+        (Page::VideoOutputs, "routing"),
+        (Page::Network, "network"),
+        (Page::Osc, "osc"),
+        (Page::Audio, "audio"),
     ] {
-        s.click(page);
-        s.settle();
+        let mut click = |role, name: &str| {
+            // The page before may list something by the same name, right of the pages.
+            let all = s.h.query_all_by_role_and_label(role, name);
+            let at = all.map(|n| n.rect().center());
+            let at = at.min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            s.click_at(at, Modifiers::NONE);
+            s.settle();
+        };
+        click(Role::ListItem, page.category().name());
+        if page.category().pages().len() > 1 {
+            click(Role::Tab, page.name());
+        }
         shot(&mut s, scene);
     }
     // The patch editor, metering a cue that plays.
     s.until("the patches", |s| s.window().settings.mappings.is_some());
-    s.click(words::EDIT);
+    open_editor(&mut s);
     s.key(Modifiers::NONE, Key::Space);
     s.advance(0.6);
     shot(&mut s, "patch-editor");
@@ -135,7 +148,7 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.key(Modifiers::COMMAND, Key::Comma);
     s.click(words::PAGE_VIDEO);
     s.settle();
-    s.click(words::EDIT);
+    open_editor(&mut s);
     shot(&mut s, "stage-editor");
     s.key(Modifiers::COMMAND, Key::Comma);
     s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
@@ -149,6 +162,17 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.type_text("over");
     s.key(Modifiers::NONE, Key::Enter);
     shot(&mut s, "find");
+}
+
+/// Presses the first row's edit button of the settings page shown.
+fn open_editor(s: &mut Screen) {
+    use egui_kittest::kittest::NodeT as _;
+    let first = s.h.query_all_by_role(eframe::egui::Role::Button).find(|n| {
+        let label = n.accesskit_node().label().unwrap_or_default();
+        label.starts_with("Edit ") && label != "Edit Mode"
+    });
+    let at = first.unwrap().rect().center();
+    s.click_at(at, Modifiers::NONE);
 }
 
 fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {

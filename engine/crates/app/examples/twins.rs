@@ -2376,6 +2376,8 @@ mod tool_shots {
             use openlab_app::ui::settings::Page;
             let page = match id {
                 "general" => Page::General,
+                "files" => Page::Files,
+                "display" => Page::Display,
                 "keys" => Page::Keys,
                 "oscControls" => Page::OscControls,
                 "midiControls" => Page::MidiControls,

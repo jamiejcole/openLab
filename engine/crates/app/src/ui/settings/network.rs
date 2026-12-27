@@ -57,7 +57,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let width = ui.available_width();
     let mut form = Form::new(ui);
 
-    // New Destination and the note beside it.
+    // New Destination.
     let add = Button::new(words::NEW_DESTINATION);
     let add_size = add.fitting(ui);
     let mut cell = form.cell(ui, 0.0, add_size.x, add_size.y);

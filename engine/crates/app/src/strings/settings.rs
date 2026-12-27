@@ -960,7 +960,7 @@ pub fn launch(choice: crate::prefs::Launch) -> &'static str {
 }
 pub const HOLD_KEYS: &str = "Keep the keyboard on openLab in Show Mode";
 pub const HOLD_KEYS_NOTE: &str =
-    "Stops Alt+Tab, Ctrl+Esc and Windows+Tab. Task Manager still works.";
+    "Stops Alt+Tab, Ctrl+Esc and Windows+Tab. The Windows key by itself still opens Start.";
 pub const ASK_OPEN_CUE: &str = "Ask before running a workspace\u{2019}s open cue";
 pub const ASK_OPEN_CUE_NOTE: &str = "Ctrl and Alt held while opening skips the cue.";
 pub const AUTOSAVE_AFTER: &str = "Autosave after:";
