@@ -485,6 +485,12 @@ fn a_files_first_frame_is_written_small_for_a_preview() {
     }
     files.push(("movie", "h264"));
     for (kind, what) in files {
+        if kind == "movie" && !decodes_reliably(what) {
+            skipped(&format!(
+                "the {what} part: a virtual machine's video hardware decodes it"
+            ));
+            continue;
+        }
         let (name, frames) = match kind {
             "movie" => (format!("{what}.mov"), Some((50, 25))),
             _ => (format!("still.{what}"), None),

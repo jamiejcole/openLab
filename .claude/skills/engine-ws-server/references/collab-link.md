@@ -37,6 +37,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - Wrong codes: OSC's `Lockouts` (an instance of its own): 5 per address lock it out for 30 s, 25 a minute from one IPv6 /64 stop that network, 50 a minute in all stop every try. A locked-out try is refused unread.
   The last two hold only for an address that guessed wrongly in the last minute, so nobody's guesses keep out a computer that typed the right code: what bounds the guesses of ever new addresses is the handshakes, some 18 000 while a code lives, of its 2^50. Known computers are not affected.
 - A computer joins at most 4 shows (`MAX_REMOTE_SHOWS`), 4 joins under way at once (`MAX_JOINS`).
+- **Its rights come first:** `JoinAnswer::Joined` carries them and they go out before the answer to its joining. Until told, a guest's engine goes by a new guest's rights and would refuse a GO it may give.
 - 16 links, those that wait to be let in among them. A computer that joins again replaces its own link (`Bye::Replaced`), at most once a second; sooner it is told to wait before its code is tested, so the code stays good.
 - A show message is JSON in parts of 16 KiB, 1 MiB (guest's) or 32 MiB in all; pings and a guest's stops go between the parts. After the hello a frame is at most a part.
 - **Each guest's broadcasts:** 4096 or 64 MB waiting, meters and the like 64; past that it is cut off, never waited for, and takes the show anew when it joins again.
