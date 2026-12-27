@@ -6,7 +6,7 @@ import AppKit
 /// they are listed under, as in QLab 5's settings window: a list of categories on the left and the
 /// pages of the chosen one on the right (UI map `settings.*`).
 enum SettingsPage: String, CaseIterable {
-    case general, keys, oscControls, midiControls, cueTemplates, workspaceTemplates, audio, audioInputs
+    case general, files, display, keys, oscControls, midiControls, cueTemplates, workspaceTemplates, audio, audioInputs
     case video, videoRouting, videoDevices
     case midi, network
     case osc
@@ -16,6 +16,8 @@ enum SettingsPage: String, CaseIterable {
     var titleKey: String {
         switch self {
         case .general: return "settings.page.general"
+        case .files: return "settings.page.files"
+        case .display: return "settings.page.display"
         case .keys: return "settings.page.keys"
         case .oscControls: return "settings.page.oscControls"
         case .midiControls: return "settings.page.midiControls"
@@ -45,7 +47,7 @@ enum SettingsPage: String, CaseIterable {
 
     var category: SettingsCategory {
         switch self {
-        case .general: return .general
+        case .general, .files, .display: return .general
         case .keys, .midiControls, .oscControls: return .controls
         case .midi: return .midi
         case .cueTemplates, .workspaceTemplates: return .templates

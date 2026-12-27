@@ -13,13 +13,7 @@ extension WorkspaceSettingsWindowController {
         patchAddButton.bezelStyle = .rounded
         patchAddButton.target = self
         patchAddButton.action = #selector(patchAddClicked)
-        let note = NSTextField(wrappingLabelWithString: loc("settings.audio.note"))
-        note.font = .systemFont(ofSize: 11)
-        note.textColor = .secondaryLabelColor
-        note.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let top = NSStackView(views: [patchAddButton, note])
-        top.orientation = .horizontal
-        top.spacing = 12
+        let top = patchAddButton
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true

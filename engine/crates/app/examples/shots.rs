@@ -74,6 +74,16 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.until("the length", |s| s.store().durations.len() == 1);
     s.key(Modifiers::COMMAND, Key::Comma);
     shot(&mut s, "general");
+    for (tab, scene) in [
+        (words::PAGE_FILES, "files"),
+        (words::PAGE_DISPLAY, "display"),
+        (strings::PAGE_GENERAL, "general"),
+    ] {
+        let tab = s.h.get_by_role_and_label(eframe::egui::Role::Tab, tab);
+        let at = tab.rect().center();
+        s.click_at(at, Modifiers::NONE);
+        shot(&mut s, scene);
+    }
     s.key(Modifiers::COMMAND, Key::Comma);
     // A MIDI cue in each of its three message types, and a MIDI trigger.
     s.click("MIDI");

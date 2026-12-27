@@ -72,11 +72,53 @@ fn go_to(s: &mut Screen, name: &str) {
     assert_eq!(s.window().settings_page, page);
 }
 
-/// The General page's backups row: nothing to show before the show is saved; once it is, the
+/// The General category's three pages, as the bar over them shows them: each setting is on one
+/// of them, a tick there is the show's, and the window comes back on the page it was left on.
+#[test]
+fn the_general_category_is_three_pages_and_each_setting_is_on_its_own() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    narrowed(&mut s);
+    let own = [
+        (strings::PAGE_GENERAL, words::LOCK_PLAYHEAD),
+        (words::PAGE_FILES, words::COPY_MEDIA_ON_ADD),
+        (words::PAGE_DISPLAY, words::NEWEST_ON_TOP),
+    ];
+    for (page, box_) in own {
+        go_to(&mut s, page);
+        for (other, elsewhere) in own {
+            assert_eq!(s.shows(elsewhere), other == page, "{elsewhere} on {page}");
+        }
+        let frame = s.h.get_by_label(box_).rect();
+        let bar = s.h.get_by_role_and_label(Role::Tab, page).rect();
+        assert!(frame.top() > bar.bottom() && frame.width() > 0.0, "{box_}");
+    }
+    go_to(&mut s, words::PAGE_FILES);
+    let reveal = s.h.get_by_label(words::REVEAL_BACKUPS).rect();
+    let done = s.h.get_by_label(words::DONE).rect();
+    assert!(reveal.bottom() <= done.top(), "{reveal:?} {done:?}");
+    assert!(reveal.top() > s.h.get_by_label(words::ROTATE_BACKUPS).rect().bottom());
+    go_to(&mut s, words::PAGE_DISPLAY);
+    s.click(words::NEWEST_ON_TOP);
+    s.until("the tick", |s| {
+        s.store().workspace().settings.active_cues_newest_top
+    });
+    s.click(words::DONE);
+    s.settle();
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert_eq!(s.window().settings_page, Page::Display);
+    go_to(&mut s, words::PAGE_FILES);
+    s.click(words::COPY_MEDIA_ON_ADD);
+    s.until("the other tick", |s| {
+        s.store().workspace().settings.copy_media_on_add
+    });
+}
+
+/// The Files page's backups row: nothing to show before the show is saved; once it is, the
 /// size of its backups folder beside the button that shows the folder, as the macOS app's.
 #[test]
-fn the_general_page_shows_the_backups_folders_size_once_the_show_is_saved() {
-    let mut s = settings(strings::PAGE_GENERAL);
+fn the_files_page_shows_the_backups_folders_size_once_the_show_is_saved() {
+    let mut s = settings(words::PAGE_FILES);
     let reveal = |s: &Screen| {
         s.h.get_by_label(words::REVEAL_BACKUPS)
             .accesskit_node()
@@ -105,7 +147,7 @@ fn the_general_page_shows_the_backups_folders_size_once_the_show_is_saved() {
 
     // The page is read again when it is shown again.
     go_to(&mut s, words::PAGE_AUDIO);
-    go_to(&mut s, strings::PAGE_GENERAL);
+    go_to(&mut s, words::PAGE_FILES);
     s.until("the size", |s| s.shows(&words::backups_size(size())));
     assert!(size() >= 2_500);
     assert!(!reveal(&s));

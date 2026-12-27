@@ -62,6 +62,10 @@ use crate::strings::{self, settings as words};
 pub enum Page {
     #[default]
     General,
+    /// Copying media, saving and backups.
+    Files,
+    /// How the cue list, a cart and the active cues are drawn.
+    Display,
     Keys,
     OscControls,
     MidiControls,
@@ -82,8 +86,10 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the macOS app's order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::General,
+        Self::Files,
+        Self::Display,
         Self::Keys,
         Self::OscControls,
         Self::MidiControls,
@@ -104,6 +110,8 @@ impl Page {
     pub fn name(self) -> &'static str {
         match self {
             Self::General => strings::PAGE_GENERAL,
+            Self::Files => words::PAGE_FILES,
+            Self::Display => words::PAGE_DISPLAY,
             Self::Keys => words::PAGE_KEYS,
             Self::OscControls => words::PAGE_OSC_CONTROLS,
             Self::Templates => words::PAGE_TEMPLATES,
@@ -133,7 +141,7 @@ impl Page {
     /// The category it is listed under.
     pub fn category(self) -> Category {
         match self {
-            Self::General => Category::General,
+            Self::General | Self::Files | Self::Display => Category::General,
             Self::Keys | Self::OscControls | Self::MidiControls => Category::Controls,
             Self::Templates | Self::SavedTemplates => Category::Templates,
             Self::Audio | Self::AudioInputs => Category::Audio,
@@ -976,7 +984,7 @@ fn elsewhere_note(view: &View<'_>) -> Option<&'static str> {
         });
     }
     match page {
-        Page::General => Some(collab::SETTINGS_DISK_THEIRS),
+        Page::Files => Some(collab::SETTINGS_DISK_THEIRS),
         Page::OscControls | Page::MidiControls => Some(collab::SETTINGS_CAPTURE_THEIRS),
         Page::Audio | Page::AudioInputs | Page::MidiOutputs | Page::Network => {
             Some(collab::SETTINGS_DEVICES_THEIRS)
@@ -1008,6 +1016,8 @@ fn line_in(ui: &mut Ui, text: &str, width: f32, colour: egui::Color32) {
 fn show(ui: &mut Ui, view: &mut View<'_>) {
     match view.win.settings_page {
         Page::General => general::show(ui, view),
+        Page::Files => general::files(ui, view),
+        Page::Display => general::display(ui, view),
         Page::Keys => keys::show(ui, view),
         Page::OscControls => osc_controls::show(ui, view),
         Page::Templates => templates::show(ui, view),
@@ -1033,13 +1043,12 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
 }
 
-/// Saved Templates, as the Mac's: what they are for, which is the default, and the button that
+/// Saved Templates, as the Mac's: which is the default, and the button that
 /// manages them.
 fn saved_templates(ui: &mut Ui, view: &mut View<'_>) {
-    use crate::strings::templates::{PAGE_MANAGE, PAGE_NOTE};
+    use crate::strings::templates::PAGE_MANAGE;
     ui.spacing_mut().item_spacing.y = 12.0;
     let font = controls::font(controls::Size::Regular);
-    controls::label(ui, PAGE_NOTE, font.clone(), view.look.label, None);
     if let Some(name) = &view.win.templates.default {
         let whole = crate::strings::templates::default_is(name);
         let shown = controls::middle_cut(ui.painter(), &whole, ui.available_width(), &font);
@@ -1099,7 +1108,7 @@ fn ask_for(view: &mut View<'_>, page: Page) {
             ));
         }
         Page::Collaboration => collaboration::read(view),
-        Page::General => general::read_backups_size(view),
+        Page::Files => general::read_backups_size(view),
         Page::SavedTemplates => view.act(super::actions::Action::ListTemplates),
         Page::Video | Page::VideoOutputs | Page::VideoDevices => {
             ask(view, Request::ListDisplays, |state, data| {

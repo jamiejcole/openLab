@@ -12,7 +12,6 @@ extension WorkspaceSettingsWindowController {
         let intro = NSTextField(wrappingLabelWithString: loc("settings.oscControls.intro"))
         let access = NSTextField(
             wrappingLabelWithString: String(format: loc("settings.oscControls.access"), loc("settings.osc.enabled")))
-        let optional = NSTextField(wrappingLabelWithString: loc("settings.oscControls.optional"))
         let toAccess = NSButton(
             title: loc("settings.oscControls.toAccess"), target: self, action: #selector(oscAccessPageClicked))
         toAccess.bezelStyle = .roundRect
@@ -22,7 +21,7 @@ extension WorkspaceSettingsWindowController {
         toAccess.setContentHuggingPriority(.required, for: .horizontal)
         toAccess.setContentCompressionResistancePriority(.required, for: .horizontal)
         oscInputOffLabels[1].setAX("\(AX.settingsOscControls)-input-off")
-        for label in [intro, access, optional, oscInputOffLabels[1]] {
+        for label in [intro, access, oscInputOffLabels[1]] {
             label.font = .systemFont(ofSize: 12)
             label.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         }
@@ -67,12 +66,12 @@ extension WorkspaceSettingsWindowController {
         grid.column(at: 3).width = 1
         grid.rowAlignment = .firstBaseline
 
-        let page = NSStackView(views: [intro, accessRow, oscInputOffLabels[1], optional, grid])
+        let page = NSStackView(views: [intro, accessRow, oscInputOffLabels[1], grid])
         page.orientation = .vertical
         page.alignment = .leading
         page.spacing = 12
-        page.setCustomSpacing(18, after: optional)
-        for v in [intro, accessRow, oscInputOffLabels[1], optional, grid] {
+        page.setCustomSpacing(18, after: oscInputOffLabels[1])
+        for v in [intro, accessRow, oscInputOffLabels[1], grid] {
             v.widthAnchor.constraint(equalTo: page.widthAnchor).isActive = true
         }
         page.setAX(AX.settingsOscControls)

@@ -46,7 +46,6 @@ pub const EXPORT_OPEN: &str = "That file is open in openLab. Choose another name
 pub const LAUNCHER_NEW_UNKNOWN: &str = "Start a new show";
 
 pub const PAGE: &str = "Saved Templates";
-pub const PAGE_NOTE: &str = "A new workspace can start as a copy of a saved template.";
 pub const PAGE_MANAGE: &str = "Organize Saved Templates\u{2026}";
 
 /// What New starts from, in the launcher.

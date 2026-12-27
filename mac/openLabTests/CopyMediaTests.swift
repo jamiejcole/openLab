@@ -570,7 +570,13 @@ final class CopyMediaTests: XCTestCase {
         let showFolder = place.appendingPathComponent("Iconic", isDirectory: true)
         let file = showFolder.appendingPathComponent("Iconic.openlab")
         await assertEventually("saved inside the show folder") { wc.store.document?.path == file.path }
-        XCTAssertTrue(hasCustomIcon(showFolder), "the show folder has the openLab icon")
+        await assertEventually("the show folder has an icon of its own") { self.hasCustomIcon(showFolder) }
+        // openLab's own folder is red where the system's is blue.
+        let drawn = NSWorkspace.shared.icon(forFile: showFolder.path)
+        let pixels = try XCTUnwrap(drawn.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let front = try XCTUnwrap(
+            pixels.colorAt(x: pixels.pixelsWide / 5, y: pixels.pixelsHigh * 3 / 5)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(front.redComponent, front.blueComponent + 0.2, "openLab's folder, not the system's")
         XCTAssertFalse(hasCustomIcon(plain), "a plain folder beside it has the system's")
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed)

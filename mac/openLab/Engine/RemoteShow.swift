@@ -244,7 +244,7 @@ enum RemoteText {
         if refusal == .showModeViewOnly { return loc("collab.settings.locked.showMode") }
         if refusal != nil { return loc(gaveUp ? "collab.settings.gaveUp" : "collab.settings.locked.edit") }
         switch page {
-        case .general: return loc("collab.settings.disk")
+        case .files: return loc("collab.settings.disk")
         case .oscControls, .midiControls: return loc("collab.settings.capture")
         case .audio, .audioInputs, .midi, .network: return loc("collab.settings.devices")
         case .video, .videoRouting: return loc("collab.settings.displays")

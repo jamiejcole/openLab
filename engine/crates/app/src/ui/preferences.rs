@@ -428,15 +428,6 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
         info
     });
     y += popup_h + HELP_GAP;
-    y += help(
-        ui,
-        &look,
-        control,
-        y,
-        words::AT_LAUNCH_NOTE,
-        HELP_WIDTH,
-        None,
-    );
     y += ROW_GAP;
     for (on, name, note) in [
         (

@@ -43,18 +43,7 @@ const ROW_HEIGHT: f32 = 22.0;
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let controls = view.doc.store.workspace().settings.midi_controls.clone();
     let width = ui.available_width();
-    let look = view.look;
-    let small = controls::font(Size::Small);
     let mut form = Form::new(ui);
-    let h = form.words(
-        ui,
-        0.0,
-        width,
-        words::MIDI_CONTROLS_INTRO,
-        small.clone(),
-        look.label_dim,
-    );
-    form.y += h + STACK_GAP;
     channel(ui, view, &mut form, &controls, width);
     form.y += STACK_GAP;
     msc(ui, view, &mut form, &controls, width);

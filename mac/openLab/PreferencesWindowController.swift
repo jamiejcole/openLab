@@ -187,7 +187,6 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         launchPopup.target = self
         launchPopup.action = #selector(launchChanged)
         launchPopup.setAX(AX.preferencesLaunchPopup, label: loc("prefs.launch.label"))
-        let launchHelp = Self.help(loc("prefs.launch.help"))
 
         autosaveField.alignment = .right
         autosaveField.setAX(AX.preferencesAutosaveField, label: loc("prefs.general.autosave.ax"))
@@ -232,7 +231,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         holdKeysCheck.action = #selector(holdKeysChanged)
         holdKeysCheck.setAX(AX.preferencesHoldKeys)
         let grid = Self.formGrid([
-            (loc("prefs.launch.label"), Self.cell(launchPopup, [launchHelp])),
+            (loc("prefs.launch.label"), Self.cell(launchPopup, [])),
             ("", Self.cell(tellOfUpdatesCheck, [Self.help(loc("prefs.general.updates.note"))])),
             ("", Self.cell(holdKeysCheck, [Self.help(loc("prefs.general.holdKeys.note"))])),
             ("", Self.cell(askOpenCueCheck, [Self.help(loc("prefs.general.askOpenCue.note"))])),
