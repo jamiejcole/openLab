@@ -231,6 +231,10 @@ pub enum Input {
         list: CueListId,
         number: String,
     },
+    /// The operator goes to the list: GO acts on it from here on. Its playhead stays where it is.
+    GoToList {
+        list: CueListId,
+    },
     /// Feedback: the run's voice ended by itself (or its fade-out stop finished) at sample `at`.
     /// Of a voice with effects this is the end of its own sound, not of what they still sound.
     ActionEnded {

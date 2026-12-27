@@ -172,6 +172,7 @@ fn commands() -> Vec<Input> {
         Input::InShow(Box::new(Input::Start { cue: id(HELD) })),
         Input::Go { list: two() },
         Input::PlayheadNext { list: two() },
+        Input::GoToList { list: two() },
         Input::StopAll,
         Input::HardStopAll,
         Input::PANIC,

@@ -247,6 +247,15 @@ impl CueEngine {
         self.move_playhead(list, cue, cx);
     }
 
+    /// Told as a change of its playhead with the number it has: it did not move.
+    pub(super) fn operator_goes_to(&mut self, list: CueListId, cx: &mut Ctx) {
+        let Some((cue, rev)) = self.head(list) else {
+            return cx.warn(EngineWarning::UnknownList { list });
+        };
+        self.moved_by.insert(list, self.mover());
+        cx.out.push(Action::PlayheadChanged { list, cue, rev });
+    }
+
     pub(super) fn set_playhead_by_number(&mut self, list: CueListId, number: String, cx: &mut Ctx) {
         let Some(cues) = cx
             .ws

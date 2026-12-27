@@ -439,20 +439,13 @@ impl DocCx<'_> {
         osc.publish_go_window(self.doc.id, left);
     }
 
-    /// Makes `list` the active one, its playhead left where it is, and says so.
+    /// Makes `list` the active one, its playhead left where it is. It has its turn in the cue engine as a
+    /// GO has: one still being worked out would take the active list back afterwards.
     pub(super) fn go_to_list(&mut self, list: CueListId) {
-        let Some((cue, rev)) = self.doc.model.engine().head(list) else {
-            return;
-        };
-        self.doc.active_list = Some(list);
-        self.doc.primes_dirty = true;
-        self.runtime(vec![RuntimeChange::Playhead {
-            list,
-            cue,
-            rev,
-            active: true,
-            by: Some(Mover::You),
-        }]);
+        let now = self.now();
+        let before = self.moves(Some(Mover::You));
+        self.feed(Input::GoToList { list }, now);
+        self.mover_waits(before);
     }
 
     /// Carries out the `PatchRamp`s of one `handle` call: each run of them for one patch, sample,

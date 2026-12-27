@@ -961,6 +961,7 @@ impl CueEngine {
             Input::SetPlayheadByNumber { list, number } => {
                 self.set_playhead_by_number(list, number, cx)
             }
+            Input::GoToList { list } => self.operator_goes_to(list, cx),
             Input::ActionEnded { cue, run, at } => self.action_ended(cue, run, at, cx),
             Input::TailBegan { cue, run, at } => self.tail_began(cue, run, at, cx),
             Input::TailEnded { cue, run, at } => self.tail_ended(cue, run, at, cx),

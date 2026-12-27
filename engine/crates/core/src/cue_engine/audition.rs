@@ -499,7 +499,8 @@ impl CueEngine {
             | Input::PlayheadPrevious { .. }
             | Input::PlayheadSequence { .. }
             | Input::SetPlayhead { .. }
-            | Input::SetPlayheadByNumber { .. } => (input, Input::Tick),
+            | Input::SetPlayheadByNumber { .. }
+            | Input::GoToList { .. } => (input, Input::Tick),
         }
     }
 

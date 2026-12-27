@@ -159,7 +159,8 @@ fn kind(input: &Input) -> Kind {
         | Input::PlayheadPrevious { .. }
         | Input::PlayheadSequence { .. }
         | Input::SetPlayhead { .. }
-        | Input::SetPlayheadByNumber { .. } => Kind::Turn,
+        | Input::SetPlayheadByNumber { .. }
+        | Input::GoToList { .. } => Kind::Turn,
     }
 }
 
@@ -654,6 +655,8 @@ impl CueEngine {
             | Input::PanicCue { .. }
             | Input::PanicCueInBatch { .. }
             | Input::StopPreview { .. } => false,
+            // No stop or reset takes the operator back to another list.
+            Input::GoToList { .. } => false,
             Input::PlayheadNext { .. }
             | Input::PlayheadPrevious { .. }
             | Input::PlayheadSequence { .. }
