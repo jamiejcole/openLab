@@ -131,6 +131,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let networkGrid = NSGridView()
     /// The name, host and port fields of every row, in row order.
     var networkFields: [SettingsField] = []
+    var networkMessagePopups: [NSPopUpButton] = []
     var networkTransportPopups: [NSPopUpButton] = []
     var networkInterfacePopups: [NSPopUpButton] = []
     /// The interfaces this Mac has, read each time the table is drawn.

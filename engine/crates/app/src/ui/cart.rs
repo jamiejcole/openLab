@@ -232,6 +232,8 @@ fn draw_tile(
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
+        // A tile is moved, never copied.
+        && !carry::copies(ui.ctx())
         || matches!(view.win.new_drag, Some(Cargo::Kind(_))))
         && cue.is_none()
         && editable
@@ -518,14 +520,21 @@ fn empty_press(
         return;
     }
     response.context_menu(|ui| {
-        let paste = egui::Button::new(strings::action(Action::Paste));
-        if ui.add_enabled(editable && view.copied, paste).clicked() {
+        super::controls::menu_rows(ui);
+        let paste = super::controls::menu_item(strings::action(Action::Paste));
+        if ui
+            .add_enabled(editable && view.copied.is_some(), paste)
+            .clicked()
+        {
             view.win.chosen_tile = Some(tile);
             view.act(Action::Paste);
             ui.close();
         }
         super::controls::menu_separator(ui);
-        if ui.button(strings::HELP_ITEM).clicked() {
+        if ui
+            .add(super::controls::menu_item(strings::HELP_ITEM))
+            .clicked()
+        {
             let kind = super::questions::Kind::Problem {
                 title: strings::HELP_ITEM,
                 text: strings::NO_HELP.to_owned(),

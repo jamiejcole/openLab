@@ -468,6 +468,20 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(Double(try XCTUnwrap(shown)), 25, accuracy: 4, "the picture is a second in")
         XCTAssertFalse(grid.drop(.files([movie]), at: at), "the tile is taken")
 
+        await app.perform(.pauseAll).value
+        try await play(1)
+        await soon("paused") { tile.content.stateLabel == CueStateStyle.style(for: .paused).label }
+        XCTAssertEqual(CueTime.parse(tile.content.time) ?? -1, 1, accuracy: 0.2, "the time stands still")
+        guard
+            case .success = await store.send(
+                command: .setProperty(id, .kindFields(["last_slice_play_count": SlicePlay.endless.json])))
+        else { return XCTFail("loop") }
+        await app.perform(.resumeAll).value
+        // Past its four seconds: it is in its next pass.
+        try await play(4)
+        await soon("it plays on, looping") { self.store.cueStates[id]?.state == .running }
+        XCTAssertNotNil(tile.content.progress)
+
         await app.perform(.panic).value
         try await play(5)
         await soon("ended") { self.store.cueStates[id]?.state == .idle && tile.content.progress == nil }
@@ -2683,5 +2697,59 @@ extension VideoCueTests {
         XCTAssertEqual(routing.messageLabel.stringValue, "")
         XCTAssertNil(sc.window?.attachedSheet)
         XCTAssertEqual(alerts, [])
+    }
+}
+
+// MARK: The desktops behind the stages
+
+extension VideoCueTests {
+    /// What is left of the output display once a panic took the stage's black down is a black desktop.
+    func testNothingShowsAfterAPanic() async throws {
+        try await openVideoShow { folder in
+            let show = folder.appendingPathComponent("Video.openlab")
+            let text = try String(contentsOf: show, encoding: .utf8)
+            try text.replacingOccurrences(of: "\"keep_black\": false", with: "\"keep_black\": true")
+                .write(to: show, atomically: true, encoding: .utf8)
+        }
+        guard case .success = await store.setStageDisplay(Self.stage, display: "V1") else {
+            return XCTFail("display")
+        }
+        let projector = DesktopStandIn(DesktopStandIn.two)
+        app.desktop = projector.blackout(in: engine.folder, defaults: nil)
+        app.backstop.readDisplays = {
+            [BackstopDisplay(id: "V1", frame: BlackBackstopTests.v1Frame, hasMenuBar: false)]
+        }
+        app.backstop.displaysChanged()
+        let store = store
+        wc.setShowMode(true)
+        await soon("Show Mode") { store.document?.showMode == true }
+        click(Self.movie)
+        try await go()
+        try await play(0.5)
+        // The stages' states are told at most every 100 ms of the device's time.
+        await soon("the movie is on V1, over the app's black") {
+            try? await self.play(0.11)
+            return await self.frameOn("V1") != nil && self.app.backstop.windows["V1"] != nil
+        }
+        let chosen = await app.chooseDesktops(#selector(AppDelegate.blackOutDesktops(_:)))
+        XCTAssertTrue(chosen, "in Show Mode too")
+        XCTAssertNotNil(app.backstop.windows["V1"], "the stage's black is no part of it")
+
+        let esc = Task { await self.app.panicAll() }
+        _ = await esc.value
+        try await play(6)
+        await soon("the picture and the stage's black are gone") {
+            try? await self.play(0.11)
+            return await self.frameOn("V1") == nil && self.app.backstop.windows["V1"] == nil
+                && self.status(Self.movie) != loc("cue.state.running")
+        }
+        XCTAssertTrue(projector.isBlack("D2"), "what is left is black")
+        XCTAssertEqual(wc.footer.noticeLabel.stringValue, "")
+        XCTAssertNil(wc.window?.attachedSheet)
+
+        click(Self.movie)
+        try await go()
+        try await play(0.5)
+        await soon("the next Video cue plays as ever") { await self.frameOn("V1") != nil }
     }
 }

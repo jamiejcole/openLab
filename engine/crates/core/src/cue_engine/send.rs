@@ -13,6 +13,7 @@ use crate::fade_curve::ShapeEval;
 use crate::midi::{MIDI_FADE_RATE, MidiCue};
 use crate::model::{CueId, MidiPatchId, NetworkPatchId};
 use crate::network_send::{NetworkSend, SendTrack};
+use crate::network_text::{NetworkMessage, NetworkMessageType};
 
 use super::run::{Phase, Slot};
 use super::time::SampleTime;
@@ -59,7 +60,7 @@ pub(super) struct NetRun {
 }
 
 impl NetRun {
-    /// The run of `kind` (a Network cue) over an action `length` samples long at `rate`, its
+    /// The run of `kind` (a Network cue on an OSC patch) over an action `length` samples long at `rate`, its
     /// first message the first one at or after `offset` samples into the action (a load to time).
     pub fn new(kind: &CueKind, length: SampleTime, rate: u64, offset: SampleTime) -> Option<Self> {
         let (payload, per_second, looped) = match kind {
@@ -78,7 +79,7 @@ impl NetRun {
                 },
                 send.fps,
                 // No length to go round (under a sample): once.
-                send.loops() && length > 0,
+                send.loops(NetworkMessageType::Osc) && length > 0,
             ),
             CueKind::Midi {
                 patch: Some(patch),
@@ -206,12 +207,11 @@ impl CueEngine {
                 track,
             } => {
                 let (address, args) = send.message_at(address, args, track, share);
-                cx.out.extend(route.send(Action::SendOsc {
+                cx.out.extend(route.send(Action::SendNetwork {
                     cue,
                     at,
                     destination: *destination,
-                    address,
-                    args,
+                    message: NetworkMessage::Osc { address, args },
                 }));
             }
             Payload::Midi {

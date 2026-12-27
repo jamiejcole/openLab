@@ -297,7 +297,9 @@ enum PasteProperty: String, CaseIterable {
             guard let destination = kind["destination"]?.stringValue else { return [] }
             return set(.destination(ModelID(destination)))
         case .networkMessage:
+            // All of it: which part a cue sends is its patch's to say.
             return set(.address(kind["address"]?.stringValue ?? "")) + set(.args(kind["args"]?.arrayValue ?? []))
+                + set(.kindFields(["text": .string(kind["text"]?.stringValue ?? "")]))
         // They replace the cue's own, and a cue with none clears them. They keep their ids, so a Fade aimed at
         // the one cue finds them in the other.
         case .audioEffects: return set(.kindFields(["effects": .array(kind["effects"]?.arrayValue ?? [])]))

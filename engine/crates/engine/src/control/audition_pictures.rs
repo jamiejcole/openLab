@@ -332,6 +332,7 @@ impl Engine {
                 if let Some((connected, pid)) = self.stages.app() {
                     host.set_app(connected, pid);
                 }
+                host.set_show_on(self.awake);
                 self.aside.link.host = Some(host);
                 true
             }
@@ -416,6 +417,15 @@ impl Engine {
     pub(super) fn audition_host_app(&mut self, connected: bool, pid: Option<u32>) {
         if let Some(host) = &self.aside.link.host {
             host.set_app(connected, pid);
+        }
+    }
+
+    /// Tells every stage host whether a show runs; one started later is told as it starts.
+    pub(super) fn tell_stage_hosts_show_on(&self, on: bool) {
+        for link in [&self.stages.link, &self.aside.link] {
+            if let Some(host) = &link.host {
+                host.set_show_on(on);
+            }
         }
     }
 

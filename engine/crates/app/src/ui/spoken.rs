@@ -76,7 +76,7 @@ pub fn row(store: &Store, cue: &Cue, place: &Place) -> String {
     if cue.pre_wait > 0.0 {
         details.push(words::pre_wait(cue.pre_wait));
     }
-    let length = resting_shown(cue, store.durations.get(&cue.id));
+    let length = resting_shown(store.workspace(), cue, store.durations.get(&cue.id));
     if let Some(length) = length.filter(|l| *l > 0.0) {
         details.push(words::duration(length));
     }

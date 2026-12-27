@@ -275,9 +275,9 @@ fn default_name(kind: &CueKind) -> Cow<'_, str> {
 /// The most characters of a Text cue's text its name takes.
 const TEXT_CUE_NAME_CHARS: usize = 64;
 
-/// The name a Text cue's text gives it: its first line, at most [`TEXT_CUE_NAME_CHARS`]
+/// The name a Text cue's text, or a Network cue's text or hex message, gives it: its first line, at most [`TEXT_CUE_NAME_CHARS`]
 /// characters.
-fn text_cue_name(text: &str) -> &str {
+pub fn text_cue_name(text: &str) -> &str {
     let line = text.split('\n').next().unwrap_or("");
     match line.char_indices().nth(TEXT_CUE_NAME_CHARS) {
         Some((end, _)) => line.get(..end).unwrap_or(line),

@@ -1987,8 +1987,14 @@ struct RealLoop {
     /// already counts what waits to be applied.
     overrides_off: Arc<std::sync::atomic::AtomicU16>,
     behind: Arc<Behind>,
+    /// Taken by the control loop after a wake: it says so, and stands still until the other end goes.
+    hold: Arc<Mutex<Option<Hold>>>,
+    /// Messages sent to the OSC side.
+    sent: std::sync::atomic::AtomicU64,
     _mixer: Mixer,
 }
+
+type Hold = (tokio::sync::oneshot::Sender<()>, Receiver<()>);
 
 impl RealLoop {
     async fn start(ws: Workspace) -> Self {
@@ -2056,7 +2062,17 @@ impl RealLoop {
             out_tx,
         )
         .unwrap();
-        let worker = thread::spawn(move || runner::run(control, &inbox));
+        let hold = Arc::<Mutex<Option<Hold>>>::default();
+        let to_hold = Arc::clone(&hold);
+        let worker = thread::spawn(move || {
+            runner::run_observed(control, &inbox, |_, _| {
+                let hold = to_hold.lock().unwrap().take();
+                if let Some((stands, free)) = hold {
+                    let _ = stands.send(());
+                    let _ = free.recv();
+                }
+            });
+        });
         let target = SocketAddr::from((Ipv4Addr::LOCALHOST, server.osc_ports().unwrap().udp));
         Self {
             inbox: inbox_tx,
@@ -2067,8 +2083,43 @@ impl RealLoop {
             asked: std::sync::atomic::AtomicI32::new(0),
             overrides_off,
             behind,
+            hold,
+            sent: Default::default(),
             _mixer: mixer,
         }
+    }
+
+    /// Has the control loop stand still until what this returns is dropped: what comes meanwhile waits
+    /// in its inbox.
+    async fn hold(&self) -> Sender<()> {
+        let (free, freed) = crossbeam_channel::bounded(0);
+        let (stands, still) = tokio::sync::oneshot::channel();
+        *self.hold.lock().unwrap() = Some((stands, freed));
+        guard("the control loop to stand still", still)
+            .await
+            .unwrap();
+        free
+    }
+
+    /// Waits until the OSC side has handled all that was sent to it, so that what it sends on is in the
+    /// control loop's inbox.
+    async fn all_sent_on(&self) {
+        let sent = self.sent.load(SeqCst);
+        guard("the OSC side to send all on", async {
+            while self
+                .server
+                .as_ref()
+                .unwrap()
+                .osc_stats()
+                .unwrap()
+                .osc
+                .messages
+                < sent
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     /// Sends an app request to the control loop and waits for its reply.
@@ -2300,6 +2351,7 @@ impl RealLoop {
     }
 
     async fn send(&self, m: OscMessage) {
+        self.sent.fetch_add(1, SeqCst);
         self.client
             .send_to(&encode_message(&m).unwrap(), self.target)
             .await
@@ -6695,31 +6747,6 @@ async fn osc_messages_act_on_the_playhead_as_it_is_while_its_news_is_late() {
     real.stop();
 }
 
-/// 500 moves of a cue that nothing but a stop of everything passes, as the app sends them.
-fn busy(real: &RealLoop) {
-    let (reply, _) = openlab_engine::control::reply_channel();
-    for n in 0..500 {
-        let command = openlab_core::Command::MoveCue {
-            id: id(100),
-            index: 5 + n % 2,
-        };
-        let message = ClientMessage::Command {
-            id: RequestId(8),
-            command: Box::new(command),
-            coalesce: None,
-        };
-        let (doc, reply) = (Some(DOC), reply.clone());
-        real.inbox
-            .send(Inbox::Conn {
-                doc,
-                message,
-                timing: None,
-                reply,
-            })
-            .unwrap();
-    }
-}
-
 /// Cues 1 to 9 that last, and 100 behind them.
 async fn nine_lasting() -> RealLoop {
     let mut ws = test_workspace();
@@ -6754,7 +6781,7 @@ async fn a_stop_of_another_cue_loses_no_message_before_it() {
         real.edit(Some(openlab_core::Command::RemoveCue { id: id(n) }))
             .await;
     }
-    busy(&real);
+    let held = real.hold().await;
     let bundle = ["/playhead/next", "/cue/9/stop", "/go"];
     let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
         timetag: (0, 1).into(),
@@ -6764,10 +6791,15 @@ async fn a_stop_of_another_cue_loses_no_message_before_it() {
     });
     let bytes = rosc::encoder::encode(&bundle).unwrap();
     real.client.send_to(&bytes, real.target).await.unwrap();
+    real.sent.fetch_add(3, SeqCst);
+    real.all_sent_on().await;
+    drop(held);
     assert_eq!(runs(&real).await, (vec![id(2)], Some(id(3))));
-    busy(&real);
+    let held = real.hold().await;
     real.send(msg("/go", vec![])).await;
     real.send(msg("/cue/9/stop", vec![])).await;
+    real.all_sent_on().await;
+    drop(held);
     assert_eq!(runs(&real).await, (vec![id(2), id(3)], Some(id(4))));
     real.stop();
 }
@@ -6808,15 +6840,17 @@ async fn a_bundle_that_starts_and_stops_a_cue_does_both() {
     real.stop();
 }
 
-/// A GO waits behind edits, and a panic comes on a connection opened since: all is stopped, the GO is
+/// A GO waits in the control loop's line, and a panic comes on a connection opened since: all is stopped, the GO is
 /// never made and its sender is told, and a GO after the panic plays.
 #[tokio::test]
 async fn a_panic_on_a_new_connection_calls_off_a_go_that_waits() {
     let real = nine_lasting().await;
     real.send(msg("/cue/9/start", vec![])).await;
     assert_eq!(runs(&real).await.0, [id(9)]);
-    busy(&real);
+    let held = real.hold().await;
     real.send(msg("/go", vec![])).await;
+    // Two sockets have no order between them: the panic is sent once the GO is in the line.
+    real.all_sent_on().await;
     let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
     let to = (Ipv4Addr::LOCALHOST, port);
     let mut stream = TcpStream::connect(to).await.unwrap();
@@ -6824,6 +6858,9 @@ async fn a_panic_on_a_new_connection_calls_off_a_go_that_waits() {
     tokio::io::AsyncWriteExt::write_all(&mut stream, &panic)
         .await
         .unwrap();
+    real.sent.fetch_add(1, SeqCst);
+    real.all_sent_on().await;
+    drop(held);
     let told = real.recv_at("/reply/go").await;
     assert_eq!(body(&told)["status"], "error");
     // The second cuts what the first fades.
@@ -6834,7 +6871,7 @@ async fn a_panic_on_a_new_connection_calls_off_a_go_that_waits() {
     real.stop();
 }
 
-/// A flood of writes to the selected cue and of GOs waits behind edits: the panic behind it stops all
+/// A flood of writes to the selected cue and of GOs waits: the panic behind it stops all
 /// at once and calls the GOs off, with a line in the log now and then and not one for each.
 #[tokio::test]
 async fn a_panic_passes_a_flood_that_waits() {
@@ -6844,7 +6881,7 @@ async fn a_panic_passes_a_flood_that_waits() {
     let mut stream = TcpStream::connect(to).await.unwrap();
     real.send(msg("/cue/9/start", vec![])).await;
     assert_eq!(runs(&real).await.0, [id(9)]);
-    busy(&real);
+    let held = real.hold().await;
     let mut flood = Vec::new();
     for n in 0..1000 {
         for m in [
@@ -6861,6 +6898,9 @@ async fn a_panic_passes_a_flood_that_waits() {
     tokio::io::AsyncWriteExt::write_all(&mut stream, &flood)
         .await
         .unwrap();
+    real.sent.fetch_add(2 * 1000 + 1, SeqCst);
+    real.all_sent_on().await;
+    drop(held);
     // The stop is the last of it to be sent and the first to be done.
     let stopped = guard("the stop", async {
         loop {
@@ -7132,9 +7172,9 @@ async fn a_stop_that_osc_capture_takes_while_it_waits_stops_nothing() {
     real.stop();
 }
 
-/// The same with the real control loop: the app's Esc comes while a GO over OSC waits behind edits.
+/// The same with the real control loop: the app's Esc comes while a GO over OSC waits behind an edit.
 #[tokio::test]
-async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
+async fn an_app_panic_passes_a_go_over_osc_behind_an_edit() {
     let real = RealLoop::start(test_workspace()).await;
     let transport = |action| ClientMessage::Transport {
         id: RequestId(7),
@@ -7144,7 +7184,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
     real.send(msg("/version", vec![])).await;
     real.recv_at("/reply/version").await;
     let doc = Some(DOC);
-    let move_cue = || ClientMessage::Command {
+    let move_cue = ClientMessage::Command {
         id: RequestId(8),
         command: Box::new(openlab_core::Command::MoveCue {
             id: id(2),
@@ -7161,13 +7201,14 @@ async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
         }),
         reply: tx.clone(),
     };
-    let line = (0..500).map(|_| Inbox::Conn {
+    let edit = Inbox::Conn {
         doc,
-        message: move_cue(),
+        message: move_cue,
         timing: None,
         reply: tx.clone(),
-    });
-    for waits in line.chain([go]) {
+    };
+    let held = real.hold().await;
+    for waits in [edit, go] {
         real.inbox.send(waits).unwrap();
     }
     let (reply, mut answer) = openlab_engine::control::reply_channel();
@@ -7180,6 +7221,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_edits() {
             reply,
         })
         .unwrap();
+    drop(held);
     guard("the panic", answer.recv()).await.unwrap();
     let before = real.snapshot().await;
     let stands = before.playheads[0].cue;

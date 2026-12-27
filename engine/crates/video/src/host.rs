@@ -1157,6 +1157,11 @@ pub trait Platform {
     /// The operator's app, by process id (none known: `None`): a click on a stage brings it
     /// forward with the keys.
     fn set_operator(&mut self, _pid: Option<u32>) {}
+    /// A show runs (`on`) or no longer does: while it does the system is asked not to slow this process
+    /// down, whatever covers its windows. The error is for the log: nothing stops for it.
+    fn set_show_on(&mut self, _on: bool) -> Result<(), String> {
+        Ok(())
+    }
     /// Called from every poll: the stage host never keeps the keys. If something made it the
     /// active app (a click on a stage, the system at its start), the operator's app gets them back.
     fn keep_keys_with_operator(&mut self) {}
@@ -2445,6 +2450,16 @@ impl<P: Platform> Host<P> {
                 self.beside = beside;
             }
             ToStage::MonitorRate { slow } => self.slow_monitors = slow,
+            ToStage::ShowOn { on } => {
+                if let Err(e) = self.platform.set_show_on(on) {
+                    out.push(FromStage::Log {
+                        level: LinkLevel::Warn,
+                        message: format!(
+                            "the system may slow the stages down while they are covered: {e}"
+                        ),
+                    });
+                }
+            }
             ToStage::RaiseMonitor { stage } => {
                 let screens = self.platform.screen_areas();
                 let front = self.operator_front();
@@ -3635,6 +3650,9 @@ pub(crate) mod tests {
         operator: Option<u32>,
         /// Polls that asked the platform to keep the keys with the operator's app.
         keeps: u32,
+        /// Whether a show runs, as last told, and whether the system refuses what that asks for.
+        show_on: bool,
+        refuses_show_on: bool,
         /// Each display's clock as the platform reads it ([`Refresh::Engine`] when not set).
         refresh: HashMap<String, Refresh>,
         /// The displays pictures were last said to be paced by, the fastest first, and whether
@@ -3804,6 +3822,13 @@ pub(crate) mod tests {
         }
         fn set_operator(&mut self, pid: Option<u32>) {
             self.operator = pid;
+        }
+        fn set_show_on(&mut self, on: bool) -> Result<(), String> {
+            self.show_on = on;
+            if self.refuses_show_on {
+                return Err("not here".into());
+            }
+            Ok(())
         }
         fn keep_keys_with_operator(&mut self) {
             self.keeps += 1;
@@ -6238,6 +6263,24 @@ pub(crate) mod tests {
         assert_eq!(out, vec![FromStage::StoodBack { seq: 3 }]);
     }
 
+    /// A show runs: the system is asked not to slow the stages down. One that refuses is said in the log and
+    /// changes nothing else.
+    #[test]
+    fn while_a_show_runs_the_system_is_asked_not_to_slow_the_stages_down() {
+        let mut h = menu_bar_host();
+        assert!(send(&mut h, ToStage::ShowOn { on: true }).is_empty());
+        assert!(h.platform.show_on);
+        assert!(send(&mut h, ToStage::ShowOn { on: false }).is_empty());
+        assert!(!h.platform.show_on);
+        h.platform.refuses_show_on = true;
+        let out = send(&mut h, ToStage::ShowOn { on: true });
+        assert!(
+            matches!(&out[..], [FromStage::Log { level: LinkLevel::Warn, message }] if message.contains("not here")),
+            "{out:?}"
+        );
+        assert_eq!(h.platform.shown.get("M"), Some(&vec![id(1)]), "still drawn");
+    }
+
     /// The platform is told of everything about to be drawn, in one order whatever came first: a
     /// display that shows something now and each monitor, and no longer one that shows nothing.
     #[test]
@@ -6524,6 +6567,8 @@ pub(crate) mod tests {
             fail_monitors: false,
             operator: None,
             keeps: 0,
+            show_on: false,
+            refuses_show_on: false,
             refresh: HashMap::new(),
             paced_by: Vec::new(),
             drives: false,

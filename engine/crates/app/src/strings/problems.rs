@@ -8,8 +8,8 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::{
-    CueId, CueListId, InputPatchId, InputResolution, Medium, MidiPatchId, NetworkPatchId, PatchId,
-    SysExProblem,
+    CueId, CueListId, InputPatchId, InputResolution, Medium, MidiPatchId, NetworkPatchId,
+    NetworkTextProblem, PatchId, SysExProblem,
 };
 
 /// What an id names in a sentence.
@@ -146,6 +146,20 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             "Its message cannot be sent as written. Check the address and the values on the Settings tab."
                 .into()
         }
+        WireProblem::NetworkTextInvalid { problem } => match problem {
+            NetworkTextProblem::Empty => "It has no message to send. Type one on the Settings tab.",
+            NetworkTextProblem::NotAscii => {
+                "Its text holds a character that is not plain ASCII, such as an accented letter or a curly quote. Change it on the Settings tab."
+            }
+            NetworkTextProblem::NotHex => {
+                "Its message holds characters that are not hex digits (0 to 9, A to F). Fix it on the Settings tab."
+            }
+            NetworkTextProblem::OddDigits => {
+                "Its message has a byte with one hex digit or split by a space. Each byte is two hex digits."
+            }
+            NetworkTextProblem::TooLong => "Its message is longer than 8192 bytes.",
+        }
+        .into(),
         WireProblem::MidiPatchUnset => {
             "No MIDI patch is chosen. Choose one on the Settings tab.".into()
         }

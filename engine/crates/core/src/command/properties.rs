@@ -347,7 +347,7 @@ pub const PARTIAL_KIND_FIELDS: [&str; 7] = [
 
 /// Kind fields, by kind, a file leaves out at their default (so they are missing from the kind
 /// as it is now) that a `KindFields` edit may still name.
-const OMITTED_FIELDS: [(&str, &str); 16] = [
+const OMITTED_FIELDS: [(&str, &str); 17] = [
     ("audio", "effects"),
     ("mic", "effects"),
     ("video", "effects"),
@@ -359,6 +359,7 @@ const OMITTED_FIELDS: [(&str, &str); 16] = [
     ("reset", "target_type"),
     ("reset", "target_patch"),
     ("text", "runs"),
+    ("network", "text"),
     // Pictures' blend modes and effects (VID-10).
     ("video", "picture_effects"),
     ("video", "blend_mode"),
@@ -378,6 +379,7 @@ pub fn omitted_kind_field(kind_type: &str, key: &str) -> Option<serde_json::Valu
             "rate" => serde_json::to_value(FadeRate::default()).unwrap_or_default(),
             "target_type" => serde_json::to_value(TargetType::default()).unwrap_or_default(),
             "patch_levels" => serde_json::to_value(PatchFadeLevels::default()).unwrap_or_default(),
+            "text" => Value::String(String::new()),
             "runs" | "effects" | "picture_effects" => Value::Array(Vec::new()),
             "blend_mode" => serde_json::to_value(BlendMode::default()).unwrap_or_default(),
             _ => Value::Null,

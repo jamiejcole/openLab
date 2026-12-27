@@ -970,7 +970,7 @@ fn an_auditions_messages_and_patch_fades_go_where_its_rows_say() {
         rig.at(now + 1, Input::StopAll);
         let osc: Vec<_> = (all.iter())
             .filter_map(|a| match a {
-                Action::SendOsc { destination, .. } => Some(*destination),
+                Action::SendNetwork { destination, .. } => Some(*destination),
                 _ => None,
             })
             .collect();

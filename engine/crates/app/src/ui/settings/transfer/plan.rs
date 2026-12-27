@@ -388,6 +388,11 @@ impl Row for NetworkPatch {
             value != old.interface,
             NetworkPatchProperty::Interface { value },
         );
+        let value = self.message;
+        put(
+            value != old.message,
+            NetworkPatchProperty::Message { value },
+        );
         out
     }
 }

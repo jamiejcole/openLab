@@ -163,7 +163,7 @@ extension CueEditor {
             Task { [cart = list?.listID] in await self?.add(kind, tile: at, in: cart) }
         }
         list.onCartFileDrop = { [weak self, weak list] urls, at in
-            let media = CueEditor.mediaExtensionFiles(urls)
+            let media = CueEditor.droppable(urls)
             let (cart, end) = (list?.listID, list?.roots.count ?? 0)
             Task {
                 await self?.addFiles(

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use openlab_core::protocol::TransportAction;
+use openlab_core::protocol::{ErrorBody, ErrorCode, Outcome, TransportAction};
 use openlab_core::{CueId, CueIndex, CueListId};
 
 /// The cues a stop names.
@@ -124,6 +124,18 @@ pub(crate) fn may_start(action: &TransportAction) -> bool {
         | TransportAction::ResumeAll => true,
         TransportAction::Batch { actions } => actions.iter().any(may_start),
         _ => false,
+    }
+}
+
+/// The answer to a batch whose starts were called off, once the stops and pauses left of it had
+/// `outcome`.
+pub(crate) fn answer_in_part(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::Ok(_) => Outcome::Error(ErrorBody::new(
+            ErrorCode::CommandRefused,
+            "only its stops and pauses were done: the rest was still waiting when it was stopped",
+        )),
+        refused => refused,
     }
 }
 

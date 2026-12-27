@@ -776,7 +776,7 @@ final class ListWindowTests: ListWindowHarness {
         }
     }
 
-    /// The main window's look for folders among dropped files, held until `release`.
+    /// The main window's look at dropped files, held until `release`.
     private final class HeldDisk {
         private var answers: [() -> Void] = []
         var asked: Bool { !answers.isEmpty }
@@ -792,6 +792,8 @@ final class ListWindowTests: ListWindowHarness {
         let held = HeldDisk()
         wc.editor.folderFinder.scheduler = ManualScheduler()
         wc.editor.folderFinder.run = { work, deliver in held.hold { deliver(work()) } }
+        wc.editor.dropReader.scheduler = ManualScheduler()
+        wc.editor.dropReader.run = { work in held.hold(work) }
         return held
     }
 
@@ -1597,6 +1599,103 @@ final class CartTests: ListWindowHarness {
         await assertEventually { self.store.model?.cueLists.first { $0.id == self.cart }?.cues.count == 6 }
         XCTAssertEqual(place(c13), at(2, 3), "undo brings the cues back on their tiles")
         XCTAssertEqual(store.model?.cueLists.first { $0.id == cart }?.cart, CartGrid(rows: 4, columns: 4))
+    }
+
+    /// A cart's menu renames it and opens it in a window of its own, with no GO and a selection of its own; a
+    /// list's Start, Fade and Stop cues are aimed at its cues by number.
+    func testACartIsRenamedAndOpenedFromItsMenuAndAListsCuesAreAimedIntoIt() async throws {
+        try await showCart()
+        // The menu is a row's in the sidebar, and its question a sheet: both need the window on screen.
+        wc.setVisible(.sidebar, true)
+        wc.window?.makeKeyAndOrderFront(nil)
+        let side = wc.sidebar
+        func choose(_ which: SidebarViewController.ListMenuItem) throws {
+            let menu = NSMenu()
+            side.prepareListMenu(menu, row: try sidebarRow(cart))
+            let items = menu.items + menu.items.flatMap { $0.submenu?.items ?? [] }
+            // A submenu's own item has an action too, and the first tag: performing it throws.
+            let item = try XCTUnwrap(items.first { $0.tag == which.rawValue && $0.action != nil && !$0.hasSubmenu })
+            XCTAssertTrue(item.isEnabled)
+            _ = item.target?.perform(item.action, with: item)
+        }
+        try choose(.rename)
+        await assertEventually("the question") { self.wc.window?.attachedSheet != nil }
+        let sheet = try XCTUnwrap(wc.window?.attachedSheet)
+        func fields(_ view: NSView) -> [NSTextField] {
+            (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields)
+        }
+        let field = try XCTUnwrap(sheet.contentView.map(fields)?.first { $0.isEditable })
+        XCTAssertEqual(field.stringValue, "Cue Cart")
+        field.stringValue = "Spots"
+        XCTAssertTrue(pressButton(loc("sidebar.list.rename.ok"), in: sheet))
+        await assertEventually { self.store.model?.cueLists.first { $0.id == self.cart }?.name == "Spots" }
+        await assertEventually { side.lists.contains { $0.name == "Spots" } }
+
+        wc.cueList.cartPressed(at(1, 1), [])
+        try choose(.openInWindow)
+        await assertEventually { self.wc.listWindows.count == 1 }
+        let opened = try XCTUnwrap(wc.listWindows.first)
+        await assertEventually { opened.cueList.showsCart && opened.window?.title.contains("Spots") == true }
+        func has<V: NSView>(_ kind: V.Type, in view: NSView) -> Bool {
+            view is V || view.subviews.contains { has(kind, in: $0) }
+        }
+        XCTAssertFalse(has(MastheadView.self, in: try XCTUnwrap(opened.window?.contentView)), "no GO in it")
+        opened.cueList.cartPressed(at(1, 2), [])
+        XCTAssertEqual(opened.cueList.selectedIDs(), [c12])
+        XCTAssertEqual(wc.cueList.selectedIDs(), [c11], "each window has its own")
+        opened.close()
+
+        // A list's cues aimed at the cart's looping cue, by its number.
+        guard
+            case .success = await store.send(command: .setNumber(c12, "77"))
+        else { return XCTFail("number") }
+        wc.cueList.showList(list)
+        await assertEventually { !self.wc.cueList.showsCart }
+        var made: [ModelID] = []
+        for kind in [NewCueKind.start, .fade, .stop] {
+            let added = await wc.editor.add(kind)
+            let id = try XCTUnwrap(added)
+            await assertEventually { self.wc.inspector.cue?.id == id }
+            wc.inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+            let target = wc.inspector.targetField
+            XCTAssertTrue(wc.window?.makeFirstResponder(target) == true)
+            let editor = try XCTUnwrap(target.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText("77", replacementRange: editor.selectedRange())
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            await assertEventually("\(kind) is aimed at it") {
+                self.store.model?.cue(id)?.raw["kind"]?["target"]?.stringValue == self.c12.raw
+            }
+            made.append(id)
+        }
+        _ = await store.transport(.start(cue: made[0]))
+        try await advance(0.2)
+        await assertEventually("the Start cue starts it") { self.state(self.c12) == .running }
+        _ = await store.transport(.start(cue: made[2]))
+        try await advance(0.2)
+        await assertEventually("the Stop cue stops it") { self.state(self.c12) == .idle }
+    }
+
+    /// A tile takes its cue's second colour once started and keeps it until Reset All; Stop ends the cue on it.
+    func testATileShowsItsSecondColourOnceStartedUntilResetAll() async throws {
+        try await showCart()
+        for change in [CueProperty.color("red"), .secondColor("green")] {
+            guard case .success = await store.send(command: .setProperty(c12, change)) else { return XCTFail("colour") }
+        }
+        let loop = try tile(1, 2)
+        let (red, green) = (CueKindStyle.colours["red"]?.tint, CueKindStyle.colours["green"]?.tint)
+        await assertEventually { loop.content.tint == red }
+        loop.startButton.onPress?()
+        try await advance(0.3)
+        await assertEventually("started") { self.state(self.c12) == .running && loop.content.tint == green }
+        wc.cueList.cartPressed(at(1, 2), [])
+        await app.perform(.stopSelected).value
+        try await advance(0.3)
+        await assertEventually("stopped") { self.state(self.c12) == .idle && loop.content.progress == nil }
+        XCTAssertEqual(loop.content.tint, green, "it has been played")
+        await app.perform(.resetAll).value
+        try await advance(0.1)
+        await assertEventually("reset") { loop.content.tint == red }
     }
 
     func testTileSizeScrollingAndNarrowWindow() async throws {

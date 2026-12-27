@@ -1050,7 +1050,9 @@ impl OpenQueue {
         st.jobs.push_back(job);
         let extras = self.grow(&mut st);
         drop(st);
-        self.changed.notify_all();
+        // One job, one opener: those that wait all take the same jobs. Waking all of them for each of
+        // hundreds of starts had them hold the lock against the thread that starts the cues.
+        self.changed.notify_one();
         self.start_extras(extras);
         Some(())
     }

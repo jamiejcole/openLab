@@ -507,11 +507,38 @@ fn the_tree_walk_is_depth_first_in_order_and_finds_nested_cues() {
     assert_eq!(descendants(std::slice::from_ref(&deep)).count(), 1_001);
 }
 
-/// A stop of thousands of cues looks each up a few times, and most cues are in no group.
+/// A stop of thousands of cues looks each up a few times.
 #[test]
-fn finding_a_cue_in_no_group_allocates_nothing() {
+fn finding_a_cue_allocates_nothing() {
     let ws = sample();
     let index = CueIndex::build(&ws);
-    let (found, blocks, _) = heap::allocated(|| index.locate(&ws, cue_id(6)).map(|c| c.id));
-    assert_eq!((found, blocks), (Some(cue_id(6)), 0));
+    for n in [6, 5] {
+        let (found, blocks, _) = heap::allocated(|| index.locate(&ws, id(n)).map(|c| c.id));
+        assert_eq!((found, blocks), (Some(id(n)), 0));
+    }
+}
+
+#[test]
+fn a_cues_place_is_its_list_and_groups_however_deep() {
+    // Cue 21 in groups 20 (nearest) to 1, in the second list.
+    let mut deep = memo(21);
+    for n in (1..=20).rev() {
+        deep = cue(n, group(vec![deep]));
+    }
+    let mut ws = workspace(vec![memo(100)]);
+    let mut second = ws.cue_lists[0].clone();
+    second.id = list_id(2);
+    second.cues = vec![memo(101), deep];
+    ws.cue_lists.push(second);
+    let index = CueIndex::build(&ws);
+    assert_eq!(index.place_in(&ws, id(100)), Some((0, vec![])));
+    for n in 1..=21 {
+        assert_eq!(index.locate(&ws, id(n)).map(|c| c.id), Some(id(n)));
+        let groups: Vec<CueId> = (1..n).rev().map(id).collect();
+        assert_eq!(index.place_in(&ws, id(n)), Some((1, groups)), "cue {n}");
+    }
+    assert_eq!(index.place_in(&ws, id(99)), None);
+    // Out of date, it says nothing of a cue that is no longer there.
+    ws.cue_lists[1].cues.pop();
+    assert_eq!(index.place_in(&ws, id(21)), None);
 }

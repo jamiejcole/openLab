@@ -748,6 +748,11 @@ struct Made {
 }
 
 impl VoiceRec {
+    /// In a mixer and what its run sounds by: no preview, and not replaced by another.
+    fn is_sounding(&self) -> bool {
+        matches!(self.phase, Phase::Playing) && !self.preview && !self.retired
+    }
+
     /// The failure to report for this voice: `StartFailed` if it never produced any audio (a
     /// start not yet in the mixer, or a stream that failed before writing a frame), so the cue
     /// engine skips the cue (QLab P5/G2); else `ActionFailed`. A loaded voice that was

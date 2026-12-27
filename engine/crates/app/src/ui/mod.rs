@@ -17,6 +17,8 @@ pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
 mod curve;
+pub mod desktop;
+mod dropped;
 pub mod effect_window;
 pub mod files;
 mod find;
@@ -33,6 +35,7 @@ mod load_bar;
 mod log;
 mod masthead;
 mod matrix;
+mod menu_highlight;
 mod menus;
 mod midi;
 mod missing_files;
@@ -44,6 +47,7 @@ pub mod preferences;
 mod press;
 mod qlab_import;
 pub mod questions;
+mod related;
 pub mod remote_stills;
 mod remote_strip;
 mod row_menu;
@@ -51,6 +55,7 @@ pub mod self_check;
 pub mod sent;
 pub mod settings;
 mod show_files;
+pub mod show_hold;
 mod show_tools;
 mod sidebar;
 mod spoken;
@@ -65,6 +70,7 @@ mod toolbar;
 mod toolbox;
 pub mod transport;
 mod typing;
+pub mod update_notice;
 pub mod warnings;
 mod waveform;
 pub mod window;
@@ -76,16 +82,17 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
+    self, CentralPanel, Context, Frame, Panel, UserAttentionType, ViewportCommand, ViewportId,
 };
-use openlab_core::CueId;
 use openlab_core::protocol::Request;
+use openlab_core::{Cue, CueId};
 
 use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
 use crate::prefs::Prefs;
 use crate::recent_check::{Reach, RecentCheck};
 use crate::session::Waker;
 use crate::strings;
+use crate::updates::{Updates, World};
 use actions::Action;
 use files::{Picker, Wanted};
 use keys::{Place, Press};
@@ -152,11 +159,15 @@ pub struct App {
     prefs: Prefs,
     picker: Picker,
     reveal_file: Box<dyn FnMut(String)>,
+    open_file: Box<dyn FnMut(String)>,
     wake: Waker,
     windows: Vec<Window>,
     pending: Vec<(Call, AppThen)>,
     /// Help items looking at the disk: what each has to say, if anything.
-    help_looks: Vec<(Option<DocKey>, help::Look)>,
+    help_looks: Vec<help::Look>,
+    /// Files and folders dropped, until they have been read and made into cues.
+    drops: Vec<dropped::Reading>,
+    drop_reader: crate::folder_drop::Reader,
     dialog: Option<(mpsc::Receiver<Option<PathBuf>>, Purpose)>,
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
@@ -188,9 +199,9 @@ pub struct App {
     opening: usize,
     /// The keys held down and what each started.
     held: keys::Held,
-    /// Cues were copied by this app since it started. The empty tile's Paste is greyed until
-    /// then: the system's clipboard is not read every frame to know whether it holds cues.
-    copied: bool,
+    /// The first of the cues this app copied last. What pastes a cue is greyed by it, and until
+    /// there is one: the system's clipboard is not read every frame to know whether it holds cues.
+    copied: Option<Box<Cue>>,
     started: Instant,
     clock: Clock,
     /// The launcher is shown beside the open workspaces (Window > Launcher Window).
@@ -238,6 +249,13 @@ pub struct App {
     /// Why another computer's show closed here by itself, until it is dismissed.
     remote_ended: Option<alarm::Shown>,
     told: stand_back::Told,
+    /// Whether a newer version is out, and what the launcher shows of it.
+    pub updates: Updates,
+    launcher_update: update_notice::Seen,
+    /// What the system is asked for while a show runs.
+    pub hold: show_hold::Hold,
+    /// This computer's desktops, black behind the stages or as they were: left alone until `main` gives the system's.
+    pub desktop: desktop::Blackout,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
     /// opening skip an open cue.
     modifiers: egui::Modifiers,
@@ -254,6 +272,8 @@ pub struct Setup {
     pub picker: Picker,
     pub wake: Waker,
     pub open: Vec<PathBuf>,
+    /// Where a newer version is looked for. Not the real one in a test: that goes online.
+    pub updates: World,
     /// Paths from instances started after this one.
     pub handed: Option<mpsc::Receiver<Vec<PathBuf>>>,
 }
@@ -265,15 +285,19 @@ impl App {
         }
         let launcher_first = setup.open.is_empty();
         let recent_check = RecentCheck::new(Arc::clone(&setup.wake));
+        let drop_reader = crate::folder_drop::Reader::new(Arc::clone(&setup.wake));
         Self {
             client: setup.client,
             prefs: setup.prefs,
             picker: setup.picker,
             reveal_file: Box::new(inspector::basics::reveal_file),
+            open_file: Box::new(inspector::basics::open_file),
             wake: setup.wake,
             windows: Vec::new(),
             pending: Vec::new(),
             help_looks: Vec::new(),
+            drops: Vec::new(),
+            drop_reader,
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
@@ -292,7 +316,7 @@ impl App {
             bring_forward: None,
             opening: 0,
             held: keys::Held::default(),
-            copied: false,
+            copied: None,
             started: Instant::now(),
             clock: setup.clock,
             launcher_open: false,
@@ -321,6 +345,10 @@ impl App {
             quit_since: None,
             remote_ended: None,
             told: stand_back::Told::default(),
+            updates: Updates::new(setup.updates),
+            launcher_update: update_notice::Seen::default(),
+            hold: show_hold::Hold::default(),
+            desktop: desktop::Blackout::default(),
             modifiers: egui::Modifiers::default(),
         }
     }
@@ -412,7 +440,9 @@ impl App {
                 then(self, answer);
             }
         }
-        self.take_help_looks();
+        self.take_help_looks(ctx);
+        self.take_drops(ctx);
+        self.follow_desktops(ctx);
         if let Some((dialog, purpose)) = self.dialog.take() {
             match dialog.try_recv() {
                 Ok(Some(path)) => self.chosen(path, purpose),
@@ -452,6 +482,7 @@ impl App {
                 let layout = self.prefs.layout(path.filter(|_| !doc.is_remote()));
                 let mut window = Window::new(doc, layout);
                 window.behind = showing && doc.is_remote();
+                window.related.on = self.prefs.highlights(doc.store.workspace().id);
                 self.windows.push(window);
                 // The workspace that was asked for is what the operator is after.
                 self.launcher_open = false;
@@ -501,6 +532,8 @@ impl App {
         self.leave_next(ctx);
         self.note_open_files();
         self.tell_stages();
+        self.hold_show();
+        self.follow_updates(ctx);
 
         if let Some(wait) = self.client.next_wake() {
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
@@ -652,6 +685,11 @@ impl App {
         self.reveal_file = reveal;
     }
 
+    /// [`Self::set_reveal_file`], for opening one in its own app.
+    pub fn set_open_file(&mut self, open: Box<dyn FnMut(String)>) {
+        self.open_file = open;
+    }
+
     /// How the launcher looks at a recent workspace's file (a disk that does not answer, in a
     /// test).
     pub fn set_recent_exists(&mut self, exists: crate::recent_check::Exists) {
@@ -724,6 +762,19 @@ impl App {
             known: self.templates.listing.known,
             covered: self.templates.takes_return(),
         };
+        self.launcher_update = self.update_seen(&self.launcher_update);
+        if self.launcher_update.version.is_some() {
+            let seen = &mut self.launcher_update;
+            let choice = Panel::bottom("newer version")
+                .frame(Frame::new())
+                .exact_size(update_notice::HEIGHT)
+                .show_separator_line(false)
+                .show(ui, |ui| update_notice::strip(ui, &look, seen))
+                .inner;
+            if let Some(choice) = choice {
+                self.update_chosen(None, choice);
+            }
+        }
         let mut selected = self.launcher_chosen.clone();
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
@@ -742,6 +793,7 @@ impl App {
             }
             self.ask(ui.ctx(), None);
             self.show_notes_notices(ui.ctx(), None);
+            self.show_update_window(ui.ctx(), None);
         }
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             let files = i.raw.dropped_files.iter();
@@ -880,6 +932,7 @@ impl App {
         let typing = ctx.text_edit_focused();
         let doing = self.doing(at);
         let question = doing.question;
+        let app_busy = self.is_operator_busy(&ctx);
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
         self.held.window(focused);
         self.note_modifiers(&ctx);
@@ -890,12 +943,16 @@ impl App {
                 return;
             };
             window.note_refusals(&ctx, doc);
-            // A drag or an open menu works on the selected cues, as typing does.
+            // A drag or an open menu works on the selected cues, as typing does. A drag still does in
+            // the frame of its release: a list scrolled then would take the drop to another row.
+            // (A plain click does not: held there, the click would take the standby back from a GO just given.)
             let recording = doing.recording || doing.capture;
+            let dragging = window.drag.is_some() || window.new_drag.is_some();
             let held = typing
                 || recording
-                || ctx.input(|i| i.pointer.any_down())
+                || ctx.input(|i| i.pointer.any_down() || (dragging && i.pointer.any_released()))
                 || egui::Popup::is_any_open(&ctx);
+            window.app_busy = held || app_busy;
             if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
@@ -992,7 +1049,9 @@ impl App {
         let statuses: Vec<egui::Rect> = (self.windows.iter())
             .filter_map(|w| w.status.float_rect.filter(|_| w.warnings_open))
             .collect();
+        let update = (self.windows.get(at)).map(|w| self.update_seen(&w.update));
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
+            window.update = update.unwrap_or_default();
             window.settings.others = others.unwrap_or_default();
             window.asking = question;
             controls::set_asking(&ctx, question);
@@ -1005,8 +1064,10 @@ impl App {
                 look: Look::from(ui),
                 bound: self.client.is_bound(key),
                 recent: self.prefs.recent(),
-                copied: self.copied,
+                copied: self.copied.as_deref(),
                 connect: !showing,
+                desktops: (self.desktop.can_black_out(), self.desktop.can_restore()),
+                answered: !self.client.edits_out(key, self.client.last_asked(), true),
                 now,
             };
             let status = (self.timecode_status.float_rect).filter(|_| self.timecode_status.open);
@@ -1038,7 +1099,9 @@ impl App {
             if hosts_preferences {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),
+                    tell_updates: self.prefs.tell_updates(),
                     ask_open_cue: self.prefs.ask_open_cue(),
+                    hold_keys: self.prefs.hold_keys(),
                 };
                 preferences::window(&ctx, &mut view, &mut self.preferences);
             }
@@ -1103,7 +1166,9 @@ impl App {
         if hosts_preferences {
             let own = self.preferences.own;
             self.prefs.set_launch(own.launch);
+            self.prefs.set_tell_updates(own.tell_updates);
             self.prefs.set_ask_open_cue(own.ask_open_cue);
+            self.prefs.set_hold_keys(own.hold_keys);
         }
         self.carry_out(&ctx, key, out);
         if let Some(doc) = self.client.doc_mut(key) {
@@ -1114,6 +1179,7 @@ impl App {
         }
         self.ask(&ctx, Some(key));
         self.show_notes_notices(&ctx, Some(key));
+        self.show_update_window(&ctx, Some(key));
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.ended {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1185,6 +1251,13 @@ impl App {
             recording: window.inspector.recording.is_some(),
             capture: window.settings.capture.is_some(),
         }
+    }
+
+    /// Whether the operator types, has a menu open, holds the button or sets a key, in any window.
+    fn is_operator_busy(&self, ctx: &Context) -> bool {
+        typing::is_busy(ctx)
+            || (self.windows.iter())
+                .any(|w| w.inspector.recording.is_some() || w.settings.capture.is_some())
     }
 
     /// Every open workspace's timecode rows, in window order.
@@ -1368,6 +1441,7 @@ impl eframe::App for App {
         self.connect_window(&ctx);
         self.let_go();
         self.tell_stages();
+        self.hold_show();
         window_icon::keep();
     }
 

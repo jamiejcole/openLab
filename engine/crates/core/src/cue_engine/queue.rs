@@ -228,6 +228,15 @@ fn is_command(action: &Action) -> bool {
     }
 }
 
+/// `more` after `actions`, not copied where there are none yet: a moment can have tens of thousands.
+fn add(actions: &mut Vec<Action>, more: Vec<Action>) {
+    if actions.is_empty() {
+        *actions = more;
+    } else {
+        actions.extend(more);
+    }
+}
+
 /// The run whose voice `action` ends or holds.
 fn silences(action: &Action) -> Option<RunId> {
     match action {
@@ -404,7 +413,7 @@ impl CueEngine {
         self.in_moment = self.has_left();
         // Of one call: there is nothing to put off.
         let whole = self.held.is_empty();
-        self.held.extend(did);
+        add(&mut self.held, did);
         if self.in_moment {
             return self.let_out(out);
         }
@@ -443,7 +452,7 @@ impl CueEngine {
     }
 
     fn hand_out(&mut self, out: &mut Vec<Action>) {
-        out.append(&mut self.held);
+        add(out, std::mem::take(&mut self.held));
         self.ask_left = false;
         self.stops_of_all -= std::mem::take(&mut self.stops_over).min(self.stops_of_all);
         self.stops_done += u64::from(std::mem::take(&mut self.stop_under_way));

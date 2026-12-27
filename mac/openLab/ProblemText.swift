@@ -39,8 +39,11 @@ enum ProblemText {
         if p.type == "network_patch_missing", p.json["patch"]?.stringValue == ModelID.unpatched.raw {
             specific = "none"
         }
-        // A SysEx text's reason, and a MIDI patch with no device at all, have words of their own.
-        if p.type == "midi_sysex_invalid" { specific = p.json["problem"]?.stringValue }
+        // A SysEx text's and a text or hex message's reason, and a MIDI patch with no device at all, have
+        // words of their own.
+        if p.type == "midi_sysex_invalid" || p.type == "network_text_invalid" {
+            specific = p.json["problem"]?.stringValue
+        }
         if p.type == "midi_device_missing", (p.json["device"] ?? .null) == .null { specific = "none" }
         // A Timecode cue's patch is chosen on its Settings tab, not the I/O tab.
         if p.type == "patch_missing", kind == "timecode" { specific = "timecode" }

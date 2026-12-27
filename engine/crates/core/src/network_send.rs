@@ -3,7 +3,9 @@
 //! A Network cue's message over time (CT-30; QLab 5 manual pp. 366-369): with a duration it
 //! sends its message again and again at a rate, as it is (resend) or with one value (1D fade) or
 //! two (2D fade) moving from a start to an end over the duration, put in place of a token in the
-//! message. Pure: the cue engine dates each message on the sample clock.
+//! message. Pure: the cue engine dates each message on the sample clock. All of that is for a
+//! patch that sends OSC: on a text or hex patch the cue sends its text once, so what depends on
+//! the duration here asks for the patch's type.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +13,10 @@ use crate::cue::{MAX_TIME, OscArg};
 use crate::fade_curve::{CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, ShapeEval};
 use crate::fade_path::{NetworkPath, PathTrack};
 use crate::network::{MessageIssue, check_message};
+use crate::network_text::{
+    MAX_NETWORK_TEXT_BYTES, NetworkMessage, NetworkMessageType, NetworkTextProblem, hex_bytes,
+    text_bytes,
+};
 
 /// The fewest messages a second a timed Network cue sends.
 pub const MIN_SEND_RATE: u32 = 1;
@@ -78,6 +84,10 @@ pub struct NetworkSend {
     pub fade_curve: CurveShape,
     /// What a 2D fade follows.
     pub path: NetworkPath,
+    /// What the cue sends on a text or hex patch, as typed, at most [`MAX_NETWORK_TEXT_BYTES`].
+    /// Kept beside the OSC message, so changing the patch's type and back loses neither.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 impl Default for NetworkSend {
@@ -91,6 +101,7 @@ impl Default for NetworkSend {
             fade_to: 1.0,
             fade_curve: straight_curve(),
             path: NetworkPath::default(),
+            text: String::new(),
         }
     }
 }
@@ -115,14 +126,20 @@ pub fn straight_curve() -> CurveShape {
 }
 
 impl NetworkSend {
-    /// Whether it sends more than once: it has a duration.
-    pub fn is_timed(&self) -> bool {
-        self.duration > 0.0
+    /// Seconds it sends for on a patch of type `on`: none on a text or hex patch, whatever is
+    /// stored.
+    pub fn length(&self, on: NetworkMessageType) -> f64 {
+        if on.is_osc() { self.duration } else { 0.0 }
+    }
+
+    /// Whether it sends more than once on a patch of type `on`: it has a duration there.
+    pub fn is_timed(&self, on: NetworkMessageType) -> bool {
+        self.length(on) > 0.0
     }
 
     /// Whether it sends until it is stopped: a 2D fade with a duration round a looping path.
-    pub fn loops(&self) -> bool {
-        self.is_timed()
+    pub fn loops(&self, on: NetworkMessageType) -> bool {
+        self.is_timed(on)
             && self.fade_type == NetworkFadeType::Fade2d
             && self.path.looped
             && self.path.followable()
@@ -171,6 +188,11 @@ impl NetworkSend {
             fixed.push("fade_curve");
         }
         fixed.extend(self.path.repair());
+        if self.text.len() > MAX_NETWORK_TEXT_BYTES {
+            let end = self.text.floor_char_boundary(MAX_NETWORK_TEXT_BYTES);
+            self.text.truncate(end);
+            fixed.push("message_text");
+        }
         fixed
     }
 
@@ -287,12 +309,26 @@ impl NetworkSend {
         self.fill(address, args, self.values_at(track, share))
     }
 
-    /// The one message a cue without a duration sends, also what Send sends now: a fade's at its
-    /// start when the cue has a duration, at its end when it has none (a fade over no time is
-    /// over at once).
-    pub fn single_message(&self, address: &str, args: &[OscArg]) -> (String, Vec<OscArg>) {
-        let share = if self.is_timed() { 0.0 } else { 1.0 };
-        self.message_at(address, args, &self.track(), share)
+    /// The one message a cue sends at once on a patch of type `on`, also what Send sends now, or
+    /// why it cannot. OSC: a fade's at its start when the cue has a duration, at its end when it
+    /// has none (a fade over no time is over at once); whether it can be sent is
+    /// [`Self::check`]'s question. Text and hex: the bytes typed.
+    pub fn single_message(
+        &self,
+        on: NetworkMessageType,
+        address: &str,
+        args: &[OscArg],
+    ) -> Result<NetworkMessage, NetworkTextProblem> {
+        let bytes = |bytes, hex| NetworkMessage::Bytes { bytes, hex };
+        match on {
+            NetworkMessageType::Osc => {
+                let share = if self.is_timed(on) { 0.0 } else { 1.0 };
+                let (address, args) = self.message_at(address, args, &self.track(), share);
+                Ok(NetworkMessage::Osc { address, args })
+            }
+            NetworkMessageType::Text => text_bytes(&self.text).map(|b| bytes(b, false)),
+            NetworkMessageType::Hex => hex_bytes(&self.text).map(|b| bytes(b, true)),
+        }
     }
 
     fn whole(value: f64) -> i32 {

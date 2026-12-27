@@ -185,7 +185,7 @@ impl Prop {
         let workspace: &Workspace = store.workspace();
         match self {
             Self::Duration => {
-                let typed = |c: &Cue| cues::duration_is_typed(c, media(c));
+                let typed = |c: &Cue| cues::duration_is_typed(workspace, c, media(c));
                 typed(source)
                     && typed(cue)
                     && (source.kind.type_name() == "video") == (cue.kind.type_name() == "video")
@@ -374,7 +374,7 @@ pub fn command(store: &Store, ticked: &[Prop], source: &Cue, cues: &[&Cue]) -> O
             Prop::ALL
                 .into_iter()
                 .filter(|p| ticked.contains(p) && p.applies(store, source, cue))
-                .filter_map(|p| edit(p, source, cue))
+                .filter_map(|p| edit(store, p, source, cue))
         })
         .collect();
     cues::all(commands)
@@ -391,7 +391,7 @@ fn fields(source: &Cue, names: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
-fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
+fn edit(store: &Store, prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
     let set = |property: CueProperty| Some(cues::set(cue.id, property));
     let kind_fields = |names: &[&str]| {
         let value = fields(source, names);
@@ -414,7 +414,7 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
         // A still's "until stopped" goes over as itself.
         Prop::Duration if matches!(cue.kind, CueKind::Video { .. }) => kind_fields(&["duration"]),
         Prop::Duration => set(CueProperty::Duration {
-            value: cues::duration(source, None).unwrap_or(0.0),
+            value: cues::duration(store.workspace(), source, None).unwrap_or(0.0),
         }),
         Prop::ContinueMode => set(CueProperty::ContinueMode {
             value: source.continue_mode,
@@ -547,7 +547,13 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             _ => None,
         },
         Prop::NetworkMessage => match &source.kind {
-            CueKind::Network { address, args, .. } => cues::all(vec![
+            // All of it: which part a cue sends is its patch's to say.
+            CueKind::Network {
+                address,
+                args,
+                send,
+                ..
+            } => cues::all(vec![
                 cues::set(
                     cue.id,
                     CueProperty::Address {
@@ -558,6 +564,15 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
                     cue.id,
                     CueProperty::Args {
                         value: args.clone(),
+                    },
+                ),
+                cues::set(
+                    cue.id,
+                    CueProperty::KindFields {
+                        value: serde_json::Map::from_iter([(
+                            "text".to_owned(),
+                            send.text.as_str().into(),
+                        )]),
                     },
                 ),
             ]),

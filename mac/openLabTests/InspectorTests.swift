@@ -1321,6 +1321,131 @@ final class NetworkInspectorTests: XCTestCase {
         XCTAssertEqual(got, "/x i:2 f:10.5 s:two words T")
     }
 
+    private var shownName: String? { store.model.flatMap { m in m.cue(net).map { m.listName($0) } } }
+
+    /// The cue's patch is made to send `type`, as the settings' pop-up does.
+    private func send(_ type: String) async throws {
+        _ = try await store.send(command: .setNetworkPatch(patch1, "message", .string(type))).get()
+        await assertEventually { self.inspector.cue?.sends.rawValue == type }
+    }
+
+    /// `text` in the message area, ended with Return, and the cue holding it.
+    private func setText(_ text: String, stored: String? = nil) async throws {
+        let field = inspector.networkMessageField
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        try returnKey()
+        await assertEventually("the cue holds the text") {
+            (self.kind?["text"]?.stringValue ?? "") == stored ?? text && !self.inspector.dirty.contains(.message)
+        }
+    }
+
+    private func bytes(_ listener: UDPListener) async -> String? {
+        var got: Data?
+        _ = await eventually {
+            try? await self.engine.advance(seconds: 0.1)
+            got = got ?? listener.receive()
+            return got != nil
+        }
+        return got.map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Flow: the text goes out as typed, once, whatever length and fade the cue keeps for an OSC patch;
+    /// the controls that mean nothing to it are off, and an unnamed cue reads its first line.
+    func testATextPatchSendsWhatWasTyped() async throws {
+        try typeDuration("10")
+        await assertEventually { self.inspector.networkRatePopup.isEnabled }
+        try await send("text")
+        for (control, name) in [
+            (inspector.networkFadePopup as NSControl, "fade"), (inspector.networkRatePopup, "rate"),
+            (inspector.networkDurationField, "duration"),
+            (inspector.durationField, "the Basics tab's duration"),
+        ] { XCTAssertFalse(control.isEnabled, name) }
+        XCTAssertTrue(inspector.networkFade.numberPopup.isHidden)
+        XCTAssertEqual(inspector.durationField.stringValue, CueTime.precise(0))
+        try await setText("@01 ON\r\n\"it's\"", stored: "@01 ON\n\"it's\"")
+        await assertEventually { !self.isBroken(self.net) }
+        await assertEventually { self.inspector.networkTokenHint.stringValue == loc("inspector.network.hintText") }
+        XCTAssertEqual(shownName, "@01 ON")
+        XCTAssertFalse(InspectorEdit.editsDuration(try XCTUnwrap(store.model?.cue(net)), media: nil), "nor in the list")
+        inspector.networkSendButton.performClick(nil)
+        let sent = await bytes(one)
+        XCTAssertEqual(sent, "@01 ON\n\"it's\"")
+        click(net)
+        await assertEventually { self.store.engineHeads[self.list] == self.net }
+        try go()
+        let fired = await bytes(one)
+        XCTAssertEqual(fired, "@01 ON\n\"it's\"")
+        let silent = try await quiet()
+        XCTAssertTrue(silent, "once, though the cue keeps ten seconds")
+    }
+
+    /// Flow: pairs of digits in either case go out as the bytes they name.
+    func testAHexPatchSendsBytes() async throws {
+        try await send("hex")
+        try await setText("41 6f\n2D42")
+        await assertEventually { self.inspector.networkTokenHint.stringValue == loc("inspector.network.hintHex") }
+        inspector.networkSendButton.performClick(nil)
+        let sent = await bytes(one)
+        XCTAssertEqual(sent, "Ao-B")
+    }
+
+    /// Flow: what cannot be sent stays as typed and breaks the cue, each fault with its own words; put
+    /// right, the cue is whole.
+    func testAWrongMessageBreaksTheCue() async throws {
+        for (type, text, problem) in [
+            ("hex", "4", "odd_digits"), ("hex", "4G", "not_hex"), ("hex", "", "empty"),
+            ("text", "caf\u{e9}", "not_ascii"), ("text", String(repeating: "a", count: 8193), "too_long"),
+        ] {
+            try await send(type)
+            try await setText(text)
+            let words = loc("problem.network_text_invalid.\(problem)")
+            await assertEventually(problem) { self.status(self.net, 1)?.toolTip?.contains(words) == true }
+            XCTAssertEqual(inspector.networkMessageField.stringValue, text)
+            await assertEventually("the tab says why") { self.inspector.networkTokenHint.stringValue == words }
+            XCTAssertEqual(inspector.networkTokenHint.textColor, MarkColour.caution, problem)
+        }
+        try await setText("cafe")
+        await assertEventually { !self.isBroken(self.net) }
+        await assertEventually { self.inspector.networkTokenHint.stringValue == loc("inspector.network.hintText") }
+        XCTAssertEqual(inspector.networkTokenHint.textColor, .secondaryLabelColor)
+    }
+
+    /// Flow: the OSC message and the text are both kept while the patch's type changes and is undone,
+    /// and the open tab, the name and the list follow.
+    func testChangingTheTypeKeepsBothMessages() async throws {
+        try await setMessageAndWait("/lights/go 5")
+        try typeDuration("10")
+        await assertEventually { self.inspector.networkRatePopup.isEnabled }
+        try await send("text")
+        try await setText("GO 5")
+        XCTAssertEqual(InspectorEdit.restingDuration(try XCTUnwrap(store.model?.cue(net)), media: nil), nil)
+        try await setText("")
+        await assertEventually("no text") { self.isBroken(self.net) }
+        try await send("osc")
+        await assertEventually { !self.isBroken(self.net) }
+        XCTAssertEqual(inspector.networkTokenHint.stringValue, loc("inspector.network.hint"), "no fault left over")
+        XCTAssertEqual(inspector.networkTokenHint.textColor, .secondaryLabelColor)
+        _ = try await store.undo().get()
+        _ = try await store.undo().get()
+        try await setText("GO 5")
+        try await send("osc")
+        XCTAssertEqual(inspector.networkMessageField.stringValue, "/lights/go 5")
+        XCTAssertTrue(inspector.networkFadePopup.isEnabled)
+        XCTAssertTrue(inspector.networkDurationField.isEnabled)
+        XCTAssertEqual(InspectorEdit.restingDuration(try XCTUnwrap(store.model?.cue(net)), media: nil), 10)
+        XCTAssertEqual(shownName, "/lights/go 5")
+        _ = try await store.undo().get()
+        await assertEventually { self.inspector.networkMessageField.stringValue == "GO 5" }
+        XCTAssertFalse(inspector.networkFadePopup.isEnabled)
+        XCTAssertEqual(shownName, "GO 5")
+        // Sent to a patch of OSC messages, the cue is one again.
+        choosePatch(at: 1)
+        await assertEventually { self.inspector.networkMessageField.stringValue == "/lights/go 5" }
+    }
+
     func testUnreadableArgumentsAreAVisibleWarningNotACrash() async throws {
         try await setMessageAndWait("/ok 1")
         try typeMessage(#"/ok "unclosed"#)

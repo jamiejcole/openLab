@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 33;
+pub const LINK_VERSION: u32 = 34;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -110,6 +110,9 @@ pub enum ToStage {
     /// is down, whatever the stages show, until one is again: no stage outlives the app. A click
     /// on a stage brings the app with `pid` forward with the keys.
     App { connected: bool, pid: Option<u32> },
+    /// While `on`, a show runs (a workspace in Show Mode, or a cue running): the stage host asks the
+    /// system not to slow it down, whatever covers its windows. Until told, it does not.
+    ShowOn { on: bool },
     /// The engine's sample clock: `sample` is now, at `rate` samples a second. Every picture's
     /// position follows it; the stage host moves it on by its own clock between messages.
     Clock { sample: u64, rate: u32 },
@@ -1795,6 +1798,7 @@ mod tests {
                 connected: false,
                 pid: None,
             },
+            ToStage::ShowOn { on: true },
             ToStage::Load {
                 look: Default::default(),
                 picture: 4,

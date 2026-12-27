@@ -351,7 +351,11 @@ final class NetworkFadePanel: NSObject {
 extension InspectorViewController {
     /// Shows the fades of the Network cues `cues`.
     func renderNetworkFade(_ cues: [Cue]) {
-        let shown = cues.compactMap { cue in cue.raw["kind"].map { (id: cue.id, kind: $0) } }
+        // On a patch that sends text or hex nothing fades: the message has the tab to itself.
+        let osc = cues.allSatisfy { $0.sends == .osc }
+        let shown = cues.compactMap { cue in
+            cue.raw["kind"].map { (id: cue.id, kind: osc ? $0 : Self.kind($0, with: ["fade_type": .string("none")])) }
+        }
         showChoice(
             networkFade.numberPopup, NetworkFadePanel.numberTypes,
             shown.map { $0.kind["number_type"]?.stringValue ?? "floats" })

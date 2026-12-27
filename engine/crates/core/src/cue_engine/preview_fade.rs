@@ -22,6 +22,7 @@ use crate::fade_curve::RampCurve;
 use crate::fade_path::FadePath;
 use crate::model::{CueId, Workspace};
 use crate::network_send::NetworkFadeType;
+use crate::network_text::NetworkMessage;
 use crate::video_geometry::{FadeGeometry, Pair};
 
 use super::level::{self, Level, LevelParam};
@@ -200,6 +201,7 @@ impl CueEngine {
             return None;
         };
         if send.fade_type != NetworkFadeType::Fade2d
+            || !cx.ws.network_message_type(*destination).is_osc()
             || !send.path.points.contains(&point)
             || matches!(self.slots.get(&id), Some(Slot::Active(_)))
             || !self.is_armed(cue)
@@ -208,12 +210,11 @@ impl CueEngine {
             return None;
         }
         let (address, args) = send.fill(address, args, [point.x, point.y]);
-        cx.out.push(Action::SendOsc {
+        cx.out.push(Action::SendNetwork {
             cue: id,
             at,
             destination: *destination,
-            address,
-            args,
+            message: NetworkMessage::Osc { address, args },
         });
         let rate = u64::from(self.config.sample_rate().get());
         Some(rate.div_ceil(u64::from(send.fps.max(1))).max(1))

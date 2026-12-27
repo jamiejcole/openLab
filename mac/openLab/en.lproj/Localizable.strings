@@ -14,6 +14,7 @@
 
 "menu.app" = "openLab";
 "menu.app.about" = "About openLab";
+"menu.app.lookForUpdate" = "Look for a Newer Version…";
 "about.name" = "openLab";
 "about.version" = "Version %@ (%@)";
 "about.description" = "Show playback for live theatre";
@@ -117,11 +118,19 @@
 "edit.error.renumberValues" = "Enter a first number of 0 or more and an increment above 0.";
 "edit.drop.skipped.one" = "1 dropped file was not a sound, movie or image and was left out.";
 "edit.drop.skipped" = "%d dropped files were not sounds, movies or images and were left out.";
-"edit.error.dropNotMedia" = "Only audio, video and image files can be dropped here. Folders and other files were not added.";
+"edit.drop.over.one" = "One drop makes at most %d cues: %d more file was left out.";
+"edit.drop.over" = "One drop makes at most %d cues: %d more files were left out.";
+"edit.drop.reading" = "Reading the dropped folder…";
+"edit.drop.read" = "The dropped folder was read. New cues: %d.";
+"edit.drop.cut" = "Not everything in the dropped folder could be read.";
+"edit.drop.unanswered" = "Not everything dropped was added: its disk is not responding.";
+"edit.drop.emptyFolder" = "The dropped folder holds nothing openLab can play.";
+"edit.error.dropNotMedia" = "Only audio, video and image files, and folders of them, can be dropped here. Other files were not added.";
 "edit.error.dropPlaceGone" = "The files were not added: the list or group they were dropped in no longer exists.";
 "edit.error.notAPicture" = "A Video cue plays a movie or a still image, not a sound file.";
 "edit.error.notASound" = "An Audio cue plays a sound file, not a movie or an image.";
 "edit.error.replaceBusy" = "The file of a cue that is running, paused or fading cannot be replaced. Stop it first.";
+"edit.error.tooMuchToCopy" = "That is too much to copy at once. Copy fewer cues at a time.";
 "edit.error.refused" = "That change was not made: %@";
 "edit.error.notConnected" = "That change was not made: openLab cannot reach the engine.";
 
@@ -424,7 +433,7 @@
 "paste.property.devampStartNext" = "Start next cue";
 "paste.property.devampStopTarget" = "Stop target when its slice ends";
 "paste.property.networkDestination" = "Destination";
-"paste.property.networkMessage" = "Address and arguments";
+"paste.property.networkMessage" = "Message";
 "inspector.tab.basics" = "Basics";
 "inspector.tab.triggers" = "Triggers";
 "inspector.tab.mode" = "Mode";
@@ -893,6 +902,10 @@
 "settings.network.col.name" = "Name";
 "settings.network.col.host" = "Address";
 "settings.network.col.port" = "Port";
+"settings.network.col.message" = "Sends";
+"settings.network.message.osc" = "OSC";
+"settings.network.message.text" = "Text";
+"settings.network.message.hex" = "Hex";
 "settings.network.col.protocol" = "Network";
 "settings.network.col.interface" = "Interface";
 "settings.network.interfaceAutomatic" = "Automatic";
@@ -1184,6 +1197,12 @@
 "problem.midi_patch_missing" = "Its MIDI patch was deleted. Choose another patch on the Settings tab.";
 "problem.midi_device_missing" = "The device of MIDI patch {patch}, {device}, is not connected. Once it is connected, GO sends it.";
 "problem.midi_device_missing.none" = "MIDI patch {patch} has no output device. Choose one in Workspace Settings > MIDI.";
+"problem.network_text_invalid" = "Its message cannot be sent. Fix it on the Settings tab.";
+"problem.network_text_invalid.empty" = "It has no message to send. Type one on the Settings tab.";
+"problem.network_text_invalid.not_ascii" = "Its text holds a character that is not plain ASCII, such as an accented letter or a curly quote. Change it on the Settings tab.";
+"problem.network_text_invalid.not_hex" = "Its message holds characters that are not hex digits (0 to 9, A to F). Fix it on the Settings tab.";
+"problem.network_text_invalid.odd_digits" = "Its message has a byte with one hex digit or split by a space. Each byte is two hex digits.";
+"problem.network_text_invalid.too_long" = "Its message is longer than 8192 bytes.";
 "problem.midi_sysex_invalid" = "Its SysEx message cannot be sent. Fix it on the Settings tab.";
 "problem.midi_sysex_invalid.empty" = "Its SysEx message is empty. Type its bytes on the Settings tab.";
 "problem.midi_sysex_invalid.invalid_characters" = "Its SysEx message holds characters that are not hex digits. Fix it on the Settings tab.";
@@ -1723,6 +1742,8 @@
 "inspector.network.tokenHint1d" = "Type an address and its arguments, with #v# where the fade's value goes: /lights/3/level #v#";
 "inspector.network.tokenHint2d" = "Type an address and its arguments, with #x# and #y# where the path's two values go: /source/1/position #x# #y#";
 "inspector.network.hint" = "Type an address and its arguments: /lights/go 5 2.5 \"two words\"";
+"inspector.network.hintText" = "Type the text to send, in plain ASCII. It goes out once, as it is; Shift-Return starts a new line.";
+"inspector.network.hintHex" = "Type the bytes to send, each as two hex digits: 02 41 4F 0D. They go out once.";
 "inspector.network.as" = "as";
 "inspector.network.numberType" = "How the values are sent";
 "inspector.network.numberType.floats" = "decimals";
@@ -2137,6 +2158,8 @@
 "closeCue.disarmed" = "Close cue %@ is disarmed, so it was not offered.";
 "closeCue.broken" = "Close cue %@ is broken, so it was not offered.";
 "closeCue.failed" = "Close cue %1$@ could not be started: %2$@";
+"prefs.general.holdKeys" = "Keep the keyboard on openLab in Show Mode";
+"prefs.general.holdKeys.note" = "While a workspace is in Show Mode and openLab is in front, Command-Tab and Command-H do nothing and the Dock hides until the pointer reaches it. The mouse, Force Quit and Shut Down always work.";
 "prefs.general.askOpenCue" = "Ask before running a workspace’s open cue";
 "prefs.general.askOpenCue.note" = "A workspace can start a cue when it opens. With this ticked, a question comes first. Holding Control and Option while opening skips the cue.";
 "stageEditor.mode" = "What a drag on the canvas does";
@@ -2381,6 +2404,19 @@
 
 /* Audition (PB-09) */
 "menu.tools.alwaysAudition" = "Always Audition";
+"menu.tools.blackOutDesktops" = "Turn Desktops Black";
+"menu.tools.restoreDesktops" = "Put Desktop Pictures Back";
+"desktop.display" = "Display %d";
+"desktop.notKept" = "The desktops are left as they are: their pictures could not be noted first.";
+"desktop.noAnswer" = "The desktop pictures cannot be reached. Try again.";
+"desktop.unread" = "Desktop left as it is, since its picture cannot be told: %@.";
+"desktop.changed" = "Desktop left as it is, since another picture came to the front meanwhile: %@. Choose this again.";
+"desktop.blackOut.failed" = "Desktop not turned black: %@.";
+"desktop.restore.lost" = "Desktop still black, since its picture is gone: %@.";
+"desktop.restore.failed" = "Desktop picture not put back: %@.";
+"desktop.restore.noneBlack" = "No desktop shown now is black. To put back another Space's, go to that Space and choose this again.";
+"desktop.restore.noNote" = "Desktop black with no picture noted for it, so choose one in the system's settings: %@.";
+"desktop.restore.away" = "The displays whose desktop pictures are to be put back are not connected.";
 "cue.auditioning" = "Auditioning";
 "cue.audition.preWaiting" = "Auditioning, pre-waiting";
 "cue.audition.postWaiting" = "Auditioning, post-waiting";
@@ -2861,3 +2897,18 @@
 "spoken.showModeOff" = "Show Mode off";
 "spoken.broken" = "Cue broken: %1$@. %2$@";
 "spoken.manyBroken" = "%@ cues broken";
+"prefs.general.updates" = "Tell me when a newer openLab is out";
+"prefs.general.updates.note" = "Looks at most once a day, soon after openLab starts and never during a show, at the public list of releases on GitHub. Nothing but the app’s name is sent, and nothing is downloaded.";
+"update.isOut" = "openLab %@ is out";
+"update.openPage" = "Open Its Page";
+"update.leaveOut" = "Leave This One Out";
+"update.notNow" = "Not Now";
+"update.looking" = "Looking for a newer version";
+"update.looking.note" = "This takes ten seconds at most.";
+"update.newer.note" = "This is openLab %@. The newer version is not downloaded or installed by itself.";
+"update.newest" = "No newer version is out";
+"update.newest.note" = "This is openLab %@.";
+"update.unknown" = "Could not look for a newer version";
+"update.unknown.note" = "The list of releases could not be read. This Mac may not be online. Nothing in openLab needs it to be.";
+"update.notOpened" = "The page was not opened";
+"update.notOpened.note" = "%@ could not be opened in the browser.";

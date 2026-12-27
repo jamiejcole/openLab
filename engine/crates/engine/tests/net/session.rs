@@ -56,7 +56,34 @@ const SETTLE_WAITS: u32 = 1_500;
 pub(crate) async fn guard<F: std::future::Future>(what: &str, f: F) -> F::Output {
     match tokio::time::timeout(GUARD, f).await {
         Ok(out) => out,
-        Err(_) => panic!("hang: {what} took longer than {GUARD:?}"),
+        Err(_) => match STEP.with_borrow(Clone::clone) {
+            Some(step) => panic!("hang: {what} took longer than {GUARD:?}, in the step: {step}"),
+            None => panic!("hang: {what} took longer than {GUARD:?}"),
+        },
+    }
+}
+
+thread_local! {
+    /// What the test on this thread does now, for the message of a wait that never ends.
+    static STEP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Says what a test of many steps does from now on; listed if the test fails.
+#[allow(clippy::print_stdout)]
+pub(crate) fn step(now: impl Into<String>) {
+    let now = now.into();
+    println!("step: {now}");
+    STEP.set(Some(now));
+}
+
+/// The last messages a connection of a failed test was sent, each cut to a line.
+#[allow(clippy::print_stdout)]
+fn last_told(who: &str, seen: &[ServerMessage]) {
+    if thread::panicking() {
+        println!("{who} was sent {} messages, at last:", seen.len());
+        for m in seen.iter().skip(seen.len().saturating_sub(6)) {
+            println!("  {:.200}", format!("{m:?}"));
+        }
     }
 }
 
@@ -282,6 +309,13 @@ pub(crate) struct Ws {
     pub(crate) seen: Vec<ServerMessage>,
 }
 
+impl Drop for Ws {
+    fn drop(&mut self) {
+        let (revision, seq) = (self.revision, self.seq);
+        last_told(&format!("a window at {revision}, {seq}"), &self.seen);
+    }
+}
+
 impl Ws {
     async fn connect(show: &Show) -> (Self, Snapshot) {
         Self::connect_to(show.server.port(), show.server.token(), DocId(0)).await
@@ -478,6 +512,12 @@ pub(crate) struct App {
     c: WebSocketStream<MaybeTlsStream<TcpStream>>,
     /// Every message read, in order.
     pub(crate) seen: Vec<ServerMessage>,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        last_told("an app connection", &self.seen);
+    }
 }
 
 impl App {

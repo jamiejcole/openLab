@@ -236,7 +236,7 @@ pub struct CueEngine {
     /// The edits playlist marks have still to follow.
     marks_edit: Option<playlist_mark::MarksEdit>,
     /// The cues the moment has reported a change of so far.
-    reported: BTreeSet<CueId>,
+    reported: Vec<CueId>,
     /// The last call left something for the next.
     behind: bool,
     /// This one has done its share and leaves the rest.
@@ -390,7 +390,7 @@ impl CueEngine {
             gone_through: None,
             how: queue::How::Moment,
             marks_edit: None,
-            reported: BTreeSet::new(),
+            reported: Vec::new(),
             guest_input: false,
             call_work: CALL_WORK,
             spent: 0,

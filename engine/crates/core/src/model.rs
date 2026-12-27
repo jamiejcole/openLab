@@ -11,6 +11,7 @@ use crate::cue::{
     Cue, DEFAULT_OUTPUT_MAX_DB, DEFAULT_OUTPUT_MIN_DB, Hotkey, LevelLimits, Modifiers,
 };
 use crate::effects::OutputChain;
+use crate::network_text::NetworkMessageType;
 use crate::osc_access::OscAccess;
 
 macro_rules! id_type {
@@ -201,6 +202,7 @@ impl Workspace {
                 port: 53000,
                 protocol: NetworkProtocol::Udp,
                 interface: None,
+                message: Default::default(),
             }],
             midi_patches: Vec::new(),
             input_patches: Vec::new(),
@@ -508,6 +510,9 @@ pub struct NetworkPatch {
     /// none lets the system route it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
+    /// What its cues send. Absent in a file: OSC.
+    #[serde(default, skip_serializing_if = "NetworkMessageType::is_osc")]
+    pub message: NetworkMessageType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

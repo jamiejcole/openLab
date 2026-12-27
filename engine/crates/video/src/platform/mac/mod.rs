@@ -41,7 +41,7 @@ use std::process::ExitCode;
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSNormalWindowLevel,
     NSPanel, NSScreen, NSScreenSaverWindowLevel, NSWindow, NSWindowCollectionBehavior,
@@ -52,7 +52,7 @@ use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayChangeSummaryFlags, CGDisplayRegisterReconfigurationCallback,
     CGMainDisplayID,
 };
-use objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
+use objc2_foundation::{NSActivityOptions, NSNumber, NSPoint, NSProcessInfo, NSRect, NSString};
 use objc2_metal::{MTLCommandBuffer, MTLDrawable, MTLPixelFormat};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use openlab_core::stage_link::{Display, FromStage, LinkLevel, ToStage};
@@ -176,6 +176,8 @@ pub struct Mac {
     found: Vec<Found>,
     /// The display whose window stands back under the app's windows (`Platform::stand_back`).
     standing_back: Option<String>,
+    /// Held while a show runs (`Platform::set_show_on`); the system drops it with the process.
+    show_on: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     /// Each display's own clock, for pictures on the video clock.
     clocks: refresh::DisplayClocks,
     /// When a display's refresh last asked for a frame.
@@ -628,6 +630,21 @@ impl Platform for Mac {
         }
     }
 
+    /// An activity against App Nap. Computer sleep is not its business: the engine holds that off.
+    fn set_show_on(&mut self, on: bool) -> Result<(), String> {
+        let process = NSProcessInfo::processInfo();
+        if on && self.show_on.is_none() {
+            let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+                | NSActivityOptions::LatencyCritical;
+            let reason = NSString::from_str("openLab: a show is running");
+            self.show_on = Some(process.beginActivityWithOptions_reason(options, &reason));
+        } else if !on && let Some(held) = self.show_on.take() {
+            // SAFETY: what `beginActivityWithOptions:reason:` gave back, ended once.
+            unsafe { process.endActivity(&held) };
+        }
+        Ok(())
+    }
+
     fn set_operator(&mut self, pid: Option<u32>) {
         stage_view::set_operator(pid);
     }
@@ -829,6 +846,7 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
         good_limits: pictures::LIMITS,
         found: Vec::new(),
         standing_back: None,
+        show_on: None,
         clocks: refresh::DisplayClocks::default(),
         refreshed_at: None,
         #[cfg(feature = "test-support")]
@@ -1142,6 +1160,7 @@ fn windowed() -> ExitCode {
         good_limits: pictures::LIMITS,
         found: Vec::new(),
         standing_back: None,
+        show_on: None,
         // The display whose refreshes draw the frames asks for each.
         clocks: refresh::DisplayClocks::waking(refreshed),
         refreshed_at: None,
@@ -1355,6 +1374,7 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
         good_limits: options.good_limits,
         found: Vec::new(),
         standing_back: None,
+        show_on: None,
         clocks: refresh::DisplayClocks::default(),
         refreshed_at: None,
         hand_refreshes: options.display_clock.then_some(0),
@@ -1379,11 +1399,13 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
 mod tests {
     use super::*;
 
-    /// A file a fault switch names gets the fault limits, every other file the good ones.
-    #[test]
-    fn fault_files_and_good_files_get_their_own_limits() {
-        let ms = |ms| std::time::Duration::from_millis(ms);
-        let mac = Mac {
+    fn ms(ms: u64) -> std::time::Duration {
+        std::time::Duration::from_millis(ms)
+    }
+
+    /// One that draws nothing.
+    fn idle() -> Mac {
+        Mac {
             gpu: Err("no GPU needed".into()),
             windows: None,
             media: HashMap::new(),
@@ -1398,12 +1420,29 @@ mod tests {
             },
             found: Vec::new(),
             standing_back: None,
+            show_on: None,
             clocks: refresh::DisplayClocks::default(),
             refreshed_at: None,
             hand_refreshes: None,
             virtual_displays: None,
             virtual_menu_bar: None,
-        };
+        }
+    }
+
+    /// Held once however often it is asked, and let go once.
+    #[test]
+    fn a_show_that_runs_holds_one_activity_until_it_ends() {
+        let mut mac = idle();
+        for on in [true, true, false, false, true] {
+            assert_eq!(mac.set_show_on(on), Ok(()));
+            assert_eq!(mac.show_on.is_some(), on);
+        }
+    }
+
+    /// A file a fault switch names gets the fault limits, every other file the good ones.
+    #[test]
+    fn fault_files_and_good_files_get_their_own_limits() {
+        let mac = idle();
         let fault = mac.limits_of("/shows/openlab-test-hang-open.mov");
         assert_eq!((fault.open, fault.frame), (ms(1), ms(2)));
         let good = mac.limits_of("/shows/clip.mov");

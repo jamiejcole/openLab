@@ -374,6 +374,8 @@ enum Order {
     /// The operator's app (`ToStage::App`): kept, and given to each stage host that starts
     /// before its stages, so a stage host started while the app is gone never puts a window up.
     App(ToStage),
+    /// Whether a show runs (`ToStage::ShowOn`): kept, and given to each stage host that starts.
+    ShowOn(bool),
     /// A picture message or the clock: written as it is to the running stage host.
     Picture(ToStage),
     /// A routine clock: dropped when the stage host's queue is half full (the next replaces
@@ -416,6 +418,12 @@ impl StageHost {
         let _ = self
             .commands
             .send(Order::App(ToStage::App { connected, pid }));
+    }
+
+    /// Whether a show runs, for which the system is not to slow the stage host down: told to the
+    /// running one and to every one started after.
+    pub fn set_show_on(&self, on: bool) {
+        let _ = self.commands.send(Order::ShowOn(on));
     }
 
     /// Sends a Video cue picture message or the clock (`load`, `play`, `pause`, `stop`,
@@ -711,6 +719,8 @@ struct Supervisor {
     stages: Option<StageSet>,
     /// The last `ToStage::App`, given to each stage host before its stages.
     app: Option<ToStage>,
+    /// The last [`Order::ShowOn`].
+    show_on: bool,
     running: Option<Running>,
     starts: VecDeque<Instant>,
     paused_until: Option<Instant>,
@@ -743,6 +753,7 @@ impl Supervisor {
             events,
             stages: None,
             app: None,
+            show_on: false,
             running: None,
             starts: VecDeque::new(),
             paused_until: None,
@@ -792,6 +803,12 @@ impl Supervisor {
                             self.write(&message);
                         }
                         self.app = Some(message);
+                    }
+                    Ok(Order::ShowOn(on)) => {
+                        if self.running.as_ref().is_some_and(|r| r.hello) {
+                            self.write(&ToStage::ShowOn { on });
+                        }
+                        self.show_on = on;
                     }
                     #[cfg(feature = "test-support")]
                     Ok(Order::Send(message, queued)) => {
@@ -1040,6 +1057,10 @@ impl Supervisor {
                 });
                 if let Some(app) = self.app.clone() {
                     self.write(&app);
+                }
+                // One just started takes it for off.
+                if self.show_on {
+                    self.write(&ToStage::ShowOn { on: true });
                 }
                 if let Some(message) = self.stages.as_ref().map(StageSet::message) {
                     self.write(&message);

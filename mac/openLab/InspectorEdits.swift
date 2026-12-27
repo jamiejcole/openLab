@@ -85,6 +85,8 @@ enum InspectorEdit {
     /// a kind without one. The list's Duration cell and an auto-follow cue's post-wait read it.
     static func restingDuration(_ cue: Cue, media: CueMediaDuration?) -> Double? {
         switch cue.kindType {
+        // Text and hex go out at once, whatever length is kept for an OSC patch.
+        case "network" where cue.sends != .osc: return nil
         case "fade", "wait", "network": return cue.raw["kind"]?["duration"]?.doubleValue ?? 0
         // A Mic cue with none plays until stopped: no end, as a still with no duration.
         case "mic": return cue.raw["kind"]?["duration"]?.doubleValue.flatMap { $0 > 0 ? $0 : nil }
@@ -102,6 +104,7 @@ enum InspectorEdit {
     /// file; a Video cue whose file is not probed yet (`media` nil) is taken as a still, so a typed
     /// duration is kept for when it is one, and the engine ignores it for a movie.
     static func editsDuration(_ cue: Cue, media: CueMediaDuration?) -> Bool {
+        if cue.sends != .osc { return false }
         if durationKinds.contains(cue.kindType) || cue.kindType == "timecode" { return true }
         if cue.kindType == "midi" { return MidiCueSpec(kind: cue.raw["kind"])?.fades == true }
         return cue.kindType == "video" && media?.picture?.type != "video"
@@ -151,10 +154,10 @@ enum InspectorEdit {
             if cue.kindType == "timecode" { return shown(TimecodeSpec(kind: cue.raw["kind"])?.duration ?? 0) }
             if cue.kindType == "midi" { return shown(restingDuration(cue, media: nil) ?? 0) }
             // A kind with no duration of its own reads zero (off), as the list's column and QLab's field do.
-            guard durationKinds.contains(cue.kindType) else { return shown(0) }
+            guard durationKinds.contains(cue.kindType), cue.sends == .osc else { return shown(0) }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
         case .networkDuration:
-            guard cue.kindType == "network" else { return "" }
+            guard cue.kindType == "network", cue.sends == .osc else { return "" }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
         case .networkFrom, .networkTo:
             guard cue.kindType == "network" else { return "" }
@@ -167,6 +170,7 @@ enum InspectorEdit {
         case .message:
             guard cue.kindType == "network" else { return "" }
             let kind = cue.raw["kind"]
+            if cue.sends != .osc { return kind?["text"]?.stringValue ?? "" }
             return NetworkMessage.format(
                 address: kind?["address"]?.stringValue ?? "", args: kind?["args"]?.arrayValue ?? [])
         case .target:
@@ -238,7 +242,7 @@ enum InspectorEdit {
             return .success(.setProperty(cue.id, field == .preWait ? .preWait(seconds) : .postWait(seconds)))
         case .duration: return durationCommand(text: text, cue: cue, media: media)
         case .networkDuration:
-            guard cue.kindType == "network" else { return .failure(.noEditableDuration) }
+            guard cue.kindType == "network", cue.sends == .osc else { return .failure(.noEditableDuration) }
             return durationCommand(text: text, cue: cue, media: media)
         case .networkFrom, .networkTo: return NetworkFadeValue.command(field, text: text, cue: cue)
         case .loadTime:
@@ -374,9 +378,15 @@ extension InspectorEdit {
 
     /// A Network cue's message from typed text: the address and the arguments, each sent only if it
     /// changed. A malformed address is accepted (the cue shows broken until fixed, as in QLab);
-    /// arguments that cannot be read are rejected, since the model has no way to hold them.
+    /// arguments that cannot be read are rejected, since the model has no way to hold them. On a patch that
+    /// sends text or hex it is the text as typed: what cannot be sent shows the cue broken.
     static func messageCommand(text: String, cue: Cue) -> Result<Command?, Rejection> {
         guard cue.kindType == "network" else { return .failure(.noMessage) }
+        if cue.sends != .osc {
+            let text = NetworkMessageType.lines(text)
+            if text == cue.raw["kind"]?["text"]?.stringValue ?? "" { return .success(nil) }
+            return .success(.setProperty(cue.id, .kindFields(["text": .string(text)])))
+        }
         guard case .success(let message) = NetworkMessage.parse(text) else { return .failure(.invalidMessage) }
         let kind = cue.raw["kind"]
         var commands: [Command] = []

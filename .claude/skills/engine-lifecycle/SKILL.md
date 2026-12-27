@@ -89,6 +89,7 @@ Triggers: `goodbye { shutdown: true }` from any client, `SIGTERM`, `SIGINT`, `SI
 
 Each wake the loop works out whether any doc is in Show Mode or has an active cue (`CueEngine::has_active_cues`) and, when that changes, says so on `ControlConfig::awake`. The `openlab-power` thread holds an IOKit `PreventUserIdleDisplaySleep` assertion while it is true (no idle system sleep, display sleep or screen saver), logging each change and a failure once.
 On Windows it holds a power request (`PowerCreateRequest`, set system- and display-required; `powercfg /requests` lists its reason): no idle sleep and the display stays on, but Windows does not promise to hold off the screen saver, so the Windows guide says to turn it off.
+For as long, the engine also leaves Windows' power throttling (`openlab_adapters::leave_power_throttling`), a refusal logged once and never tied to the power request. The apps and the stage host see to their own (`show_on`, skill `video`).
 Shutdown lets it go; the OS drops it if the process dies. Elsewhere none is held (a log warning when it would be needed). Test engines on the virtual device never hold it.
 
 ## Tests

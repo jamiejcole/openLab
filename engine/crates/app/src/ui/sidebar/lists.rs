@@ -456,7 +456,7 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
         .count();
     controls::menu_rows(ui);
     let item = |ui: &mut Ui, title: &str, on: bool| {
-        let clicked = ui.add_enabled(on, egui::Button::new(title)).clicked();
+        let clicked = ui.add_enabled(on, controls::menu_item(title)).clicked();
         if clicked {
             ui.close();
         }
@@ -464,7 +464,6 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
     };
     item(ui, name, false);
     controls::submenu(ui, strings::ROW_EDIT, |ui| {
-        controls::menu_rows(ui);
         if item(ui, strings::RENAME, editable) {
             ask(view, Kind::RenameList { list }, name.to_owned());
         }
@@ -477,7 +476,11 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
     if item(ui, strings::action(Action::Copy), count > 0) {
         view.out.push(Do::CopyList(list));
     }
-    if item(ui, strings::action(Action::Paste), view.copied && editable) {
+    if item(
+        ui,
+        strings::action(Action::Paste),
+        view.copied.is_some() && editable,
+    ) {
         view.out.push(Do::PasteIntoList(list));
     }
     // A list has no cue properties of its own to paste onto.

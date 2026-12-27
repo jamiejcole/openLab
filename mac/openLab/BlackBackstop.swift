@@ -355,12 +355,21 @@ final class BlackBackstop {
     static func systemDisplays() -> [BackstopDisplay] {
         let menuBar = CGMainDisplayID()
         return NSScreen.screens.compactMap { screen in
-            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
-                let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue(),
-                let text = CFUUIDCreateString(nil, uuid) as String?
-            else { return nil }
-            return BackstopDisplay(id: text, frame: screen.frame, hasMenuBar: number.uint32Value == menuBar)
+            guard let number = number(of: screen), let id = displayID(of: screen) else { return nil }
+            return BackstopDisplay(id: id, frame: screen.frame, hasMenuBar: number == menuBar)
         }
+    }
+
+    private static func number(of screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    /// ColorSync's id of the screen's display.
+    static func displayID(of screen: NSScreen) -> String? {
+        guard let number = number(of: screen),
+            let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue()
+        else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String?
     }
 }
 

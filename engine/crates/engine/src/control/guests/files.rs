@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use openlab_core::{
     GuestId, MAX_SHOW_FILES, MAX_SHOW_FILES_BYTES, MediaRef, PathStyle, ShowFileKind, ShowFiles,
-    is_in_show_folder, normalize_nfc, real_path_inside,
+    is_hidden_file, is_in_show_folder, normalize_nfc, real_path_inside,
 };
 
 use super::super::inbox::Inbox;
@@ -110,7 +110,7 @@ pub fn show_files(
             let (Ok(is), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else {
                 continue;
             };
-            if is_hidden(&name, attributes(&entry)) {
+            if is_hidden_file(&name, attributes(&entry)) {
                 continue;
             }
             let path = spelled(&root, format!("{inside}{name}"));
@@ -149,14 +149,6 @@ fn spelled(root: &Path, found: String) -> String {
     } else {
         found
     }
-}
-
-/// Whether a file is hidden: by a dot before its name, or by Windows' attribute for it or for
-/// the system's own files.
-fn is_hidden(name: &str, attributes: u32) -> bool {
-    const HIDDEN: u32 = 0x2;
-    const SYSTEM: u32 = 0x4;
-    name.starts_with('.') || attributes & (HIDDEN | SYSTEM) != 0
 }
 
 /// Windows' attributes of a file, which came with its name: the disk is not asked again.
@@ -376,21 +368,6 @@ mod tests {
             let mut all: Vec<&str> = names.iter().flat_map(|n| [*n, *n]).collect();
             all.sort_unstable();
             assert_eq!(opened, all, "{found:?}");
-        }
-    }
-
-    #[test]
-    fn hidden_files_are_known_by_a_dot_or_by_windows_attributes() {
-        // Archive, read only, hidden, system; the recycle bin is both of the last.
-        for (name, attributes, hidden) in [
-            ("a.wav", 0x20, false),
-            ("a.wav", 0x21, false),
-            ("a.wav", 0x22, true),
-            ("a.wav", 0x24, true),
-            ("$RECYCLE.BIN", 0x16, true),
-            (".a.wav", 0x20, true),
-        ] {
-            assert_eq!(is_hidden(name, attributes), hidden, "{name} {attributes:x}");
         }
     }
 

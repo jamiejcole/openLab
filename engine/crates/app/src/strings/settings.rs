@@ -3,7 +3,9 @@
 //! The words of Workspace Settings, Preferences and the little windows beside them.
 
 use openlab_core::protocol::WireResolution;
-use openlab_core::{NetworkProtocol, OscAddressProblem, QlabCueAction, RouteScaling, WarpKind};
+use openlab_core::{
+    NetworkMessageType, NetworkProtocol, OscAddressProblem, QlabCueAction, RouteScaling, WarpKind,
+};
 
 use crate::ui::settings::transfer::Group;
 
@@ -245,6 +247,8 @@ pub const NEW_DESTINATION: &str = "New Destination";
 pub const COL_HOST: &str = "Address";
 pub const COL_PORT: &str = "Port";
 pub const COL_PROTOCOL: &str = "Network";
+/// What the cues on a destination send: OSC, text or bytes.
+pub const COL_SENDS: &str = "Sends";
 pub const COL_INTERFACE: &str = "Interface";
 /// An empty interface: the system chooses the connection.
 pub const INTERFACE_AUTOMATIC: &str = "Automatic";
@@ -257,6 +261,14 @@ pub fn interface_item(name: &str, address: std::net::Ipv4Addr) -> String {
 /// An interface a destination names that this machine does not have.
 pub fn interface_missing(name: &str) -> String {
     format!("{name} \u{2014} missing")
+}
+
+pub fn message_type(message: NetworkMessageType) -> &'static str {
+    match message {
+        NetworkMessageType::Osc => "OSC",
+        NetworkMessageType::Text => "Text",
+        NetworkMessageType::Hex => "Hex",
+    }
 }
 
 pub fn protocol(protocol: NetworkProtocol) -> &'static str {
@@ -951,6 +963,8 @@ pub fn launch(choice: crate::prefs::Launch) -> &'static str {
         Launch::Nothing => "Do nothing",
     }
 }
+pub const HOLD_KEYS: &str = "Keep the keyboard on openLab in Show Mode";
+pub const HOLD_KEYS_NOTE: &str = "While a workspace is in Show Mode and openLab is in front, Alt+Tab, Alt+Esc, Ctrl+Esc and Windows+Tab do nothing. The Windows key by itself still opens Start; the mouse, touchpad gestures and Task Manager always work.";
 pub const ASK_OPEN_CUE: &str = "Ask before running a workspace\u{2019}s open cue";
 pub const ASK_OPEN_CUE_NOTE: &str = "A workspace can start a cue when it opens. With this ticked, a question comes first. Holding Ctrl and Alt while opening skips the cue.";
 pub const AUTOSAVE_AFTER: &str = "Autosave after:";

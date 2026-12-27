@@ -1144,6 +1144,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                             port: 53000,
                             protocol: NetworkProtocol::Udp,
                             interface: None,
+                            message: Default::default(),
                         },
                     },
                     Command::AddCue {
@@ -1313,6 +1314,23 @@ fn fixtures() -> Vec<(String, Sample)> {
             command: Box::new(Command::SetCueProperty {
                 id: cue_id(10),
                 property: CueProperty::Kind { value: timed },
+            }),
+            coalesce: None,
+        }),
+    );
+    // What a Network cue sends on a text or hex patch, typed in its box.
+    add(
+        "command_set_network_cue_text",
+        client(ClientMessage::Command {
+            id: rid(3),
+            command: Box::new(Command::SetCueProperty {
+                id: cue_id(10),
+                property: CueProperty::KindFields {
+                    value: serde_json::json!({ "text": "02 41 4F 0D" })
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                },
             }),
             coalesce: None,
         }),
@@ -5154,7 +5172,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 38;
+const ENGINE_PROBLEM_COUNT: usize = 39;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -5195,6 +5213,7 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::InputChannelsMissing { .. } => 35,
         CueProblem::EffectMissing { .. } => 36,
         CueProblem::ContinueInTimeline => 37,
+        CueProblem::NetworkTextInvalid { .. } => 38,
     }
 }
 
@@ -5238,6 +5257,7 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::InputChannelsMissing { .. } => 35,
         WireProblem::EffectMissing { .. } => 36,
         WireProblem::ContinueInTimeline => 37,
+        WireProblem::NetworkTextInvalid { .. } => 38,
     }
 }
 
@@ -5716,6 +5736,14 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             },
             WireProblem::MidiSysexInvalid {
                 problem: openlab_core::SysExProblem::OddDigits,
+            },
+        ),
+        (
+            CueProblem::NetworkTextInvalid {
+                problem: openlab_core::NetworkTextProblem::OddDigits,
+            },
+            WireProblem::NetworkTextInvalid {
+                problem: openlab_core::NetworkTextProblem::OddDigits,
             },
         ),
         (CueProblem::NoChannel, WireProblem::NoChannel),
@@ -6390,6 +6418,7 @@ fn model_commands() -> Vec<(String, Command)> {
         port: 8000,
         protocol: NetworkProtocol::Udp,
         interface: Some("en0".into()),
+        message: Default::default(),
     };
     vec![
         (
@@ -6794,6 +6823,9 @@ fn property_commands() -> Vec<(String, Command)> {
         },
         NetworkPatchProperty::Interface {
             value: Some("en0".into()),
+        },
+        NetworkPatchProperty::Message {
+            value: openlab_core::NetworkMessageType::Text,
         },
     ];
     let mut out = Vec::new();
@@ -8143,6 +8175,15 @@ fn worst_problems(kind: &CueKind, media: &MediaRef) -> Vec<Vec<CueProblem>> {
                     reason: reason.clone(),
                 },
             ],
+            vec![
+                CueProblem::NetworkHostInvalid {
+                    patch: net_id(u128::MAX),
+                    reason: reason.clone(),
+                },
+                CueProblem::NetworkTextInvalid {
+                    problem: openlab_core::NetworkTextProblem::NotAscii,
+                },
+            ],
             vec![CueProblem::NetworkPatchMissing {
                 patch: net_id(u128::MAX),
             }],
@@ -8693,6 +8734,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("command set_network_patch_property host", Edit),
         ("command set_network_patch_property port", Edit),
         ("command set_network_patch_property protocol", Edit),
+        ("command set_network_patch_property message", Edit),
         ("command set_midi_patch_property name", Edit),
         ("command set_input_patch_property name", Edit),
         ("command set_stage_property name", Edit),

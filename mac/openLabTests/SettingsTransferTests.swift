@@ -168,6 +168,25 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(b.store.document?.dirty, true)
     }
 
+    /// What a destination sends comes in with the network settings, and a destination of OSC messages, whose
+    /// file says nothing about it, puts one that was changed back to OSC.
+    func testWhatADestinationSendsComesWithTheNetworkSettings() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        for type in ["text", "osc"] {
+            guard
+                case .success = await a.store.send(
+                    command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "message", .string(type)))
+            else { return XCTFail("type") }
+            let sc = wcB.settingsWindow
+            let sheet = try await importFile(try await export(wcA), into: sc)
+            key("a", in: sheet.table)
+            sheet.importButton.performClick(nil)
+            await sc.edits.answered()
+            XCTAssertEqual(NetworkMessageType(patch: b.store.model!.networkPatches[0].raw).rawValue, type)
+        }
+    }
+
     func testChecklistKeysMoveTickAllAndNoneAndOnlyTickedGroupsChange() async throws {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()
@@ -379,7 +398,7 @@ extension WorkspaceSettingsTests {
         let grips = scA.patchGrid.subviews.compactMap { $0 as? PatchGripView } + descendants(of: scA.patchGrid)
         let grip = try XCTUnwrap(grips.first)
         // The drag writes a file a Finder folder takes.
-        let item = try XCTUnwrap(grip.pasteboardItem())
+        let item = try dragItem(of: grip)
         let fileURL = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
         XCTAssertEqual(fileURL.pathExtension, SettingsFile.patchExtension)
         XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
@@ -404,7 +423,7 @@ extension WorkspaceSettingsTests {
         scA.tabs.selectTabViewItem(withIdentifier: "network")
         await assertEventually("network rows") { !scA.networkFields.isEmpty }
         let netGrip = try XCTUnwrap(descendants(of: scA.networkGrid).first)
-        let netItem = try XCTUnwrap(netGrip.pasteboardItem())
+        let netItem = try dragItem(of: netGrip)
         let netBoard = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
         netBoard.clearContents()
         netBoard.writeObjects([netItem])
@@ -480,7 +499,7 @@ extension WorkspaceSettingsTests {
         // That copy let go back on its own page adds nothing; from elsewhere (a Finder file) it is taken.
         let own = routing.handles[0]
         XCTAssertTrue(own.window === window)
-        let item = try XCTUnwrap(own.pasteboardItem())
+        let item = try dragItem(of: own)
         let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
         board.clearContents()
         board.writeObjects([item])
@@ -499,6 +518,14 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(descendants(of: sc.networkGrid).first?.toolTip, loc("settings.transfer.dragTip"))
     }
 
+    /// What a drag of `grip` carries. No drag session ends here, so the file it wrote goes with the test.
+    private func dragItem(of grip: PatchGripView) throws -> NSPasteboardItem {
+        let item = try XCTUnwrap(grip.pasteboardItem())
+        let url = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
+        addTeardownBlock { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        return item
+    }
+
     private func descendants(of view: NSView) -> [PatchGripView] {
         view.subviews.flatMap { sub -> [PatchGripView] in
             (sub as? PatchGripView).map { [$0] } ?? descendants(of: sub)
@@ -514,7 +541,7 @@ extension WorkspaceSettingsTests {
         let grip = try XCTUnwrap(descendants(of: scA.patchGrid).first)
         let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
         board.clearContents()
-        board.writeObjects([try XCTUnwrap(grip.pasteboardItem())])
+        board.writeObjects([try dragItem(of: grip)])
         XCTAssertNotNil(board.data(forType: .openLabPatch), "carried directly between the windows")
         let before = patchNames(b).count
         XCTAssertTrue(try XCTUnwrap(wcB.settingsWindow.patchDrops[.audio]).accept(board))
@@ -535,7 +562,7 @@ extension WorkspaceSettingsTests {
             descendants(of: wcA.settingsWindow.patchGrid).first ?? descendants(of: sc.patchGrid).first)
         let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
         board.clearContents()
-        board.writeObjects([try XCTUnwrap(grip.pasteboardItem())])
+        board.writeObjects([try dragItem(of: grip)])
         guard case .success = await b.store.setShowMode(true).value else { return XCTFail("show mode") }
         let patches = patchNames(b).count
         sc.chooseImportFile = { url }
@@ -774,7 +801,7 @@ extension WorkspaceSettingsTests {
         }
         func grips(_ pane: VideoSettingsPane) -> [PatchGripView] { descendants(of: pane.grid) }
         func board(_ grip: PatchGripView) throws -> NSPasteboard {
-            let item = try XCTUnwrap(grip.pasteboardItem())
+            let item = try dragItem(of: grip)
             let url = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
             XCTAssertEqual(url.pathExtension, SettingsFile.patchExtension)
             XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))

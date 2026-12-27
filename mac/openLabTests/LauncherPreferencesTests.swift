@@ -17,6 +17,69 @@ func launcherTexts(_ view: NSView) -> [String] {
     return out
 }
 
+/// The cases both apps read the list of releases by (engine/fixtures/updates, shared with the Windows app).
+enum UpdateCases {
+    struct Answer {
+        let name: String
+        let own: String
+        let says: String
+        let tag: String?
+        let answer: Data
+    }
+
+    static func all() throws -> [String: Any] {
+        let url = try XCTUnwrap(
+            Bundle(for: LauncherPreferencesTests.self).url(forResource: "cases", withExtension: "json"))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: url)) as? [String: Any])
+    }
+
+    static func answers() throws -> [Answer] {
+        try XCTUnwrap(all()["answers"] as? [[String: Any]]).map { one in
+            let text = one["text"] as? String
+            return Answer(
+                name: try XCTUnwrap(one["name"] as? String), own: try XCTUnwrap(one["own"] as? String),
+                says: try XCTUnwrap(one["says"] as? String), tag: one["tag"] as? String,
+                answer: try text.map { Data($0.utf8) }
+                    ?? JSONSerialization.data(withJSONObject: XCTUnwrap(one["list"]), options: .fragmentsAllowed))
+        }
+    }
+}
+
+/// Answers a request in the network's place, a part at a time.
+private final class AnsweredHere: URLProtocol {
+    nonisolated(unsafe) static var seen: [URLRequest] = []
+    /// Where the first request is sent on to.
+    nonisolated(unsafe) static var redirect: String?
+    nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var parts: [Data] = []
+
+    static func reset() {
+        seen = []
+        redirect = nil
+        status = 200
+        parts = []
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, let client else { return }
+        Self.seen.append(request)
+        if let to = Self.redirect.flatMap(URL.init), Self.seen.count == 1 {
+            let answer = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil, headerFields: nil)!
+            client.urlProtocol(self, wasRedirectedTo: URLRequest(url: to), redirectResponse: answer)
+            client.urlProtocolDidFinishLoading(self)
+            return
+        }
+        let answer = HTTPURLResponse(
+            url: url, statusCode: Self.status, httpVersion: nil, headerFields: ["Set-Cookie": "who=me"])!
+        client.urlProtocol(self, didReceive: answer, cacheStoragePolicy: .allowed)
+        for part in Self.parts { client.urlProtocol(self, didLoad: part) }
+        client.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 /// UI-01, WS-08, NFR-06: the launcher's version and help link, and the application preferences'
 /// General tab: how many backups of each workspace this machine keeps, kept by the engine.
 @MainActor
@@ -39,6 +102,128 @@ final class LauncherPreferencesTests: XCTestCase {
         let version = try XCTUnwrap(label(AX.launcherVersion, in: launcher.window?.contentView) as? NSTextField)
         XCTAssertEqual(version.stringValue, String(format: loc("launcher.version"), LauncherWindowController.version))
         XCTAssertFalse(LauncherWindowController.version.isEmpty)
+    }
+
+    /// The same versions in the same order as the Windows app has them.
+    func testVersionsAreComparedAsVersions() throws {
+        let cases = try UpdateCases.all()
+        let rising = try XCTUnwrap(cases["rising"] as? [String]).map { try XCTUnwrap(AppVersion($0), $0) }
+        XCTAssertGreaterThan(rising.count, 10)
+        for (at, one) in rising.enumerated() {
+            for (otherAt, other) in rising.enumerated() {
+                XCTAssertEqual(one < other, at < otherAt, "\(one) and \(other)")
+                XCTAssertEqual(one == other, at == otherAt, "\(one) and \(other)")
+            }
+            XCTAssertEqual(AppVersion("v\(one)"), one)
+        }
+        for text in try XCTUnwrap(cases["not_versions"] as? [String]) { XCTAssertNil(AppVersion(text), text) }
+    }
+
+    /// The same answers read the same way as by the Windows app.
+    func testTheListOfReleasesIsReadAsTheWindowsAppReadsIt() throws {
+        for one in try UpdateCases.answers() {
+            let found = try? ReleaseList.read(one.answer, own: AppVersion(one.own))
+            switch found {
+            case .newer(let release):
+                XCTAssertEqual(one.says, "newer", one.name)
+                let tag = try XCTUnwrap(one.tag, one.name)
+                XCTAssertEqual(
+                    release.page?.absoluteString, "https://github.com/jamiejcole/openLab/releases/tag/\(tag)")
+            case .newest: XCTAssertEqual(one.says, "newest", one.name)
+            case nil: XCTAssertEqual(one.says, "unknown", one.name)
+            }
+        }
+        let long = Data("[\(String(repeating: " ", count: ReleaseList.mostBytes))]".utf8)
+        XCTAssertThrowsError(try ReleaseList.read(long, own: AppVersion("0.1.0")))
+    }
+
+    /// What is sent: one request to the list, with the app's name and nothing of this Mac or its user in it.
+    func testTheRequestSaysOnlyTheAppsName() async throws {
+        AnsweredHere.reset()
+        AnsweredHere.parts = [Data("[".utf8), Data("]".utf8)]
+        let source = GitHubReleases(answeredBy: [AnsweredHere.self])
+        for _ in 0..<2 {
+            let answer = try await source.list()
+            XCTAssertEqual(answer, Data("[]".utf8))
+        }
+        XCTAssertEqual(AnsweredHere.seen.count, 2, "nothing is kept of the first")
+        for request in AnsweredHere.seen {
+            XCTAssertEqual(request.url?.absoluteString, "https://api.github.com/repos/jamiejcole/openLab/releases")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.httpBody)
+            XCTAssertEqual(
+                request.allHTTPHeaderFields,
+                ["User-Agent": "openLab", "Accept": "application/vnd.github+json", "Accept-Language": "en"])
+        }
+    }
+
+    /// A redirect to another host or off HTTPS is not followed; an error page and an answer that does not end are no answer.
+    func testTheRequestIsNotSentOnAndAnEndlessAnswerIsCutOff() async throws {
+        let source = GitHubReleases(answeredBy: [AnsweredHere.self])
+        func fails(_ what: String, requests: Int = 1) async {
+            do {
+                _ = try await source.list()
+                XCTFail(what)
+            } catch {}
+            XCTAssertEqual(AnsweredHere.seen.count, requests, what)
+        }
+        for to in ["https://example.test/list", "http://api.github.com/list"] {
+            AnsweredHere.reset()
+            AnsweredHere.redirect = to
+            await fails(to)
+        }
+        AnsweredHere.reset()
+        AnsweredHere.parts = [Data("[]".utf8)]
+        AnsweredHere.redirect = "https://api.github.com/repositories/1/releases"
+        let moved = try await source.list()
+        XCTAssertEqual(moved, Data("[]".utf8), "the same host may send it on")
+        AnsweredHere.reset()
+        AnsweredHere.status = 403
+        await fails("an error page")
+        AnsweredHere.reset()
+        AnsweredHere.parts = Array(repeating: Data(repeating: 0x20, count: 256 * 1024), count: 5)
+        await fails("too long")
+    }
+
+    /// The stand-in is what keeps the tests off the internet: without one the test fails, and nothing is sent.
+    func testAskingWithNoStandInFailsTheTestAndSendsNothing() async {
+        let said = expectation(description: "refused")
+        let before = GitHubReleases.refuseInTests
+        GitHubReleases.refuseInTests = { said.fulfill() }
+        defer { GitHubReleases.refuseInTests = before }
+        do {
+            _ = try await GitHubReleases().list()
+            XCTFail("it answered")
+        } catch {
+            XCTAssertTrue(error is GitHubReleases.Refused)
+        }
+        await fulfillment(of: [said])
+    }
+
+    /// The line at the launcher's foot covers and moves nothing: only the list is shorter, at the least size too.
+    func testTheLauncherSaysThatANewerVersionIsOut() throws {
+        let launcher = LauncherWindowController()
+        let window = try XCTUnwrap(launcher.window)
+        let content = try XCTUnwrap(window.contentView)
+        launcher.reload(recents: [URL(fileURLWithPath: "/Shows/Hamlet.openlab")])
+        for size in [LauncherWindowController.defaultSize, LauncherWindowController.leastSize] {
+            window.setContentSize(size)
+            content.layoutSubtreeIfNeeded()
+            let new = try XCTUnwrap(label(AX.launcherNew, in: content))
+            let scroll = try XCTUnwrap(launcher.recentsTable.enclosingScrollView)
+            let fromTop = content.bounds.maxY - new.convert(new.bounds, to: content).maxY
+            launcher.show(update: AppVersion("0.2.0"))
+            content.layoutSubtreeIfNeeded()
+            let strip = launcher.updateStrip
+            XCTAssertFalse(strip.isHidden)
+            XCTAssertEqual(strip.frame, NSRect(x: 0, y: 0, width: content.bounds.width, height: UpdateStrip.height))
+            XCTAssertEqual(content.bounds.maxY - new.convert(new.bounds, to: content).maxY, fromTop, accuracy: 0.5)
+            XCTAssertGreaterThanOrEqual(scroll.convert(scroll.bounds, to: content).minY, UpdateStrip.height)
+            launcher.show(update: nil)
+            content.layoutSubtreeIfNeeded()
+            XCTAssertTrue(strip.isHidden)
+        }
+        XCTAssertEqual(window.contentMinSize, LauncherWindowController.leastSize)
     }
 
     private func lines(_ launcher: LauncherWindowController) -> [String] {

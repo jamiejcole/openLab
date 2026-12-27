@@ -191,6 +191,7 @@ fn settings_patches_and_lists_reach_clients_as_model_changed() {
                 port: 9000,
                 protocol: NetworkProtocol::Udp,
                 interface: None,
+                message: Default::default(),
             },
         },
         Command::AddCueList {

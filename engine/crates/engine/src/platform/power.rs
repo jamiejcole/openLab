@@ -13,8 +13,9 @@
 //! macOS: `IOPMAssertionCreateWithName` with `PreventUserIdleDisplaySleep` (it also holds off
 //! idle system sleep and the screen saver), declared here by hand as `diag::cpu` does (no new
 //! dependency). Windows: a power request (`PowerCreateRequest`) set to keep both the system and
-//! the display required, which `powercfg /requests` lists with its reason. Elsewhere nothing is
-//! asserted and the first request logs that once.
+//! the display required, which `powercfg /requests` lists with its reason; for as long, the engine
+//! asks to be left out of power throttling. Elsewhere nothing is asserted and the first request logs
+//! that once.
 
 use std::io;
 
@@ -36,10 +37,22 @@ pub fn spawn(inbox: Sender<Inbox>) -> io::Result<Sender<bool>> {
 fn serve(wants: &Receiver<bool>, inbox: &Sender<Inbox>) {
     let mut held: Option<imp::Assertion> = None;
     let mut warned = false;
+    let mut unthrottled = false;
+    let mut throttling_warned = false;
     let log = |level, message: String| {
         let _ = inbox.send(Inbox::Log { level, message });
     };
     while let Ok(want) = wants.recv() {
+        if want != unthrottled {
+            match openlab_adapters::leave_power_throttling(want) {
+                Ok(()) => unthrottled = want,
+                Err(e) if !std::mem::replace(&mut throttling_warned, true) => log(
+                    LogLevel::Warn,
+                    format!("could not leave power saving: {e}; the system may slow openLab down"),
+                ),
+                Err(_) => {}
+            }
+        }
         if want && held.is_none() {
             match imp::Assertion::take() {
                 Ok(a) => {

@@ -617,6 +617,7 @@ fn guest_problem(problem: WireProblem) -> WireProblem {
         | WireProblem::NetworkPatchMissing { .. }
         | WireProblem::NetworkHostInvalid { .. }
         | WireProblem::NetworkMessageInvalid { .. }
+        | WireProblem::NetworkTextInvalid { .. }
         | WireProblem::MidiPatchUnset
         | WireProblem::MidiPatchMissing { .. }
         | WireProblem::MidiDeviceMissing { .. }

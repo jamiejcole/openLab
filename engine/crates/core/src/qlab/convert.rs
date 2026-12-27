@@ -646,6 +646,7 @@ impl Converter<'_, '_> {
                     NetworkProtocol::Udp
                 },
                 interface,
+                message: Default::default(),
             });
             self.net_patches.push((qlab_id, id, osc));
         }

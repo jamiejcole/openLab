@@ -2887,6 +2887,7 @@ dependencies = [
  "objc2-image-io",
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "openlab-adapters",
  "openlab-audio",
  "openlab-core",
  "openlab-engine",

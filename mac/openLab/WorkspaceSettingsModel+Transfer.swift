@@ -147,9 +147,11 @@ extension WorkspaceSettingsModel {
                         .object(["type": .string("move_network_patch"), "id": .string($0), "index": .int(Int64($1))]))
                 },
                 update: { id, new, old in
-                    ["name", "host", "port", "protocol", "interface"].compactMap { key in
-                        let value = new[key] ?? .null
-                        return value == (old[key] ?? .null) ? nil : Command.setNetworkPatch(ModelID(id), key, value)
+                    ["name", "host", "port", "protocol", "message", "interface"].compactMap { key in
+                        // Left out: OSC, or the interface the system chooses.
+                        let absent: JSONValue = key == "message" ? .string("osc") : .null
+                        let value = new[key] ?? absent
+                        return value == (old[key] ?? absent) ? nil : Command.setNetworkPatch(ModelID(id), key, value)
                     }
                 },
                 noteKey: "settings.transfer.kept.network")

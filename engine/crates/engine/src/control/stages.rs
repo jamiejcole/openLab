@@ -238,7 +238,10 @@ impl Engine {
             let _ = inbox.send(Inbox::Stage(e));
         });
         match StageHost::start(config, events) {
-            Ok(host) => self.stages.link.host = Some(host),
+            Ok(host) => {
+                host.set_show_on(self.awake);
+                self.stages.link.host = Some(host);
+            }
             Err(e) => self.log(
                 LogLevel::Error,
                 format!("could not start the video output supervisor ({e}); stages are not shown"),

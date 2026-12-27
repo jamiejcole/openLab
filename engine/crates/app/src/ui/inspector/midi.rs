@@ -158,7 +158,6 @@ fn patch_popup(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .into_iter()
         .filter(|o| !patches.iter().any(|p| p.device.as_ref() == Some(o)))
         .collect();
-    let dim = view.look.dim;
     let (response, chose) = ctl::popup(ui, text, Some(width), Size::Small, false, |ui| {
         let mut chose = Chose::Nothing;
         for (item, text) in &items {
@@ -167,16 +166,16 @@ fn patch_popup(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 chose = Chose::Patch(*item);
             }
         }
-        ui.separator();
-        if ui.button(strings::MIDI_EDIT_PATCHES).clicked() {
+        ctl::menu_separator(ui);
+        if ui.add(ctl::menu_item(strings::MIDI_EDIT_PATCHES)).clicked() {
             chose = Chose::Settings;
         }
         ctl::submenu(ui, strings::MIDI_NEW_PATCH, |ui| {
             if free.is_empty() {
-                ui.label(RichText::new(strings::MIDI_NO_OUTPUTS).color(dim));
+                ui.add_enabled(false, ctl::menu_item(strings::MIDI_NO_OUTPUTS));
             }
             for device in &free {
-                if ui.button(device).clicked() {
+                if ui.add(ctl::menu_item(device.as_str())).clicked() {
                     chose = Chose::New(device.clone());
                     ui.close();
                 }

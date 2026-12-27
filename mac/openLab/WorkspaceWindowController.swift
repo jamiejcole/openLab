@@ -132,6 +132,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let remoteStrip = RemoteStrip()
     /// The question whether a new computer may join this show.
     let askStrip = AskStrip(id: "ask-strip")
+    /// The line that a newer openLab is out; the ask strip has the place first.
+    let updateStrip = UpdateStrip()
     /// The last answer to it (tests wait for it).
     var answering: Task<Void, Never>?
     /// What the window follows of such a show, and of who else is on ours (`+Remote`).
@@ -338,7 +340,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         editor.isNotesLocked = { [weak self] in self?.isNotesLocked ?? true }
         editor.confirmFinalDelete = { [weak self] cues in await self?.confirmFinalDelete(cues: cues) ?? false }
         editor.commitPending = { [weak self] in await self?.commitPendingEdits() ?? true }
+        editor.isOperatorBusy = { [weak self] in self?.isOperatorBusy ?? false }
         editor.notify = { [weak self] message in self?.showNotice(message) }
+        editor.footnote = { [weak self] in self?.quietNotice($0, error: false) }
         // Where the operator can see it: the inspector's message line, or a sheet when the inspector is hidden.
         editor.refuseTarget = { [weak self] message in
             guard let self else { return }
@@ -351,6 +355,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         editor.trackPending = { [weak inspector] command, cue in inspector?.trackPending(command, cue: cue) ?? {} }
         cueList.onMove = { [weak self] ids, parent, index in
             Task { await self?.editor.move(ids, to: parent, at: index) }
+        }
+        cueList.onCopy = { [weak self] ids, parent, index in
+            let list = self?.cueList.listID
+            Task { await self?.editor.copy(ids, to: parent, at: index, in: list) }
         }
         cueList.onDropTarget = { [weak self] cues, target in
             Task { await self?.editor.setTarget(of: cues, to: target) }
@@ -971,7 +979,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
         // The strip over another computer's show, and the one that asks, take their room beside them, not from them.
         let strip =
-            (remoteStrip.isHidden ? 0 : RemoteStrip.height) + (askStrip.isHidden ? 0 : AskStrip.height)
+            (remoteStrip.isHidden ? 0 : RemoteStrip.height)
+            + (askStrip.isHidden && updateStrip.isHidden ? 0 : QuietStrip.height)
         window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra + strip)
         if cueList.showsCart { makeRoomForCartRow() } else { restoreInspectorHeightAfterCart() }
     }
@@ -1109,6 +1118,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     @objc private func resumeAllClicked() { if !isAsking { onResumeAll?() } }
     @objc private func panicClicked() { onPanic?() }
     @objc private func resetAllClicked() { if !isAsking { onResetAll?() } }
+
+    /// Whether the operator types in the key window, whichever it is, or in a window of this workspace whose
+    /// typing an edit or another selection would end; has a menu open; or holds a control.
+    var isOperatorBusy: Bool {
+        let lists = [cueList] + listWindows.map(\.cueList)
+        let windows = lists.map { $0.view.window } + [inspectorWindow?.window, keyWindow()]
+        return windows.contains { $0.map(CueListViewController.isTyping) ?? false }
+            || lists.contains(where: \.isFollowOnHold)
+    }
 
     /// Commits what is typed in the inspector, in the cell being edited in the cue list or in a list window,
     /// and in the masthead notes, and waits for the engine's answers; false when an edit was invalid or
@@ -1309,11 +1327,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspectorHeightConstraint = inspectorHeight
 
         remoteStrip.isHidden = true
-        let stack = NSStackView(views: [remoteStrip, verticalSplit, askStrip, footer])
+        let stack = NSStackView(views: [remoteStrip, verticalSplit, updateStrip, askStrip, footer])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.distribution = .fill
-        for v in [remoteStrip, verticalSplit, askStrip, footer] {
+        for v in [remoteStrip, verticalSplit, updateStrip, askStrip, footer] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         footer.heightAnchor.constraint(equalToConstant: 36).isActive = true

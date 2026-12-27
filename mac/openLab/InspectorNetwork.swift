@@ -134,9 +134,12 @@ extension InspectorViewController {
     /// The first choice reads Resend once a cue has a duration, No Fade without one, and the rate
     /// counts only while there is a duration to send over (QLab 5, manual p. 367).
     func renderNetworkSend(_ cues: [Cue]) {
-        let kinds = cues.filter { $0.kindType == "network" }.compactMap { $0.raw["kind"] }
+        let shown = cues.filter { $0.kindType == "network" }
+        let kinds = shown.compactMap { $0.raw["kind"] }
         guard !kinds.isEmpty else { return }
-        let timed = kinds.allSatisfy { ($0["duration"]?.doubleValue ?? 0) > 0 }
+        // Text and hex go out once: nothing about a fade or a length applies.
+        let osc = shown.allSatisfy { $0.sends == .osc }
+        let timed = osc && kinds.allSatisfy { ($0["duration"]?.doubleValue ?? 0) > 0 }
         networkFadePopup.item(at: 0)?.title = loc(timed ? "inspector.network.resend" : "inspector.network.noFade")
         showChoice(networkFadePopup, Self.networkFadeTypes, kinds.map { $0["fade_type"]?.stringValue ?? "none" })
         let rates = kinds.map { Int($0["fps"]?.doubleValue ?? 30) }
@@ -150,28 +153,43 @@ extension InspectorViewController {
             }
         }
         showChoice(networkRatePopup, items.map(String.init), rates.map(String.init))
+        networkFadePopup.isEnabled = osc && !isLocked
         networkRatePopup.isEnabled = timed && !isLocked
-        let lacking = Self.networkHintLacking(kinds)
-        let alike = Set(kinds.map { $0["fade_type"]?.stringValue }).count == 1
-        networkTokenHint.stringValue = loc(lacking ?? Self.networkHint(alike ? kinds.first : nil))
-        networkTokenHint.textColor = lacking == nil ? .secondaryLabelColor : MarkColour.caution
-        renderNetworkFade(cues.filter { $0.kindType == "network" })
+        let lacking = Self.networkHintLacking(shown)
+        let alike = Set(shown.map { [$0.sends.rawValue, $0.raw["kind"]?["fade_type"]?.stringValue ?? ""] }).count == 1
+        // Why a text or hex message cannot be sent, in the engine's words.
+        let refused = shown.lazy.compactMap { [store] cue in
+            // On an OSC patch again, the last fault may stand a moment longer.
+            cue.sends == .osc ? nil : store.problems[cue.id]?.first { $0.type == "network_text_invalid" }
+        }.first
+        networkTokenHint.stringValue =
+            refused.map { ProblemText.problem($0, label: { _ in "" }) }
+            ?? loc(lacking ?? Self.networkHint(alike ? shown.first : nil))
+        networkTokenHint.textColor = lacking == nil && refused == nil ? .secondaryLabelColor : MarkColour.caution
+        renderNetworkFade(shown)
     }
 
-    /// The help line for `kind`'s fade: what to type in the message.
-    static func networkHint(_ kind: JSONValue?) -> String {
-        switch kind?["fade_type"]?.stringValue {
+    /// The help line for `cue`'s patch and fade: what to type in the message.
+    static func networkHint(_ cue: Cue?) -> String {
+        switch cue?.sends {
+        case .text: return "inspector.network.hintText"
+        case .hex: return "inspector.network.hintHex"
+        case .osc, nil: break
+        }
+        switch cue?.raw["kind"]?["fade_type"]?.stringValue {
         case "fade_1d": return "inspector.network.tokenHint1d"
         case "fade_2d": return "inspector.network.tokenHint2d"
         default: return "inspector.network.hint"
         }
     }
 
-    /// The help line of the first of `kinds` whose message cannot be sent as it is: it has no address, or
+    /// The help line of the first of `cues` whose message cannot be sent as it is: it has no address, or
     /// its fade has nowhere to put its values (a 1D fade needs `#v#` in the message, a 2D fade `#x#` and
-    /// `#y#`; QLab 5, manual pp. 366-368). Nil when every cue's message has what it needs.
-    static func networkHintLacking(_ kinds: [JSONValue]) -> String? {
-        kinds.first { kind in
+    /// `#y#`; QLab 5, manual pp. 366-368). Nil when every cue's message has what it needs; a text or hex
+    /// message's fault is the engine's to name.
+    static func networkHintLacking(_ cues: [Cue]) -> String? {
+        cues.first { cue in
+            guard cue.sends == .osc, let kind = cue.raw["kind"] else { return false }
             guard kind["address"]?.stringValue?.hasPrefix("/") == true else { return true }
             let message = NetworkMessage.format(
                 address: kind["address"]?.stringValue ?? "", args: kind["args"]?.arrayValue ?? [])

@@ -1,0 +1,15 @@
+{
+  "about": "Cues dragged with Option held are copied: the insertion line while the drag is held below cue 2.3, the copy there, selected and with no number; then the drag held over a Target cell without the key (its outline) and with it (the line between the rows, no outline), and the open group copied into itself.",
+  "show": "Demo",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"drag": "cue-list", "row": "2.1", "to_row": "2.3", "to": [0.3, 0.9], "modifiers": ["option"], "held": "copy-held-below-2-3"},
+    {"shot": "copy-of-2-1-below-2-3"},
+    {"drag": "cue-list", "row": "2.1", "to_row": "fade and stop Intro", "to": [0.74, 0.5], "held": "no-key-over-a-target-cell"},
+    {"menu_command": "undo"},
+    {"drag": "cue-list", "row": "1", "to_row": "fade and stop Intro", "to": [0.74, 0.5], "modifiers": ["option"], "held": "option-over-a-target-cell"},
+    {"shot": "copy-of-1"},
+    {"drag": "cue-list", "row": "Act One", "to_row": "2.2", "to": [0.3, 0.9], "modifiers": ["option"], "held": "group-held-over-itself"},
+    {"shot": "group-in-itself"}
+  ]
+}

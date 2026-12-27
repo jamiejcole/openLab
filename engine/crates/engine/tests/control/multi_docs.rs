@@ -725,6 +725,7 @@ fn the_network_output_override_applies_to_every_doc() {
         port: 9,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     };
     let osc = || {
         cue(

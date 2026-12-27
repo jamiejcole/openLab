@@ -19,8 +19,8 @@ use openlab_core::protocol::{
     ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, TransportAction, WireWarning,
 };
 use openlab_core::{
-    ContinueMode, CueKind, CueProblem, CueState, NetworkPatch, NetworkPatchId, NetworkProtocol,
-    OscArg,
+    ContinueMode, CueKind, CueProblem, CueState, NetworkMessageType, NetworkPatch, NetworkPatchId,
+    NetworkProtocol, OscArg,
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{Destination, NetTransport, Transport};
@@ -43,6 +43,7 @@ fn patch(host: &str, port: u16, protocol: NetworkProtocol) -> NetworkPatch {
         port,
         protocol,
         interface: None,
+        message: Default::default(),
     }
 }
 
@@ -1313,4 +1314,101 @@ fn an_audition_with_nothing_set_sends_no_osc() {
     go(&mut s);
     s.settle_net();
     assert_eq!(fake.sent().len(), 1);
+}
+
+// ----- Text and hex patches -----
+
+fn typed(n: u128, text: &str) -> openlab_core::Cue {
+    let mut c = osc(n, "/lx/go", vec![]);
+    if let CueKind::Network { send, .. } = &mut c.kind {
+        send.text = text.into();
+    }
+    c
+}
+
+fn raw_patch(port: u16, protocol: NetworkProtocol, message: NetworkMessageType) -> NetworkPatch {
+    NetworkPatch {
+        message,
+        ..patch("127.0.0.1", port, protocol)
+    }
+}
+
+/// Hex over TCP: the bytes alone, a connection for each message, in order; the log's sent row
+/// shows the pairs. Closing the show straight after loses none.
+#[test]
+fn hex_messages_over_tcp_are_the_bytes_alone_each_on_its_own_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (mut s, _) = show_logging(
+        vec![typed(1, "02 41 4f 0D"), typed(2, "ff00")],
+        raw_patch(port, NetworkProtocol::Tcp, NetworkMessageType::Hex),
+        None,
+        true,
+    );
+    go(&mut s);
+    go(&mut s);
+    s.run(256);
+    s.settle_net();
+    let logged: Vec<String> = osc_out_log(&mut s).into_iter().map(|e| e.message).collect();
+    assert_eq!(logged, ["02 41 4F 0D to Desk", "FF 00 to Desk"]);
+    drop(s);
+    for sent in [&[0x02, 0x41, 0x4F, 0x0D][..], &[0xFF, 0x00]] {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(GUARD)).unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, sent);
+    }
+}
+
+/// A text is one datagram of what was typed; the log shows it on one line. The override holds it
+/// back as it does an OSC message.
+#[test]
+fn a_text_message_over_udp_is_one_datagram_and_the_override_holds_it_back() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_read_timeout(Some(GUARD)).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let (mut s, _) = show_logging(
+        vec![typed(1, "held"), typed(2, "PLAY\n1")],
+        raw_patch(port, NetworkProtocol::Udp, NetworkMessageType::Text),
+        None,
+        true,
+    );
+    override_request(&mut s, true);
+    go(&mut s);
+    s.run(256);
+    override_request(&mut s, false);
+    go(&mut s);
+    s.run(256);
+    let mut buf = [0u8; 64];
+    let n = socket.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"PLAY\n1");
+    let logged: Vec<String> = osc_out_log(&mut s).into_iter().map(|e| e.message).collect();
+    assert_eq!(logged, ["PLAY\\n1 to Desk"]);
+}
+
+/// Every message of a text cue that fails is reported, also with a duration stored for OSC (one
+/// that repeats is reported at most once a second).
+#[test]
+fn a_failing_text_cue_is_reported_each_time() {
+    let mut c = typed(1, "PLAY");
+    if let CueKind::Network { send, .. } = &mut c.kind {
+        send.duration = 5.0;
+    }
+    let fake = Arc::new(Fake::default());
+    fake.fail_with(Some("no route"));
+    let mut s = show_of(
+        vec![c],
+        raw_patch(9, NetworkProtocol::Udp, NetworkMessageType::Text),
+        Some(fake),
+    );
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        start(&mut s, 1);
+        s.settle_net();
+        s.run(64);
+        told.extend(notices(&s.take_outbound()));
+    }
+    assert_eq!(told.len(), 3, "{told:?}");
+    assert!(told.iter().all(|(code, _)| code == "network_send_failed"));
 }

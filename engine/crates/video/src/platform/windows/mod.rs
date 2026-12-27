@@ -782,6 +782,10 @@ impl Platform for Win {
         self.keep_levels();
     }
 
+    fn set_show_on(&mut self, on: bool) -> Result<(), String> {
+        openlab_adapters::leave_power_throttling(on).map_err(|e| e.to_string())
+    }
+
     fn set_operator(&mut self, pid: Option<u32>) {
         operator::set(pid);
     }

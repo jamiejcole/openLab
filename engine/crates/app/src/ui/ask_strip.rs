@@ -7,12 +7,14 @@
 
 use std::time::Duration;
 
-use eframe::egui::{Layout, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2};
+use eframe::egui::{
+    Id, Layout, Rect, Response, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+};
 use openlab_core::protocol::{AskingGuest, ErrorCode, Request};
 use openlab_core::{CollabKey, CollabRights, NEW_GUEST_RIGHTS};
 
 use super::controls::{self, Button, Size};
-use super::theme::semibold;
+use super::theme::{Look, semibold};
 use super::window::{Do, View};
 use crate::strings::{self, collab as words};
 
@@ -34,6 +36,42 @@ pub fn is_shown(view: &View<'_>) -> bool {
     first(view).is_some()
 }
 
+/// Draws a strip's ground and the line over it; the row its text and buttons stand in.
+pub(super) fn ground(ui: &Ui, look: &Look) -> Rect {
+    let whole = ui.max_rect();
+    ui.painter().rect_filled(whole, 0, look.bar);
+    ui.painter()
+        .hline(whole.x_range(), whole.top() + 0.5, (1.0, look.divider));
+    whole.shrink2(vec2(SIDE, 0.0))
+}
+
+/// Draws a strip's button with its right edge at `x`, which moves on to the next one's. It never has
+/// the keys, not even by Tab: Return and Space are the show's.
+pub(super) fn button(
+    ui: &mut Ui,
+    row: Rect,
+    x: &mut f32,
+    id: Id,
+    title: &str,
+    on: bool,
+) -> Response {
+    let button = Button::new(title).size(Size::Small);
+    let fit = button.fitting(ui);
+    let at = pos2(*x - fit.x, (row.center().y - fit.y / 2.0).round());
+    *x -= fit.x + GAP;
+    let area = UiBuilder::new()
+        .scope_id(id)
+        .max_rect(Rect::from_min_size(at, fit))
+        .layout(Layout::left_to_right(eframe::egui::Align::Min));
+    let mut cell = ui.new_child(area);
+    if !on {
+        cell.disable();
+    }
+    let response = button.show(&mut cell);
+    response.surrender_focus();
+    response
+}
+
 /// Draws the question about the first computer that waits in `ui`'s area.
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let Some((guest, more)) = first(view) else {
@@ -41,10 +79,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     };
     let look = view.look;
     let whole = ui.max_rect();
-    ui.painter().rect_filled(whole, 0, look.bar);
-    ui.painter()
-        .hline(whole.x_range(), whole.top() + 0.5, (1.0, look.divider));
-    let row = whole.shrink2(vec2(SIDE, 0.0));
+    let row = ground(ui, &look);
 
     let now = ui.input(|i| i.time);
     let since = match &view.win.asked {
@@ -68,23 +103,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     ];
     let mut x = row.right();
     for (title, rights) in answers {
-        let button = Button::new(title).size(Size::Small);
-        let fit = button.fitting(ui);
-        let at = pos2(x - fit.x, (row.center().y - fit.y / 2.0).round());
-        x -= fit.x + GAP;
         // The computer's own: a press on one never answers for the next.
         let id = ui.scope_id().with((&guest.key, title));
-        let area = UiBuilder::new()
-            .scope_id(id)
-            .max_rect(Rect::from_min_size(at, fit))
-            .layout(Layout::left_to_right(eframe::egui::Align::Min));
-        let mut cell = ui.new_child(area);
-        if left > 0.0 {
-            cell.disable();
-        }
-        let response = button.show(&mut cell);
-        // It never has the keys, not even by Tab: Return and Space are the show's.
-        response.surrender_focus();
+        let response = button(ui, row, &mut x, id, title, left <= 0.0);
         let name = words::of_computer(title, &guest.name);
         let on = left <= 0.0;
         response.widget_info(|| WidgetInfo::labeled(Role::Button, on, &name));

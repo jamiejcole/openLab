@@ -631,6 +631,7 @@ fn flow_10_with_no_outputs_an_audition_runs_its_times_and_sends_nothing() {
             port: desk.local_addr().unwrap().port(),
             protocol: openlab_core::NetworkProtocol::Udp,
             interface: None,
+            message: Default::default(),
         },
     });
     click(&mut s, RAIN);

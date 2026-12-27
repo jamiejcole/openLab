@@ -361,13 +361,8 @@ impl Mirror {
         if revision != self.revision + 1 {
             return Applied::Resync;
         }
-        // One more than are told one by one is enough to know that they are not.
         let mut touched: Vec<CueId> = Vec::new();
-        let mut touch = |id| {
-            if touched.len() <= MAX_CUE_UPDATES {
-                push_unique(&mut touched, id);
-            }
-        };
+        let mut touch = |id| push_told(&mut touched, id);
         let mut root = false;
         for delete in deletes {
             match delete {
@@ -470,7 +465,7 @@ impl Mirror {
                     if !is_active(was) && is_active(Some(*state)) {
                         updates.dashboard = true;
                     }
-                    push_unique(&mut states, *cue);
+                    push_told(&mut states, *cue);
                 }
                 RuntimeChange::Auditioning { cue, active } => {
                     if *active {
@@ -478,7 +473,7 @@ impl Mirror {
                     } else {
                         self.auditioning.remove(cue);
                     }
-                    push_unique(&mut states, *cue);
+                    push_told(&mut states, *cue);
                 }
                 RuntimeChange::PlaylistNext { group, cue } => {
                     let before = match cue {
@@ -486,7 +481,7 @@ impl Mirror {
                         None => self.playlist_next.remove(group),
                     };
                     for changed in [before, *cue].into_iter().flatten() {
-                        push_unique(&mut states, changed);
+                        push_told(&mut states, changed);
                     }
                 }
                 RuntimeChange::MediaDuration(media) => {
@@ -589,7 +584,23 @@ impl Mirror {
     }
 }
 
+/// Adds a cue a change is to tell of. One more than are told one by one is enough to know that they are
+/// not: past it no more are kept, or thousands of cues in one change would take their number squared.
+fn push_told(cues: &mut Vec<CueId>, cue: CueId) {
+    if cues.len() <= MAX_CUE_UPDATES {
+        push_unique(cues, cue);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Items [`push_unique`] had to look through (a cost measure).
+    static LOOKED_THROUGH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
+    #[cfg(test)]
+    LOOKED_THROUGH.set(LOOKED_THROUGH.get() + items.len());
     if !items.contains(&item) {
         items.push(item);
     }
@@ -734,7 +745,7 @@ impl MirrorShow<'_> {
             CueField::HasFileTargets => json!(self.0.file_target(cue).is_some()),
             CueField::HasCueTargets => json!(cue.kind.has_target()),
             CueField::AllowsEditingDuration => {
-                json!(writes::takes(cue, CueField::Duration))
+                json!(writes::takes(&self.0.workspace, cue, CueField::Duration))
             }
             CueField::FileTarget => json!(self.0.file_target(cue)?),
             CueField::Children
@@ -805,7 +816,7 @@ impl MirrorShow<'_> {
             CueField::PreWait => json!(cue.pre_wait),
             CueField::PostWait => json!(cue.effective_post_wait()),
             CueField::Duration | CueField::CurrentDuration => {
-                json!(action_length(cue, &self.0.lengths)?)
+                json!(action_length(&self.0.workspace, cue, &self.0.lengths)?)
             }
             CueField::Armed => json!(cue.armed),
             CueField::Flagged => json!(cue.flagged),
@@ -827,17 +838,14 @@ impl MirrorShow<'_> {
             CueField::CartRows | CueField::CartColumns => return None,
             CueField::PathSmooth => match &cue.kind {
                 CueKind::Fade { path, .. } => json!(path.smooth),
-                CueKind::Network { send, .. } => json!(send.path.smooth),
-                _ => return None,
+                kind => json!(writes::osc_message(&self.0.workspace, kind)?.path.smooth),
             },
             CueField::FadeType
             | CueField::FadeFrom
             | CueField::FadeTo
             | CueField::FadeNumberType
             | CueField::Fps => {
-                let CueKind::Network { send, .. } = &cue.kind else {
-                    return None;
-                };
+                let send = writes::osc_message(&self.0.workspace, &cue.kind)?;
                 match field {
                     CueField::FadeType => json!(match send.fade_type {
                         NetworkFadeType::None => 0,
@@ -887,7 +895,11 @@ impl MirrorShow<'_> {
                 let g = match &cue.kind {
                     CueKind::Video { geometry, .. } => geometry,
                     // It has the rest too, but nothing of them shows on a text.
-                    CueKind::Text { geometry, .. } if writes::takes(cue, field) => geometry,
+                    CueKind::Text { geometry, .. }
+                        if writes::takes(&self.0.workspace, cue, field) =>
+                    {
+                        geometry
+                    }
                     _ => return None,
                 };
                 match geometry {
@@ -984,12 +996,12 @@ fn cue_json(cue: &Cue, listed: Listed, depth: usize) -> Value {
 /// action length as the engine last reported it, 0 for a cue whose action is instant; `None`
 /// (an error reply) for an Audio or Video cue whose length is unknown (not probed, missing,
 /// looping until devamped, a still shown until stopped) and for a Group, whose length this copy
-/// does not work out.
-fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
+/// does not work out, and a Network cue on a text or hex patch, which has no duration.
+fn action_length(ws: &Workspace, cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
     match &cue.kind {
         CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
         // How long it resends or fades its message; 0 when it sends once.
-        CueKind::Network { send, .. } => Some(send.duration),
+        kind @ CueKind::Network { .. } => writes::osc_message(ws, kind).map(|s| s.duration),
         // How long it fades its value; 0 when it sends once.
         CueKind::Midi { message, .. } => Some(if message.is_timed() {
             message.duration
@@ -1584,6 +1596,35 @@ mod tests {
             m.runtime(1, &changes),
             Applied::Updates(vec![root(), Update::Dashboard])
         );
+    }
+
+    /// A Stop All over thousands of cues: each costs the same however many there are, and what is sent
+    /// goes by how many different cues changed, up to the cap and past it.
+    #[test]
+    fn cues_changing_state_at_once_cost_by_their_number() {
+        let looked_through = |n: u128| {
+            let mut m = mirror(n);
+            let running: Vec<_> = (1..=n).map(|i| state(i, WireCueState::Running)).collect();
+            m.runtime(1, &running);
+            let stopped: Vec<_> = (1..=n).map(|i| state(i, WireCueState::Idle)).collect();
+            LOOKED_THROUGH.set(0);
+            assert_eq!(m.runtime(2, &stopped), Applied::Updates(vec![root()]));
+            assert!(m.states.is_empty(), "every one is taken in");
+            LOOKED_THROUGH.get()
+        };
+        for n in [1000, 4000] {
+            let count = looked_through(n);
+            assert!(count <= n as usize * (MAX_CUE_UPDATES + 1), "{n}: {count}");
+        }
+        // As many as are told one by one, each twice: all of them, in the order they first came.
+        let n = MAX_CUE_UPDATES as u128;
+        let mut m = mirror(n + 1);
+        let back = (1..=n).rev().map(|i| state(i, WireCueState::Loaded));
+        let twice: Vec<_> = back.clone().chain(back).collect();
+        let mut told: Vec<_> = (1..=n).rev().map(id).collect();
+        told.insert(1, list());
+        told.push(root());
+        assert_eq!(m.runtime(1, &twice), Applied::Updates(told));
     }
 
     #[test]
@@ -2304,6 +2345,36 @@ mod tests {
             Some(json!(4.5))
         );
         assert!(show.writable(cue_id(1), CueField::Duration));
+        // On a patch that sends text or hex it has no duration and no fade to read or write.
+        let destination = openlab_core::NetworkPatchId(uuid::Uuid::from_u128(7));
+        m.workspace
+            .network_patches
+            .push(openlab_core::NetworkPatch {
+                id: destination,
+                name: "Projector".into(),
+                host: "127.0.0.1".into(),
+                port: 4352,
+                protocol: openlab_core::NetworkProtocol::Tcp,
+                interface: None,
+                message: openlab_core::NetworkMessageType::Text,
+            });
+        if let CueKind::Network { destination: d, .. } = &mut m.workspace.cue_lists[0].cues[0].kind
+        {
+            *d = destination;
+        }
+        let show = MirrorShow(&m);
+        for field in [
+            CueField::Duration,
+            CueField::FadeType,
+            CueField::FadeFrom,
+            CueField::FadeTo,
+            CueField::FadeNumberType,
+            CueField::Fps,
+            CueField::PathSmooth,
+        ] {
+            assert_eq!(show.cue_property(cue_id(1), field), None, "{field:?}");
+            assert!(!show.writable(cue_id(1), field), "{field:?}");
+        }
     }
 
     /// An Audio cue's duration is its action length from the media durations (snapshot, then

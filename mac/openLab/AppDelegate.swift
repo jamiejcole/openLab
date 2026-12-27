@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor var engineSession: EngineSession { engine.0 }
     @MainActor lazy var appController = AppController(
         session: engineSession, supervisor: engine.1, launchDefaults: launch.launchDefaults,
-        layoutDefaults: Self.layoutDefaults)
+        layoutDefaults: Self.layoutDefaults, showHoldSystem: ShowHoldSystem(), desktop: launch.desktop)
 
     /// Where windows remember their layout: the user's settings, except under the test engine (Debug
     /// builds), which must not fill or reorder the real ones.
@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     static func main() {
+        if let code = DesktopHelper.runIfAsked() { exit(code) }
         ToolTipDelay.register()
         let app = NSApplication.shared
         let delegate = AppDelegate()
@@ -149,6 +150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             NSApp.reply(toApplicationShouldTerminate: ok)
         }
         return .terminateLater
+    }
+
+    /// Hide openLab. Off while the keyboard stays here in Show Mode: a hidden app takes no GO.
+    @MainActor @objc func hideApp(_ sender: Any?) {
+        if !appController.showHold.keys { NSApp.hide(sender) }
     }
 
     @MainActor @objc func newWorkspace(_ sender: Any?) { Task { await appController.newWorkspace() } }
@@ -336,6 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func jumpToTargets(_ sender: Any?) { appController.frontController?.jumpToTargets() }
     @MainActor @objc func editCueTemplate(_ sender: Any?) { appController.frontController?.editTemplateOfSelectedCue() }
     @MainActor @objc func showAbout(_ sender: Any?) { appController.aboutWindow.showWindow(nil) }
+    @MainActor @objc func lookForUpdate(_ sender: Any?) { appController.updates.ask() }
     @MainActor @objc func showPreferences(_ sender: Any?) {
         appController.preferencesWindow.reload()
         appController.preferencesWindow.showWindow(nil)
@@ -376,6 +383,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let store = appController.frontController?.store else { return }
         store.setLiveFadePreview(!store.liveFadePreview)
     }
+
+    @MainActor @objc func blackOutDesktops(_ sender: Any?) { appController.blackOutDesktops() }
+    @MainActor @objc func restoreDesktops(_ sender: Any?) { appController.restoreDesktops() }
 
     @MainActor @objc func auditionGo(_ sender: Any?) { appController.perform(.auditionGo) }
     @MainActor @objc func auditionPreview(_ sender: Any?) {
@@ -480,6 +490,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return false
         }
         switch item.action {
+        case #selector(lookForUpdate(_:))?:
+            return !appController.isShowOn
+        case #selector(hideApp(_:))?:
+            return !appController.showHold.keys
         case #selector(toggleHighlightRelatedCues(_:))?:
             guard let front = appController.frontController else { return false }
             item.state = front.keyList.highlightRelated ? .on : .off
@@ -568,6 +582,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let store = appController.frontController?.store else { return false }
             item.state = store.liveFadePreview ? .on : .off
             return store.connectionState == .connected && !store.isRemote
+        // This Mac's desktops, whatever show is in front: in Show Mode and with none open too.
+        case #selector(blackOutDesktops(_:))?: return appController.desktop?.canBlackOut ?? false
+        case #selector(restoreDesktops(_:))?: return appController.desktop?.canRestore ?? false
         case #selector(auditionGo(_:))?: return validateKeyMapItem(item, .auditionGo)
         case #selector(auditionPreview(_:))?: return validateKeyMapItem(item, .auditionPreview)
         case #selector(toggleAlwaysAudition(_:))?:

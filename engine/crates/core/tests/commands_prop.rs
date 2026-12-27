@@ -730,7 +730,7 @@ fn patch_output_property(p: &Pick, output: usize) -> PatchProperty {
 }
 
 fn network_property(p: &Pick) -> NetworkPatchProperty {
-    match p.b % 5 {
+    match p.b % 6 {
         0 => NetworkPatchProperty::Name {
             value: name_pool(p.d),
         },
@@ -749,6 +749,9 @@ fn network_property(p: &Pick) -> NetworkPatchProperty {
                 Some("0123456789abcdef"),
             ][p.d as usize % 5]
                 .map(str::to_owned),
+        },
+        4 => NetworkPatchProperty::Message {
+            value: NetworkMessageType::ALL[p.d as usize % 3],
         },
         _ => NetworkPatchProperty::Protocol {
             value: if p.d.is_multiple_of(2) {
@@ -832,6 +835,7 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                 port: 1,
                 protocol: NetworkProtocol::Udp,
                 interface: None,
+                message: Default::default(),
             },
         },
         17 => Command::RemoveNetworkPatch {
@@ -1823,6 +1827,7 @@ fn hostile_base() -> Workspace {
         port: 0,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     });
     ws.settings.osc_access.passcodes.push(OscPasscode {
         passcode: "12ab".into(),

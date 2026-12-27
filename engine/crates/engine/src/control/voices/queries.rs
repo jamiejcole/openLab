@@ -42,11 +42,16 @@ impl Voices {
         let mut v: Vec<(VoiceId, CueId, RunId)> = self
             .recs
             .iter()
-            .filter(|(_, r)| matches!(r.phase, Phase::Playing) && !r.preview && !r.retired)
+            .filter(|(_, r)| r.is_sounding())
             .map(|(id, r)| (*id, r.cue, r.run))
             .collect();
         v.sort_by_key(|(id, ..)| id.0);
         v
+    }
+
+    /// Whether [`Self::sounding`] has any.
+    pub fn any_sounding(&self) -> bool {
+        self.recs.values().any(VoiceRec::is_sounding)
     }
 
     /// Whether a move to another device given up earlier is due to be tried again (clears each

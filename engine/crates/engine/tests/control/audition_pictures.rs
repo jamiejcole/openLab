@@ -111,9 +111,20 @@ impl Host {
                         | ToStage::Ping { .. }
                         | ToStage::Clock { .. }
                         | ToStage::App { .. }
+                        | ToStage::ShowOn { .. }
                         | ToStage::Auditions { .. }
                         | ToStage::TestCard { .. }
                 ) && !matches!(m, ToStage::Unload { picture } if *picture >= MARKER)
+            })
+            .collect()
+    }
+
+    /// Whether a show runs, each time it was told.
+    fn told_show_on(&self) -> Vec<bool> {
+        (self.gate.written().iter())
+            .filter_map(|l| match decode_to_stage(l.as_bytes()).unwrap() {
+                ToStage::ShowOn { on } => Some(on),
+                _ => None,
             })
             .collect()
     }
@@ -2423,4 +2434,34 @@ fn a_new_stage_host_gets_a_hushed_picture_without_the_effects_it_lost() {
         })
         .collect();
     assert_eq!(of_it, ["load", "play", "hush", "stop"]);
+}
+
+/// Every stage host is told while a show runs, for the system not to slow it down: Show Mode comes on -> both
+/// are told, one started later as it starts, and off again once nothing runs.
+#[test]
+fn every_stage_host_is_told_while_a_show_runs() {
+    let mut r = Rig::window(vec![text(1)]);
+    let show_mode = |r: &mut Rig, on| {
+        let id = r.s.request_id();
+        let request = Request::SetShowMode { on };
+        let done = result(&r.s.send(ClientMessage::Request { id, request }));
+        assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+        r.s.tick();
+    };
+    r.written();
+    assert!(r.show.told_show_on().is_empty(), "nothing runs");
+    show_mode(&mut r, true);
+    r.written();
+    assert_eq!(r.show.told_show_on(), [true]);
+    assert!(matches!(r.windows(true), Outcome::Ok(_)));
+    assert!(r.s.wait_for(|c| c.audition_host_pid().is_some()));
+    r.written();
+    assert_eq!(r.trial.told_show_on(), [true]);
+    r.lose_trial(false);
+    r.written();
+    assert_eq!(r.trial.told_show_on(), [true, true]);
+    show_mode(&mut r, false);
+    r.written();
+    assert_eq!(r.show.told_show_on(), [true, false]);
+    assert_eq!(r.trial.told_show_on(), [true, true, false]);
 }

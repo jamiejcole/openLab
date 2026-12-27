@@ -80,7 +80,11 @@ pub struct Shared {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Own {
     pub launch: Launch,
+    /// Look for a newer version after each start.
+    pub tell_updates: bool,
     pub ask_open_cue: bool,
+    /// The keys that switch to another program are held in Show Mode.
+    pub hold_keys: bool,
 }
 
 impl Shared {
@@ -433,27 +437,32 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
         None,
     );
     y += ROW_GAP;
-    let line = Size::Regular.line();
-    let tick = settings::tick_of(own.ask_open_cue);
-    let mut cell = settings::part(
-        ui,
-        Rect::from_min_size(pos2(control, y), vec2(HELP_WIDTH, line)),
-        ui.clip_rect(),
-    );
-    if controls::check(&mut cell, tick, words::ASK_OPEN_CUE, Size::Regular).clicked() {
-        own.ask_open_cue = !own.ask_open_cue;
+    for (on, name, note) in [
+        (
+            &mut own.tell_updates,
+            strings::updates::TELL,
+            strings::updates::TELL_NOTE,
+        ),
+        (&mut own.hold_keys, words::HOLD_KEYS, words::HOLD_KEYS_NOTE),
+        (
+            &mut own.ask_open_cue,
+            words::ASK_OPEN_CUE,
+            words::ASK_OPEN_CUE_NOTE,
+        ),
+    ] {
+        let line = Size::Regular.line();
+        let mut cell = settings::part(
+            ui,
+            Rect::from_min_size(pos2(control, y), vec2(HELP_WIDTH, line)),
+            ui.clip_rect(),
+        );
+        if controls::check(&mut cell, settings::tick_of(*on), name, Size::Regular).clicked() {
+            *on = !*on;
+        }
+        y += line + HELP_GAP;
+        y += help(ui, &look, control, y, note, HELP_WIDTH, None);
+        y += ROW_GAP;
     }
-    y += line + HELP_GAP;
-    y += help(
-        ui,
-        &look,
-        control,
-        y,
-        words::ASK_OPEN_CUE_NOTE,
-        HELP_WIDTH,
-        None,
-    );
-    y += ROW_GAP;
 
     let values = state.machine.as_ref().and_then(|m| m.values);
     let Some((autosave, log_level, duplicate)) = values else {

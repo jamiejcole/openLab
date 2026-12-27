@@ -382,6 +382,14 @@
         "port": 53000,
         "protocol": "udp",
         "interface": "en0"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "name": "Projector",
+        "host": "192.168.1.30",
+        "port": 4352,
+        "protocol": "tcp",
+        "message": "text"
       }
     ],
     "midi_patches": [
@@ -1243,7 +1251,8 @@
                       "origin": "bottom_left",
                       "smooth": true,
                       "loop": false
-                    }
+                    },
+                    "text": "02 41"
                   }
                 },
                 {

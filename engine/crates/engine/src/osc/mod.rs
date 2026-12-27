@@ -25,8 +25,8 @@ use serde_json::json;
 
 pub use codec::{
     DecodeError, EncodeError, HIDDEN_PASSCODE, MAX_ARRAY_DEPTH, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
-    MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_UNAUTH_FRAME_BYTES, SlipDecoder, SlipEvent,
-    decode_packet, encode_message, log_text, log_text_of, slip_encode,
+    MAX_LOG_TEXT_CHARS, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_UNAUTH_FRAME_BYTES,
+    SlipDecoder, SlipEvent, decode_packet, encode_message, log_text, log_text_of, slip_encode,
 };
 pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS, Turn};
 pub use dispatch::{

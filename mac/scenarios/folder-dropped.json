@@ -1,0 +1,10 @@
+{
+  "about": "#1017: a folder of sounds dropped from Finder between two cues: a cue for each file that plays, by name (2 before 10), a subfolder's files at its place, all selected; the footer counts the text document. Then one undo.",
+  "show": "Demo",
+  "steps": [
+    {"drop_folder": ["10 rain.wav", "2 door.wav", "Act 2/b.wav", "Act 2/a.wav", "poster.png", "notes.txt"], "folder": "Sounds", "before": "2"},
+    {"shot": "folder-dropped"},
+    {"menu_command": "undo"},
+    {"shot": "undone"}
+  ]
+}

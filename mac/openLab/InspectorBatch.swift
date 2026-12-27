@@ -93,7 +93,7 @@ extension InspectorViewController {
         // Several Target cues take one new target together (QLab 5 shows a kind's tab for a selection of that kind).
         newTargetField.isEnabled = kind == "target"
         networkMessageField.isEnabled = kind == "network"
-        networkDurationField.isEnabled = kind == "network"
+        networkDurationField.isEnabled = kind == "network" && cues.allSatisfy { $0.sends == .osc }
         // The others' fields are switched on or off by their boxes before the hints below are judged.
         renderBatchOthers(cues)
         // A field that is off shows no Mixed hint, so it does not read as one to type in.

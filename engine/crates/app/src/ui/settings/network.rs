@@ -6,7 +6,10 @@
 use crate::ui::theme::semibold;
 use eframe::egui::{Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_adapters::Adapter;
-use openlab_core::{Command, NetworkPatch, NetworkPatchId, NetworkPatchProperty, NetworkProtocol};
+use openlab_core::{
+    Command, NetworkMessageType, NetworkPatch, NetworkPatchId, NetworkPatchProperty,
+    NetworkProtocol,
+};
 
 use super::{Form, set};
 use crate::strings::settings as words;
@@ -31,12 +34,13 @@ const INTERFACE_LEAST: f32 = 136.0;
 const INTERFACE_MOST: f32 = 164.0;
 const NOTE_WIDTH: f32 = 300.0;
 const HEADER_FONT: f32 = 12.0;
+const PROTOCOLS: [NetworkProtocol; 2] = [NetworkProtocol::Udp, NetworkProtocol::Tcp];
 const LIST_LEAST: f32 = 200.0;
 
-/// The widths of the name, interface and address columns in a list `inner` wide, beside a
-/// network column `protocol` wide.
-fn columns(inner: f32, protocol: f32) -> (f32, f32, f32) {
-    let room = inner - 2.0 * LIST_INSET - (GRIP + PORT + protocol + DELETE) - 6.0 * COLUMN_GAP;
+/// The widths of the name, interface and address columns in a list `inner` wide, beside the two
+/// columns of pop-ups, `popups` wide together.
+fn columns(inner: f32, popups: f32) -> (f32, f32, f32) {
+    let room = inner - 2.0 * LIST_INSET - (GRIP + PORT + popups + DELETE) - 7.0 * COLUMN_GAP;
     let interface = (room - NAME_LEAST - HOST_LEAST)
         .floor()
         .clamp(INTERFACE_LEAST, INTERFACE_MOST);
@@ -67,6 +71,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             port: 53000,
             protocol: NetworkProtocol::Udp,
             interface: None,
+            message: Default::default(),
         };
         let index = patches.len();
         set(view, Command::AddNetworkPatch { index, patch });
@@ -94,14 +99,26 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let mut inner = super::part(ui, list.shrink(1.0), list.shrink(1.0));
     // The pop-up keeps a regular one's insets, which AppKit narrows in a narrow pop-up, so the
     // column widens to fit the longest network rather than cut it short.
-    let longest = [NetworkProtocol::Udp, NetworkProtocol::Tcp]
-        .map(|p| controls::text_width(ui, words::protocol(p), Size::Regular).ceil())
-        .into_iter()
-        .fold(0.0, f32::max);
-    let (left, right) = (12.0, 36.0 - 8.0);
-    let protocol_w = PROTOCOL.max(longest + left + right);
-    let (name_w, interface_w, host_w) = columns(list.width() - 2.0, protocol_w);
-    let widths = [GRIP, name_w, protocol_w, interface_w, host_w, PORT, DELETE];
+    let fitting = |items: &[&str]| {
+        let widths = items
+            .iter()
+            .map(|t| controls::text_width(ui, t, Size::Regular).ceil());
+        let (left, right) = (12.0, 36.0 - 8.0);
+        PROTOCOL.max(widths.fold(0.0, f32::max) + left + right)
+    };
+    let message_w = fitting(&NetworkMessageType::ALL.map(words::message_type));
+    let protocol_w = fitting(&PROTOCOLS.map(words::protocol));
+    let (name_w, interface_w, host_w) = columns(list.width() - 2.0, message_w + protocol_w);
+    let widths = [
+        GRIP,
+        name_w,
+        message_w,
+        protocol_w,
+        interface_w,
+        host_w,
+        PORT,
+        DELETE,
+    ];
     let mut remove = None;
     let mut moved = None;
     ScrollArea::both()
@@ -109,7 +126,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .auto_shrink(false)
         .show(&mut inner, |ui| {
             let room = ui.max_rect().shrink(LIST_INSET - 1.0);
-            let mut xs = [0.0; 7];
+            let mut xs = [0.0; 8];
             let mut x = room.left();
             for (slot, w) in xs.iter_mut().zip(widths) {
                 *slot = x;
@@ -119,6 +136,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             let header = (HEADER_FONT * 1.19).ceil();
             let titles = [
                 words::COL_NAME,
+                words::COL_SENDS,
                 words::COL_PROTOCOL,
                 words::COL_INTERFACE,
                 words::COL_HOST,
@@ -190,7 +208,16 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     let put = |view: &mut View<'_>, property| {
         set(view, Command::SetNetworkPatchProperty { id, property });
     };
-    let [name_at, protocol_at, interface_at, host_at, port_at, ..] = cells else {
+    let [
+        name_at,
+        message_at,
+        protocol_at,
+        interface_at,
+        host_at,
+        port_at,
+        ..,
+    ] = cells
+    else {
         return;
     };
     let clip = ui.clip_rect();
@@ -201,33 +228,15 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
         put(view, NetworkPatchProperty::Name { value });
     }
 
-    let mut cell = super::part(ui, *protocol_at, clip);
-    let mut protocol = patch.protocol;
-    let shown = words::protocol(protocol);
-    let (response, _) = controls::popup(
-        &mut cell,
-        shown,
-        Some(protocol_at.width()),
-        Size::Regular,
-        false,
-        |ui| {
-            for value in [NetworkProtocol::Udp, NetworkProtocol::Tcp] {
-                if controls::menu_choice(ui, value == patch.protocol, words::protocol(value))
-                    .clicked()
-                {
-                    protocol = value;
-                }
-            }
-        },
-    );
+    let said = words::row_field(words::COL_SENDS, at);
+    let types = NetworkMessageType::ALL.map(|t| (t, words::message_type(t)));
+    if let Some(value) = choice(ui, *message_at, &said, patch.message, &types) {
+        put(view, NetworkPatchProperty::Message { value });
+    }
     let said = words::row_field(words::COL_PROTOCOL, at);
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::ComboBox, true, &said);
-        info.current_text_value = Some(shown.to_owned());
-        info
-    });
-    if protocol != patch.protocol {
-        put(view, NetworkPatchProperty::Protocol { value: protocol });
+    let protocols = PROTOCOLS.map(|p| (p, words::protocol(p)));
+    if let Some(value) = choice(ui, *protocol_at, &said, patch.protocol, &protocols) {
+        put(view, NetworkPatchProperty::Protocol { value });
     }
 
     // The interface is a pop-up, as the Mac's (WorkspaceSettingsWindowController+Network.swift
@@ -303,6 +312,39 @@ fn row(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &NetworkPatch, cells:
     }
 }
 
+/// A cell's pop-up of fixed choices: the one picked, when it is another.
+fn choice<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    at: Rect,
+    said: &str,
+    now: T,
+    items: &[(T, &'static str)],
+) -> Option<T> {
+    let mut cell = super::part(ui, at, ui.clip_rect());
+    let shown = (items.iter().find(|(item, _)| *item == now)).map_or("", |(_, title)| *title);
+    let mut picked = None;
+    let (response, _) = controls::popup(
+        &mut cell,
+        shown,
+        Some(at.width()),
+        Size::Regular,
+        false,
+        |ui| {
+            for (item, title) in items {
+                if controls::menu_choice(ui, *item == now, *title).clicked() && *item != now {
+                    picked = Some(*item);
+                }
+            }
+        },
+    );
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, said);
+        info.current_text_value = Some(shown.to_string());
+        info
+    });
+    picked
+}
+
 /// The interface pop-up's entries, each with what it stores: the system's choice, then this
 /// computer's adapters, then the stored one if it is not among them (a show moved from another
 /// computer keeps its choice, marked, until it is changed). Before the adapters are read
@@ -347,7 +389,7 @@ mod tests {
         // With room, the interface stops at its most; the name takes two fifths of the rest.
         let (name, interface, host) = columns(800.0, PROTOCOL);
         assert_eq!(interface, INTERFACE_MOST);
-        let room = 800.0 - 16.0 - (GRIP + PORT + PROTOCOL + DELETE) - 36.0 - INTERFACE_MOST;
+        let room = 800.0 - 16.0 - (GRIP + PORT + PROTOCOL + DELETE) - 42.0 - INTERFACE_MOST;
         assert_eq!(name, (room * 0.4).floor());
         assert_eq!(host, (room - name).floor());
     }

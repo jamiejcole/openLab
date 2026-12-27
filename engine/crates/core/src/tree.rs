@@ -34,8 +34,24 @@ pub(crate) fn find_path(workspace: &Workspace, id: CueId) -> Option<CuePath> {
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Cues looked at in a search and moved along by one that was put in or taken out (a cost measure).
+    pub(crate) static LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts cues a step looked at or moved.
+#[cfg(test)]
+pub(crate) fn looked_at(cues: usize) {
+    LOOKED_AT.with(|n| n.set(n.get() + cues));
+}
+
+#[cfg(not(test))]
+pub(crate) fn looked_at(_: usize) {}
+
 fn search(cues: &[Cue], id: CueId, path: &mut Vec<usize>) -> bool {
     for (i, cue) in cues.iter().enumerate() {
+        looked_at(1);
         path.push(i);
         if cue.id == id || search(cue.children(), id, path) {
             return true;
@@ -141,6 +157,7 @@ pub(crate) fn cue_at_mut<'a>(workspace: &'a mut Workspace, path: &CuePath) -> Op
 
 /// Removes the cue at `index`, if there is one.
 pub(crate) fn take(cues: &mut Vec<Cue>, index: usize) -> Option<Cue> {
+    looked_at(cues.len().saturating_sub(index));
     (index < cues.len()).then(|| cues.remove(index))
 }
 
@@ -149,6 +166,7 @@ pub(crate) fn insert_all(cues: &mut Vec<Cue>, index: usize, new: Vec<Cue>) -> Re
     if index > cues.len() {
         return Err(new);
     }
+    looked_at(cues.len().saturating_sub(index));
     cues.splice(index..index, new);
     Ok(())
 }

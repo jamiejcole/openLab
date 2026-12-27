@@ -28,7 +28,7 @@ use openlab_core::protocol::{
 use openlab_core::{
     CollabAddress, CollabCode, CollabHost, CollabKey, CollabRights, GuestClass, GuestRefusal,
     GuestRights, NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, expires, guest_message, message_class,
-    stops_of_late, workspace_shown_name,
+    stops_of_batch, workspace_shown_name,
 };
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -1068,7 +1068,7 @@ impl Show {
     /// Answers a start read here after its sender had stopped waiting. The stops beside it in a batch go
     /// on to the show computer; what keeps them from it is the answer then.
     fn overdue(&mut self, action: &TransportAction, asked: &Asked, at: Instant) {
-        if let Some(action) = stops_of_late(action) {
+        if let Some(action) = stops_of_batch(action) {
             if !self.up {
                 return asked.refuse(ErrorCode::HostUnreachable, NOT_SENT);
             }

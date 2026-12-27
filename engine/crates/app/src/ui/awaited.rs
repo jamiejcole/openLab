@@ -10,12 +10,15 @@ use std::collections::HashSet;
 use openlab_core::{CueContainer, CueId, CueListId, Position};
 
 use crate::client::Call;
+use crate::rows::Selection;
 use crate::store::Store;
 
 #[derive(Debug, Default)]
 pub struct Awaited {
     /// Cues being made, by the ids they were given.
     pub made: Vec<CueId>,
+    /// Cues made of a drop once it was read, and what was selected at the drop.
+    pub dropped: Option<(Vec<CueId>, Selection)>,
     /// Where cues were pasted and how many.
     pasted: Option<(Call, Position, usize)>,
     /// A redo of a list, and the cues that list had before it.
@@ -34,9 +37,28 @@ impl Awaited {
     }
 
     /// The cues now there in `list`, the one the window shows, to be selected; empty when none
-    /// came. What came in another list is let go.
-    pub fn arrived(&mut self, store: &Store, list: CueListId) -> Vec<CueId> {
+    /// came. What came in another list is let go, and so are a drop's cues, which come by
+    /// themselves, while the operator is `busy` (types, has a menu open) or once a GO or the
+    /// operator has moved on from what was `selected` at the drop: the playhead goes with a choice,
+    /// and the next Space would start the last of them.
+    pub fn arrived(
+        &mut self,
+        store: &Store,
+        list: CueListId,
+        selected: &Selection,
+        busy: bool,
+    ) -> Vec<CueId> {
         let mut came = Vec::new();
+        let there = |(cues, _): &mut (Vec<CueId>, Selection)| {
+            cues.iter().all(|id| store.cue(*id).is_some())
+        };
+        if let Some((cues, then)) = self.dropped.take_if(there)
+            && !busy
+            && then == *selected
+        {
+            came = cues;
+            came.retain(|id| store.index().list_of(*id) == Some(list));
+        }
         if !self.made.is_empty() && self.made.iter().all(|id| store.cue(*id).is_some()) {
             came = std::mem::take(&mut self.made);
             came.retain(|id| store.index().list_of(*id) == Some(list));

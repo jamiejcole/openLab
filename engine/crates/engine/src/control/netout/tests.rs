@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use super::drain::{DRAIN_TIME, Drains, MAX_DRAINS, MAX_DRAINS_EACH};
 use super::*;
 
 use openlab_core::{MAX_OSC_MESSAGE_BYTES, check_message};
@@ -17,6 +18,7 @@ fn patch(n: u128, host: &str) -> NetworkPatch {
         port: 9000,
         protocol: NetworkProtocol::Udp,
         interface: None,
+        message: Default::default(),
     }
 }
 
@@ -658,7 +660,189 @@ fn disabled_output_sends_nothing() {
     assert!(net.links.is_empty());
 }
 
-/// L2: an idle sender is dropped to make room once MAX_LINKS is reached.
+/// Text and hex over TCP by the real transport, whose connections wait `time` for the device.
+fn raw_out(
+    time: Duration,
+) -> (
+    NetOut,
+    crossbeam_channel::Receiver<Inbox>,
+    Arc<SystemTransport>,
+) {
+    let transport = Arc::new(SystemTransport::default());
+    crate::lock(&transport.drains).time = time;
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let net = NetOut::new(NetTransport(Arc::clone(&transport) as _), tx, 1000);
+    (net, rx, transport)
+}
+
+/// A failure guard for real sockets, never a pause in a passing test.
+const GUARD: Duration = Duration::from_secs(20);
+
+struct Device {
+    listener: std::net::TcpListener,
+    patch: NetworkPatch,
+}
+
+impl Device {
+    fn new(n: u128) -> Self {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let patch = NetworkPatch {
+            port: listener.local_addr().unwrap().port(),
+            protocol: NetworkProtocol::Tcp,
+            ..patch(n, "127.0.0.1")
+        };
+        Self { listener, patch }
+    }
+
+    /// The next connection made to it.
+    fn accept(&self) -> TcpStream {
+        let mut taken = None;
+        crate::spin::spin_until("no connection came", || {
+            taken = self.listener.accept().ok();
+            taken.is_some()
+        });
+        let stream = taken.unwrap().0;
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(GUARD)).unwrap();
+        stream
+    }
+}
+
+/// All a connection brings, up to its end.
+fn heard(mut stream: &TcpStream) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut stream, &mut bytes).unwrap();
+    bytes
+}
+
+fn send_raw(net: &mut NetOut, device: &Device, text: &str) {
+    let sent = net.send_raw(&device.patch, CueId(Uuid::nil()), text.into());
+    assert_eq!(sent, SendOutcome::Queued);
+}
+
+/// A device that reads one command a connection and closes loses nothing sent before that.
+#[test]
+fn a_device_that_closes_after_each_command_hears_quick_messages_in_order() {
+    let (mut net, rx, _transport) = raw_out(GUARD);
+    let device = Device::new(1);
+    let texts = ["one\n", "two\n", "three\n"];
+    for text in texts {
+        send_raw(&mut net, &device, text);
+    }
+    drained(&net);
+    for text in texts {
+        let mut line = String::new();
+        let mut stream = std::io::BufReader::new(device.accept());
+        std::io::BufRead::read_line(&mut stream, &mut line).unwrap();
+        assert_eq!(line, text);
+    }
+    assert!(rx.try_recv().is_err(), "nothing failed");
+}
+
+/// A device that greets before it reads hears every message, also once the show is closed: the
+/// greeting nobody waits for does not turn our close into a reset.
+#[test]
+fn a_device_that_greets_first_hears_each_message_after_the_show_closed() {
+    let (mut net, _rx, transport) = raw_out(GUARD);
+    let device = Device::new(1);
+    for text in ["one", "two", "three"] {
+        send_raw(&mut net, &device, text);
+    }
+    drained(&net);
+    drop(net);
+    let to = Destination::of(&device.patch);
+    for (left, text) in [(2, "one"), (1, "two"), (0, "three")] {
+        let mut stream = device.accept();
+        stream.write_all(&[b'x'; 3000]).unwrap();
+        assert_eq!(heard(&stream), text.as_bytes());
+        drop(stream);
+        crate::spin::spin_until("a closed connection is let go", || {
+            transport.drain(&to);
+            crate::lock(&transport.drains).count(&to) == left
+        });
+    }
+}
+
+/// Devices that never close their end hold up no message, their own or another's, and only so
+/// many of their connections wait.
+#[test]
+fn a_device_that_never_closes_holds_up_no_message() {
+    // Longer than any wait here: a message that waited for a connection would fail the test.
+    let (mut net, rx, transport) = raw_out(Duration::from_secs(3600));
+    let (silent, other) = (Device::new(1), Device::new(2));
+    let texts: Vec<String> = (0..MAX_DRAINS_EACH + 4).map(|n| n.to_string()).collect();
+    let mut held = Vec::new();
+    for text in &texts {
+        send_raw(&mut net, &silent, text);
+        held.push(silent.accept());
+    }
+    send_raw(&mut net, &other, "other");
+    assert_eq!(heard(&other.accept()), b"other");
+    for (stream, text) in held.iter().zip(&texts) {
+        assert_eq!(heard(stream), text.as_bytes());
+    }
+    drained(&net);
+    let to = Destination::of(&silent.patch);
+    let waiting = crate::lock(&transport.drains).count(&to);
+    assert_eq!(waiting, MAX_DRAINS_EACH);
+    assert!(rx.try_recv().is_err(), "nothing failed");
+}
+
+#[test]
+fn waiting_connections_are_bounded_in_number_time_and_bytes() {
+    let device = Device::new(1);
+    let mut held = Vec::new();
+    let mut connect = || {
+        let ours = TcpStream::connect(device.listener.local_addr().unwrap()).unwrap();
+        held.push(device.accept());
+        ours
+    };
+    let to = |n: usize| Destination {
+        host: format!("h{n}"),
+        ..Destination::of(&device.patch)
+    };
+    let mut drains = Drains::default();
+    // Every destination full: one more, for a new one, closes the oldest of all.
+    let full = MAX_DRAINS / MAX_DRAINS_EACH;
+    for n in 0..MAX_DRAINS + 1 {
+        drains.add(&to(n / MAX_DRAINS_EACH), connect(), 0);
+    }
+    let counts: Vec<usize> = (0..=full).map(|n| drains.count(&to(n))).collect();
+    assert_eq!(counts, [15, 16, 16, 16, 1]);
+    // In time: gone once the device has had its two seconds, not before.
+    let end = DRAIN_TIME.as_millis() as u64;
+    assert!(drains.tend(&to(1), end - 1));
+    assert!(!drains.tend(&to(1), end));
+    assert_eq!(drains.count(&to(2)), 16, "a worker looks after its own");
+    // The next message to anywhere lets go of the rest.
+    drains.add(&to(9), connect(), end);
+    let left: usize = (0..=full).map(|n| drains.count(&to(n))).sum();
+    assert_eq!(left, 0);
+    // In bytes: a device that sends without end is let go.
+    let mut flood = held.pop().unwrap();
+    let writer = thread::spawn(move || while flood.write_all(&[b'x'; 65536]).is_ok() {});
+    crate::spin::spin_until("a flood is let go", || !drains.tend(&to(9), end));
+    writer.join().unwrap();
+}
+
+/// A connection nobody takes is told with the cue whose message it was.
+#[test]
+fn a_text_that_finds_no_connection_is_reported_with_its_cue() {
+    let (mut net, rx, _transport) = raw_out(GUARD);
+    let Device { listener, patch } = Device::new(1);
+    drop(listener);
+    let sent = CueId(Uuid::from_u128(7));
+    net.send_raw(&patch, sent, b"PLAY".to_vec());
+    match rx.recv_timeout(GUARD).unwrap() {
+        Inbox::Net(_, NetAnswer::SendFailed { cue, raw, .. }) => {
+            assert_eq!((cue, raw), (sent, true));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An idle sender is dropped to make room once MAX_LINKS is reached.
 #[test]
 fn idle_senders_are_freed_when_the_limit_is_reached() {
     let (mut net, _rx) = out();
@@ -786,6 +970,7 @@ fn a_changed_interface_changes_where_the_next_message_leaves() {
     assert_eq!(sent, [None, Some("en5".to_owned()), None]);
     let via = Destination::of(&NetworkPatch {
         interface: Some("en5".into()),
+        message: Default::default(),
         ..p
     });
     assert_eq!(via.to_string(), "udp://10.0.0.1:9000 via en5");

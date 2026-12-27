@@ -2,18 +2,18 @@
 
 //! Carries out what the operator asked for.
 
-use eframe::egui::{Context, ViewportCommand, ViewportId};
+use eframe::egui::{Context, Event, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
-use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Target};
+use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Position, Target};
 
 use super::actions::{self, Action};
 use super::files::Wanted;
-use super::inspector;
+use super::inspector::{self, basics::cue_file};
 use super::keys::Press;
 use super::leave::REMOTE_ANSWER_WAIT;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
-use super::window::{Do, SidebarTab, View};
+use super::window::{Do, PasteFor, SidebarTab, View};
 use super::{AfterAnswers, AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
@@ -54,15 +54,7 @@ impl App {
                 Do::CopyList(list) => {
                     self.copy_list(ctx, key, list);
                 }
-                Do::PasteIntoList(list) => {
-                    let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
-                    let now = self.now();
-                    if let Some(window) = self.window_mut(key) {
-                        window.paste_properties = None;
-                        window.paste_into = Some((frame, now, list));
-                    }
-                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
-                }
+                Do::PasteIntoList(list) => self.ask_paste(ctx, key, Some(PasteFor::List(list))),
                 Do::ActIn(id, action) => self.in_list_window(ctx, key, id, |app, ctx, key| {
                     app.act(ctx, Some(key), action);
                 }),
@@ -146,6 +138,7 @@ impl App {
                 Do::ShowTarget(target) => self.show_target(key, target),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
                 Do::RevealFile(file) => (self.reveal_file)(file),
+                Do::OpenFile(file) => (self.open_file)(file),
                 Do::ListShowFiles => self.list_show_files(key),
                 Do::UseShowFile(file) => self.use_show_file(key, file),
                 Do::Pick(wanted, then) => {
@@ -181,15 +174,20 @@ impl App {
                         self.add_at(key, kind, at, tile);
                     }
                 }
+                Do::CopyAtIn(id, cues, at) => {
+                    self.in_list_window(ctx, key, id, |app, _, key| app.copy_at(key, &cues, at));
+                }
+                Do::CopyAt(cues, at) => self.copy_at(key, &cues, at),
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.dismiss_alarm(),
+                Do::Update(choice) => self.update_chosen(Some(key), choice),
             }
         }
     }
 
     /// Sends an edit of the show. One that sends a whole value is held until it is answered, so
     /// the next edit of that value builds on it.
-    fn edit(&mut self, key: DocKey, command: Command, coalesce: Option<String>) {
+    pub(super) fn edit(&mut self, key: DocKey, command: Command, coalesce: Option<String>) {
         let held = sent::whole(&command).then(|| command.clone());
         let command = self.as_sent(key, command);
         let call = self.client.edit(key, command, coalesce);
@@ -283,7 +281,7 @@ impl App {
         self.trade_list_window(key, id);
     }
 
-    fn trade_list_window(&mut self, key: DocKey, id: u64) {
+    pub(super) fn trade_list_window(&mut self, key: DocKey, id: u64) {
         if let Some(window) = self.window_mut(key) {
             let mut all = std::mem::take(&mut window.list_windows);
             if let Some(lw) = all.iter_mut().find(|l| l.id == id) {
@@ -368,33 +366,30 @@ impl App {
             }
             Press::Arrow { down, extend } => self.arrow(ctx, key, down, extend),
             Press::Fold { open, inside } => self.fold(ctx, key, open, inside),
-            Press::Sequence { next } => {
-                self.step(ctx, key, |store, window, from| {
-                    transport::playhead_by_sequence(store, window.list, from, next)
-                });
-            }
             Press::Paste(text) => {
                 // An empty clipboard sends no text: what was asked of it is not of the next paste.
                 let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
                 let now = self.now();
-                let (asked, into) = self.window_mut(key).map_or((None, None), |w| {
-                    (w.paste_properties.take(), w.paste_into.take())
-                });
-                let current =
-                    |at: u64, since: f64| frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT;
-                if asked.is_some_and(|(at, since)| current(at, since)) {
-                    self.paste_properties(key, &text);
-                } else if let Some((.., list)) = into.filter(|(at, since, _)| current(*at, *since))
-                {
-                    self.paste_into(key, list, &text);
-                } else {
-                    self.paste(key, &text);
+                let asked = self.window_mut(key).and_then(|w| w.paste_for.take());
+                let current = |(at, since, _): &(u64, f64, PasteFor)| {
+                    frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT
+                };
+                match asked.filter(current).map(|(.., what)| what) {
+                    Some(PasteFor::Properties) => self.paste_properties(key, &text),
+                    Some(PasteFor::Only(prop)) => self.paste_only(key, prop, &text),
+                    Some(PasteFor::List(list)) => self.paste_into(key, list, &text),
+                    Some(PasteFor::Field) => {}
+                    None => self.paste(key, &text),
+                }
+            }
+            Press::FieldPasted => {
+                if let Some(window) = self.window_mut(key) {
+                    window.paste_for = None;
                 }
             }
             Press::PasteProperties(text) => {
                 if let Some(window) = self.window_mut(key) {
-                    window.paste_properties = None;
-                    window.paste_into = None;
+                    window.paste_for = None;
                 }
                 self.paste_properties(key, &text);
             }
@@ -444,7 +439,7 @@ impl App {
     }
 
     /// Reads a workspace and its window together.
-    fn with<T>(
+    pub(super) fn with<T>(
         &mut self,
         key: DocKey,
         read: impl FnOnce(&crate::client::Doc, &mut super::Window) -> Option<T>,
@@ -746,7 +741,7 @@ impl App {
 
     /// Whether this workspace cannot be edited (Show Mode, or another computer's show that does not
     /// allow it); says why.
-    fn locked(&mut self, key: DocKey) -> bool {
+    pub(super) fn locked(&mut self, key: DocKey) -> bool {
         let code = self.doc(key).and_then(Doc::edit_refusal);
         self.refuses(key, code) || self.in_show_mode(key)
     }
@@ -772,7 +767,7 @@ impl App {
     }
 
     /// A file of this computer is of no use to another computer's show: says so.
-    fn refuses_dropped(&mut self, key: DocKey) -> bool {
+    pub(super) fn refuses_dropped(&mut self, key: DocKey) -> bool {
         let remote = self.doc(key).is_some_and(Doc::is_remote);
         if remote {
             self.refuse_remote(key, strings::collab::DROPPED.to_owned(), None);
@@ -781,59 +776,10 @@ impl App {
     }
 
     /// A line in the footer of a workspace's window, or of the first with none.
-    fn say_to(&mut self, key: Option<DocKey>, text: &str) {
+    pub(super) fn say_to(&mut self, key: Option<DocKey>, text: &str) {
         let first = self.windows.first().map(|w| w.key);
         if let Some(key) = key.or(first) {
             self.say(key, text);
-        }
-    }
-
-    fn files(&mut self, key: DocKey, files: &[std::path::PathBuf]) {
-        let (shows, media): (Vec<_>, Vec<_>) = files.iter().cloned().partition(|f| {
-            f.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case(super::files::EXTENSION))
-        });
-        for show in shows {
-            self.open(show, None);
-        }
-        if media.is_empty() || self.refuses_dropped(key) || self.locked(key) {
-            return;
-        }
-        let made = self.with(key, |doc, window| {
-            let store = &doc.store;
-            if !store.list(window.list).is_some_and(|l| l.is_cart()) {
-                let selected = window.selected(doc);
-                let at = cues::insertion(store, window.list, &selected);
-                return Some(cues::add_files(store, &media, at, None));
-            }
-            // In a cart the files go on the tile they were dropped on, else the empty tile
-            // chosen, else the first free one; a tile that holds a cue takes nothing.
-            let tile = match window.tile_under {
-                Some(at) if cues::cart_cue(store, window.list, at).is_some() => {
-                    return Some(Err(strings::TILE_TAKEN));
-                }
-                Some(at) => Some(at),
-                None => window.chosen_tile,
-            };
-            Some(cues::add_files(
-                store,
-                &media,
-                cues::end_of(store, window.list),
-                tile,
-            ))
-        });
-        match made {
-            Some(Ok((command, ids, left_out))) => {
-                self.edit(key, command, None);
-                if let Some(window) = self.window_mut(key) {
-                    window.awaited.made = ids;
-                }
-                if left_out > 0 {
-                    self.say(key, strings::left_out(left_out));
-                }
-            }
-            Some(Err(why)) => self.say(key, why),
-            None => {}
         }
     }
 
@@ -853,13 +799,31 @@ impl App {
             cues::paste(&doc.store, window.list, &selected, text, window.chosen_tile)
         });
         match made {
-            Some((command, at, count)) => {
-                let call = self.client.edit_call(key, command);
-                if let Some(window) = self.window_mut(key) {
-                    window.awaited.paste(call, at, count);
-                }
-            }
+            Some(paste) => self.send_paste(key, paste),
             None => self.say(key, strings::NOTHING_TO_PASTE),
+        }
+    }
+
+    /// Sends a paste, whose cues are selected in the window once they are there.
+    fn send_paste(&mut self, key: DocKey, (command, at, count): (Command, Position, usize)) {
+        if cues::is_too_long(&command) {
+            self.say(key, strings::TOO_MUCH_TO_COPY);
+            return;
+        }
+        let call = self.client.edit_call(key, command);
+        if let Some(window) = self.window_mut(key) {
+            window.awaited.paste(call, at, count);
+        }
+    }
+
+    /// Copies of dragged cues, where they were let go. The clipboard is left as it is.
+    fn copy_at(&mut self, key: DocKey, dragged: &[CueId], at: Position) {
+        if self.locked(key) {
+            return;
+        }
+        let made = self.with(key, |doc, _| cues::copies(&doc.store, dragged, at));
+        if let Some(paste) = made {
+            self.send_paste(key, paste);
         }
     }
 
@@ -922,6 +886,26 @@ impl App {
         }
     }
 
+    /// Puts one property of the copied cue on those of the selected cues that take it.
+    fn paste_only(&mut self, key: DocKey, prop: paste::Prop, text: &str) {
+        if self.locked(key) {
+            return;
+        }
+        let command = self.with(key, |doc, window| {
+            let Some(source) = paste::source(text) else {
+                return Some(Err(strings::NOTHING_TO_PASTE));
+            };
+            let targets = window.selected(doc);
+            let cues: Vec<_> = targets.iter().filter_map(|id| doc.store.cue(*id)).collect();
+            Some(paste::command(&doc.store, &[prop], &source, &cues).ok_or(strings::NO_PROPERTIES))
+        });
+        match command {
+            Some(Ok(command)) => self.edit(key, command, None),
+            Some(Err(why)) => self.say(key, why),
+            None => {}
+        }
+    }
+
     fn copy(&mut self, ctx: &Context, key: DocKey) -> bool {
         let selected = self.selected(key);
         self.copy_cues(ctx, key, &selected)
@@ -936,14 +920,18 @@ impl App {
 
     fn copy_cues(&mut self, ctx: &Context, key: DocKey, cues: &[CueId]) -> bool {
         let text = self.doc(key).and_then(|doc| cues::copy(&doc.store, cues));
+        let first = self.doc(key).and_then(|d| {
+            d.store
+                .cue(*cues::top_level(&d.store, cues).first()?)
+                .cloned()
+        });
         let copied = text.is_some();
         if let Some(text) = text {
             ctx.copy_text(text);
-            self.copied = true;
+            self.copied = first.map(Box::new);
             // A paste from now on is of these cues, not the one asked for before.
             if let Some(window) = self.window_mut(key) {
-                window.paste_properties = None;
-                window.paste_into = None;
+                window.paste_for = None;
             }
         }
         copied
@@ -1230,12 +1218,21 @@ impl App {
     /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
     /// True when what was typed was refused.
     fn finish_typing(&mut self, ctx: &Context, key: DocKey) -> bool {
-        let mut out = Vec::new();
         let refusals = |app: &Self| {
             let window = app.windows.iter().find(|w| w.key == key);
             window.map_or(0, |w| w.refusals)
         };
         let before = refusals(self);
+        self.viewed(ctx, key, |view| {
+            inspector::commit_now(view);
+            super::effect_window::commit_now(view);
+        });
+        refusals(self) > before
+    }
+
+    /// Does something with a workspace's window as its drawing would, and carries out what it asks.
+    fn viewed(&mut self, ctx: &Context, key: DocKey, act: impl FnOnce(&mut View<'_>)) {
+        let mut out = Vec::new();
         if let (Some(doc), Some(window)) = (
             self.client.doc(key),
             self.windows.iter_mut().find(|w| w.key == key),
@@ -1247,15 +1244,37 @@ impl App {
                 look: Look::of(ctx.theme() == eframe::egui::Theme::Dark),
                 bound: self.client.is_bound(key),
                 recent: &[],
-                copied: self.copied,
+                copied: self.copied.as_deref(),
                 connect: false,
+                desktops: (false, false),
+                answered: true,
                 now: 0.0,
             };
-            inspector::commit_now(&mut view);
-            super::effect_window::commit_now(&mut view);
+            act(&mut view);
         }
         self.carry_out(ctx, key, out);
-        refusals(self) > before
+    }
+
+    /// Asks the system for the clipboard, for `what`, else to paste its cues beside the selection.
+    fn ask_paste(&mut self, ctx: &Context, key: DocKey, what: Option<PasteFor>) {
+        let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+        let now = self.now();
+        if let Some(window) = self.window_mut(key) {
+            window.paste_for = what.map(|what| (frame, now, what));
+        }
+        let to = match what {
+            // The sidebar's and the menu's field are the workspace window's.
+            Some(PasteFor::List(_) | PasteFor::Field) => ctx.viewport_id(),
+            _ => self.paste_viewport(ctx, key),
+        };
+        ctx.send_viewport_cmd_to(to, ViewportCommand::RequestPaste);
+    }
+
+    /// Whether text can be pasted back into the field a menu was opened from: a field opened
+    /// again starts from the stored text, so not before the engine has answered what was typed.
+    fn takes_text(&self, key: DocKey) -> bool {
+        let last = self.client.last_asked();
+        self.doc(key).is_some_and(|d| !d.show_mode()) && !self.client.edits_out(key, last, true)
     }
 
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
@@ -1283,6 +1302,8 @@ impl App {
             }
             Action::CrashReports => return self.show_crash_reports(key),
             Action::Licences => return self.show_licences(key),
+            Action::BlackOutDesktops => return self.change_desktops(true),
+            Action::RestoreDesktops => return self.change_desktops(false),
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
@@ -1302,6 +1323,7 @@ impl App {
                 return;
             }
             Action::Preferences => return self.preferences.open(ctx, key),
+            Action::LookForUpdate => return self.look_for_update(key),
             Action::TimecodeStatus => return self.timecode_status.open(ctx),
             Action::Launcher => {
                 self.launcher_open = true;
@@ -1414,26 +1436,93 @@ impl App {
                     self.delete(key);
                 }
             }
-            Action::Paste => {
-                if let Some(window) = self.window_mut(key) {
-                    window.paste_into = None;
-                }
-                ctx.send_viewport_cmd_to(
-                    self.paste_viewport(ctx, key),
-                    ViewportCommand::RequestPaste,
-                );
+            Action::Paste => self.ask_paste(ctx, key, None),
+            Action::PasteProperties => self.ask_paste(ctx, key, Some(PasteFor::Properties)),
+            Action::PasteLevels => {
+                self.ask_paste(ctx, key, Some(PasteFor::Only(paste::Prop::Levels)));
             }
-            Action::PasteProperties => {
-                let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
-                let now = self.now();
-                if let Some(window) = self.window_mut(key) {
-                    window.paste_properties = Some((frame, now));
-                    window.paste_into = None;
+            Action::PasteFadeShape => {
+                self.ask_paste(ctx, key, Some(PasteFor::Only(paste::Prop::BuiltInFades)));
+            }
+            Action::PasteMatchStyle => {
+                if self.takes_text(key)
+                    && let Some(field) = super::typing::left_for_menu(ctx)
+                {
+                    super::typing::send_back(ctx, field, None);
+                    self.ask_paste(ctx, key, Some(PasteFor::Field));
                 }
-                ctx.send_viewport_cmd_to(
-                    self.paste_viewport(ctx, key),
-                    ViewportCommand::RequestPaste,
-                );
+            }
+            Action::CutText | Action::CopyText | Action::SelectText => {
+                if self.takes_text(key)
+                    && let Some(field) = super::typing::left_for_menu(ctx)
+                {
+                    let event = match action {
+                        Action::CutText => Some(Event::Cut),
+                        Action::CopyText => Some(Event::Copy),
+                        _ => None,
+                    };
+                    super::typing::send_back(ctx, field, event);
+                    if action == Action::SelectText {
+                        super::cue_list::select_all(ctx, field);
+                    }
+                }
+            }
+            Action::ShuffleGroup => {
+                let command = self.with(key, |doc, window| {
+                    let (group, _) = cues::playlist(&doc.store, window.selection.one()?)?;
+                    cues::shuffle(&doc.store, group)
+                });
+                if let Some(command) = command {
+                    self.edit(key, command, None);
+                }
+            }
+            Action::TakeLevels | Action::TakeGeometry => {
+                self.viewed(ctx, key, |view| {
+                    if action == Action::TakeLevels {
+                        inspector::take_levels(view);
+                    } else {
+                        inspector::take_geometry(view);
+                    }
+                });
+            }
+            Action::OpenTarget | Action::RevealTarget => {
+                let file = self.with(key, |doc, window| {
+                    cue_file(doc, window.selection.one()?)
+                        .filter(|f| action == Action::RevealTarget || f.opens && !doc.show_mode())
+                });
+                match file {
+                    Some(file) if action == Action::OpenTarget => (self.open_file)(file.path),
+                    Some(file) => (self.reveal_file)(file.path),
+                    None => {}
+                }
+            }
+            Action::ShowWorkspace => self.show_workspace(key),
+            Action::EditTemplate => {
+                // What is typed for the type shown until now is that type's.
+                if self.types_first(ctx, &[key], Some(key), action) {
+                    return;
+                }
+                self.with(key, |doc, window| {
+                    let cue = *window.selected(doc).first()?;
+                    window
+                        .settings
+                        .pick_template(doc.store.cue(cue)?.kind.type_name());
+                    window.settings_page = super::settings::Page::Templates;
+                    window.settings.open_in_front(&mut window.settings_open);
+                    Some(())
+                });
+            }
+            Action::HighlightRelated => {
+                if self.in_show_mode(key) {
+                    return;
+                }
+                let now = self.with(key, |doc, window| {
+                    window.related.on = !window.related.on;
+                    Some((doc.store.workspace().id, window.related.on))
+                });
+                if let Some((show, on)) = now {
+                    self.prefs.set_highlights(show, on);
+                }
             }
             Action::Delete => self.delete(key),
             Action::Add(kind) => self.add(key, kind),
@@ -1448,25 +1537,7 @@ impl App {
                 self.client.tell(key, Request::SetShowMode { on });
             }
             Action::CopyMedia => {
-                let mut out = Vec::new();
-                if let (Some(doc), Some(window)) = (
-                    self.client.doc(key),
-                    self.windows.iter_mut().find(|w| w.key == key),
-                ) {
-                    let mut view = View {
-                        doc,
-                        win: window,
-                        out: &mut out,
-                        look: Look::of(ctx.theme() == eframe::egui::Theme::Dark),
-                        bound: self.client.is_bound(key),
-                        recent: &[],
-                        copied: self.copied,
-                        connect: false,
-                        now: 0.0,
-                    };
-                    super::show_tools::start_copy(&mut view);
-                }
-                self.carry_out(ctx, key, out);
+                self.viewed(ctx, key, super::show_tools::start_copy);
             }
             // The question keeps the cues it is about: a list window's selection is its own only
             // while this runs, and the answer comes later.
@@ -1552,6 +1623,12 @@ impl App {
                 let down = action == Action::PlayheadNext;
                 self.step(ctx, key, |store, window, from| {
                     transport::playhead_by_row(store, from, &window.rows, down)
+                });
+            }
+            Action::NextSequence | Action::PreviousSequence => {
+                let next = action == Action::NextSequence;
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_sequence(store, window.list, from, next)
                 });
             }
             Action::SelectNext => self.arrow(ctx, key, true, false),
