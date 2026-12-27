@@ -522,8 +522,9 @@ fn keep_selection_in_view(view: &mut View<'_>, room: f32, height: f32) -> Option
     (was_in_view && top + height > offset + room).then_some(top + height - room)
 }
 
-/// The rows' alternating bands over `rect`, the first of them the band of row `first`.
-fn bands(painter: &Painter, rect: Rect, height: f32, first: usize, look: &Look) {
+/// The rows' alternating bands over `rect`, the first of them the band of row `first`. Drawn among
+/// the rows, so that they move with them.
+pub(super) fn bands(painter: &Painter, rect: Rect, height: f32, first: usize, look: &Look) {
     let mut y = rect.top();
     let mut at = first;
     while y < rect.bottom() {

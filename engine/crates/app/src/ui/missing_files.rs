@@ -303,6 +303,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         .id_salt("missing rows")
         .show(&mut rows, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            row_bands(ui, ROW, 0, &look);
             for item in &mut state.rows {
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
@@ -436,8 +437,8 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
 }
 
 /// An empty table in `table`: its header with `titles` over the columns `widths` gives for the
-/// room they share, and its bands to its foot, as AppKit's. Gives each column's left and right,
-/// and the part under the header.
+/// room they share. Gives each column's left and right, and the part under the header, whose rows
+/// begin with their [`row_bands`].
 pub(super) fn table_ground(
     painter: &egui::Painter,
     table: Rect,
@@ -464,18 +465,16 @@ pub(super) fn table_ground(
         egui::Stroke::new(1.0, look.line),
     );
     let body = Rect::from_min_max(pos2(inner.left(), header.bottom()), inner.max);
-    let mut band = 0;
-    let mut y = body.top();
-    while y < body.bottom() {
-        let rect = Rect::from_min_max(
-            pos2(body.left(), y),
-            pos2(body.right(), (y + ROW).min(body.bottom())),
-        );
-        painter.rect_filled(rect, 0, controls::row_fill(look, band, false, true));
-        band += 1;
-        y += ROW;
-    }
     (columns, body)
+}
+
+/// The bands of a table's rows from the `first` one made, and on to the table's foot, as AppKit's.
+/// `ui`: inside the scroll area, before its first row.
+pub(super) fn row_bands(ui: &Ui, height: f32, first: usize, look: &super::theme::Look) {
+    let seen = ui.clip_rect();
+    let top = ui.cursor().top();
+    let rect = Rect::from_x_y_ranges(seen.x_range(), top..=seen.bottom().max(top));
+    super::cue_list::bands(ui.painter(), rect, height, first, look);
 }
 
 /// A cell's words, cut to its column, on the row's text line; resting on them shows `tip`.

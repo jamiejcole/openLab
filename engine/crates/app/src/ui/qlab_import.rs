@@ -17,6 +17,7 @@ use openlab_core::{
 };
 
 use super::controls::{self, Button, Size};
+use super::missing_files::row_bands;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::{App, Purpose, files::Wanted};
@@ -463,19 +464,6 @@ pub fn notes(ui: &mut Ui, notes: &Notes) -> Option<Reply> {
     let icon_column = 28.0;
     let wrap = inner.width() - icon_column - 8.0;
     let small = egui::FontId::proportional(11.0);
-    // The empty table is banded to its foot, as AppKit's.
-    let mut y = inner.top();
-    let mut band = 0;
-    while y < inner.bottom() {
-        let rect = Rect::from_min_max(
-            pos2(inner.left(), y),
-            pos2(inner.right(), (y + 25.0).min(inner.bottom())),
-        );
-        ui.painter()
-            .rect_filled(rect, 0, controls::row_fill(&look, band, false, true));
-        band += 1;
-        y += 25.0;
-    }
     rows(ui, inner, "qlab notes", |ui| {
         for (i, (severity, said)) in notes.rows().iter().enumerate() {
             let galley = ui
@@ -509,6 +497,8 @@ pub fn notes(ui: &mut Ui, notes: &Notes) -> Option<Reply> {
                 look.label,
             );
         }
+        // The empty table is banded to its foot, as AppKit's.
+        row_bands(ui, 25.0, notes.rows().len(), &look);
     });
     ui.painter()
         .rect_stroke(table, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
@@ -541,7 +531,7 @@ pub fn notes(ui: &mut Ui, notes: &Notes) -> Option<Reply> {
 
 const NOTES_HEIGHT: f32 = 420.0;
 
-/// A table's frame, header and banded rows; gives each column's left and right and the rect the
+/// A table's frame and header; gives each column's left and right and the rect the
 /// rows are drawn in.
 fn frame(
     ui: &Ui,
@@ -574,17 +564,6 @@ fn frame(
         Stroke::new(1.0, look.line),
     );
     let body = Rect::from_min_max(pos2(inner.left(), header.bottom()), inner.max);
-    let mut y = body.top();
-    let mut band = 0;
-    while y < body.bottom() {
-        let row = Rect::from_min_max(
-            pos2(body.left(), y),
-            pos2(body.right(), (y + ROW).min(body.bottom())),
-        );
-        painter.rect_filled(row, 0, controls::row_fill(look, band, false, true));
-        band += 1;
-        y += ROW;
-    }
     painter.rect_stroke(table, 0, Stroke::new(1.0, look.line), StrokeKind::Inside);
     (columns, body)
 }
@@ -609,6 +588,7 @@ fn cues_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
         return;
     };
     rows(ui, body, "qlab cues", |ui| {
+        row_bands(ui, ROW, 0, look);
         for (cue, choice) in choices
             .report
             .unsupported
@@ -666,6 +646,7 @@ fn outputs_table(ui: &mut Ui, table: Rect, choices: &mut Choices, look: &Look) {
         ..
     } = choices;
     rows(ui, body, "qlab outputs", |ui| {
+        row_bands(ui, ROW, 0, look);
         for (patch, chosen) in report.audio_patches.iter().zip(patches.iter_mut()) {
             let row = row(ui, &patch.name);
             cell(ui, row, output, &patch.name, look.label);

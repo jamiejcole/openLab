@@ -15,7 +15,7 @@ use openlab_core::protocol::{ErrorCode, Request, ResultData};
 use openlab_core::{CueId, CueProperty, MediaRef, ShowFileKind, ShowFiles, normalize_nfc};
 
 use super::controls::{self, Button, Size};
-use super::missing_files::{BUTTON, GAP, INSET, ROW, cell_text, table_ground};
+use super::missing_files::{BUTTON, GAP, INSET, ROW, cell_text, row_bands, table_ground};
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
 use crate::client::{Answer, Doc, DocKey};
@@ -332,11 +332,6 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         if !free {
             rows.disable();
         }
-        if let Some(words) = state.empty() {
-            rows.centered_and_justified(|ui| {
-                ui.label(RichText::new(words).font(font).color(look.label_dim));
-            });
-        }
         let at = state.chosen_at();
         let moved = free.then(|| step(&rows, at, state.shown.len())).flatten();
         let mut scroll = ScrollArea::vertical()
@@ -358,6 +353,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
         rows.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let shown = state.shown.len();
         let output = scroll.show_rows(&mut rows, ROW, shown, |ui, range| {
+            row_bands(ui, ROW, range.start, &look);
             for i in range {
                 let Some(row) = state.row(i) else { continue };
                 let size = vec2(ui.available_width(), ROW);
@@ -390,6 +386,12 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) -> bool {
             }
         });
         state.offset = output.state.clamped_offset().y;
+        if let Some(words) = state.empty() {
+            let mut over = rows.new_child(UiBuilder::new().max_rect(body));
+            over.centered_and_justified(|ui| {
+                ui.label(RichText::new(words).font(font).color(look.label_dim));
+            });
+        }
     }
     ui.painter().rect_stroke(
         table,
