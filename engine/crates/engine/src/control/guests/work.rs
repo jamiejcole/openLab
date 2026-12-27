@@ -777,7 +777,7 @@ impl Control {
             | ClientMessage::Undo { .. }
             | ClientMessage::Redo { .. } => self.guest_message(guest, doc, message, &to),
             // Core gives a class to every message; what this loop does for a guest is listed
-            // here and in `guest_read`, so a message core lets in one day is still refused until
+            // here and in `do_read`, so a message core lets in one day is still refused until
             // it is added.
             _ => reply(&to, failed(id, GuestRefusal::HostOnly.into())),
         }
