@@ -9,7 +9,7 @@
     {"advance": 2},
     {"shot": "medium"},
     {"focus": "settings"},
-    {"tab": "general"},
+    {"tab": "display"},
     {"click": "settings-row-size-large"},
     {"advance": 0.3},
     {"shot": "settings-large"},

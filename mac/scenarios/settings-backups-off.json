@@ -4,7 +4,7 @@
   "appearance": "dark",
   "steps": [
     {"focus": "settings"},
-    {"tab": "general"},
+    {"tab": "files"},
     {"shot": "as-opened"},
     {"click": "settings-backup-automatically"},
     {"click": "settings-backup-before-saving"},

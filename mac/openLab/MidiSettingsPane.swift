@@ -151,11 +151,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         addButton.target = self
         addButton.action = #selector(addClicked)
         addButton.setAX("\(Self.id)-add", label: loc("settings.midi.add"))
-        let note = Self.small(loc("settings.midi.note"))
-        note.preferredMaxLayoutWidth = 320
-        let top = NSStackView(views: [addButton, note])
-        top.spacing = 12
-        top.alignment = .centerY
+        let top = addButton
         view.onCommandN = { [weak self] in
             guard let self, !self.locked else { return false }
             self.addClicked()
@@ -465,7 +461,6 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     private var controlsSends = 0
 
     private func buildControls() {
-        let intro = Self.small(loc("settings.midiControls.intro"))
         channelPopup.addItem(withTitle: loc("settings.midiControls.anyChannel"))
         for n in 1...16 { channelPopup.addItem(withTitle: String(format: loc("settings.midiControls.channelN"), n)) }
         channelPopup.target = self
@@ -531,8 +526,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         rows.column(at: 0).xPlacement = .trailing
         rows.column(at: 5).width = 1
         rows.rowAlignment = .firstBaseline
-        for v in [intro, channelRow, mscRow, musicalCheck, rows] as [NSView] { view.addArrangedSubview(v) }
-        intro.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
+        for v in [channelRow, mscRow, musicalCheck, rows] as [NSView] { view.addArrangedSubview(v) }
         view.setCustomSpacing(16, after: musicalCheck)
     }
 

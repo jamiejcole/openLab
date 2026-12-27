@@ -493,15 +493,17 @@ extension AppController {
         var saveAsURL: URL?
         let reply: Result<OkBody, EngineError>?
         var copyMedia = false
+        var madeFolder: URL?
         let editsBefore = store.editsSent
         if asNew || store.document?.path == nil {
             let copies = store.isOn(.copyMediaOnAdd) ?? WorkspaceSwitch.copyMediaOnAdd.fallback
             guard let target = pickSaveURL(name, copies) else { return false }
             var url = target.url
             if target.newFolder {
-                switch await SaveTarget.makeShowFolder(for: url, icon: SaveTarget.showFolderIcon()) {
+                switch await SaveTarget.makeShowFolder(for: url) {
                 case .success(let inside):
                     url = inside
+                    madeFolder = inside.deletingLastPathComponent()
                 case .failure(let e):
                     raise(
                         FailureText.message(.save, name: name, .engine(code: .io, message: e.localizedDescription)),
@@ -524,6 +526,7 @@ extension AppController {
                 savedAsPaths[ObjectIdentifier(store)] = saveAsURL.path
                 noteRecent(saveAsURL)
             }
+            if let madeFolder { SaveTarget.markShowFolder(madeFolder) }
             // The new show folder takes a copy of every file the cues target (WS-04); the copy runs
             // in the engine and its end shows in the window's footer.
             if copyMedia {

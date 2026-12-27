@@ -4,7 +4,7 @@
   "appearance": "light",
   "steps": [
     {"focus": "settings"},
-    {"tab": "general"},
+    {"tab": "files"},
     {"click": "settings-copy-media"},
     {"advance": 0.1},
     {"resize": [808, 552]},

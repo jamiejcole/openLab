@@ -2,11 +2,11 @@
 
 import AppKit
 
-/// The General page of the workspace settings (QLab 5, manual pp. 99-101): the time between GOs and
-/// the key-up rule, the panic fade, auto-numbering, auto-load, the playhead lock and copying media
-/// into the show folder as files are added. Each box sends
-/// its setting to the engine and the page is drawn from what the engine then holds. The only
-/// descriptive note is the one under the copy-media box.
+/// The General category's three pages (QLab 5, manual pp. 99-101): General (the time between GOs and
+/// the key-up rule, the panic fade, the cues run at open and close, auto-numbering, auto-load and the
+/// playhead lock), Files (copying media into the show folder, saving and backups) and Display (the
+/// row and tile sizes and the order of the active cues). Each box sends its setting to the engine and
+/// the page is drawn from what the engine then holds.
 extension WorkspaceSettingsWindowController {
     /// The General page's number boxes, and the column that holds them.
     static let generalBoxWidth: CGFloat = 70
@@ -44,99 +44,106 @@ extension WorkspaceSettingsWindowController {
             box.target = self
             box.action = action
         }
-        // Labels down the left, boxes in a column, units beside them, the one note in its own
-        // column on the right; a rule between groups of settings.
+        // Labels down the left, boxes in a column, units beside them; a rule between groups of settings.
         let label = { (key: String) in NSTextField(labelWithString: loc(key)) }
         let unit = { NSTextField(labelWithString: loc("settings.seconds")) }
-        let grid = NSGridView()
-        // Spaced so every row fits the window's least height without scrolling, and the window with its
-        // title bar fits a 1024 x 768 screen under the menu bar.
-        grid.columnSpacing = 10
-        grid.rowSpacing = 5
-        // A row's words are level with the text in its box.
-        grid.yPlacement = .center
-        var rules: [NSGridRow] = []
-        func rule() {
-            let line = NSBox()
-            line.boxType = .separator
-            let row = grid.addRow(with: [line])
-            row.topPadding = 1
-            row.bottomPadding = 1
-            rules.append(row)
-        }
-        grid.addRow(with: [label("settings.general.goInterval"), goIntervalField, unit()])
-        grid.addRow(with: [keyUpCheck])
-        rule()
-        grid.addRow(with: [label("settings.general.panic"), panicField, unit()])
-        rule()
-        grid.addRow(with: [openCueCheck, openCueField])
-        let openNote = grid.addRow(with: [note("settings.general.openCue.note")])
+        var page = SettingsGrid()
+        page.grid.addRow(with: [label("settings.general.goInterval"), goIntervalField, unit()])
+        page.grid.addRow(with: [keyUpCheck])
+        page.rule()
+        page.grid.addRow(with: [label("settings.general.panic"), panicField, unit()])
+        page.rule()
+        page.grid.addRow(with: [openCueCheck, openCueField])
+        let openNote = page.grid.addRow(with: [note("settings.general.openCue.note")])
         openNote.topPadding = -4
-        let openLine = grid.addRow(with: [openCueLine])
-        grid.addRow(with: [closeCueCheck, closeCueField])
-        let closeLine = grid.addRow(with: [closeCueLine])
+        let openLine = page.grid.addRow(with: [openCueLine])
+        page.grid.addRow(with: [closeCueCheck, closeCueField])
+        let closeLine = page.grid.addRow(with: [closeCueLine])
         // A line row takes no room until it has something to say.
         startCueLineRows = [openLine, closeLine]
         for row in startCueLineRows { row.topPadding = -3 }
-        rule()
-        grid.addRow(with: [autosaveCheck])
-        rule()
-        grid.addRow(with: [backupAutoCheck])
-        let backupAutoNote = grid.addRow(with: [note("settings.general.backupAuto.note")])
+        page.rule()
+        page.grid.addRow(with: [autoNumberCheck, autoNumberField])
+        page.grid.addRow(with: [autoLoadCheck])
+        page.rule()
+        page.grid.addRow(with: [lockPlayheadCheck])
+        page.merge([openNote, openLine, closeLine])
+        page.grid.column(at: 1).width = Self.generalBoxWidth
+        return page.grid
+    }
+
+    /// The Files page: copying media, saving and backups, with the backups folder's button and size
+    /// at its foot.
+    func buildFilesTab() -> NSView {
+        var page = SettingsGrid()
+        page.grid.addRow(with: [copyMediaCheck])
+        let copyNote = page.grid.addRow(with: [note("settings.general.copyMedia.note")])
+        copyNote.topPadding = -4
+        page.rule()
+        page.grid.addRow(with: [autosaveCheck])
+        page.grid.addRow(with: [backupAutoCheck])
+        let backupAutoNote = page.grid.addRow(with: [note("settings.general.backupAuto.note")])
         backupAutoNote.topPadding = -4
+        page.rule()
+        page.grid.addRow(with: [backupBeforeCheck])
+        page.rule()
+        page.grid.addRow(with: [rotateCheck])
+        let rotateNote = page.grid.addRow(with: [note("settings.general.rotate.note")])
+        rotateNote.topPadding = -4
+        page.merge([copyNote, backupAutoNote, rotateNote])
+
         revealBackupsButton.setAX("settings-reveal-backups")
         revealBackupsButton.bezelStyle = .rounded
         revealBackupsButton.target = self
         revealBackupsButton.action = #selector(revealBackupsClicked)
         backupsSizeLabel.setAX("settings-backups-size")
         backupsSizeLabel.textColor = .secondaryLabelColor
-        let backupsRow = grid.addRow(with: [revealBackupsButton, backupsSizeLabel])
-        grid.addRow(with: [backupBeforeCheck])
-        grid.addRow(with: [rotateCheck])
-        let rotateNote = grid.addRow(with: [note("settings.general.rotate.note")])
-        rotateNote.topPadding = -4
-        rule()
-        grid.addRow(with: [autoNumberCheck, autoNumberField])
-        grid.addRow(with: [autoLoadCheck])
-        rule()
-        grid.addRow(with: [lockPlayheadCheck])
-        grid.addRow(with: [copyMediaCheck])
-        // The note runs under its box, the width of the page (a column beside it would not fit the
-        // smallest window).
-        let noteRow = grid.addRow(with: [note("settings.general.copyMedia.note")])
-        rule()
-        let sizes = NSStackView(views: RowSize.allCases.compactMap { rowSizeButtons[$0] })
-        sizes.orientation = .horizontal
-        sizes.spacing = 12
-        for (size, button) in rowSizeButtons {
-            button.setAX("settings-row-size-\(size.rawValue)")
-            button.target = self
-            button.action = #selector(rowSizeClicked(_:))
+        let foot = NSStackView(views: [revealBackupsButton, backupsSizeLabel])
+        foot.spacing = 16
+        let view = NSView()
+        for part in [page.grid, foot] as [NSView] {
+            part.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(part)
+            part.leadingAnchor.constraint(equalTo: view.leadingAnchor).isActive = true
+            part.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor).isActive = true
         }
-        let sizeRow = grid.addRow(with: [label("settings.general.rowSize"), sizes])
-        let tileSizes = NSStackView(views: RowSize.allCases.compactMap { cartTileSizeButtons[$0] })
-        tileSizes.orientation = .horizontal
-        tileSizes.spacing = 12
-        for (size, button) in cartTileSizeButtons {
-            button.setAX("settings-cart-tile-size-\(size.rawValue)")
-            button.target = self
-            button.action = #selector(cartTileSizeClicked(_:))
+        NSLayoutConstraint.activate([
+            page.grid.topAnchor.constraint(equalTo: view.topAnchor),
+            foot.topAnchor.constraint(greaterThanOrEqualTo: page.grid.bottomAnchor, constant: 8),
+            foot.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        return view
+    }
+
+    /// The Display page: the cue list's row size and a cart's tile size, each a row of the three sizes,
+    /// and which end of Active Cues the newest is at.
+    func buildDisplayTab() -> NSView {
+        var page = SettingsGrid()
+        func sizes(
+            _ buttons: [RowSize: NSButton], _ id: String, _ action: Selector
+        ) -> NSStackView {
+            for (size, button) in buttons {
+                button.setAX("\(id)-\(size.rawValue)")
+                button.target = self
+                button.action = action
+            }
+            let stack = NSStackView(views: RowSize.allCases.compactMap { buttons[$0] })
+            stack.spacing = 12
+            return stack
         }
-        let tileRow = grid.addRow(with: [label("settings.general.cartTileSize"), tileSizes])
-        grid.addRow(with: [activeTopCheck])
-        // A rule and the note run the whole width: their cells are merged once every column exists.
-        let notes = [backupAutoNote, rotateNote]
-        for row in rules + notes + [noteRow, openNote, openLine, closeLine] {
-            row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns))
-        }
-        // The row sizes and the backups' size take the box and unit columns together, and the box column
-        // is the boxes' width: the sizes in the box column alone widened it, which put the units far from
-        // their boxes and made the page wider than the least window.
-        for row in [sizeRow, tileRow, backupsRow] {
-            row.mergeCells(in: NSRange(location: 1, length: grid.numberOfColumns - 1))
-        }
-        grid.column(at: 1).width = Self.generalBoxWidth
-        return grid
+        page.grid.addRow(with: [
+            NSTextField(labelWithString: loc("settings.general.rowSize")),
+            sizes(rowSizeButtons, "settings-row-size", #selector(rowSizeClicked(_:))),
+        ])
+        page.rule()
+        page.grid.addRow(with: [
+            NSTextField(labelWithString: loc("settings.general.cartTileSize")),
+            sizes(cartTileSizeButtons, "settings-cart-tile-size", #selector(cartTileSizeClicked(_:))),
+        ])
+        page.rule()
+        let newest = page.grid.addRow(with: [activeTopCheck])
+        page.merge([newest])
+        return page.grid
     }
 
     func note(_ key: String) -> NSTextField {
@@ -388,5 +395,37 @@ extension WorkspaceSettingsModel {
     @discardableResult
     func setAutoNumberStep(_ text: String) async -> Bool {
         await setNumber("auto_number_increment", text, Self.autoNumberStepRange)
+    }
+}
+
+/// A page's grid: rows of settings with a rule between groups.
+@MainActor
+private struct SettingsGrid {
+    let grid = NSGridView()
+    private var whole: [NSGridRow] = []
+
+    init() {
+        // Spaced so every row fits the window's least height without scrolling, and the window with its
+        // title bar fits a 1024 x 768 screen under the menu bar.
+        grid.columnSpacing = 10
+        grid.rowSpacing = 5
+        // A row's words are level with the text in its box.
+        grid.yPlacement = .center
+    }
+
+    mutating func rule() {
+        let line = NSBox()
+        line.boxType = .separator
+        let row = grid.addRow(with: [line])
+        row.topPadding = 1
+        row.bottomPadding = 1
+        whole.append(row)
+    }
+
+    /// The rules and `rows` run the whole width: merged once every column exists.
+    func merge(_ rows: [NSGridRow]) {
+        for row in whole + rows {
+            row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns))
+        }
     }
 }

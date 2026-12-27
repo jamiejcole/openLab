@@ -14,13 +14,7 @@ extension WorkspaceSettingsWindowController {
         networkAddButton.bezelStyle = .rounded
         networkAddButton.target = self
         networkAddButton.action = #selector(networkAddClicked)
-        let note = NSTextField(wrappingLabelWithString: loc("settings.network.note"))
-        note.font = .systemFont(ofSize: 11)
-        note.textColor = .secondaryLabelColor
-        note.preferredMaxLayoutWidth = 300
-        let top = NSStackView(views: [networkAddButton, note])
-        top.orientation = .horizontal
-        top.spacing = 12
+        let top = networkAddButton
 
         let headers = ["grip", "name", "message", "protocol", "interface", "host", "port", "delete"].map {
             key -> NSView in
