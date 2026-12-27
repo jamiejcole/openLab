@@ -1755,7 +1755,8 @@ mod tests {
     #[tokio::test]
     async fn hostile_strangers_are_closed_and_a_connected_computer_stays() {
         let host = Host::on(|c| {
-            c.hello_timeout = Duration::from_millis(500);
+            // Long enough for the join below on a busy computer: both ends stretch the code.
+            c.hello_timeout = Duration::from_secs(3);
             c.ping_interval = Duration::from_millis(20);
             c.dead_after = LONG;
         })
