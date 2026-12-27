@@ -2547,6 +2547,8 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNil(sc.model.message)
         await assertEventually { self.panicTime(host) == 7 && self.panicTime(remote) == 7 }
         XCTAssertEqual(Double(sc.panicField.stringValue), 7)
+        XCTAssertEqual(sc.messageLabel.stringValue, "", "nothing on this page is about the disk")
+        sc.show(page: .files)
         XCTAssertEqual(sc.messageLabel.stringValue, loc("collab.settings.disk"))
         let off: [NSButton] = [
             sc.autosaveCheck, sc.rotateCheck, sc.copyMediaCheck, sc.revealBackupsButton, sc.importButton,
@@ -2631,7 +2633,7 @@ final class RemoteShowTests: XCTestCase {
         for (step, (message, free)) in told.enumerated() {
             try receive(remote.store, message)
             XCTAssertEqual(sc.panicField.isEnabled, free, "step \(step)")
-            let line = loc(free ? "collab.settings.disk" : "collab.settings.locked.showMode")
+            let line = free ? "" : loc("collab.settings.locked.showMode")
             XCTAssertEqual(sc.messageLabel.stringValue, line, "step \(step)")
         }
     }

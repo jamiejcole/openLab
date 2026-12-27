@@ -421,14 +421,14 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Widened, the Keys tab fills the window right of the category list as the General tab does,
-    /// its columns from the left. Controls has more than one page, so its page bar takes the top of
-    /// that area and the Keys page the rest.
+    /// its columns from the left. Both have more than one page, so the page bar takes the top of that
+    /// area and the page the rest.
     func testAtALargeSizeTheKeysTabFillsTheWindowLikeTheGeneralTab() throws {
         let window = try XCTUnwrap(sc.window)
         window.setContentSize(NSSize(width: 1000, height: 800))
         sc.tabs.selectTabViewItem(withIdentifier: "general")
         window.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertTrue(sc.pageBar.isHidden, "General has one page")
+        XCTAssertFalse(sc.pageBar.isHidden, "General's pages are chosen above the page")
         // In window coordinates, y up.
         let general = sc.tabs.convert(sc.tabs.bounds, to: nil)
         sc.tabs.selectTabViewItem(withIdentifier: "keys")
@@ -439,7 +439,7 @@ final class KeyMapPageTests: XCTestCase {
         XCTAssertEqual(keys.minX, general.minX, "the tab view keeps its left edge")
         XCTAssertEqual(keys.width, general.width, "and its width")
         XCTAssertEqual(keys.minY, general.minY, accuracy: 0.5, "and its bottom")
-        XCTAssertEqual(bar.maxY, general.maxY, accuracy: 0.5, "the page bar is at the General page's top")
+        XCTAssertEqual(keys.maxY, general.maxY, accuracy: 0.5, "and its top")
         XCTAssertEqual(bar.minY, keys.maxY + 8, accuracy: 0.5, "the Keys page right under it")
         let list = try XCTUnwrap(sc.categoryTable.enclosingScrollView)
         let listInWindow = list.convert(list.bounds, to: nil)
