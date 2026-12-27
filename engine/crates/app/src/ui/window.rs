@@ -524,7 +524,8 @@ impl Window {
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
         let playhead = self.head_now(store, self.list);
-        // The show's own setting, for another computer's show too while Control is given here.
+        // The show's own setting, for another computer's show too while Control is given here, unless
+        // this window was told otherwise.
         let locked = doc.locks_playhead();
         if !self.placed {
             self.placed = true;
