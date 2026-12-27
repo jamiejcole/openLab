@@ -124,6 +124,13 @@ impl Voices {
                 };
                 self.command(run, at, cmd, fx);
             }
+            Action::SetSpeed {
+                run,
+                at,
+                rate,
+                keep_pitch,
+                ..
+            } => self.set_speed(run, (at, rate, keep_pitch)),
             Action::DuckVoice {
                 run,
                 at,
@@ -356,7 +363,7 @@ impl Voices {
                     }
                     None => None,
                 };
-                // A run keeps the speed it started at, or a Fade cue moved it to; while one still
+                // A run keeps the speed it has (an edit or a Fade cue moves it); while a Fade still
                 // moves it the moved voice starts at the rate of now, and then follows it.
                 speed = speed.or_else(|| r.speed_at(at));
                 wish = r.wish.clone();
@@ -603,11 +610,14 @@ impl Voices {
         let fades = rate::fades_at(r.fades.clone(), r.speed, plan.speed);
         let wish = r.wish.clone();
         let rack = r.rack.as_ref().map(|k| k.handed_on());
-        let outlet = r.outlet;
+        let (outlet, preview) = (r.outlet, r.preview);
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
-        let frozen = r.frozen.take().filter(|_| replanning && paused.is_some());
+        let frozen = r.frozen.take().filter(|f| {
+            // Counted at the speed it was frozen at.
+            replanning && paused.is_some() && f.plays_at(plan.speed)
+        });
         r.retry_at = None;
         r.retired = true;
         // The run ends where the old voice would have, wherever the sound is then: its length,
@@ -677,7 +687,7 @@ impl Voices {
                 wish,
                 rack,
                 outlet,
-                ..rec(cue, run, false)
+                ..rec(cue, run, preview)
             },
         );
         self.advance_seek(id, env, fx);

@@ -1028,6 +1028,7 @@ impl RuntimeChange {
             | Action::LoadVoiceAt { .. }
             | Action::SeekVoice { .. }
             | Action::RelocateVoice { .. }
+            | Action::SetSpeed { .. }
             | Action::UnloadVoice { .. }
             | Action::StartVoice { .. }
             | Action::StopVoice { .. }

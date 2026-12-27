@@ -870,6 +870,7 @@ impl CueEngine {
                 | Action::LoadVoiceAt { cue, run, .. }
                 | Action::SeekVoice { cue, run, .. }
                 | Action::RelocateVoice { cue, run, .. }
+                | Action::SetSpeed { cue, run, .. }
                 | Action::UnloadVoice { cue, run }
                 | Action::StartVoice { cue, run, .. }
                 | Action::StopVoice { cue, run, .. }

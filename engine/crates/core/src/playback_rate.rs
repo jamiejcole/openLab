@@ -14,6 +14,13 @@ pub(crate) fn one() -> f64 {
     1.0
 }
 
+/// How a cue has its file play: its rate, and whether the pitch stays as recorded.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Playback {
+    pub rate: f64,
+    pub keep_pitch: bool,
+}
+
 /// Whether a cue may have `rate`.
 pub fn rate_ok(rate: f64) -> bool {
     (MIN_PLAYBACK_RATE..=MAX_PLAYBACK_RATE).contains(&rate)

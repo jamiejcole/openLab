@@ -570,6 +570,7 @@ fn voice_run(action: &Action) -> Option<(CueId, RunId)> {
         | Action::UnloadVoice { cue, run, .. }
         | Action::StartVoice { cue, run, .. }
         | Action::StopVoice { cue, run, .. }
+        | Action::SetSpeed { cue, run, .. }
         | Action::PauseVoice { cue, run, .. }
         | Action::Ramp { cue, run, .. }
         | Action::Picture { cue, run, .. }

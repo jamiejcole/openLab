@@ -21,7 +21,7 @@ pub struct Planned {
     slices: Vec<SliceMarker>,
     last: PlayCount,
     info: openlab_audio::MediaInfo,
-    /// The speed it plays at: a rate edited since is for the cue's next start.
+    /// The speed it plays at: a rate edited since is followed by a voice of its own.
     speed: Speed,
     /// An end edited since dropped entries a stream may already have written: the last entry
     /// can no longer grow.
@@ -69,7 +69,7 @@ impl Planned {
 
     /// Whether `spec` cuts the file into the slices this was planned with and plays them as
     /// this did (the trims and the speed are not compared: an end time edited is followed on
-    /// its own, and a start time or a rate edited is heard from the next start).
+    /// its own, a rate edited by `rate.rs`, and a start time is heard from the next start).
     pub fn same_slices(&self, spec: &PlanSpec<'_>) -> bool {
         self.slices == spec.slices && self.last == spec.last_slice_play_count
     }

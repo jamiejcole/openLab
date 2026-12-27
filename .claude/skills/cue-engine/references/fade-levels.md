@@ -50,9 +50,13 @@ QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset
 
 ### Playback rate (AUD-13)
 - A Fade whose own target is an Audio or a Video cue and whose `rate.on` is set moves that cue's rate as one more level of the run: `LevelParam::Rate`, its value the rate (not a gain: `LevelParam::is_gain` is false, so live levels, revert and `regive_levels` leave it alone).
-  - It starts from `Given::rate`, the rate the run plays at (from `CueKind::playback_rate`, set when the run starts and moved by each Rate ramp), and goes to `rate.to` in either mode (a rate is never relative, Q1354).
+  - It starts from the rate the run plays at (`Run::rate`: the cue's, `Given::playback`, or the one a Rate ramp has it at), and goes to `rate.to` in either mode (a rate is never relative, Q1354).
   - Ownership, takeover, pause, stop and stop-target-when-done are the levels' own code. No de-zipper: the binary glides it along the stream, a Video cue's picture with its sound (skill `video`, Q1355). A Group's Fade moves no rate.
 - `broken.rs`: a Fade whose only ticked thing is its rate is not `NothingToFade` when its target is an Audio or a Video cue (one with no sound too: its picture has a rate) or missing.
+
+- **An edit of the cue's rate or pitch switch** (`follow_playback_edits`, with the level edits) sends the runs that play it, playing or paused, and its previews `Action::SetSpeed { at, rate, keep_pitch }` (`rate` `None`: only the pitch was switched).
+  - A rate edit takes the rate from a Fade as a level edit does (`complete_fades_now`, no stop of the target); a pitch switch leaves it. Loaded and pre-waiting cues have nothing to be sent: they start as the model is.
+  - The binary moves the voice with `PlanEdited`; a preview's is answered too (`replace_preview`).
 
 ### Effects (AUD-16, VID-10)
 The ticked effects of the Fade's own target, of its sound and its picture, are levels of its run too (`LevelParam::Effect`): `effects.md`.
@@ -81,7 +85,7 @@ The ticked effects of the Fade's own target, of its sound and its picture, are l
 
 ## Level edits on a playing cue (AUD-06, AUD-08)
 An edit of an Audio cue's levels (master, output levels and mutes, crosspoints and mutes; `SetCueProperty KindFields`, an undo or redo of one) is heard on its playing voice at once. No restart, no new voice, no state change.
-- Which cues: audio cue with a started voice (running, fading, paused, stopping), not broken. Idle, loaded and pre-waiting cues have no voice: the model has it and the voice starts with it. Previews are not followed (keep the levels they started with).
+- Which cues: audio cue with a started voice (running, fading, paused, stopping), not broken. Idle, loaded and pre-waiting cues have no voice: the model has it and the voice starts with it. Previews are not followed (keep the levels they started with), but for the rate.
 - What is sent: each run keeps what its voice has been given per parameter (`Run::given`). When the engine follows edits, after the deadlines due in that call (so a fade ending in the call has already let go of its levels), each such run compares model levels with that (`level::level_edits`) and emits one linear `Ramp` per parameter whose gain or mute differs.
 - Unlisted/removed crosspoint and an output beyond the list are silent; a mute is gain 0 (level kept so unmuting restores it); ganging alone changes nothing. `at = max(now, voice start, last committed command)`.
 - Input levels and trims (`LevelParam::Input`, `Trim`, `OutputTrim`; the Levels tab's inputs, the Trim tab) are followed the same way, but an unlisted one is 0 dB (unity), not silent. No Fade cue moves a trim (`model_gain` is `None`), so a trim is never in `Run::levels` and an edit of one never ends a Fade: a trim edit during a Fade is heard on top of it. An input level a Fade moves is a level like the master: an edit of it takes it over (below).

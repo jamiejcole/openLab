@@ -189,6 +189,8 @@ struct Live {
     /// The latest rate fade of it, on the engine's clock, which a pause does not hold: the
     /// resume goes on at the rate it has come to.
     fading: Option<Wish>,
+    /// The newest edit of its rate or pitch switch, until it is taken up.
+    speed_edit: Option<SpeedEdit>,
     /// A movie on the video clock (QLab 5 manual p. 211): paced by its stage's display.
     paced: Option<Paced>,
     /// The stage host leaves out its blend mode and effects, and why, as it last said.
@@ -287,13 +289,26 @@ struct RunPlan {
 }
 
 /// A Fade cue's rate fade of a Video cue's run (`Action::Ramp` of `LevelParam::Rate`): from
-/// sample `at`, to `to` over `frames`, along `curve`.
+/// sample `at`, to `to` over `frames`, along `curve`; or an edit of its cue's rate or pitch
+/// switch (`Action::SetSpeed`), which is one over at once.
 #[derive(Clone, Debug)]
 struct RateAsk {
     at: SampleTime,
     to: f64,
     frames: u64,
     curve: RampCurve,
+    /// Whether its sound keeps the pitch from then on (`None`: as it does).
+    keep: Option<bool>,
+}
+
+/// An edit of a playing Video cue's rate (`None`: only its pitch switch) that it has not taken up
+/// yet: a change before it still waits for its sound, or its own was given up and is tried again
+/// from sample `after`.
+#[derive(Clone, Copy)]
+struct SpeedEdit {
+    rate: Option<f64>,
+    keep: bool,
+    after: SampleTime,
 }
 
 fn frames_of(secs: f64, rate: u32) -> SampleTime {
@@ -1858,6 +1873,7 @@ impl DocCx<'_> {
             | Action::StartVoice { cue, .. }
             | Action::SeekVoice { cue, .. }
             | Action::StopVoice { cue, .. }
+            | Action::SetSpeed { cue, .. }
             | Action::PreviewStart { cue, .. }
             | Action::PreviewStop { cue, .. }
             | Action::PauseVoice { cue, .. }
@@ -2326,13 +2342,32 @@ impl DocCx<'_> {
                 ref curve,
                 ..
             } => {
+                // It takes over from an edit still waiting, but for the pitch.
+                let edit = (self.eng.pictures.find(doc, run))
+                    .and_then(|id| self.eng.pictures.live.get_mut(&id))
+                    .and_then(|l| l.speed_edit.take());
                 let ask = RateAsk {
                     at,
                     to: f64::from(gain),
                     frames,
                     curve: curve.clone(),
+                    keep: edit.map(|e| e.keep),
                 };
                 self.glide_picture(run, ask, true, fx);
+            }
+            Action::SetSpeed {
+                run,
+                at,
+                rate,
+                keep_pitch,
+                ..
+            } => {
+                let edit = SpeedEdit {
+                    rate,
+                    keep: keep_pitch,
+                    after: at,
+                };
+                self.edit_picture_speed(run, edit, fx);
             }
             // The picture has the list, its ticks and its values from the edit itself, which also
             // ended the ramps of the list before (`follow_picture_geometry`); the ramps that
@@ -2961,6 +2996,7 @@ impl DocCx<'_> {
                 wait: None,
                 hand_over: None,
                 fading: None,
+                speed_edit: None,
                 motion: None,
                 length,
                 still,
@@ -3169,7 +3205,7 @@ impl DocCx<'_> {
                         p.late,
                         p.followed,
                         p.planned.clone(),
-                        // A run keeps the speed it started at, or a Fade cue's glide of it.
+                        // A run keeps the speed it has, or its glide (a Fade cue's or an edit's).
                         p.speed,
                         p.warp.clone(),
                     ),
@@ -3524,7 +3560,8 @@ impl DocCx<'_> {
     }
 
     /// The hand-overs whose sound's stream was late on their swap are planned again a lead from
-    /// now (each tick, before the seeks are moved on).
+    /// now (each tick, before the seeks are moved on), and an edit of a rate that waited is taken
+    /// up.
     pub(super) fn follow_late_hand_overs(&mut self, now: SampleTime, fx: &mut Effects) {
         let doc = self.doc.id;
         let late: Vec<(u64, RunId, Option<RateAsk>)> = (self.eng.pictures.live.iter())
@@ -3536,9 +3573,17 @@ impl DocCx<'_> {
             .collect();
         for (id, run, ask) in late {
             match ask {
+                Some(_) if self.take_speed_edit(id, now, false, fx) => {}
                 Some(ask) => self.glide_picture(run, ask, false, fx),
                 None => self.follow_run_plan(id, now, false, fx),
             }
+        }
+        let edited: Vec<u64> = (self.eng.pictures.live.iter())
+            .filter(|(_, l)| l.doc == doc && l.speed_edit.is_some() && l.hand_over.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in edited {
+            self.take_speed_edit(id, now, true, fx);
         }
     }
 
@@ -3880,7 +3925,7 @@ impl DocCx<'_> {
             (swap, plan.into.saturating_add(swap - plan.at))
         };
         let own = seconds(played, rate.get());
-        let keep = plan.speed.preserve_pitch();
+        let keep = ask.keep.unwrap_or(plan.speed.preserve_pitch());
         let speed = Speed::new(1.0, keep);
         // Its tables at 1: as they are while it glides already.
         let (top, table) = if plan.warp.is_some() {
@@ -3920,6 +3965,7 @@ impl DocCx<'_> {
                 start: ask.at.max(swap),
                 frames: ask.frames,
                 curve: ask.curve.clone(),
+                keep,
             });
         }
         let warp = glide.warp();
@@ -4035,6 +4081,79 @@ impl DocCx<'_> {
         }
     }
 
+    /// The cue of run `run` was edited to play at another rate, or its pitch to be kept or not
+    /// ([`Action::SetSpeed`]): picture and sound take it up together, as a rate fade over at once
+    /// ([`Self::glide_picture`]). One that comes while a change of the rate before it waits for
+    /// its sound is taken up after that one, the newest only, so a number dragged is heard to
+    /// move and never keeps putting its own change off.
+    fn edit_picture_speed(&mut self, run: RunId, edit: SpeedEdit, fx: &mut Effects) {
+        let Some(id) = self.eng.pictures.find(self.doc.id, run) else {
+            return;
+        };
+        let Some(l) = self.eng.pictures.live.get_mut(&id) else {
+            return;
+        };
+        // It starts as its cue is when its file is open; a rate Fade asked before gives way.
+        if let Some(w) = l.wait.as_mut() {
+            if edit.rate.is_some() {
+                w.glide = None;
+            }
+            return;
+        }
+        let rate = edit.rate.or(l.speed_edit.and_then(|e| e.rate));
+        l.speed_edit = Some(SpeedEdit { rate, ..edit });
+        if !(l.hand_over.as_ref()).is_some_and(|h| h.ask.is_some()) {
+            let now = self.now();
+            self.take_speed_edit(id, now, true, fx);
+        }
+    }
+
+    /// Picture `id` takes up the edit of its rate that waits, if one does and its time has come;
+    /// whether it did. `fresh`: as for [`Self::glide_picture`].
+    fn take_speed_edit(&mut self, id: u64, now: SampleTime, fresh: bool, fx: &mut Effects) -> bool {
+        let Some(l) = self.eng.pictures.live.get_mut(&id) else {
+            return false;
+        };
+        let Some(edit) = l.speed_edit.take_if(|e| e.after <= now) else {
+            return false;
+        };
+        let run = l.run;
+        let Some(plan) = l.plan.as_mut() else {
+            return false;
+        };
+        let fading = (l.fading.as_ref()).and_then(|w| {
+            let left = w.start.saturating_add(w.frames).saturating_sub(now);
+            (left > 0).then(|| (w.rate(now), w.to, left, w.curve.clone()))
+        });
+        let ends_at = (plan.warp.as_ref()).map_or(plan.speed.rate(), |w| w.ends_at());
+        let ask = |to, frames, curve| RateAsk {
+            at: now,
+            to,
+            frames,
+            curve,
+            keep: Some(edit.keep),
+        };
+        let (from, ask) = match (edit.rate, fading) {
+            (Some(to), _) => (None, ask(to, 0, RampCurve::LINEAR)),
+            // A Fade cue has the rate: only the pitch is another.
+            (None, Some((from, to, left, curve))) => (Some(from), ask(to, left, curve)),
+            (None, None) => (None, ask(ends_at, 0, RampCurve::LINEAR)),
+        };
+        // Put back before it was taken up, or a switch with nothing to hear at the rate recorded.
+        let as_played = plan.speed.preserve_pitch() == edit.keep;
+        if from.is_none() && ask.to == ends_at && l.fading.as_ref().is_none_or(|w| w.to == ask.to) {
+            if as_played {
+                return false;
+            }
+            if plan.warp.is_none() && plan.speed.is_one() {
+                plan.speed = Speed::new(1.0, edit.keep);
+                return false;
+            }
+        }
+        self.glide_from(run, ask, from, fresh, fx);
+        true
+    }
+
     /// Paused run `run` takes a rate fade that goes on while it is held up where it is on sample
     /// `at`, to glide from the rate the fade has then over the time it has left; `close`: not if
     /// it is as close as that to it already.
@@ -4055,6 +4174,7 @@ impl DocCx<'_> {
             to: w.to,
             frames,
             curve: w.curve.clone(),
+            keep: Some(w.keep),
         };
         self.glide_from(run, ask, Some(from), false, fx);
     }
@@ -4137,6 +4257,7 @@ impl DocCx<'_> {
         let Some(l) = self.eng.pictures.live.get_mut(&id) else {
             return;
         };
+        let retry = seconds_to_samples(4.0 * SEEK_PRIME_WAIT, self.eng.rate);
         let swap = match news {
             HandOver::Swapped(at) | HandOver::Late(at) | HandOver::Dropped(at) => at,
         };
@@ -4145,7 +4266,17 @@ impl DocCx<'_> {
         };
         match news {
             HandOver::Late(_) => h.late = true,
-            HandOver::Dropped(_) => l.hand_over = None,
+            HandOver::Dropped(at) => {
+                // An edit of the cue's rate is tried again, unless a newer one waits.
+                let edit = (h.ask.as_ref()).and_then(|ask| {
+                    let keep = ask.keep.filter(|_| ask.frames == 0)?;
+                    let after = at.saturating_add(retry);
+                    let rate = Some(ask.to);
+                    Some(SpeedEdit { rate, keep, after })
+                });
+                l.hand_over = None;
+                l.speed_edit = l.speed_edit.or(edit);
+            }
             HandOver::Swapped(at) => {
                 if let Some(h) = l.hand_over.take() {
                     self.take_hand_over(id, at, *h, feedback);
