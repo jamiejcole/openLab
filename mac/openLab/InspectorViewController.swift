@@ -17,7 +17,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     let store: WorkspaceStore
     let emptyLabel = NSTextField(labelWithString: loc("inspector.empty"))
-    let tabView = NSTabView()
+    let tabView = InspectorPagesView()
     /// The tab titles, drawn flat at the left above the tab view (which draws none).
     let tabBar = InspectorTabBar()
     /// At the right of the tab bar: pops the inspector out into a window of its own, or back in.

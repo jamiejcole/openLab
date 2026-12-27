@@ -154,7 +154,7 @@ final class InspectorTabMemoryTests: XCTestCase {
 
     /// The arrow keys through cues of every kind in the workspace window, on the real engine: each cue
     /// shows its own tabs in order, on the tab its type last had (the first when none), the bar agrees,
-    /// and only that tab's view is in the window, also after the tab list changed under the shown tab.
+    /// and only that tab's view is on show, also after the tab list changed under the shown tab.
     func testTheArrowKeysThroughEveryKindShowEachCuesTabsOnItsTypesChoice() async throws {
         let opened = try await openDemoWithVideo()
         rig = opened
@@ -203,8 +203,9 @@ final class InspectorTabMemoryTests: XCTestCase {
             XCTAssertEqual(inspector.tabView.selectedTabViewItem?.identifier as? String, tab, line: line)
             XCTAssertEqual(inspector.tabBar.buttons.filter(\.isChosen).map(\.tabID), [tab], line: line)
             XCTAssertEqual(
-                inspector.tabItems.filter { $0.value.view?.window != nil }.map(\.key), [tab],
-                "only the shown tab's view is in the window", line: line)
+                inspector.tabItems.filter { $0.value.view?.window != nil && $0.value.view?.isHidden == false }.map(
+                    \.key),
+                [tab], "only the shown tab's view is on show", line: line)
         }
         try check(Self.audio1, shows: "basics")
         try click("levels")
@@ -236,6 +237,96 @@ final class InspectorTabMemoryTests: XCTestCase {
         try check(Self.fade, shows: "curve")
         try up()
         try check(Self.audio1, shows: "levels")
+        // Back and forth between two kinds: each page waits hidden in the window and is not put in it again.
+        for _ in 0..<3 {
+            try down()
+            try up()
+        }
+        XCTAssertEqual(entries.take(), 0, "no page entered the window")
+        try check(Self.audio1, shows: "levels")
+    }
+
+    // MARK: A page left and shown again
+
+    /// What of `vc`'s page is on show: every view's kind, place, text and state, then the way Tab goes round.
+    private func onShow(_ vc: InspectorViewController) throws -> [String] {
+        let window = try XCTUnwrap(vc.view.window)
+        window.layoutIfNeeded()
+        let page = try XCTUnwrap(vc.tabView.selectedTabViewItem?.view)
+        var lines: [String] = []
+        func visit(_ view: NSView, _ depth: Int) {
+            guard !view.isHidden else { return }
+            var line = "\(depth) \(type(of: view)) \(view.accessibilityIdentifier())"
+            // What draws is compared where it stands on the page; a stack view's own edges are not seen.
+            if !(view is NSStackView) { line += " \(view.convert(view.bounds, to: page).integral)" }
+            if let control = view as? NSControl { line += " on=\(control.isEnabled)" }
+            if let field = view as? NSTextField {
+                line += " '\(field.stringValue)' hint='\(field.placeholderString ?? "")' \(field.textColor!)"
+            }
+            if let button = view as? NSButton { line += " state=\(button.state.rawValue) \(button.title)" }
+            if let popup = view as? NSPopUpButton { line += " \(popup.itemTitles) \(popup.indexOfSelectedItem)" }
+            if let text = view as? NSTextView { line += " '\(text.string)'" }
+            if let clip = view as? NSClipView { line += " at \(clip.bounds.origin)" }
+            line += " tip='\(view.toolTip ?? "")' label='\(view.accessibilityLabel() ?? "")'"
+            lines.append(line)
+            for sub in view.subviews { visit(sub, depth + 1) }
+        }
+        visit(page, 0)
+        var seen: Set<ObjectIdentifier> = []
+        var next = vc.tabView.nextValidKeyView
+        while let view = next, seen.insert(ObjectIdentifier(view)).inserted {
+            lines.append("tab \(type(of: view)) \(view.accessibilityIdentifier())")
+            next = view.nextValidKeyView
+        }
+        return lines
+    }
+
+    /// A walk through every tab of every kind, forwards and back, with several cues, none and a window made smaller
+    /// and larger on the way: a page that waited hidden shows what the same page taken out of the window and put
+    /// back shows, and Tab goes round it the same way, never into a hidden page.
+    func testAPageThatWaitedHiddenIsAsOneTakenOutAndPutBack() throws {
+        let plain = InspectorViewController(store: store)
+        let other = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 300), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        other.contentView = plain.view
+        plain.tabView.kept = 0
+        var checked = 0
+        var waited = 0
+        func compare(_ what: String) throws {
+            let (now, before) = (try onShow(vc), try onShow(plain))
+            let differences = zip(now, before).filter { $0 != $1 }.prefix(4)
+            XCTAssertTrue(
+                now == before, "\(what): \(now.count) and \(before.count) lines, \(Array(differences))")
+            checked += 1
+            waited = max(waited, vc.tabView.hiddenPages.count)
+            XCTAssertTrue(plain.tabView.hiddenPages.isEmpty)
+        }
+        func walk(_ ids: [ModelID]) throws {
+            for id in ids {
+                for inspector in [vc!, plain] { inspector.setSelection([id]) }
+                try compare("\(id) as selected")
+                for tab in tabs {
+                    for inspector in [vc!, plain] {
+                        try XCTUnwrap(inspector.tabBar.buttons.first { $0.tabID == tab }, tab).performClick(nil)
+                    }
+                    try compare("\(id) \(tab)")
+                }
+            }
+        }
+        let ids = [Self.audio1, Self.fade, TestSnapshots.group, Self.video1, Self.still, Self.audio2]
+        try walk(ids)
+        for inspector in [vc!, plain] { inspector.setSelection(ids) }
+        try compare("several cues")
+        for window in [window!, other] { window.setContentSize(NSSize(width: 800, height: 260)) }
+        for inspector in [vc!, plain] { inspector.setSelection([]) }
+        try walk([Self.fade, Self.audio2])
+        for window in [window!, other] { window.setContentSize(NSSize(width: 900, height: 300)) }
+        try walk(ids.reversed())
+        XCTAssertEqual(waited, 2, "pages did wait hidden")
+        XCTAssertGreaterThan(checked, 60)
     }
 
     // MARK: The Geometry thumbnail's read

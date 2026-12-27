@@ -442,11 +442,12 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         s.arrow = log.rows.first { $0.t >= after && $0.t < before && $0.cue == s.target && $0.playhead }?.t
         let standby = log.standbyText[s.target]
         s.masthead = log.standby.first { $0.t >= after && $0.t < before && $0.text == standby }?.t
-        let name = log.nameText[s.target]
-        s.inspector = log.names.first { $0.t >= after && $0.t < before && $0.text == name }?.t
+        let named = log.nameText[s.target]
+        s.inspector = log.names.first { $0.t >= after && $0.t < before && $0.text == named }?.t
         s.engine = log.heads.first { $0.t >= after && $0.t < before && $0.cue == s.target }?.t
         // A tab other than Basics does not show the name.
-        if wc.inspector.nameField.window == nil { s.inspector = s.highlight }
+        let name = wc.inspector.nameField
+        if name.window == nil || name.isHiddenOrHasHiddenAncestor { s.inspector = s.highlight }
         let parts = [s.highlight, s.arrow, s.masthead, s.inspector, s.engine]
         if parts.allSatisfy({ $0 != nil }) {
             let end = parts.compactMap { $0 }.max() ?? after
