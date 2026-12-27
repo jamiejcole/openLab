@@ -259,9 +259,15 @@ final class FooterWarningsTests: XCTestCase {
                 let with = try atMinimum(wc)
                 XCTAssertEqual(with, without, "the alarm widens the window (\(appearance.rawValue), show \(mode))")
                 let footer = wc.footer
-                XCTAssertEqual(
-                    footer.alarmButton.title,
-                    loc("footer.alarm") + " " + String(format: loc("footer.alarm.outputLost"), name))
+                let whole = loc("footer.alarm") + " " + String(format: loc("footer.alarm.outputLost"), name)
+                XCTAssertEqual(footer.alarmButton.accessibilityLabel(), whole)
+                XCTAssertTrue(footer.alarmButton.toolTip?.contains(whole) == true)
+                // Only the name is cut, and the button is as wide as what it then says.
+                let words = loc("footer.alarm") + " " + String(format: loc("footer.alarm.outputLost"), "Front of")
+                XCTAssertTrue(footer.alarmButton.title.hasPrefix(words), footer.alarmButton.title)
+                XCTAssertTrue(footer.alarmButton.title.hasSuffix("(USB)"), footer.alarmButton.title)
+                XCTAssertGreaterThanOrEqual(
+                    footer.alarmButton.frame.width, footer.alarmButton.intrinsicContentSize.width - 0.5)
                 let controls =
                     ([
                         footer.alarmButton, footer.modeSwitch, footer.countLabel, footer.warningsButton,
@@ -283,6 +289,73 @@ final class FooterWarningsTests: XCTestCase {
     }
 
     // MARK: The device alarm
+
+    /// The device lost with everything else the footer can say on, at the least window size, in Edit and Show
+    /// Mode: the alarm stands whole, the mark for input off beside it, and the cut override words still say all.
+    func testALostDevicesAlarmIsWholeInTheLeastFooterWithEveryOverrideOn() async throws {
+        let engine = try await TestEngine.start()
+        let rig = try await Rig.open("Demo", on: engine)
+        let wc = WorkspaceWindowController(store: rig.store)
+        let footer = wc.footer
+        var midi = MidiOverrides()
+        midi.voiceInputDisabled = true
+        midi.voiceOutputDisabled = true
+        for request in [
+            Request.setOutputOverrides(networkDisabled: true, timecodeDisabled: true, midi: midi),
+            .setTimecodeInputOverride(disabled: true),
+            .setNetworkInputOverrides(externalDisabled: true, localDisabled: true), .loseDevice(),
+        ] {
+            guard case .success = await engine.request(request) else { return XCTFail("\(request)") }
+        }
+        let alarm = loc("footer.alarm") + " " + loc("footer.alarm.deviceLost")
+        await assertEventually("the footer says so") {
+            try? await rig.advance(1)
+            return !footer.alarmButton.isHidden && rig.store.status?.timecodeInputDisabled == true
+        }
+        let others = [loc("footer.override"), loc("footer.overrideInput"), loc("footer.overrideTimecodeInput")]
+        let every = loc("inputOff.long.both") + "\n" + others.joined(separator: " · ")
+        for audition in [nil, "Always audition · audio: show outputs"] {
+            for mode in [false, true] {
+                await wc.requestShowMode(mode)
+                await assertEventually { wc.isShowMode == mode }
+                footer.showAudition(audition)
+                footer.showGoList("Another list")
+                footer.showNotice("A notice that has something to say", error: false)
+                let size = try atMinimum(wc)
+                let context = "show \(mode), audition \(audition != nil)"
+                XCTAssertEqual(size, wc.window?.minSize, "\(context): the footer never widens the window")
+                XCTAssertEqual(footer.alarmButton.title, alarm)
+                func drawn(_ view: NSView) -> NSRect { footer.convert(view.bounds, from: view) }
+                for view in [footer.alarmButton, footer.inputOffMark] {
+                    XCTAssertFalse(view.isHiddenOrHasHiddenAncestor, context)
+                    XCTAssertGreaterThanOrEqual(
+                        drawn(view).width, view.intrinsicContentSize.width - 0.5, "\(context): \(view) is cut")
+                    XCTAssertTrue(footer.bounds.contains(drawn(view)), context)
+                }
+                let words = footer.overrideLabel
+                XCTAssertFalse(words.isHidden, context)
+                XCTAssertGreaterThanOrEqual(drawn(words).width, 24, context)
+                XCTAssertLessThan(drawn(words).width, words.intrinsicContentSize.width, "\(context): no room for all")
+                XCTAssertTrue(footer.countLabel.isHidden && footer.noticeLabel.isHidden, context)
+                let shown = [footer.modeSwitch, footer.alarmButton, footer.inputOffMark, words, footer.warningsButton]
+                for (a, b) in zip(shown, shown.dropFirst()) {
+                    XCTAssertLessThanOrEqual(drawn(a).maxX, drawn(b).minX + 0.5, "\(context): \(a) over \(b)")
+                }
+                XCTAssertEqual(words.toolTip, every)
+                XCTAssertEqual(footer.inputOffMark.toolTip, every)
+                XCTAssertEqual(footer.inputOffMark.accessibilityLabel(), every)
+                XCTAssertTrue(others.allSatisfy(words.stringValue.contains), "spoken whole: \(words.stringValue)")
+            }
+        }
+        // The device back: the footer is as it was.
+        footer.showAudition(nil)
+        guard case .success = await engine.request(.restoreDevice()) else { return XCTFail("plug back in") }
+        await assertEventually("the alarm clears") {
+            try? await rig.advance(2)
+            return footer.alarmButton.isHidden
+        }
+        XCTAssertFalse(footer.countLabel.isHidden || footer.noticeLabel.isHidden)
+    }
 
     private func alarmStatus() throws -> SystemStatus {
         guard case .status(let s) = try ServerMessage.decode(try Fixtures.text("server", "status_device_lost"))

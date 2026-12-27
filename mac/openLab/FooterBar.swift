@@ -82,10 +82,9 @@ final class FooterBar: NSView {
         alarmButton.isBordered = false
         alarmButton.imagePosition = .imageLeading
         alarmButton.refusesFirstResponder = true
-        // A long device name is cut in the middle: the alarm gives way to the other controls, never
-        // pushes them out of the footer.
+        // `fitCentre` makes it fit: this only keeps it from widening the window.
         alarmButton.lineBreakMode = .byTruncatingMiddle
-        alarmButton.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        alarmButton.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(480), for: .horizontal)
         alarmButton.setAX(AX.deviceAlarm)
         alarmButton.toolTip = loc("footer.alarm.tooltip")
         alarmButton.target = self
@@ -105,14 +104,11 @@ final class FooterBar: NSView {
         inputOffMark.setContentCompressionResistancePriority(.required, for: .horizontal)
         inputOffMark.setContentHuggingPriority(.required, for: .horizontal)
         inputOffMark.isHidden = true
-        overrideLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
         auditionLabel.setAX(AX.footerAudition)
         auditionLabel.textColor = MarkColour.audition
         auditionLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         auditionLabel.lineBreakMode = .byTruncatingTail
         auditionLabel.isHidden = true
-        // Whole before the alarm's device name, the override's words and a notice are; never wider than the room.
-        auditionLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(3), for: .horizontal)
         rightsLabel.setAX("footer-rights")
         rightsLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         rightsLabel.lineBreakMode = .byTruncatingTail
@@ -122,11 +118,9 @@ final class FooterBar: NSView {
         goListLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         goListLabel.lineBreakMode = .byTruncatingTail
         goListLabel.isHidden = true
-        goListLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
         noticeLabel.setAX(AX.footerNotice)
         noticeLabel.textColor = .secondaryLabelColor
         noticeLabel.lineBreakMode = .byTruncatingTail
-        noticeLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
         for spec in Self.specs {
             let name = loc(spec.key)
@@ -151,22 +145,133 @@ final class FooterBar: NSView {
 
         // QLab's footer: the mode switch and the one GO area toggle on the left; the count in the middle;
         // the warnings mark with the inspector, sidebar and settings buttons on the right.
-        let left = NSStackView(views: [modeSwitch] + [.toolbox, .masthead].compactMap { toggles[$0] })
-        let right = NSStackView(
-            views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
-        let centre = NSStackView(views: [
+        for v in [modeSwitch] + [.toolbox, .masthead].compactMap({ toggles[$0] }) { left.addArrangedSubview(v) }
+        for v in [warningsButton] + [.inspector, .sidebar].compactMap({ toggles[$0] }) + [settingsButton] {
+            right.addArrangedSubview(v)
+        }
+        for v in [
             countLabel, auditionLabel, rightsLabel, alarmButton, inputOffMark, overrideLabel, goListLabel, noticeLabel,
-        ])
-        let bar = NSStackView(views: [left, centre, right])
+        ] { centre.addArrangedSubview(v) }
+        for v in [left, centre, right] { bar.addArrangedSubview(v) }
         bar.distribution = .equalCentering
         bar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bar)
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.end),
+            bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.end),
             bar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             bar.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
+        fitCentre()
+    }
+
+    /// Keeps a piece of the override words beside an alarm.
+    private lazy var overrideLeast: NSLayoutConstraint = {
+        let least = overrideLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+        least.priority = NSLayoutConstraint.Priority(479)
+        return least
+    }()
+    private let left = NSStackView()
+    private let centre = NSStackView()
+    private let right = NSStackView()
+    private let bar = NSStackView()
+    /// The room at each end of the bar.
+    private static let end: CGFloat = 12
+    /// Fewer points of words than these say nothing: they are left out.
+    private static let leastWords: CGFloat = 24
+    /// The most characters of a lost device's name the alarm shows where the centre does not fit whole.
+    private static let alarmNameLength = 24
+
+    override func layout() {
+        fitCentre()
+        super.layout()
+    }
+
+    /// What gives way to a device alarm, the first first. The mark for input off never does.
+    private var givesWay: [NSTextField] {
+        [countLabel, noticeLabel, goListLabel, auditionLabel, rightsLabel, overrideLabel]
+    }
+
+    /// While a device alarm is on, it is whole whatever else there is to say: the rest gives way to it, and only
+    /// then is the lost device's own name cut. The count goes whole, since a cut one says a wrong number; the
+    /// override words always keep a piece, which says there are some. With no alarm the parts share the room by
+    /// how hard each resists being cut.
+    private func fitCentre() {
+        func wanted(_ label: NSTextField) -> Bool {
+            if label === countLabel { return auditionLabel.stringValue.isEmpty }
+            return !label.stringValue.isEmpty
+        }
+        guard let alarm else {
+            for label in givesWay {
+                // An empty notice keeps its place: nothing moves as one comes.
+                Self.set(label, hidden: label !== noticeLabel && !wanted(label))
+            }
+            Self.set(countLabel, resistance: 750)
+            Self.set(rightsLabel, resistance: 750)
+            Self.set(auditionLabel, resistance: 3)
+            Self.set(overrideLabel, resistance: 2)
+            Self.set(goListLabel, resistance: 2)
+            Self.set(noticeLabel, resistance: 1)
+            overrideLeast.isActive = false
+            return
+        }
+        // Above the pull to the bar's middle, so that they use the room there is; below what widens a window.
+        for (at, label) in givesWay.enumerated() { Self.set(label, resistance: Float(400 + at)) }
+        let shown = givesWay.filter(wanted)
+        var title = alarm.text(.max)
+        // Before the first layout there is no width to fit.
+        guard bounds.width > 0 else {
+            alarmButton.title = title
+            for label in givesWay { Self.set(label, hidden: !shown.contains(label)) }
+            return
+        }
+        let room = bounds.width - 2 * Self.end - Self.width(of: left) - Self.width(of: right) - 2 * bar.spacing
+        var widths = shown.map { $0.intrinsicContentSize.width.rounded(.up) }
+        let mark = inputOffMark.isHidden ? 0 : inputOffMark.intrinsicContentSize.width.rounded(.up)
+        // Measured beside the title it has: setting one to measure it would ask for another layout each time.
+        func words(_ title: String) -> CGFloat {
+            (title as NSString).size(withAttributes: [.font: alarmButton.font as Any]).width
+        }
+        let icon = alarmButton.intrinsicContentSize.width - words(alarmButton.title)
+        func over() -> CGFloat {
+            let all = widths + [(icon + words(title)).rounded(.up) + 1, mark]
+            return all.filter { $0 > 0 }.reduce(-centre.spacing) { $0 + $1 + centre.spacing } - room
+        }
+        if over() > 0 { title = alarm.text(Self.alarmNameLength) }
+        for (at, label) in shown.enumerated() where over() > 0 {
+            let left = widths[at] - over()
+            if label === overrideLabel {
+                widths[at] = min(widths[at], max(left, Self.leastWords))
+            } else {
+                widths[at] = label === countLabel || left < Self.leastWords ? 0 : left
+            }
+        }
+        for most in (3..<Self.alarmNameLength).reversed() where over() > 0 { title = alarm.text(most) }
+        if alarmButton.title != title { alarmButton.title = title }
+        for label in givesWay {
+            let at = shown.firstIndex(of: label)
+            Self.set(label, hidden: at.map { widths[$0] == 0 } ?? true)
+        }
+        let least = min(Self.leastWords, overrideLabel.intrinsicContentSize.width)
+        if overrideLeast.constant != least { overrideLeast.constant = least }
+        overrideLeast.isActive = !overrideLabel.isHidden
+    }
+
+    /// Set only where they change: `layout` asks each time, and a change lays out again.
+    private static func set(_ view: NSView, hidden: Bool) {
+        if view.isHidden != hidden { view.isHidden = hidden }
+    }
+
+    private static func set(_ view: NSView, resistance: Float) {
+        let priority = NSLayoutConstraint.Priority(resistance)
+        guard view.contentCompressionResistancePriority(for: .horizontal) != priority else { return }
+        view.setContentCompressionResistancePriority(priority, for: .horizontal)
+    }
+
+    /// How wide a group of controls is.
+    private static func width(of group: NSStackView) -> CGFloat {
+        let shown = group.arrangedSubviews.filter { !$0.isHidden }
+        return shown.reduce(-group.spacing) { $0 + $1.intrinsicContentSize.width.rounded(.up) + group.spacing }
     }
 
     /// The footer of a window on another computer's show: `rights` in words, and the mode switch off,
@@ -174,7 +279,7 @@ final class FooterBar: NSView {
     func showRemote(_ rights: String) {
         rightsLabel.stringValue = rights
         rightsLabel.toolTip = rights
-        rightsLabel.isHidden = false
+        fitCentre()
         modeSwitch.isEnabled = false
         modeSwitch.toolTip = loc("collab.refused.host_only")
     }
@@ -194,14 +299,14 @@ final class FooterBar: NSView {
 
     func showCount(cues: Int, lists: Int, carts: Int = 0) {
         countLabel.stringValue = Self.countText(cues: cues, lists: lists, carts: carts)
+        fitCentre()
     }
 
     /// Always audition's words, `nil` while it is off.
     func showAudition(_ text: String?) {
         auditionLabel.stringValue = text ?? ""
         auditionLabel.toolTip = text.map { $0 + "\n" + loc("footer.audition.tooltip") }
-        auditionLabel.isHidden = text == nil
-        countLabel.isHidden = text != nil
+        fitCentre()
     }
 
     /// The most of a patch's name the words show, alone and beside the kinds that go out in the show: at the
@@ -244,7 +349,7 @@ final class FooterBar: NSView {
     func showGoList(_ name: String?) {
         goListLabel.stringValue = name.map { String(format: loc("go.elsewhere"), $0) } ?? ""
         goListLabel.toolTip = name
-        goListLabel.isHidden = name == nil
+        fitCentre()
     }
 
     /// Shows the warnings button with `count` (a broken cue or a warning each count once), or hides it at 0.
@@ -258,6 +363,7 @@ final class FooterBar: NSView {
         warningsButton.contentTintColor = MarkColour.caution
         warningsButton.font = .systemFont(ofSize: 12, weight: .semibold)
         warningsButton.setAccessibilityLabel(text)
+        fitCentre()
     }
 
     @objc private func warningsClicked() { onWarnings?() }
@@ -267,6 +373,7 @@ final class FooterBar: NSView {
         noticeLabel.stringValue = text
         noticeLabel.toolTip = tooltip
         noticeLabel.textColor = error ? .systemRed : .secondaryLabelColor
+        fitCentre()
         // An old notice must not stay up for the whole show. Each notice has its own generation, so
         // an earlier timer never clears a later notice, even one with the same text.
         noticeGeneration += 1
@@ -281,6 +388,7 @@ final class FooterBar: NSView {
         noticeLabel.stringValue = ""
         noticeLabel.toolTip = nil
         noticeLabel.textColor = .secondaryLabelColor
+        fitCentre()
     }
 
     /// Said on entering Show Mode; it goes as soon as it is no longer so.
@@ -301,23 +409,35 @@ final class FooterBar: NSView {
     /// The alarm text for the engine's `status`: the audio device, or an output device patches use, that
     /// was lost or failed; nil while all is well (or with no status: an engine that is away has its own
     /// alarm). The primary device comes first.
-    static func alarmText(_ status: SystemStatus?) -> String? {
-        guard let s = status else { return nil }
-        var named: String?
-        switch s.device.state {
-        case .lost: named = loc("footer.alarm.deviceLost")
-        case .failed: named = loc("footer.alarm.deviceFailed")
-        default: break
-        }
-        if named == nil {
-            // A secondary device the engine lost or gave up on stops the cues patched to it: name it.
-            for o in s.outputs where !o.primary {
-                if o.state == .lost { named = String(format: loc("footer.alarm.outputLost"), o.name) }
-                if o.state == .failed { named = String(format: loc("footer.alarm.outputFailed"), o.name) }
-                if named != nil { break }
+    static func alarmText(_ status: SystemStatus?) -> String? { DeviceAlarm(status)?.text(.max) }
+
+    /// The device alarm that is on.
+    private var alarm: DeviceAlarm?
+
+    @MainActor
+    private struct DeviceAlarm {
+        /// The words, with a place for the name of an output device.
+        let words: String
+        let name: String?
+
+        init?(_ status: SystemStatus?) {
+            switch status?.device.state {
+            case .lost: (words, name) = (loc("footer.alarm.deviceLost"), nil)
+            case .failed: (words, name) = (loc("footer.alarm.deviceFailed"), nil)
+            default:
+                // A secondary device the engine lost or gave up on stops the cues patched to it: name it.
+                let out = status?.outputs.first { !$0.primary && ($0.state == .lost || $0.state == .failed) }
+                guard let out else { return nil }
+                words = loc(out.state == .lost ? "footer.alarm.outputLost" : "footer.alarm.outputFailed")
+                name = out.name
             }
         }
-        return named.map { loc("footer.alarm") + " " + $0 }
+
+        /// The alarm with at most `most` characters of the name, cut in its middle.
+        func text(_ most: Int) -> String {
+            let named = name.map { String(format: words, WorkspaceSettingsModel.middleCut($0, limit: most)) }
+            return loc("footer.alarm") + " " + (named ?? words)
+        }
     }
 
     /// Shows or clears the device alarm. Without a connection the last status is stale: nothing is
@@ -330,34 +450,37 @@ final class FooterBar: NSView {
         let timecodeInput = status?.timecodeInputDisabled == true
         let input = status.map { NetworkInputOverrides($0) } ?? NetworkInputOverrides()
         let inputOff = connected ? input.sentence : nil
+        let others = [
+            output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil,
+            timecodeInput ? loc("footer.overrideTimecodeInput") : nil,
+        ].compactMap { $0 }
+        // In full, however short the words are cut: the mark says it too, which may stand alone.
+        let every = [inputOff, others.isEmpty ? nil : others.joined(separator: " · ")].compactMap { $0 }
+            .joined(separator: "\n")
         inputOffMark.isHidden = inputOff == nil
-        if let inputOff {
-            inputOffMark.image = Icon.outputOverridden.image(inputOff, compact: true)
-            inputOffMark.setAccessibilityLabel(inputOff)
+        if inputOff != nil {
+            inputOffMark.image = Icon.outputOverridden.image(every, compact: true)
+            inputOffMark.setAccessibilityLabel(every)
         }
-        inputOffMark.toolTip = inputOff
+        inputOffMark.toolTip = inputOff == nil ? nil : every
         if let said = inputOffNotice, said != inputOff {
             if noticeLabel.stringValue == said { clearNotice() }
             inputOffNotice = nil
         }
-        overrideLabel.toolTip = inputOff
-        overrideLabel.isHidden = !(connected && (output || midi.anyInputDisabled || timecodeInput || inputOff != nil))
         // The remotes' first: a narrow window cuts the end.
-        let words: [String?] =
-            input.phrases + [
-                output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil,
-                timecodeInput ? loc("footer.overrideTimecodeInput") : nil,
-            ]
-        overrideLabel.stringValue = words.compactMap { $0 }.joined(separator: " · ")
-        let text = connected ? Self.alarmText(status) : nil
-        alarmButton.isHidden = text == nil
-        guard let text else { return }
-        alarmButton.title = text
-        alarmButton.toolTip = text + "\n" + loc("footer.alarm.tooltip")
-        alarmButton.image = Icon.statusAlarm.image(text, compact: true)
-        alarmButton.contentTintColor = .systemRed
-        alarmButton.font = .systemFont(ofSize: 12, weight: .semibold)
-        alarmButton.setAccessibilityLabel(text)
+        let words = connected ? input.phrases + others : []
+        overrideLabel.stringValue = words.joined(separator: " · ")
+        overrideLabel.toolTip = words.isEmpty ? nil : every
+        alarm = connected ? DeviceAlarm(status) : nil
+        alarmButton.isHidden = alarm == nil
+        if let text = alarm?.text(.max) {
+            alarmButton.toolTip = text + "\n" + loc("footer.alarm.tooltip")
+            alarmButton.image = Icon.statusAlarm.image(text, compact: true)
+            alarmButton.contentTintColor = .systemRed
+            alarmButton.font = .systemFont(ofSize: 12, weight: .semibold)
+            alarmButton.setAccessibilityLabel(text)
+        }
+        fitCentre()
     }
 
     /// Reflects the window's mode in the switch and the indicator (also when set from the menu).
