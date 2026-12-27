@@ -558,13 +558,15 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
             // The tables take the pane's height.
-            if id == "files" || id == "osc" || id == "network" || id.hasPrefix("audio") || id == "cueTemplates" || id.hasPrefix("video")
+            if id == "files" || id == "osc" || id == "network" || id.hasPrefix("audio") || id == "cueTemplates"
+                || id.hasPrefix("video")
                 || id == "midi" || id == "collaboration"
             {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
-            if id == "files" || id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network" || id == "cueTemplates"
+            if id == "files" || id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network"
+                || id == "cueTemplates"
                 || id.hasPrefix("video") || id.hasPrefix("midi") || id == "collaboration" || id == "audition"
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true

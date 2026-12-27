@@ -429,7 +429,8 @@ final class SettingsGeneralTests: XCTestCase {
                 for view in controls(shown) where !view.isHiddenOrHasHiddenAncestor && view.frame.height > 0 {
                     let r = content.convert(view.bounds, from: view)
                     XCTAssertTrue(content.bounds.contains(r), "\(view) on \(tab) at \(size): \(r) in \(content.bounds)")
-                    XCTAssertFalse(r.intersects(line), "\(view) on \(tab) at \(size) runs into the refusal line \(line)")
+                    XCTAssertFalse(
+                        r.intersects(line), "\(view) on \(tab) at \(size) runs into the refusal line \(line)")
                     seen += 1
                 }
                 XCTAssertGreaterThanOrEqual(seen, least, "the \(tab) page's controls were looked at")
