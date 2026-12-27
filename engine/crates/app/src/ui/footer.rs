@@ -279,7 +279,7 @@ struct Part {
 }
 
 /// The widths the parts are drawn at in `room`. A device alarm is whole whatever else there is to
-/// say: the rest gives way to it, and only then is the lost device's own name cut.
+/// say: a long device name is cut to `ALARM_NAME` characters, then the rest gives way, then the name is cut further.
 fn fitted(ui: &Ui, parts: &mut [Part], status: Option<&SystemStatus>, room: f32) -> Vec<f32> {
     let mut widths: Vec<f32> = parts.iter().map(|p| p.width(ui)).collect();
     let Some(alarm) = parts.iter().position(|p| p.kind == Kind::Alarm) else {
