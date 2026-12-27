@@ -14508,6 +14508,151 @@ fn go_on_another_list_is_said_and_fired_while_the_shown_list_stays() {
     s.until("GO is back with the operator", |s| playing(s, cue_id(1)));
 }
 
+/// The footer's alarm at the least window size, drawn whole: its icon and its words.
+fn whole_alarm(s: &mut Screen, alarm: &str, context: &str) -> Rect {
+    s.h.set_size(openlab_app::ui::window::MIN_SIZE);
+    s.frame();
+    s.frame();
+    let words = s.drawn().into_iter().find(|(t, _)| t == alarm);
+    let (_, words) = words.unwrap_or_else(|| panic!("{context}: {:?}", s.drawn_words()));
+    let part = s.at(alarm);
+    assert!(part.expand(0.5).contains_rect(words), "{context}: {part}");
+    assert!(s.h.ctx.content_rect().contains_rect(part), "{context}");
+    assert!(picture_in(s, part), "{context}: the alarm's icon");
+    part
+}
+
+fn picture_in(s: &Screen, at: Rect) -> bool {
+    let drawn = s.drawn();
+    let mut pictures = drawn.iter().filter(|(t, _)| t.is_empty());
+    pictures.any(|(_, r)| at.expand(1.0).contains_rect(*r))
+}
+
+/// The device lost with everything else the footer can say on: its alarm is drawn whole at the
+/// least window size, in Edit and Show Mode, with the mark for input that is off beside it.
+#[test]
+fn a_lost_devices_alarm_is_whole_in_the_least_footer_with_every_override_on() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let at = openlab_core::Position {
+        list: s.window().list,
+        parent: None,
+        index: 0,
+    };
+    let target = Some(cue_id(102));
+    s.edit(Command::AddCue {
+        at,
+        cue: common::cue(50, CueKind::GoTo { target }),
+        auto_number: false,
+    });
+    select_row(&mut s, cue_id(50));
+    s.key(NONE, Key::Space);
+    s.until("GO is on the other list", |s| {
+        s.store().go_list.now() == Some(other)
+    });
+    // The GO area put away: the footer names GO's list too.
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleMasthead,
+    ));
+    s.settle();
+    assert!(s.shows(&strings::go_elsewhere("Other")));
+    for request in [
+        Request::SetOutputOverrides {
+            network_disabled: true,
+            timecode_disabled: true,
+            midi: openlab_core::MidiOverrides {
+                voice_input_disabled: true,
+                voice_output_disabled: true,
+                ..Default::default()
+            },
+        },
+        Request::SetTimecodeInputOverride { disabled: true },
+        Request::LoseDevice { device: None },
+    ] {
+        s.request(request).unwrap();
+    }
+    let alarm = format!("{} {}", strings::FOOTER_ALARM, strings::FOOTER_DEVICE_LOST);
+    s.until("the engine says so", |s| {
+        s.advance(0.3);
+        let status = s.store().status.as_ref();
+        s.shows(&alarm) && status.is_some_and(|s| s.timecode_input_disabled)
+    });
+    // Always audition's longest words.
+    let rows = [
+        openlab_core::AuditionRow::Midi {
+            value: openlab_core::AuditionOutput::Unchanged,
+        },
+        openlab_core::AuditionRow::Timecode {
+            value: openlab_core::AuditionOutput::Unchanged,
+        },
+        openlab_core::AuditionRow::Network {
+            value: openlab_core::AuditionOutput::Unchanged,
+        },
+    ];
+    for row in rows {
+        s.edit(Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::Audition { row },
+        });
+    }
+    s.menu(strings::menu::TOOLS, strings::menu::ALWAYS_AUDITION);
+    s.until("it auditions", |s| s.store().document.always_audition);
+    whole_alarm(&mut s, &alarm, "outputs held back, every kind in the show");
+    let input = Request::SetNetworkInputOverrides {
+        external_disabled: true,
+        local_disabled: true,
+    };
+    s.request(input).unwrap();
+    s.until("input is off", |s| {
+        s.advance(0.3);
+        s.shows(strings::EXTERNAL_INPUT_OFF)
+    });
+    let every = [
+        strings::EXTERNAL_INPUT_OFF,
+        strings::LOCAL_INPUT_OFF,
+        strings::FOOTER_OUTPUT_OVERRIDE,
+        strings::FOOTER_INPUT_OVERRIDE,
+        strings::FOOTER_TIMECODE_INPUT_OVERRIDE,
+    ]
+    .join(" \u{b7} ");
+    let others = every.splitn(3, " \u{b7} ").last().unwrap();
+    let spoken = format!("{}\n{others}", strings::ALL_INPUT_OFF_LONG);
+    for (audition, show_mode) in [(false, false), (false, true), (true, true), (true, false)] {
+        if s.store().document.always_audition != audition {
+            s.menu(strings::menu::TOOLS, strings::menu::ALWAYS_AUDITION);
+        }
+        let mode = if show_mode {
+            Key::CloseBracket
+        } else {
+            Key::OpenBracket
+        };
+        s.key(CTRL | SHIFT, mode);
+        s.until("the modes", |s| {
+            let document = &s.store().document;
+            document.show_mode == show_mode && document.always_audition == audition
+        });
+        let context = format!("audition {audition}, Show Mode {show_mode}");
+        let part = whole_alarm(&mut s, &alarm, &context);
+        let mark = s.at(&spoken);
+        assert!(
+            picture_in(&s, mark) && mark.left() >= part.right(),
+            "{context}"
+        );
+        // Of the words, the start is drawn; all of them are spoken.
+        let cut = s.at(&every);
+        assert!(
+            cut.left() >= mark.right() && cut.width() >= 24.0,
+            "{context}"
+        );
+    }
+    // Pointed at, the cut words say every override.
+    let at = s.at(&every).center();
+    s.point(at);
+    s.until("the tooltip", |s| {
+        s.nudge(0.1);
+        s.drawn().iter().any(|(t, _)| *t == spoken)
+    });
+}
+
 /// Coming to a list window takes GO to its list, and coming back brings it back.
 #[test]
 fn go_goes_with_the_window_the_operator_is_in() {

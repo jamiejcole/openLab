@@ -1581,12 +1581,18 @@ impl<'a> Run<'a> {
                     self.skip(step, "the sidebar's lists are not drawn");
                 }
             }
-            "override-external-input" => {
-                self.click_first(words::OVERRIDE_EXTERNAL_INPUT);
-                self.note(format!("click {id}"));
-            }
-            "override-local-input" => {
-                self.click_first(words::OVERRIDE_LOCAL_INPUT);
+            "override-external-input"
+            | "override-local-input"
+            | "override-network"
+            | "override-timecode-input"
+            | "override-midi-voice-in" => {
+                self.click_first(match id {
+                    "override-external-input" => words::OVERRIDE_EXTERNAL_INPUT,
+                    "override-local-input" => words::OVERRIDE_LOCAL_INPUT,
+                    "override-network" => words::OVERRIDE_NETWORK,
+                    "override-timecode-input" => words::OVERRIDE_TIMECODE_INPUT,
+                    _ => words::OVERRIDE_VOICE_IN,
+                });
                 self.note(format!("click {id}"));
             }
             "mode-switch" => {
