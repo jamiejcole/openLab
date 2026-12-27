@@ -1532,7 +1532,9 @@ final class RemoteShowTests: XCTestCase {
     /// What stands at the right of the strip; nil: nothing.
     private func rights(_ wc: WorkspaceWindowController) -> String? {
         let button = wc.remoteStrip.rightsButton
-        return wc.remoteStrip.isHidden || button.isHidden ? nil : button.title
+        guard !wc.remoteStrip.isHidden, !button.isHidden else { return nil }
+        // Without the arrow, a picture at its end.
+        return button.title.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "\u{FFFC}")))
     }
 
     /// Chooses `key` in the strip's menu, as a click on the item does.
