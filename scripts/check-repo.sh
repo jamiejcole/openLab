@@ -400,6 +400,15 @@ stand_back_gate_windows() {
   [ -z "$hits" ] || fail stand-back "a dialog of the Windows app that ui/stand_back.rs does not know (add it to Asks and App::is_up, then here): $(echo "$hits" | head -n 3 | tr '\n' ' ')"
 }
 
+# 9d. The cfg that cuts a join code's rounds is set by the two sanitizer targets and nowhere else.
+sanitizer_cfg() {
+  local elsewhere
+  elsewhere=$(git grep -lE -e '(--cfg[= ]|SAN_CFG.*)openlab_sanitizer' -- . ':!Makefile' ':!scripts/check-repo.sh' ':!*.md')
+  [ -z "$elsewhere" ] || fail sanitizer-cfg "openlab_sanitizer is set outside the Makefile: $elsewhere"
+  [ "$(grep -v '^#' Makefile | grep -c 'openlab_sanitizer')" = 1 ] && [ "$(grep -c 'RUSTFLAGS=.*SAN_CFG' Makefile)" = 2 ] ||
+    fail sanitizer-cfg "the Makefile must set openlab_sanitizer for sanitize-address and sanitize-thread only"
+}
+
 # 10. Regression (#408): `prepush.sh --check` with no stamp file must say why it refuses.
 prepush_no_stamp() {
   local out
@@ -996,6 +1005,7 @@ one_gate
 job_timeouts
 stand_back_gate
 stand_back_gate_windows
+sanitizer_cfg
 prepush_no_stamp
 rerun_stall
 stalled_sample_check

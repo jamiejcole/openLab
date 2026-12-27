@@ -10,6 +10,10 @@ license = "GPL-3.0-or-later"
 publish = false
 
 # clippy.toml relaxes unwrap/expect/panic/print in tests.
+[workspace.lints.rust]
+# Set by the Makefile's sanitizer targets alone.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(openlab_sanitizer)"] }
+
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"

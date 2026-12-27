@@ -107,9 +107,13 @@ SAN_PART_CHECK = @test -n "$(SAN_SEL_$(SAN_PART))" || { echo "SAN_PART=$(SAN_PAR
 SAN_TEST = $(CAPPED)cargo +$(SAN_TOOLCHAIN) test -Zbuild-std --target $(SAN_TARGET) $(SAN_SEL_$(SAN_PART)) --locked --no-fail-fast
 sanitize: sanitize-address sanitize-thread miri
 
+# Both sanitizer builds set openlab_sanitizer, and nothing else does (scripts/check-repo.sh): a join code is then
+# stretched with few rounds. Instrumented, the shipped 600 000 take longer than the connection's time limits.
+SAN_CFG := --cfg openlab_sanitizer
+
 sanitize-address:
 	$(SAN_PART_CHECK)
-	cd engine && RUSTFLAGS="-Zsanitizer=address" RUSTDOCFLAGS="-Zsanitizer=address" $(SAN_TEST)
+	cd engine && RUSTFLAGS="-Zsanitizer=address $(SAN_CFG)" RUSTDOCFLAGS="-Zsanitizer=address $(SAN_CFG)" $(SAN_TEST)
 
 # Many times slower under TSan, and real connections keep real time limits (a handshake's 5 s): the engine's
 # tests run two at a time, or a busy runner misses them.
@@ -117,7 +121,7 @@ TSAN_THREADS = $(if $(filter engine,$(SAN_PART)),--test-threads=2)
 # TSan needs every crate instrumented, hence -Zbuild-std; on macOS it is not supported for all targets.
 sanitize-thread:
 	$(SAN_PART_CHECK)
-	cd engine && TSAN_OPTIONS="suppressions=$(CURDIR)/engine/tsan.supp" RUSTFLAGS="-Zsanitizer=thread" RUSTDOCFLAGS="-Zsanitizer=thread" $(SAN_TEST) -- --skip long_start_chains_validate_in_linear_time $(TSAN_THREADS)
+	cd engine && TSAN_OPTIONS="suppressions=$(CURDIR)/engine/tsan.supp" RUSTFLAGS="-Zsanitizer=thread $(SAN_CFG)" RUSTDOCFLAGS="-Zsanitizer=thread $(SAN_CFG)" $(SAN_TEST) -- --skip long_start_chains_validate_in_linear_time $(TSAN_THREADS)
 
 # Subset: core unit tests with a short proptest budget (Miri is ~100x slower). Skipped by name:
 #   too_many_workspaces_are_truncated_quickly: serialises thousands of settings entries; hours under Miri.
