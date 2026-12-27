@@ -22,7 +22,7 @@ FUZZ_TOOLCHAIN ?= nightly
 SAN_TOOLCHAIN ?= nightly-2026-10-15
 SAN_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
 
-.PHONY: run-app app-shots ui-shots lint test test-rust test-mac test-mac-shard test-mac-unit test-mac-core-flows test-mac-ui-full test-mac-local-only mac verify-bundle test-bundle-rebuild dmg project fuzz sanitize sanitize-address sanitize-thread miri prepush hooks
+.PHONY: run-app app-shots ui-shots lint test test-rust test-mac test-mac-shard test-mac-unit test-mac-core-flows test-mac-ui test-mac-ui-full test-mac-local-only mac verify-bundle test-bundle-rebuild dmg project fuzz sanitize sanitize-address sanitize-thread miri prepush hooks
 
 lint:
 	scripts/check-repo.sh
@@ -208,11 +208,16 @@ test-mac-core-flows: project
 	@test -n "$(CORE_FLOWS)" || { echo "scripts/core-flows.txt lists no tests"; exit 1; }
 	lockf -k /tmp/openlab-xcuitest.lock $(MAC_TESTS_WITH_LIMIT) -- $(CORE_FLOWS)
 
-# Every unit test and the whole UI suite: what the nightly run does. On CI (CI set) it skips the tests in
-# scripts/ui-local-only.txt, which `make test-mac-local-only` runs on a Mac.
+# The whole UI suite alone: the nightly run does it in one job, beside the unit tests in two
+# (`test-mac-shard`). On CI (CI set) it skips the tests in scripts/ui-local-only.txt, which
+# `make test-mac-local-only` runs on a Mac.
+test-mac-ui: project
+	$(if $(CI),@printf 'test-mac-ui: skipped on CI (scripts/ui-local-only.txt): %s\n' $(UI_LOCAL_ONLY_LIST))
+	$(MAC_TESTS_WITH_LIMIT) -- -only-testing:openLabUITests $(if $(CI),$(foreach t,$(UI_LOCAL_ONLY_LIST),-skip-testing:$(t)))
+
+# Every unit test and the whole UI suite in one run.
 test-mac-ui-full: project
-	$(if $(CI),@printf 'test-mac-ui-full: skipped on CI (scripts/ui-local-only.txt): %s\n' $(UI_LOCAL_ONLY_LIST))
-	$(MAC_TESTS_WITH_LIMIT) -- $(if $(CI),$(foreach t,$(UI_LOCAL_ONLY_LIST),-skip-testing:$(t)))
+	$(MAC_TESTS_WITH_LIMIT) --
 
 # The UI tests CI skips (scripts/ui-local-only.txt), on a Mac.
 test-mac-local-only: project

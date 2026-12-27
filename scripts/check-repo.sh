@@ -452,7 +452,7 @@ rerun_stall() {
   rerun_case "a stall retried in the run is not a stall" 1 "1|macOS app (1/2)|failure|$shard|retry"
   rerun_case "a step out of time" 1 "1|macOS app (1/2)|failure|$shard|timeout"
   rerun_case "a stall beside a step out of time" 1 "1|macOS app (1/2)|failure|$shard|stall" "2|macOS app (2/2)|failure|$shard|timeout"
-  rerun_case "a second failed step" 1 "1|macOS app|failure|Run make test-mac-core-flows,Run make test-mac-ui-full|stall"
+  rerun_case "a second failed step" 1 "1|macOS app|failure|Run make test-mac-core-flows,Run make test-mac-ui|stall"
   rerun_case "the bundle build failed" 1 "1|macOS app (bundle)|failure|Run make mac|stall"
   rerun_case "a job out of time" 1 "1|macOS app (1/2)|timed_out||stall"
   rerun_case "a cancelled job" 1 "1|macOS app (1/2)|cancelled||stall"

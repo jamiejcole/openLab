@@ -78,9 +78,10 @@ jobs:
 
       # The macOS app job's matrix. A pull request or push runs the format lint only (its app tests gate on
       # a developer's Mac, `mac-local`); when the build changes (bundle), one more entry builds and checks the
-      # Release bundle. Nightly and on demand run the core flows, the whole UI suite (minus
-      # scripts/ui-local-only.txt) and the bundle in one job. `lint` marks the one entry that runs the
-      # format lint; `bundle` the one that builds the bundle.
+      # Release bundle. Nightly and on demand run the unit tests in two jobs
+      # (`make test-mac-shard`) and the core flows, the whole UI suite (minus scripts/ui-local-only.txt) and
+      # the bundle in a third: in one job the unit tests alone took 141 minutes. `lint`
+      # marks the one entry that runs the format lint; `bundle` the one that builds the bundle.
       - id: matrix
         env:
           EVENT: ${{ github.event_name }}
@@ -88,7 +89,9 @@ jobs:
         run: |
           case "$EVENT" in
             workflow_dispatch)
-              m='[{"name":"macOS app","shard":"full","target":"test-mac-ui-full","lint":true,"bundle":true}]' ;;
+              m='[{"name":"macOS app (1/3)","shard":"half1","target":"test-mac-shard SHARD=1","lint":true,"bundle":false}'
+              m="$m"',{"name":"macOS app (2/3)","shard":"half2","target":"test-mac-shard SHARD=2","lint":false,"bundle":false}'
+              m="$m"',{"name":"macOS app (3/3)","shard":"ui","target":"test-mac-ui","lint":false,"bundle":true}]' ;;
             *)
               # A PR or push runs no app tests here: they gate on a developer's Mac (`mac-local` status,
               # scripts/mac-local-gate.sh). The hosted runners ran them several times slower than a Mac and
@@ -413,10 +416,10 @@ jobs:
     # Backstop: a hung test fails the job (seen holding a runner past 75 min). Setup before the test step is
     # about 0.7 min; the app and engine build (about 5 min) is inside the test step. Job limit = setup + step
     # limits, with headroom, so the step is cancelled first: PR lint entry (shard `unit`, no test step) well
-    # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); nightly and on
-    # demand 0.7 + core flows 25 + tests 150 = 175.7, leaving 34 of the 210 for the bundle and rebuild
-    # (about 16 on the 2026-12-06 run).
-    timeout-minutes: ${{ matrix.shard == 'full' && 210 || (matrix.shard == 'unit' && 35 || 50) }}
+    # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); nightly and on demand a half
+    # of the unit tests 0.7 + 120 (135), and the UI entry 0.7 + core flows 25 + UI suite 70, leaving 39 of the
+    # 135 for the bundle and rebuild (about 16 on the 2026-12-06 run).
+    timeout-minutes: ${{ matrix.shard == 'unit' && 35 || (matrix.shard == 'bundle' && 50 || 135) }}
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode
@@ -459,29 +462,26 @@ jobs:
       # so a nightly failure turns the run red and the
       # `alert` job opens the ci-red issue, unless its spindump proves the runner's WindowServer wedged
       # and a retry passes (scripts/run-mac-tests.sh).
-      # Nightly the core flows run first, so a broken everyday flow is named by its own step. The full suite
-      # below runs after them even when they fail (the run stays red), and runs them again.
+      # Nightly the core flows run before the UI suite, so a broken everyday flow is named by its own step.
+      # The suite below runs after them even when they fail (the run stays red).
       # Green runs took 7.5-13 min (December 2026), so it has 25.
       - run: make test-mac-core-flows
         timeout-minutes: 25
-        if: matrix.shard == 'full'
-      # A shard's step is about 5 min of building and 20-30 of tests on a slow runner (45 is a stop for a run
-      # that stalls; 25 and then 35 cut off green runs with no test hung, #808).
-      # The nightly full run took 50-52 min when green by 2026-11-29 and passed 55 with the
-      # 0.1.0 tests; the 0.1.0 beta 3 tests (twice the Playhead and Video settings tests) and a runner 1.3 times
-      # slower than the one on 2026-12-06 (68 min whole) put it at about 100 (85 on a green run of 2026-12-16), so it has 150; the
-      # engine-free run is shorter. A hung run is cancelled here and the step below still uploads its
+        if: matrix.shard == 'ui'
+      # A half of the unit tests is about 5 min of building and 66-76 of tests on a slow runner (measured
+      # 2026-12-27), so it has 120; the UI suite (55 tests of 5-30 s) has 70.
+      # A hung run is cancelled here and the step below still uploads its
       # results. A hung test does not get that far: the wrapper ends the run (exit 76) and no second
       # process starts (scripts/run-mac-tests.sh). Exit 75 is a proven runner stall: when it is a run's only
       # failure, rerun-stall.yml re-runs the failed jobs once (first attempt only, scripts/ci-rerun-stall.sh);
       # a stall on the re-run stays red and is investigated. On main the `alert` job has already reported it.
-      - timeout-minutes: ${{ matrix.shard == 'full' && 150 || (matrix.shard == 'unit' && 30 || 45) }}
+      - timeout-minutes: ${{ matrix.shard == 'ui' && 70 || 120 }}
         if: ${{ !cancelled() && matrix.target != '' }}
         run: make ${{ matrix.target }}
       # A message of the runner's own system over the app fails the UI tests that look or click there: this
       # names the program that put each window on the screen, and where.
       - name: What is on the screen
-        if: ${{ !cancelled() && matrix.shard == 'full' }}
+        if: ${{ !cancelled() && matrix.shard == 'ui' }}
         continue-on-error: true
         timeout-minutes: 2
         run: |
@@ -510,7 +510,7 @@ jobs:
         if: matrix.bundle
       # Rebuilds the universal engine twice, so nightly and on demand only (those events have bundle=true).
       - run: make test-bundle-rebuild
-        if: matrix.shard == 'full'
+        if: matrix.shard == 'ui'
 
   # The Windows packages (windows/build.ps1): the portable zip and the installer, built in release and
   # checked (windows/verify.ps1); then the installer is run silently, the installed app checks itself
