@@ -17,7 +17,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Screen, wav};
+use common::{Screen, send_osc as send, wav};
 use eframe::egui::{Key, Modifiers, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::strings::{self, menu, settings as words};
@@ -795,13 +795,6 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
 fn osc_to(s: &mut Screen) -> (std::net::UdpSocket, u16) {
     let port = s.osc_port();
     (std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), port)
-}
-
-fn send((socket, port): &(std::net::UdpSocket, u16), address: &str) {
-    let mut packet = address.as_bytes().to_vec();
-    packet.resize((packet.len() / 4 + 1) * 4, 0);
-    packet.extend_from_slice(b",\0\0\0");
-    socket.send_to(&packet, ("127.0.0.1", *port)).unwrap();
 }
 
 /// Note 60 runs the action, as the MIDI page's row sets it.

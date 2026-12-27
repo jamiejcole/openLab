@@ -1226,6 +1226,60 @@ fn a_list_emptied_since_the_save_stands_at_its_first_cue_in_the_next_engine() {
     s.until("it plays", |s| playing(s, cue_id(101)));
 }
 
+/// A remote control moves the playhead to a cue far down, which comes into view, takes it off every cue
+/// and puts it back; it moves another list's with the window staying where it is, and then puts GO on
+/// that list.
+#[test]
+fn osc_moves_the_playhead_into_view_and_that_of_a_list_out_of_sight() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    let other = two_lists(&mut s);
+    s.add_waits(&[1.0; 60]);
+    s.edit(Command::SetOscRights {
+        target: openlab_core::OscRightsTarget::NoPasscode,
+        rights: openlab_core::OscRights::ALL,
+    });
+    let first = s.window().list;
+    let port = s.osc_port();
+    let remote = (std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), port);
+    let named = |id: uuid::Uuid| id.to_string().to_uppercase();
+
+    let last = s.window().rows.all().last().unwrap().cue;
+    let title = openlab_app::cues::title(s.store(), s.store().cue(last).unwrap());
+    assert!(s.row_drawn(&title).is_none(), "out of view");
+    common::send_osc(&remote, &format!("/playheadID/{}", named(last.0)));
+    s.until("the last cue stands by", |s| {
+        s.standby().as_ref() == Some(&title)
+    });
+    s.settle();
+    assert!(s.row_drawn(&title).is_some(), "in view");
+    common::send_osc(&remote, "/playhead/none");
+    s.until("nothing stands by", |s| s.standby().is_none());
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(!s.store().is_playing());
+    common::send_osc(&remote, "/playhead/previous");
+    s.until("it is back", |s| s.standby().as_ref() == Some(&title));
+
+    let list = format!("/cue_id/{}", named(other.0));
+    common::send_osc(&remote, &format!("{list}/playhead/next"));
+    s.until("the other list's playhead", |s| {
+        s.store().playhead(other) == Some(cue_id(102))
+    });
+    assert_eq!(s.window().list, first);
+    assert_eq!(s.store().go_list.active(), Some(first));
+    assert_eq!(s.standby().as_ref(), Some(&title));
+    common::send_osc(&remote, &format!("/currentCueListID/{}", named(other.0)));
+    s.until("GO is on the other list", |s| {
+        s.store().go_list.active() == Some(other)
+    });
+    assert_eq!(s.store().playhead(other), Some(cue_id(102)));
+}
+
 /// A console on this computer's network sends GO the moment the new engine listens, before the app has a
 /// word with it about the show: the cue that stood by fires.
 #[test]

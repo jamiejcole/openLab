@@ -1153,7 +1153,10 @@ impl Store {
                 active,
                 by,
             } => {
-                self.head_moves(list, by);
+                // The same number: the list is the active one now, its playhead where it was.
+                if self.playheads.get(&list).is_none_or(|head| head.1 != rev) {
+                    self.head_moves(list, by);
+                }
                 self.playheads.insert(list, (cue, rev));
                 if active {
                     self.go_list.moved(list, self.runtime_seq);
