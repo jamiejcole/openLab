@@ -20,6 +20,7 @@ mod stills;
 pub(crate) mod stops;
 mod work;
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -209,6 +210,9 @@ struct Seat {
     stops: VecDeque<Waiting>,
     effects: VecDeque<Waiting>,
     reads: VecDeque<Waiting>,
+    /// The wakes that `effects`, and `reads`, waited since something of theirs was done last.
+    effects_waited: u32,
+    reads_waited: u32,
     /// Starts sent before this are called off: it stopped or paused the whole show then.
     called_off: u64,
     /// The whole show was stopped, not only paused: nothing sent before this has a cue left to stop.
@@ -270,6 +274,13 @@ impl Seat {
     }
 }
 
+/// The two of a seat's queues that have turns, in the order they go in if they waited equally long.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Queue {
+    Effects,
+    Reads,
+}
+
 /// When a person may next have each kind of work done. By key, so joining again does not start
 /// it afresh.
 #[derive(Clone, Copy)]
@@ -294,16 +305,12 @@ pub(super) struct Guests {
     paces: BTreeMap<CollabKey, Pace>,
     next_id: u64,
     next_ticket: u64,
-    /// A read goes before the next edit.
-    read_next: bool,
     /// Stops took all of the last wake's time: the other work goes first in this one, so that
     /// stops without end do not keep it waiting.
     work_next: bool,
-    /// The guest whose edit was done last: the next one's turn is after it.
+    /// The guest whose edit was done last: of stops that waited equally long, the next one's go
+    /// first.
     turn: Option<GuestId>,
-    /// The guest whose read was done last. Reads have a turn of their own: with one for both, the
-    /// reads of one guest between another's edits would give that one every turn to edit.
-    read_turn: Option<GuestId>,
     /// No guest's work before this.
     rest_until: Option<Instant>,
     /// When the first stop of the whole show since the last wake's work was begun.
@@ -361,10 +368,8 @@ impl Guests {
             paces: BTreeMap::new(),
             next_id: 0,
             next_ticket: 0,
-            read_next: false,
             work_next: false,
             turn: None,
-            read_turn: None,
             rest_until: None,
             stopped_from: None,
             others: Duration::ZERO,
@@ -478,11 +483,37 @@ impl Guests {
     }
 
     /// The seats in turn, the one after the last served first.
-    fn in_turn(&self, turn: Option<GuestId>) -> Vec<GuestId> {
+    fn in_turn(&self) -> Vec<GuestId> {
         let mut ids: Vec<GuestId> = self.seats.iter().map(|s| s.id).collect();
-        let first = ids.iter().position(|id| Some(*id) > turn).unwrap_or(0);
+        let first = ids.iter().position(|id| Some(*id) > self.turn).unwrap_or(0);
         ids.rotate_left(first);
         ids
+    }
+
+    /// The queues of all guests with something in them but stops, the one that waited longest since
+    /// something of its own was done first, this wake counted; of equals, what changes the show or
+    /// plays before the reads. Whichever has its turn goes behind all that wait, so each waits for
+    /// one turn of every other at most, whatever they hold and however fast they fill.
+    fn queues(&mut self) -> Vec<(GuestId, Queue)> {
+        let mut queues = Vec::new();
+        for seat in &mut self.seats {
+            for (queue, waiting, waited) in [
+                (Queue::Effects, &seat.effects, &mut seat.effects_waited),
+                (Queue::Reads, &seat.reads, &mut seat.reads_waited),
+            ] {
+                if waiting.is_empty() {
+                    *waited = 0;
+                } else {
+                    *waited = waited.saturating_add(1);
+                    queues.push((Reverse(*waited), queue, seat.id));
+                }
+            }
+        }
+        queues.sort_by_key(|(waited, queue, _)| (*waited, *queue));
+        queues
+            .into_iter()
+            .map(|(_, queue, id)| (id, queue))
+            .collect()
     }
 }
 
@@ -796,6 +827,8 @@ impl Control {
             stops: VecDeque::new(),
             effects: VecDeque::new(),
             reads: VecDeque::new(),
+            effects_waited: 0,
+            reads_waited: 0,
             called_off: 0,
             all_stopped: 0,
             checking: None,

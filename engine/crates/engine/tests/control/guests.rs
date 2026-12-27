@@ -2292,37 +2292,134 @@ fn guests_edits_and_reads_leave_the_wake_of_a_dear_go_alone() {
     assert!(edits >= 10 && reads >= 10, "{edits} edits, {reads} reads");
 }
 
-/// One guest edits and another reads without end: a third one's edits have their turns all the same,
-/// and so do a third one's reads.
-#[test]
-fn edits_and_reads_without_end_leave_a_third_guest_its_turns() {
+/// What one guest sends in every wake, by letters: `e` an edit, `s` two moves of the playhead (they
+/// wait as starts do), `r` a read, `x` a stop, and `l`: it leaves every third wake and comes back.
+///
+/// The most wakes that anybody had an edit or a start waiting, or a read, and none was done.
+/// `step`: how long each piece takes at least, in ms; `host`: the show computer starts a cue in
+/// every wake.
+fn longest_wait(mix: &[&str], step: u64, host: bool) -> usize {
     let mut r = rig((1..=4).map(long).collect());
-    let mut guests: Vec<_> = (1..=3).map(|n| r.join(n, CollabRights::ALL)).collect();
-    guests.iter_mut().for_each(|guest| drop(guest.outputs()));
-    // Whatever is done takes 3 ms, so a wake does one piece.
-    let step = Arc::clone(&r.time.step_ms);
-    step.store(3, Ordering::Release);
-    let ask = |id| ClientMessage::Request {
+    let numbers = 1..=u8::try_from(mix.len()).unwrap();
+    let mut guests: Vec<Guest> = (numbers.clone())
+        .map(|n| r.join(n, CollabRights::ALL))
+        .collect();
+    let read = |id| ClientMessage::Request {
         id,
-        request: Request::Snapshot,
+        request: Request::ListPatchMappings,
     };
-    for reads in [[false, true, false], [true, false, true]] {
-        let mut done = [0; 3];
-        for wake in 0..60 {
-            r.wait(6000);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    // What waits: edits and starts, reads, stops.
+    let mut sent = vec![[const { BTreeSet::new() }; 3]; mix.len()];
+    let mut waits = vec![[0; 2]; mix.len()];
+    let mut longest = 0;
+    guests.iter_mut().for_each(|guest| drop(guest.outputs()));
+    let clock_step = Arc::clone(&r.time.step_ms);
+    clock_step.store(step, Ordering::Release);
+    for wake in 0..100usize {
+        r.wait(50);
+        let mut coming = Vec::new();
+        for (((n, guest), what), sent) in numbers.clone().zip(&mut guests).zip(mix).zip(&mut sent) {
             let now = Some(r.door.clock().now_ms());
-            for (guest, read) in guests.iter_mut().zip(reads) {
-                match read {
-                    true => guest.send(ask, now),
-                    false => guest.send(|id| edit(id, rename(1, &format!("{wake}"))), now),
-                };
+            if what.contains('l') && wake % 3 == 2 {
+                let joining = r.door.join(JoinRequest {
+                    key: key(n),
+                    name: format!("Desk {n}"),
+                    address: "192.0.2.1".into(),
+                    workspace: None,
+                });
+                coming.push((n, joining));
+                continue;
             }
-            r.s.tick();
-            for (guest, done) in guests.iter_mut().zip(&mut done) {
-                *done += guest.results().len();
+            if what.contains('e')
+                && guest.send(|id| edit(id, rename(1, &format!("{n} {wake}"))), now)
+            {
+                sent[0].insert(guest.next);
+            }
+            for _ in 0..if what.contains('s') { 2 } else { 0 } {
+                if guest.send(transport(head_to(3)), now) {
+                    sent[0].insert(guest.next);
+                }
+            }
+            if what.contains('r') && guest.send(read, now) {
+                sent[1].insert(guest.next);
+            }
+            let stop = TransportAction::HardStop { cue: id(2) };
+            if what.contains('x') && guest.send(transport(stop), now) {
+                sent[2].insert(guest.next);
             }
         }
-        assert!(done.iter().all(|done| *done >= 10), "{reads:?}: {done:?}");
+        if host {
+            r.s.transport(start_cue(4));
+        }
+        r.s.tick();
+        for (((n, guest), sent), waits) in (numbers.clone().zip(&mut guests))
+            .zip(&mut sent)
+            .zip(&mut waits)
+        {
+            if let Some((_, joining)) = coming.iter_mut().find(|(of, _)| *of == n) {
+                // One joins a wake.
+                let (line, feed) = loop {
+                    match joining.answer.try_recv() {
+                        Ok(JoinAnswer::Joined(line, feed)) => break (line, feed),
+                        Ok(_) => panic!("did not come back"),
+                        Err(_) => r.s.tick(),
+                    };
+                };
+                let next = 0;
+                *guest = Guest { line, feed, next };
+                (*sent, *waits) = Default::default();
+            }
+            let mut done = Vec::new();
+            for output in guest.outputs() {
+                if let GuestOutput::Message(m) = output
+                    && let ServerMessage::Result { id, .. } = *m
+                {
+                    done.push(id.0);
+                }
+            }
+            let before = sent.each_ref().map(BTreeSet::len);
+            for sent in sent.iter_mut() {
+                sent.retain(|id| !done.contains(id));
+            }
+            // Its own stops go first, and a read waits for the edits and starts sent before it.
+            let [effect, read, stop] = sent.each_ref().map(|sent| sent.first().copied());
+            let next = [
+                effect.is_some() && stop.is_none(),
+                read.is_some_and(|read| effect.is_none_or(|effect| read < effect)),
+            ];
+            let done = [sent[0].len() < before[0], sent[1].len() < before[1]];
+            for ((wait, next), done) in waits.iter_mut().zip(next).zip(done) {
+                *wait = if next && !done { *wait + 1 } else { 0 };
+                longest = longest.max(*wait);
+            }
+        }
+    }
+    longest
+}
+
+/// Whatever some guests send without end, and however dear it is, everybody's next edit, start and
+/// read is done within a few wakes for each guest.
+#[test]
+fn what_guests_send_without_end_keeps_no_other_guest_waiting() {
+    // The step of 0: a wake makes four starts, however cheap they are.
+    let mixes: [(&[&str], u64, bool); 12] = [
+        (&["e", "r", "e"], 3, false),
+        (&["r", "e", "r"], 3, false),
+        (&["s", "s"], 3, false),
+        (&["s", "e", "r"], 3, false),
+        (&["s", "e", "e"], 1, false),
+        (&["esr", "s", "er"], 3, false),
+        (&["sr", "e"], 3, true),
+        (&["s", "s", "s", "s", "s", "s"], 0, false),
+        (&["s", "s", "s", "s", "s", "e", "r"], 0, true),
+        (&["sl", "s", "e", "r"], 3, false),
+        (&["el", "rl", "e", "r"], 3, false),
+        (&["x", "s", "e", "r"], 3, false),
+    ];
+    for (mix, step, host) in mixes {
+        let longest = longest_wait(mix, step, host);
+        assert!(longest <= 4 * mix.len(), "{mix:?}, {step} ms: {longest}");
     }
 }
 
