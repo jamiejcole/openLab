@@ -3,8 +3,9 @@ name: CI
 
 on:
   # A change is tested once, on its pull request, whose merge has the same content (`main` takes only a
-  # branch that is up to date). A push to main then runs the repo checks and builds the tests, which fills
-  # the caches pull requests restore; it repeats no test. Everything, with the slow and the timing jobs,
+  # branch that is up to date). A push to main then runs the repo checks, the lints and the short fuzz run
+  # and builds the tests, the app and the Windows packages, which fills the caches pull requests restore;
+  # it repeats none of the test suites. Everything, with the slow and the timing jobs,
   # runs nightly on the branch `nightly` (nightly.yml), on demand and on a release tag, which also keeps
   # the Windows packages as artifacts (publishing them is done by hand).
   push:
@@ -51,13 +52,10 @@ jobs:
             push) base="$PUSH_BEFORE" ;;
             *) base="" ;;
           esac
-          # The Windows packages: on a pull request when what they hold changed (below), on demand and on a
-          # tag always, nightly once a week (Sunday's run), never on a push to main.
+          # The Windows packages: on a pull request when what they hold changed (below), on main (whose cache
+          # they restore), on demand and on a tag always, nightly once a week (Sunday's run).
           package=true
-          case "$GITHUB_REF" in
-            refs/heads/nightly) [ "$(date -u +%u)" = 7 ] || package=false ;;
-            refs/heads/main) [ "$EVENT" != push ] || package=false ;;
-          esac
+          if [ "$GITHUB_REF" = refs/heads/nightly ] && [ "$(date -u +%u)" != 7 ]; then package=false; fi
           [ "$EVENT" != pull_request ] || package=false
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "engine=true" >> "$GITHUB_OUTPUT"
@@ -313,7 +311,8 @@ jobs:
 
   cargo-deny:
     needs: changes
-    if: needs.changes.outputs.engine == 'true'
+    # Not on main: a new advisory is news of a dependency, not of the merge; the nightly run finds it.
+    if: ${{ needs.changes.outputs.engine == 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

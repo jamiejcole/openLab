@@ -20,11 +20,15 @@ jobs:
       # Make the branch; start the run (GitHub lets this token start a run by dispatch only).
       contents: write
       actions: write
+      issues: write
     steps:
       - uses: actions/checkout@v7
         with:
           ref: main
-      - env:
+      # This job's own result stands on main's latest commit: a failure is told by an issue instead.
+      - id: start
+        continue-on-error: true
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
           commit=$(git -c user.name=nightly -c user.email=nightly@users.noreply.github.com \
@@ -35,3 +39,8 @@ jobs:
           fi
           git push origin "$commit:refs/heads/nightly"
           gh workflow run ci.yml --ref nightly
+      - if: steps.start.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: gh issue create --label ci-red --title "The nightly run did not start" --body "$RUN"
