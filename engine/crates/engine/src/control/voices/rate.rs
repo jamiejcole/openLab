@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The rate of a playing cue moved by a Fade cue, or edited while it plays (AUD-13). A voice's
-//! table and its stream are made for one rate, so the voice is replaced in step, as an edit to its cue's slices replaces
-//! it (`Input::PlanEdited`, then `Action::RelocateVoice`): by one that *glides*, its stream
+//! table and its stream are made for one rate, so the voice is replaced in step, as an edit to
+//! its cue's slices replaces it (`Input::PlanEdited`, then `Action::RelocateVoice`): by one that *glides*, its stream
 //! going along the same table at the rate the fade has from moment to moment
 //! (`DiskStreamer::prepare_gliding`), and once the fade is over by a plain one at the rate it
 //! ended on. The fade begins as the gliding voice takes over ([`MOVE_LEAD`] after its cue), so

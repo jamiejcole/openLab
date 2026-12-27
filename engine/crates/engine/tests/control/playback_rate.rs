@@ -841,7 +841,7 @@ fn keep_pitch_switched_while_the_cue_plays_is_heard_at_once_without_a_click() {
         for i in edit - 100..ch.len() - 1 {
             assert!((ch[i + 1] - ch[i]).abs() < most, "a click at {i}");
         }
-        for w in ch[edit - 100..].chunks_exact(40) {
+        for w in ch[edit - 100..].as_chunks::<40>().0 {
             assert!(w.iter().any(|v| v.abs() > 0.05), "a gap");
         }
     }
