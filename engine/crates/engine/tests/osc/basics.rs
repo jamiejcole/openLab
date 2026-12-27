@@ -22,15 +22,15 @@ use openlab_core::{
     OscRight, OscRights, WorkspaceId,
 };
 use openlab_engine::osc::{
-    Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, GLOBAL_MAX_FAILURES,
+    Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, Form, GLOBAL_MAX_FAILURES,
     GLOBAL_WINDOW, HIDDEN_PASSCODE, HeavyQueries, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH,
     MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES, MAX_KEYS_BYTES, MAX_KNOWN_IPS,
     MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_PEERS,
     MAX_QUERIES_WAITING, MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT,
     MAX_RECEIVED_LISTED_PER_CALL, MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL,
     MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow, Outcome, Peer, Reply,
-    SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE, WORDS, decode_packet,
-    encode_message, parse_address, reply_message, slip_encode, upper,
+    SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE, Verb, WORDS,
+    decode_packet, encode_message, parse_address, reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -237,11 +237,11 @@ impl OscShow for Show {
             }
         }
     }
-    fn cue_object(&self, id: CueId) -> Option<Value> {
+    fn cue_object(&self, id: CueId, _form: Form) -> Option<Value> {
         self.cue_exists(id)
             .then(|| json!({"uniqueID": upper(id), "number": Show::number_of(id).unwrap_or("")}))
     }
-    fn cue_lists_object(&self) -> Value {
+    fn cue_lists_object(&self, _form: Form) -> Value {
         self.built.set(self.built.get() + 1);
         json!([{"uniqueID": upper(LIST.0), "type": "Cue List"}])
     }
@@ -334,6 +334,41 @@ fn each_supported_address_becomes_its_protocol_input() {
             }),
         ),
         ("/panic", vec![], transport(TransportAction::PANIC)),
+        (
+            "/panicInTime",
+            vec![OscType::Float(1.5)],
+            transport(TransportAction::Panic { over: Some(1.5) }),
+        ),
+        (
+            "/go/7",
+            vec![],
+            transport(TransportAction::GoFrom {
+                list: LIST,
+                cue: CUE_7,
+                audition: false,
+            }),
+        ),
+        (
+            "/playhead/nextSequence",
+            vec![],
+            transport(TransportAction::PlayheadNextSequence { list: LIST }),
+        ),
+        (
+            "/playheadID/none",
+            vec![],
+            transport(TransportAction::SetPlayhead {
+                list: LIST,
+                cue: None,
+            }),
+        ),
+        (
+            "/cue/Second/playhead",
+            vec![OscType::Int(20)],
+            transport(TransportAction::SetPlayhead {
+                list: LIST_B,
+                cue: Some(CUE_20),
+            }),
+        ),
         ("/pause", vec![], transport(TransportAction::PauseAll)),
         ("/resume", vec![], transport(TransportAction::ResumeAll)),
         ("/reset", vec![], transport(TransportAction::ResetAll)),
@@ -4097,6 +4132,12 @@ fn classified() -> Vec<(OscMessage, OscRight)> {
         (msg("/runningCues", vec![]), View),
         (msg("/selectedCues", vec![]), View),
         (msg("/playheadID", vec![]), View),
+        (msg("/cueLists/uniqueIDs/shallow", vec![]), View),
+        (msg("/thump", vec![]), View),
+        (msg("/basePath", vec![]), View),
+        (msg("/doubleGoWindowRemaining", vec![]), View),
+        (msg("/currentCueList", vec![]), View),
+        (msg("/cue/Second/playhead", vec![]), View),
         (msg("/udpReplyPort", vec![OscType::Int(5000)]), View),
         // Edit: every other property write, and /select.
         (msg("/cue/1/name", vec![s("New")]), Edit),
@@ -4110,6 +4151,8 @@ fn classified() -> Vec<(OscMessage, OscRight)> {
         (msg(&format!("{cue}/name"), vec![s("By id")]), Edit),
         (msg("/select/1", vec![]), Edit),
         (msg("/select/next", vec![]), Edit),
+        (msg("/cue/1/flagged/toggle", vec![]), Edit),
+        (msg("/cue/1/flagged", vec![s("toggle")]), Edit),
         // Control: transport and the playhead.
         (msg("/go", vec![]), Control),
         (msg("/go", vec![s("1")]), Control),
@@ -4122,6 +4165,12 @@ fn classified() -> Vec<(OscMessage, OscRight)> {
         (msg("/playhead/1", vec![]), Control),
         (msg("/playhead/next", vec![]), Control),
         (msg("/playhead/previous", vec![]), Control),
+        (msg("/playhead/none", vec![]), Control),
+        (msg("/panicInTime", vec![OscType::Int(1)]), Control),
+        (msg("/go/1", vec![]), Control),
+        (msg("/currentCueList", vec![s("Second")]), Control),
+        (msg("/cue/Second/playhead", vec![s("20")]), Control),
+        (msg("/cue/Second/playheadID/none", vec![]), Control),
         (msg("/cue/1/start", vec![]), Control),
         (msg("/cue/1/stop", vec![]), Control),
         (msg("/cue/1/hardStop", vec![]), Control),
@@ -4790,8 +4839,82 @@ fn every_address_osc_answers_is_in_the_user_reference() {
     let shape_rows: &[((&str, usize), &[&str], &str)] = &[
         (
             ("playhead", 2),
-            &["/playhead/next", "/playhead/previous", "/playhead/{number}"],
+            &[
+                "/playhead/next",
+                "/playhead/previous",
+                "/playhead/nextSequence",
+                "/playhead/previousSequence",
+                "/playhead/none",
+                "/playhead/active",
+                "/playhead/selected",
+                "/playhead/{number}",
+            ],
             "/playhead/next",
+        ),
+        (("playheadID", 2), &["/playheadID/{id}"], "/playheadID/none"),
+        (
+            ("playbackPosition", 2),
+            &["/playbackPosition/{target}"],
+            "/playbackPosition/next",
+        ),
+        (
+            ("playbackPositionID", 2),
+            &["/playbackPositionID/{id}"],
+            "/playbackPositionID/none",
+        ),
+        (
+            ("currentCueListID", 2),
+            &["/currentCueListID/{id}"],
+            "/currentCueListID/00000000-0000-0000-0000-000000000001",
+        ),
+        (("go", 2), &["/go/{number}"], "/go/5"),
+        (
+            ("select_id", 2),
+            &["/select_id/{id}"],
+            "/select_id/00000000-0000-0000-0000-000000000001",
+        ),
+        (
+            ("runningCues", 2),
+            &["/runningCues/shallow", "/runningCues/uniqueIDs"],
+            "/runningCues/shallow",
+        ),
+        (
+            ("runningCues", 3),
+            &["/runningCues/uniqueIDs/shallow"],
+            "/runningCues/uniqueIDs/shallow",
+        ),
+        (
+            ("runningOrPausedCues", 2),
+            &[
+                "/runningOrPausedCues/shallow",
+                "/runningOrPausedCues/uniqueIDs",
+            ],
+            "/runningOrPausedCues/shallow",
+        ),
+        (
+            ("runningOrPausedCues", 3),
+            &["/runningOrPausedCues/uniqueIDs/shallow"],
+            "/runningOrPausedCues/uniqueIDs/shallow",
+        ),
+        (
+            ("selectedCues", 2),
+            &["/selectedCues/shallow", "/selectedCues/uniqueIDs"],
+            "/selectedCues/shallow",
+        ),
+        (
+            ("selectedCues", 3),
+            &["/selectedCues/uniqueIDs/shallow"],
+            "/selectedCues/uniqueIDs/shallow",
+        ),
+        (
+            ("cueLists", 2),
+            &["/cueLists/shallow", "/cueLists/uniqueIDs"],
+            "/cueLists/shallow",
+        ),
+        (
+            ("cueLists", 3),
+            &["/cueLists/uniqueIDs/shallow"],
+            "/cueLists/uniqueIDs/shallow",
         ),
         (
             ("select", 2),
@@ -4805,6 +4928,9 @@ fn every_address_osc_answers_is_in_the_user_reference() {
                 "/cue/selected/...",
                 "/cue/playhead/...",
                 "/cue/active/...",
+                "/cue/{number}/{switch}/toggle",
+                "/cue/{number}/playhead/{target}",
+                "/cue/{number}/playheadID/{target}",
             ],
             "/cue/selected/name",
         ),
@@ -5515,6 +5641,21 @@ fn the_custom_address_rules_know_every_dictionary_address() {
     assert_eq!(SHAPES, OSC_DICTIONARY_SHAPES);
     for word in WORDS.iter().map(|(word, _)| format!("/{word}")) {
         assert!(openlab_core::osc_address_problem(&word).is_some(), "{word}");
+    }
+    for verb in CUE_VERBS {
+        let address = format!("/cue/1/{}/toggle", verb.name());
+        let flips = matches!(
+            parse_address(&address).unwrap().address,
+            Address::Cue {
+                verb: Verb::Toggle(_),
+                ..
+            }
+        );
+        let known = openlab_core::OSC_DICTIONARY_SWITCHES.contains(&&*verb.name());
+        assert_eq!(flips, known, "{address}");
+        if flips {
+            assert!(openlab_core::osc_address_problem(&address).is_some());
+        }
     }
 }
 

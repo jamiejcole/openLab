@@ -4,9 +4,10 @@
 //! status, deferred reports), actions out to the voices, the network and the model.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use openlab_audio::Curve;
-use openlab_core::protocol::{LogLevel, RuntimeChange, WireWarning};
+use openlab_core::protocol::{LogLevel, Mover, RuntimeChange, WireWarning};
 use openlab_core::{
     Action, CueEngine, CueId, CueListId, Footprint, Input, PatchId, PatchParam, PlayheadMove,
     RampCurve, SampleTime, Workspace, is_audition_run,
@@ -214,7 +215,8 @@ impl DocCx<'_> {
             let silences = output_chains::silences(&input);
             let (room, auditions) = (self.eng.cart_room(), self.eng.audition_cart_room());
             self.doc.model.set_cart_room(room, auditions);
-            self.doc.model.set_guest(self.doc.guest_acts.is_some());
+            let aside = self.doc.guest_acts.is_some() || self.doc.moves_aside;
+            self.doc.model.set_guest(aside);
             let actions = self.doc.model.handle(input, now);
             self.observe_list_acts();
             self.observe_cart_load();
@@ -292,6 +294,12 @@ impl DocCx<'_> {
         // The active list may be gone since: GO is on the main list then, and stays there.
         self.doc.active_list = self.active_list();
         self.log_playback(actions);
+        if actions
+            .iter()
+            .any(|a| matches!(a, Action::GoProtection { .. }))
+        {
+            self.publish_go_window(now);
+        }
         for action in actions {
             self.doc.voices.follow_hush(action);
             self.note_start(action);
@@ -416,6 +424,35 @@ impl DocCx<'_> {
         // After the show's, in batches of their own: its commands go out as without them.
         feedback.extend(self.execute_auditions(actions, now));
         feedback
+    }
+
+    /// Tells the OSC side how long no GO is taken yet.
+    fn publish_go_window(&self, now: SampleTime) {
+        let Some(osc) = &self.eng.config.osc else {
+            return;
+        };
+        let ends = self.doc.model.engine().go_protection_ends();
+        let left = ends.map(|ends| {
+            let samples = ends.saturating_sub(now) as f64;
+            Duration::from_secs_f64(samples / f64::from(self.eng.rate.get()))
+        });
+        osc.publish_go_window(self.doc.id, left);
+    }
+
+    /// Makes `list` the active one, its playhead left where it is, and says so.
+    pub(super) fn go_to_list(&mut self, list: CueListId) {
+        let Some((cue, rev)) = self.doc.model.engine().head(list) else {
+            return;
+        };
+        self.doc.active_list = Some(list);
+        self.doc.primes_dirty = true;
+        self.runtime(vec![RuntimeChange::Playhead {
+            list,
+            cue,
+            rev,
+            active: true,
+            by: Some(Mover::You),
+        }]);
     }
 
     /// Carries out the `PatchRamp`s of one `handle` call: each run of them for one patch, sample,
@@ -593,7 +630,7 @@ fn set_armed(ws: &mut Workspace, cue: CueId, armed: bool) -> bool {
 /// operator made does, or a GoTo cue of the list the operator is on. A trigger, a reset, an edit
 /// or the first report of a list never takes GO away from it. Nor does a move by a person at
 /// another computer: the operator here, and what is wired to this computer, stay on
-/// their list.
+/// their list. Nor one that names its list, as OSC can: it may be out of sight.
 fn follow_active(active: &mut Option<CueListId>, engine: &CueEngine, action: &Action) -> bool {
     let Action::PlayheadChanged { list, .. } = action else {
         return false;

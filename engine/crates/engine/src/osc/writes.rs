@@ -251,6 +251,36 @@ pub fn writes_take_effect(ws: &Workspace, id: CueId, field: CueField) -> bool {
     }
 }
 
+/// Whether the switch `field` of `cue` is on; `None`: it has none.
+pub fn switch(ws: &Workspace, cue: &Cue, field: CueField) -> Option<bool> {
+    let geometry = || match &cue.kind {
+        CueKind::Video { geometry, .. } | CueKind::Text { geometry, .. }
+            if takes(ws, cue, field) =>
+        {
+            Some(geometry)
+        }
+        _ => None,
+    };
+    Some(match field {
+        CueField::Armed => cue.armed,
+        CueField::Flagged => cue.flagged,
+        CueField::FillStage => geometry()?.fill_stage,
+        CueField::Smooth => geometry()?.smooth,
+        CueField::PreserveAspectRatio => geometry()?.scale_locked,
+        CueField::PathSmooth => match &cue.kind {
+            CueKind::Fade { path, .. } => path.smooth,
+            kind => osc_message(ws, kind)?.path.smooth,
+        },
+        CueField::PreservePitch => match &cue.kind {
+            CueKind::Audio { preserve_pitch, .. } => *preserve_pitch,
+            CueKind::Video { timing, .. } => timing.preserve_pitch,
+            _ => return None,
+        },
+        CueField::InfiniteLoop => own_loop(&cue.kind)? == PlayCount::Endless,
+        _ => return None,
+    })
+}
+
 /// [`OscShow::top_level_list`](super::OscShow::top_level_list).
 pub fn top_level_list(ws: &Workspace, cue: CueId) -> Option<CueListId> {
     ws.cue_lists

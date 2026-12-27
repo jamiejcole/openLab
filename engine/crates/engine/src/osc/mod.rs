@@ -31,12 +31,12 @@ pub use codec::{
 };
 pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS, Turn};
 pub use dispatch::{
-    Address, CUE_VERBS, CueField, CueRef, DocShow, Here, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
-    MAX_KEYS_BYTES, MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, MAX_VALUES, Named,
-    OscInput, OscShow, OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES,
-    STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Setting, Target, Verb, WORDS,
-    find_doc, heard_with_input_off, is_allowed, is_heavy_query, override_message, parse_address,
-    reply_message, resolve, upper,
+    Address, CUE_VERBS, CueField, CueRef, DocShow, Form, Here, MAX_ADDRESS_BYTES,
+    MAX_ADDRESS_PARTS, MAX_KEYS_BYTES, MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES,
+    MAX_VALUES, Named, OscInput, OscShow, OverrideSwitch, Parsed, PlayheadTarget, Query, Reply,
+    Resolved, SHAPES, STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Setting, Target,
+    Verb, WORDS, find_doc, heard_with_input_off, is_allowed, is_heavy_query, override_message,
+    panic_time, parse_address, reply_message, resolve, upper,
 };
 pub use input_off::{INPUT_OFF, WARN_EVERY, WARNED_SENDERS};
 pub use pattern::{
@@ -240,6 +240,8 @@ pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
 pub fn stops_everything(message: &OscMessage, custom: impl Fn(&str) -> bool) -> bool {
     match parse_address(&message.addr).map(|parsed| parsed.address) {
         Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
+        // Without a time it takes it stops nothing.
+        Some(Address::PanicInTime) => panic_time(&message.args).is_some(),
         Some(Address::Other(path)) => custom(&path),
         _ => false,
     }
@@ -735,7 +737,7 @@ impl Osc {
             matches!(
                 parsed.address,
                 Address::Cue {
-                    verb: Verb::Field(_),
+                    verb: Verb::Field(_) | Verb::Toggle(_),
                     ..
                 }
             )

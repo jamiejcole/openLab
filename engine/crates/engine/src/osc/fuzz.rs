@@ -81,10 +81,10 @@ impl OscShow for FuzzShow {
             }
         }
     }
-    fn cue_object(&self, id: CueId) -> Option<Value> {
+    fn cue_object(&self, id: CueId, _form: super::Form) -> Option<Value> {
         Some(json!({"uniqueID": super::upper(id)}))
     }
-    fn cue_lists_object(&self) -> Value {
+    fn cue_lists_object(&self, _form: super::Form) -> Value {
         json!([{"type": "Cue List"}])
     }
 }

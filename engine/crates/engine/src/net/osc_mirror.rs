@@ -11,8 +11,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{
     Delete, DocId, DocumentState, ProgressItem, RuntimeChange, ServerMessage, Snapshot, StageEntry,
@@ -26,7 +28,7 @@ use openlab_core::{
 use serde_json::{Map, Value, json};
 
 use crate::osc::writes::{self, is_running};
-use crate::osc::{CueField, OscShow, OverrideSwitch, Setting, Target, upper};
+use crate::osc::{CueField, Form, OscShow, OverrideSwitch, Setting, Target, upper};
 
 /// Most cues one change reports on one by one. Past it one `__root__` update ("ask again") is
 /// sent instead, so pasting 500 cues does not become 2000 datagrams for every subscriber.
@@ -155,6 +157,31 @@ pub struct Followed {
     pub progress: Arc<LatestProgress>,
     /// The Override Controls switches that are off, a bit each.
     pub overrides_off: Arc<AtomicU16>,
+    pub go_windows: Arc<GoWindows>,
+}
+
+/// When double-GO protection of each doc ends, as the control loop says.
+#[derive(Debug, Default)]
+pub struct GoWindows(Mutex<HashMap<DocId, Instant>>);
+
+impl GoWindows {
+    /// `left`: how long it goes on; `None`: a GO is taken now, or the doc closed.
+    pub fn set(&self, doc: DocId, left: Option<Duration>) {
+        let ends = left.and_then(|left| Instant::now().checked_add(left));
+        let mut docs = crate::lock(&self.0);
+        match ends {
+            Some(ends) => docs.insert(doc, ends),
+            None => docs.remove(&doc),
+        };
+    }
+
+    /// The seconds until a GO is taken again.
+    fn left(&self, doc: DocId) -> f64 {
+        let ends = crate::lock(&self.0).get(&doc).copied();
+        ends.map_or(0.0, |ends| {
+            ends.saturating_duration_since(Instant::now()).as_secs_f64()
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -494,13 +521,15 @@ impl Mirror {
                         None => self.lengths.remove(&media.cue),
                     };
                 }
-                // Only a move is news: the insert says what was there.
                 RuntimeChange::Playhead {
                     list, cue, active, ..
-                } if self.playheads.get(list) != Some(cue) => {
-                    self.playheads.insert(*list, *cue);
+                } => {
                     if *active {
                         self.active = Some(*list);
+                    }
+                    // Only a move is news.
+                    if self.playheads.insert(*list, *cue) == Some(*cue) {
+                        continue;
                     }
                     playheads.push(Update::Playhead {
                         list: *list,
@@ -709,15 +738,14 @@ impl MirrorShow<'_> {
         }
     }
 
-    fn cue_json(&self, cue: &Cue, depth: usize) -> Value {
-        cue_json(cue, Listed::Children, depth)
-    }
-
     /// The value `field` of `cue` reports.
     fn property_of(&self, cue: &Cue, field: CueField) -> Option<Value> {
         let id = cue.id;
         let state = self.0.running_state(id);
         Some(match field {
+            switch if switch.is_switch() => {
+                json!(writes::switch(&self.0.workspace, cue, switch)?)
+            }
             CueField::Type => json!(kind_name(&cue.kind)),
             CueField::DefaultName => json!(cue.default_name()),
             CueField::DisplayName | CueField::ListName => json!(cue.display_name()),
@@ -751,7 +779,7 @@ impl MirrorShow<'_> {
             CueField::Children
             | CueField::ChildrenShallow
             | CueField::ChildIds
-            | CueField::ChildIdsShallow => Listed::by(field)?.cues(cue.children()),
+            | CueField::ChildIdsShallow => cues_json(cue.children(), form_of(field)?),
             CueField::IsChildFlagged => match &cue.kind {
                 CueKind::Group { children, .. } => json!(any_flagged(children)),
                 _ => return None,
@@ -777,9 +805,6 @@ impl MirrorShow<'_> {
                 PlayCount::Endless => 1,
                 PlayCount::Skip => 0,
             }),
-            CueField::InfiniteLoop => {
-                json!(writes::own_loop(&cue.kind)? == PlayCount::Endless)
-            }
             CueField::Text => match &cue.kind {
                 CueKind::Text { style, .. } => json!(style.text),
                 _ => return None,
@@ -818,8 +843,6 @@ impl MirrorShow<'_> {
             CueField::Duration | CueField::CurrentDuration => {
                 json!(action_length(&self.0.workspace, cue, &self.0.lengths)?)
             }
-            CueField::Armed => json!(cue.armed),
-            CueField::Flagged => json!(cue.flagged),
             CueField::UniqueId => json!(upper(cue.id)),
             CueField::IsLoaded => json!(state == Some(WireCueState::Loaded)),
             CueField::IsRunning => json!(is_running(state)),
@@ -834,12 +857,11 @@ impl MirrorShow<'_> {
                 Some(tile) => json!([tile.row, tile.column]),
                 None => json!([0, 0]),
             },
-            // A cue has no grid; a cart answers for its own (`cart_grid`).
-            CueField::CartRows | CueField::CartColumns => return None,
-            CueField::PathSmooth => match &cue.kind {
-                CueKind::Fade { path, .. } => json!(path.smooth),
-                kind => json!(writes::osc_message(&self.0.workspace, kind)?.path.smooth),
-            },
+            // A cue has no grid, and no playhead; a cart and a list answer for their own.
+            CueField::CartRows
+            | CueField::CartColumns
+            | CueField::Playhead
+            | CueField::PlayheadId => return None,
             CueField::FadeType
             | CueField::FadeFrom
             | CueField::FadeTo
@@ -862,11 +884,6 @@ impl MirrorShow<'_> {
                 }
             }
             CueField::Rate => json!(cue.kind.playback_rate()?),
-            CueField::PreservePitch => match &cue.kind {
-                CueKind::Audio { preserve_pitch, .. } => json!(preserve_pitch),
-                CueKind::Video { timing, .. } => json!(timing.preserve_pitch),
-                _ => return None,
-            },
             CueField::TargetMode => match cue.kind.target_type() {
                 _ if !matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. }) => {
                     return None;
@@ -911,14 +928,11 @@ impl MirrorShow<'_> {
                     CueField::ScaleY => json!(g.scale.y),
                     CueField::Opacity => json!(g.opacity),
                     CueField::Layer => json!(g.layer),
-                    CueField::FillStage => json!(g.fill_stage),
                     CueField::FillStyle => json!(match g.fill_style {
                         FillStyle::Fit => 0,
                         FillStyle::Fill => 1,
                         FillStyle::Stretch => 2,
                     }),
-                    CueField::Smooth => json!(g.smooth),
-                    CueField::PreserveAspectRatio => json!(g.scale_locked),
                     CueField::CropTop => json!(g.crop.top),
                     CueField::CropBottom => json!(g.crop.bottom),
                     CueField::CropLeft => json!(g.crop.left),
@@ -935,34 +949,50 @@ impl MirrorShow<'_> {
 }
 
 /// How the cues inside a group, list or cart are written out.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Listed {
-    Children,
-    ChildrenShallow,
-    Ids,
-    IdsShallow,
+fn form_of(field: CueField) -> Option<Form> {
+    Some(match field {
+        CueField::Children => Form::Whole,
+        CueField::ChildrenShallow => Form::Shallow,
+        CueField::ChildIds => Form::Ids,
+        CueField::ChildIdsShallow => Form::IdsShallow,
+        _ => return None,
+    })
 }
 
-impl Listed {
-    fn by(field: CueField) -> Option<Self> {
-        Some(match field {
-            CueField::Children => Self::Children,
-            CueField::ChildrenShallow => Self::ChildrenShallow,
-            CueField::ChildIds => Self::Ids,
-            CueField::ChildIdsShallow => Self::IdsShallow,
-            _ => return None,
-        })
-    }
-
-    fn cues(self, cues: &[Cue]) -> Value {
-        Value::Array(cues.iter().map(|c| cue_json(c, self, 1)).collect())
-    }
+fn cues_json(cues: &[Cue], form: Form) -> Value {
+    Value::Array(cues.iter().map(|c| cue_json(c, form, 1)).collect())
 }
 
-fn cue_json(cue: &Cue, listed: Listed, depth: usize) -> Value {
-    let mut object = match listed {
-        Listed::Ids | Listed::IdsShallow => json!({ "uniqueID": upper(cue.id) }),
-        Listed::Children | Listed::ChildrenShallow => {
+fn list_json(list: &CueList, form: Form) -> Value {
+    let mut object = match form {
+        Form::Ids | Form::IdsShallow => json!({ "uniqueID": upper(list.id) }),
+        Form::Whole | Form::Shallow => {
+            let color = list.settings.color.shared_name();
+            json!({
+                "number": list.number.as_deref().unwrap_or(""),
+                "uniqueID": upper(list.id),
+                "colorName/live": color,
+                "flagged": list.settings.flagged,
+                "listName": list.name,
+                "type": list_type(list),
+                "colorName": color,
+                "name": list.name,
+                "armed": list.settings.armed,
+            })
+        }
+    };
+    if matches!(form, Form::Whole | Form::Ids)
+        && let Some(object) = object.as_object_mut()
+    {
+        object.insert("cues".to_owned(), cues_json(&list.cues, form));
+    }
+    object
+}
+
+fn cue_json(cue: &Cue, form: Form, depth: usize) -> Value {
+    let mut object = match form {
+        Form::Ids | Form::IdsShallow => json!({ "uniqueID": upper(cue.id) }),
+        Form::Whole | Form::Shallow => {
             let color = cue.color.shared_name();
             json!({
                 "number": cue.number.as_deref().unwrap_or(""),
@@ -977,12 +1007,12 @@ fn cue_json(cue: &Cue, listed: Listed, depth: usize) -> Value {
             })
         }
     };
-    if matches!(listed, Listed::Children | Listed::Ids)
+    if matches!(form, Form::Whole | Form::Ids)
         && let Some(object) = object.as_object_mut()
     {
         let children: Vec<Value> = if depth < MAX_OBJECT_DEPTH {
             (cue.children().iter())
-                .map(|child| cue_json(child, listed, depth + 1))
+                .map(|child| cue_json(child, form, depth + 1))
                 .collect()
         } else {
             Vec::new()
@@ -1226,11 +1256,24 @@ impl OscShow for MirrorShow<'_> {
             CueField::Children
             | CueField::ChildrenShallow
             | CueField::ChildIds
-            | CueField::ChildIdsShallow => Listed::by(field)?.cues(&list.cues),
+            | CueField::ChildIdsShallow => cues_json(&list.cues, form_of(field)?),
             CueField::IsChildFlagged => json!(any_flagged(&list.cues)),
             CueField::Notes => json!(settings.notes),
             CueField::Armed => json!(settings.armed),
             CueField::Flagged => json!(settings.flagged),
+            CueField::Playhead | CueField::PlayheadId => {
+                if list.cart.is_some() {
+                    return None;
+                }
+                let cue = self
+                    .playhead(list.id)
+                    .and_then(|cue| self.0.workspace.find_cue(cue));
+                json!(match cue {
+                    None => "none".to_owned(),
+                    Some(cue) if field == CueField::PlayheadId => upper(cue.id),
+                    Some(cue) => cue.number.clone().unwrap_or_default(),
+                })
+            }
             _ => return None,
         })
     }
@@ -1270,33 +1313,22 @@ impl OscShow for MirrorShow<'_> {
         }
     }
 
-    fn cue_object(&self, id: CueId) -> Option<Value> {
-        self.0.workspace.find_cue(id).map(|c| self.cue_json(c, 0))
+    fn cue_object(&self, id: CueId, form: Form) -> Option<Value> {
+        self.0.workspace.find_cue(id).map(|c| cue_json(c, form, 0))
     }
 
-    fn cue_lists_object(&self) -> Value {
-        Value::Array(
-            self.0
-                .workspace
-                .cue_lists
-                .iter()
-                .map(|list| {
-                    let color = list.settings.color.shared_name();
-                    json!({
-                        "number": list.number.as_deref().unwrap_or(""),
-                        "uniqueID": upper(list.id),
-                        "cues": list.cues.iter().map(|c| self.cue_json(c, 1)).collect::<Vec<_>>(),
-                        "colorName/live": color,
-                        "flagged": list.settings.flagged,
-                        "listName": list.name,
-                        "type": list_type(list),
-                        "colorName": color,
-                        "name": list.name,
-                        "armed": list.settings.armed,
-                    })
-                })
-                .collect(),
-        )
+    fn cue_lists_object(&self, form: Form) -> Value {
+        let lists = self.0.workspace.cue_lists.iter();
+        Value::Array(lists.map(|list| list_json(list, form)).collect())
+    }
+
+    fn base_path(&self) -> String {
+        let folder = (self.0.document.path.as_deref()).and_then(|p| Path::new(p).parent());
+        folder.map_or_else(String::new, |f| f.to_string_lossy().into_owned())
+    }
+
+    fn go_window(&self) -> f64 {
+        (self.0.live.as_ref()).map_or(0.0, |live| live.go_windows.left(live.doc))
     }
 }
 
@@ -1954,7 +1986,7 @@ mod tests {
         let mut m = two_lists();
         m.workspace.cue_lists[0].cues[0] = group(1, vec![cue(5)]);
         let show = MirrorShow(&m);
-        let object = show.cue_object(cue_id(1)).unwrap();
+        let object = show.cue_object(cue_id(1), Form::Whole).unwrap();
         let keys: Vec<&str> = object
             .as_object()
             .unwrap()
@@ -1977,7 +2009,7 @@ mod tests {
         }
         assert_eq!(object["type"], "Group");
         assert_eq!(object["cues"][0]["number"], "5");
-        let lists = show.cue_lists_object();
+        let lists = show.cue_lists_object(Form::Whole);
         assert_eq!(lists.as_array().unwrap().len(), 2);
         assert_eq!(lists[0]["type"], "Cue List");
         assert_eq!(lists[0]["number"], "");
@@ -2061,6 +2093,7 @@ mod tests {
             doc: DocId(0),
             progress: Arc::default(),
             overrides_off: off.clone(),
+            go_windows: Arc::default(),
         });
         let is = |m: &Mirror, n, field| {
             MirrorShow(m).cue_property(cue_id(n), field) == Some(json!(true))
@@ -2107,6 +2140,7 @@ mod tests {
             doc: DocId(3),
             progress: progress.clone(),
             overrides_off: Arc::default(),
+            go_windows: Arc::default(),
         });
         let read = |m: &Mirror, n, field| {
             let value = MirrorShow(m).cue_property(cue_id(n), field);
@@ -2213,7 +2247,7 @@ mod tests {
         }
         m.workspace.cue_lists[0].cues = vec![deepest];
         let show = MirrorShow(&m);
-        let object = show.cue_object(cue_id(1)).unwrap();
+        let object = show.cue_object(cue_id(1), Form::Whole).unwrap();
         let mut depth = 0;
         let mut at = &object;
         while let Some(child) = at["cues"].get(0) {

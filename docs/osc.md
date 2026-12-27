@@ -69,8 +69,8 @@ passcode and the rights it gives:
 | Right | Lets a remote |
 |---|---|
 | View | read cue properties and the cue lists, receive updates, edit cue notes, set its reply port |
-| Edit | change cue names, numbers, waits, durations, armed and flagged, move the selection, and switch always audition |
-| Control | GO, stop, pause, panic, reset, move the playhead, switch live fade preview, and start, stop or load single cues |
+| Edit | change cue names, numbers, waits, durations, armed and flagged, flip a cue's switches, move the selection, and switch always audition |
+| Control | GO, stop, pause, panic, reset, move the playhead, change the current cue list, switch live fade preview, and start, stop or load single cues |
 
 Edit and Control need View. The **No Passcode** row says what a remote may do before it sends a
 passcode. A new workspace has one random passcode with every right and nothing without a
@@ -123,7 +123,8 @@ rights and keep each passcode's rights as narrow as the remote needs.
   `/workspaces`, `/updates`, `/udpReplyPort`.
 
 `/go`, `/playhead/...` and `/select/...` act on the **active cue list**: the list whose playhead
-moved last. It starts as the first list.
+moved last, or the one made the current list (`/currentCueList`). It starts as the first list. Moving the playhead of
+another list by name (`/cue/{list}/playhead`) leaves the active list as it is.
 
 ### Naming a cue
 
@@ -185,18 +186,33 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | Address | Arguments | Right | Does |
 |---|---|---|---|
 | `/go` | none, or a cue number string | Control | GO on the active list. With a number: moves the playhead to that cue, then GO |
+| `/go/{number}` | none | Control | the same, with the number in the address. An `error` for a cue inside a group and for a cue list |
+| `/doubleGoWindowRemaining` | none | View | replies the seconds until double-GO protection takes a GO again; 0 when it would now |
 | `/stop` | none | Control | stops every cue at once |
 | `/hardStop` | none | Control | as `/stop`, and what the cues' effects still sound (an echo, a reverb) is cut too; after `/stop` it dies away |
 | `/panic` | none | Control | fades every cue out over the workspace's panic time; a second panic stops at once |
+| `/panicInTime` | seconds, 0 to 60 | Control | as `/panic`, over that time instead of the workspace's; 0 stops at once. A second panic of either kind while one fades stops at once, whatever its time. No number, a negative one or one above 60 is an `error` and stops nothing |
 | `/pause` | none | Control | pauses every running cue |
 | `/resume` | none | Control | resumes every paused cue |
 | `/reset` | none | Control | stops everything, resets every cue and puts every list's playhead on its first cue |
 | `/playhead/next` | none | Control | moves the active list's playhead to the next cue |
 | `/playhead/previous` | none | Control | moves it to the previous cue |
 | `/playhead/{number}` | none | Control | puts the playhead on that cue (a cue at the top of a list, not inside a group); its list becomes active |
+| `/playhead/nextSequence` | none | Control | moves the active list's playhead past the cues that follow on from its cue |
+| `/playhead/previousSequence` | none | Control | moves it to the first cue of the sequence before |
+| `/playhead/none` | none | Control | takes it off every cue: nothing stands by, and a GO starts nothing |
+| `/playhead/active` | none | Control | puts it on the first cue of the list, from the top and inside groups too, that runs or is paused; an `error` when none does |
+| `/playhead/selected` | none | Control | leaves it where it is: openLab's selection is the playhead |
+| `/playheadID/{id}` | none | Control | as `/playhead/{number}`, by the cue's unique id; `/playheadID/none` is `/playhead/none` |
+| `/playbackPosition/{target}` | none | Control | every `/playhead/...` above in its older spelling |
+| `/playbackPositionID/{id}` | none | Control | the same for `/playheadID/{id}` |
+| `/currentCueList` | none to read, or a cue list's number | View to read, Control to change | the active list's number, empty for none; with an argument, that list is the active one from now on, and its playhead stays. A cart has no playhead and cannot be it: `error` |
+| `/currentCueListID` | none to read, or a cue list's unique id | View to read, Control to change | the same by unique id |
+| `/currentCueListID/{id}` | none | Control | makes that list the active one |
 | `/select/next` | none | Edit | the same as `/playhead/next` |
 | `/select/previous` | none | Edit | the same as `/playhead/previous` |
 | `/select/{number}` | none | Edit | the same as `/playhead/{number}` |
+| `/select_id/{id}` | none | Edit or Control | the same as `/playheadID/{id}` |
 | `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
 | `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
 
@@ -232,7 +248,7 @@ the message says does not count). While one is off, each message of that kind do
 with an `error` whose `warning` says that input is off. Turned on again, nothing held back is made up for.
 These are still heard, with the right they always need:
 
-- `/stop`, `/hardStop`, `/panic` and an address of your own set for Panic All,
+- `/stop`, `/hardStop`, `/panic`, `/panicInTime` and an address of your own set for Panic All,
 - the addresses below, so a remote can turn input on again,
 - `/connect`.
 
@@ -273,10 +289,24 @@ All need View. Each replies with `data` as shown.
 | `/runningOrPausedCues` | the same, with the paused cues |
 | `/selectedCues` | the cue at the active playhead, in a list (empty when there is none) |
 | `/cueLists` | every cue list and cart with its cues, groups nested; a cart's `type` is `Cart` |
+| `/runningCues/shallow` | as `/runningCues`, without what is inside each (no `cues`) |
+| `/runningCues/uniqueIDs` | only the `uniqueID` and `cues` of each |
+| `/runningCues/uniqueIDs/shallow` | only the `uniqueID` of each |
+| `/runningOrPausedCues/shallow` | as `/runningOrPausedCues`, without what is inside each (no `cues`) |
+| `/runningOrPausedCues/uniqueIDs` | only the `uniqueID` and `cues` of each |
+| `/runningOrPausedCues/uniqueIDs/shallow` | only the `uniqueID` of each |
+| `/selectedCues/shallow` | as `/selectedCues`, without what is inside each (no `cues`) |
+| `/selectedCues/uniqueIDs` | only the `uniqueID` and `cues` of each |
+| `/selectedCues/uniqueIDs/shallow` | only the `uniqueID` of each |
+| `/cueLists/shallow` | as `/cueLists`, without what is inside each (no `cues`) |
+| `/cueLists/uniqueIDs` | only the `uniqueID` and `cues` of each |
+| `/cueLists/uniqueIDs/shallow` | only the `uniqueID` of each |
+| `/thump` | `"thump"`: the workspace is open and answers. Changes nothing |
+| `/basePath` | the folder the show is saved in; empty for a show not saved yet |
 | `/playheadID` | the unique id of the cue at the active playhead, or `"none"` |
 | `/playheadId` | the same, with a note that the spelling is old: use `/playheadID` |
 
-The first four of these, and reading a property of many cues at once (`/cue/*/name`,
+The lists among these, and reading a property of many cues at once (`/cue/*/name`,
 `/cue/active/name`), can take a while to answer in a big show. openLab first takes every message
 that has arrived, from any sender, and then answers them one by one, so a GO never waits for them
 and a reply can come after the reply to a later message. A sender may have 32 of them waiting; one
@@ -319,6 +349,11 @@ the same way as one made in the app, Show Mode or not: it is the Edit right that
 | `/cue/{number}/duration` | seconds, 0 to 86400 | changes only the duration of a Wait, Fade, Network, Mic or Timecode cue (a Network cue with a duration resends or fades its message over it; a Mic or Timecode cue with 0 runs until it is stopped). Reads that duration (an `error` for a Mic or Timecode cue that runs until stopped), an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error`, and so does a Network cue on a patch that sends text or hex, read or written |
 | `/cue/{number}/armed` | 1 or 0, or true or false | |
 | `/cue/{number}/flagged` | 1 or 0, or true or false | |
+| `/cue/{number}/{switch}/toggle` | none; Edit | flips a switch: `armed`, `flagged`, `fillStage`, `smooth`, `preserveAspectRatio`, `pathSmooth`, `preservePitch` or `infiniteLoop`. The text `toggle` as the argument of one of them does the same. A cue without that switch is an `error` |
+| `/cue/{number}/playhead` | cue number | a cue list's playhead: name the list by its number or id. Reads the number of the cue it is on, empty for a cue without one, `none` for none. Written (**Control**, no Edit) with the number of a cue at the top of that list, or `next`, `previous`, `nextSequence`, `previousSequence` or `none`. The active list stays the one it was. A cue or a cart has none: `error`. A pattern reads, and writes nothing |
+| `/cue/{number}/playhead/{target}` | none; Control | the same, with the number or word in the address |
+| `/cue/{number}/playheadID` | cue id | as `playhead`, by unique id |
+| `/cue/{number}/playheadID/{target}` | none; Control | the same, with the id or word in the address. `playbackPosition` and `playbackPositionID` are older spellings of both |
 | `/cue/{number}/uniqueID` | read only | the cue's unique id, for `/cue_id/` |
 | `/cue/{number}/isLoaded` | read only | true or false |
 | `/cue/{number}/isRunning` | read only | true while waiting, playing, fading or stopping |
@@ -519,6 +554,9 @@ should ask again when it sees `__root__`.
 - A value out of range is refused whole with an `error` and changes nothing. QLab 5 sets a
   negative duration to 0 (and answers `error`), and takes a string as 0 without a reply.
 - `/cue/{number}/duration` answers `error` for a Group cue; QLab 5 answers the group's length.
+- `/panicInTime` takes at most 60 seconds, as the workspace's panic time does; QLab 5 takes any.
+- `/go/{number}` and `/go` with a number take no cue list's number: `/cue/{number}/start` starts a list.
+- `/currentCueList` cannot make a cart the active list.
 - Wrong passcodes are counted per IP address and across all workspaces, and over TCP as over
   UDP; QLab 5 counts them per connection.
 - Updates are sent once (QLab 5 sends each twice). `/updates 1` after a lapse subscribes again.
@@ -538,8 +576,8 @@ should ask again when it sees `__root__`.
 | `isWarning` | every fault openLab finds in a cue breaks it (`isBroken`); there are no lesser ones |
 | `isPanicking`, `isCrossfadingOut` | the engine tells of a cue that is fading out and stopping, not of what asked for it |
 | `currentCueTarget`, `currentCueTargetID`, `currentCueTargetNumber`, `tempCueTargetID`, `tempCueTargetNumber`, `tempDuration` | the temporary targets and durations of a run are not told to remotes |
-| `go`, `hardPause`, `togglePause`, `panicInTime`, `soloCueInTime`, `loadAt`, `loadActionAt`, `loadFileAt`, `loadAndSetPlayhead`, `startAndAutoloadNext` | actions, not values: only the actions [listed above](#acting-on-a-cue) are answered |
-| `playhead`, `playheadID`, `playbackPosition`, `playbackPositionID`, `parent`, `maxTimeInCueSequence` | where a list's playhead is comes from `/playheadID` and the updates |
+| `go`, `hardPause`, `togglePause`, `panicInTime` (of one cue), `soloCueInTime`, `loadAt`, `loadActionAt`, `loadFileAt`, `loadAndSetPlayhead`, `startAndAutoloadNext` | actions, not values: only the actions [listed above](#acting-on-a-cue) are answered |
+| `parent`, `maxTimeInCueSequence` | the lists of cues say what is inside what |
 | `secondColorName`, `useSecondColor`, `colorCondition`, `autoLoad`, `skipIfDisarmed`, `secondTriggerAction`, `secondTriggerOnRelease`, `timecodeTrigger`, `fadeAndStopOthers`, `duckOthers` and their settings | openLab has them; not asked for by remotes so far. Set them in the app |
 | the words of slices, audio effects, video effects, output patches, stages, maps, objects, gangs, mutes, Network and MIDI messages, fades and timecode | openLab has most of them in a form of its own; set them in the app |
 | the words of Light, Camera, Script and MIDI File cues | openLab has no such cues |

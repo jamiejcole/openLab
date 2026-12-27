@@ -197,3 +197,9 @@ Q2092 | Hex: pairs in either case, blanks and line breaks between pairs or none;
 Q2093 | Text and hex on TCP go out unframed, each message on a connection of its own as OSC has; our sending end closes after it, and what the device sends back is read and thrown away until it closes (2 s at most) | assumed, for show safety (searched: tcp, connection, timeout)
 Q2094 | A QLab workspace's text and hex patches still import as unsupported: the names they are saved under have not been seen | open: read from a saved workspace with a patch of each
 Q2095 | A cue's tab on a text or hex patch is the OSC tab with its fade, rate, number type and duration switched off | assumed: no picture of that tab
+Q2146 | A panic over a given time while another panic fades, of either kind, stops everything at once whatever its time | assumed (searched: panicInTime, second panic; osc-dictionary p. 408: not said)
+Q2147 | Over OSC a panic takes 0 to 60 seconds, as the workspace's panic time; a longer one is an `error`, never shortened or lengthened | assumed, for show safety (p. 408: any number from 0)
+Q2148 | Moving the playhead of a cue list named in the address leaves the active list the one it was; `/playhead/{number}` and `/playheadID/{id}` make the cue's list active | assumed (searched: playhead, active cue list; pp. 480-482: not said)
+Q2149 | `/playhead/active` with several cues running takes the first in the list's own order, inside groups too, a paused one included; with none it is an `error` | assumed (searched: playhead active; p. 409: not said)
+Q2150 | A cart cannot be made the current cue list over OSC, as it has no playhead here; QLab lets it (pp. 400-401) | openLab's own rule: a cart is never the active list
+Q2151 | `/go/{number}` takes a cue's number, as `/go` with one does; a cue list's number is an `error` | assumed, as built for `/go` (p. 405 lets a list have the GO); `/auditionGo` takes both

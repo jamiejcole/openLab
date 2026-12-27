@@ -3458,6 +3458,9 @@ impl Control {
     /// the requester has its result before its connection ends.
     pub(super) fn closed(&mut self, doc: DocId) {
         self.eng.announce_closed(doc);
+        if let Some(osc) = &self.eng.config.osc {
+            osc.publish_go_window(doc, None);
+        }
         self.publish_workspaces();
     }
 

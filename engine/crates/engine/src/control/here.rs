@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::ops::ControlFlow;
 
 use openlab_core::protocol::{ClientMessage, ErrorCode, RequestId, TransportAction, WireCueState};
-use openlab_core::{CueId, CueListId, CueProperty, CueState, OscAccess, WorkspaceId};
+use openlab_core::{CueId, CueList, CueListId, CueProperty, CueState, OscAccess, WorkspaceId};
 use serde_json::{Value, json};
 
 use super::hush::stops_of_cues;
@@ -21,6 +21,16 @@ use crate::osc::{
 
 /// The show as it is, as far as a [`Here`] asks.
 struct Standing<'a, 'b>(&'a DocCx<'b>);
+
+impl Standing<'_, '_> {
+    fn list(&self, list: CueListId) -> Option<&CueList> {
+        (self.0.doc.model.ws().cue_lists.iter()).find(|l| l.id == list)
+    }
+}
+
+fn runs(state: CueState, include_paused: bool) -> bool {
+    writes::is_running(Some(state.into())) || include_paused && state == CueState::Paused
+}
 
 impl OscShow for Standing<'_, '_> {
     fn workspace_id(&self) -> WorkspaceId {
@@ -56,11 +66,42 @@ impl OscShow for Standing<'_, '_> {
     }
 
     fn running_cues(&self, include_paused: bool) -> Vec<CueId> {
-        let runs = |state: CueState| {
-            writes::is_running(Some(state.into())) || include_paused && state == CueState::Paused
-        };
         let states = self.0.doc.model.engine().shown_states();
-        states.filter(|(_, s)| runs(*s)).map(|(c, _)| c).collect()
+        let runs = states.filter(|(_, state)| runs(*state, include_paused));
+        runs.map(|(cue, _)| cue).collect()
+    }
+
+    fn first_active(&self, list: CueListId) -> Option<CueId> {
+        let engine = self.0.doc.model.engine();
+        let list = self.list(list)?;
+        openlab_core::descendants(&list.cues)
+            .map(|cue| cue.id)
+            .find(|cue| runs(engine.shown_state(*cue), true))
+    }
+
+    fn list_name(&self, list: CueListId) -> Option<String> {
+        self.list(list).map(|l| l.name.clone())
+    }
+
+    fn list_by_number(&self, number: &str) -> Option<CueListId> {
+        let mut lists = self.0.doc.model.ws().cue_lists.iter();
+        lists
+            .find(|l| l.number.as_deref() == Some(number))
+            .map(|l| l.id)
+    }
+
+    fn cart_grid(&self, list: CueListId) -> Option<openlab_core::CartGrid> {
+        self.list(list)?.cart
+    }
+
+    /// The two that `toggle` flips.
+    fn list_property(&self, list: CueListId, field: CueField) -> Option<Value> {
+        let settings = &self.list(list)?.settings;
+        Some(json!(match field {
+            CueField::Armed => settings.armed,
+            CueField::Flagged => settings.flagged,
+            _ => return None,
+        }))
     }
 
     fn visit_targets(&self, visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {
@@ -76,8 +117,13 @@ impl OscShow for Standing<'_, '_> {
         self.0.doc.model.ws().find_cue(id).is_some()
     }
 
-    /// Of what is read, only the states: what Pause or Resume Selected goes by.
+    /// Of what is read, only the switches, which `toggle` flips, and the states: what Pause or Resume
+    /// Selected goes by.
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value> {
+        if field.is_switch() {
+            let ws = self.0.doc.model.ws();
+            return writes::switch(ws, ws.find_cue(id)?, field).map(|on| json!(on));
+        }
         let state = WireCueState::from(self.0.doc.model.engine().shown_state(id));
         Some(json!(match field {
             CueField::IsRunning => writes::is_running(Some(state)),
@@ -129,6 +175,7 @@ impl DocCx<'_> {
     }
 
     pub(super) fn osc_here(&mut self, id: RequestId, here: Here, source: String, to: &ReplyTx) {
+        let aside = here.names_its_list();
         let Here { address, args } = here;
         let parsed = Parsed {
             workspace: None,
@@ -143,7 +190,16 @@ impl DocCx<'_> {
             return fail(to, id, ErrorCode::NotFound, text);
         }
         // One cue, or one list: at most one thing to do.
-        let message = (resolved.inputs.into_iter().next()).and_then(|i| i.into_client_message(id));
+        let input = resolved.inputs.into_iter().next();
+        if let Some(OscInput::ActiveList(list)) = input {
+            self.go_to_list(list);
+            return reply(to, ok(id, None));
+        }
+        // Of the list the operator is on, it is as any move of its playhead.
+        let active = show.active_list();
+        let aside = aside
+            && matches!(&input, Some(OscInput::Transport(action)) if moved_list(action) != active);
+        let message = input.and_then(|i| i.into_client_message(id));
         let Some(message) = message else {
             return reply(to, ok(id, None));
         };
@@ -151,6 +207,20 @@ impl DocCx<'_> {
             let detail = crate::net::osc_trigger(&message, &name, self.doc.id);
             self.eng.observe_trigger(source, detail);
         }
+        self.doc.moves_aside = aside;
         self.client(None, message, to);
+        self.doc.moves_aside = false;
+    }
+}
+
+/// The list whose playhead `action` moves.
+fn moved_list(action: &TransportAction) -> Option<CueListId> {
+    match action {
+        TransportAction::SetPlayhead { list, .. }
+        | TransportAction::PlayheadNext { list }
+        | TransportAction::PlayheadPrevious { list }
+        | TransportAction::PlayheadNextSequence { list }
+        | TransportAction::PlayheadPreviousSequence { list } => Some(*list),
+        _ => None,
     }
 }
