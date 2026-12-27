@@ -108,9 +108,11 @@ fn the_general_category_is_three_pages_and_each_setting_is_on_its_own() {
     s.settle();
     assert_eq!(s.window().settings_page, Page::Display);
     go_to(&mut s, words::PAGE_FILES);
+    // On in a new show.
+    assert!(s.store().workspace().settings.copy_media_on_add);
     s.click(words::COPY_MEDIA_ON_ADD);
-    s.until("the other tick", |s| {
-        s.store().workspace().settings.copy_media_on_add
+    s.until("the other tick to go", |s| {
+        !s.store().workspace().settings.copy_media_on_add
     });
 }
 
