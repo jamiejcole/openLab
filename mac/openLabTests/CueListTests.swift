@@ -7062,9 +7062,11 @@ extension PlayheadFlowTests {
     ) throws -> NSDragOperation {
         let outline = wc.cueList.outlineView
         wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let row = outline.row(forItem: try XCTUnwrap(wc.cueList.node(cue)))
+        // No pointer is over a row out of view, as on a small screen, and AppKit refuses a drop there.
+        outline.scrollRowToVisible(row)
         let cell = outline.frameOfCell(
-            atColumn: outline.column(withIdentifier: NSUserInterfaceItemIdentifier(column)),
-            row: outline.row(forItem: try XCTUnwrap(wc.cueList.node(cue))))
+            atColumn: outline.column(withIdentifier: NSUserInterfaceItemIdentifier(column)), row: row)
         let point = NSPoint(x: cell.midX, y: cell.minY + cell.height * height)
         drag.draggingLocation = outline.convert(point, to: nil)
         return entering ? outline.draggingEntered(drag) : outline.draggingUpdated(drag)
