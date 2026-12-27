@@ -22,5 +22,6 @@ DerivedData/
 # QLab-saved workspaces for the QLab import tests: local only, as QLab may store identifiers of the Mac that saved them
 /engine/fixtures/qlab/
 
-# The orchestrator's working notes stay on the machine it runs on.
+# The orchestrator's working notes and paths that differ by machine stay on the machine.
+/CLAUDE.local.md
 /.claude/skills/orchestrate/state.md

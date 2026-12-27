@@ -830,7 +830,7 @@ test_mac_shards() {
 }
 
 # 13. Milestone and task IDs (M5.4, M4.12c; as identifiers m5_6b) stay out of code, comments and test names
-# (CLAUDE.md, "Work and git"); requirement IDs (AUD-07) are fine. They go stale, and the issue or PR holds
+# (CLAUDE.md, "Work and git"); IDs like AUD-07 that are there are let be. They go stale, and the issue or PR holds
 # the history. The scan covers Rust and Swift sources and the skills except orchestrate (which
 # briefs on milestones); other files are kept clean by hand.
 TASK_ID_RE='(^|[^A-Za-z0-9_.])M[0-9]+\.[0-9]+[a-z]?([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9])[Mm][0-9]+_[0-9]+[a-z]?([^A-Za-z0-9]|$)'

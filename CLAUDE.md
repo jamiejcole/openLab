@@ -2,7 +2,9 @@
 
 openLab is an open-source (GPLv3-or-later) show-playback system for theatre, a QLab 5 alternative. It runs live shows: **a crash or wrong behaviour can stop a performance.** Correctness beats speed. No human reads the code or reviews PRs: CI checks and an independent review agent are the only gates, so a rule that matters is a check, not a sentence here.
 
-This file is the only copy of every rule below; other files link here instead of restating it. Load the skills (`.claude/skills/`) for the area you touch, found by their descriptions or named in your brief; they hold the architecture, behaviour and invariants for that area. Open work is GitHub issues and milestones; there is no other tracker. An ID like `AUD-07` in a comment, test or old issue is a label from a requirements list that is gone; new text uses none.
+This file is the only copy of every rule below; other files link here instead of restating it. Load the skills (`.claude/skills/`) for the area you touch, found by their descriptions or named in your brief; they hold the architecture, behaviour and invariants for that area. Open work is GitHub issues and milestones; there is no other tracker. An ID like `AUD-07` in code, tests, skills, docs or an old issue is a label from a requirements list that is gone: the words beside it are the rule; new text uses none.
+
+Paths that differ by machine (a copy of the QLab manual, reference shots) are in `CLAUDE.local.md`, which is never committed.
 
 ## When rules or facts conflict
 1. **Show safety at risk, or your brief asks for something a skill rules out:** stop that task and report to the orchestrator. It decides, fixes the skill in the same PR, or escalates scope, dependency and security questions to the maintainer.
@@ -95,6 +97,7 @@ Miri, the fuzzers and the sanitizers are fine to use, but a run that eats all of
 - Milestone and task IDs (`M5.4`) may appear in issues, PR titles and orchestrator state, never in code, comments, skills or test names.
 - Notes and decisions go in the issue, the PR or the skill.
 - Commit with plain `git add` / `git commit`; author is the repo-local identity (`docs/dev-setup.md`); no `Co-authored-by` or AI trailer. Subject: area prefix + imperative, e.g. `core: add continue-mode state transitions`.
+- No release, tag, version bump or published package without the maintainer's explicit approval of that release, given in the session; an approval covers one release.
 - Never push to `main`, force-push or rebase shared history. Changes reach `main` only through a PR the orchestrator merges after green CI. Implementers and reviewers never push or merge.
 - Comments explain why. Boring over clever; small modules; no speculative abstractions or scaffolding for future features. Match surrounding code.
 

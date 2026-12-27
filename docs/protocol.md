@@ -2,6 +2,8 @@
 
 Types: `openlab-core::protocol` (`engine/crates/core/src/protocol/`) are the source of truth for fields; this page states behaviour, ordering and limits the types cannot. One golden JSON file per message variant is in `engine/fixtures/protocol/{client,server}/`; the Swift tests (`ProtocolFixtureTests`) decode every one. Model edits are core's `Command` (skill `edit-commands`); cue states and warnings are the cue engine's (skill `cue-engine`). Server mechanics (limits, ordering per connection, slow clients): skill `engine-ws-server`.
 
+IDs like `AUD-07` are labels of a requirements list that no longer exists; the text beside each says what holds.
+
 ## 1. Conventions
 
 - **Transport**: WebSocket on `127.0.0.1`, random port; one JSON object per UTF-8 text frame.
