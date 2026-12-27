@@ -5356,6 +5356,85 @@ fn gliding_at(s: &mut OfflineShow, from: u64, rate: f64, what: &str) -> f64 {
     b
 }
 
+/// Flow "a Video cue's sound and picture": its rate edited while it plays moves both at once and
+/// together, dragged through many values they settle on the last, an undo takes both back, the pitch
+/// switched on and off leaves them in step, and the cue ends with the file at its last rate.
+#[test]
+fn a_rate_edited_while_a_video_cue_plays_moves_picture_and_sound_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (500, 25), "pcm:2:48000");
+    let mut s = video_show(vec![sounding_cue(1, &movie)]);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.5));
+    let before = together_gliding(&mut s, "before the edit");
+    let edited = s.now();
+    set_geometry(&mut s, 1, serde_json::json!({ "rate": 2.0 }));
+    let place = gliding_at(&mut s, edited + samples(0.25), 2.0, "edited");
+    // 0.75 s after the edit, at 2 for all but the lead of it.
+    let lead = 2.0 * 0.75 - (place - before);
+    assert!((0.05..0.15).contains(&lead), "at 2 from {lead} s after it");
+    let undone = s.now();
+    let id = s.request_id();
+    s.send(ClientMessage::Undo { id });
+    gliding_at(&mut s, undone + samples(0.25), 1.0, "undone");
+    for k in 1..=30 {
+        let rate = 1.0 + 0.05 * f64::from(k);
+        set_geometry(&mut s, 1, serde_json::json!({ "rate": rate }));
+        s.run(samples(0.02));
+        together_gliding(&mut s, "dragged");
+    }
+    let dragged = s.now();
+    gliding_at(&mut s, dragged + samples(0.3), 2.5, "dragged to 2.5");
+    set_geometry(&mut s, 1, serde_json::json!({ "preserve_pitch": true }));
+    s.run(samples(0.3));
+    // The place cannot be heard from this track while its pitch is kept (its slow levels are not
+    // a note): the picture goes on at the rate, and the two are together once it is off again.
+    let from = on_stage(&mut s, "the pitch kept");
+    s.run(samples(0.4));
+    let moved = on_stage(&mut s, "the pitch kept") - from;
+    assert!((24..=26).contains(&moved), "{moved} frames in 0.4 s at 2.5");
+    let switched = s.now();
+    set_geometry(&mut s, 1, serde_json::json!({ "preserve_pitch": false }));
+    gliding_at(&mut s, switched + samples(0.3), 2.5, "the pitch let go");
+    set_geometry(&mut s, 1, serde_json::json!({ "rate": 4.0 }));
+    let switched = s.now();
+    run_to(&mut s, switched + samples(0.9));
+    together_gliding(&mut s, "at 4");
+    // Read off the sound itself: this fast, `gliding_at` is out by more than it allows.
+    let [a, b] = [0.5, 0.85].map(|t| sound_at(&s, switched + samples(t)).unwrap());
+    let speed = (b - a) / 0.35;
+    assert!((speed - 4.0).abs() < 0.01, "at {speed}, not 4");
+    let ends = switched + samples(0.85 + (20.0 - b) / 4.0);
+    run_to(&mut s, ends - samples(0.1));
+    expect_state(&s, 1, CueState::Running, "before its end at 4");
+    run_to(&mut s, ends + samples(0.05));
+    expect_state(&s, 1, CueState::Idle, "at its end at 4");
+    assert_eq!(shown(&mut s), None);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Edited while it is paused, a Video cue goes on at the new rate from the frame it held.
+#[test]
+fn a_rate_edited_while_a_video_cue_is_paused_is_there_on_the_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    let mut s = video_show(vec![sounding_cue(1, &movie)]);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(1.0));
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(samples(0.2));
+    for rate in [3.0, 0.5, 2.0] {
+        set_geometry(&mut s, 1, serde_json::json!({ "rate": rate }));
+    }
+    s.run(samples(0.2));
+    assert!(on_stage(&mut s, "held").abs_diff(25) <= 1);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let on = s.now();
+    let place = gliding_at(&mut s, on + samples(0.1), 2.0, "resumed");
+    assert!((place - 2.2).abs() < 0.05, "at {place} s");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// A rate Fade fired while its Video cue's file still opens (a cue not opened ahead, started by
 /// a Start cue, a hotkey or OSC away from the playhead): once the file is open, picture and
 /// sound glide to the Fade's rate together and hold it.

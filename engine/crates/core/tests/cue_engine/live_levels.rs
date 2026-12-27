@@ -900,3 +900,47 @@ fn an_edit_of_an_effect_a_fade_moves_takes_it_over_and_ends_the_fade() {
     assert_eq!(rig.state(2), CueState::Idle);
     assert_eq!(rig.level(1, time, 600), None);
 }
+
+/// The speeds sent, less their run: when, to what rate (`None`: only the pitch switched) and
+/// whether the pitch is kept.
+fn speeds(actions: &[Action]) -> Vec<(CueId, SampleTime, Option<f64>, bool)> {
+    (actions.iter())
+        .filter_map(|a| match a {
+            Action::SetSpeed {
+                cue,
+                at,
+                rate,
+                keep_pitch,
+                ..
+            } => Some((*cue, *at, *rate, *keep_pitch)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_rate_or_pitch_edit_is_sent_once_to_the_cue_that_plays() {
+    let set = |rig: &mut Rig, now, to, keep| {
+        let cue = find_mut(&mut rig.ws.cue_lists[0].cues, id(1)).unwrap();
+        let CueKind::Audio {
+            rate,
+            preserve_pitch,
+            ..
+        } = &mut cue.kind
+        else {
+            panic!("not audio");
+        };
+        (*rate, *preserve_pitch) = (to, keep);
+        speeds(&rig.tick(now))
+    };
+    let mut rig = Rig::new(vec![sound(1), sound(2)]);
+    assert!(set(&mut rig, 0, 1.5, false).is_empty(), "nothing plays");
+    rig.start(10, 1);
+    rig.start(10, 2);
+    assert!(speeds(&rig.tick(20)).is_empty(), "it started at it");
+    let sent = set(&mut rig, 100, 2.0, false);
+    assert_eq!(sent, vec![(id(1), 100, Some(2.0), false)]);
+    assert!(speeds(&rig.tick(110)).is_empty(), "once");
+    let sent = set(&mut rig, 200, 2.0, true);
+    assert_eq!(sent, vec![(id(1), 200, None, true)], "the pitch alone");
+}

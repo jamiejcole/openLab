@@ -273,7 +273,7 @@ impl CueEngine {
                 && c.id == target
                 && matches!(c.kind, CueKind::Audio { .. } | CueKind::Video { .. })
                 && let Some(given) = &run.given
-                && let Some(own) = given.rate
+                && let Some(own) = given.playback.map(|p| p.rate as f32)
             {
                 let param = LevelParam::Rate;
                 let from = run.levels.get(&param).map_or(own, |l| l.value(start));
