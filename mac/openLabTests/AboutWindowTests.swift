@@ -39,7 +39,7 @@ final class AboutWindowTests: XCTestCase {
     }
 
     /// Checklist: nothing in the window is a link, button or credits control, and the licence line
-    /// is the owner's wording.
+    /// reads as worded here.
     func testAboutHasNoLinksButtonsOrCreditsAndTheLicenceLineIsAsWorded() throws {
         let about = controller()
         about.showWindow(nil)

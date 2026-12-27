@@ -111,7 +111,7 @@ extension NetworkInspectorTests {
         XCTAssertEqual(sent, (0...10).map { "/ch/\($0)/on i:1" })
     }
 
-    /// Flow (corrected 2026-12-23: QLab 5 has no From and To here): a path drawn on the canvas, and GO:
+    /// Flow (QLab 5 has no From and To here): a path drawn on the canvas, and GO:
     /// `#x#` and `#y#` move along it together, evenly by its length.
     func testA2DFadesTwoValuesMoveTogetherAlongTheDrawnPath() async throws {
         try await makeFade("/x #x# #y#", "inspector.network.fade2d")

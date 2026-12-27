@@ -2311,7 +2311,7 @@ final class PlayheadFlowTests: XCTestCase {
         return table.rows(in: table.visibleRect).contains(row)
     }
 
-    /// The owner's steps: click cue 1 in the list, then in the tree; GO; Esc; click cue 1 in the tree
+    /// A fault once seen: click cue 1 in the list, then in the tree; GO; Esc; click cue 1 in the tree
     /// again; GO. The tree's row still looked chosen, and choosing a cue there selected it without moving
     /// the playhead, so the second GO started cue 2.
     func testTheStepsAboveTheSecondGoStartsQ1AndTheListAndTreeShowQ1ThenQ2AsStandby() async throws {
@@ -5768,7 +5768,7 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === wc.cueList.outlineView)
     }
 
-    /// The user's answer (rows 62, 69): Return ends the typing and only Shift-Return types a new line.
+    /// As QLab 5 does (rows 62, 69): Return ends the typing and only Shift-Return types a new line.
     private func assertOnlyShiftReturnTypesALine(in notes: NSTextView) async throws {
         try await threeCues()
         let window = try XCTUnwrap(wc.window)

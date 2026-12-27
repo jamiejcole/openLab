@@ -137,7 +137,7 @@ final class QlabImportTests: XCTestCase {
         XCTAssertEqual(choice.placeholders, 1)
     }
 
-    /// Every cell's text and pop-up sits in the middle of its row, not at its top (owner, 2026-11-26).
+    /// Every cell's text and pop-up sits in the middle of its row, not at its top.
     func testTheStepsTablesCentreEachCellInItsRow() throws {
         let c = QlabImportController(
             report: try report(unsupported: [unsupported("a"), unsupported("b", "2")]), devices: [], displays: [])

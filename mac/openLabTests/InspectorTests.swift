@@ -342,7 +342,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(shownTab, id)
     }
 
-    /// The owner's first sequence: an Audio cue on Time & Loops, a Fade (which has no such tab), and
+    /// The sequence that first showed it: an Audio cue on Time & Loops, a Fade (which has no such tab), and
     /// back to the Audio cue shows Time & Loops again; the Fade shows its first tab meanwhile.
     func testTheChosenTabSurvivesACueThatLacksIt() throws {
         vc.setSelection([Self.intro])
@@ -2869,7 +2869,7 @@ extension CueTargetFlowTests {
     }
 }
 
-/// What the user's run of the release build found (2026-11-12), each as the flow they did, on the
+/// Faults first found by using the release build, each as the flow that showed it, on the
 /// real engine: the `Targets` show (cue 1 `intro`, `pad`, Fade 3 with no target, memo 4).
 @MainActor
 final class UserTestFlowTests: XCTestCase {

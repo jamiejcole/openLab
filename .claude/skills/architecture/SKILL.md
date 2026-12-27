@@ -26,7 +26,7 @@ engine process
 - **The audio thread never blocks.** Rules are in CLAUDE.md; fault confinement is below.
 - **The control thread does no disk I/O and nothing that can hang** (stat, decode, device open, name look-up, socket connect). Helper threads answer through the control inbox.
 - **The primary device's sample counter is the master clock** (another device's commands are translated from it; while the primary is away and another device plays, it runs on the wall clock: skill `devices`). Wake jitter on the control thread must never shift audio.
-- **One engine process holds every open workspace** (limit in REQUIREMENTS §21) sharing the output devices (one mixer each), clock and patch slots.
+- **One engine process holds every open workspace** (at most 8, `MAX_DOCS`) sharing the output devices (one mixer each), clock and patch slots.
 - **Device loss hard-stops every cue on that device and never auto-resumes.** Only the operator's GO restarts them; the other devices play on.
 - **A caught fault is confined to its unit** (voice, patch, output, master, doc, peer) and reported; the show keeps running.
 - **No modal alert for a workspace in Show Mode.** Safety confirmations stay modal.
@@ -41,10 +41,10 @@ engine process
 - Other dirs: `fuzz/` (fuzz targets), `engine/fixtures/` (golden JSON), `mac/` (app, XcodeGen), `mac/TestShows/`.
 - `crates/video` (`openlab-video`): the stage host binary `openlab-stage`, the only one that draws the show's pictures or links a video decoder. The engine does not depend on it; core holds the link's message types (`stage_link`) and the stage model.
 - `crates/app` (`openlab-app`): the Windows app, a thin client over the same WebSocket as the macOS app. It depends on core and adapters only; nothing depends on it. Skill `windows-app`.
-- Keep the crate count at six (the fourth, `crates/video`, and the stage host process: user decision 2026-11-13; the fifth is the Windows app; the sixth is `crates/adapters`, as the engine and the app both read the adapter list and core allows no `unsafe`). Add a module before a crate.
+- Keep the crate count at six (the fourth is `crates/video`, the stage host process; the fifth is the Windows app; the sixth is `crates/adapters`, as the engine and the app both read the adapter list and core allows no `unsafe`). Add a module before a crate.
 - OS-specific code lives in a `platform` module per crate behind `cfg` (paths, sleep prevention, relaunch, RT priority).
 - Show-file paths are relative with forward slashes or absolute; compare them case-insensitively on Windows (NFR-31/32). The protocol is UI-agnostic, so the Windows app does not touch the engine.
-- **The engine stays windowless** (user decision 2026-11-13, replacing "the engine will own output windows"): output windows live in the stage host, a child process the engine spawns and supervises, so the stages come down while no app is connected (and return when it reconnects; the app's own black after an engine crash stays until Esc) and a stage host crash or hang never stops sound. Skill `video`.
+- **The engine stays windowless**: output windows live in the stage host, a child process the engine spawns and supervises, so the stages come down while no app is connected (and return when it reconnects; the app's own black after an engine crash stays until Esc) and a stage host crash or hang never stops sound. Skill `video`.
 - **Pictures never travel to the app.** A stage's monitor window (a live copy of the stage for the operator) is a window of the stage host's own, drawn with the stage's frames; the app only asks the engine to open or close it (`set_stage_monitor`). No frames cross a process boundary. Skill `video`, "Monitor windows".
 
 ## Threads (who owns what)
@@ -94,7 +94,7 @@ audio thread: voice reads ring -> trims/loops/slices -> cue fades -> channel lev
 ```
 - The mixer sees voices and patch matrices, never docs. `VoiceId`s come from one engine-wide counter with an owner map to `DocId`; events for an unowned voice (a closed doc's) are ignored.
 - Cues near the playhead are kept primed. A cold cue starts when its buffer fills and shows a warning, never a failure.
-- Offline render driver: the same mixer callback in a loop into memory. Gate: 64 streaming stereo voices with fades render at 10x real time or better on one core of the CI runner (2x headroom over the 32-voice NFR-23 target on a 2014 Mac mini).
+- Offline render driver: the same mixer callback in a loop into memory. Gate: 64 streaming stereo voices with fades render at 10x real time or better on one core of the CI runner (2x headroom over the 32-voice NFR-23 target on a dual-core Intel Mac).
 
 ## Model and commands
 - Targets reference cue `id` (stable Uuid), never the editable number.
@@ -116,6 +116,13 @@ audio thread: voice reads ring -> trims/loops/slices -> cue fades -> channel lev
 - Engine crash: the UI raises an unmissable alarm (floating non-modal always-on-top panel, sound, critical Dock bounce). It never takes keyboard focus, so transport keys keep working in windows bound to a live engine. It relaunches the engine and offers recovery.
 - One process widens the crash blast radius: a crash stops every open show. Accepted, as QLab shares its devices, clock and port. Mitigations: no-panic rules, fuzz targets, soak runs, a recovery file per dirty doc.
 - The engine asserts sleep prevention in Show Mode (IOPMAssertion), so it holds while the UI restarts. Details: skill `engine-lifecycle`.
+
+## Targets
+- Slowest computers supported: a dual-core Intel Mac with macOS 12 and low-end Windows 10/11 x64 laptops. There, at least 32 stereo sounds stream from disk at 48 kHz with fades and no dropout; a show of 2,000 cues opens in under 3 s and edits without lag; an open show with nothing running takes under 2 % of the processor.
+- A loaded cue sounds within 10 ms of GO beyond the device's own buffer. Cues started together start on the same sample. Waits, fades and timecode keep to the audio clock within 1 ms.
+- It runs for 24 hours with no growth in memory, no drift and no slowing down. CI simulates that on a virtual clock; the real-time soak (`tests/soak_rt.rs`, ignored) is run by hand on a Mac.
+- No network is ever needed, nothing is reported home, and nothing of ours pops up in Show Mode.
+- A show file means the same on macOS and Windows.
 
 ## Error policy
 - Failures become broken-cue state, warnings or log entries: never a crash, never a modal in Show Mode.

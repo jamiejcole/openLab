@@ -1780,7 +1780,7 @@ final class ScenarioRunner {
                 w.appearance = wc.window?.appearance
                 focused = w
             } else if which == "overrides" {
-                // Override Controls, drawn off screen and kept up to date as if shown. Its network input switches work.
+                // Override Controls, drawn off screen and kept up to date as if shown. Its switches work.
                 let w = app.overrides.drawOffscreen()
                 w.appearance = wc.window?.appearance
                 app.overrides.onNetworkInputChange = { [unowned self] input in
@@ -1789,6 +1789,15 @@ final class ScenarioRunner {
                             .setNetworkInputOverrides(
                                 externalDisabled: input.externalDisabled, localDisabled: input.localDisabled))
                     }
+                }
+                app.overrides.onChange = { [unowned self] network, timecode, midi in
+                    Task {
+                        await self.engine?.request(
+                            .setOutputOverrides(networkDisabled: network, timecodeDisabled: timecode, midi: midi))
+                    }
+                }
+                app.overrides.onTimecodeInputChange = { [unowned self] disabled in
+                    Task { await self.engine?.request(.setTimecodeInputOverride(disabled: disabled)) }
                 }
                 overridesFollow = rig.store.$status.receive(on: DispatchQueue.main).sink { [unowned self] status in
                     guard let status else { return }

@@ -17,8 +17,8 @@ PATHS_MAC_PR_RE='^(mac/|engine/fixtures/protocol/|engine/crates/core/src/(protoc
 PATHS_MAC_MAIN_RE='^(mac|engine)/'
 # The paths that reach the app built with the engine (the engine, its client, the tests, the test shows,
 # the project): with `PATHS_MAC_PR_RE` they decide whether a pull request or push runs the macOS job (its
-# format lint and, with `PATHS_BUNDLE_RE`, the Release bundle). The app tests themselves gate on the dev
-# Mac (scripts/mac-local-gate.sh) and run nightly and on demand on the hosted runners.
+# format lint and, with `PATHS_BUNDLE_RE`, the Release bundle). The app tests themselves gate on a
+# developer's Mac (scripts/mac-local-gate.sh) and run nightly and on demand on the hosted runners.
 PATHS_APP_ENGINE_RE='^(engine/|mac/openLab/Engine/|mac/TestShows/|mac/scripts/build-(engine|stage-host)\.sh$|mac/openLabTests/|mac/openLabUITests/|mac/project\.yml$)'
 # The Release universal build and bundle check (`make mac`, `make verify-bundle`): on main always,
 # on a pull request only when the build itself changes.

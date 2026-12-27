@@ -459,9 +459,9 @@ final class GeometryThumbnail: NSView {
     }
 }
 
-/// A Rotation row's three number fields, X, Y and Z (owner decision 2026-11-30; QLab 5 has axis
-/// buttons, manual p. 213). Each field shows the cue's angle about its axis (`AxisAngles`, owner
-/// decision 2026-12-01); a number typed in one sets that angle, the other two kept as they read,
+/// A Rotation row's three number fields, X, Y and Z (on purpose unlike QLab 5, which has
+/// axis buttons, manual p. 213). Each field shows the cue's angle about its axis (`AxisAngles`); a
+/// number typed in one sets that angle, the other two kept as they read,
 /// and a vertical drag on one (up positive, about 0.22 degrees a point) changes it live from where
 /// it was at the press, one undo step.
 @MainActor

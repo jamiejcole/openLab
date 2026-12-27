@@ -830,7 +830,7 @@ test_mac_shards() {
 }
 
 # 13. Milestone and task IDs (M5.4, M4.12c; as identifiers m5_6b) stay out of code, comments and test names
-# (CLAUDE.md, "Work and git"); requirement IDs (AUD-07) are fine. They go stale, and the issue or PR holds
+# (CLAUDE.md, "Work and git"); IDs like AUD-07 that are there are let be. They go stale, and the issue or PR holds
 # the history. The scan covers Rust and Swift sources and the skills except orchestrate (which
 # briefs on milestones); other files are kept clean by hand.
 TASK_ID_RE='(^|[^A-Za-z0-9_.])M[0-9]+\.[0-9]+[a-z]?([^A-Za-z0-9_]|$)|(^|[^A-Za-z0-9])[Mm][0-9]+_[0-9]+[a-z]?([^A-Za-z0-9]|$)'
@@ -913,10 +913,10 @@ skills() {
 # 15. The one-doc-per-subsystem files are gone; skills replaced them. A path to one in any file on disk
 # (tracked or not yet added; skills included) is a dead link. Only docs/protocol.md and docs/file-format.md
 # remain as contract docs (docs/osc.md is the user's OSC reference, not the old subsystem doc). Code comments (engine/ and mac/ lines holding `//`) may cite no skill and
-# no doc except docs/protocol.md, docs/file-format.md, REQUIREMENTS.md and CLAUDE.md: that also catches a
+# no doc except docs/protocol.md, docs/file-format.md and CLAUDE.md: that also catches a
 # bare control.md or a `see "Section"` pointer into a removed doc.
 comment_citations_scan() { grep -nE '//.*(ARCHITECTURE|\.claude/skills|[Ss]kills? `[a-z]|[Ss]kill [a-z]+-[a-z]+|\(see "[A-Z]|[A-Za-z0-9_./-]+\.md)' "$@" 2>/dev/null |
-  grep -vE '//.*(docs/protocol\.md|docs/file-format\.md|REQUIREMENTS\.md|CLAUDE\.md)' || true; }
+  grep -vE '//.*(docs/protocol\.md|docs/file-format\.md|CLAUDE\.md)' || true; }
 dead_docs() {
   local hits d
   d=$(mktemp -d)
@@ -924,7 +924,7 @@ dead_docs() {
   printf '// load skill `audio-mixer`\n' >"$d/b.rs"
   printf '/// (see "Chains and the chain bound")\n' >"$d/c.rs"
   printf '// ARCHITECTURE says\n' >"$d/d.rs"
-  printf '// docs/protocol.md and REQUIREMENTS.md, CLAUDE.md; a skill is a file\n' >"$d/e.rs"
+  printf '// docs/protocol.md and CLAUDE.md; a skill is a file\n' >"$d/e.rs"
   printf '// (`protocol.md`)\n' >"$d/f.rs"
   for n in a b c d f; do
     [ -n "$(comment_citations_scan "$d/$n.rs")" ] || fail dead-docs-cases "a comment citation in $n.rs must be found"
@@ -936,7 +936,7 @@ dead_docs() {
   [ -z "$hits" ] || fail dead-docs "reference to a deleted doc (name the skill, or drop the citation; code comments cite only docs/protocol.md and docs/file-format.md):
 $hits"
   hits=$(comment_citations_scan $(git ls-files -co --exclude-standard 'engine/*.rs' 'mac/*.swift' | sort -u) | head -n 20)
-  [ -z "$hits" ] || fail dead-docs "comment cites a skill or a doc that is not docs/protocol.md, docs/file-format.md, REQUIREMENTS.md or CLAUDE.md (comments never cite skills; say the rule in the comment):
+  [ -z "$hits" ] || fail dead-docs "comment cites a skill or a doc that is not docs/protocol.md, docs/file-format.md or CLAUDE.md (comments never cite skills; say the rule in the comment):
 $hits"
 }
 
