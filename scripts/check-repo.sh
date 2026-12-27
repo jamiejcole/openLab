@@ -403,8 +403,8 @@ stand_back_gate_windows() {
 # 9d. The cfg that cuts a join code's rounds is set by the two sanitizer targets and nowhere else.
 sanitizer_cfg() {
   local elsewhere
-  elsewhere=$(git grep -lE -e '(--cfg[= ]|SAN_CFG.*)openlab_sanitizer' -- . ':!Makefile' ':!scripts/check-repo.sh' ':!*.md')
-  [ -z "$elsewhere" ] || fail sanitizer-cfg "openlab_sanitizer is set outside the Makefile: $elsewhere"
+  elsewhere=$(git grep -l openlab_sanitizer -- . ':!Makefile' ':!scripts/check-repo.sh' ':!*.md' ':!engine/Cargo.toml' ':!engine/crates/engine/src/net/collab/keys.rs')
+  [ -z "$elsewhere" ] || fail sanitizer-cfg "openlab_sanitizer is named outside the Makefile, the lint table and keys.rs: $elsewhere"
   [ "$(grep -v '^#' Makefile | grep -c 'openlab_sanitizer')" = 1 ] && [ "$(grep -c 'RUSTFLAGS=.*SAN_CFG' Makefile)" = 2 ] ||
     fail sanitizer-cfg "the Makefile must set openlab_sanitizer for sanitize-address and sanitize-thread only"
 }
