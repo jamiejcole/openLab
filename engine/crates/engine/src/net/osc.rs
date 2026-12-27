@@ -32,7 +32,9 @@ use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 
 use super::hub::{Tap, TapSlot};
-use super::osc_mirror::{Applied, Followed, LatestProgress, Mirror, MirrorShow, Update, UpdateId};
+use super::osc_mirror::{
+    Applied, Followed, GoWindows, LatestProgress, Mirror, MirrorShow, Update, UpdateId,
+};
 use super::own_addresses::{OwnAddresses, OwnCopy};
 use super::refusals::Refusals;
 use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
@@ -166,6 +168,8 @@ pub struct OscConfig {
     /// The Override Controls switches that are off, as the control loop publishes them
     /// ([`crate::osc::OverrideSwitch::bit`]); every listener made from this config shares it.
     pub overrides_off: Arc<AtomicU16>,
+    /// Until when double-GO protection takes no GO, as the control loop publishes it.
+    pub go_windows: Arc<GoWindows>,
     /// This computer's addresses, which [`OscServer::start`] keeps up to date.
     pub own_addresses: Arc<OwnAddresses>,
     /// The stops of everything so far, those of the listeners noted as they are sent.
@@ -210,6 +214,7 @@ impl Default for OscConfig {
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
             overrides_off: Arc::default(),
+            go_windows: Arc::default(),
             own_addresses: Arc::default(),
             stops: Arc::default(),
             window_ms: Arc::new(AtomicU64::new(
@@ -1331,7 +1336,7 @@ fn stops_cues(input: &OscInput) -> bool {
         OscInput::Transport(
             TransportAction::StopAll
                 | TransportAction::HardStopAll
-                | TransportAction::Panic
+                | TransportAction::Panic { .. }
                 | TransportAction::ResetAll
                 | TransportAction::Stop { .. }
                 | TransportAction::HardStop { .. }
@@ -1843,6 +1848,7 @@ impl Actor {
             doc,
             progress: self.progress.clone(),
             overrides_off: self.config.overrides_off.clone(),
+            go_windows: self.config.go_windows.clone(),
         });
         let (updates, reset, end) = match &copy.mirror {
             Some(old) => (
@@ -3246,6 +3252,11 @@ impl OscServer {
     /// Tells the listeners which Override Controls switches are off.
     pub fn publish_overrides(&self, off: u16) {
         self.config.overrides_off.store(off, Ordering::SeqCst);
+    }
+
+    /// Tells them how long double-GO protection of `doc` goes on; `None`: it is over.
+    pub(crate) fn publish_go_window(&self, doc: DocId, left: Option<Duration>) {
+        self.config.go_windows.set(doc, left);
     }
 
     pub fn state(&self) -> OscState {

@@ -29,6 +29,8 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// beside the show (PB-09).
     case go(list: ModelID, audition: Bool = false)
     case panic
+    /// A panic over its own time (`panic` with `over`, 0 to 60 s), not the workspace's.
+    case panicOver(seconds: Double)
     case pauseAll
     case resumeAll
     case resetAll
@@ -77,7 +79,7 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// Everything in the workspace stops at once or fades out.
     var stopsEverything: Bool {
         switch self {
-        case .panic, .stopAll, .hardStopAll, .resetAll: return true
+        case .panic, .panicOver, .stopAll, .hardStopAll, .resetAll: return true
         default: return false
         }
     }
@@ -98,8 +100,9 @@ enum TransportAction: Hashable, Sendable, Codable {
         switch self {
         case .go, .goFrom, .goSeen, .start, .startList, .preview: return true
         case .batch(let actions): return actions.contains(where: \.starts)
-        case .panic, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber, .playheadNext,
-            .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop, .pause, .resume,
+        case .panic, .panicOver, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber,
+            .playheadNext, .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop,
+            .pause, .resume,
             .load, .seek, .reset, .revertFade, .triggerReleased, .listTriggerReleased, .stopPreview, .stopAll,
             .hardStopAll, .panicCue:
             return false
@@ -116,6 +119,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         switch self {
         case .go(let l, let a): return ("go", auditioned([("list", l)], a))
         case .panic: return ("panic", [])
+        case .panicOver(let s): return ("panic", [("over", s)])
         case .pauseAll: return ("pause_all", [])
         case .resumeAll: return ("resume_all", [])
         case .resetAll: return ("reset_all", [])
@@ -160,7 +164,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         func audition() throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: "audition") ?? false }
         switch try c.decode(String.self, forKey: "type") {
         case "go": self = .go(list: try list(), audition: try audition())
-        case "panic": self = .panic
+        case "panic":
+            self = try c.decodeIfPresent(Double.self, forKey: "over").map(Self.panicOver) ?? .panic
         case "pause_all": self = .pauseAll
         case "resume_all": self = .resumeAll
         case "reset_all": self = .resetAll

@@ -690,25 +690,32 @@ fn bad_custom_osc_addresses_are_dropped_with_a_warning() {
     c.resume_all = Some("/go".into());
     c.reset_all = Some("/ok".into());
     let issues = repair(&mut ws);
-    let dropped = |action, reason| {
-        issue(
-            Severity::Warning,
-            None,
-            IssueKind::OscControlDropped { action, reason },
-        )
+    let dropped = |action, address: &str, reason| {
+        let kind = IssueKind::OscControlDropped {
+            action,
+            address: address.into(),
+            reason,
+        };
+        issue(Severity::Warning, None, kind)
     };
     assert_eq!(
         issues,
         vec![
             dropped(
                 OscControlAction::PanicAll,
+                "no slash",
                 OscAddressProblem::NoLeadingSlash
             ),
             dropped(
                 OscControlAction::PauseAll,
+                "/my/go",
                 OscAddressProblem::TakenBy(OscControlAction::Go)
             ),
-            dropped(OscControlAction::ResumeAll, OscAddressProblem::Dictionary),
+            dropped(
+                OscControlAction::ResumeAll,
+                "/go",
+                OscAddressProblem::Dictionary
+            ),
         ]
     );
     let c = &ws.settings.osc_controls;
@@ -722,7 +729,7 @@ fn bad_custom_osc_addresses_are_dropped_with_a_warning() {
     );
     assert_eq!(
         issues[0].to_string(),
-        "the custom OSC address of Panic All was removed: an OSC address starts with a slash (/)"
+        "the custom OSC address \"no slash\" of Panic All was removed: an OSC address starts with a slash (/)"
     );
 }
 

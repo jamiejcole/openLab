@@ -2644,10 +2644,11 @@ async fn an_audition_over_osc_of_a_cue_aimed_at_a_list_auditions_the_list() {
 /// The file the stand-in stage host writes each `stand_back` it was told into.
 const MOVED: &str = "moved";
 
-/// A stand-in stage host that says whether it has video output and answers pings. What it says first
+/// A stand-in stage host that says whether it has video output, opens every picture at once and answers
+/// pings. What it says first
 /// is in a file in `dir`: as an argument without spaces it is passed unquoted on Windows, where the
 /// shell that comes with Git expands its braces.
-fn stage_host(dir: &std::path::Path, video: bool) -> StageHostConfig {
+pub(crate) fn stage_host(dir: &std::path::Path, video: bool) -> StageHostConfig {
     let hello = encode(&FromStage::Hello {
         version: LINK_VERSION,
         pid: 7,
@@ -2660,6 +2661,8 @@ fn stage_host(dir: &std::path::Path, video: bool) -> StageHostConfig {
 while IFS= read -r line; do
   case "$line" in
     '{"type":"hello"'*) cat "$1" ;;
+    '{"type":"load"'*) id=${line#*'"picture":'}
+      printf '{"type":"picture_opened","picture":%s}\n' "${id%%,*}" ;;
     '{"type":"ping"'*) seq=${line#*'"seq":'}; printf '{"type":"pong","seq":%s\n' "$seq" ;;
     '{"type":"stand_back"'*)
       printf '%s\n' "$line" >> "$2"
@@ -5412,7 +5415,7 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
     assert!(
         matches!(
             seen[..],
-            [TransportAction::Panic, TransportAction::HardStop { .. }]
+            [TransportAction::PANIC, TransportAction::HardStop { .. }]
         ),
         "{seen:?}"
     );
@@ -7007,7 +7010,7 @@ async fn a_stop_of_everything_does_not_wait_for_a_workspaces_state_to_be_read() 
     f.control
         .wait_for("the hard stop", |c| c.inputs().len() == 2)
         .await;
-    let stops = [TransportAction::Panic, TransportAction::HardStopAll];
+    let stops = [TransportAction::PANIC, TransportAction::HardStopAll];
     assert_eq!(actions(&f), stops);
     f.control
         .hold
@@ -7085,14 +7088,15 @@ async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_
     assert_eq!(f.control.hushes.lock().unwrap()[..], [hush, (hush.0, None)]);
 
     read_anew().await;
-    for addr in [
-        "/cue/2/start",
-        "/panic",
-        "/panic",
-        "/cue/2/start",
-        "/cue/2/start",
+    let over = vec![OscType::Int(1)];
+    for (addr, args) in [
+        ("/cue/2/start", vec![]),
+        ("/panicInTime", over.clone()),
+        ("/panicInTime", over),
+        ("/cue/2/start", vec![]),
+        ("/cue/2/start", vec![]),
     ] {
-        f.udp_send(&msg(addr, vec![])).await;
+        f.udp_send(&msg(addr, args)).await;
     }
     f.control
         .wait_for("the panic", |c| c.inputs().len() == 4)
@@ -7104,7 +7108,8 @@ async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_
     f.control
         .wait_for("the start after them", |c| c.inputs().len() == 5)
         .await;
-    assert_eq!(actions(3), [TransportAction::Panic, start(2)]);
+    let panic = TransportAction::Panic { over: Some(1.0) };
+    assert_eq!(actions(3), [panic, start(2)]);
 }
 
 /// Cue 1 plays a file. The app makes `last` and is told that it is done, and its news has come to the OSC
@@ -7260,7 +7265,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_an_edit() {
         real.inbox.send(waits).unwrap();
     }
     let (reply, mut answer) = openlab_engine::control::reply_channel();
-    let message = transport(TransportAction::Panic);
+    let message = transport(TransportAction::PANIC);
     real.inbox
         .send(Inbox::Conn {
             doc,

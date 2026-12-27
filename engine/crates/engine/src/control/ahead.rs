@@ -362,7 +362,7 @@ impl Control {
             (ClientMessage::Panic { .. }, _)
             | (
                 ClientMessage::Transport {
-                    action: TransportAction::Panic,
+                    action: TransportAction::Panic { .. },
                     ..
                 },
                 None,

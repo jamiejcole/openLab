@@ -1474,7 +1474,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
             case .playhead(let list, let cue, let rev, let active, let by):
-                headMoves(list, by: by)
+                // The same number: the list is the active one now, its playhead where it was.
+                if headRevs[list] != rev { headMoves(list, by: by) }
                 engineHeads[list] = cue
                 headRevs[list] = rev
                 if active, takeActive(list, seq: seq) { goMoved = true }

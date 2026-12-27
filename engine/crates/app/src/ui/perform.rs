@@ -316,7 +316,7 @@ impl App {
     pub(super) fn panic(&mut self, key: Option<DocKey>) {
         self.client.panic();
         if let Some(key) = key.filter(|k| self.doc(*k).is_some_and(Doc::is_remote)) {
-            self.client.transport(key, TransportAction::Panic);
+            self.client.transport(key, TransportAction::PANIC);
         }
     }
 

@@ -24,6 +24,11 @@ format may change between releases, and openLab is not yet meant for production 
   file in Finder or Explorer and exports a copy. An untouched copy survives an engine crash.
 - Windows packages: an installer for the current user (Start menu entry, `.openlab` show files open in openLab, an
   uninstaller; no administrator) and a portable zip. Neither needs anything else installed.
+- More OSC addresses for remotes: move any list's playhead by number, id, step or sequence, or take it off every cue;
+  change the current cue list; panic over a time of your choice; `/go/{number}`; lists of cues in short forms;
+  flip a cue's switches with `toggle`; `/thump`, `/basePath` and `/doubleGoWindowRemaining` (`docs/osc.md`).
+  **A custom address of a show that is now one of these is removed when the show opens**, and the Warnings page names
+  the address and the action that lost it: give that action another one in Workspace Settings.
 - On Windows the computer and display stay awake in Show Mode and while cues play, and the engine starts the app
   again if it ends unexpectedly during a show.
 

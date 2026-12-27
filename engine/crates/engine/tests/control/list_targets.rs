@@ -16,7 +16,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::show::*;
-use openlab_core::protocol::{ClientMessage, Outcome, RequestId, RuntimeChange, ServerMessage};
+use openlab_core::protocol::{
+    ClientMessage, DocId, Outcome, RequestId, RuntimeChange, ServerMessage,
+};
 use openlab_core::protocol::{TransportAction, Upsert, WireCueState, WireProblem};
 use openlab_core::{
     AuditionOutput, AuditionOutputs, CartGrid, CartPosition, Command, ContinueMode, Cue, CueId,
@@ -544,7 +546,7 @@ fn two_lists_that_start_each_other() {
         s.run(8000);
         assert!(!cut(&s.take_outbound()), "cut, not put off");
         assert_level(&s.channel(1)[400..], LEVEL, 0.001, "the third list");
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         s.run(2000);
         assert!(s.control().is_idle());
         s.transport(TransportAction::ResetAll);
@@ -564,7 +566,7 @@ fn a_go_in_the_middle_of_a_round_waits_and_a_stop_does_not() {
         None,
         Some(TransportAction::StopAll),
         Some(TransportAction::HardStopAll),
-        Some(TransportAction::Panic),
+        Some(TransportAction::PANIC),
         Some(TransportAction::ResetAll),
     ] {
         let mut ws = endless();
@@ -700,7 +702,7 @@ fn a_list_started_by_a_go_that_a_panic_cuts_has_moved_once() {
         s.control_mut().tick();
         assert!(s.control().is_behind());
         if panics {
-            s.transport(TransportAction::Panic);
+            s.transport(TransportAction::PANIC);
         }
         s.run(1600);
         assert_eq!(playhead(&s, effects()), Some(id(12)), "{panics}");
@@ -763,7 +765,7 @@ fn a_stop_of_everything_in_the_middle_of_a_go_does_what_it_does_after_it() {
         (TransportAction::StopAll, 0.0),
         (TransportAction::HardStopAll, 0.0),
         (TransportAction::ResetAll, 0.0),
-        (TransportAction::Panic, 0.1),
+        (TransportAction::PANIC, 0.1),
     ] {
         let mut plain = None;
         for calls in 0.. {
@@ -823,7 +825,7 @@ fn a_group_in_a_go_that_a_panic_cuts_has_not_ended() {
         s.render_only(BLOCK);
         s.control_mut().tick();
         assert!(s.control().is_behind());
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         s.run(8 * BLOCK);
         assert!(!s.control().is_behind());
         states(&s, &[(12, IDLE)]);
@@ -989,13 +991,14 @@ fn quitting_in_the_middle_of_a_go_stops_it() {
 /// to stop, in the middle of a GO or with a cue's stop among them, what starts after them sounds.
 #[test]
 fn what_starts_after_any_stops_of_everything_is_heard() {
-    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    use TransportAction::{HardStopAll, ResetAll, StopAll};
+    const PANIC: TransportAction = TransportAction::PANIC;
     for goes in [false, true] {
         let mut s = long_go(0.2);
         for stops in [
-            vec![Panic],
+            vec![PANIC],
             vec![StopAll, StopAll, StopAll, StopAll],
-            vec![Panic, HardStopAll, Panic, Panic, Panic],
+            vec![PANIC, HardStopAll, PANIC, PANIC, PANIC],
             vec![ResetAll, TransportAction::HardStop { cue: id(31) }, StopAll],
         ] {
             if goes {
@@ -1088,7 +1091,7 @@ fn a_stop_an_edit_and_a_go_behind_a_large_list_end_as_one_at_a_time() {
     };
     for stop in [
         TransportAction::StopAll,
-        TransportAction::Panic,
+        TransportAction::PANIC,
         TransportAction::PauseAll,
         TransportAction::Stop {
             cue: id(10_001),
@@ -1250,7 +1253,7 @@ fn two_lists_that_start_each_other_with_waits() {
     s.run(u64::from(RATE) * 5);
     let laps = logged(&s, "GO on cue list");
     assert!((9..=11).contains(&laps), "{laps} in 5 s");
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(u64::from(RATE) * 2);
     assert!(s.control().is_idle());
     assert_eq!(logged(&s, "GO on cue list"), laps);
@@ -1925,4 +1928,82 @@ fn a_start_that_meets_a_skipped_cue_is_not_logged_as_a_go() {
         logged(&s, "which is disarmed and skipped; nothing starts"),
         1
     );
+}
+
+/// `/{address}` over OSC with a list's id, or nothing, for the show as it is in the message's turn.
+fn osc(address: &str, list: Option<CueListId>) -> Inbox {
+    let (reply, _) = reply_channel();
+    let id = |list: CueListId| rosc::OscType::String(list.0.to_string().to_uppercase());
+    let here = openlab_engine::osc::Here {
+        address: openlab_engine::osc::parse_address(address).unwrap().address,
+        args: list.map(id).into_iter().collect(),
+    };
+    Inbox::OscHere {
+        doc: DocId(0),
+        id: RequestId(77),
+        here: Box::new(here),
+        input: openlab_engine::osc::OverrideSwitch::NetworkExternalInput,
+        source: "a test".into(),
+        reply,
+    }
+}
+
+fn active(s: &OfflineShow) -> Option<CueListId> {
+    s.control().doc(DocId(0)).unwrap().snapshot().active_list
+}
+
+/// `/currentCueListID` right behind a GO that is still being worked out: the list it names stays the
+/// active one, and the next GO is there. A panic between leaves it so too.
+#[test]
+fn a_list_made_current_behind_a_go_stays_so() {
+    for panic in [false, true] {
+        let children = (0..3_000).map(|k| long(10_000 + k)).collect();
+        let main = vec![group(1, GroupMode::Timeline, children), long(2)];
+        let mut ws = with(main, vec![long(11), long(12)]);
+        ws.settings.panic_duration = 0.0;
+        let mut s = show(ws);
+        s.control_mut().handle(osc("/go", None));
+        assert!(s.control().is_behind());
+        s.control_mut()
+            .handle(osc("/currentCueListID", Some(effects())));
+        let before_its_turn = active(&s);
+        if panic {
+            s.transport(TransportAction::PANIC);
+        }
+        s.run(40 * BLOCK);
+        assert_eq!(active(&s), Some(effects()), "panic: {panic}");
+        assert_eq!(before_its_turn, Some(list_id()));
+        s.control_mut().handle(osc("/go", None));
+        s.run(4 * BLOCK);
+        let first = if panic { IDLE } else { RUNS };
+        states(&s, &[(1, first), (2, IDLE), (11, RUNS)]);
+    }
+}
+
+/// The same while a round of starts that a wait began is worked out: nobody asked for that just now, so
+/// the message is not held in line for it.
+#[test]
+fn a_list_made_current_in_a_round_of_starts_stays_so() {
+    let third = CueListId(Uuid::from_u128(952));
+    for current in [effects(), list_id()] {
+        let mut ws = endless();
+        let begins = after(at(5, "start", list_id()), 0.5);
+        ws.cue_lists.last_mut().unwrap().cues = vec![begins];
+        let mut s = show(ws);
+        go_on(&mut s, third);
+        assert!(!s.control().is_behind());
+        // One call of the cue engine at a time, so the round is found half done.
+        for _ in 0..1_000 {
+            s.control_mut().tick();
+            if s.control().is_behind() {
+                break;
+            }
+            s.render_only(BLOCK);
+        }
+        assert!(s.control().is_behind(), "the round never came");
+        s.arrive_together(vec![osc("/currentCueListID", Some(current))]);
+        s.run(4 * BLOCK);
+        assert!(!s.control().is_behind());
+        assert_eq!(active(&s), Some(current));
+    }
 }

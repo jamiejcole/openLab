@@ -1151,7 +1151,7 @@ fn panic_during_a_duck_leaves_no_ducked_level_on_the_next_run() {
     let mut rig = Rig::panicking(vec![sound(1), ducking_others(wait(2, 5.0), -20.0, 1.0)]);
     rig.start(0, 1);
     rig.start(0, 2);
-    let out = rig.at(100, Input::Panic);
+    let out = rig.at(100, Input::PANIC);
     // A cue fading out in the panic is not brought back up while it goes: the duck still on its
     // way down is held where it is (a ramp of 0 frames on the panic sample), nothing more.
     assert!(
@@ -1280,7 +1280,7 @@ fn panic_during_a_duck_never_raises_a_ducked_cue_whatever_the_cue_order() {
         let mut rig = Rig::panicking(cues);
         rig.start(0, 1);
         rig.start(0, 2);
-        let out = rig.at(2000, Input::Panic);
+        let out = rig.at(2000, Input::PANIC);
         assert!(
             raises(&out, 1, gain(-20.0)).is_empty(),
             "ducker first {ducker_first}: {out:?}"
@@ -1314,7 +1314,7 @@ fn a_duck_return_under_way_is_held_where_it_is_by_a_panic_a_stop_fade_or_fade_an
         assert!(g > gain(-40.0) && g < 1.0, "{what}: where it was, {g}");
     };
     let mut rig = setup(vec![]);
-    check(&rig.at(3100, Input::Panic), "panic");
+    check(&rig.at(3100, Input::PANIC), "panic");
     let mut rig = setup(vec![]);
     let out = rig.at(
         3100,

@@ -838,6 +838,9 @@ struct Doc {
     active_list: Option<openlab_core::CueListId>,
     /// The guest that sent what is being carried out.
     guest_acts: Option<openlab_core::GuestId>,
+    /// What is being carried out moves the playhead of a list the operator is not on, and leaves them
+    /// where they are.
+    moves_aside: bool,
     /// Whose action is being carried out, for the playheads it moves; and of those the cue engine has not
     /// worked out yet, by their number there.
     mover: Option<openlab_core::protocol::Mover>,
@@ -1667,6 +1670,7 @@ impl Doc {
             midi_capture_serial: 0,
             active_list: main_list,
             guest_acts: None,
+            moves_aside: false,
             mover: None,
             movers: seen::Movers::default(),
             own_moves: seen::OwnMoves::default(),
@@ -1842,8 +1846,8 @@ impl Control {
                 cx.hush(&TransportAction::HardStopAll);
             }
             // A second panic within the fade is a hard stop.
-            cx.feed(Input::Panic, now);
-            cx.feed(Input::Panic, now);
+            cx.feed(Input::PANIC, now);
+            cx.feed(Input::PANIC, now);
             // It has its turn after a GO under way, whose work is bounded.
             for _ in 0..MAX_LAST_CALLS {
                 if cx.doc.model.engine().stops_of_all() == 0 {

@@ -1922,8 +1922,8 @@ impl DocCx<'_> {
     pub(super) fn stop_everything(&mut self) {
         let now = self.now();
         // A second Panic within the first's fade is a hard stop.
-        self.feed(Input::Panic, now);
-        self.feed(Input::Panic, now);
+        self.feed(Input::PANIC, now);
+        self.feed(Input::PANIC, now);
         self.silence_orphans(Scope::All, now);
         // Whatever the engine did not own any more.
         let floor = self.stop_floor();
@@ -3458,6 +3458,9 @@ impl Control {
     /// the requester has its result before its connection ends.
     pub(super) fn closed(&mut self, doc: DocId) {
         self.eng.announce_closed(doc);
+        if let Some(osc) = &self.eng.config.osc {
+            osc.publish_go_window(doc, None);
+        }
         self.publish_workspaces();
     }
 

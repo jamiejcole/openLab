@@ -482,6 +482,14 @@ impl Default for Look {
     }
 }
 
+/// An OSC message without arguments, sent to `port` of this computer.
+pub fn send_osc((socket, port): &(std::net::UdpSocket, u16), address: &str) {
+    let mut packet = address.as_bytes().to_vec();
+    packet.resize((packet.len() / 4 + 1) * 4, 0);
+    packet.extend_from_slice(b",\0\0\0");
+    socket.send_to(&packet, ("127.0.0.1", *port)).unwrap();
+}
+
 impl Screen {
     /// The app with its engine answering and no workspace open.
     pub fn new() -> Self {

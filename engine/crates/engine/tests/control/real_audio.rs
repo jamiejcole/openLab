@@ -3828,7 +3828,7 @@ fn a_panic_during_the_fade_out_fades_from_its_level_to_silence() {
     let len = 2 * R48 as usize;
     s.run((at + len + len / 4) as u64 - s.now());
     let tp = s.now() as usize - at;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(u64::from(R48));
     let out = s.channel(0)[at..].to_vec();
     for (k, &v) in out.iter().enumerate().take(tp) {

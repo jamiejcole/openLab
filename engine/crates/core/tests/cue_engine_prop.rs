@@ -1914,7 +1914,7 @@ impl Run {
         }
         self.input = input.clone();
         let now = self.now;
-        let is_panic = input == Input::Panic;
+        let is_panic = input == Input::PANIC;
         let is_reset_all = input == Input::ResetAll;
         let is_hard_stop_all = input == Input::HardStopAll;
         let is_stop_all = input == Input::StopAll || is_hard_stop_all;
@@ -3337,7 +3337,7 @@ impl Run {
                 run: RunId(u64::MAX - u64::from(s.b)),
             },
             20 if s.b % 8 == 7 => Input::ResetAll,
-            20 => Input::Panic,
+            20 => Input::PANIC,
             21 => Input::PauseAll,
             22 => Input::ResumeAll,
             23 => Input::MediaStatus {
@@ -4901,7 +4901,7 @@ fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
             },
             9 => Input::PauseAll,
             10 => Input::ResumeAll,
-            _ if step.a < 40 => Input::Panic,
+            _ if step.a < 40 => Input::PANIC,
             _ => Input::Tick,
         };
         for input in [Input::Tick, input] {
@@ -5091,7 +5091,7 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
                 3 => Input::AuditionGo { list },
                 4 => Input::Start { cue },
                 5 => Input::AuditionStart { cue },
-                6 => Input::Panic,
+                6 => Input::PANIC,
                 7 => Input::StopAll,
                 8 => Input::ResetAll,
                 9 => Input::PauseAll,
@@ -5100,7 +5100,7 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
             };
             let stops = match input {
                 Input::StopAll | Input::ResetAll => Some(now),
-                Input::Panic => Some(now + 200),
+                Input::PANIC => Some(now + 200),
                 _ => None,
             };
             let auditions = matches!(
@@ -5450,7 +5450,7 @@ fn auditions_beside_the_show(case: &Case) -> Check {
             6 => Input::Load { cue, time: 0.0 },
             7 => Input::Reset { cue },
             8 => Input::PanicCue { cue },
-            9 => Input::Panic,
+            9 => Input::PANIC,
             10 => Input::StopAll,
             11 => Input::PauseAll,
             12 => Input::ResumeAll,

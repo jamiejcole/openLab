@@ -722,7 +722,7 @@ fn panic_fades_a_playing_preview_and_a_second_panic_cuts_it() {
     let mut rig = Rig::panicking(vec![sound(1), sound(2)]);
     let (_, one) = preview_starts(&rig.preview(0, 1))[0];
     let (_, two) = preview_starts(&rig.preview(0, 2))[0];
-    let panic = rig.at(300, Input::Panic);
+    let panic = rig.at(300, Input::PANIC);
     let fade = Some(StopFade {
         frames: 1000,
         curve: PANIC_CURVE,
@@ -735,7 +735,7 @@ fn panic_fades_a_playing_preview_and_a_second_panic_cuts_it() {
     assert_eq!(preview_changes(&panic), vec![]);
     assert_eq!(rig.engine.previewing().count(), 2);
     // A second Panic during the fade cuts the fading voices at once.
-    let second = rig.at(800, Input::Panic);
+    let second = rig.at(800, Input::PANIC);
     assert_eq!(
         preview_stops(&second),
         vec![(id(1), one, 800, None), (id(2), two, 800, None)]
@@ -746,7 +746,7 @@ fn panic_fades_a_playing_preview_and_a_second_panic_cuts_it() {
     );
     assert_eq!(rig.engine.previewing().count(), 0);
     // And a third has nothing left to cut.
-    assert!(preview_stops(&rig.at(900, Input::Panic)).is_empty());
+    assert!(preview_stops(&rig.at(900, Input::PANIC)).is_empty());
 }
 
 #[test]
@@ -754,11 +754,11 @@ fn a_paused_preview_stops_at_once_on_panic() {
     let mut rig = Rig::panicking(vec![sound(1)]);
     let (_, run) = preview_starts(&rig.preview(0, 1))[0];
     rig.at(100, Input::PauseAll);
-    let panic = rig.at(300, Input::Panic);
+    let panic = rig.at(300, Input::PANIC);
     assert_eq!(preview_stops(&panic), vec![(id(1), run, 300, None)]);
     assert_eq!(preview_changes(&panic), vec![(id(1), false)]);
     // Nothing is left for a second Panic to cut.
-    assert!(preview_stops(&rig.at(400, Input::Panic)).is_empty());
+    assert!(preview_stops(&rig.at(400, Input::PANIC)).is_empty());
 }
 
 #[test]
@@ -766,7 +766,7 @@ fn a_panicked_preview_is_forgotten_after_the_fade_or_its_end() {
     let mut rig = Rig::panicking(vec![sound(1), sound(2)]);
     let (_, one) = preview_starts(&rig.preview(0, 1))[0];
     rig.preview(0, 2);
-    rig.at(100, Input::Panic);
+    rig.at(100, Input::PANIC);
     // Voice 1 ends by itself during the fade, and its mark with it: it has nothing more to cut.
     let out = rig.at(
         900,
@@ -789,12 +789,12 @@ fn a_panicked_preview_is_forgotten_after_the_fade_or_its_end() {
     assert_eq!(preview_changes(&out), vec![(id(2), false)]);
     assert_eq!(rig.engine.next_deadline(), None);
     // A Panic after the fade's end is a new panic: nothing of the old one is cut.
-    let out = rig.at(1200, Input::Panic);
+    let out = rig.at(1200, Input::PANIC);
     assert!(preview_stops(&out).is_empty(), "{out:?}");
     // Stop All during a panic fade cuts the fading previews too.
     rig.preview(2300, 1);
     let (_, fresh) = (id(1), rig.engine.preview_run(id(1)).unwrap());
-    rig.at(2400, Input::Panic);
+    rig.at(2400, Input::PANIC);
     let out = rig.at(2500, Input::StopAll);
     assert_eq!(preview_stops(&out), vec![(id(1), fresh, 2500, None)]);
 }
@@ -804,7 +804,7 @@ fn a_panicked_preview_is_forgotten_after_the_fade_or_its_end() {
 fn stopping_all_previews_cuts_those_a_panic_is_fading_out() {
     let mut rig = Rig::panicking(vec![cue(10, group(vec![sound(1)])), sound(2)]);
     rig.preview(0, 10);
-    let panic = rig.at(100, Input::Panic);
+    let panic = rig.at(100, Input::PANIC);
     let fading = |n| Action::PreviewFading {
         cue: id(n),
         at: 100,
@@ -821,7 +821,7 @@ fn stopping_all_previews_cuts_those_a_panic_is_fading_out() {
     assert_eq!(rig.engine.previewing().count(), 0);
     // With less than that left of the panic's fade, it ends with it.
     rig.preview(2000, 2);
-    rig.at(2100, Input::Panic);
+    rig.at(2100, Input::PANIC);
     let cut = rig.at(3070, Input::StopPreview { cue: None });
     assert_eq!(preview_stops(&cut)[0].3.map(|f| f.frames), Some(30));
 }
@@ -838,7 +838,7 @@ fn a_fresh_previews_end_leaves_the_old_voice_told_as_fading_until_it_is_silent()
             false => Input::Preview { cue: id(1) },
         };
         rig.at(0, preview(first));
-        rig.at(100, Input::Panic);
+        rig.at(100, Input::PANIC);
         let again = rig.at(200, preview(second));
         let run = (again.iter())
             .find_map(|a| match a {
@@ -877,7 +877,7 @@ fn a_fresh_previews_end_leaves_the_old_voice_told_as_fading_until_it_is_silent()
 fn a_panicked_previews_mark_goes_with_its_device() {
     let mut rig = Rig::panicking(vec![sound(1)]);
     rig.preview(0, 1);
-    rig.at(100, Input::Panic);
+    rig.at(100, Input::PANIC);
     let lost = rig.at(300, Input::DeviceLost);
     assert_eq!(preview_changes(&lost), vec![(id(1), false)]);
     assert_eq!(rig.engine.next_deadline(), None);
@@ -890,7 +890,7 @@ fn a_groups_mark_and_a_fresh_previews_outlast_the_panics_fade() {
     let mut rig = Rig::panicking(vec![cue(10, group(vec![sound(1), sound(2)])), sound(3)]);
     rig.preview(0, 10);
     rig.preview(0, 3);
-    let panic = rig.at(100, Input::Panic);
+    let panic = rig.at(100, Input::PANIC);
     assert_eq!(preview_changes(&panic), vec![]);
     let shown: Vec<_> = rig.engine.previewing().collect();
     assert_eq!(shown, vec![id(1), id(2), id(3), id(10)]);

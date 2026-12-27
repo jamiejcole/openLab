@@ -735,7 +735,7 @@ impl<D: Driver> Soak<D> {
             }
             76 => {
                 if self.rng.chance(50) {
-                    self.transport("panic", TransportAction::Panic);
+                    self.transport("panic", TransportAction::PANIC);
                 }
             }
             _ => self.edit(),
@@ -902,7 +902,7 @@ impl<D: Driver> Soak<D> {
         self.resume_at = None;
         // Panic ends everything, paused or not; its fade and the streams' drain are over well
         // inside two seconds.
-        self.transport("checkpoint_panic", TransportAction::Panic);
+        self.transport("checkpoint_panic", TransportAction::PANIC);
         self.run_blocks(blocks(2.0));
         self.quiet_spell();
         self.drain();

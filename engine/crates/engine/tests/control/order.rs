@@ -634,7 +634,7 @@ fn action_of(msg: &Msg) -> Option<&TransportAction> {
 /// Whether `msg` stops everything in the show as it is before any of the script.
 fn stops_all(msg: &Msg) -> bool {
     use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
-    let stops = |action| matches!(action, &(Panic | StopAll | HardStopAll | ResetAll));
+    let stops = |action| matches!(action, &(Panic { .. } | StopAll | HardStopAll | ResetAll));
     matches!(msg, Note(PANIC)) || action_of(msg).is_some_and(stops)
 }
 
@@ -709,7 +709,7 @@ fn what_comes_together_is_done_one_after_another() {
     let left = assert_same(&[start(1), Delete(1), Undo]);
     assert_eq!(state(&left, 1), idle);
     // The second Escape cuts, whatever started between the two.
-    let left = assert_same(&[Note(PANIC), go(), Do(TransportAction::Panic)]);
+    let left = assert_same(&[Note(PANIC), go(), Do(TransportAction::PANIC)]);
     assert_eq!(state(&left, 1), idle);
     let left = assert_same(&[Note(4), Note(PANIC), start(5)]);
     assert_eq!((state(&left, 4), state(&left, 5)), (idle, runs));
@@ -728,7 +728,7 @@ fn what_comes_together_is_done_one_after_another() {
 #[test]
 fn a_stop_of_everything_passes_all_that_waits_and_calls_off_the_starts() {
     let actions = [
-        TransportAction::Panic,
+        TransportAction::PANIC,
         TransportAction::StopAll,
         TransportAction::HardStopAll,
         TransportAction::ResetAll,
@@ -805,7 +805,7 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
         Do(TransportAction::StopAll),
         Do(TransportAction::HardStopAll),
         Do(TransportAction::ResetAll),
-        Do(TransportAction::Panic),
+        Do(TransportAction::PANIC),
     ];
     for stop_all in &stops {
         for touch in [
@@ -815,7 +815,7 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
             vec![fade.clone(), seek(0.2), Delete(2), Undo],
         ] {
             let (left, levels) = heard(&first, &script(&touch, stop_all));
-            let fades = matches!(stop_all, Do(TransportAction::Panic));
+            let fades = matches!(stop_all, Do(TransportAction::Panic { .. }));
             assert!(levels[0] > 0.4, "{levels:?}");
             if !fades {
                 assert!(
@@ -843,6 +843,18 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
         levels[0] > 0.4 && levels[4..].iter().all(|x| *x == 0.0),
         "{levels:?}"
     );
+    // A panic over its own time is heard as it arrives too, and over that: with 0 at once, else sooner
+    // than the workspace's.
+    let over = |seconds| {
+        Do(TransportAction::Panic {
+            over: Some(seconds),
+        })
+    };
+    let (_, levels) = heard(&first, &script(&[], &over(0.0)));
+    assert!(levels[4..].iter().all(|x| *x == 0.0), "{levels:?}");
+    let two = [&backlog(1000)[..], &[over(30.0), over(60.0)]].concat();
+    let (_, levels) = heard(&first, &two);
+    assert!(levels[4..].iter().all(|x| *x == 0.0), "{levels:?}");
     // The second Escape in line cuts.
     let two = [&backlog(1000)[..], &[stops[3].clone(), stops[3].clone()]].concat();
     let (_, levels) = heard(&first, &two);
@@ -1022,7 +1034,8 @@ fn stop_of(kind: u8, cue: CueId) -> TransportAction {
 fn others_stop() -> impl Strategy<Value = Msg> {
     let all = || {
         prop::sample::select(vec![
-            TransportAction::Panic,
+            TransportAction::PANIC,
+            TransportAction::Panic { over: Some(0.05) },
             TransportAction::StopAll,
             TransportAction::HardStopAll,
             TransportAction::PauseAll,
@@ -1172,7 +1185,7 @@ fn messages() -> impl Strategy<Value = Msg> {
         1 => prop::sample::select(&CUES[..]).prop_map(playhead),
         2 => Just(start_list()),
         2 => prop::sample::select(vec![
-            TransportAction::Panic,
+            TransportAction::PANIC,
             TransportAction::StopAll,
             TransportAction::HardStopAll,
             TransportAction::ResetAll,
@@ -1188,7 +1201,7 @@ fn messages() -> impl Strategy<Value = Msg> {
         3 => (0..5u8, prop::sample::select(vec![4, 10, 11, 20, 21])).prop_map(|(kind, n)| Osc(stop_of(kind, id(n)))),
         12 => edits().prop_map(|command| Edit(Box::new(command))),
         2 => prop::sample::select(vec![
-            TransportAction::Panic,
+            TransportAction::PANIC,
             TransportAction::HardStopAll,
             TransportAction::PauseAll,
             TransportAction::ResetAll,
@@ -1198,7 +1211,7 @@ fn messages() -> impl Strategy<Value = Msg> {
         1 => Just(Unmap),
         1 => any::<bool>().prop_map(ShowMode),
         1 => any::<bool>().prop_map(MayRun),
-        2 => prop::sample::select(vec![TransportAction::Panic, TransportAction::StopAll]).prop_map(Guest),
+        2 => prop::sample::select(vec![TransportAction::PANIC, TransportAction::StopAll]).prop_map(Guest),
     ]
 }
 
@@ -1422,7 +1435,7 @@ fn a_go_that_waited_behind_others_too_long_starts_nothing() {
 fn what_stops_is_done_however_late() {
     let cue = id(1);
     for (stop, plays) in [
-        (TransportAction::Panic, false),
+        (TransportAction::PANIC, false),
         (TransportAction::StopAll, false),
         (TransportAction::ResetAll, false),
         (

@@ -197,6 +197,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         turnButton = tool("arrow.clockwise", "turn")
         reverseButton = tool("arrow.left.and.right", "reverse")
         super.init()
+        view.onHide = { [weak self] in self?.helpPopover?.close() }
         canvas.dragKey = use.prefix
         canvas.keepClear = [pointXField, pointYField]
         canvas.setAX("\(use.prefix)-canvas", label: loc("inspector.fadePath.canvas"))

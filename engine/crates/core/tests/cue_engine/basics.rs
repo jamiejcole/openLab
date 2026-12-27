@@ -2380,7 +2380,7 @@ fn what_a_call_did_to_each_playhead_is_known() {
         cue: Some(id(99)),
     };
     assert_eq!(did(&mut rig, gone), []);
-    assert_eq!(did(&mut rig, Input::Panic), []);
+    assert_eq!(did(&mut rig, Input::PANIC), []);
     let all = did(&mut rig, Input::ResetAll);
     assert_eq!(
         all,

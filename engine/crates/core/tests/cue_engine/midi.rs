@@ -208,7 +208,7 @@ fn a_controller_fade_rises_over_its_duration_and_pause_holds_it() {
         rig.go(0);
         assert!(!sent_until(&mut rig, 0, 500).is_empty());
         if panic_all {
-            rig.at(510, Input::Panic);
+            rig.at(510, Input::PANIC);
         } else {
             rig.stop(510, 1);
         }

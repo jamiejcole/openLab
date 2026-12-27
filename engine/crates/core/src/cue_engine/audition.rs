@@ -454,7 +454,7 @@ impl CueEngine {
                 (Input::Tick, input)
             }
             Input::StopPreview { .. }
-            | Input::Panic
+            | Input::Panic { .. }
             | Input::StopAll
             | Input::HardStopAll
             | Input::PauseAll
@@ -499,7 +499,8 @@ impl CueEngine {
             | Input::PlayheadPrevious { .. }
             | Input::PlayheadSequence { .. }
             | Input::SetPlayhead { .. }
-            | Input::SetPlayheadByNumber { .. } => (input, Input::Tick),
+            | Input::SetPlayheadByNumber { .. }
+            | Input::GoToList { .. } => (input, Input::Tick),
         }
     }
 

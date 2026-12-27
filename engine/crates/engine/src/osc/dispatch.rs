@@ -11,10 +11,10 @@ use std::ops::ControlFlow;
 use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, TransportAction};
 use openlab_core::{
     Command, ContinueMode, CueColor, CueId, CueListId, CueProperty, FillStyle, MAX_CROP,
-    MAX_CUE_LAYER, MAX_DB, MAX_FADE_VALUE, MAX_PLAYBACK_RATE, MAX_SCALE, MAX_SEND_RATE,
-    MAX_TEXT_CUE_BYTES, MAX_TIME, MAX_TRANSLATION, MIN_PLAYBACK_RATE, MIN_SEND_RATE, MediaRef,
-    NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight, OscRights,
-    PatchId, SILENCE_DB, TargetType, WorkspaceId,
+    MAX_CUE_LAYER, MAX_DB, MAX_FADE_VALUE, MAX_PANIC_DURATION, MAX_PLAYBACK_RATE, MAX_SCALE,
+    MAX_SEND_RATE, MAX_TEXT_CUE_BYTES, MAX_TIME, MAX_TRANSLATION, MIN_PLAYBACK_RATE, MIN_SEND_RATE,
+    MediaRef, NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight,
+    OscRights, PatchId, SILENCE_DB, TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -164,12 +164,24 @@ pub trait OscShow {
         None
     }
     /// The cue as QLab's cue objects in `/runningCues` and friends.
-    fn cue_object(&self, _id: CueId) -> Option<Value> {
+    fn cue_object(&self, _id: CueId, _form: Form) -> Option<Value> {
         None
     }
-    /// Every cue list as such an object, each with its cues under `cues`.
-    fn cue_lists_object(&self) -> Value {
+    /// Every cue list as such an object, each with its cues under `cues` if `form` has those.
+    fn cue_lists_object(&self, _form: Form) -> Value {
         json!([])
+    }
+    /// The first cue of `list`, in its order and at any depth, that runs or is paused.
+    fn first_active(&self, _list: CueListId) -> Option<CueId> {
+        None
+    }
+    /// The folder of the show file; empty for a show not saved yet.
+    fn base_path(&self) -> String {
+        String::new()
+    }
+    /// The seconds until double-GO protection takes a GO again; 0 if it does now.
+    fn go_window(&self) -> f64 {
+        0.0
     }
 }
 
@@ -285,6 +297,10 @@ pub enum CueField {
     /// A cart's cue's tile, `[row, column]` from 1; `[0, 0]` for a cue not in a cart (QLab 5
     /// manual pp. 458-461). Read-only.
     CartPosition,
+    /// The cue a cue list's playhead stands on, by number and by unique id, `none` for none; a list
+    /// answers, no cue or cart (pp. 480-481). Written with Control: it moves the playhead.
+    Playhead,
+    PlayheadId,
     /// A cart's rows and columns; read-only, and answered only by a cart (pp. 478-481).
     CartRows,
     CartColumns,
@@ -447,6 +463,8 @@ pub enum OscInput {
     },
     /// Something for where the operator is: the control loop works it out in its turn.
     Here(Box<Here>),
+    /// Makes this cue list the active one; its playhead stays. The control loop's alone.
+    ActiveList(CueListId),
 }
 
 /// A message that acts on the active list, or on the cue at its playhead.
@@ -470,9 +488,18 @@ impl Here {
                 cue: CueRef::Selected | CueRef::Playhead,
                 verb,
             } => !verb.reads(args),
-            Address::Playhead(target) | Address::Select(target) => {
-                matches!(target, PlayheadTarget::Next | PlayheadTarget::Previous)
-            }
+            // Those with a number or an id name their cue.
+            Address::Playhead(target) | Address::Select(target) => !matches!(
+                target,
+                PlayheadTarget::Number(_) | PlayheadTarget::Id(_) | PlayheadTarget::Selected
+            ),
+            // After the moves of that list's playhead sent before it.
+            Address::ListPlayhead { .. } => true,
+            Address::Cue {
+                cue: CueRef::Number(_) | CueRef::Id(_),
+                verb,
+            } => verb.moves_playhead(args),
+            Address::ActiveList { to, .. } => to.is_some() || !args.is_empty(),
             Address::Control(action) => {
                 !matches!(action, PanicAll | PauseAll | ResumeAll | ResetAll)
             }
@@ -508,13 +535,16 @@ impl Here {
 
     /// Whether it writes to the cue.
     pub(crate) fn writes(&self) -> bool {
-        matches!(
-            self.address,
-            Address::Cue {
-                verb: Verb::Field(_),
-                ..
-            }
-        )
+        matches!(&self.address, Address::Cue { verb, .. } if verb.writes(&self.args))
+    }
+
+    /// Whether it moves the playhead of a list it names, which leaves the operator on theirs.
+    pub(crate) fn names_its_list(&self) -> bool {
+        match &self.address {
+            Address::ListPlayhead { .. } => true,
+            Address::Cue { verb, .. } => verb.moves_playhead(&self.args),
+            _ => false,
+        }
     }
 
     /// Whether it does nothing but stop or pause that cue.
@@ -531,12 +561,17 @@ impl Here {
     pub(crate) fn called_off(&self, reset: bool) -> Option<CalledOff> {
         use OscControlAction as C;
         match &self.address {
+            Address::Cue { verb, .. } if verb.moves_playhead(&self.args) => {
+                reset.then_some(CalledOff::Done)
+            }
             Address::Cue {
-                verb: Verb::Field(_) | Verb::Reset,
+                verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Reset,
                 ..
-            } => None,
+            }
+            | Address::ActiveList { .. } => None,
             Address::Playhead(_)
             | Address::Select(_)
+            | Address::ListPlayhead { .. }
             | Address::Control(
                 C::PlayheadNext
                 | C::PlayheadPrevious
@@ -560,7 +595,7 @@ impl OscInput {
                 coalesce: None,
             },
             Self::Request(request) => ClientMessage::Request { id, request },
-            Self::Override { .. } | Self::Here(_) => return None,
+            Self::Override { .. } | Self::Here(_) | Self::ActiveList(_) => return None,
         })
     }
 }
@@ -569,7 +604,16 @@ impl OscInput {
 pub enum PlayheadTarget {
     Next,
     Previous,
+    NextSequence,
+    PreviousSequence,
+    /// Nothing stands by.
+    None,
+    /// The first cue of the list that runs or is paused.
+    Active,
+    /// Where it stands: the playhead is the selection here.
+    Selected,
     Number(String),
+    Id(CueId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -603,6 +647,8 @@ pub enum Verb {
     AuditionPreview,
     /// Reads the field with no argument, writes it with one.
     Field(CueField),
+    /// `/toggle` after a field that is a switch: flips it.
+    Toggle(CueField),
 }
 
 impl Verb {
@@ -621,6 +667,7 @@ impl Verb {
             Self::AuditionGo => "auditionGo",
             Self::AuditionPreview => "auditionPreview",
             Self::Field(field) => return field.path(),
+            Self::Toggle(field) => return format!("{}/toggle", field.path()).into(),
         })
     }
 }
@@ -666,6 +713,8 @@ impl CueField {
             Self::Rate => "rate",
             Self::PreservePitch => "preservePitch",
             Self::CartPosition => "cartPosition",
+            Self::Playhead => "playhead",
+            Self::PlayheadId => "playheadID",
             Self::CartRows => "cartRows",
             Self::CartColumns => "cartColumns",
             Self::Type => "type",
@@ -733,6 +782,26 @@ impl CueField {
         }
     }
 
+    /// Whether writing it moves the playhead of a list, which is no edit.
+    fn is_playhead(self) -> bool {
+        matches!(self, Self::Playhead | Self::PlayheadId)
+    }
+
+    /// Whether it is on or off, so that `toggle` flips it.
+    pub fn is_switch(self) -> bool {
+        matches!(
+            self,
+            Self::Armed
+                | Self::Flagged
+                | Self::FillStage
+                | Self::Smooth
+                | Self::PreserveAspectRatio
+                | Self::PathSmooth
+                | Self::PreservePitch
+                | Self::InfiniteLoop
+        )
+    }
+
     /// Whether it answers for the words of a list.
     fn is_values(self) -> bool {
         matches!(self, Self::ValuesForKeys | Self::ValuesForKeysWithArguments)
@@ -763,7 +832,16 @@ impl CueField {
 impl Verb {
     /// Whether it changes a property of its cue.
     pub fn writes(self, args: &[OscType]) -> bool {
-        matches!(self, Self::Field(field) if !field.is_read(args))
+        match self {
+            Self::Field(field) => !field.is_playhead() && !field.is_read(args),
+            Self::Toggle(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether it moves the playhead of the list it is for.
+    fn moves_playhead(self, args: &[OscType]) -> bool {
+        matches!(self, Self::Field(field) if field.is_playhead() && !field.is_read(args))
     }
 
     /// Whether it asks for one.
@@ -775,14 +853,52 @@ impl Verb {
 /// The queries about the workspace as a whole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Query {
-    RunningCues,
-    RunningOrPausedCues,
-    SelectedCues,
-    CueLists,
+    RunningCues(Form),
+    RunningOrPausedCues(Form),
+    SelectedCues(Form),
+    CueLists(Form),
     /// `/playheadID`; `/playheadId` is the deprecated spelling (still answered, with a warning).
     PlayheadId {
         deprecated: bool,
     },
+}
+
+impl Query {
+    /// The query that lists cues by this word.
+    fn listed(word: &str) -> Option<fn(Form) -> Self> {
+        Some(match word {
+            "runningCues" => Self::RunningCues,
+            "runningOrPausedCues" => Self::RunningOrPausedCues,
+            "selectedCues" => Self::SelectedCues,
+            "cueLists" => Self::CueLists,
+            _ => return None,
+        })
+    }
+}
+
+/// What a query says of each cue it lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// All a cue object holds, with the cues inside it.
+    Whole,
+    /// That without them (`/shallow`).
+    Shallow,
+    /// Ids alone, with those of the cues inside it (`/uniqueIDs`).
+    Ids,
+    /// Ids alone, without them (`/uniqueIDs/shallow`).
+    IdsShallow,
+}
+
+impl Form {
+    fn of(parts: &[&str]) -> Option<Self> {
+        Some(match parts {
+            [] => Self::Whole,
+            ["shallow"] => Self::Shallow,
+            ["uniqueIDs"] => Self::Ids,
+            ["uniqueIDs", "shallow"] => Self::IdsShallow,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -792,10 +908,26 @@ pub enum Address {
     UdpReplyPort,
     Version,
     Workspaces,
+    /// `/thump`: whether the workspace answers.
+    Thump,
+    /// `/basePath`: the folder of the show file.
+    BasePath,
+    /// `/doubleGoWindowRemaining`: the seconds until a GO is taken again.
+    GoWindow,
+    /// `/currentCueList` and `/currentCueListID`: reads the active list's number or id; `to`, from the
+    /// address, or an argument makes another the active one.
+    ActiveList {
+        by_id: bool,
+        to: Option<String>,
+    },
     Go,
+    /// `/go/{number}`: `/go` with the number as its argument.
+    GoNumber(String),
     Stop,
     HardStop,
     Panic,
+    /// `/panicInTime {seconds}`: a panic over that long.
+    PanicInTime,
     PauseAll,
     ResumeAll,
     /// The workspace's Reset All (QLab's `/workspace/{id}/reset`).
@@ -826,6 +958,11 @@ pub enum Address {
     Cue {
         cue: CueRef,
         verb: Verb,
+    },
+    /// `/cue/{list}/playhead/{target}`: the playhead of that list, which need not be the active one.
+    ListPlayhead {
+        list: CueRef,
+        target: PlayheadTarget,
     },
     Query(Query),
     /// Not in the API (answered with an error). Holds the address without any `/workspace/{id}`
@@ -923,6 +1060,7 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
                 }
             })
             .unwrap_or_else(other),
+        ["go", number] => Address::GoNumber((*number).to_owned()),
         ["auditionGo", number] => Address::AuditionGo(Some((*number).to_owned())),
         ["alwaysAudition", "toggle"] => Address::ToggleAlwaysAudition,
         ["auditionMonitors", "toggle"] => Address::ToggleAuditionMonitors { own_word: false },
@@ -932,31 +1070,62 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
             "auditionGo",
             "number" | "name" | "uniqueID",
         ] => Address::Unsupported(NO_EVENTS),
-        ["playhead", target] => Address::Playhead(target_of(target)),
-        ["select", target] => Address::Select(target_of(target)),
-        ["cue", number, verb @ ..] => match verb_of(verb) {
-            Some(verb) => Address::Cue {
-                cue: match *number {
-                    "selected" => CueRef::Selected,
-                    "playhead" => CueRef::Playhead,
-                    "active" => CueRef::Active,
-                    number => CueRef::Number(number.to_owned()),
-                },
-                verb,
-            },
+        ["playhead" | "playbackPosition", target] => Address::Playhead(target_of(target)),
+        ["playheadID" | "playbackPositionID", id] => {
+            id_target_of(id).map_or(Address::Unsupported(NO_ID), Address::Playhead)
+        }
+        ["select", target] => Address::Select(selection_of(target)),
+        ["select_id", id] => cue_uuid(id).map_or(Address::Unsupported(NO_ID), |id| {
+            Address::Select(PlayheadTarget::Id(CueId(id)))
+        }),
+        ["currentCueListID", id] => Address::ActiveList {
+            by_id: true,
+            to: Some((*id).to_owned()),
+        },
+        [query, form @ ..] if let Some(query) = Query::listed(query) => match Form::of(form) {
+            Some(form) => Address::Query(query(form)),
             None => other(),
         },
-        ["cue_id", id, verb @ ..] => match (verb_of(verb), cue_uuid(id)) {
-            (Some(verb), Some(uuid)) => Address::Cue {
-                cue: CueRef::Id(CueId(uuid)),
-                verb,
-            },
-            (Some(_), None) => Address::Unsupported("not a cue id"),
-            (None, _) => other(),
-        },
+        ["cue", number, verb @ ..] => {
+            let cue = match *number {
+                "selected" => CueRef::Selected,
+                "playhead" => CueRef::Playhead,
+                "active" => CueRef::Active,
+                number => CueRef::Number(number.to_owned()),
+            };
+            cue_address(cue, verb).unwrap_or_else(other)
+        }
+        ["cue_id", id, verb @ ..] => {
+            let cue = |id| cue_address(CueRef::Id(CueId(id)), verb);
+            match cue_uuid(id) {
+                Some(id) => cue(id).unwrap_or_else(other),
+                None => cue(Uuid::nil()).map_or_else(other, |_| Address::Unsupported(NO_ID)),
+            }
+        }
         _ => other(),
     }
 }
+
+/// What is asked of `cue` by the rest of its address.
+fn cue_address(cue: CueRef, rest: &[&str]) -> Option<Address> {
+    if let [head, part] = rest {
+        let by_id = match *head {
+            "playhead" | "playbackPosition" => Some(false),
+            "playheadID" | "playbackPositionID" => Some(true),
+            _ => None,
+        };
+        if let Some(by_id) = by_id {
+            return Some(match list_target_of(part, by_id) {
+                Some(target) => Address::ListPlayhead { list: cue, target },
+                None => Address::Unsupported(NO_ID),
+            });
+        }
+    }
+    verb_of(rest).map(|verb| Address::Cue { cue, verb })
+}
+
+/// Why an address that names a cue by an id nobody could have is refused.
+const NO_ID: &str = "not a cue id";
 
 /// A cue id as QLab writes it: the hyphenated form in upper case (a lower-case one is not found).
 fn cue_uuid(text: &str) -> Option<Uuid> {
@@ -965,12 +1134,55 @@ fn cue_uuid(text: &str) -> Option<Uuid> {
         .filter(|uuid| upper(uuid) == text)
 }
 
+/// Where one of the words that every playhead takes puts it.
+fn step_of(word: &str) -> Option<PlayheadTarget> {
+    Some(match word {
+        "next" => PlayheadTarget::Next,
+        "previous" => PlayheadTarget::Previous,
+        "nextSequence" => PlayheadTarget::NextSequence,
+        "previousSequence" => PlayheadTarget::PreviousSequence,
+        "none" => PlayheadTarget::None,
+        _ => return None,
+    })
+}
+
+/// What `/playhead/{part}` names.
 fn target_of(part: &str) -> PlayheadTarget {
+    step_of(part).unwrap_or_else(|| match part {
+        "active" => PlayheadTarget::Active,
+        "selected" => PlayheadTarget::Selected,
+        number => PlayheadTarget::Number(number.to_owned()),
+    })
+}
+
+/// What `/playheadID/{part}` names.
+fn id_target_of(part: &str) -> Option<PlayheadTarget> {
+    if part == "none" {
+        return Some(PlayheadTarget::None);
+    }
+    cue_uuid(part).map(|id| PlayheadTarget::Id(CueId(id)))
+}
+
+/// What `/select/{part}` names: the words it takes are fewer.
+fn selection_of(part: &str) -> PlayheadTarget {
     match part {
         "next" => PlayheadTarget::Next,
         "previous" => PlayheadTarget::Previous,
         number => PlayheadTarget::Number(number.to_owned()),
     }
+}
+
+/// Where the playhead of one list is put by what follows `playhead` or `playheadID`, in the address or as
+/// the argument.
+fn list_target_of(part: &str, by_id: bool) -> Option<PlayheadTarget> {
+    let named = || {
+        if by_id {
+            cue_uuid(part).map(|id| PlayheadTarget::Id(CueId(id)))
+        } else {
+            Some(PlayheadTarget::Number(part.to_owned()))
+        }
+    };
+    step_of(part).or_else(named)
 }
 
 /// Why `/listen/auditionGo` and its like are refused.
@@ -988,10 +1200,28 @@ pub const WORDS: &[(&str, Address)] = &[
     ("udpReplyPort", Address::UdpReplyPort),
     ("version", Address::Version),
     ("workspaces", Address::Workspaces),
+    ("thump", Address::Thump),
+    ("basePath", Address::BasePath),
+    ("doubleGoWindowRemaining", Address::GoWindow),
+    (
+        "currentCueList",
+        Address::ActiveList {
+            by_id: false,
+            to: None,
+        },
+    ),
+    (
+        "currentCueListID",
+        Address::ActiveList {
+            by_id: true,
+            to: None,
+        },
+    ),
     ("go", Address::Go),
     ("stop", Address::Stop),
     ("hardStop", Address::HardStop),
     ("panic", Address::Panic),
+    ("panicInTime", Address::PanicInTime),
     ("pause", Address::PauseAll),
     ("resume", Address::ResumeAll),
     ("reset", Address::ResetAll),
@@ -1004,13 +1234,19 @@ pub const WORDS: &[(&str, Address)] = &[
         "toggleAuditionMonitors",
         Address::ToggleAuditionMonitors { own_word: true },
     ),
-    ("runningCues", Address::Query(Query::RunningCues)),
+    (
+        "runningCues",
+        Address::Query(Query::RunningCues(Form::Whole)),
+    ),
     (
         "runningOrPausedCues",
-        Address::Query(Query::RunningOrPausedCues),
+        Address::Query(Query::RunningOrPausedCues(Form::Whole)),
     ),
-    ("selectedCues", Address::Query(Query::SelectedCues)),
-    ("cueLists", Address::Query(Query::CueLists)),
+    (
+        "selectedCues",
+        Address::Query(Query::SelectedCues(Form::Whole)),
+    ),
+    ("cueLists", Address::Query(Query::CueLists(Form::Whole))),
     (
         "playheadID",
         Address::Query(Query::PlayheadId { deprecated: false }),
@@ -1077,6 +1313,8 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::Rate),
     Verb::Field(CueField::PreservePitch),
     Verb::Field(CueField::CartPosition),
+    Verb::Field(CueField::Playhead),
+    Verb::Field(CueField::PlayheadId),
     Verb::Field(CueField::CartRows),
     Verb::Field(CueField::CartColumns),
     Verb::Field(CueField::Type),
@@ -1149,6 +1387,14 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
         ["sliderLevel", output] => {
             return Some(Verb::Field(CueField::SliderLevel(Some(digits(output)?))));
         }
+        ["playbackPosition"] => return Some(Verb::Field(CueField::Playhead)),
+        ["playbackPositionID"] => return Some(Verb::Field(CueField::PlayheadId)),
+        [field, "toggle"] => {
+            return match verb_of(&[field])? {
+                Verb::Field(field) if field.is_switch() => Some(Verb::Toggle(field)),
+                _ => None,
+            };
+        }
         _ => {}
     }
     let named = |verb: &Verb| verb.name().split('/').eq(parts.iter().copied());
@@ -1159,11 +1405,12 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
 /// about the show is looked up before the peer is known to be allowed.
 /// `None` for `/connect`, `/version`, `/workspaces` and `/updates`, which every peer may send.
 ///
-/// - View: every read, `/udpReplyPort`, and writing a cue's `notes`.
+/// - View: every read, `/thump`, `/udpReplyPort`, and writing a cue's `notes`.
 /// - Edit: writing any other cue property (name, number, pre-wait, post-wait, duration, armed,
-///   flagged), and `/select`.
-/// - Control: transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, the cue
-///   verbs `start` ... `auditionPreview`, `/playhead`), and an address nothing answers to (a peer
+///   flagged), `/toggle` included, and `/select`.
+/// - Control: transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/panicInTime`, `/pause`, `/resume`,
+///   `/reset`, the cue verbs `start` ... `auditionPreview`), every move of a playhead or to another
+///   active list, and an address nothing answers to (a peer
 ///   without Control is told `denied` for it, as for any transport).
 ///
 /// [`is_allowed`] is what judges a message: one address may be sent with either of two rights.
@@ -1174,7 +1421,13 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         Address::Connect | Address::Version | Address::Workspaces | Address::Updates => {
             return None;
         }
-        Address::UdpReplyPort | Address::Query(_) | Address::Unsupported(_) => OscRight::View,
+        Address::UdpReplyPort
+        | Address::Query(_)
+        | Address::Thump
+        | Address::BasePath
+        | Address::GoWindow
+        | Address::Unsupported(_) => OscRight::View,
+        Address::ActiveList { to: None, .. } if args.is_empty() => OscRight::View,
         Address::Select(_) => OscRight::Edit,
         // A read is a read; setting it is a Control action (it is a view option, not an edit).
         Address::LiveFadePreview if args.is_empty() => OscRight::View,
@@ -1189,9 +1442,13 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         Address::Override(_) if args.is_empty() => OscRight::View,
         Address::Override(_) | Address::ToggleOverride(_) => OscRight::Control,
         Address::Go
+        | Address::GoNumber(_)
         | Address::Stop
         | Address::HardStop
         | Address::Panic
+        | Address::PanicInTime
+        | Address::ActiveList { .. }
+        | Address::ListPlayhead { .. }
         | Address::PauseAll
         | Address::ResumeAll
         | Address::ResetAll
@@ -1203,19 +1460,23 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         Address::Cue { verb, .. } => match verb {
             // A property without an argument is a read.
             _ if verb.reads(args) => OscRight::View,
+            _ if verb.moves_playhead(args) => OscRight::Control,
             Verb::Field(CueField::Notes) => OscRight::View,
-            Verb::Field(_) => OscRight::Edit,
+            Verb::Field(_) | Verb::Toggle(_) => OscRight::Edit,
             _ => OscRight::Control,
         },
     })
 }
 
 /// Whether a peer with `rights` may send the message. QLab 5 lets Edit or Control set
-/// `/auditionMonitors`, and Edit alone `/toggleAuditionMonitors`.
+/// `/auditionMonitors`, and Edit alone `/toggleAuditionMonitors`. `/select_id` selects, which here
+/// moves the playhead, so either right does.
 pub fn is_allowed(rights: OscRights, address: &Address, args: &[OscType]) -> bool {
     let either = matches!(
         address,
-        Address::AuditionMonitors | Address::ToggleAuditionMonitors { own_word: false }
+        Address::AuditionMonitors
+            | Address::ToggleAuditionMonitors { own_word: false }
+            | Address::Select(PlayheadTarget::Id(_))
     );
     required_right(address, args)
         .is_none_or(|right| rights.allows(right) || (either && rights.allows(OscRight::Control)))
@@ -1230,6 +1491,7 @@ pub fn heard_with_input_off(address: &Address) -> bool {
         Address::Stop
             | Address::HardStop
             | Address::Panic
+            | Address::PanicInTime
             | Address::Override(_)
             | Address::ToggleOverride(_)
             | Address::Connect
@@ -1527,11 +1789,20 @@ pub fn resolve(
         },
         Address::Stop => Resolved::input(TransportAction::StopAll),
         Address::HardStop => Resolved::input(TransportAction::HardStopAll),
-        Address::Panic => Resolved::input(TransportAction::Panic),
+        Address::Panic => Resolved::input(TransportAction::PANIC),
+        Address::PanicInTime => match panic_time(args) {
+            Some(over) => Resolved::input(TransportAction::Panic { over: Some(over) }),
+            None => Resolved::error(),
+        },
+        Address::Thump => Resolved::reply(Reply::ok(json!("thump"))),
+        Address::BasePath => Resolved::reply(Reply::ok(json!(show.base_path()))),
+        Address::GoWindow => Resolved::reply(Reply::ok(json!(show.go_window()))),
+        Address::ActiveList { by_id, to } => active_list(show, *by_id, to.as_deref(), args),
         Address::PauseAll => Resolved::input(TransportAction::PauseAll),
         Address::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         Address::ResetAll => Resolved::input(TransportAction::ResetAll),
         Address::Go => go(show, args),
+        Address::GoNumber(number) => go(show, &[OscType::String(number.clone())]),
         // Answered by [`override_message`], which needs the engine's state, not the show.
         Address::Override(_) | Address::ToggleOverride(_) => Resolved::error(),
         Address::LiveFadePreview => live_fade_preview(show, args, false),
@@ -1543,6 +1814,22 @@ pub fn resolve(
         Address::ToggleAuditionMonitors { .. } => audition_monitors(show, args, true),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
         Address::Query(query) => query_reply(show, *query),
+        Address::ListPlayhead { list, target } => move_list_playhead(show, list, target),
+        Address::Cue {
+            cue: list @ (CueRef::Number(_) | CueRef::Id(_)),
+            verb: verb @ Verb::Field(field),
+        } if verb.moves_playhead(args) => {
+            let by_id = *field == CueField::PlayheadId;
+            let word = match args {
+                [arg] if by_id => string_arg(arg),
+                [arg] => cue_number_arg(arg),
+                _ => None,
+            };
+            match word.and_then(|word| list_target_of(&word, by_id)) {
+                Some(target) => move_list_playhead(show, list, &target),
+                None => Resolved::error(),
+            }
+        }
         Address::Cue { cue, verb } => cue_message(show, cue, *verb, args, budget),
         Address::Control(action) => control(show, *action, budget),
     }
@@ -1582,7 +1869,7 @@ fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Re
             Some(list) => Resolved::input(TransportAction::PlayheadNextSequence { list }),
             None => Resolved::error(),
         },
-        OscControlAction::PanicAll => Resolved::input(TransportAction::Panic),
+        OscControlAction::PanicAll => Resolved::input(TransportAction::PANIC),
         OscControlAction::PauseAll => Resolved::input(TransportAction::PauseAll),
         OscControlAction::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         OscControlAction::ResetAll => Resolved::input(TransportAction::ResetAll),
@@ -1752,18 +2039,17 @@ fn go(show: &dyn OscShow, args: &[OscType]) -> Resolved {
     })
 }
 
+/// The seconds of a `/panicInTime`. `None`: it is not one number from 0 to the longest a panic
+/// fades, and stops nothing.
+pub fn panic_time(args: &[OscType]) -> Option<f64> {
+    let [arg] = args else { return None };
+    number_arg(arg).filter(|over| (0.0..=MAX_PANIC_DURATION).contains(over))
+}
+
+/// The playhead of the active list, or of the list of the cue `target` names, which then is the
+/// active one.
 fn playhead(show: &dyn OscShow, target: &PlayheadTarget) -> Resolved {
     let action = match target {
-        PlayheadTarget::Next | PlayheadTarget::Previous => {
-            let Some(list) = show.active_list() else {
-                return Resolved::error();
-            };
-            if *target == PlayheadTarget::Next {
-                TransportAction::PlayheadNext { list }
-            } else {
-                TransportAction::PlayheadPrevious { list }
-            }
-        }
         PlayheadTarget::Number(number) => {
             // Any list: a cue in another list takes that list's playhead (QLab switches the
             // displayed list to it).
@@ -1778,15 +2064,120 @@ fn playhead(show: &dyn OscShow, target: &PlayheadTarget) -> Resolved {
                 number: number.clone(),
             }
         }
+        PlayheadTarget::Id(id) => {
+            let Some(list) = show.top_level_list(*id) else {
+                return Resolved::error();
+            };
+            TransportAction::SetPlayhead {
+                list,
+                cue: Some(*id),
+            }
+        }
+        PlayheadTarget::Selected => return Resolved::default(),
+        step => {
+            let action = (show.active_list()).and_then(|list| step_action(show, list, step));
+            let Some(action) = action else {
+                return Resolved::error();
+            };
+            action
+        }
     };
     Resolved::input(action)
 }
 
+/// The playhead of `list` put where `step`, which names no cue, says. `None`: there is no such place.
+fn step_action(
+    show: &dyn OscShow,
+    list: CueListId,
+    step: &PlayheadTarget,
+) -> Option<TransportAction> {
+    Some(match step {
+        PlayheadTarget::Next => TransportAction::PlayheadNext { list },
+        PlayheadTarget::Previous => TransportAction::PlayheadPrevious { list },
+        PlayheadTarget::NextSequence => TransportAction::PlayheadNextSequence { list },
+        PlayheadTarget::PreviousSequence => TransportAction::PlayheadPreviousSequence { list },
+        PlayheadTarget::None => TransportAction::SetPlayhead { list, cue: None },
+        PlayheadTarget::Active => TransportAction::SetPlayhead {
+            list,
+            cue: Some(show.first_active(list)?),
+        },
+        PlayheadTarget::Selected | PlayheadTarget::Number(_) | PlayheadTarget::Id(_) => {
+            return None;
+        }
+    })
+}
+
+/// The cue list `list` names. `None`: nothing is called so, or a cue or cart, which has no playhead.
+fn list_of(show: &dyn OscShow, list: &CueRef) -> Option<CueListId> {
+    let list = match list {
+        CueRef::Id(id) => Some(CueListId(id.0)).filter(|list| show.list_name(*list).is_some()),
+        // A cue first, as everywhere.
+        CueRef::Number(number) if show.cue_by_number(number).is_none() => {
+            show.list_by_number(number)
+        }
+        _ => None,
+    }?;
+    show.cart_grid(list).is_none().then_some(list)
+}
+
+/// `/cue/{list}/playhead`: that list's playhead, on a cue of its own.
+fn move_list_playhead(show: &dyn OscShow, list: &CueRef, target: &PlayheadTarget) -> Resolved {
+    let Some(list) = list_of(show, list) else {
+        return Resolved::error();
+    };
+    let cue = match target {
+        PlayheadTarget::Number(number) => show.cue_by_number(number),
+        PlayheadTarget::Id(id) => Some(*id),
+        step => return step_action(show, list, step).map_or_else(Resolved::error, Resolved::input),
+    };
+    match cue.filter(|cue| show.top_level_list(*cue) == Some(list)) {
+        Some(cue) => Resolved::input(TransportAction::SetPlayhead {
+            list,
+            cue: Some(cue),
+        }),
+        None => Resolved::error(),
+    }
+}
+
+/// `/currentCueList` and `/currentCueListID`: the active list, or another made it. Its playhead stays;
+/// a cart is never the active list.
+fn active_list(show: &dyn OscShow, by_id: bool, to: Option<&str>, args: &[OscType]) -> Resolved {
+    let named = match (to, args) {
+        (None, []) => {
+            return match show.active_list() {
+                Some(list) if by_id => Resolved::reply(Reply::ok(json!(upper(list.0)))),
+                Some(list) => {
+                    Resolved::reply(Reply::ok(json!(show.list_number(list).unwrap_or_default())))
+                }
+                None => Resolved::error(),
+            };
+        }
+        (Some(to), []) => Some(to.to_owned()),
+        (None, [arg]) if by_id => string_arg(arg),
+        (None, [arg]) => cue_number_arg(arg),
+        _ => None,
+    };
+    let list = named.and_then(|name| {
+        if by_id {
+            list_of(show, &CueRef::Id(CueId(cue_uuid(&name)?)))
+        } else {
+            show.list_by_number(&name)
+        }
+    });
+    match list.filter(|list| show.cart_grid(*list).is_none()) {
+        Some(list) => Resolved {
+            inputs: vec![OscInput::ActiveList(list)],
+            ..Resolved::default()
+        },
+        None => Resolved::error(),
+    }
+}
+
 fn query_reply(show: &dyn OscShow, query: Query) -> Resolved {
-    let objects = |ids: Vec<CueId>| {
+    let objects = |ids: Vec<CueId>, form| {
         Reply::ok(Value::Array(
             ids.into_iter()
-                .filter_map(|id| show.cue_object(id))
+                .filter_map(|id| show.cue_object(id, form))
                 .collect(),
         ))
     };
@@ -1796,10 +2187,10 @@ fn query_reply(show: &dyn OscShow, query: Query) -> Resolved {
             .filter(|cue| show.cue_exists(*cue))
     };
     Resolved::reply(match query {
-        Query::RunningCues => objects(show.running_cues(false)),
-        Query::RunningOrPausedCues => objects(show.running_cues(true)),
-        Query::SelectedCues => objects(playhead().into_iter().collect()),
-        Query::CueLists => Reply::ok(show.cue_lists_object()),
+        Query::RunningCues(form) => objects(show.running_cues(false), form),
+        Query::RunningOrPausedCues(form) => objects(show.running_cues(true), form),
+        Query::SelectedCues(form) => objects(playhead().into_iter().collect(), form),
+        Query::CueLists(form) => Reply::ok(show.cue_lists_object(form)),
         Query::PlayheadId { deprecated } => {
             let id = playhead().map_or_else(|| "none".to_owned(), upper);
             let mut reply = Reply::ok(json!(id));
@@ -1999,6 +2390,10 @@ fn list_verb(
                 out.replies.push(Reply::ok(json!(grid.columns)));
             }
         }
+        Verb::Field(field) if field.is_playhead() => {
+            out.replies
+                .extend(show.list_property(list, field).map(Reply::ok));
+        }
         Verb::Field(CueField::IsChildAuditioning) => {
             let on = show.list_auditions(list);
             out.replies.push(Reply::ok(json!(on)));
@@ -2018,6 +2413,20 @@ fn named_list_verb(
     keys: &Keys,
     out: &mut Resolved,
 ) {
+    if let Some(field @ (CueField::Armed | CueField::Flagged)) = toggled(verb, args) {
+        if !show.knows_place() {
+            out.inputs.push(toggle_here(CueId(list.0), field));
+        } else if let Some(on) = show.list_property(list, field).and_then(|v| v.as_bool()) {
+            let property = if field == CueField::Armed {
+                CueProperty::Armed { value: !on }
+            } else {
+                CueProperty::Flagged { value: !on }
+            };
+            let command = Command::SetCueListProperty { id: list, property };
+            out.inputs.push(OscInput::Command(Box::new(command)));
+        }
+        return;
+    }
     match (verb, args) {
         (Verb::Start, []) => {
             let action = TransportAction::StartList { list };
@@ -2080,7 +2489,20 @@ fn cue_verb(
     };
     let bad = |out: &mut Resolved| out.replies.push(Reply::error());
     let has_args = !args.is_empty();
+    if let Some(field) = toggled(verb, args) {
+        let on = (show.cue_property(cue, field).and_then(|v| v.as_bool()))
+            .filter(|_| show.writable(cue, field));
+        return match on {
+            Some(_) if !show.knows_place() => out.inputs.push(toggle_here(cue, field)),
+            Some(on) => {
+                let set = [OscType::Bool(!on)];
+                cue_verb(show, cue, Verb::Field(field), &set, keys, out);
+            }
+            None => bad(out),
+        };
+    }
     match verb {
+        Verb::Toggle(_) => bad(out),
         Verb::Start
         | Verb::Stop
         | Verb::HardStop
@@ -2192,6 +2614,30 @@ fn cue_verb(
             }
         }
     }
+}
+
+/// The switch a message flips: `/toggle` after it, or `toggle` as its argument.
+fn toggled(verb: Verb, args: &[OscType]) -> Option<CueField> {
+    match (verb, args) {
+        (Verb::Toggle(field), []) => Some(field),
+        (Verb::Field(field), [OscType::String(word)]) if field.is_switch() && word == "toggle" => {
+            Some(field)
+        }
+        _ => None,
+    }
+}
+
+/// The same for the control loop, which knows how the switch stands: two sent back to back must not
+/// both go by the copy, which may be behind.
+fn toggle_here(cue: CueId, field: CueField) -> OscInput {
+    let address = Address::Cue {
+        cue: CueRef::Id(cue),
+        verb: Verb::Toggle(field),
+    };
+    OscInput::Here(Box::new(Here {
+        address,
+        args: Vec::new(),
+    }))
 }
 
 /// A write of what hangs on the rest of the cue. On the OSC side, whose copy may be behind, it goes on as it was
@@ -2465,6 +2911,9 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         | CueField::ScaleY => return None,
         // Read-only.
         CueField::UniqueId
+        // A list's, which no edit writes: `move_list_playhead`.
+        | CueField::Playhead
+        | CueField::PlayheadId
         | CueField::IsLoaded
         | CueField::IsRunning
         | CueField::IsPaused

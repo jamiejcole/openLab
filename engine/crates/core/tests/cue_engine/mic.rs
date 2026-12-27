@@ -151,7 +151,7 @@ fn go_starts_a_mic_cue_that_runs_until_stopped_and_panic_stops_it() {
 
     rig.start(700_000, 1);
     assert_eq!(rig.state(1), CueState::Running);
-    let actions = rig.at(700_100, Input::Panic);
+    let actions = rig.at(700_100, Input::PANIC);
     assert_eq!(voice_stops(&actions).len(), 1);
 }
 

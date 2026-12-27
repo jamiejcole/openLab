@@ -966,7 +966,7 @@ fn many_cues_budget(gates: &mut Gates) {
         s.transport(TransportAction::Go { list, audition });
         assert!(s.control().is_behind());
         let t = Instant::now();
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         hushed.push(t.elapsed());
         assert!(s.control().engine().stops_of_all() > 0);
         while s.control().engine().stops_of_all() > 0 {
@@ -1660,7 +1660,7 @@ fn guest_rounds(rounds: usize) -> GuestTimes {
         for (what, action) in [
             ("pause of 3,096", TransportAction::PauseAll),
             ("resume of 3,096", TransportAction::ResumeAll),
-            ("panic of 3,096", TransportAction::Panic),
+            ("panic of 3,096", TransportAction::PANIC),
             ("reset of 3,096", TransportAction::ResetAll),
         ] {
             send(&mut s, what, &|id| ClientMessage::Transport {
@@ -2734,7 +2734,7 @@ fn start_budget(gates: &mut Gates) {
         for action in [
             TransportAction::PauseAll,
             TransportAction::ResumeAll,
-            TransportAction::Panic,
+            TransportAction::PANIC,
         ] {
             stops = stops.max(time(action));
         }

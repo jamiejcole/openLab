@@ -451,7 +451,7 @@ async fn the_rights_chosen_here_hold_for_all_that_is_asked_and_never_pass_those_
     for ws in [&mut remote, &mut other] {
         for action in [
             go(),
-            TransportAction::Panic,
+            TransportAction::PANIC,
             TransportAction::StopAll,
             TransportAction::SetPlayhead {
                 list,

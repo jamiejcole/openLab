@@ -1090,7 +1090,7 @@ impl Show {
             // Esc in this show's window is for this show; those here have their own.
             ClientMessage::Panic { id } => ClientMessage::Transport {
                 id,
-                action: TransportAction::Panic,
+                action: TransportAction::PANIC,
             },
             ClientMessage::Request {
                 request: Request::SetRemoteRights { rights },

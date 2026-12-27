@@ -2759,7 +2759,7 @@ fn a_playlists_mark_foresees_that_play_next_ends_a_playlist_inside_it() {
 #[test]
 fn the_mark_moves_on_when_a_stop_ends_the_run_of_a_child_with_static_problems() {
     for stop in [
-        Input::Panic,
+        Input::PANIC,
         Input::HardStopAll,
         Input::Reset { cue: id(10) },
     ] {

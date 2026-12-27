@@ -407,7 +407,7 @@ fn panic_fades_everything_out_together() {
     start(&mut s, 2);
     s.run(1000);
     let tp = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     // panic_duration 0.1 s = 800 frames.
     s.run(1500);
     for ch in 0..2 {
@@ -432,10 +432,10 @@ fn a_second_panic_during_the_fade_cuts_every_output_to_silence() {
     start(&mut s, 2);
     s.run(1000);
     let tp = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(200);
     let t2 = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(1500);
     for ch in 0..2 {
         let x = s.channel(ch);
@@ -468,7 +468,7 @@ fn reset_all_silences_every_output_at_once_and_rewinds_the_playhead() {
     s.run(1000);
     assert_eq!(s.control().engine().playhead(list_id()), Some(id(3)));
     // Mid panic fade, so the reset also proves it ends the fade at once.
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(100);
     let at = s.now() as usize;
     s.transport(TransportAction::ResetAll);

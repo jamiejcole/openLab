@@ -22,10 +22,16 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
     "udpReplyPort",
     "version",
     "workspaces",
+    "thump",
+    "basePath",
+    "doubleGoWindowRemaining",
+    "currentCueList",
+    "currentCueListID",
     "go",
     "stop",
     "hardStop",
     "panic",
+    "panicInTime",
     "pause",
     "resume",
     "reset",
@@ -45,14 +51,28 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 
 /// The dictionary's addresses of more than one part, by first part and part count
 /// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`,
-/// `/overrides/{name}`, `/auditionGo/{number}`, the `/toggle` of a switch, and `/listen/...` and
-/// `/ignore/...`, refused).
+/// `/overrides/{name}`, `/go/{number}`, `/auditionGo/{number}`, the `/toggle` of a switch, the short
+/// forms of the lists of cues, and `/listen/...` and `/ignore/...`, refused).
 pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
     ("playhead", 2),
+    ("playheadID", 2),
+    ("playbackPosition", 2),
+    ("playbackPositionID", 2),
+    ("currentCueListID", 2),
     ("select", 2),
+    ("select_id", 2),
     ("cue", 3),
     ("cue_id", 3),
+    ("runningCues", 2),
+    ("runningCues", 3),
+    ("runningOrPausedCues", 2),
+    ("runningOrPausedCues", 3),
+    ("selectedCues", 2),
+    ("selectedCues", 3),
+    ("cueLists", 2),
+    ("cueLists", 3),
     ("overrides", 2),
+    ("go", 2),
     ("auditionGo", 2),
     ("alwaysAudition", 2),
     ("auditionMonitors", 2),
@@ -71,6 +91,22 @@ pub const OSC_DICTIONARY_DEEP_CUE_WORDS: &[&str] = &[
     "sliderLevel",
     "translation",
     "scale",
+    "playhead",
+    "playheadID",
+    "playbackPosition",
+    "playbackPositionID",
+];
+
+/// The words after `/cue/{number}/` that are a switch, which `/toggle` after them flips.
+pub const OSC_DICTIONARY_SWITCHES: &[&str] = &[
+    "armed",
+    "flagged",
+    "fillStage",
+    "smooth",
+    "preserveAspectRatio",
+    "pathSmooth",
+    "preservePitch",
+    "infiniteLoop",
 ];
 
 /// A workspace action a custom OSC address or a workspace MIDI control can run.
@@ -332,6 +368,7 @@ pub fn osc_address_problem(address: &str) -> Option<OscAddressProblem> {
     let dictionary = match parts.as_slice() {
         ["workspace", ..] => true,
         [word] => OSC_DICTIONARY_WORDS.contains(word),
+        ["cue" | "cue_id", _, word, "toggle"] if OSC_DICTIONARY_SWITCHES.contains(word) => true,
         ["cue" | "cue_id", _, word, _, ..] => OSC_DICTIONARY_DEEP_CUE_WORDS.contains(word),
         [head, ..] => OSC_DICTIONARY_SHAPES.contains(&(*head, parts.len())),
         [] => false,
@@ -368,6 +405,8 @@ mod tests {
             "/a/b/c/d/e/f/g/h",
             "/cue/1",
             "/cue/1/x/y",
+            "/cue/1/flagged/on",
+            "/cue/1/name/toggle",
         ] {
             assert_eq!(osc_address_problem(good), None, "{good}");
         }
@@ -395,6 +434,12 @@ mod tests {
             ("/playhead/next", OscAddressProblem::Dictionary),
             ("/cue/1/start", OscAddressProblem::Dictionary),
             ("/cue_id/x/y", OscAddressProblem::Dictionary),
+            ("/thump", OscAddressProblem::Dictionary),
+            ("/panicInTime", OscAddressProblem::Dictionary),
+            ("/go/1", OscAddressProblem::Dictionary),
+            ("/cueLists/uniqueIDs/shallow", OscAddressProblem::Dictionary),
+            ("/cue/1/playhead/next", OscAddressProblem::Dictionary),
+            ("/cue/1/flagged/toggle", OscAddressProblem::Dictionary),
             ("/workspace/x/go", OscAddressProblem::Dictionary),
         ] {
             assert_eq!(osc_address_problem(bad), Some(problem), "{bad:?}");

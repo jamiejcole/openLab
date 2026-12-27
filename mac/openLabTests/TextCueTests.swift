@@ -565,7 +565,10 @@ extension VideoCueTests {
         send(textPanel.alignment)
         try typeInto(textPanel.widthField, "700")
         try typeInto(textPanel.spacingField, "1.5")
+        textPanel.colourWell.activate(true)
+        XCTAssertTrue(textPanel.colourWell.isActive)
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "geometry")
+        XCTAssertFalse(textPanel.colourWell.isActive, "the colour panel left open is not the hidden tab's")
         choose(g.modePopup, 1)
         try typeInto(g.opacityField, "80")
         await soon("every edit in the model") {

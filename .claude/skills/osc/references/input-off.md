@@ -3,7 +3,7 @@
 Two engine-wide switches, `set_network_input_overrides` and `/overrides/network{External,Local}Input...`: OSC and plain text from other devices, and from this computer. Contract: `docs/protocol.md`; user reference: `docs/osc.md`. Code: `osc/input_off.rs`, `net/own_addresses.rs`, `osc/dispatch.rs` (`heard_with_input_off`).
 
 ## Must not break
-- **What stops a show or turns input on again is always heard**: `/stop`, `/hardStop`, `/panic`, a custom address of Panic All, `/connect` (a lapsed session could do neither) and the `/overrides` addresses, by the rights they always need. A new address is held back unless it is added to `heard_with_input_off`.
+- **What stops a show or turns input on again is always heard**: `/stop`, `/hardStop`, `/panic`, `/panicInTime`, a custom address of Panic All, `/connect` (a lapsed session could do neither) and the `/overrides` addresses, by the rights they always need. A new address is held back unless it is added to `heard_with_input_off`.
 - **The check costs the control thread nothing.** The actor reads one published word (`OscConfig::overrides_off`) for each event and `Osc` judges each message by it: no lock, no question asked. A held-back message is answered within the reply budget and posts nothing but its log row.
 - Judged one message at a time, when its turn comes, the sets before it in its packet counted (`note_overrides`). What is held back is never made up for.
 - The app's link, guests, MIDI, timecode and hotkeys never pass here.

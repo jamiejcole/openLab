@@ -172,9 +172,11 @@ fn commands() -> Vec<Input> {
         Input::InShow(Box::new(Input::Start { cue: id(HELD) })),
         Input::Go { list: two() },
         Input::PlayheadNext { list: two() },
+        Input::GoToList { list: two() },
         Input::StopAll,
         Input::HardStopAll,
-        Input::Panic,
+        Input::PANIC,
+        Input::Panic { over: Some(0.4) },
         Input::PauseAll,
         Input::ResumeAll,
         Input::ResetAll,
@@ -265,7 +267,7 @@ fn same_after(sides: &(Side, Side), script: &[&Input]) -> Result<(), String> {
     let all = |i: &Input| {
         matches!(
             i,
-            Input::StopAll | Input::HardStopAll | Input::Panic | Input::ResetAll
+            Input::StopAll | Input::HardStopAll | Input::Panic { .. } | Input::ResetAll
         )
     };
     let stopped = script.iter().rposition(|i| all(i));
@@ -328,7 +330,11 @@ fn all_the_same(scripts: impl Iterator<Item = Vec<usize>>) {
             }
             // What comes while a Panic fades finds other cues fading out.
             let last = script.len() - 1;
-            if *panic > 0.0 && script[..last].contains(&&Input::Panic) {
+            let fades = |i: &&&Input| match i {
+                Input::Panic { over } => over.unwrap_or(*panic) > 0.0,
+                _ => false,
+            };
+            if script[..last].iter().any(|i| fades(&i)) {
                 continue;
             }
             count += 1;
@@ -444,8 +450,9 @@ fn a_moment_cut_anywhere_has_done_all_that_lasts_once() {
     let stops = [
         (Input::StopAll, 0.0),
         (Input::HardStopAll, 0.0),
-        (Input::Panic, 0.0),
-        (Input::Panic, 0.5),
+        (Input::PANIC, 0.0),
+        (Input::PANIC, 0.5),
+        (Input::Panic { over: Some(0.2) }, 0.5),
         (Input::ResetAll, 0.0),
     ];
     let (go, audition) = (
@@ -522,4 +529,22 @@ fn voices(out: &[Action]) -> Vec<RunId> {
             a => run(a),
         })
         .collect()
+}
+
+/// Panics that wait are two at most, whatever time each asks for: the second cuts.
+#[test]
+fn a_flood_of_panics_of_all_times_waits_as_two() {
+    let (_, mut behind) = sides(&[SOUND], 0.0);
+    for n in 0..100 {
+        behind.call(
+            Input::Panic {
+                over: Some(f64::from(60 - n % 7)),
+            },
+            11,
+        );
+        assert!(behind.engine.stops_of_all() <= 2);
+    }
+    behind.catch_up(11);
+    assert_eq!(behind.engine.panic_end(), None);
+    assert!(!behind.engine.has_active_cues());
 }

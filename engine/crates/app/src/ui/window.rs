@@ -1313,12 +1313,25 @@ pub(crate) mod head_tests {
         }
         heads.told(3, Some(Mover::Person(0)));
         assert_eq!(heads.seen(0.0), Some((2, 3)));
+        // The list is made the active one, its playhead where it was: no news of the move.
+        heads.store.apply(ServerMessage::Runtime {
+            seq: heads.seq + 1,
+            changes: vec![RuntimeChange::Playhead {
+                list: Heads::LIST,
+                cue: Some(Heads::cue(3)),
+                rev: heads.seq,
+                active: true,
+                by: Some(Mover::You),
+            }],
+        });
+        assert_eq!(heads.seen(0.0), Some((2, 3)));
+        heads.seq += 1;
         heads.store.heads_drawn(1.0);
         assert_eq!(heads.seen(1.2), Some((2, 3)));
         assert_eq!(heads.seen(1.4), Some((3, 4)), "seen by now");
         heads.told(4, Some(Mover::Person(0)));
         heads.store.head_chosen(Heads::LIST);
-        assert_eq!(heads.seen(1.4), Some((4, 5)), "clicked");
+        assert_eq!(heads.seen(1.4), Some((4, 6)), "clicked");
     }
 
     /// Whatever comes while a request of one's own is on its way that may move the playhead, a GO

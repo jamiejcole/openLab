@@ -388,7 +388,7 @@ impl Client {
             if let Some(conn) = own.map(|d| d.conn) {
                 let call = self.ask(conn, Report::Log, |id| ClientMessage::Transport {
                     id,
-                    action: TransportAction::Panic,
+                    action: TransportAction::PANIC,
                 });
                 self.presses.again.push(call);
             }
@@ -435,7 +435,7 @@ impl Client {
 fn stops_everything(action: &TransportAction) -> bool {
     matches!(
         action,
-        TransportAction::Panic
+        TransportAction::Panic { .. }
             | TransportAction::StopAll
             | TransportAction::HardStopAll
             | TransportAction::ResetAll
@@ -467,7 +467,7 @@ pub(crate) fn starts(action: &TransportAction) -> bool {
         | TransportAction::Preview { .. } => true,
         TransportAction::Batch { actions } => actions.iter().any(starts),
         // A resume, a seek or a key let go finds nothing left to act on.
-        TransportAction::Panic
+        TransportAction::Panic { .. }
         | TransportAction::StopAll
         | TransportAction::HardStopAll
         | TransportAction::PanicCue { .. }

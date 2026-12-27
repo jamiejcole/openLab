@@ -1302,7 +1302,7 @@ fn crashes_and_hangs_under_plain_pictures_never_turn_effects_off() {
             rig.say("");
             assert!(rig.shows_seen(), "{what}, round {round}");
             rig.s.transport(if fades {
-                TransportAction::Panic
+                TransportAction::PANIC
             } else {
                 TransportAction::HardStop { cue: id(1) }
             });
@@ -1380,7 +1380,7 @@ fn a_picture_that_fades_out_across_a_crash_is_shown_until_its_fade_ends() {
     start(&mut rig.s, 1);
     rig.s.run(BLOCK);
     rig.say("");
-    rig.s.transport(TransportAction::Panic);
+    rig.s.transport(TransportAction::PANIC);
     rig.s.run(BLOCK);
     rig.crash();
     assert!(asked(&mut rig));
@@ -1506,8 +1506,8 @@ fn a_stop_as_a_movies_sound_changes_voice_silences_it() {
                 rig.s.run(5 * BLOCK);
                 rig.s.transport(TransportAction::ResumeAll);
                 rig.s.run(5 * BLOCK);
-                rig.s.transport(TransportAction::Panic);
-                rig.s.transport(TransportAction::Panic);
+                rig.s.transport(TransportAction::PANIC);
+                rig.s.transport(TransportAction::PANIC);
             } else {
                 rig.s.transport(TransportAction::HardStopAll);
             }

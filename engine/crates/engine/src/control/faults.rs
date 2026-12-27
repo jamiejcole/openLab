@@ -447,13 +447,13 @@ mod tests {
             s.take_outbound();
             use openlab_core::protocol::TransportAction;
             if panic {
-                s.transport(TransportAction::Panic);
+                s.transport(TransportAction::PANIC);
                 assert_eq!(
                     level_after(&mut s, 64),
                     heard,
                     "the first fades what it knows"
                 );
-                s.transport(TransportAction::Panic);
+                s.transport(TransportAction::PANIC);
             } else {
                 s.transport(TransportAction::HardStopAll);
             }

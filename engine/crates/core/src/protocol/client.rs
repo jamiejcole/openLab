@@ -13,7 +13,9 @@ use super::{
 use crate::command::Command;
 use crate::cue::{FadeSpec, Modifiers};
 use crate::media_path::{PathStyle, is_absolute, to_portable};
-use crate::model::{CueId, CueListId, PatchId, RegionId, RouteId, StageId, WorkspaceId};
+use crate::model::{
+    CueId, CueListId, MAX_PANIC_DURATION, PatchId, RegionId, RouteId, StageId, WorkspaceId,
+};
 use crate::settings::PatchMapping;
 
 /// Longest `coalesce` key of a `command`, bytes.
@@ -148,7 +150,12 @@ pub enum TransportAction {
         #[serde(default, skip_serializing_if = "is_false")]
         audition: bool,
     },
-    Panic,
+    /// `over`: the seconds its fade takes, in place of the workspace's panic duration, 0 (stop at
+    /// once) to [`MAX_PANIC_DURATION`]. Absent: that duration.
+    Panic {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<f64>,
+    },
     /// GO from `cue` in one step (OSC `/go "3"`): the playhead moves to it, then GO. Nothing is
     /// started if `cue` is not a playhead position of `list` (`not_in_list` warning).
     GoFrom {
@@ -300,6 +307,9 @@ pub enum TransportAction {
 pub const MAX_BATCH_ACTIONS: usize = 4096;
 
 impl TransportAction {
+    /// A panic over the workspace's own duration.
+    pub const PANIC: Self = Self::Panic { over: None };
+
     /// The cue a `batch` item acts on, or `None` for an action a batch may not carry (list,
     /// workspace and release actions, a `stop_preview` of every preview, a nested batch).
     pub fn batch_cue(&self) -> Option<CueId> {
@@ -316,7 +326,7 @@ impl TransportAction {
             | Self::Preview { cue, .. }
             | Self::StopPreview { cue: Some(cue) } => Some(*cue),
             Self::Go { .. }
-            | Self::Panic
+            | Self::Panic { .. }
             | Self::GoFrom { .. }
             | Self::GoSeen { .. }
             | Self::StopAll
@@ -367,6 +377,15 @@ impl TransportAction {
                 field: "transport.load.at",
             }),
             Self::Load { .. } => Ok(()),
+            Self::Panic { over: Some(over) } => {
+                non_negative("transport.panic.over", *over)?;
+                if *over > MAX_PANIC_DURATION {
+                    return Err(ProtocolError::OutOfRange {
+                        field: "transport.panic.over",
+                    });
+                }
+                Ok(())
+            }
             Self::Seek { position, .. } => non_negative("transport.seek.position", *position),
             Self::Stop {
                 fade_out: Some(fade),

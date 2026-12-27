@@ -618,6 +618,27 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(vc.nameField.stringValue, fadeName)
     }
 
+    /// As above with the other cue on another tab: the typing goes to its own cue, the page left keeps neither the
+    /// caret nor the typed text, and shown again on a third cue it has that cue's name.
+    func testTypingInAPageTheNextCueLeavesGoesToItsOwnCueAndIsGoneWhenThePageIsShownAgain() async throws {
+        vc.chosenTabs["fade"] = "curve"
+        vc.setSelection([Self.intro])
+        XCTAssertTrue(window.makeFirstResponder(vc.nameField))
+        vc.nameField.currentEditor()?.string = "half typed"
+        typed(.name, "half typed")
+        vc.setSelection([Self.fade])
+        XCTAssertEqual(vc.tabView.selectedTabViewItem?.identifier as? String, "curve")
+        XCTAssertTrue(vc.nameField.isHiddenOrHasHiddenAncestor, "its page waits hidden")
+        XCTAssertNil(vc.nameField.currentEditor())
+        await assertEventually { self.commands.count == 1 }
+        XCTAssertEqual(commands.last, property("name", #""half typed""#))
+        vc.setSelection([TestSnapshots.door])
+        XCTAssertFalse(vc.nameField.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(vc.nameField.stringValue, rig.store.model?.cue(TestSnapshots.door)?.raw["name"]?.stringValue)
+        await settle()
+        XCTAssertEqual(commands.count, 1, "nothing is sent for another cue")
+    }
+
     func testEscCancelsTheEdit() async {
         vc.setSelection([Self.intro])
         XCTAssertTrue(window.makeFirstResponder(vc.nameField))

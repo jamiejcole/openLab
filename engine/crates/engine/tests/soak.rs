@@ -226,11 +226,14 @@ impl Driver for TwoDocs {
 
     fn send(&mut self, message: ClientMessage) -> Vec<ServerMessage> {
         if let ClientMessage::Transport { action, .. } = &message {
-            if matches!(action, openlab_core::protocol::TransportAction::Panic) {
+            if matches!(
+                action,
+                openlab_core::protocol::TransportAction::Panic { .. }
+            ) {
                 for _ in 0..2 {
                     self.inner
                         .s
-                        .transport_doc(self.beside, openlab_core::protocol::TransportAction::Panic);
+                        .transport_doc(self.beside, openlab_core::protocol::TransportAction::PANIC);
                 }
                 self.quiet = true;
             } else {

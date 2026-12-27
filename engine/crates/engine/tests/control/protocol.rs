@@ -538,7 +538,7 @@ fn a_flood_is_carried_out_in_order_and_never_holds_back_the_ticks() {
     let to = Some(id(150));
     let playhead = TransportAction::SetPlayhead { list, cue: to };
     let mut all: Vec<_> = (1..=STARTS).map(start).collect();
-    all.extend([playhead, TransportAction::Panic, start(STARTS + 1)]);
+    all.extend([playhead, TransportAction::PANIC, start(STARTS + 1)]);
     let sent = all.len() as u64;
     for (n, action) in (0..).zip(all) {
         let message = ClientMessage::Transport {

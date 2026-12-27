@@ -925,7 +925,7 @@ fn a_paused_target_is_stopped_by_its_fades_end_a_stop_or_a_panic() {
         curve: FadeCurve::Linear,
     });
     for input in [
-        Input::Panic,
+        Input::PANIC,
         Input::Stop {
             cue: id(1),
             fade_out,
@@ -1410,7 +1410,7 @@ fn pause_stop_and_panic_of_a_patch_fade_hold_its_levels() {
     let mut rig = Rig::panicking(vec![sound(1), patch_fade(2, 4.0, patch_master(SILENCE_DB))]);
     rig.start(0, 1);
     rig.start(1000, 2);
-    let panic = rig.at(3000, Input::Panic);
+    let panic = rig.at(3000, Input::PANIC);
     assert!(patch_ramps(&panic).contains(&p(3000, PM, Some(0.5), 0)));
 }
 

@@ -527,7 +527,7 @@ fn stop_panic_and_a_set_duration() {
     silent(&r.tail(0, 1024), "after Stop");
 
     playing(&mut r);
-    r.s.transport(TransportAction::Panic);
+    r.s.transport(TransportAction::PANIC);
     r.run(SECOND);
     assert_eq!(r.state(1), CueState::Idle, "panicked");
     silent(&r.tail(0, 1024), "after Panic");

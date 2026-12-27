@@ -27,8 +27,9 @@ use crate::cue::{
 use crate::effects::{EffectIssue, Effects, EffectsOf, Medium, repair_pairs};
 use crate::limits::{fade_holds_levels, relative_targets};
 use crate::model::{
-    CueId, CueList, CueListId, NetworkPatchId, OutputPatch, PatchCrosspoint, PatchId, PatchOutput,
-    RegionId, RouteId, StageId, Target, Workspace, WorkspaceSettings, hotkey_field,
+    CueId, CueList, CueListId, MAX_PANIC_DURATION, NetworkPatchId, OutputPatch, PatchCrosspoint,
+    PatchId, PatchOutput, RegionId, RouteId, StageId, Target, Workspace, WorkspaceSettings,
+    hotkey_field,
 };
 use crate::network::MAX_HOST_BYTES;
 use crate::osc_access::{
@@ -320,6 +321,8 @@ pub enum IssueKind {
     /// it may be long or hold control characters.
     OscControlDropped {
         action: crate::OscControlAction,
+        /// As far as one may be long.
+        address: String,
         reason: crate::OscAddressProblem,
     },
     /// The OSC passcode in row `row` is not made of digits only (QLab's are numeric): kept, since
@@ -954,9 +957,13 @@ impl ValidationIssue {
             IssueKind::OscPasscodeDropped { row, reason } => {
                 write!(f, "OSC passcode row {row} removed: {reason}")
             }
-            IssueKind::OscControlDropped { action, reason } => write!(
+            IssueKind::OscControlDropped {
+                action,
+                address,
+                reason,
+            } => write!(
                 f,
-                "the custom OSC address of {} was removed: {reason}",
+                "the custom OSC address {address:?} of {} was removed: {reason}",
                 action.words()
             ),
             IssueKind::OscPasscodeNotDigits { row } => write!(
@@ -1487,7 +1494,15 @@ impl Checker {
             };
             match crate::check_osc_control(&kept, action, &address) {
                 Ok(()) => *kept.slot_mut(action) = Some(address),
-                Err(reason) => self.warn(None, IssueKind::OscControlDropped { action, reason }),
+                Err(reason) => {
+                    let shown = address.chars().take(crate::MAX_OSC_CONTROL_ADDRESS_BYTES);
+                    let kind = IssueKind::OscControlDropped {
+                        action,
+                        address: shown.collect(),
+                        reason,
+                    };
+                    self.warn(None, kind);
+                }
             }
         }
         *controls = kept;
@@ -1506,7 +1521,7 @@ impl Checker {
             "settings.panic_duration",
             &mut s.panic_duration,
             0.0,
-            60.0,
+            MAX_PANIC_DURATION,
         );
         if s.osc_port == 0 {
             s.osc_port = crate::DEFAULT_OSC_PORT;

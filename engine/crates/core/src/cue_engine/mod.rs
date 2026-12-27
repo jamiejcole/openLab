@@ -961,6 +961,7 @@ impl CueEngine {
             Input::SetPlayheadByNumber { list, number } => {
                 self.set_playhead_by_number(list, number, cx)
             }
+            Input::GoToList { list } => self.operator_goes_to(list, cx),
             Input::ActionEnded { cue, run, at } => self.action_ended(cue, run, at, cx),
             Input::TailBegan { cue, run, at } => self.tail_began(cue, run, at, cx),
             Input::TailEnded { cue, run, at } => self.tail_ended(cue, run, at, cx),
@@ -1002,7 +1003,7 @@ impl CueEngine {
             Input::PlanEdited { cue, run } => self.device_moved(cue, run, true, cx),
             Input::Preview { cue } => self.preview(cue, self.new_route(), cx),
             Input::StopPreview { cue } => self.stop_previews(cue, false, cx),
-            Input::Panic => self.panic(cx),
+            Input::Panic { over } => self.panic(over, cx),
             Input::StopAll => self.stop_all(StopHow::Ring, cx),
             Input::HardStopAll => self.stop_all(StopHow::Cut, cx),
             Input::ResetAll => self.reset_all(cx),
