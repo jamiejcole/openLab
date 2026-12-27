@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Every night: the whole CI (the slow, the timing and the graphics jobs too) on main's content, on a commit
+# of its own on the branch `nightly`. A scheduled run would put its result on main's latest commit, where a
+# hosted machine that was lost or slow then marks good code as broken. A failure still opens a `ci-red`
+# issue (ci.yml, `alert`).
+name: Nightly
+
+on:
+  schedule:
+    - cron: "23 16 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # Make the branch; start the run (GitHub lets this token start a run by dispatch only).
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git -c user.name=nightly -c user.email=nightly@users.noreply.github.com \
+            commit-tree 'HEAD^{tree}' -p HEAD -m "Nightly run of $(git rev-parse --short HEAD)")
+          # Made anew each night, never forced: the branch holds nothing but this commit.
+          if git ls-remote --exit-code origin refs/heads/nightly >/dev/null; then
+            git push origin --delete nightly
+          fi
+          git push origin "$commit:refs/heads/nightly"
+          gh workflow run ci.yml --ref nightly
