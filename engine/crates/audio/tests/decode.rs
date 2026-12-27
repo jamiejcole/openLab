@@ -383,7 +383,7 @@ fn check_tone(name: &str, x: &[f32]) {
     let mid = |c: Vec<f32>| c[c.len() / 4..c.len() * 3 / 4].to_vec();
     let (l, r) = (mid(channel(x, 2, 0)), mid(channel(x, 2, 1)));
     // ffmpeg's built-in Vorbis encoder (the only one available to make the fixture) distorts the
-    // quieter channel; ffmpeg's own decoder measures the same ~993 Hz. OGG is optional (§21).
+    // quieter channel; ffmpeg's own decoder measures the same ~993 Hz. OGG is optional.
     let (tol_hz, tol_rms) = if name.ends_with(".ogg") {
         (12.0, 0.05)
     } else {

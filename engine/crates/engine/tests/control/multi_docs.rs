@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Several workspaces (docs) in one engine (WS-02, REQUIREMENTS §21: at most 8):
+//! Several workspaces (docs) in one engine (at most 8):
 //! the docs share the mixer, the device, the probe pool and the
 //! media watch, and nothing one doc does reaches another. Driven through the engine's test API
 //! (`OfflineShow::open_doc`, `close_doc`, `transport_doc`, `panic_all`, `hotkey`); the

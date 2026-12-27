@@ -59,6 +59,6 @@ and prints `PREPUSH PASS <sha>` when all of it passed for that commit.
 - Work on a branch; changes reach `main` only through a pull request with green CI.
 - Commit subjects are an area prefix and an imperative, for example `core: add continue-mode state transitions`.
 - Fill in the pull request template: the issues closed, the `PREPUSH PASS` line, and which skills and docs changed.
-- Findings are rated High, Medium or Low (the definitions are in `CLAUDE.md`). Until 0.1.0 is released only a High blocks a merge.
+- Findings are rated High, Medium or Low (the definitions are in `CLAUDE.md`). Only a High blocks a merge.
 
 Open work is in GitHub issues and milestones. The licence is GPLv3 or later.

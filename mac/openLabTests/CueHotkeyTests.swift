@@ -333,7 +333,7 @@ final class TriggersTabTests: XCTestCase {
     }
 
     /// What a second trigger does sits under its question, and whether it comes on the key's release
-    /// sits right under that, apart from the hotkey (the owner's layout).
+    /// sits right under that, apart from the hotkey.
     func testTheReleaseBoxSitsUnderTheSecondTriggerMenuAndItsQuestion() throws {
         let stack = try XCTUnwrap(vc.onReleaseCheck.superview as? NSStackView)
         let row = try XCTUnwrap(stack.arrangedSubviews.first { vc.secondTriggerPopup.isDescendant(of: $0) })

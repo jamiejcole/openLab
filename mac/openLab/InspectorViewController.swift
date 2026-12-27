@@ -2083,8 +2083,8 @@ private final class LinesEditor: NSTextView {
     }
 }
 
-/// A cue's notes, wherever they are shown: only Shift-Return types a new line (the user's answer, in
-/// QLab 5). AppKit gives it no selector of its own, so it is taken here from the key.
+/// A cue's notes, wherever they are shown: only Shift-Return types a new line, as in
+/// QLab 5. AppKit gives it no selector of its own, so it is taken here from the key.
 final class NotesTextView: NSTextView {
     /// A hint drawn in the empty view (Mixed: the selected cues' notes differ). Never part of the text.
     var placeholder: String? {

@@ -555,8 +555,8 @@ impl CueEngine {
                 if run.devamp.is_some() {
                     return cx.warn(EngineWarning::DevampIgnored { cue: target });
                 }
-                // A paused target keeps the devamp and leaves its loop after the resume (user
-                // decision 2026-10-25): it is pending like one that was sent before the pause,
+                // A paused target keeps the devamp and leaves its loop after the
+                // resume: it is pending like one that was sent before the pause,
                 // so the resume sends it for the resumed segment, dated on the resume (see
                 // `resume_one`). Holding it rather than sending it to the paused segment as well
                 // gives the mixer one devamp, after the resume, instead of two.

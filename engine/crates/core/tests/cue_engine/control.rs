@@ -2137,7 +2137,7 @@ fn a_devamp_answered_before_a_pause_is_sent_again_on_resume() {
 
 #[test]
 fn a_devamp_of_a_paused_target_takes_effect_after_the_resume() {
-    // User decision 2026-10-25: a Devamp fired at a paused cue is kept, neither ignored nor a
+    // A Devamp fired at a paused cue is kept, neither ignored nor a
     // resume. Core holds it and sends it once, for the resumed segment on the resume sample, so
     // the cue finishes the loop pass it was paused in and then leaves the loop.
     let mut rig = devamp_rig(true, false, 0);

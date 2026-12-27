@@ -5,7 +5,7 @@ description: "Load when changing or reviewing the new workspace from a QLab 5 wo
 
 # New workspace from a QLab 5 workspace file
 
-The operator picks a `.qlab5` file; openLab makes a **new, unsaved** workspace from it. There is no import into an open workspace. The file is read, never written, and never through OSC or a running QLab (owner, 2026-11-26).
+The operator picks a `.qlab5` file; openLab makes a **new, unsaved** workspace from it. There is no import into an open workspace. The file is read, never written, and never through OSC or a running QLab.
 
 ## Where it lives
 - `openlab-core` `src/qlab/`: pure, bytes in. `plist.rs` reads binary property lists lazily (one object at a time by index; strings, data and collections are borrowed from the input, and what is made of them is charged to the import's budget); `archive.rs` reads `NSKeyedArchiver` archives over it; `convert.rs` maps QLab to openLab; `report.rs` holds the report and the choice types the protocol carries; `mod.rs` holds `read_qlab`, `QlabImport::finish` and `apply_qlab_choices`.
@@ -43,7 +43,7 @@ The operator picks a `.qlab5` file; openLab makes a **new, unsaved** workspace f
 - The QLab device's id (Core Audio UID) is in the report; `list_devices` gives names only, so the app matches by name.
 
 ## Fixtures and tests
-- QLab-saved workspaces are **never committed** (QLab may store identifiers of the Mac that saved them; owner, 2026-11-26). They live in the ignored `engine/fixtures/qlab/<name>/` (the `.qlab5` and its `audio/`, `video/` media) on the machine that made them; the main checkout keeps a copy.
+- QLab-saved workspaces are **never committed** (QLab may store identifiers of the Mac that saved them). They live in the ignored `engine/fixtures/qlab/<name>/` (the `.qlab5` and its `audio/`, `video/` media) on the machine that made them.
 - CI tests need no QLab file: garbage, every truncation and corruption of a small archive shaped like a workspace (the fuzz seed `engine/fuzz/qlab-seeds/`, written by a script, not by QLab), counts outside the file, the size limit, the choices on an openLab workspace (`engine/crates/core/tests/qlab.rs`).
 - Also in CI, hostile files built in code by the keyed-archive writer `engine/crates/core/tests/common/qlab_archive.rs` (shared huge strings, lists past each limit, kept bytes past the show file, a workspace or a report past the frame limit, damaged cues), with a thread-local heap count bounding what a read allocates (also `tests/qlab.rs`).
 - Through the engine in CI: a non-QLab file refused, and an archive built by the same writer imported (media by the last known path, an absent device left unmapped, a display this machine lacks left none) (`tests/control/docs.rs`).
@@ -58,8 +58,8 @@ QLab 5.6.5 on the Mac, unlicensed. QLab has no OSC to make or save-as a workspac
    - `settings` holding only `OSC Access`, with a no-passcode entry of mask 15 and `allowRemoteConnections` true (else QLab answers nothing, or `denied`);
    - `cueLists`: a nested archive whose root is a `GroupCue` of mode 3 holding one `GroupCue` of mode 0.
 3. `open -a QLab` it, then drive it over OSC on UDP 53000 (replies to 53001; send `/alwaysReply 1`): `/workspace/{id}/new {type}` makes a cue after the selected one, `/workspace/{id}/cue_id/{id}/{property} value` sets a property, `/workspace/{id}/move/{cue} {index} {parent}` nests it, `/workspace/{id}/save` saves. `/new list` and `/new cart` stop QLab with an alert (unlicensed): make extra lists by editing the file.
-4. For fields with no OSC: edit the saved archive's objects directly (Python `plistlib`; fields QLab stores as objects must stay objects), then open it in QLab again and `/save`, so the fixture is what QLab makes of it. Point extra audio patches at a device this Mac lacks: QLab hangs opening a loopback device.
-5. Scrub: blank every `F53Alias` `bookmark` (it names the volume), replace this Mac's audio device names, zero the display vendor, model and serial numbers; check every string in both archives. Open the scrubbed copy in QLab once (without saving) to see it still loads and finds its media.
+4. For fields with no OSC: edit the saved archive's objects directly (Python `plistlib`; fields QLab stores as objects must stay objects), then open it in QLab again and `/save`, so the fixture is what QLab makes of it. Point extra audio patches at a device the Mac lacks: QLab hangs opening a loopback device.
+5. Scrub: blank every `F53Alias` `bookmark` (it names the volume), replace the Mac's audio device names, zero the display vendor, model and serial numbers; check every string in both archives. Open the scrubbed copy in QLab once (without saving) to see it still loads and finds its media.
 6. When QLab shows an alert, `/usr/bin/log show --predicate 'process == "QLab"'` names the exception.
 
 ## The app's side

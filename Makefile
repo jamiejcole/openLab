@@ -211,7 +211,7 @@ test-mac-ui-full: project
 	$(if $(CI),@printf 'test-mac-ui-full: skipped on CI (scripts/ui-local-only.txt): %s\n' $(UI_LOCAL_ONLY_LIST))
 	$(MAC_TESTS_WITH_LIMIT) -- $(if $(CI),$(foreach t,$(UI_LOCAL_ONLY_LIST),-skip-testing:$(t)))
 
-# The UI tests CI skips (scripts/ui-local-only.txt), on this Mac.
+# The UI tests CI skips (scripts/ui-local-only.txt), on a Mac.
 test-mac-local-only: project
 	$(if $(UI_LOCAL_ONLY_LIST),$(MAC_TESTS_WITH_LIMIT) -- $(foreach t,$(UI_LOCAL_ONLY_LIST),-only-testing:$(t)),@echo "scripts/ui-local-only.txt lists no tests: nothing to run")
 
