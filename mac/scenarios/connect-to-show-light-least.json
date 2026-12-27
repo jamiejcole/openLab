@@ -81,6 +81,12 @@
     },
     {
       "shot": "several-shows"
+    },
+    {
+      "confirm": "forget_host"
+    },
+    {
+      "shot": "forget-open-show"
     }
   ]
 }

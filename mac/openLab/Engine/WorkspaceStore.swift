@@ -847,7 +847,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// what is shown is old, until it has been joined again and says otherwise.
     func loseLink() {
         guard let now = remote, now.link == .connected else { return }
-        remote = RemoteShowState(host: now.host, address: now.address, rights: now.rights, link: .retrying)
+        remote = RemoteShowState(
+            host: now.host, key: now.key, address: now.address, rights: now.rights, link: .retrying)
         rightsChanged.send()
     }
 

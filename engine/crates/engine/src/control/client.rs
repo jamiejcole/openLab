@@ -722,7 +722,7 @@ impl Control {
                 | Request::CancelJoin { .. }
                 | Request::ListHosts
                 | Request::ForgetHost { .. }
-                | Request::FindShows) => {
+                | Request::FindShows { .. }) => {
                     if !self.hosts_request(id, &request, to) {
                         fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                     }

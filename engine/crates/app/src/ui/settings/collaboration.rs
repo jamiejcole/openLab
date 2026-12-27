@@ -159,8 +159,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     });
     form.y += height + GAP;
     let small = controls::font(Size::Small);
-    let note = words::SHARE_NOTE;
-    form.y += form.words(ui, 0.0, width, note, small.clone(), look.label_dim) + GAP;
+    // The note speaks of the show computer as this one: not in a joined show's window.
+    if !view.doc.is_remote() {
+        let note = words::SHARE_NOTE;
+        form.y += form.words(ui, 0.0, width, note, small.clone(), look.label_dim) + GAP;
+    }
 
     let mut ask_first = (view.win.settings.collab_asked.ask_first())
         .unwrap_or_else(|| state.as_ref().is_none_or(|s| s.ask_first));

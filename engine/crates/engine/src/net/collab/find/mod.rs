@@ -67,6 +67,8 @@ struct Wanted {
     sharing: Option<Sharing>,
     /// The connect window asked since the thread last looked, and the computers joined before.
     look: Option<Vec<CollabKey>>,
+    /// It asked to look again at once.
+    again: bool,
     stop: bool,
 }
 
@@ -139,9 +141,19 @@ impl Finder {
     }
 
     /// What is found by now. It is searched for as long as this is asked. `known`: the computers
-    /// joined before.
-    pub fn look(&self, known: Vec<CollabKey>) -> Found {
-        lock(&self.shared.wanted).look = Some(known);
+    /// joined before. `again`: the network is asked now, not when it is next due.
+    pub fn look(&self, known: Vec<CollabKey>, again: bool) -> Found {
+        {
+            let mut wanted = lock(&self.shared.wanted);
+            wanted.look = Some(known);
+            wanted.again |= again;
+        }
+        if again {
+            let mut found = lock(&self.shared.found);
+            if found.1 == FindState::NothingFound {
+                found.1 = FindState::Looking;
+            }
+        }
         self.wake(true);
         if self.shared.running.load(Ordering::Acquire) {
             lock(&self.shared.found).clone()
@@ -232,6 +244,9 @@ fn run(shared: &Shared, woken: &Receiver<()>, net: Box<dyn Net>, clock: &Clock) 
             }
             if let Some(known) = wanted.look.take() {
                 worker.directory.look(&known, now);
+                if std::mem::take(&mut wanted.again) {
+                    worker.look_again(now);
+                }
             }
         }
         let next = worker.turn(clock());
@@ -344,6 +359,14 @@ impl Worker {
             state
         };
         (shows, state)
+    }
+
+    /// The user wants to know now: asked anew over a socket just opened, which joins the networks'
+    /// groups afresh. One that was refused or forgotten by the network works again so.
+    fn look_again(&mut self, now: Duration) {
+        self.open = None;
+        self.look_at = now;
+        self.directory.look_again(now);
     }
 
     /// Everything announced is taken back, now or never.

@@ -20,6 +20,7 @@
       "receive": {
         "type": "remote_show",
         "state": {
+          "key": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
           "host": "Booth",
           "address": "192.168.1.20:53100",
           "rights": {
@@ -46,6 +47,7 @@
       "receive": {
         "type": "remote_show",
         "state": {
+          "key": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
           "host": "Booth",
           "address": "192.168.1.20:53100",
           "rights": {

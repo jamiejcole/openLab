@@ -81,6 +81,8 @@ pub enum Do {
     Tell(Request),
     /// A request, and what to do with its answer.
     Ask(Request, Then),
+    /// The same for what is this computer's own, whichever computer's show the window is on.
+    AskApp(Request, Then),
     /// What only the app can do for a window: it asks more than one thing of the engine, or of
     /// another workspace.
     With(ByApp),

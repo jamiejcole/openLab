@@ -765,7 +765,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 every: false,
             },
         ),
-        ("find_shows", Request::FindShows),
+        ("find_shows", Request::FindShows { again: false }),
         (
             "list_show_files",
             Request::ListShowFiles {
@@ -936,6 +936,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 standby: Some(Box::new(standby())),
             },
         ),
+        ("find_shows_again", Request::FindShows { again: true }),
     ]
 }
 
@@ -2203,6 +2204,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             server(ServerMessage::RemoteShow {
                 state: Box::new(RemoteShowState {
                     host: "Booth".into(),
+                    key: CollabKey::from_hash([0xf0; 32]),
                     address: "192.0.2.10".into(),
                     rights: NEW_GUEST_RIGHTS,
                     given: (name == "remote_show").then_some(CollabRights::ALL),
@@ -7690,7 +7692,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::Collaboration),
         Just(Request::ListHosts),
-        Just(Request::FindShows),
+        any::<bool>().prop_map(|again| Request::FindShows { again }),
         prop_oneof![Just(ShowFileKind::Audio), Just(ShowFileKind::Video)]
             .prop_map(|kind| Request::ListShowFiles { kind }),
         (

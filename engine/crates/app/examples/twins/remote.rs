@@ -103,6 +103,13 @@ impl Run<'_> {
                 self.s.settle();
                 self.note("connect, answered by the runner".into());
             }
+            "confirm" if id == "forget_host" => {
+                let connect = &mut self.s.h.state_mut().connect;
+                let host = connect.hosts[0].clone();
+                connect.forgetting = Some((host.key, host.name, 1));
+                self.s.settle();
+                self.note("ask before Booth is forgotten".into());
+            }
             "confirm" if id == "final_delete" => {
                 self.s.key(Modifiers::COMMAND, Key::A);
                 self.s.key(Modifiers::COMMAND, Key::Backspace);

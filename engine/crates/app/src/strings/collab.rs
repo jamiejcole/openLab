@@ -15,17 +15,19 @@ pub const LAUNCHER_DETAIL: &str = "Join one on another computer";
 pub const CONNECT_BLOCKED: &str = "Connecting waits until no show here is in Show Mode.";
 pub const LEAD: &str = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Choose its show or type its address, then the code it shows.";
 pub const FOUND: &str = "Shows on this network";
-pub const ADDRESS: &str = "Address:";
+pub const ADDRESS: &str = "IP Address:";
 pub const ADDRESS_HINT: &str = "192.168.1.20";
 pub const CODE: &str = "Code:";
-pub const CODE_HINT: &str = "Only the first time";
+pub const CODE_HINT: &str = "Required on first join";
 pub const SHOW: &str = "Show:";
 pub const SEVERAL: &str = "That computer shares several shows. Choose one and open it.";
 pub const CONNECT: &str = "Connect";
 pub const OPEN: &str = "Open";
 pub const CLOSE: &str = "Close";
-pub const RECENT: &str = "Joined before";
+pub const RECENT: &str = "Previously joined";
 pub const RECENT_NONE: &str = "No computers yet";
+/// Beside the heading of the shows found.
+pub const LOOK_AGAIN: &str = "Refresh";
 pub const FORGET_HOST: &str = "Forget Computer";
 
 /// In the place of the shows found, while there are none.
@@ -50,7 +52,7 @@ pub fn found_note(show: &FoundShow) -> Option<&'static str> {
     if show.other_version {
         Some("Another openLab version")
     } else if show.known {
-        Some("Seems joined before")
+        Some("Previously joined")
     } else {
         None
     }
@@ -73,9 +75,7 @@ pub const GIVE_UP: &str = "Cancel";
 
 /// While the operator of `host` is asked whether to let this computer in.
 pub fn waiting(host: &str) -> String {
-    format!(
-        "{host} has been asked to let this computer in. Waiting for somebody there to answer\u{2026}"
-    )
+    format!("Requested access from {host}, awaiting reply\u{2026}")
 }
 
 /// Why the computer at `address` could not be joined.
@@ -348,12 +348,32 @@ pub fn delete_title(cues: usize) -> String {
     }
 }
 
+// Forgetting a computer whose show is open here
+pub const FORGET_OPEN_CONFIRM: &str = "Forget and Close";
+
+pub fn forget_open_title(host: &str) -> String {
+    format!("Forget \u{201c}{host}\u{201d}?")
+}
+
+/// `shows`: how many of its shows are open here.
+pub fn forget_open_text(shows: usize) -> &'static str {
+    match shows {
+        1 => {
+            "Its show is open here. The window closes; the show goes on there. Joining again needs a new code."
+        }
+        _ => {
+            "Its shows are open here. Their windows close; the shows go on there. Joining again needs a new code."
+        }
+    }
+}
+
 // The Collaboration page
 pub const PAGE: &str = "Collaboration";
 pub const SHARE: &str = "Let other computers join this show";
-pub const SHARE_NOTE: &str = "Off until it is ticked. The tick stays on the computer that shares the show, not in the show itself. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
+pub const SHARE_NOTE: &str =
+    "Allows openLab clients on the network to join shows running on this computer.";
 pub const ASK_FIRST: &str = "Ask me before a new computer joins";
-pub const ASK_NOTE: &str = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
+pub const ASK_NOTE: &str = "When enabled, clients must be let in manually";
 pub const PAGE_ADDRESS: &str = "Address to type there:";
 pub const PAGE_CODE: &str = "Code:";
 pub const COMPUTERS: &str = "Computers";
@@ -374,10 +394,10 @@ pub const UNSUPPORTED: &str =
     "Sharing is not available until openLab has been closed and opened again.";
 
 // A new computer asks to join
-pub const TURN_AWAY: &str = "Turn Away";
-pub const LET_VIEW: &str = "Let In to View";
-pub const LET_EDIT: &str = "View and Edit";
-pub const LET_CONTROL: &str = "Edit and Control";
+pub const TURN_AWAY: &str = "Deny";
+pub const LET_VIEW: &str = "Allow View";
+pub const LET_EDIT: &str = "Allow View and Edit";
+pub const LET_CONTROL: &str = "Allow Edit and Control";
 
 /// Who asks: a computer's name and address, and how many `more` wait behind it.
 pub fn asks(name: &str, address: &str, more: usize) -> String {
@@ -397,9 +417,7 @@ fn waiting_too(more: usize) -> String {
 }
 
 pub fn asks_tip(asks: &str) -> String {
-    format!(
-        "{asks}\nIt typed the code of this computer. The show goes on whatever is answered here. Without an answer it is not let in, and stops asking after five minutes."
-    )
+    format!("{asks}\nWithout an answer it is denied after five minutes.")
 }
 
 /// What a button that answers it does.

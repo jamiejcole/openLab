@@ -20,13 +20,22 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     static let lookSeconds = 1.0
     /// Joins, finds, lists and forgets (the session's).
     private let join: @MainActor (String, String?, ModelID?, String?) async -> Result<JoinAnswer, EngineError>
-    private let findShows: @MainActor () async -> Result<FoundShows, EngineError>
+    /// `true`: the network is asked at once.
+    private let findShows: @MainActor (Bool) async -> Result<FoundShows, EngineError>
     private let listHosts: @MainActor () async -> Result<[CollabHost], EngineError>
     private let forgetHost: @MainActor (String) async -> Result<Void, EngineError>
     /// The show is open. `wanted`: the window was not closed while it was being joined.
     var onJoined: ((ModelID, _ wanted: Bool) -> Void)?
     /// Gives up the join under way; its answer then says so.
     var cancelJoin: @MainActor () async -> Void = {}
+    /// How many shows of a computer are open here.
+    var openShows: @MainActor (CollabHost) -> Int = { _ in 0 }
+    /// Leaves them; false: one is still open.
+    var leaveShows: @MainActor (CollabHost) async -> Bool = { _ in true }
+    /// Puts a question up over this window (a seam: tests answer it).
+    var ask: @MainActor (NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void = {
+        StandBack.beginSheet($0, for: $1, completion: $2)
+    }
 
     let addressField = NSTextField()
     let codeField = NSTextField()
@@ -35,6 +44,8 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     let spinner = NSProgressIndicator()
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     let foundTable = NSTableView()
+    /// Looks for shows anew at once; without it the list follows by itself.
+    let refreshButton = NSButton(title: loc("connect.found.again"), target: nil, action: nil)
     /// How the search goes, in the place of the shows while there are none.
     let foundLabel = NSTextField(wrappingLabelWithString: "")
     let hostsTable = NSTableView()
@@ -62,7 +73,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
 
     init(
         join: @escaping @MainActor (String, String?, ModelID?, String?) async -> Result<JoinAnswer, EngineError>,
-        findShows: @escaping @MainActor () async -> Result<FoundShows, EngineError>,
+        findShows: @escaping @MainActor (Bool) async -> Result<FoundShows, EngineError>,
         listHosts: @escaping @MainActor () async -> Result<[CollabHost], EngineError>,
         forgetHost: @escaping @MainActor (String) async -> Result<Void, EngineError>
     ) {
@@ -103,7 +114,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         guard looking == nil else { return }
         looking = Task { [weak self, findShows] in
             while !Task.isCancelled {
-                let answer = await findShows()
+                let answer = await findShows(false)
                 guard !Task.isCancelled else { return }
                 self?.take(answer)
                 try? await Task.sleep(nanoseconds: UInt64(Self.lookSeconds * 1_000_000_000))
@@ -112,7 +123,15 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     }
 
     /// One look, and what it found drawn (tests and scenarios, whose window is not up).
-    func lookOnce() async { take(await findShows()) }
+    func lookOnce() async { take(await findShows(false)) }
+
+    /// Looks again at once. The search says "looking" until something is heard or nothing was for some seconds.
+    @objc func refreshClicked() {
+        Task { [weak self, findShows] in
+            let answer = await findShows(true)
+            self?.take(answer)
+        }
+    }
 
     private func take(_ answer: Result<FoundShows, EngineError>) {
         switch answer {
@@ -259,7 +278,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
-        for button in [connectButton, closeButton, forgetButton] {
+        for button in [connectButton, closeButton, forgetButton, refreshButton] {
             button.bezelStyle = .rounded
             button.target = self
         }
@@ -271,6 +290,11 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         forgetButton.controlSize = .small
         forgetButton.action = #selector(forgetClicked)
         forgetButton.setAX("\(Self.id)-forget")
+        refreshButton.controlSize = .small
+        refreshButton.action = #selector(refreshClicked)
+        refreshButton.setAX("\(Self.id)-refresh")
+        let foundRow = NSStackView(views: [heading("found"), NSView(), refreshButton])
+        foundRow.spacing = 8
         let buttons = NSStackView(views: [spinner, NSView(), closeButton, connectButton])
         buttons.spacing = 8
 
@@ -291,14 +315,14 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         emptyLabel.setAX("\(Self.id)-recent-none")
 
         let stack = NSStackView(views: [
-            lead, heading("found"), foundScroll, form, messageLabel, buttons, heading("recent"), scroll, forgetButton,
+            lead, foundRow, foundScroll, form, messageLabel, buttons, heading("recent"), scroll, forgetButton,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
         stack.distribution = .fill
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        for v in [lead, foundScroll, form, messageLabel, buttons, scroll] {
+        for v in [lead, foundRow, foundScroll, form, messageLabel, buttons, scroll] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
         }
         // Over the lists, not in them: a scroll view gives a subview of its own no place by constraints.
@@ -466,10 +490,31 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
 
     @objc func forgetClicked() {
         guard !isBusy, hosts.indices.contains(hostsTable.selectedRow) else { return }
-        let key = hosts[hostsTable.selectedRow].key
+        let host = hosts[hostsTable.selectedRow]
+        let open = openShows(host)
+        guard open > 0, let window else { return forget(host) }
+        ask(Self.forgetAlert(host.name, open: open), window) { [weak self] answer in
+            if answer == .alertSecondButtonReturn { self?.forget(host) }
+        }
+    }
+
+    /// The question before the link to a show that is open here is ended. Cancel is first, so a stray Return
+    /// keeps it.
+    static func forgetAlert(_ name: String, open: Int) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = String(format: loc("connect.forget.open.title"), name)
+        alert.informativeText = loc(open == 1 ? "connect.forget.open.one" : "connect.forget.open.many")
+        alert.addButton(withTitle: loc("alert.cancel"))
+        alert.addButton(withTitle: loc("connect.forget.open.confirm"))
+        return alert
+    }
+
+    private func forget(_ host: CollabHost) {
         joining = Task { [weak self] in
             guard let self else { return }
-            if case .failure(let e) = await forgetHost(key) { say(Self.reason(e)) }
+            // Why a show could not be left is said by the app; its computer is kept then.
+            guard await leaveShows(host) else { return }
+            if case .failure(let e) = await forgetHost(host.key) { say(Self.reason(e)) }
             await readHosts()
         }
     }

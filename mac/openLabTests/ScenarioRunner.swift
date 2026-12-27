@@ -96,7 +96,8 @@ final class ScenarioRunner {
         case deleteList(name: String, answer: String)
         /// `{"confirm": "close_show_mode"}`: the confirmation asked before a workspace in Show Mode with
         /// nothing else to ask is closed (`quit_show_mode`: before the app quits, `final_delete`: before
-        /// two cues are deleted while another computer can edit the show), drawn over the window
+        /// two cues are deleted while another computer can edit the show, `forget_host`: before a computer
+        /// whose show is open here is forgotten, over Connect to Show), drawn over the window
         /// in the next shots; nothing is closed. `delete_template` and `replace_template` (`name`: the
         /// template's): the question before one is deleted, or replaced by the save sheet.
         case confirm(String, name: String)
@@ -495,7 +496,10 @@ final class ScenarioRunner {
             return .contextMenu(row: true, name: "tile " + (try string(kind)), path: o["path"] as? [String] ?? [])
         case "confirm":
             let name = try string("confirm")
-            let known = ["close_show_mode", "quit_show_mode", "final_delete", "delete_template", "replace_template"]
+            let known = [
+                "close_show_mode", "quit_show_mode", "final_delete", "forget_host", "delete_template",
+                "replace_template",
+            ]
             guard known.contains(name) else {
                 throw Failure("unknown confirmation \"\(name)\"; known: \(known.joined(separator: ", "))")
             }
@@ -1369,6 +1373,7 @@ final class ScenarioRunner {
             case "replace_template": alert = TemplateCenter.replaceQuestion(template)
             case "close_show_mode": alert = AppKitAlerts.alert(.closeShowMode(workspace: wc.workspaceName))
             case "final_delete": alert = AppKitAlerts.alert(.finalDelete(cues: 2))
+            case "forget_host": alert = ConnectWindowController.forgetAlert("Booth", open: 1)
             default: alert = AppKitAlerts.alert(.quitShowMode)
             }
             alert.layout()
@@ -1759,7 +1764,7 @@ final class ScenarioRunner {
                     connectWindow
                     ?? ConnectWindowController(
                         join: { address, code, _, _ in Self.joinAnswer(address: address, code: code) },
-                        findShows: { [unowned self] in .success(findAnswer) },
+                        findShows: { [unowned self] _ in .success(findAnswer) },
                         listHosts: { [hosts = Self.hosts] in .success(hosts) }, forgetHost: { _ in .success(()) })
                 connectWindow = connect
                 let w = try XCTUnwrap(connect.window)

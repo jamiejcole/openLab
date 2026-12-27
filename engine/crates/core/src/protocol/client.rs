@@ -1018,8 +1018,12 @@ pub enum Request {
     },
     /// The shows other computers announce on the local network: answers `found_shows` at once
     /// with what is known by now. The engine looks for them for as long as this keeps being
-    /// asked, every second or so, and stops a few seconds after the last time. App-scope.
-    FindShows,
+    /// asked, every second or so, and stops a few seconds after the last time. `again`: the
+    /// user wants to know now, so the network is asked at once. App-scope.
+    FindShows {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+    },
 }
 
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.

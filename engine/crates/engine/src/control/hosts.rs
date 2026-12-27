@@ -59,12 +59,12 @@ impl Control {
                 });
                 reply(to, ServerMessage::Result { id, outcome });
             }
-            Request::FindShows => {
+            Request::FindShows { again } => {
                 let Some(finder) = &self.eng.config.finder else {
                     return false;
                 };
                 let hosts = self.eng.config.machine.collaboration.hosts.iter();
-                let (shows, state) = finder.look(hosts.map(|h| h.key.clone()).collect());
+                let (shows, state) = finder.look(hosts.map(|h| h.key.clone()).collect(), *again);
                 let outcome = Outcome::Ok(OkBody {
                     revision: None,
                     data: Some(ResultData::FoundShows { shows, state }),

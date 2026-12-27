@@ -910,6 +910,7 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .remoteShow(let shown) = try ServerMessage.decode(try Fixtures.text("server", "remote_show"))
         else { return XCTFail("remote_show") }
         XCTAssertEqual(shown.given, CollabRights(view: true, edit: true, control: true))
+        XCTAssertEqual(shown.key, String(repeating: "f0", count: 32))
         for (fixture, link) in [
             ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
             ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),

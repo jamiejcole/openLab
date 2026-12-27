@@ -507,6 +507,7 @@ impl Shared {
                 shared: Arc::clone(self),
                 doc,
                 host: up.host.name,
+                key: up.host.key.clone(),
             },
             address: typed.to_owned(),
             way,
@@ -827,8 +828,9 @@ fn snapshot_request() -> FromGuest {
 struct Listed {
     shared: Arc<Shared>,
     doc: DocId,
-    /// The show computer's name.
+    /// The show computer's name and its key.
     host: String,
+    key: CollabKey,
 }
 
 impl Drop for Listed {
@@ -1222,6 +1224,7 @@ impl Show {
         ServerMessage::RemoteShow {
             state: Box::new(RemoteShowState {
                 host: self.listed.host.clone(),
+                key: self.listed.key.clone(),
                 address: self.address.clone(),
                 rights,
                 given: (link == RemoteLink::Connected && self.rights.given != rights)

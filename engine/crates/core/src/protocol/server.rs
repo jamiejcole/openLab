@@ -258,7 +258,8 @@ pub enum ServerMessage {
 pub struct CollaborationState {
     /// Whether this workspace is shared.
     pub sharing: bool,
-    /// The addresses other computers can reach this one at while it is shared, to be typed there.
+    /// The addresses other computers can reach this one at while it is shared, to be typed there:
+    /// one for each network, the likeliest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub addresses: Vec<String>,
     /// Why it cannot be joined although it is shared (the port is taken); absent: it can.
@@ -329,6 +330,8 @@ pub struct GuestEntry {
 pub struct RemoteShowState {
     /// The show computer's name.
     pub host: String,
+    /// Its key, by which `list_hosts` and `forget_host` name it.
+    pub key: crate::CollabKey,
     pub address: String,
     /// What this computer may do now. Edit and Control are off while the show is in Show Mode
     /// (`document.show_mode` says so) and while the link is not `connected`.

@@ -477,6 +477,7 @@ impl App {
 
         self.leave_unwanted();
         self.leave_remotes(ctx);
+        self.forget_left();
         let showing = self.connect_blocked();
         for doc in self.client.docs() {
             if !self.windows.iter().any(|w| w.key == doc.key) && !self.is_unwanted(doc.id) {

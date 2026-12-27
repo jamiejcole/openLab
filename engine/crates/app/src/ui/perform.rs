@@ -126,6 +126,10 @@ impl App {
                     let call = self.client.request(key, request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
+                Do::AskApp(request, then) => {
+                    let call = self.client.app_request(request);
+                    self.then(call, move |app, answer| then(app, key, answer));
+                }
                 Do::With(then) => then(self, key),
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
@@ -1870,7 +1874,10 @@ impl App {
             // The stage's is asked, and answered, over the settings window.
             Kind::Problem { .. } | Kind::DeleteStage { .. } => {}
             // Asked and answered over their own window, or above.
-            Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } | Kind::SaveTemplate(_) => {}
+            Kind::DeleteTemplate { .. }
+            | Kind::ReplaceTemplate { .. }
+            | Kind::SaveTemplate(_)
+            | Kind::ForgetHost { .. } => {}
             Kind::QuitPlaying
             | Kind::ClosePlaying
             | Kind::CloseShowMode { .. }

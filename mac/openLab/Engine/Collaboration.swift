@@ -170,6 +170,8 @@ enum ShowFindState: String, Hashable, Sendable, Decodable {
 struct RemoteShowState: Hashable, Sendable, Decodable {
     /// The show computer's name.
     let host: String
+    /// Its key, as in the list of computers joined (`CollabHost`).
+    let key: String
     let address: String
     /// What we may do now: Edit and Control are off in Show Mode and while the link is down.
     let rights: CollabRights

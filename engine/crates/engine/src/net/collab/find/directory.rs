@@ -18,14 +18,17 @@ use super::tag::{is_of, tag_of};
 
 /// Said of how long an announcement holds; by RFC 6762 (10) for records like these.
 const LIFE: Duration = Duration::from_secs(120);
-/// An entry not heard of again for this long goes: six questions left unanswered. What the
+/// An entry not heard of again for this long goes: ten questions left unanswered. What the
 /// announcement itself says counts only when it is less.
 const FORGET_AFTER: Duration = Duration::from_secs(30);
+/// What does not answer for this long after the user had it looked again goes: the questions of
+/// that look, one or two of which may be lost.
+const CHECKED_AFTER: Duration = Duration::from_secs(4);
 /// Between the questions while the window is open, the first few and then all others.
 const ASK_AFTER: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
-    Duration::from_secs(5),
+    Duration::from_secs(3),
 ];
 /// The search ends when the window has not asked for this long.
 const LEASE: Duration = Duration::from_secs(5);
@@ -123,6 +126,20 @@ impl Directory {
         match &mut self.looking {
             Some(looking) => looking.until = now + LEASE,
             None => self.looking = Some(Looking::from(now)),
+        }
+    }
+
+    /// The user wants to know now: asked anew at once, as when the window opened, and what is gone
+    /// goes soon.
+    pub fn look_again(&mut self, now: Duration) {
+        let Some(looking) = &mut self.looking else {
+            return;
+        };
+        looking.since = now;
+        looking.asked = 0;
+        looking.ask_at = now;
+        for heard in &mut self.heard {
+            heard.until = heard.until.min(now + CHECKED_AFTER);
         }
     }
 

@@ -25,6 +25,8 @@ struct Card {
     post: VecDeque<Post>,
     locals: Vec<Local>,
     listens: bool,
+    /// How often a socket was opened.
+    opened: u32,
     broken: bool,
     /// It opens, and then nothing can be received.
     deaf: bool,
@@ -54,7 +56,10 @@ impl Net for Plug {
     }
 
     fn listen(&mut self, on: &[Local]) -> io::Result<()> {
-        self.card(|c| c.listens = !on.is_empty());
+        self.card(|c| {
+            c.listens = !on.is_empty();
+            c.opened += u32::from(c.listens);
+        });
         Ok(())
     }
 
@@ -214,6 +219,42 @@ fn an_entry_goes_at_once_when_sharing_ends_and_after_a_while_when_its_computer_v
     s.looks.clear();
     s.pass(6.0);
     assert!(!lock(&s.air)[1].listens);
+}
+
+/// The user presses Refresh: the network is asked in that moment, and a computer that vanished
+/// goes in seconds, while one that answers stays.
+#[test]
+fn looking_again_asks_at_once_and_drops_who_does_not_answer() {
+    let mut s = Scene::new(&[&[CABLE], &[CABLE], &[CABLE]]);
+    s.share(0, Some(sharing(1, "Booth", &[(1, "Hamlet")])));
+    s.share(1, Some(sharing(2, "Stage", &[(2, "Lear")])));
+    s.look(2, &[]);
+    // Between two questions of the search, which are seconds apart by now.
+    s.pass(9.5);
+    assert_eq!(s.names(2).len(), 2);
+    // The booth's plug is pulled: it says nothing, and what it hears stays unread.
+    s.computers[0] = Worker::new(Box::new(Plug(s.air.clone(), 0)), s.inbox.clone());
+    let heard = |s: &Scene| lock(&s.air)[0].post.len();
+    let before = heard(&s);
+    s.pass(0.5);
+    assert_eq!(heard(&s), before, "nothing was due");
+    let now = s.now;
+    s.computers[2].look_again(now);
+    s.pass(0.0);
+    assert!(heard(&s) > before, "asked at once");
+    assert_eq!(lock(&s.air)[2].opened, 2, "over a socket of its own");
+    s.pass(5.0);
+    assert_eq!(s.names(2), [entry("Lear", "Stage", "192.168.1.2")]);
+
+    // With nothing found it says that it looks, and again that there is none.
+    s.share(1, None);
+    s.pass(1.0);
+    assert_eq!(s.found(2), (vec![], FindState::NothingFound));
+    let now = s.now;
+    s.computers[2].look_again(now);
+    assert_eq!(s.found(2), (vec![], FindState::Looking));
+    s.pass(6.0);
+    assert_eq!(s.found(2), (vec![], FindState::NothingFound));
 }
 
 /// Quitting takes the announcements back.
@@ -499,7 +540,7 @@ fn a_fault_ends_the_search_alone_with_one_line_in_the_log() {
         Box::new(Faulty)
     });
     let guard = std::time::Duration::from_secs(60);
-    finder.look(vec![]);
+    finder.look(vec![], false);
     let line = log.recv_timeout(guard).unwrap();
     assert!(matches!(line, Inbox::Log { message, .. } if message.contains("by address")));
     for _ in 0..100 {
@@ -508,7 +549,7 @@ fn a_fault_ends_the_search_alone_with_one_line_in_the_log() {
         lock(&finder.threads).threads = BoundedThreads::new();
     }
     assert_eq!(*lock(&started), MOST_FAULTS);
-    assert_eq!(finder.look(vec![]).1, FindState::Unavailable);
+    assert_eq!(finder.look(vec![], false).1, FindState::Unavailable);
     finder.stop(guard);
     assert_eq!(log.try_iter().count(), 0);
 }
@@ -527,7 +568,7 @@ fn a_show_is_found_over_the_loopback_and_goes_when_its_finder_stops() {
     let until = |count: usize| {
         // The wait for a log line, which none is written of, gives the threads their turns.
         for _ in 0..3_000 {
-            let shows = laptop.look(vec![key(1)]).0;
+            let shows = laptop.look(vec![key(1)], false).0;
             if shows.len() == count {
                 return shows;
             }

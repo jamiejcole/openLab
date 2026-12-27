@@ -464,8 +464,9 @@ enum Request: Hashable, Sendable, Codable {
     case listHosts
     case forgetHost(key: String)
     /// The shows other computers announce on the local network (`ResultData.foundShows`), which the engine
-    /// looks for as long as this is asked every second or so. App-scope.
-    case findShows
+    /// looks for as long as this is asked every second or so; `again`: the network is asked at once.
+    /// App-scope.
+    case findShows(again: Bool = false)
     #if DEBUG
         /// Test support only: an engine built with test-support on its virtual device
         /// (docs/protocol.md "Test support"). `advance` moves a stepped engine's device time by
@@ -653,7 +654,9 @@ enum Request: Hashable, Sendable, Codable {
             return ("join_show", f)
         case .listHosts: return ("list_hosts", [])
         case .forgetHost(let key): return ("forget_host", [("key", key)])
-        case .findShows: return ("find_shows", [])
+        case .findShows(let again):
+            if again { f.append(("again", again)) }
+            return ("find_shows", f)
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
             case .loseDevice(let device):
@@ -852,7 +855,7 @@ enum Request: Hashable, Sendable, Codable {
                 code: try c.decodeIfPresent(String.self, forKey: "code"),
                 workspace: try c.decodeIfPresent(ModelID.self, forKey: "workspace"),
                 found: try c.decodeIfPresent(String.self, forKey: "found"))
-        case "find_shows": self = .findShows
+        case "find_shows": self = .findShows(again: try c.decodeIfPresent(Bool.self, forKey: "again") ?? false)
         case "list_hosts": self = .listHosts
         case "forget_host": self = .forgetHost(key: try c.decode(String.self, forKey: "key"))
         #if DEBUG

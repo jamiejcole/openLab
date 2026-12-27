@@ -15,7 +15,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
-use eframe::egui::{Key, Modifiers, Theme};
+use eframe::egui::{self, Key, Modifiers, Theme};
 use egui_kittest::kittest::Queryable as _;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_core::protocol::Request;
@@ -207,7 +207,7 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
 /// A show joined on another computer, both real: the page on the show computer once it has, the
 /// window here, and what is said when the show closes there.
 fn remote(folder: &Path, name: &str, theme: Theme) {
-    use openlab_app::strings::collab as words;
+    use openlab_app::strings::{self, collab as words};
     let computer = |name: &str| {
         let look = Look {
             size: [1000.0, 760.0],
@@ -260,6 +260,24 @@ fn remote(folder: &Path, name: &str, theme: Theme) {
     laptop.key(Modifiers::NONE, Key::Space);
     shot(&mut laptop, "refused");
     show_files(&mut booth, &mut laptop, shot);
+    // The preferences beside a joined show are this computer's own.
+    laptop.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    laptop.until("the values", |s| {
+        let machine = s.h.state().preferences.state.machine.as_ref();
+        machine.is_some_and(|m| m.values.is_some())
+    });
+    shot(&mut laptop, "preferences");
+    laptop.h.state_mut().preferences.open = false;
+    laptop.menu(strings::menu::FILE, words::CONNECT_MENU);
+    let booth_row = |s: &Screen| {
+        let row = s.h.query_by_role_and_label(egui::Role::ListItem, "Booth");
+        row.map(|n| n.rect().center())
+    };
+    laptop.until("Booth is listed", |s| booth_row(s).is_some());
+    laptop.click_at(booth_row(&laptop).unwrap(), Modifiers::NONE);
+    laptop.click(words::FORGET_HOST);
+    shot(&mut laptop, "forget");
+    laptop.h.state_mut().connect.forgetting = None;
     // Its engine ends with a goodbye: the show is closed there.
     booth.h.state_mut().client.end(true);
     laptop.until("the show is closed", |s| s.h.state().windows().is_empty());

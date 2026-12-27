@@ -34,8 +34,8 @@ use openlab_core::protocol::{
     ServerMessage, SharedShow, WireCueState,
 };
 use openlab_core::{
-    CollabRights, Command, CueId, CueKind, CueListId, CueProperty, FindState, FoundShow, MediaRef,
-    Position, RightsChange, ShowTag, WorkspaceSetting,
+    CollabKey, CollabRights, Command, CueId, CueKind, CueListId, CueProperty, FindState, FoundShow,
+    MediaRef, Position, RightsChange, ShowTag, WorkspaceSetting,
 };
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -223,8 +223,11 @@ impl Pair {
         });
         let code = code(self.booth.store()).unwrap();
         assert!(self.booth.shows(&code), "the code is drawn: {code}");
+        // What the page says to type is what works.
         let port = port(self.booth.store()).unwrap();
-        (format!("127.0.0.1:{port}"), code)
+        let address = format!("127.0.0.1:{port}");
+        self.booth.until("the address", |s| s.shows(&address));
+        (address, code)
     }
 
     /// Types into Connect to Show on Laptop and presses Connect, until it is answered.
@@ -298,6 +301,7 @@ fn link(s: &mut Screen, link: RemoteLink) {
     let up = link == RemoteLink::Connected;
     let state = RemoteShowState {
         host: "Booth".into(),
+        key: CollabKey::from_hash([1; 32]),
         address: "127.0.0.1:53100".into(),
         rights: CollabRights {
             view: true,
@@ -582,7 +586,7 @@ fn a_shared_show_is_listed_with_nothing_typed_and_opens_with_its_code_and_later_
     pair.laptop.key_unanswered(CTRL, Key::W);
     pair.until("it is left", |_, l| l.h.state().windows().is_empty());
     pair.laptop.click_button(words::CONNECT_TITLE);
-    let known = format!("{entry}, Seems joined before");
+    let known = format!("{entry}, Previously joined");
     pair.until("it is known again", |_, l| row(l, &known).is_some());
     let at = row(&pair.laptop, &known).unwrap();
     pair.laptop.double(at);
@@ -598,6 +602,48 @@ fn a_show_goes_from_the_list_when_sharing_is_switched_off() {
     pair.until("the show is listed", |_, l| listed(l) && l.shows("Demo"));
     pair.booth.click(words::SHARE);
     pair.until("it has gone", |_, l| !listed(l) && !l.shows("Demo"));
+}
+
+/// The window is open, nothing is found, and nobody touches either computer: each frame asks for
+/// the next within a second, whatever became of the look before, so the list follows by itself.
+#[test]
+fn the_open_connect_window_always_draws_itself_again_to_look() {
+    let mut laptop = computer("Laptop");
+    laptop.click_button(words::CONNECT_TITLE);
+    laptop.settle();
+    for turn in 0..60 {
+        laptop.h.state_mut().connect.look_at = 0.0;
+        laptop.frame();
+        // Other parts of the app ask for frames too, for as long as they have a reason to.
+        let causes = laptop.h.ctx.repaint_causes();
+        let its_own = causes.iter().any(|c| c.file.ends_with("connect.rs"));
+        assert!(its_own, "turn {turn}: {causes:?}");
+    }
+}
+
+/// A show is shared while the window is open: Refresh finds it, though the window's own asking is
+/// held off here.
+#[test]
+fn refresh_looks_for_shows_at_once() {
+    let mut pair = pair_on_a_network();
+    pair.laptop.click_button(words::CONNECT_TITLE);
+    pair.laptop.settle();
+    let (address, _) = pair.share();
+    let entry = format!("Demo, Booth, {address}");
+    let listed = |l: &Screen| l.by_role(Role::ListItem, &entry).is_some();
+    pair.laptop.h.state_mut().connect.look_at = f64::INFINITY;
+    pair.laptop.settle();
+    assert!(!listed(&pair.laptop), "nothing asks by itself");
+    for _ in 0..200 {
+        pair.laptop.click_button(words::LOOK_AGAIN);
+        pair.laptop.wait();
+        pair.booth.frame();
+        pair.laptop.frame();
+        if listed(&pair.laptop) {
+            return;
+        }
+    }
+    panic!("never listed");
 }
 
 #[test]
@@ -2205,6 +2251,107 @@ fn a_late_go_says_why_nothing_started() {
     assert!(pair.laptop.strip().contains("too late"));
 }
 
+/// Laptop has Booth's show open and forgets Booth in Connect to Show: it is asked first. Cancel
+/// changes nothing. Confirmed, the window closes, the link ends and the key is forgotten, while
+/// the show plays on where it runs; joining again needs a code.
+#[test]
+fn forgetting_the_computer_of_an_open_show_asks_and_then_closes_it() {
+    let mut pair = Pair::joined(true, true);
+    pair.booth
+        .click_at(pair.booth.go_button().rect().center(), NONE);
+    pair.until("the cue plays", |b, l| {
+        [b, l]
+            .iter()
+            .all(|s| s.state_of(1) == WireCueState::Running)
+    });
+    let there = pair.laptop.doc().store.remote.clone().unwrap();
+    let here = |b: &Screen| {
+        let guests = &b.store().collaboration.as_ref().unwrap().guests;
+        guests.iter().any(|g| g.address.is_some())
+    };
+    pair.laptop.menu(strings::menu::FILE, words::CONNECT_MENU);
+    pair.until("Booth is listed", |_, l| {
+        l.by_role(Role::ListItem, "Booth").is_some()
+    });
+    let ask = |pair: &mut Pair| {
+        let row = pair.laptop.by_role(Role::ListItem, "Booth").unwrap();
+        pair.laptop.click_at(row, NONE);
+        pair.laptop.click_button(words::FORGET_HOST);
+        assert!(pair.laptop.shows(&words::forget_open_title("Booth")));
+        assert!(pair.laptop.shows(words::forget_open_text(1)));
+        // Nothing has happened yet, and Return answers nothing.
+        pair.laptop.key_unanswered(NONE, Key::Enter);
+        pair.laptop.settle();
+        assert!(pair.laptop.shows(&words::forget_open_title("Booth")));
+        assert_eq!(pair.laptop.h.state().windows().len(), 1);
+    };
+    ask(&mut pair);
+    let cancel = pair.laptop.by_role(Role::Button, strings::CANCEL).unwrap();
+    pair.laptop.click_at(cancel, NONE);
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert!(!pair.laptop.shows(&words::forget_open_title("Booth")));
+    assert_eq!(pair.laptop.h.state().connect.hosts.len(), 1);
+    assert_eq!(pair.laptop.doc().store.remote.as_ref(), Some(&there));
+    assert!(here(&pair.booth));
+
+    ask(&mut pair);
+    pair.laptop.click_button(words::FORGET_OPEN_CONFIRM);
+    pair.until("it is closed and forgotten", |b, l| {
+        let app = l.h.state();
+        app.windows().is_empty() && app.connect.hosts.is_empty() && !here(b)
+    });
+    assert!(pair.laptop.h.state().connect.open, "the window stays");
+    assert!(pair.laptop.shows(words::RECENT_NONE));
+    assert_eq!(pair.booth.h.state().windows().len(), 1);
+    assert_eq!(pair.booth.state_of(1), WireCueState::Running);
+    pair.connect(&there.address, "");
+    assert!(pair.laptop.shows(&refused(ErrorCode::CodeNeeded)));
+}
+
+/// With no show of its open a computer is forgotten at once, as ever.
+#[test]
+fn a_computer_with_no_show_open_here_is_forgotten_without_a_question() {
+    let mut pair = Pair::joined(false, false);
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    pair.until("it is left", |_, l| l.h.state().windows().is_empty());
+    pair.laptop.click_button(words::CONNECT_TITLE);
+    pair.until("Booth is listed", |_, l| l.shows("Booth"));
+    let row = pair.laptop.by_role(Role::ListItem, "Booth").unwrap();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.click_button(words::FORGET_HOST);
+    pair.until("it is forgotten", |_, l| {
+        l.h.state().connect.hosts.is_empty()
+    });
+}
+
+/// Only another computer's show is open here: the app's preferences are this computer's own
+/// engine's, read and changed all the same.
+#[test]
+fn preferences_beside_a_joined_show_are_this_computers_own() {
+    use openlab_app::strings::settings as page;
+    let mut pair = Pair::joined(false, false);
+    let values = |s: &Screen| {
+        let machine = s.h.state().preferences.state.machine.as_ref();
+        machine.and_then(|m| m.values).map(|v| v.0)
+    };
+    pair.laptop
+        .menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    pair.until("the values", |_, l| {
+        values(l).is_some() && l.shows(page::AUTOSAVE_AFTER)
+    });
+    assert!(!pair.laptop.shows(page::ASKING));
+    let state = &pair.laptop.h.state().preferences.state;
+    assert!(state.problem.is_none() && state.devices.is_some());
+    pair.laptop.type_in(page::AUTOSAVE_AFTER, "45");
+    pair.laptop.key(NONE, Key::Enter);
+    pair.until("the new value", |_, l| values(l) == Some(45));
+    pair.booth
+        .menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    pair.until("the other's own", |b, _| values(b).is_some());
+    assert_ne!(values(&pair.booth), Some(45), "it keeps its own");
+}
+
 #[test]
 fn forgetting_a_computer_closes_its_window_with_the_reason_and_it_needs_a_code_again() {
     let mut pair = Pair::joined(true, false);
@@ -2706,6 +2853,29 @@ fn flow_a_a_file_of_the_shows_folder_is_searched_for_and_chosen_from_the_other_c
     pair.until("taken back", |b, l| {
         its_file(b).is_none() && its_file(l).is_none()
     });
+}
+
+/// The list is scrolled by part of a row: each row keeps its band, which goes with it.
+#[test]
+fn the_bands_of_the_file_list_scroll_with_its_rows() {
+    let mut pair = Pair::joined(true, false);
+    let names: Vec<String> = (10..50).map(|n| format!("Take {n}.wav")).collect();
+    in_folder(&pair, &names.iter().map(String::as_str).collect::<Vec<_>>());
+    bare_cue(&mut pair, "audio");
+    open_list(&mut pair);
+    let s = &mut pair.laptop;
+    let (one, two) = ("Take 13.wav", "Take 14.wav");
+    let before = [s.band_behind(one), s.band_behind(two)];
+    assert_ne!(before[0].1, before[1].1, "every other row");
+    let at = s.by_role(Role::Row, "Sound/Take 14.wav").unwrap();
+    wheel(s, at, -31.0);
+    let moved = s.by_role(Role::Row, "Sound/Take 14.wav").unwrap();
+    let by = at.y - moved.y;
+    assert!(by > 4.0 && by % (2.0 * 24.0) > 4.0, "part of a row: {by}");
+    let after = [s.band_behind(one), s.band_behind(two)];
+    for (b, a) in before.iter().zip(after) {
+        assert!((b.0 - a.0).abs() < 0.6 && b.1 == a.1, "{b:?} then {a:?}");
+    }
 }
 
 /// Flow B: a Video cue is offered movies and stills alone, from the Target cell of the list too,
