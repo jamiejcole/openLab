@@ -14,7 +14,7 @@ use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Mutex;
 
-use openlab_core::{COLLAB_CODE_LEN, CollabCode, CollabKey};
+use openlab_core::{CollabCode, CollabKey};
 use ring::digest;
 use ring::hmac;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
@@ -178,18 +178,27 @@ fn keep_private(path: &Path) -> Result<(), PersistError> {
 }
 
 /// PBKDF2 rounds. The joining side proves first, so an impostor posing as the show computer gets
-/// one proof to test guesses against on its own machines, for as long as the code lives. Without
-/// these rounds a few hundred graphics cards search 2^50 codes in that time; with them they need
-/// years. One derivation is a few tenths of a second on an old Mac, so never on a shared thread.
+/// one proof to test guesses against on its own machines, for as long as the code lives. A code has
+/// eight digits, so the rounds stop only who comes unprepared: one graphics card tries about a tenth
+/// of the codes in those 10 minutes. With the keys of all codes made beforehand (the salt is the same
+/// everywhere) the code is found at once. What guards then is that the show computer asks its operator
+/// first, or lets a new computer watch only. One derivation is a few tenths of a second on an old Mac, so never on a shared thread.
 const ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(599_999); // 600 000
-/// Separates these keys from any other use of PBKDF2. It need not be random: a code is.
+/// Separates these keys from any other use of PBKDF2. Both sides know it before they meet, so it
+/// cannot be random, and keys made beforehand are of use (see [`ROUNDS`]).
 const SALT: &[u8] = b"openLab collaboration join code 1";
 
-/// A new code: 50 bits from the operating system.
+/// A new code, each as likely as any other, from the operating system's generator.
 pub(super) fn new_code() -> Result<CollabCode, IdentityError> {
-    let mut bytes = [0u8; COLLAB_CODE_LEN];
-    getrandom::fill(&mut bytes).map_err(|_| IdentityError::Entropy)?;
-    Ok(CollabCode::from_random(bytes))
+    // One number in 10^11 is no code; four in a row mean that the generator is broken.
+    for _ in 0..4 {
+        let mut bytes = [0u8; 8];
+        getrandom::fill(&mut bytes).map_err(|_| IdentityError::Entropy)?;
+        if let Some(code) = CollabCode::from_random(u64::from_le_bytes(bytes)) {
+            return Ok(code);
+        }
+    }
+    Err(IdentityError::Entropy)
 }
 
 /// The key both sides prove they hold. Slow on purpose (see [`ROUNDS`]).

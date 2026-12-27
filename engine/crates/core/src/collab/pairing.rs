@@ -14,45 +14,32 @@ use crate::validate::{host_problem, interface_problem};
 /// The TCP port a computer sharing a show listens on for guests; an address without a port means
 /// this one.
 pub const COLLAB_PORT: u16 = 53100;
-/// Characters in a join code.
-pub const COLLAB_CODE_LEN: usize = 10;
+/// Digits of a join code.
+pub const COLLAB_CODE_LEN: usize = 8;
+/// How many codes there are.
+const CODES: u64 = 100_000_000;
 /// Longest name of a computer, bytes.
 pub const MAX_COMPUTER_NAME_BYTES: usize = 128;
 
-/// The letters and digits of a code: none that reads as another (no I, L, O, U).
-const CODE_CHARS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-
-/// A one-time join code, as the show computer shows it: [`COLLAB_CODE_LEN`] letters and digits.
+/// A one-time join code, as the show computer shows it: [`COLLAB_CODE_LEN`] decimal digits.
 /// It is a secret: its `Debug` does not say it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct CollabCode(String);
 
 impl CollabCode {
-    /// The code of random bytes from the caller (core has no randomness): five bits of each.
-    pub fn from_random(bytes: [u8; COLLAB_CODE_LEN]) -> Self {
-        Self(
-            bytes
-                .iter()
-                .filter_map(|b| CODE_CHARS.get(usize::from(b % 32)))
-                .map(|&c| char::from(c))
-                .collect(),
-        )
+    /// The code of a random number from the caller (core has no randomness). `None`: one of the few
+    /// at the top that would make some codes likelier than others; the caller draws again.
+    pub fn from_random(random: u64) -> Option<Self> {
+        let fair = u64::MAX - u64::MAX % CODES;
+        (random < fair).then(|| Self(format!("{:08}", random % CODES)))
     }
 
-    /// The code someone typed: in either case, spaces and hyphens left out, and `O`, `I` and `L`
-    /// read as the digits they look like. `None`: not a code.
+    /// The code someone typed, spaces and hyphens left out. `None`: not a code.
     pub fn parse(typed: &str) -> Option<Self> {
         let mut code = String::with_capacity(COLLAB_CODE_LEN);
         for c in typed.chars().filter(|c| !matches!(c, ' ' | '-')) {
-            let c = match c.to_ascii_uppercase() {
-                'O' => '0',
-                'I' | 'L' => '1',
-                c => c,
-            };
-            if code.len() == COLLAB_CODE_LEN
-                || !u8::try_from(c).is_ok_and(|c| CODE_CHARS.contains(&c))
-            {
+            if code.len() == COLLAB_CODE_LEN || !c.is_ascii_digit() {
                 return None;
             }
             code.push(c);

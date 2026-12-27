@@ -742,12 +742,22 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 rights: Some(NEW_GUEST_RIGHTS),
             },
         ),
+        (
+            "set_remote_rights",
+            Request::SetRemoteRights {
+                rights: CollabRights {
+                    view: true,
+                    edit: true,
+                    control: false,
+                },
+            },
+        ),
         ("cancel_join", Request::CancelJoin { join: rid(7) }),
         (
             "join_show",
             Request::JoinShow {
                 address: "192.0.2.10".into(),
-                code: CollabCode::parse("7KQ2M9XTB4"),
+                code: CollabCode::parse("40718926"),
                 workspace: None,
                 found: None,
             },
@@ -2149,6 +2159,7 @@ fn fixtures() -> Vec<(String, Sample)> {
     );
     for (name, link) in [
         ("remote_show", RemoteLink::Connected),
+        ("remote_show_lowered", RemoteLink::Connected),
         ("remote_show_retrying", RemoteLink::Retrying),
         (
             "remote_show_show_closed",
@@ -2208,6 +2219,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     address: "192.0.2.10".into(),
                     rights: NEW_GUEST_RIGHTS,
                     given: (name == "remote_show").then_some(CollabRights::ALL),
+                    allowed: (name == "remote_show_lowered").then_some(CollabRights::ALL),
                     link,
                 }),
             }),
@@ -3489,7 +3501,7 @@ fn collaboration_sample() -> CollaborationState {
         addresses: vec!["192.0.2.10".into(), "booth.local".into()],
         error: None,
         code: Some(JoinCode {
-            code: CollabCode::parse("7KQ2M9XTB4").unwrap(),
+            code: CollabCode::parse("40718926").unwrap(),
             expires_in: 540,
         }),
         guests: vec![
@@ -3926,7 +3938,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 31);
-    assert_eq!(all_requests().len(), 78);
+    assert_eq!(all_requests().len(), 79);
 }
 
 #[test]
@@ -7723,6 +7735,13 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
         any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
         any::<bool>().prop_map(|on| Request::SetAskFirst { on }),
+        (any::<bool>(), any::<bool>()).prop_map(|(edit, control)| Request::SetRemoteRights {
+            rights: CollabRights {
+                view: true,
+                edit,
+                control,
+            },
+        }),
         proptest::collection::btree_set(any::<u128>(), 0..5).prop_map(|ids| {
             Request::SetSelection {
                 cues: ids
@@ -7746,13 +7765,13 @@ fn arb_request() -> impl Strategy<Value = Request> {
         }),
         (
             "[a-z0-9.-]{1,20}(:[1-9][0-9]{0,3})?",
-            proptest::option::of(any::<[u8; 10]>()),
+            proptest::option::of(0..100_000_000_u64),
             proptest::option::of(any::<u128>()),
             proptest::option::of(any::<[u8; ShowTag::BYTES]>()),
         )
             .prop_map(|(address, code, id, tag)| Request::JoinShow {
                 address,
-                code: code.map(CollabCode::from_random),
+                code: code.and_then(CollabCode::from_random),
                 workspace: id.map(workspace_id),
                 found: tag.map(ShowTag::from_bytes),
             }),
@@ -8610,6 +8629,8 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
             r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true}}}}"#,
             key.as_str()
         ),
+        r#"{"type":"set_remote_rights","rights":{"view":false,"edit":false,"control":false}}"#
+            .to_owned(),
         format!(
             r#"{{"type":"set_guest_rights","key":"{}","rights":{{}}}}"#,
             key.as_str()
@@ -8623,7 +8644,7 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
         1,
         Request::JoinShow {
             address: "booth".into(),
-            code: CollabCode::parse("7KQ2M9XTB4"),
+            code: CollabCode::parse("40718926"),
             workspace: None,
             found: None,
         },

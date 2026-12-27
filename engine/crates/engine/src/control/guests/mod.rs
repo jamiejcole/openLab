@@ -55,6 +55,7 @@ use files::Checks;
 use link::Book;
 use seat::{Join, Shared, UndoState, seat};
 pub(crate) use seat::{Lane, ShowStop};
+pub(crate) use work::started;
 use work::{Waiting, Wake};
 
 /// Computers joined at once, over all shows.

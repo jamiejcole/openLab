@@ -340,6 +340,10 @@ pub struct RemoteShowState {
     /// while the link is not `connected`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub given: Option<crate::CollabRights>,
+    /// What the show computer gave it, where this computer has chosen fewer (`set_remote_rights`);
+    /// `rights` and `given` are then of what was chosen. Absent while the link is not `connected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed: Option<crate::CollabRights>,
     pub link: RemoteLink,
 }
 

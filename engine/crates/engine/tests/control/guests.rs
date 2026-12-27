@@ -3022,7 +3022,7 @@ impl HostLink for StandIn {
     }
     fn state(&self) -> HostState {
         HostState {
-            code: openlab_core::CollabCode::parse("ABCDE-12345"),
+            code: openlab_core::CollabCode::parse("1234-5678"),
             problem: Some("the port is taken".into()),
             ..HostState::default()
         }

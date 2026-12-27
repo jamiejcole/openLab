@@ -717,6 +717,11 @@ impl Control {
                     }
                     fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                 }
+                // The network layer takes it on a connection to another computer's show.
+                Request::SetRemoteRights { .. } => {
+                    let why = "this show is not another computer's";
+                    fail(to, id, ErrorCode::BadRequest, why);
+                }
                 // The network layer takes `join_show` and `cancel_join` if this engine joins shows.
                 request @ (Request::JoinShow { .. }
                 | Request::CancelJoin { .. }

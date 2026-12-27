@@ -1975,6 +1975,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::AnswerGuest { .. } => "answer_guest",
         Request::JoinShow { .. } => "join_show",
         Request::CancelJoin { .. } => "cancel_join",
+        Request::SetRemoteRights { .. } => "set_remote_rights",
         Request::FindShows { .. } => "find_shows",
         Request::ListHosts => "list_hosts",
         Request::ForgetHost { .. } => "forget_host",

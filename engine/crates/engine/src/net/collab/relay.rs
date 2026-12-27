@@ -13,7 +13,7 @@
 //! - Whatever a show computer sends passes the filter for guests here too
 //!   ([`openlab_core::guest_message`]), so no path but one inside its show folder is ever named.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,9 +26,9 @@ use openlab_core::protocol::{
     encode_client,
 };
 use openlab_core::{
-    CollabAddress, CollabCode, CollabHost, CollabKey, CollabRights, GuestClass, GuestRefusal,
-    GuestRights, NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, expires, guest_message, message_class,
-    stops_of_batch, workspace_shown_name,
+    CollabAddress, CollabCode, CollabHost, CollabKey, CollabRight, CollabRights, CueId, GuestClass,
+    GuestRefusal, GuestRights, NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, expires, guest_message,
+    message_class, stops_of_batch, workspace_shown_name,
 };
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -42,7 +42,7 @@ use super::peer::{Peer, Said};
 use super::wire::{
     Bye, End, FromGuest, Hello, Refusal, Stream, WireError, fit, shown_computer_name,
 };
-use crate::control::guests::{ASK_WAIT, MAX_GUESTS};
+use crate::control::guests::{ASK_WAIT, MAX_GUESTS, started};
 use crate::control::hosts::HostMail;
 use crate::control::{Inbox, Outgoing, ReplyTx, reply, reply_channel};
 use crate::lock;
@@ -513,6 +513,8 @@ impl Shared {
             way,
             copy,
             rights: up.rights,
+            chosen: None,
+            pressed: BTreeSet::new(),
             up: true,
             outbox: Outbox::default(),
             from_app,
@@ -871,6 +873,12 @@ struct Show {
     copy: Copy,
     /// What the show computer said last.
     rights: GuestRights,
+    /// The rights chosen here, where they are fewer than those given. Never more than were given
+    /// since: it follows them down, and not up again. Kept over a lost link, not over a new join.
+    chosen: Option<CollabRights>,
+    /// The cues started from here while that was allowed and not let go of since: the end of such a
+    /// press goes on to the show computer whatever is chosen meanwhile, or the cue would sound on.
+    pressed: BTreeSet<CueId>,
     /// The link is up.
     up: bool,
     outbox: Outbox,
@@ -950,7 +958,7 @@ impl Show {
                     Ok(Said::Room | Said::Asked) => {}
                     Ok(Said::Rights(rights)) => {
                         if self.rights != rights {
-                            self.rights = rights;
+                            self.given(rights);
                             self.tell();
                         }
                     }
@@ -1004,7 +1012,7 @@ impl Show {
             if self.take_over(up.snapshot).is_err() {
                 continue;
             }
-            self.rights = up.rights;
+            self.given(up.rights);
             self.up = true;
             self.tell_all();
             return Ok(up.peer);
@@ -1018,22 +1026,65 @@ impl Show {
         Ok(())
     }
 
+    /// The rights the show computer says this one has.
+    fn given(&mut self, rights: GuestRights) {
+        self.rights = rights;
+        self.chosen = self.chosen.map(|chosen| chosen.and(rights.given));
+    }
+
+    /// The rights as they are here: those given, or the fewer chosen.
+    fn own_rights(&self) -> GuestRights {
+        let within = self.chosen.unwrap_or(CollabRights::ALL);
+        GuestRights {
+            now: self.rights.now.and(within),
+            given: self.rights.given.and(within),
+        }
+    }
+
+    /// `set_remote_rights`: never more than was given.
+    fn choose(&mut self, wanted: CollabRights) {
+        if wanted != self.own_rights().given {
+            let given = self.rights.given;
+            self.chosen = (wanted != given).then(|| wanted.and(given));
+            self.tell();
+        }
+    }
+
+    /// Why `message` is not passed on although the show computer might do it: what it needs was
+    /// given up here. Everything a window asks of the show comes by here.
+    fn given_up(&mut self, message: &ClientMessage) -> Option<GuestRefusal> {
+        let class = message_class(message, self.copy.workspace());
+        let released = match message {
+            ClientMessage::Transport {
+                action: TransportAction::TriggerReleased { cue },
+                ..
+            } => self.pressed.remove(cue) && class == GuestClass::Stop,
+            _ => false,
+        };
+        let right = class.right()?;
+        if released || self.chosen.is_none_or(|chosen| chosen.allows(right)) {
+            if let ClientMessage::Transport { action, .. } = message {
+                self.pressed.extend(started(action));
+            }
+            return None;
+        }
+        Some(match right {
+            CollabRight::View => GuestRefusal::NoAccess,
+            CollabRight::Edit => GuestRefusal::NeedsEdit,
+            CollabRight::Control => GuestRefusal::NeedsControl,
+        })
+    }
+
     /// From a window; gives back who asked to leave.
     fn act_on(&mut self, message: FromApp) -> Option<Asked> {
-        let (message, asked, at) = match message {
+        let (message, asked, at, overdue) = match message {
             FromApp::Leave(asked) => return Some(asked),
             FromApp::Ask {
-                message: ClientMessage::Transport { id: _, action },
+                message,
                 asked,
-                overdue: true,
                 at,
-            } if expires(&action, self.copy.workspace()) => {
-                self.overdue(&action, &asked, at);
-                return None;
-            }
-            FromApp::Ask {
-                message, asked, at, ..
-            } => (message, asked, at),
+                overdue,
+            } => (message, asked, at, overdue),
         };
         let message = match message {
             // Esc in this show's window is for this show; those here have their own.
@@ -1041,8 +1092,27 @@ impl Show {
                 id,
                 action: TransportAction::Panic,
             },
+            ClientMessage::Request {
+                request: Request::SetRemoteRights { rights },
+                ..
+            } => {
+                self.choose(rights);
+                asked.answer(Outcome::Ok(OkBody::default()));
+                return None;
+            }
             message => message,
         };
+        if let Some(refusal) = self.given_up(&message) {
+            asked.answer(Outcome::Error(refusal.into()));
+            return None;
+        }
+        if let ClientMessage::Transport { action, .. } = &message
+            && overdue
+            && expires(action, self.copy.workspace())
+        {
+            self.overdue(action, &asked, at);
+            return None;
+        }
         if let ClientMessage::Request {
             request: Request::Snapshot,
             ..
@@ -1214,21 +1284,23 @@ impl Show {
     }
 
     fn state(&self, link: RemoteLink) -> ServerMessage {
+        let own = self.own_rights();
         let rights = match link {
-            RemoteLink::Connected => self.rights.now,
+            RemoteLink::Connected => own.now,
             _ => CollabRights {
-                view: self.rights.now.view,
+                view: own.now.view,
                 ..CollabRights::NONE
             },
         };
+        let connected = link == RemoteLink::Connected;
         ServerMessage::RemoteShow {
             state: Box::new(RemoteShowState {
                 host: self.listed.host.clone(),
                 key: self.listed.key.clone(),
                 address: self.address.clone(),
                 rights,
-                given: (link == RemoteLink::Connected && self.rights.given != rights)
-                    .then_some(self.rights.given),
+                given: (connected && own.given != rights).then_some(own.given),
+                allowed: (connected && own.given != self.rights.given).then_some(self.rights.given),
                 link,
             }),
         }
