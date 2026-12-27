@@ -25,7 +25,8 @@ import os
 ///
 /// Settings, each from the environment: OPENLAB_BENCH_ROWS (200), the number of cues; OPENLAB_BENCH_TAB, the
 /// inspector tab (its identifier) shown for Audio cues instead of Basics; OPENLAB_BENCH_PLAYING=1, four long
-/// cues near the top of the list play throughout, the engine's clock moved on as the host's goes.
+/// cues near the top of the list play throughout, the engine's clock moved on as the host's goes;
+/// OPENLAB_BENCH_SPIN=ms, the main thread works that long right before each single input in place of resting.
 ///
 /// "Frame ready" is when the main thread next goes to sleep after all four parts are drawn: handling,
 /// layout, drawing and the hand-over to the window server are all in it.
@@ -49,6 +50,7 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         ProcessInfo.processInfo.environment["OPENLAB_BENCH_\(name)"]
     }
     private let rowCount = setting("ROWS").flatMap { Int($0) } ?? 200
+    private let spin = (setting("SPIN").flatMap { Double($0) } ?? 0) / 1000
     /// Moves the engine's clock on while cues play.
     private var clock: Task<Void, Never>?
 
@@ -358,6 +360,9 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
     /// Lets the engine's late answers and echoes in before the next input.
     private func quiet() async throws {
         try await Task.sleep(nanoseconds: 80_000_000)
+        // The processor kept at work up to the input, as a held key keeps it.
+        let end = CACurrentMediaTime() + spin
+        while CACurrentMediaTime() < end {}
     }
 
     /// Performs `input` and waits until every part shows its cue (at most 5 s), then a quiet spell.
