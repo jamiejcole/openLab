@@ -328,7 +328,7 @@ impl Desk {
     ) -> Result<(Arc<CollabCode>, Answer), Refusal> {
         // Refused untested, so a guess during a lockout learns nothing, right or wrong. The limits
         // for a network and for everybody hold for whoever has guessed: others' guesses must not
-        // keep the operator's own computer out. A guesser with ever new addresses gains one
+        // keep the operator's own computer out (it may be told to wait while eight strangers' wait). A guesser with ever new addresses gains one
         // guess for each, and no more than the door lets in: some 18 000 while a code lives, of
         // its 10^8, so one code in about 5 500 at most is found by such a flood.
         let guessed = self.lockouts.has_failed(from, now);

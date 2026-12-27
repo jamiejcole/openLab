@@ -101,6 +101,8 @@ impl Guesses {
     }
 
     fn run(&self) {
+        // A flood of strangers may keep this at work all through a show.
+        crate::platform::priority::give_way();
         while let Some(Waiting { guess, answer }) = self.next() {
             if answer.is_closed() {
                 continue;
