@@ -309,6 +309,7 @@ fn link(s: &mut Screen, link: RemoteLink) {
             control: up,
         },
         given: None,
+        allowed: None,
         link,
     };
     let key = s.window().key;
@@ -412,7 +413,7 @@ fn sharing_is_off_until_its_box_is_ticked_and_nobody_is_listed() {
 }
 
 #[test]
-fn typing_the_address_and_code_opens_the_show_marked_remote_with_view_only_in_its_footer() {
+fn typing_the_address_and_code_opens_the_show_marked_remote_with_view_only_on_its_strip() {
     let pair = Pair::joined(false, false);
     let laptop = &pair.laptop;
     assert!(laptop.shows("This show runs on Booth"));
@@ -494,10 +495,10 @@ fn a_wrong_code_is_refused_in_the_window_five_make_it_wait_and_the_host_in_show_
         .until("Show Mode", |s| s.store().document.show_mode);
     pair.booth.commands.clear();
     for _ in 0..5 {
-        pair.connect(&address, "00000-00000");
+        pair.connect(&address, "0000-0000");
         assert!(pair.laptop.shows(&refused(ErrorCode::WrongCode)));
     }
-    pair.connect(&address, "00000-00000");
+    pair.connect(&address, "0000-0000");
     assert!(pair.laptop.shows(&refused(ErrorCode::JoinLocked)));
     assert!(pair.laptop.h.state().windows().is_empty());
     // What cannot be an address or a code is said without asking anyone.
@@ -790,7 +791,7 @@ fn a_computer_that_does_not_answer_is_named_with_what_to_check() {
     held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = held.local_addr().unwrap().to_string();
     laptop.type_in(words::ADDRESS, &address);
-    laptop.type_in(words::CODE, "00000-00000");
+    laptop.type_in(words::CODE, "0000-0000");
     laptop.click_button(words::CONNECT);
     laptop.until("the answer", |s| !s.h.state().connect.busy);
     assert!(laptop.shows(&format!("No answer from {address}.")));
@@ -822,7 +823,7 @@ fn a_port_in_use_is_named_and_the_address_keeps_its_place_with_no_code_left_belo
         s.frame();
         s.frame();
     };
-    let code = serde_json::json!({ "code": { "code": "7KQ2MXW9PD", "expires_in": 500 } });
+    let code = serde_json::json!({ "code": { "code": "40718926", "expires_in": 500 } });
     say(&mut booth, code);
     assert!(booth.shows(words::PAGE_CODE));
     let address = "192.168.1.20:53100";
@@ -2108,7 +2109,7 @@ fn a_lost_connection_greys_the_remote_window_says_so_and_nothing_pressed_meanwhi
         l.doc().store.remote.as_ref().unwrap().link == RemoteLink::Retrying
     });
     assert!(pair.laptop.shows("No connection to Booth"));
-    assert!(pair.laptop.shows("Not connected"));
+    assert!(rights_at(&pair.laptop).is_none());
     assert!(pair.laptop.go_button().accesskit_node().is_disabled());
     assert!(pair.laptop.doc().edit_locked() && pair.laptop.doc().notes_locked());
     let waiting = pair.laptop.h.state().client.waiting();
@@ -3612,102 +3613,196 @@ fn dots_3_many_people_in_a_narrow_window_with_the_list_scrolled() {
     assert!(dots(&booth, &title).is_empty());
 }
 
-/// Control given, the command ticked in the remote window → nothing moves by that alone; a cue
-/// chosen there is standing by on the show computer, and a GO there takes the selection along.
+/// A click on a cue of the list in the remote window does what it does on the show computer: the
+/// cue stands by there, a GO there takes the selection along, and with the show's setting off it only
+/// selects. The View menu's command goes the other way for this window.
 #[test]
-fn lock_1_the_playhead_follows_the_remote_selection_once_told_to() {
+fn lock_1_a_click_moves_the_playhead_as_on_the_show_computer() {
     let mut pair = Pair::joined(false, true);
-    select(&mut pair.laptop, cue_id(2));
-    let stands = head(&pair.booth);
-    assert_eq!(stands, Some(cue_id(1)));
-    pair.laptop.menu(menu::VIEW, words::FOLLOW);
-    pair.laptop.settle();
-    pair.booth.settle();
-    assert_eq!(head(&pair.booth), stands, "the tick alone moves nothing");
-    assert!(
-        pair.laptop
-            .shows("View and control, playhead follows your selection")
-    );
-    let row = pair.laptop.row(ONE).center();
-    pair.laptop.click_at(row, NONE);
-    let row = pair.laptop.row(TWO).center();
-    pair.laptop.click_at(row, NONE);
+    let click = |s: &mut Screen, row| {
+        let row = s.row(row).center();
+        s.click_at(row, NONE);
+    };
+    click(&mut pair.laptop, TWO);
     pair.until("it stands by on both", |b, l| {
         head(b) == Some(cue_id(2)) && head(l) == Some(cue_id(2))
     });
-    let row = pair.laptop.row(ONE).center();
-    pair.laptop.click_at(row, NONE);
+    click(&mut pair.laptop, ONE);
     pair.until("back", |b, _| head(b) == Some(cue_id(1)));
     pair.booth.h.run_steps(30);
     pair.booth.key(NONE, Key::Space);
     pair.until("the selection goes along", |b, l| {
         b.state_of(1) == WireCueState::Running && l.selected() == [TWO]
     });
-    // Off again it is as before.
-    pair.laptop.menu(menu::VIEW, words::FOLLOW);
-    let row = pair.laptop.row(ONE).center();
-    pair.laptop.click_at(row, NONE);
-    pair.laptop.settle();
+    // Off in the show, off here.
+    let lock = |pair: &mut Pair, value: bool| {
+        let setting = openlab_core::WorkspaceSetting::LockPlayhead { value };
+        pair.booth.edit(Command::SetWorkspaceSetting { setting });
+        pair.until("the setting", |_, l| {
+            l.store().workspace().settings.lock_playhead == value
+        });
+    };
+    lock(&mut pair, false);
+    for s in [&mut pair.laptop, &mut pair.booth] {
+        click(s, ONE);
+        s.settle();
+    }
     pair.booth.settle();
     assert_eq!(head(&pair.booth), Some(cue_id(2)));
+    // Told to follow all the same, and told not to where the show does.
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert_eq!(head(&pair.booth), Some(cue_id(2)), "the tick moves nothing");
+    click(&mut pair.laptop, TWO);
+    click(&mut pair.laptop, ONE);
+    pair.until("it follows", |b, _| head(b) == Some(cue_id(1)));
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    lock(&mut pair, true);
+    click(&mut pair.laptop, TWO);
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert_eq!(head(&pair.booth), Some(cue_id(1)));
 }
 
-/// Only who may run cues; Show Mode rests it and Control taken or the network lost ends it, and
-/// none of them coming back moves the playhead.
+/// Without the right to run cues, in Show Mode and with the link down a click selects and nothing
+/// else: the playhead is drawn where it stands. None of them passing moves it, and a window told not
+/// to follow stays so.
 #[test]
-fn lock_2_it_needs_control_rests_in_show_mode_and_ends_with_the_right_or_the_link() {
-    let mut pair = Pair::joined(false, false);
+fn lock_2_a_click_without_control_only_selects_and_the_playhead_stays_drawn_where_it_is() {
+    let mut pair = Pair::joined(true, false);
     assert!(!follow_item(&mut pair.laptop), "not without Control");
     let rights = |control| CollabRights {
         view: true,
-        edit: false,
+        edit: true,
         control,
     };
-    let given = |pair: &mut Pair, control: bool| {
-        give(pair, rights(control));
-        pair.until("the rights", |_, l| {
-            l.doc().control_refusal().is_none() == control
-        });
+    let stays = |pair: &mut Pair, when: &str| {
+        let row = pair.laptop.row(TWO).center();
+        pair.laptop.click_at(row, NONE);
+        pair.laptop.settle();
+        pair.booth.settle();
+        assert_eq!(pair.laptop.selected(), [TWO], "{when}");
+        assert_eq!(head(&pair.laptop), Some(cue_id(1)), "{when}");
+        assert_eq!(head(&pair.booth), Some(cue_id(1)), "{when}");
     };
-    given(&mut pair, true);
-    pair.laptop.menu(menu::VIEW, words::FOLLOW);
-    assert!(pair.laptop.doc().locks_playhead());
+    stays(&mut pair, "View and Edit");
+    give(&mut pair, rights(true));
+    pair.until("Control", |_, l| l.doc().control_refusal().is_none());
+    pair.booth.settle();
+    assert_eq!(head(&pair.booth), Some(cue_id(1)), "and nothing jumps");
     set_show_mode(&mut pair, true);
-    assert!(!pair.laptop.doc().locks_playhead());
-    let row = pair.laptop.row(TWO).center();
-    pair.laptop.click_at(row, NONE);
+    stays(&mut pair, "Show Mode");
     set_show_mode(&mut pair, false);
     pair.until("it goes on", |_, l| l.doc().locks_playhead());
     pair.booth.settle();
-    assert_eq!(head(&pair.booth), Some(cue_id(1)), "and nothing jumps");
-    given(&mut pair, false);
-    given(&mut pair, true);
-    assert!(!pair.laptop.doc().locks_playhead(), "it is chosen anew");
-    // Taken away and given back in Show Mode, where the rights in force do not change.
+    assert_eq!(head(&pair.booth), Some(cue_id(1)));
     pair.laptop.menu(menu::VIEW, words::FOLLOW);
-    set_show_mode(&mut pair, true);
-    for control in [false, true] {
-        give(&mut pair, rights(control));
-        pair.until("what is given", |_, l| {
-            let state = l.doc().store.remote.as_ref().unwrap();
-            state.given.unwrap_or(state.rights).control == control
-        });
-    }
-    set_show_mode(&mut pair, false);
-    pair.until("Control", |_, l| l.doc().control_refusal().is_none());
-    assert!(!pair.laptop.doc().locks_playhead(), "also in Show Mode");
-    pair.laptop.menu(menu::VIEW, words::FOLLOW);
-    assert!(pair.laptop.doc().locks_playhead());
     link(&mut pair.laptop, RemoteLink::Retrying);
     link(&mut pair.laptop, RemoteLink::Connected);
-    assert!(!pair.laptop.doc().locks_playhead());
-    pair.laptop.settle();
-    pair.booth.settle();
+    stays(&mut pair, "told not to follow");
+}
+
+fn drawn_all(s: &Screen, words: &str) -> Vec<egui::Rect> {
+    let all = s.drawn().into_iter().filter(|(text, _)| text == words);
+    all.map(|(_, at)| at).collect()
+}
+
+/// What stands at the right of the strip, and where.
+fn rights_at(s: &Screen) -> Option<(String, egui::Rect)> {
+    let strip = drawn(s, "This show runs on Booth")?.0;
+    s.drawn().into_iter().find(|(text, at)| {
+        text.contains("iew")
+            && (at.center().y - strip.center().y).abs() < 3.0
+            && at.left() > strip.right()
+    })
+}
+
+/// Chooses `rights` at the right of Laptop's strip.
+fn choose_rights(pair: &mut Pair, rights: &str) {
+    let (_, at) = rights_at(&pair.laptop).expect("the rights");
+    pair.laptop.click_at(at.center(), NONE);
+    pair.laptop.frame();
+    let mut items = drawn_all(&pair.laptop, rights).into_iter();
+    let item = items.find(|r| r.top() > at.bottom()).expect("the choice");
+    pair.laptop.click_at(item.center(), NONE);
+    let wanted = rights.to_owned();
+    pair.until("the strip says so", |_, l| {
+        rights_at(l).is_some_and(|(text, _)| text == wanted)
+    });
+}
+
+/// The joined window says at the right of its strip, and no longer in its footer, what may be done.
+/// Fewer rights chosen there hold for keys, menus, buttons and typing, as if no more had been given, and
+/// the strip says why; the given ones can be had again. The show computer's page is as it was.
+#[test]
+fn rights_1_fewer_are_chosen_on_the_strip_and_hold_for_every_way_to_act() {
+    let mut pair = Pair::joined(true, true);
+    let all = "View, edit and control";
+    let (said, at) = rights_at(&pair.laptop).expect("the rights");
+    assert_eq!(said, all);
+    assert_eq!(drawn_all(&pair.laptop, all).len(), 1, "nowhere else");
+    let width = pair.laptop.h.ctx.content_rect().width();
+    assert!(at.right() > width - 40.0, "{at:?} of {width}");
+
+    choose_rights(&mut pair, "View and edit");
+    let laptop = &mut pair.laptop;
+    assert_eq!(
+        laptop.doc().control_refusal(),
+        Some(ErrorCode::NeedsControl)
+    );
+    for key in [Key::Space, Key::Escape] {
+        laptop.key(NONE, key);
+        assert_eq!(laptop.strip(), words::given_up(ErrorCode::NeedsControl));
+    }
+    let row = laptop.row(TWO).center();
+    laptop.click_at(row, NONE);
+    laptop.rename(ONE, "Renamed");
+    pair.until("the edit is there", |b, _| b.name_of(1) == "Renamed");
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
     assert_eq!(head(&pair.booth), Some(cue_id(1)));
-    // Whoever moved it leaves: the playhead stays, and so does the show.
-    pair.laptop.key_unanswered(CTRL, Key::W);
-    pair.until("it left", |_, l| l.h.state().windows().is_empty());
-    assert_eq!(head(&pair.booth), Some(cue_id(1)));
+    assert_eq!(told(&pair.booth), [true; 3]);
+
+    choose_rights(&mut pair, "View only");
+    let laptop = &mut pair.laptop;
+    assert!(laptop.doc().edit_locked());
+    laptop.key(NONE, Key::Delete);
+    assert_eq!(laptop.strip(), words::given_up(ErrorCode::NeedsEdit));
+    laptop.settle();
+    assert_eq!(laptop.store().index().len(), 2);
+
+    choose_rights(&mut pair, all);
+    assert!(pair.laptop.doc().control_refusal().is_none() && !pair.laptop.doc().edit_locked());
+    pair.laptop.key(NONE, Key::Space);
+    pair.until("GO", |b, _| b.state_of(1) == WireCueState::Running);
+}
+
+/// The show computer takes rights away → the choice goes down with them; it gives them back → the
+/// choice stays and the menu offers them. Never more than is given is offered.
+#[test]
+fn rights_2_the_choice_follows_the_given_rights_down_and_not_up() {
+    let mut pair = Pair::joined(true, true);
+    choose_rights(&mut pair, "View and edit");
+    let view = CollabRights {
+        view: true,
+        edit: false,
+        control: false,
+    };
+    let says = |l: &Screen, words: &str| rights_at(l).is_some_and(|(text, _)| text == words);
+    give(&mut pair, view);
+    pair.until("View alone", |_, l| says(l, "View only"));
+    let (_, at) = rights_at(&pair.laptop).unwrap();
+    pair.laptop.click_at(at.center(), NONE);
+    pair.laptop.frame();
+    assert!(drawn_all(&pair.laptop, "View and edit").is_empty());
+    assert!(drawn_all(&pair.laptop, "View, edit and control").is_empty());
+    pair.laptop.click_at(at.center(), NONE);
+    give(&mut pair, CollabRights::ALL);
+    pair.until("they are given", |_, l| {
+        l.doc().rights_given() == Some(CollabRights::ALL)
+    });
+    assert!(says(&pair.laptop, "View only"));
+    choose_rights(&mut pair, "View, edit and control");
 }
 
 /// The playhead goes elsewhere under the operator's hand → GO starts the cue they saw standing
@@ -3726,7 +3821,6 @@ fn lock_3_go_starts_the_cue_the_operator_saw_standing_by() {
         pair.until("the move", |b, _| head(b) == Some(cue));
     };
     let list = pair.booth.window().list;
-    pair.laptop.menu(menu::VIEW, words::FOLLOW);
     go_to(&mut pair, cue_id(2));
     pair.booth.h.run_steps(30);
     go_to(&mut pair, first);
@@ -3757,7 +3851,6 @@ impl Pair {
         let mut pair = self.join(false, true);
         pair.booth.add_waits(&[30.0; 3]);
         pair.until("five cues", |_, l| l.store().index().len() == 5);
-        pair.laptop.menu(menu::VIEW, words::FOLLOW);
         pair
     }
 

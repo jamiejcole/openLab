@@ -5,7 +5,7 @@
 //! the operator is told at once and nothing asked for while the link is down can happen later.
 
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, RemoteLink, RemoteShowState, Request, RequestId, TransportAction,
+    ClientMessage, ErrorCode, RemoteLink, Request, RequestId, TransportAction,
 };
 use openlab_core::{CollabRight, CollabRights, message_class};
 
@@ -99,8 +99,37 @@ impl Doc {
         })
     }
 
+    /// What the show computer gave this one, which Show Mode does not take away; `None` while that
+    /// is not known.
+    pub fn rights_given(&self) -> Option<CollabRights> {
+        let remote = self.store.remote.as_ref().filter(|_| !self.link_down())?;
+        Some(remote.allowed.or(remote.given).unwrap_or(remote.rights))
+    }
+
+    /// Of those, what was chosen here for now.
+    pub fn rights_chosen(&self) -> Option<CollabRights> {
+        let remote = self.store.remote.as_ref().filter(|_| !self.link_down())?;
+        Some(remote.given.unwrap_or(remote.rights))
+    }
+
+    /// Whether what is refused with `code` is allowed there, and was given up in this window.
+    pub(crate) fn gave_up(&self, code: ErrorCode) -> bool {
+        let right = match code {
+            ErrorCode::NeedsEdit => CollabRight::Edit,
+            ErrorCode::NeedsControl => CollabRight::Control,
+            _ => return false,
+        };
+        self.rights_given().is_some_and(|given| given.allows(right))
+    }
+
     /// Why the show computer would refuse `message`, by the rule it judges it by.
     pub(crate) fn refusal_of(&self, message: &ClientMessage) -> Option<ErrorCode> {
+        // For this computer's own engine, which keeps to it from then on.
+        if let ClientMessage::Request { request, .. } = message
+            && matches!(request, Request::SetRemoteRights { .. })
+        {
+            return None;
+        }
         if self.link_down() {
             return Some(ErrorCode::HostUnreachable);
         }
@@ -139,24 +168,17 @@ impl Doc {
                     .is_some()
     }
 
-    /// Whether the playhead and the selection move together in this window: by the show's setting
-    /// on the show computer, by this window's own choice elsewhere, while it may run cues.
+    /// Whether the playhead and the selection move together in this window: by the show's setting,
+    /// so a click does here what it does on the show computer. In another computer's show only
+    /// while cues may be run from here, and unless this window was told otherwise.
     pub fn locks_playhead(&self) -> bool {
-        if self.is_remote() {
-            self.follows_here && self.control_refusal().is_none()
-        } else {
-            self.store.workspace().settings.lock_playhead
-        }
+        self.follows_selection() && self.control_refusal().is_none()
     }
 
-    /// Following ends with the right to run cues or the link, and has to be chosen again: nothing
-    /// that comes back by itself moves a show's playhead. In Show Mode it rests.
-    pub(crate) fn end_following(&mut self) {
-        // By what was given: Show Mode and the rights in force are told one after the other.
-        let given = |state: &RemoteShowState| state.given.unwrap_or(state.rights).control;
-        if self.link_down() || !self.store.remote.as_ref().is_some_and(given) {
-            self.follows_here = false;
-        }
+    /// The same while cues may be run.
+    pub fn follows_selection(&self) -> bool {
+        let of_the_show = self.store.workspace().settings.lock_playhead;
+        self.follows_here.unwrap_or(of_the_show)
     }
 
     /// Somebody at another computer is on this show, so who has what selected matters.

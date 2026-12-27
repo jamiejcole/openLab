@@ -213,9 +213,10 @@ pub struct Doc {
     /// That is over: the refusal goes once it could be read.
     pub(crate) refusal_over: bool,
     pub refused_count: u64,
-    /// Another computer's show: the playhead follows what is selected here, and it the playhead,
-    /// while Control allows it. Of this window alone, never kept.
-    pub follows_here: bool,
+    /// Another computer's show: whether the playhead follows what is selected here, and it the
+    /// playhead, while Control allows it. `None`: as the show's setting has it, on the show
+    /// computer too. Of this window alone, never kept.
+    pub follows_here: Option<bool>,
     /// This app asked for it to be closed: its end is no news.
     closing: bool,
 }
@@ -253,7 +254,7 @@ impl Doc {
             refused_for: None,
             refusal_over: false,
             refused_count: 0,
-            follows_here: false,
+            follows_here: None,
             closing: false,
         }
     }
@@ -268,7 +269,6 @@ impl Doc {
         let applied = self.store.apply(message);
         if before.is_some_and(|b| b != self.standing()) {
             self.note_untrue_refusal();
-            self.end_following();
         }
         applied
     }
@@ -276,7 +276,9 @@ impl Doc {
     /// Says why something asked of another computer's show was not done.
     /// `code`: what it rests on; `None`: it stays its time.
     pub fn refuse(&mut self, text: impl Into<String>, code: Option<ErrorCode>) {
-        let text = text.into();
+        // What the show computer allows is not to be asked for there.
+        let own = code.filter(|c| self.gave_up(*c));
+        let text = own.map_or_else(|| text.into(), |c| strings::collab::given_up(c).to_owned());
         applog::log(&text);
         self.refused = Some(text);
         self.refused_for = code;
@@ -1389,7 +1391,7 @@ impl Client {
                     refused_for: None,
                     refusal_over: false,
                     refused_count: 0,
-                    follows_here: false,
+                    follows_here: None,
                     closing: false,
                 });
             }

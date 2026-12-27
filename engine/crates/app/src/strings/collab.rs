@@ -4,7 +4,7 @@
 //! Collaboration page, and a window on another computer's show.
 
 use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState};
-use openlab_core::{CollabCode, FindState, FoundShow};
+use openlab_core::{CollabCode, CollabRights, FindState, FoundShow};
 
 use crate::client::Failure;
 
@@ -87,7 +87,7 @@ pub fn join_refused(body: &ErrorBody, address: &str) -> Option<String> {
             ));
         }
         ErrorCode::BadRequest => {
-            "That address or code cannot be right. An address reads like 192.168.1.20, a code has 10 letters and digits."
+            "That address or code cannot be right. An address reads like 192.168.1.20, a code has 8 digits. If the show computer shows one with letters, its openLab is older and has to be updated."
         }
         ErrorCode::Unsupported => {
             "This openLab cannot join other computers now. Close openLab and open it again."
@@ -114,11 +114,9 @@ pub const NEVER_SAVED: &str =
     "Not saved: this show has no file yet. Save it on the show computer first.";
 pub const PASTE_FILES: &str =
     "These cues have files on another computer, so they cannot be pasted into this show.";
-const LINK_DOWN: &str = "Not connected";
 
-/// In the View menu of such a window, and after the rights in its footer while it is on.
+/// In the View menu of such a window.
 pub const FOLLOW: &str = "Playhead Follows My Selection";
-pub const FOLLOWING: &str = ", playhead follows your selection";
 
 /// Who else has a cue selected, over its dots.
 pub fn selected_by(names: &[&str]) -> String {
@@ -148,19 +146,38 @@ pub fn strip_tip(state: &str, address: &str) -> String {
     )
 }
 
-/// The rights in force, for the footer.
-pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str {
-    let Some(state) = state.filter(|s| s.link == RemoteLink::Connected) else {
-        return LINK_DOWN;
-    };
-    match (show_mode, state.rights.edit, state.rights.control) {
-        (true, ..) => "Show Mode: view only",
-        (_, false, false) => "View only",
-        (_, true, false) => "View and edit",
-        (_, false, true) => "View and control",
-        (_, true, true) => "View, edit and control",
+/// At the right of the strip while the show computer is in Show Mode.
+pub const RIGHTS_SHOW_MODE: &str = "Show Mode: view only";
+
+/// What may be done from here, at the right of the strip and in its menu.
+pub fn rights(rights: CollabRights) -> &'static str {
+    match (rights.edit, rights.control) {
+        (false, false) => "View only",
+        (true, false) => "View and edit",
+        (false, true) => "View and control",
+        (true, true) => "View, edit and control",
     }
 }
+
+/// Over them: `now` as the strip has it.
+pub fn rights_tip(now: &str) -> String {
+    format!(
+        "{now}\nWhat can be done from this computer. Click to allow less, or again what the show computer allows."
+    )
+}
+
+/// Why something is not done that the show computer allows and this window was told to leave.
+pub fn given_up(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::NeedsEdit => {
+            "Not changed: this window was set to fewer rights. Allow editing again at the right of this line."
+        }
+        _ => {
+            "Not done: this window was set to fewer rights. Allow control again at the right of this line."
+        }
+    }
+}
+pub const SETTINGS_GIVEN_UP: &str = "This window was set to only view the show. Allow editing again at the top right of the show\u{2019}s window.";
 
 /// Under the settings of a show on another computer: what of the page is that computer's.
 pub const SETTINGS_PAGE_THEIRS: &str =
@@ -451,10 +468,10 @@ pub fn problem(why: &str) -> String {
     )
 }
 
-/// `ABCDE-FGHJK`: a code is read and typed more easily in two halves.
+/// `1234-5678`: a code is read and typed more easily in two halves.
 pub fn code(code: &CollabCode) -> String {
     let code = code.as_str();
-    match code.split_at_checked(5) {
+    match code.split_at_checked(4) {
         Some((a, b)) => format!("{a}-{b}"),
         None => code.to_owned(),
     }
@@ -462,11 +479,7 @@ pub fn code(code: &CollabCode) -> String {
 
 /// How long the code shown is still good for: `9:05`.
 pub fn code_time(seconds: u64) -> String {
-    format!(
-        "for one computer, replaced in {}:{:02}",
-        seconds / 60,
-        seconds % 60
-    )
+    format!("Refreshes in {}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// A tick of a computer's row, or its Forget button, as a screen reader names it.

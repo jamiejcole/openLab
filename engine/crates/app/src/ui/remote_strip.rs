@@ -2,14 +2,19 @@
 
 //! The strip across the top of a window on another computer's show (NET-06): whose show it is, so
 //! it is never taken for one of this computer's, or that the link to it is down. Why something
-//! asked for here was not done is said at its right end for a while.
+//! asked for here was not done is said for a while, and at its right end stands what may be done
+//! from here, with a menu to allow less of it.
 
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, FontId, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Rect, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
+use openlab_core::protocol::Request;
+use openlab_core::{CollabRights, NEW_GUEST_RIGHTS};
 
+use super::controls;
+use super::icons::{self, Icon};
 use super::theme::semibold;
-use super::window::View;
+use super::window::{Do, View};
 use crate::strings::collab as words;
 
 pub const HEIGHT: f32 = 24.0;
@@ -18,6 +23,8 @@ pub const REFUSAL_FOR: f64 = 12.0;
 /// How long one stays up at least, though what it rests on is over.
 pub const REFUSAL_LEAST: f64 = 3.0;
 const SIDE: f32 = 12.0;
+const ICON: f32 = 13.0;
+const ARROW: f32 = 7.0;
 const GAP: f32 = 16.0;
 const FONT: f32 = 12.0;
 /// Less room than this says nothing: beside a lost link's message a refusal is then left out.
@@ -32,7 +39,7 @@ const STALE: f32 = 0.5;
 const FACE: Color32 = Color32::from_rgb(51, 92, 120);
 const DOWN: Color32 = Color32::from_rgb(255, 214, 0);
 
-pub fn show(ui: &mut Ui, view: &View<'_>) {
+pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let doc = view.doc;
     let host = doc.store.host.as_deref().unwrap_or_default();
     let remote = doc.store.remote.as_ref();
@@ -45,6 +52,7 @@ pub fn show(ui: &mut Ui, view: &View<'_>) {
     let whole = ui.max_rect();
     ui.painter().rect_filled(whole, 0, face);
     let row = whole.shrink2(vec2(SIDE, 0.0));
+    let row = row.with_max_x(row.right() - rights(ui, view, row, ink));
     let state = words::strip(host, remote);
     let tip = remote.map_or_else(|| state.clone(), |r| words::strip_tip(&state, &r.address));
     let wide = |text: &str, font: FontId| {
@@ -89,6 +97,70 @@ pub fn show(ui: &mut Ui, view: &View<'_>) {
             .request_repaint_after(Duration::from_secs_f64(left));
     }
     ui.allocate_rect(whole, Sense::hover());
+}
+
+/// What may be done from here, at the right of `row`: a click lets less be done, or again what the
+/// show computer allows. Gives back the room it takes: none while that is not known.
+fn rights(ui: &mut Ui, view: &mut View<'_>, row: Rect, ink: Color32) -> f32 {
+    let doc = view.doc;
+    let (Some(given), Some(chosen)) = (doc.rights_given(), doc.rights_chosen()) else {
+        return 0.0;
+    };
+    let text = if doc.show_mode_there() {
+        words::RIGHTS_SHOW_MODE
+    } else {
+        words::rights(chosen)
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), semibold(FONT), ink);
+    let size = galley.size();
+    let wide = (ICON + 5.0 + size.x + 6.0 + ARROW).ceil();
+    let rect = Rect::from_min_max(pos2(row.right() - wide, row.top()), row.max);
+    let id = ui.scope_id().with("strip rights");
+    let response = ui.interact(rect.expand2(vec2(6.0, 0.0)), id, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    if response.hovered() {
+        let face = Color32::from_white_alpha(28);
+        ui.painter()
+            .rect_filled(response.rect.shrink2(vec2(0.0, 2.0)), 4.0, face);
+    }
+    let middle = rect.center().y;
+    let icon = Rect::from_center_size(pos2(rect.left() + ICON / 2.0, middle), Vec2::splat(ICON));
+    icons::draw(ui.painter(), icon, Icon::Remote, ink);
+    let at = pos2(icon.right() + 5.0, (middle - size.y / 2.0).round());
+    ui.painter().galley(at, galley, ink);
+    let (x, y) = (rect.right() - ARROW, middle - ARROW / 4.0);
+    let arrow = vec![
+        pos2(x, y),
+        pos2(x + ARROW / 2.0, y + ARROW / 2.0),
+        pos2(x + ARROW, y),
+    ];
+    ui.painter()
+        .add(egui::Shape::line(arrow, egui::Stroke::new(1.5, ink)));
+    egui::Popup::menu(&response).show(|ui| {
+        controls::menu_rows(ui);
+        for choice in choices(given) {
+            let on = choice == chosen;
+            if controls::menu_choice(ui, on, words::rights(choice)).clicked() && !on {
+                view.out
+                    .push(Do::Tell(Request::SetRemoteRights { rights: choice }));
+            }
+        }
+    });
+    response.on_hover_text(words::rights_tip(text));
+    wide + GAP
+}
+
+/// What can be chosen of the rights `given`, the least first.
+fn choices(given: CollabRights) -> Vec<CollabRights> {
+    let edits = CollabRights {
+        edit: true,
+        ..NEW_GUEST_RIGHTS
+    };
+    let mut choices = vec![NEW_GUEST_RIGHTS, edits.and(given), given];
+    choices.dedup();
+    choices
 }
 
 /// Draws a part of the window that shows cues: while the link is down dimmed, with no colour of a

@@ -969,7 +969,11 @@ fn elsewhere_note(view: &View<'_>) -> Option<&'static str> {
         return Some(collab::SETTINGS_PAGE_THEIRS);
     }
     if let Some(code) = view.doc.edit_refusal() {
-        return Some(collab::settings_locked(code));
+        return Some(if view.doc.gave_up(code) {
+            collab::SETTINGS_GIVEN_UP
+        } else {
+            collab::settings_locked(code)
+        });
     }
     match page {
         Page::General => Some(collab::SETTINGS_DISK_THEIRS),

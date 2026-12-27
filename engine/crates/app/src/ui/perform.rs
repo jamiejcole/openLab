@@ -1687,7 +1687,7 @@ impl App {
                 };
                 match doc.control_refusal() {
                     // Nothing moves until a cue is chosen, or the playhead goes on.
-                    None => doc.follows_here = !doc.follows_here,
+                    None => doc.follows_here = Some(!doc.follows_selection()),
                     Some(code) => {
                         let text = strings::collab::refused_for(code);
                         doc.refuse(text, Some(code));
