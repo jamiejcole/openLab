@@ -35,7 +35,7 @@ pub fn finding(state: FindState) -> &'static str {
     match state {
         FindState::Looking => "Looking for shows\u{2026}",
         FindState::NothingFound => {
-            "No shows found. On the show computer, check that other computers may join and that it is on the same network as this one. Windows\u{2019} firewall must let openLab use the network, on both. A show that is not listed can still be joined by its address."
+            "No shows found. Check that the show computer lets others join and is on the same network. Windows\u{2019} firewall must let openLab through on both. You can also type the address."
         }
         FindState::NoNetwork => "This computer is not on a network.",
         FindState::Unavailable => "This computer cannot look for shows now. Type the address.",
@@ -169,8 +169,8 @@ pub fn rights_tip(now: &str) -> String {
 /// Why something is not done that the show computer allows and this window was told to leave.
 pub fn given_up(code: ErrorCode) -> &'static str {
     match code {
-        ErrorCode::NeedsEdit => "Not changed: editing is given up here. Take it back at the right.",
-        _ => "Not done: control is given up here. Take it back at the right.",
+        ErrorCode::NeedsEdit => "Editing is turned off here. Turn it on at the right.",
+        _ => "Control is turned off here. Turn it on at the right.",
     }
 }
 pub const SETTINGS_GIVEN_UP: &str = "This window was set to only view the show. Allow editing again at the top right of the show\u{2019}s window.";

@@ -2499,7 +2499,7 @@
 "connect.found.known" = "Previously joined";
 "connect.found.otherVersion" = "Another openLab version";
 "connect.found.looking" = "Looking for shows…";
-"connect.found.nothing" = "No shows found. On the show computer, check that other computers may join and that it is on the same network as this one. From macOS 15 on, openLab must be ticked on this Mac in System Settings, Privacy & Security, Local Network. A show that is not listed can still be joined by its address.";
+"connect.found.nothing" = "No shows found. Check that the show computer lets others join and is on the same network. From macOS 15 on, allow openLab in Privacy & Security, Local Network. You can also type the address.";
 "connect.found.noNetwork" = "This computer is not on a network.";
 "connect.found.unavailable" = "This computer cannot look for shows now. Type the address.";
 "connect.address" = "IP Address:";
@@ -2543,8 +2543,8 @@
 "collab.refused.no_access" = "Not done: this computer needs View. Have it ticked on the show computer.";
 "collab.refused.needs_edit" = "Not changed: this computer needs Edit. Have it ticked on the show computer.";
 "collab.refused.needs_control" = "Not done: this computer needs Control. Have it ticked on the show computer.";
-"collab.gaveUp.edit" = "Not changed: editing is given up here. Take it back at the right.";
-"collab.gaveUp.control" = "Not done: control is given up here. Take it back at the right.";
+"collab.gaveUp.edit" = "Editing is turned off here. Turn it on at the right.";
+"collab.gaveUp.control" = "Control is turned off here. Turn it on at the right.";
 "collab.refused.show_mode_view_only" = "Not done: the show computer is in Show Mode, and other computers only watch.";
 "collab.refused.too_late" = "Not started: it reached the show computer too late.";
 "collab.refused.file_outside_show" = "Not changed: a file has to be in the show’s own folder on the show computer.";
