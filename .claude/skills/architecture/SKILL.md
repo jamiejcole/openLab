@@ -40,10 +40,10 @@ engine process
 - Other dirs: `fuzz/` (fuzz targets), `engine/fixtures/` (golden JSON), `mac/` (app, XcodeGen), `mac/TestShows/`.
 - `crates/video` (`openlab-video`): the stage host binary `openlab-stage`, the only one that draws the show's pictures or links a video decoder. The engine does not depend on it; core holds the link's message types (`stage_link`) and the stage model.
 - `crates/app` (`openlab-app`): the Windows app, a thin client over the same WebSocket as the macOS app. It depends on core and adapters only; nothing depends on it. Skill `windows-app`.
-- Keep the crate count at six (the fourth, `crates/video`, and the stage host process: user decision 2026-11-13; the fifth is the Windows app; the sixth is `crates/adapters`, as the engine and the app both read the adapter list and core allows no `unsafe`). Add a module before a crate.
+- Keep the crate count at six (the fourth is `crates/video`, the stage host process; the fifth is the Windows app; the sixth is `crates/adapters`, as the engine and the app both read the adapter list and core allows no `unsafe`). Add a module before a crate.
 - OS-specific code lives in a `platform` module per crate behind `cfg` (paths, sleep prevention, relaunch, RT priority).
 - Show-file paths are relative with forward slashes or absolute; compare them case-insensitively on Windows (NFR-31/32). The protocol is UI-agnostic, so the Windows app does not touch the engine.
-- **The engine stays windowless** (user decision 2026-11-13, replacing "the engine will own output windows"): output windows live in the stage host, a child process the engine spawns and supervises, so the stages come down while no app is connected (and return when it reconnects; the app's own black after an engine crash stays until Esc) and a stage host crash or hang never stops sound. Skill `video`.
+- **The engine stays windowless**: output windows live in the stage host, a child process the engine spawns and supervises, so the stages come down while no app is connected (and return when it reconnects; the app's own black after an engine crash stays until Esc) and a stage host crash or hang never stops sound. Skill `video`.
 - **Pictures never travel to the app.** A stage's monitor window (a live copy of the stage for the operator) is a window of the stage host's own, drawn with the stage's frames; the app only asks the engine to open or close it (`set_stage_monitor`). No frames cross a process boundary. Skill `video`, "Monitor windows".
 
 ## Threads (who owns what)
@@ -93,7 +93,7 @@ audio thread: voice reads ring -> trims/loops/slices -> cue fades -> channel lev
 ```
 - The mixer sees voices and patch matrices, never docs. `VoiceId`s come from one engine-wide counter with an owner map to `DocId`; events for an unowned voice (a closed doc's) are ignored.
 - Cues near the playhead are kept primed. A cold cue starts when its buffer fills and shows a warning, never a failure.
-- Offline render driver: the same mixer callback in a loop into memory. Gate: 64 streaming stereo voices with fades render at 10x real time or better on one core of the CI runner (2x headroom over the 32-voice NFR-23 target on a 2014 Mac mini).
+- Offline render driver: the same mixer callback in a loop into memory. Gate: 64 streaming stereo voices with fades render at 10x real time or better on one core of the CI runner (2x headroom over the 32-voice NFR-23 target on a dual-core Intel Mac).
 
 ## Model and commands
 - Targets reference cue `id` (stable Uuid), never the editable number.

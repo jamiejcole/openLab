@@ -251,7 +251,7 @@ final class CopyMediaTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: audio.appendingPathComponent("bell 2.wav")), try Data(contentsOf: second))
     }
 
-    /// The owner's flow (2026-11-20): two different files with the same name dropped one after the
+    /// Flow: two different files with the same name dropped one after the
     /// other → two files in the folder, each cue plays its own.
     func testTwoDifferentFilesWithTheSameNameDroppedOneAfterTheOtherEachCuePlaysItsOwn() async throws {
         let (wc, folder) = try await openDemo(copies: true)

@@ -26,7 +26,7 @@ test-support = ["openlab-core/test-support"]
 
 [dependencies]
 openlab-core = { version = "0.1.0", path = "../core" }
-# HAP movie frames are packed with Snappy (approved 2026-11-13, design #641).
+# HAP movie frames are packed with Snappy (design #641).
 snap = "1.1.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -36,7 +36,7 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSApplication", "NSAttributedString", "NSButton", "NSCell", "NSColor", "NSControl", "NSImage", "NSLayoutConstraint", "NSTitlebarAccessoryViewController", "NSViewController", "NSEvent", "NSFont", "NSFontDescriptor", "NSGraphics", "NSParagraphStyle", "NSText", "NSGraphicsContext", "NSPanel", "NSStringDrawing", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFDate", "CFDictionary", "CFNumber", "CFString", "CFURL", "CFUUID"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "libc", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGError", "CGImage"] }
-# Video files and still images: AVFoundation reads movies, ImageIO stills (approved 2026-11-13).
+# Video files and still images: AVFoundation reads movies, ImageIO stills.
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-media", "objc2-core-graphics", "objc2-core-video", "AVAsset", "AVAssetImageGenerator", "AVAssetReader", "AVAssetReaderOutput", "AVAssetTrack", "AVAssetWriter", "AVAssetWriterInput", "AVMediaFormat", "AVVideoSettings"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-graphics", "CVBase", "CVBuffer", "CVDisplayLink", "CVHostTime", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-video", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "CMTimeRange"] }

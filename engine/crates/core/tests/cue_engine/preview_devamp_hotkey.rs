@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! Group previews, devamps, group fades, Play Previous and hotkey presses, where QLab 5 was
-//! measured (answers of 2026-10-27) and openLab now does what QLab does. Virtual sample clock at
+//! measured and openLab now does what QLab does. Virtual sample clock at
 //! 1 kHz: one second is 1000 samples.
 
 use crate::common::*;

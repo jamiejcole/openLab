@@ -3,7 +3,7 @@
 Core decides what the cue does; the binary (`engine/crates/engine/src/control/netout/`) delivers. Wire/stored shape of the cue and patches: `docs/protocol.md`, `docs/file-format.md`. Cue-engine side (action timing, broken-cue state): skill `cue-engine`.
 
 ## Must not break
-- **A Network cue is never broken for an unresolved host name, an unreachable destination, or a destination nobody listens on** (user decision; matches QLab 5, manual pp. 371-372, which breaks it only for no patch, an incomplete patch and a missing or invalid message). Never add a "host unresolved" problem. A failed send is a warning, never cue state.
+- **A Network cue is never broken for an unresolved host name, an unreachable destination, or a destination nobody listens on** (as in QLab 5, manual pp. 371-372, which breaks it only for no patch, an incomplete patch and a missing or invalid message). Never add a "host unresolved" problem. A failed send is a warning, never cue state.
 - No socket I/O, name look-up or wait on the control thread or audio thread. A slow, dead or hung destination delays only its own messages.
 - **No probing**: no ping, no connect check, no periodic test of a destination. UDP cannot tell if anyone listens; a TCP connect would open connections to the show's devices unasked. Only name resolution runs ahead of time, and IP literals are never looked up.
 - A cue fired seconds late on stage is worse than none: a message older than 1 s in its queue is dropped.

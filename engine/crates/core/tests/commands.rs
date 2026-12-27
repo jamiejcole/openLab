@@ -581,11 +581,11 @@ fn auto_number_new_cue_between_neighbours_takes_the_gap() {
     assert_clean(&ws);
 }
 
-// The cases below were run in QLab 5 (5.6.5) on 2026-11-27 (issue "Owner's notes 5").
+// The cases below were run in QLab 5 (5.6.5) on 2026-11-27 (#843).
 
-/// N1 / N2a: the owner's list, 0.05 selected, default increment.
+/// N1 / N2a: a list with gaps, 0.05 selected, default increment.
 #[test]
-fn n1_audio_cue_after_0_05_in_the_owners_list_gets_0_07() {
+fn n1_audio_cue_after_0_05_in_a_list_with_gaps_gets_0_07() {
     let list = [
         "0.05", "0.1", "0.06", "0.2", "0.5", "1", "2", "0.6", "3.5", "3", "4", "5", "5.5",
     ];

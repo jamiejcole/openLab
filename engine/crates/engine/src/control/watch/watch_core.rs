@@ -309,7 +309,7 @@ pub(super) fn gone(item: &mut WatchItem, key: String, id: u64) -> Option<WatchEv
     })
 }
 
-/// Time a pass allows per file. A stat costs 1 us on a dev machine and 4-7 us on the Intel CI
+/// Time a pass allows per file. A stat costs 1 us on a developer's machine and 4-7 us on the Intel CI
 /// runner (a syscall: nothing left to trim), so 2 ms keeps the watch near 0.3% of a core there.
 pub const PER_FILE: Duration = Duration::from_millis(2);
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The macOS app's merge gate, run on the dev Mac (owner decision 2026-12-01): GitHub's hosted macOS
+# The macOS app's merge gate, run on a developer's Mac: GitHub's hosted macOS
 # runners ran the app tests several times slower than a real Mac, stalled in the GPU driver and queued,
 # so a pull request's app tests run here instead and their result is posted on the commit as the
 # `mac-local` status, which branch protection requires beside "CI Result".
@@ -46,12 +46,12 @@ if ! grep -qE '^(mac/|engine/|docs/protocol\.md|scripts/|Makefile)' <<<"$changed
 fi
 
 trap 'post error "the gate was interrupted"; exit 130' INT TERM
-post pending "make test-mac and test-mac-local-only running on the dev Mac"
+post pending "make test-mac and test-mac-local-only running on a developer's Mac"
 log_dir=$(mktemp -d)
 for target in test-mac test-mac-local-only; do
   if ! lockf -k "$lock" make "$target" >"$log_dir/$target.log" 2>&1; then
     tail -40 "$log_dir/$target.log" >&2
-    post failure "make $target failed on the dev Mac"
+    post failure "make $target failed on a developer's Mac"
     exit 1
   fi
   grep -E 'Executed [0-9]+ tests' "$log_dir/$target.log" | tail -1 || true
@@ -60,4 +60,4 @@ if ! clean; then
   post error "HEAD or the tree changed during the run; run the gate again"
   exit 1
 fi
-post success "make test-mac and test-mac-local-only passed on the dev Mac"
+post success "make test-mac and test-mac-local-only passed on a developer's Mac"

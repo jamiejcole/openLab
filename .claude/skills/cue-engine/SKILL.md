@@ -5,7 +5,7 @@ description: "Load when changing or reviewing the cue state machine in engine/cr
 
 # Cue engine (`openlab-core::cue_engine`)
 
-Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Action>` plus `next_deadline()`. It decides what runs when; the binary turns `Action`s into mixer/disk/OSC commands (skill `engine-control`) and feeds `Input`s back. QLab decisions and user answers: skill `qlab-behaviour`. Requirement IDs: `REQUIREMENTS.md`.
+Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Action>` plus `next_deadline()`. It decides what runs when; the binary turns `Action`s into mixer/disk/OSC commands (skill `engine-control`) and feeds `Input`s back. QLab decisions: skill `qlab-behaviour`.
 
 ## Must not break
 - A second trigger on an active cue starts nothing twice; a paused cue resumes.

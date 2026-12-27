@@ -300,7 +300,7 @@ fn daylight_saving_end_repeats_the_hour_but_the_cue_fires_once() {
     );
 }
 
-/// Daylight saving starts at 02:00 (Sydney: the clock goes from 01:59:59 to 03:00:00 in one
+/// Daylight saving starts at 02:00 (the clock goes from 01:59:59 to 03:00:00 in one
 /// real second): a cue in the skipped hour is missed and reported; one at 03:00:00, the first
 /// real second after, fires on that second.
 #[test]
