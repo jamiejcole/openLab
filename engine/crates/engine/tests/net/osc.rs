@@ -1992,7 +1992,8 @@ struct RealLoop {
     hold: Arc<Mutex<Option<Hold>>>,
     /// Messages sent to the OSC side.
     sent: std::sync::atomic::AtomicU64,
-    _mixer: Mixer,
+    /// The offline device: the show's clock moves only when this renders.
+    mixer: Mutex<Mixer>,
 }
 
 type Hold = (tokio::sync::oneshot::Sender<()>, Receiver<()>);
@@ -2086,8 +2087,14 @@ impl RealLoop {
             behind,
             hold,
             sent: Default::default(),
-            _mixer: mixer,
+            mixer: Mutex::new(mixer),
         }
+    }
+
+    /// Has the device render `frames`.
+    fn render(&self, frames: usize) {
+        let mut out = vec![0.0; frames * 2];
+        self.mixer.lock().unwrap().process(&mut out, frames);
     }
 
     /// Has the control loop stand still until what this returns is dropped: what comes meanwhile waits
@@ -3336,24 +3343,35 @@ async fn a_remote_follows_a_running_cue_and_reads_several_values_at_once() {
     assert_eq!(idle["data"]["isActionRunning"], json!(false));
     assert_eq!(idle["data"]["actionElapsed"], json!(0.0));
 
-    // The show's clock stands still here, so it is the time loaded to that is read.
     real.send(msg("/cue/1/load", vec![OscType::Float(250.0)]))
         .await;
+    guard("the cue to be loaded", async {
+        while real.read("1", "isLoaded").await["data"] != json!(true) {}
+    })
+    .await;
     real.send(msg("/cue/1/start", vec![])).await;
+    guard("the cue to run", async {
+        while ask().await["data"]["isActionRunning"] != json!(true) {}
+    })
+    .await;
+    // How far a cue is comes at most 30 times a second of the show's clock, which stands still
+    // here: what was told of the loaded cue holds until the clock moves on.
+    real.render(show::RATE as usize / 10);
     let running = guard("the elapsed time to be told", async {
         loop {
             let now = ask().await["data"].clone();
-            // One reply may be put together while the cue starts, and hold a value from before.
-            let told = |key: &str| now[key].as_f64().unwrap() > 0.0;
-            if told("actionElapsed") && told("percentActionElapsed") {
+            if now["actionElapsed"].as_f64().unwrap() > 250.0 {
                 return now;
             }
         }
     })
     .await;
     assert_eq!(running["isActionRunning"], json!(true));
-    assert_eq!(running["actionElapsed"], json!(250.0));
-    assert_eq!(running["percentActionElapsed"], json!(0.25));
+    // Loaded to 250 s, then at most the tenth of a second the clock moved, of 1000 s.
+    let told = |key: &str| running[key].as_f64().unwrap();
+    assert!(told("actionElapsed") <= 250.1, "{running}");
+    let share = told("percentActionElapsed");
+    assert!(share > 0.25 && share <= 0.2501, "{running}");
 
     real.send(msg("/cue/1/hardStop", vec![])).await;
     guard("the cue to stop", async {
