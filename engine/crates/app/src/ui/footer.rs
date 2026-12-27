@@ -244,7 +244,6 @@ fn toggle(
 enum Kind {
     Count,
     Audition,
-    Rights,
     Alarm,
     InputOff,
     Overrides,
@@ -253,12 +252,11 @@ enum Kind {
 }
 
 /// What gives way to a device alarm, the first first. The mark for input off never does.
-const GIVES_WAY: [Kind; 6] = [
+const GIVES_WAY: [Kind; 5] = [
     Kind::Count,
     Kind::Notice,
     Kind::GoList,
     Kind::Audition,
-    Kind::Rights,
     Kind::Overrides,
 ];
 
@@ -440,23 +438,6 @@ fn middle(view: &View<'_>) -> Vec<Part> {
         spoken: None,
         opens_warnings: false,
     }];
-    if view.doc.is_remote() {
-        let mut rights =
-            strings::collab::rights(store.remote.as_ref(), view.doc.show_mode_there()).to_owned();
-        if view.doc.locks_playhead() {
-            rights.push_str(strings::collab::FOLLOWING);
-        }
-        parts.push(Part {
-            kind: Kind::Rights,
-            text: rights,
-            colour: look.label,
-            icon: None,
-            font: semibold(SMALL),
-            tip: None,
-            spoken: None,
-            opens_warnings: false,
-        });
-    }
     // An engine that is away has its own alarm: a stale status says nothing here.
     if view.bound
         && let Some(text) = store.status.as_ref().and_then(alarm_text)
@@ -799,7 +780,6 @@ mod tests {
             for room in (340..1600).rev().step_by(20) {
                 let mut parts = vec![
                     part(Kind::Count, "6 cues in 1 list"),
-                    part(Kind::Rights, "You can edit this show"),
                     part(Kind::Alarm, &whole),
                     part(Kind::InputOff, "All OSC is off"),
                     part(Kind::Overrides, "Outside OSC off \u{b7} Local OSC off"),
@@ -808,22 +788,22 @@ mod tests {
                 ];
                 let widths = fitted(ui, &mut parts, Some(&status), room as f32);
                 assert!(over(&widths, room as f32) <= 0.0, "{room}: {widths:?}");
-                let alarm = &parts[2];
+                let alarm = &parts[1];
                 assert!(alarm.text.starts_with(&before), "{room}: {}", alarm.text);
-                assert_eq!(widths[2], alarm.width(ui), "{room}: drawn whole");
-                assert_eq!(widths[3], 16.0, "{room}");
-                assert!(widths[4] >= LEAST_WORDS, "{room}");
-                shown.push([0, 6, 5, 1].map(|i| widths[i] > 0.0));
+                assert_eq!(widths[1], alarm.width(ui), "{room}: drawn whole");
+                assert_eq!(widths[2], 16.0, "{room}");
+                assert!(widths[3] >= LEAST_WORDS, "{room}");
+                shown.push([0, 5, 4].map(|i| widths[i] > 0.0));
                 if alarm.text != whole {
                     assert!(alarm.text.contains('\u{2026}'));
                 }
             }
-            assert_eq!(shown[0], [true; 4], "a wide window has it all");
+            assert_eq!(shown[0], [true; 3], "a wide window has it all");
             for one in &shown {
                 // Each is gone only when those before it are.
                 assert!(one.windows(2).all(|w| !w[0] || w[1]), "{shown:?}");
             }
-            assert_eq!(shown.last(), Some(&[false; 4]));
+            assert_eq!(shown.last(), Some(&[false; 3]));
         });
     }
 }

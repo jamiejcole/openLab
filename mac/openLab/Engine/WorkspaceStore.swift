@@ -698,9 +698,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     let othersChanged = PassthroughSubject<Set<ModelID>, Never>()
     /// The selection of one of this workspace's lists may have changed.
     let selectionMoved = PassthroughSubject<Void, Never>()
-    /// Another computer's show: the playhead follows what is selected here, and it the playhead, while
-    /// Control allows it. Of this window alone, never kept.
-    private(set) var followsHere = false
+    /// Another computer's show: whether the playhead follows what is selected here, and it the playhead,
+    /// while Control allows it; nil: as the show's setting has it. Of this window alone, never kept.
+    private(set) var followsHere: Bool?
     /// Playheads another computer moved and the operator may not have seen move, the first first.
     private var unseenHeads: [ModelID: [UnseenHead]] = [:]
     /// The number of the change that put each playhead where the engine last reported it.
@@ -729,14 +729,6 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         guard on != followsHere else { return }
         followsHere = on
         rightsChanged.send()
-    }
-
-    /// Following ends with the right to run cues or the link, and has to be chosen again: nothing that comes
-    /// back by itself moves a show's playhead. In Show Mode it rests.
-    func endFollowing() {
-        // By what was given: Show Mode and the rights in force are told one after the other.
-        guard isLinkDown || (remote?.given ?? remote?.rights)?.control != true else { return }
-        followsHere = false
     }
 
     /// The playhead of `list` is about to go elsewhere, by whose action.
@@ -847,7 +839,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// what is shown is old, until it has been joined again and says otherwise.
     func loseLink() {
         guard let now = remote, now.link == .connected else { return }
-        remote = RemoteShowState(host: now.host, address: now.address, rights: now.rights, link: .retrying)
+        remote = RemoteShowState(
+            host: now.host, key: now.key, address: now.address, rights: now.rights, link: .retrying)
         rightsChanged.send()
     }
 

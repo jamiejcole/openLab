@@ -74,6 +74,12 @@ pub enum Kind {
         name: String,
         cues: Vec<String>,
     },
+    /// Whether to forget a computer whose shows are open here, and how many: asked over the
+    /// connect window ([`sheet`]).
+    ForgetHost {
+        name: String,
+        shows: usize,
+    },
     /// Whether to delete a template: asked over the window that manages them ([`sheet`]).
     DeleteTemplate {
         name: String,
@@ -402,6 +408,12 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             ],
             escape: None,
         },
+        // Cancel first, as above.
+        Kind::ForgetHost { shows, .. } => AlertSpec {
+            message: strings::collab::forget_open_text(*shows).to_owned(),
+            buttons: vec![cancel, (strings::collab::FORGET_OPEN_CONFIRM, Reply::Yes)],
+            escape: None,
+        },
         Kind::ReplaceTemplate { name } => AlertSpec {
             message: strings::templates::replace_text(name),
             buttons: vec![(strings::templates::REPLACE, Reply::Yes), cancel],
@@ -549,6 +561,7 @@ fn title(kind: &Kind) -> String {
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
         Kind::DeleteForGood { cues, .. } => strings::collab::delete_title(cues.len()),
         Kind::DeleteStage { name, .. } => strings::settings::delete_stage_title(name),
+        Kind::ForgetHost { name, .. } => strings::collab::forget_open_title(name),
         Kind::DeleteTemplate { .. } => strings::templates::DELETE_TITLE.to_owned(),
         Kind::ReplaceTemplate { .. } => strings::templates::REPLACE_TITLE.to_owned(),
         Kind::SaveTemplate(_) => strings::templates::SAVE_TITLE.to_owned(),
@@ -637,7 +650,10 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::MovePlayhead => {}
         Kind::QlabImport(_) | Kind::QlabNotes(_) | Kind::MissingFile(_) => {}
         Kind::PasteProperties { .. } => {}
-        Kind::SaveTemplate(_) | Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } => {}
+        Kind::SaveTemplate(_)
+        | Kind::DeleteTemplate { .. }
+        | Kind::ReplaceTemplate { .. }
+        | Kind::ForgetHost { .. } => {}
     }
     reply
 }

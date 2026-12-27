@@ -34,11 +34,11 @@
           "sharing": true,
           "guests": [],
           "addresses": [
-            "192.168.1.20:53100",
-            "10.0.0.4:53100"
+            "192.168.1.20",
+            "10.0.0.4"
           ],
           "code": {
-            "code": "7KQ2MXW9PD",
+            "code": "40718926",
             "expires_in": 565
           }
         }
@@ -93,11 +93,11 @@
             }
           ],
           "addresses": [
-            "192.168.1.20:53100",
-            "10.0.0.4:53100"
+            "192.168.1.20",
+            "10.0.0.4"
           ],
           "code": {
-            "code": "7KQ2MXW9PD",
+            "code": "40718926",
             "expires_in": 565
           }
         }
@@ -158,8 +158,8 @@
             }
           ],
           "addresses": [
-            "192.168.1.20:53100",
-            "10.0.0.4:53100"
+            "192.168.1.20",
+            "10.0.0.4"
           ],
           "error": "other computers cannot join: port 53100 cannot be used: it is already in use"
         }

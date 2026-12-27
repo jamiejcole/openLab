@@ -1,0 +1,12 @@
+{
+  "type": "request",
+  "id": 108,
+  "request": {
+    "type": "set_remote_rights",
+    "rights": {
+      "view": true,
+      "edit": true,
+      "control": false
+    }
+  }
+}

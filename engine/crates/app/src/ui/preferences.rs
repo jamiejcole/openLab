@@ -60,8 +60,9 @@ pub enum Tab {
 #[derive(Default)]
 pub struct Shared {
     pub open: bool,
-    /// The workspace window it was asked for in: the engine is asked through its connection,
-    /// and it is drawn with that window (the first window, once that one closes).
+    /// The workspace window it was asked for in, and is drawn with (the first window, once that
+    /// one closes). The engine is asked over the app's own connection: that window's show can be
+    /// another computer's, and these settings are this one's.
     host: Option<DocKey>,
     /// What it shows and what is being typed in it.
     pub state: State,
@@ -153,7 +154,7 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
 
 /// A request whose answer the window keeps; a refusal is said in it.
 fn ask(view: &mut View<'_>, request: Request, then: impl FnOnce(&mut State, ResultData) + 'static) {
-    view.out.push(Do::Ask(
+    view.out.push(Do::AskApp(
         request,
         Box::new(move |app, _key, answer| {
             let state = &mut app.preferences.state;
@@ -197,7 +198,7 @@ fn follow_devices(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
     shared.reading = true;
     shared.read = Some(now);
     // An engine away now is no refusal to tell of: it is asked again.
-    view.out.push(Do::Ask(
+    view.out.push(Do::AskApp(
         Request::ListDevices,
         Box::new(|app, _key, answer| {
             app.preferences.reading = false;
@@ -427,15 +428,6 @@ fn general(ui: &mut Ui, view: &mut View<'_>, state: &mut State, own: &mut Own) {
         info
     });
     y += popup_h + HELP_GAP;
-    y += help(
-        ui,
-        &look,
-        control,
-        y,
-        words::AT_LAUNCH_NOTE,
-        HELP_WIDTH,
-        None,
-    );
     y += ROW_GAP;
     for (on, name, note) in [
         (

@@ -2,6 +2,7 @@
   "type": "remote_show",
   "state": {
     "host": "Booth",
+    "key": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
     "address": "192.0.2.10",
     "rights": {
       "view": true,

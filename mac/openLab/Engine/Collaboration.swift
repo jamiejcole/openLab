@@ -10,6 +10,16 @@ struct CollabRights: Hashable, Sendable, Codable {
     var view: Bool
     var edit: Bool
     var control: Bool
+
+    static let viewOnly = CollabRights(view: true, edit: false, control: false)
+
+    /// What can be chosen of these, the least first.
+    var choices: [CollabRights] {
+        var sets = [Self.viewOnly]
+        if edit { sets.append(CollabRights(view: true, edit: true, control: false)) }
+        if sets.last != self { sets.append(self) }
+        return sets
+    }
 }
 
 /// What to change of a computer's rights: each one named is given or taken away, a nil one stays as it is.
@@ -170,12 +180,16 @@ enum ShowFindState: String, Hashable, Sendable, Decodable {
 struct RemoteShowState: Hashable, Sendable, Decodable {
     /// The show computer's name.
     let host: String
+    /// Its key, as in the list of computers joined (`CollabHost`).
+    let key: String
     let address: String
     /// What we may do now: Edit and Control are off in Show Mode and while the link is down.
     let rights: CollabRights
     let link: RemoteLink
     /// What we were given, where that is more: Show Mode has not taken it away for good.
     var given: CollabRights?
+    /// What the show computer gave us, where fewer were chosen here: `rights` and `given` are of those then.
+    var allowed: CollabRights?
 }
 
 /// How the link to the show computer is.

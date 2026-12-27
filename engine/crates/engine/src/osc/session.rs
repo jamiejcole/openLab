@@ -162,6 +162,13 @@ impl Lockouts {
         (self.failures.get(&ip)).is_some_and(|f| now.saturating_sub(f.last) < GLOBAL_WINDOW)
     }
 
+    /// Takes back a failure that was counted before its passcode was looked at and proved right;
+    /// the address starts afresh.
+    pub(crate) fn forgive(&mut self, ip: IpAddr) {
+        self.failures.remove(&ip);
+        self.global_count = self.global_count.saturating_sub(1);
+    }
+
     pub(crate) fn record_failure(&mut self, ip: IpAddr, now: Duration) {
         if self.global_count == 0 || now.saturating_sub(self.global_start) >= GLOBAL_WINDOW {
             self.global_start = now;

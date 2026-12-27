@@ -15,7 +15,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
-use eframe::egui::{Key, Modifiers, Theme};
+use eframe::egui::{self, Key, Modifiers, Theme};
 use egui_kittest::kittest::Queryable as _;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_core::protocol::Request;
@@ -51,7 +51,9 @@ fn main() {
 
 /// Workspace Settings' pages, the patch and stage editors, Preferences and the Tools windows.
 fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
+    use eframe::egui::Role;
     use openlab_app::strings::{self, settings as words};
+    use openlab_app::ui::settings::Page;
     let look = Look {
         size: [1280.0, 800.0],
         theme,
@@ -74,9 +76,20 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.until("the length", |s| s.store().durations.len() == 1);
     s.key(Modifiers::COMMAND, Key::Comma);
     shot(&mut s, "general");
-    s.key(Modifiers::COMMAND, Key::Comma);
+    for (tab, scene) in [
+        (words::PAGE_FILES, "files"),
+        (words::PAGE_DISPLAY, "display"),
+        (strings::PAGE_GENERAL, "general"),
+    ] {
+        let tab = s.h.get_by_role_and_label(Role::Tab, tab);
+        let at = tab.rect().center();
+        s.click_at(at, Modifiers::NONE);
+        shot(&mut s, scene);
+    }
+    s.click(words::DONE);
     // A MIDI cue in each of its three message types, and a MIDI trigger.
     s.click("MIDI");
+    s.until("the cue", |s| s.h.query_by_label("Settings").is_some());
     s.click("Settings");
     shot(&mut s, "midi-cue-voice");
     pick_message(&mut s);
@@ -94,24 +107,34 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     shot(&mut s, "midi-cue-triggers");
     s.key(Modifiers::COMMAND, Key::Comma);
     for (page, scene) in [
-        (words::PAGE_KEYS, "keys"),
-        (words::PAGE_OSC_CONTROLS, "osc-controls"),
-        (words::PAGE_MIDI_CONTROLS, "midi-controls"),
-        (words::PAGE_MIDI_OUTPUTS, "midi-outputs"),
-        (words::PAGE_TEMPLATES, "templates"),
-        (words::PAGE_VIDEO, "video"),
-        (words::PAGE_VIDEO_OUTPUTS, "routing"),
-        (words::PAGE_NETWORK, "network"),
-        (words::PAGE_OSC, "osc"),
-        (words::PAGE_AUDIO, "audio"),
+        (Page::Keys, "keys"),
+        (Page::OscControls, "osc-controls"),
+        (Page::MidiControls, "midi-controls"),
+        (Page::MidiOutputs, "midi-outputs"),
+        (Page::Templates, "templates"),
+        (Page::Video, "video"),
+        (Page::VideoOutputs, "routing"),
+        (Page::Network, "network"),
+        (Page::Osc, "osc"),
+        (Page::Audio, "audio"),
     ] {
-        s.click(page);
-        s.settle();
+        let mut click = |role, name: &str| {
+            // The page before may list something by the same name, right of the pages.
+            let all = s.h.query_all_by_role_and_label(role, name);
+            let at = all.map(|n| n.rect().center());
+            let at = at.min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+            s.click_at(at, Modifiers::NONE);
+            s.settle();
+        };
+        click(Role::ListItem, page.category().name());
+        if page.category().pages().len() > 1 {
+            click(Role::Tab, page.name());
+        }
         shot(&mut s, scene);
     }
     // The patch editor, metering a cue that plays.
     s.until("the patches", |s| s.window().settings.mappings.is_some());
-    s.click(words::EDIT);
+    open_editor(&mut s);
     s.key(Modifiers::NONE, Key::Space);
     s.advance(0.6);
     shot(&mut s, "patch-editor");
@@ -125,7 +148,7 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.key(Modifiers::COMMAND, Key::Comma);
     s.click(words::PAGE_VIDEO);
     s.settle();
-    s.click(words::EDIT);
+    open_editor(&mut s);
     shot(&mut s, "stage-editor");
     s.key(Modifiers::COMMAND, Key::Comma);
     s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
@@ -139,6 +162,17 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     s.type_text("over");
     s.key(Modifiers::NONE, Key::Enter);
     shot(&mut s, "find");
+}
+
+/// Presses the first row's edit button of the settings page shown.
+fn open_editor(s: &mut Screen) {
+    use egui_kittest::kittest::NodeT as _;
+    let first = s.h.query_all_by_role(eframe::egui::Role::Button).find(|n| {
+        let label = n.accesskit_node().label().unwrap_or_default();
+        label.starts_with("Edit ") && label != "Edit Mode"
+    });
+    let at = first.unwrap().rect().center();
+    s.click_at(at, Modifiers::NONE);
 }
 
 fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
@@ -207,7 +241,7 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
 /// A show joined on another computer, both real: the page on the show computer once it has, the
 /// window here, and what is said when the show closes there.
 fn remote(folder: &Path, name: &str, theme: Theme) {
-    use openlab_app::strings::collab as words;
+    use openlab_app::strings::{self, collab as words};
     let computer = |name: &str| {
         let look = Look {
             size: [1000.0, 760.0],
@@ -260,6 +294,24 @@ fn remote(folder: &Path, name: &str, theme: Theme) {
     laptop.key(Modifiers::NONE, Key::Space);
     shot(&mut laptop, "refused");
     show_files(&mut booth, &mut laptop, shot);
+    // The preferences beside a joined show are this computer's own.
+    laptop.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    laptop.until("the values", |s| {
+        let machine = s.h.state().preferences.state.machine.as_ref();
+        machine.is_some_and(|m| m.values.is_some())
+    });
+    shot(&mut laptop, "preferences");
+    laptop.h.state_mut().preferences.open = false;
+    laptop.menu(strings::menu::FILE, words::CONNECT_MENU);
+    let booth_row = |s: &Screen| {
+        let row = s.h.query_by_role_and_label(egui::Role::ListItem, "Booth");
+        row.map(|n| n.rect().center())
+    };
+    laptop.until("Booth is listed", |s| booth_row(s).is_some());
+    laptop.click_at(booth_row(&laptop).unwrap(), Modifiers::NONE);
+    laptop.click(words::FORGET_HOST);
+    shot(&mut laptop, "forget");
+    laptop.h.state_mut().connect.forgetting = None;
     // Its engine ends with a goodbye: the show is closed there.
     booth.h.state_mut().client.end(true);
     laptop.until("the show is closed", |s| s.h.state().windows().is_empty());

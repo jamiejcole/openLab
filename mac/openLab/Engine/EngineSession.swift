@@ -267,8 +267,9 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     /// The shows found on the local network by now; the engine looks for them while this is asked.
-    func findShows() async -> Result<FoundShows, EngineError> {
-        switch await appClient.send({ .request(id: $0, .findShows) }) {
+    /// `again`: the network is asked at once.
+    func findShows(again: Bool = false) async -> Result<FoundShows, EngineError> {
+        switch await appClient.send({ .request(id: $0, .findShows(again: again)) }) {
         case .success(let ok):
             if case .foundShows(let shows, let state)? = ok.data { return .success(.init(shows: shows, state: state)) }
             return .success(.init(shows: [], state: .unavailable))

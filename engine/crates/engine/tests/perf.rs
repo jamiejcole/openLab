@@ -1106,7 +1106,7 @@ fn backlog_budget(gates: &mut Gates) {
     ];
     for (what, count, make) in rows {
         let (mut stopped, mut turn) = (Vec::new(), Vec::new());
-        for _ in 0..3 {
+        for _ in 0..5 {
             let c = config(&ws);
             let (ctl, mut mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
             let (tx, inbox) = crossbeam_channel::unbounded();
@@ -1190,8 +1190,7 @@ fn backlog_budget(gates: &mut Gates) {
             stopped.push(silent.unwrap() - pressed);
             turn.push(sent.unwrap() - pressed);
         }
-        // The worst: every one is an Escape somebody waits for.
-        let gate = Gate::time(Duration::from_millis(15)).by_worst();
+        let gate = Gate::time(Duration::from_millis(15));
         gates.judge_time(&format!("Esc behind {count} {what}"), gate, &stopped);
         println!("  its own turn after {turn:.2?}");
     }

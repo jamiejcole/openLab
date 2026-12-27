@@ -41,11 +41,12 @@ mod tests {
 
     use super::*;
 
-    /// How many files a child started here has open: it lists them itself.
-    fn files_open_in_a_child() -> usize {
+    /// How many pipes a child started here has open: it lists its files itself. Not its sockets:
+    /// those of tests beside this one are marked closed on exec in a second step too.
+    fn pipes_open_in_a_child() -> usize {
         let mut command = Command::new("/bin/ls");
         command
-            .arg("/dev/fd")
+            .args(["-l", "/dev/fd/"])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -58,19 +59,22 @@ mod tests {
             .read_to_string(&mut listed)
             .unwrap();
         child.wait().unwrap();
-        listed.lines().count()
+        let pipe = |l: &&str| l.starts_with('p') || l.contains("pipe:[");
+        listed.lines().filter(pipe).count()
     }
 
     /// Children started from several threads at once, each with a pipe, have only their own
-    /// files open, as one started alone has: none inherits another's pipe. (Started without
+    /// open, as one started alone has: none inherits another's pipe. (Started without
     /// the lock, a few in a thousand inherit one or two.)
     #[test]
     fn children_started_at_once_never_inherit_each_others_pipes() {
         let _serial = crate::diag::run_marker::tests::serialize_spawn_and_lock_release();
-        let alone = files_open_in_a_child();
+        // Its own, and those this process was itself started with (cargo's).
+        let alone = pipes_open_in_a_child();
+        assert!(alone >= 1);
         let threads: Vec<_> = (0..8)
             .map(|_| {
-                std::thread::spawn(|| (0..100).map(|_| files_open_in_a_child()).max().unwrap_or(0))
+                std::thread::spawn(|| (0..100).map(|_| pipes_open_in_a_child()).max().unwrap_or(0))
             })
             .collect();
         for t in threads {

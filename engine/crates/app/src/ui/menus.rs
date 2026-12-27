@@ -577,10 +577,16 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, runs);
     items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, runs);
-    // In a show of ours it is the show's own setting.
+    // In a show of ours it is the show's own setting; that holds here too until told otherwise.
     if !ours {
         let name = strings::action(Action::FollowSelection);
-        items.ticked(ui, Action::FollowSelection, name, doc.follows_here, runs);
+        items.ticked(
+            ui,
+            Action::FollowSelection,
+            name,
+            doc.follows_selection(),
+            runs,
+        );
     }
     items.item(ui, Action::NextSequence, words::NEXT_SEQUENCE, runs);
     items.item(ui, Action::PreviousSequence, words::PREVIOUS_SEQUENCE, runs);

@@ -1,0 +1,121 @@
+{
+  "about": "What may be done from here in a show on another computer, at the right of its strip, with its menu open: every right, fewer chosen, a refusal beside it, Show Mode, a long computer name; the least and a normal width.",
+  "show": "Demo",
+  "steps": [
+    {
+      "receive": {
+        "type": "document",
+        "document": {
+          "path": ":/Demo.openlab",
+          "dirty": false,
+          "can_undo": false,
+          "can_redo": false
+        }
+      }
+    },
+    {
+      "resize": [
+        1280,
+        800
+      ]
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "key": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": true
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "shot": "rights-all"
+    },
+    {
+      "open_menu": "remote-strip-rights"
+    },
+    {
+      "shot": "rights-menu"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "key": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": false
+          },
+          "link": {
+            "type": "connected"
+          },
+          "allowed": {
+            "view": true,
+            "edit": true,
+            "control": true
+          }
+        }
+      }
+    },
+    {
+      "open_menu": "remote-strip-rights"
+    },
+    {
+      "shot": "rights-lowered-menu"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "shot": "rights-lowered-go-refused"
+    },
+    {
+      "resize": [
+        800,
+        521
+      ]
+    },
+    {
+      "shot": "rights-least-refused"
+    },
+    {
+      "open_menu": "remote-strip-rights"
+    },
+    {
+      "shot": "rights-least-menu"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "key": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+          "host": "The rehearsal room's old computer beside the piano",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": true
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "shot": "rights-least-long-host-name"
+    }
+  ]
+}

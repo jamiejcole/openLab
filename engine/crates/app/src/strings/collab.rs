@@ -4,7 +4,7 @@
 //! Collaboration page, and a window on another computer's show.
 
 use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState};
-use openlab_core::{CollabCode, FindState, FoundShow};
+use openlab_core::{CollabCode, CollabRights, FindState, FoundShow};
 
 use crate::client::Failure;
 
@@ -15,17 +15,19 @@ pub const LAUNCHER_DETAIL: &str = "Join one on another computer";
 pub const CONNECT_BLOCKED: &str = "Connecting waits until no show here is in Show Mode.";
 pub const LEAD: &str = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Choose its show or type its address, then the code it shows.";
 pub const FOUND: &str = "Shows on this network";
-pub const ADDRESS: &str = "Address:";
+pub const ADDRESS: &str = "IP Address:";
 pub const ADDRESS_HINT: &str = "192.168.1.20";
 pub const CODE: &str = "Code:";
-pub const CODE_HINT: &str = "Only the first time";
+pub const CODE_HINT: &str = "Required on first join";
 pub const SHOW: &str = "Show:";
 pub const SEVERAL: &str = "That computer shares several shows. Choose one and open it.";
 pub const CONNECT: &str = "Connect";
 pub const OPEN: &str = "Open";
 pub const CLOSE: &str = "Close";
-pub const RECENT: &str = "Joined before";
+pub const RECENT: &str = "Previously joined";
 pub const RECENT_NONE: &str = "No computers yet";
+/// Beside the heading of the shows found.
+pub const LOOK_AGAIN: &str = "Refresh";
 pub const FORGET_HOST: &str = "Forget Computer";
 
 /// In the place of the shows found, while there are none.
@@ -33,7 +35,7 @@ pub fn finding(state: FindState) -> &'static str {
     match state {
         FindState::Looking => "Looking for shows\u{2026}",
         FindState::NothingFound => {
-            "No shows found. On the show computer, check that other computers may join and that it is on the same network as this one. Windows\u{2019} firewall must let openLab use the network, on both. A show that is not listed can still be joined by its address."
+            "No shows found. Check that the show computer lets others join and is on the same network. Windows\u{2019} firewall must let openLab through on both. You can also type the address."
         }
         FindState::NoNetwork => "This computer is not on a network.",
         FindState::Unavailable => "This computer cannot look for shows now. Type the address.",
@@ -50,7 +52,7 @@ pub fn found_note(show: &FoundShow) -> Option<&'static str> {
     if show.other_version {
         Some("Another openLab version")
     } else if show.known {
-        Some("Seems joined before")
+        Some("Previously joined")
     } else {
         None
     }
@@ -73,9 +75,7 @@ pub const GIVE_UP: &str = "Cancel";
 
 /// While the operator of `host` is asked whether to let this computer in.
 pub fn waiting(host: &str) -> String {
-    format!(
-        "{host} has been asked to let this computer in. Waiting for somebody there to answer\u{2026}"
-    )
+    format!("Requested access from {host}, awaiting reply\u{2026}")
 }
 
 /// Why the computer at `address` could not be joined.
@@ -87,7 +87,7 @@ pub fn join_refused(body: &ErrorBody, address: &str) -> Option<String> {
             ));
         }
         ErrorCode::BadRequest => {
-            "That address or code cannot be right. An address reads like 192.168.1.20, a code has 10 letters and digits."
+            "That address or code cannot be right. An address reads like 192.168.1.20, a code has 8 digits. If the show computer shows one with letters, its openLab is older and has to be updated."
         }
         ErrorCode::Unsupported => {
             "This openLab cannot join other computers now. Close openLab and open it again."
@@ -114,11 +114,9 @@ pub const NEVER_SAVED: &str =
     "Not saved: this show has no file yet. Save it on the show computer first.";
 pub const PASTE_FILES: &str =
     "These cues have files on another computer, so they cannot be pasted into this show.";
-const LINK_DOWN: &str = "Not connected";
 
-/// In the View menu of such a window, and after the rights in its footer while it is on.
+/// In the View menu of such a window.
 pub const FOLLOW: &str = "Playhead Follows My Selection";
-pub const FOLLOWING: &str = ", playhead follows your selection";
 
 /// Who else has a cue selected, over its dots.
 pub fn selected_by(names: &[&str]) -> String {
@@ -148,19 +146,34 @@ pub fn strip_tip(state: &str, address: &str) -> String {
     )
 }
 
-/// The rights in force, for the footer.
-pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str {
-    let Some(state) = state.filter(|s| s.link == RemoteLink::Connected) else {
-        return LINK_DOWN;
-    };
-    match (show_mode, state.rights.edit, state.rights.control) {
-        (true, ..) => "Show Mode: view only",
-        (_, false, false) => "View only",
-        (_, true, false) => "View and edit",
-        (_, false, true) => "View and control",
-        (_, true, true) => "View, edit and control",
+/// At the right of the strip while the show computer is in Show Mode.
+pub const RIGHTS_SHOW_MODE: &str = "Show Mode: view only";
+
+/// What may be done from here, at the right of the strip and in its menu.
+pub fn rights(rights: CollabRights) -> &'static str {
+    match (rights.edit, rights.control) {
+        (false, false) => "View only",
+        (true, false) => "View and edit",
+        (false, true) => "View and control",
+        (true, true) => "View, edit and control",
     }
 }
+
+/// Over them: `now` as the strip has it.
+pub fn rights_tip(now: &str) -> String {
+    format!(
+        "{now}\nWhat can be done from this computer. Click to allow less, or again what the show computer allows."
+    )
+}
+
+/// Why something is not done that the show computer allows and this window was told to leave.
+pub fn given_up(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::NeedsEdit => "Editing is turned off here. Turn it on at the right.",
+        _ => "Control is turned off here. Turn it on at the right.",
+    }
+}
+pub const SETTINGS_GIVEN_UP: &str = "This window was set to only view the show. Allow editing again at the top right of the show\u{2019}s window.";
 
 /// Under the settings of a show on another computer: what of the page is that computer's.
 pub const SETTINGS_PAGE_THEIRS: &str =
@@ -348,12 +361,32 @@ pub fn delete_title(cues: usize) -> String {
     }
 }
 
+// Forgetting a computer whose show is open here
+pub const FORGET_OPEN_CONFIRM: &str = "Forget and Close";
+
+pub fn forget_open_title(host: &str) -> String {
+    format!("Forget \u{201c}{host}\u{201d}?")
+}
+
+/// `shows`: how many of its shows are open here.
+pub fn forget_open_text(shows: usize) -> &'static str {
+    match shows {
+        1 => {
+            "Its show is open here. The window closes; the show goes on there. Joining again needs a new code."
+        }
+        _ => {
+            "Its shows are open here. Their windows close; the shows go on there. Joining again needs a new code."
+        }
+    }
+}
+
 // The Collaboration page
 pub const PAGE: &str = "Collaboration";
 pub const SHARE: &str = "Let other computers join this show";
-pub const SHARE_NOTE: &str = "Off until it is ticked. The tick stays on the computer that shares the show, not in the show itself. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
+pub const SHARE_NOTE: &str =
+    "Allows openLab clients on the network to join shows running on this computer.";
 pub const ASK_FIRST: &str = "Ask me before a new computer joins";
-pub const ASK_NOTE: &str = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
+pub const ASK_NOTE: &str = "When enabled, clients must be let in manually";
 pub const PAGE_ADDRESS: &str = "Address to type there:";
 pub const PAGE_CODE: &str = "Code:";
 pub const COMPUTERS: &str = "Computers";
@@ -374,10 +407,10 @@ pub const UNSUPPORTED: &str =
     "Sharing is not available until openLab has been closed and opened again.";
 
 // A new computer asks to join
-pub const TURN_AWAY: &str = "Turn Away";
-pub const LET_VIEW: &str = "Let In to View";
-pub const LET_EDIT: &str = "View and Edit";
-pub const LET_CONTROL: &str = "Edit and Control";
+pub const TURN_AWAY: &str = "Deny";
+pub const LET_VIEW: &str = "Allow View";
+pub const LET_EDIT: &str = "Allow View and Edit";
+pub const LET_CONTROL: &str = "Allow Edit and Control";
 
 /// Who asks: a computer's name and address, and how many `more` wait behind it.
 pub fn asks(name: &str, address: &str, more: usize) -> String {
@@ -397,9 +430,7 @@ fn waiting_too(more: usize) -> String {
 }
 
 pub fn asks_tip(asks: &str) -> String {
-    format!(
-        "{asks}\nIt typed the code of this computer. The show goes on whatever is answered here. Without an answer it is not let in, and stops asking after five minutes."
-    )
+    format!("{asks}\nWithout an answer it is denied after five minutes.")
 }
 
 /// What a button that answers it does.
@@ -433,10 +464,10 @@ pub fn problem(why: &str) -> String {
     )
 }
 
-/// `ABCDE-FGHJK`: a code is read and typed more easily in two halves.
+/// `1234-5678`: a code is read and typed more easily in two halves.
 pub fn code(code: &CollabCode) -> String {
     let code = code.as_str();
-    match code.split_at_checked(5) {
+    match code.split_at_checked(4) {
         Some((a, b)) => format!("{a}-{b}"),
         None => code.to_owned(),
     }
@@ -444,11 +475,7 @@ pub fn code(code: &CollabCode) -> String {
 
 /// How long the code shown is still good for: `9:05`.
 pub fn code_time(seconds: u64) -> String {
-    format!(
-        "for one computer, replaced in {}:{:02}",
-        seconds / 60,
-        seconds % 60
-    )
+    format!("Refreshes in {}:{:02}", seconds / 60, seconds % 60)
 }
 
 /// A tick of a computer's row, or its Forget button, as a screen reader names it.

@@ -60,12 +60,10 @@ final class AuditionPane: NSObject, SettingsPane {
     }
 
     private func build() {
-        let intro = NSTextField(wrappingLabelWithString: loc("settings.audition.intro"))
-        intro.font = .systemFont(ofSize: 12)
         let note = NSTextField(wrappingLabelWithString: loc("settings.audition.note"))
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
-        for label in [intro, note, messageLabel] {
+        for label in [note, messageLabel] {
             label.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         }
         let grid = NSGridView()
@@ -101,8 +99,8 @@ final class AuditionPane: NSObject, SettingsPane {
         windowsButton.action = #selector(windowsClicked)
         windowsButton.toolTip = loc("settings.audition.windows.tip")
         windowsButton.setAX("\(Self.id)-windows", label: loc("settings.audition.windows"))
-        for v in [intro, grid, windowsButton, note] { view.addArrangedSubview(v) }
-        for v in [intro, note] { v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true }
+        for v in [grid, windowsButton, note] { view.addArrangedSubview(v) }
+        note.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
     }
 
     /// The choices of `row`'s pop-up, in order.

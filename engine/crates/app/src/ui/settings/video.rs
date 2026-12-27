@@ -195,7 +195,7 @@ fn page_top(
     view: &mut View<'_>,
     form: &mut Form,
     add: Option<AddPopup<'_>>,
-    note: &str,
+    note: Option<&str>,
     displays_button: bool,
 ) {
     let look = view.look;
@@ -220,14 +220,16 @@ fn page_top(
         }
         right -= TOP_GAP;
     }
-    // One line, cut at its end in a narrow window, whole in its tip.
-    let small = controls::font(Size::Small);
-    let line = (small.size * 1.19).ceil();
     let top = form.y;
-    form.y += (row_h - line) / 2.0;
-    let w = (right - x).max(0.0);
-    let mut cell = form.cell(ui, x, w, line);
-    controls::label(&mut cell, note, small, look.label_dim, Some(w)).on_hover_text(note);
+    // One line, cut at its end in a narrow window, whole in its tip.
+    if let Some(note) = note {
+        let small = controls::font(Size::Small);
+        let line = (small.size * 1.19).ceil();
+        form.y += (row_h - line) / 2.0;
+        let w = (right - x).max(0.0);
+        let mut cell = form.cell(ui, x, w, line);
+        controls::label(&mut cell, note, small, look.label_dim, Some(w)).on_hover_text(note);
+    }
     form.y = top + row_h + STACK_GAP;
 }
 
@@ -531,7 +533,7 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
         view,
         &mut form,
         Some(&mut add),
-        words::VIDEO_NOTE_OUTPUTS,
+        Some(words::VIDEO_NOTE_OUTPUTS),
         false,
     );
     if let Some(new) = picked {
@@ -792,14 +794,7 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
         picked = chosen.flatten();
         w
     };
-    page_top(
-        ui,
-        view,
-        &mut form,
-        Some(&mut add),
-        words::VIDEO_NOTE_ROUTING,
-        true,
-    );
+    page_top(ui, view, &mut form, Some(&mut add), None, true);
     if let Some(new) = picked {
         add_route(view, &routes, new);
     }
@@ -1224,7 +1219,7 @@ fn guides_cell(
 pub fn devices(ui: &mut Ui, view: &mut View<'_>) {
     let look = view.look;
     let mut form = Form::new(ui);
-    page_top(ui, view, &mut form, None, words::VIDEO_NOTE_DEVICES, true);
+    page_top(ui, view, &mut form, None, None, true);
     let table = table(ui, view, &mut form, &DEVICE_COLS, NAME);
     let Some(displays) = view.win.settings.displays.clone() else {
         empty(ui, view, table.empty_at, words::ASKING);

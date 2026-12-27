@@ -7,13 +7,13 @@
 
 use futures_util::StreamExt as _;
 use openlab_core::protocol::{
-    ClientMessage, CueProblems, DocId, ErrorCode, GuestEntry, LogLevel, OkBody, Outcome,
-    RemoteLink, RemoteShowState, Request, RequestId, ResultData, RuntimeChange, ServerMessage,
-    Snapshot, TransportAction, WireCueState, WireProblem, WorkspaceInfo,
+    ClientMessage, CollaborationState, CueProblems, DocId, ErrorCode, GuestEntry, LogLevel, OkBody,
+    Outcome, RemoteLink, RemoteShowState, Request, RequestId, ResultData, RuntimeChange,
+    ServerMessage, Snapshot, TransportAction, WireCueState, WireProblem, WorkspaceInfo,
 };
 use openlab_core::{
     CollabCode, CollabRights, Command, ContinueMode, CueKind, CueProperty, FoundShow, GroupMode,
-    MediaRef, Position, ShowFileKind, guest_message,
+    MediaRef, Position, SecondTrigger, ShowFileKind, guest_message,
 };
 
 use crate::common::{Cable, Engine, cable};
@@ -109,6 +109,18 @@ impl Computer {
         (port, code)
     }
 
+    /// What its Collaboration page shows.
+    async fn sharing(&mut self) -> CollaborationState {
+        let asked = |id| request(id, Request::Collaboration);
+        match self.window.call(asked).await {
+            Outcome::Ok(OkBody {
+                data: Some(ResultData::Collaboration(state)),
+                ..
+            }) => *state,
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The computers that may join, once one has.
     async fn guest(&mut self) -> GuestEntry {
         loop {
@@ -167,7 +179,7 @@ async fn two_wired() -> (Computer, Computer, Ws, DocId, Net) {
         carried,
         code: String::from(code.clone()),
     };
-    let wrong = CollabCode::parse("0000000000").unwrap();
+    let wrong = CollabCode::parse("00000000").unwrap();
     assert_eq!(
         refused(laptop.joins(port, wrong).await),
         ErrorCode::WrongCode
@@ -384,6 +396,116 @@ async fn a_show_on_another_computer_is_worked_on_from_here() {
     }
     quiet(&laptop);
     end(laptop.engine);
+}
+
+/// Fewer rights than were given can be chosen here, and the given ones again, never more. The
+/// choice holds for every window of that show and whatever they ask, a stop and one half of a batch
+/// too; it follows the given rights down and not up, and is kept over a lost link. A key held as it is
+/// made can still be let go of.
+#[tokio::test]
+async fn the_rights_chosen_here_hold_for_all_that_is_asked_and_never_pass_those_given() {
+    let (mut booth, mut laptop, mut remote, doc, net) = two_wired().await;
+    let (mut other, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+    let of = |edit, control| CollabRights {
+        view: true,
+        edit,
+        control,
+    };
+    let choose = |rights| move |id| request(id, Request::SetRemoteRights { rights });
+    let (all, edits, views) = (CollabRights::ALL, of(true, false), of(false, false));
+    let key = booth.guest().await.key;
+    let give = |rights: CollabRights| Request::SetGuestRights {
+        key: key.clone(),
+        rights: rights.into(),
+    };
+
+    // A cue that sounds while its key is held, and the key is down as the choice is made.
+    for property in [
+        CueProperty::SecondTrigger {
+            value: SecondTrigger::HardStop,
+        },
+        CueProperty::SecondTriggerOnRelease { value: true },
+    ] {
+        remote
+            .command(Command::SetCueProperty {
+                id: id(1),
+                property,
+            })
+            .await;
+    }
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+    remote.transport(start(1)).await;
+    booth.advance(VRATE / 10).await;
+    let playing = |c: &Ws, n| c.state(n) == Some(WireCueState::Running);
+    booth.window.wait("cue 1", |c| playing(c, 1)).await;
+
+    ok_call(&mut remote, choose(edits)).await;
+    let lowered = state_when(&mut other, |s| s.allowed.is_some()).await;
+    assert_eq!((lowered.rights, lowered.allowed), (edits, Some(all)));
+    assert_eq!(lowered.given, None);
+    let list = whole(&mut remote).await.workspace.cue_lists[0].id;
+    let release = |n| TransportAction::TriggerReleased { cue: id(n) };
+    for ws in [&mut remote, &mut other] {
+        for action in [
+            go(),
+            TransportAction::Panic,
+            TransportAction::StopAll,
+            TransportAction::SetPlayhead {
+                list,
+                cue: Some(id(3)),
+            },
+            TransportAction::Batch {
+                actions: vec![TransportAction::HardStop { cue: id(1) }, start(2)],
+            },
+            release(2),
+        ] {
+            let asked = ws.call(|id| ClientMessage::Transport { id, action });
+            assert_eq!(refused(asked.await), ErrorCode::NeedsControl);
+        }
+        let esc = ws.call(|id| ClientMessage::Panic { id }).await;
+        assert_eq!(refused(esc), ErrorCode::NeedsControl);
+    }
+    remote.command(rename(3, "edited")).await;
+    assert!(playing(&booth.window, 1) && booth.window.state(2).is_none());
+    remote.transport(release(1)).await;
+    booth.advance(VRATE / 10).await;
+    (booth.window)
+        .wait("cue 1 let go of", |c| c.state(1).is_none())
+        .await;
+
+    ok_call(&mut other, choose(views)).await;
+    state_when(&mut remote, |s| s.rights == views).await;
+    let edit = remote.command(rename(3, "x")).await;
+    assert_eq!(refused(edit), ErrorCode::NeedsEdit);
+    let undo = remote.call(|id| ClientMessage::Undo { id }).await;
+    assert_eq!(refused(undo), ErrorCode::NeedsEdit);
+
+    // Up again, but not above what is given by then; and that given anew is only offered.
+    ok_call(&mut remote, choose(all)).await;
+    state_when(&mut other, |s| s.rights == all && s.allowed.is_none()).await;
+    ok_call(&mut remote, choose(edits)).await;
+    state_when(&mut other, |s| s.rights == edits).await;
+    assert!(matches!(booth.ask(give(views)).await, Outcome::Ok(_)));
+    state_when(&mut other, |s| s.rights == views && s.allowed.is_none()).await;
+    ok_call(&mut remote, choose(all)).await;
+    assert!(matches!(booth.ask(give(all)).await, Outcome::Ok(_)));
+    let offered = state_when(&mut other, |s| s.allowed.is_some()).await;
+    assert_eq!((offered.rights, offered.allowed), (views, Some(all)));
+
+    // The link comes back with the choice as it was.
+    net.state.send_replace(Cable::Cut);
+    state_when(&mut other, |s| s.link == RemoteLink::Retrying).await;
+    net.state.send_replace(Cable::Plugged);
+    let back = state_when(&mut other, |s| s.link == RemoteLink::Connected).await;
+    assert_eq!((back.rights, back.allowed), (views, Some(all)));
+
+    // The show of this computer has no such choice.
+    let own = laptop.window.call(choose(views)).await;
+    assert_eq!(refused(own), ErrorCode::BadRequest);
+    quiet(&laptop);
 }
 
 /// The show is closed there: the window here is told so and closes, and only that one. A shutdown
@@ -692,14 +814,14 @@ async fn without_the_option_nothing_is_shared_or_joined() {
     let (mut app, _) = App::connect_to(port, &token).await;
     let join = Request::JoinShow {
         address: "127.0.0.1:9".into(),
-        code: CollabCode::parse("0000000000"),
+        code: CollabCode::parse("00000000"),
         workspace: None,
         found: None,
     };
     for (n, asked) in [
         join,
         Request::ListHosts,
-        Request::FindShows,
+        Request::FindShows { again: false },
         Request::Collaboration,
     ]
     .into_iter()
@@ -710,6 +832,49 @@ async fn without_the_option_nothing_is_shared_or_joined() {
         assert_eq!(refused(answer), ErrorCode::Unsupported);
     }
     end(engine);
+}
+
+/// Sharing on -> the show computer says what to type on another one -> typed as it stands, with
+/// the code, the show opens there, and the other computer names whom it joined by the key it can
+/// be forgotten by. Sharing off: nothing is left to type.
+#[tokio::test]
+async fn the_address_the_show_computer_shows_is_the_one_that_joins() {
+    let mut booth = Computer::start("Booth").await;
+    let mut laptop = Computer::start("Laptop").await;
+    let (port, code) = booth.share().await;
+    let address = loop {
+        if let [address] = booth.sharing().await.addresses.as_slice() {
+            break address.clone();
+        }
+    };
+    assert_eq!(address, format!("127.0.0.1:{port}"));
+    let join = Request::JoinShow {
+        address,
+        code: Some(code),
+        workspace: None,
+        found: None,
+    };
+    let doc = opened(laptop.ask(join).await);
+    let (mut window, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+    let there = loop {
+        if let ServerMessage::RemoteShow { state } = window.next().await {
+            break state;
+        }
+    };
+    match laptop.ask(Request::ListHosts).await {
+        Outcome::Ok(OkBody {
+            data: Some(ResultData::Hosts { hosts }),
+            ..
+        }) => assert_eq!(hosts[0].key, there.key),
+        other => panic!("{other:?}"),
+    }
+    ok_call(&mut booth.window, |id| {
+        request(id, Request::SetSharing { on: false })
+    })
+    .await;
+    assert_eq!(booth.sharing().await.addresses, [""; 0]);
+    end(booth.engine);
+    end(laptop.engine);
 }
 
 /// Two computers that hear each other's announcements, on this computer alone, and nobody else's.
@@ -729,7 +894,7 @@ async fn found(laptop: &mut Computer, done: impl Fn(&[FoundShow]) -> bool) -> Ve
     // of how long the other one had to be heard.
     let asking = async {
         loop {
-            match laptop.ask(Request::FindShows).await {
+            match laptop.ask(Request::FindShows { again: false }).await {
                 Outcome::Ok(ok) => match ok.data {
                     Some(ResultData::FoundShows { shows, .. }) if done(&shows) => return shows,
                     Some(ResultData::FoundShows { .. }) => {}
@@ -1025,7 +1190,15 @@ async fn a_continue_in_a_timeline_group_is_marked_on_both_computers_and_plays() 
 
     ok_call(&mut remote, |id| ClientMessage::Undo { id }).await;
     for ws in [&mut remote, &mut booth.window] {
-        let now = whole(ws).await;
-        assert!(now.problems.is_empty() && now.group_warnings.is_empty());
+        // The problems are worked out after the undo is answered, late on a slow computer.
+        guard("no problem to be left", async {
+            loop {
+                let now = whole(ws).await;
+                if now.problems.is_empty() && now.group_warnings.is_empty() {
+                    return;
+                }
+            }
+        })
+        .await;
     }
 }

@@ -35,7 +35,9 @@ pub const MAX_SHOWN_SELECTION: usize = 200;
 /// 8: a guest asks for the picture of a cue's file (`cue_still`); a GO says what its operator saw
 /// (`go_seen`), for which each change of a playhead has a number (`rev`); `set_guest_rights` names
 /// only the rights it changes.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// 9: a join code is eight digits; a window on another computer's show may take fewer rights than it
+/// was given (`set_remote_rights`).
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// Longest frame the engine reads from a client. Commands and requests are small; a big paste is
 /// well under this. Decoding buffers a frame several times over, so the limit bounds the memory

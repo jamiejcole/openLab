@@ -1004,6 +1004,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         found: Option<crate::ShowTag>,
     },
+    /// What may be done from this computer in the show of another one the connection is bound to: at
+    /// most what that computer gave, and View always (else `bad_request`). More than was given is
+    /// taken as what was given. It holds for every connection to that show until it is left, and what
+    /// it leaves out is refused by the engine here (`needs_edit`, `needs_control`); the show computer
+    /// is told nothing of it. `remote_show` says what is in force. Answers `ok`, or `bad_request` on
+    /// a show of this computer. Workspace-bound.
+    SetRemoteRights {
+        rights: crate::CollabRights,
+    },
     /// Gives up the `join_show` with the id `join`, asked on this connection: it is answered
     /// `cancelled`, unless its show was opened already. Answers `ok` in any case. App-scope.
     CancelJoin {
@@ -1018,8 +1027,12 @@ pub enum Request {
     },
     /// The shows other computers announce on the local network: answers `found_shows` at once
     /// with what is known by now. The engine looks for them for as long as this keeps being
-    /// asked, every second or so, and stops a few seconds after the last time. App-scope.
-    FindShows,
+    /// asked, every second or so, and stops a few seconds after the last time. `again`: the
+    /// user wants to know now, so the network is asked at once. App-scope.
+    FindShows {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        again: bool,
+    },
 }
 
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.
@@ -1249,6 +1262,12 @@ impl ClientMessage {
                         rights: Some(rights),
                         ..
                     },
+                ..
+            } if !rights.view => Err(ProtocolError::OutOfRange {
+                field: "request.rights",
+            }),
+            Self::Request {
+                request: Request::SetRemoteRights { rights },
                 ..
             } if !rights.view => Err(ProtocolError::OutOfRange {
                 field: "request.rights",

@@ -182,7 +182,7 @@ impl<'a> Wake<'a> {
 }
 
 /// The cues `action` starts, one by one or in a batch.
-fn started(action: &TransportAction) -> Vec<CueId> {
+pub(crate) fn started(action: &TransportAction) -> Vec<CueId> {
     let one = |action: &TransportAction| match action {
         // Letting go of a press ends nothing on the audition outputs.
         TransportAction::Start {

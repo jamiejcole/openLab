@@ -264,6 +264,13 @@ impl NetGuesses {
             })
     }
 
+    /// Takes back a guess that was counted before it proved right.
+    pub fn forgive(&mut self, from: IpAddr) {
+        if let Some((_, wrong)) = net_of(from).and_then(|net| self.0.get_mut(&net)) {
+            *wrong = wrong.saturating_sub(1);
+        }
+    }
+
     /// Bounded by the limit for everybody: past it no guess is looked at, so none is counted.
     pub fn wrong(&mut self, from: IpAddr, now: Duration) {
         self.0

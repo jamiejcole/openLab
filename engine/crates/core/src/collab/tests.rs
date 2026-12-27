@@ -712,12 +712,21 @@ fn a_guest_is_told_the_engines_health_but_no_output_device() {
 
 #[test]
 fn a_join_code_is_read_as_people_type_it() {
-    let code = CollabCode::from_random([0, 1, 10, 18, 31, 32, 255, 7, 8, 9]);
-    assert_eq!(code.as_str(), "01AJZ0Z789");
-    for typed in ["01AJZ0Z789", "oiajz-0z789", " OLajz 0z 789 "] {
+    let code = CollabCode::from_random(7_300_420_189).unwrap();
+    assert_eq!(code.as_str(), "00420189");
+    // A number past the last whole round of codes would make the first ones likelier.
+    assert_eq!(CollabCode::from_random(u64::MAX), None);
+    for typed in ["00420189", "0042-0189", " 00 42 - 01 89 "] {
         assert_eq!(CollabCode::parse(typed).as_ref(), Some(&code), "{typed}");
     }
-    for bad in ["", "01AJZ0Z78", "01AJZ0Z7890", "01AJZ0Z78U", "０1AJZ0Z789"] {
+    for bad in [
+        "",
+        "0042018",
+        "004201890",
+        "0042018O",
+        "０0420189",
+        "7KQ2M-9XTB4",
+    ] {
         assert_eq!(CollabCode::parse(bad), None, "{bad}");
     }
     assert!(!format!("{code:?}").contains("AJZ"));

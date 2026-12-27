@@ -439,7 +439,7 @@ final class EngineSessionTests: XCTestCase {
             RemoteShowState.self,
             from: Data(
                 """
-                {"host": "Far", "address": "127.0.0.1:\(silent.port)", "link": {"type": "connected"},
+                {"host": "Far", "key": "f0", "address": "127.0.0.1:\(silent.port)", "link": {"type": "connected"},
                  "rights": {"view": true, "edit": false, "control": false}}
                 """.utf8))
         _ = far.receive(.remoteShow(state))

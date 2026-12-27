@@ -55,6 +55,7 @@ use files::Checks;
 use link::Book;
 use seat::{Join, Shared, UndoState, seat};
 pub(crate) use seat::{Lane, ShowStop};
+pub(crate) use work::started;
 use work::{Waiting, Wake};
 
 /// Computers joined at once, over all shows.
@@ -1033,8 +1034,7 @@ impl Engine {
         let expires_in = link.and_then(|l| l.code_expires_in());
         CollaborationState {
             sharing: doc.sharing,
-            // Not worked out yet (#949).
-            addresses: Vec::new(),
+            addresses: state.addresses,
             error: state.problem,
             // For this computer's own screen: `guest_message` withholds the whole message.
             code: state.code.zip(expires_in).map(|(code, left)| JoinCode {

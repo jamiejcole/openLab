@@ -2759,7 +2759,13 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(titles, SettingsCategory.allCases.map { loc($0.titleKey) })
         sc.show(page: .general)
         XCTAssertEqual(sc.categoryTable.selectedRow, 0, "General is selected")
+        XCTAssertFalse(sc.pageBar.isHidden)
+        XCTAssertEqual(
+            (0..<sc.pageBar.segmentCount).compactMap { sc.pageBar.label(forSegment: $0) },
+            [loc(SettingsPage.general.titleKey), loc(SettingsPage.files.titleKey), loc(SettingsPage.display.titleKey)])
+        sc.show(page: .audition)
         XCTAssertTrue(sc.pageBar.isHidden, "one page needs no bar")
+        sc.show(page: .general)
         let network = try XCTUnwrap(SettingsCategory.allCases.firstIndex(of: .network))
         sc.categoryTable.selectRowIndexes(IndexSet(integer: network), byExtendingSelection: false)
         XCTAssertEqual(sc.shownPage, .network, "a category shows its first page")
@@ -2784,29 +2790,45 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(sc.shownPage, .osc)
     }
 
-    /// The General page carries no descriptive notes but the one under the open-cue row, the backup
-    /// lines (what an autosave backup is, the folder's size, what rotation keeps) and the one under
-    /// the copy-media box: the notes for the red border, auto-numbering and the playhead lock are gone.
-    func testTheGeneralPageKeepsOnlyTheOpenCueBackupAndCopyMediaNotes() async throws {
-        let (_, sc) = try await open()
+    /// Flow "General, Files, Display": a segment of the bar over the General category shows its
+    /// page, the settings on it are the show's, and each page's only notes are the short ones below.
+    func testTheGeneralCategorysTabsShowTheirSettingsAndOnlyShortNotes() async throws {
+        let (rig, sc) = try await open()
         sc.show(page: .general)
-        sc.window?.contentView?.layoutSubtreeIfNeeded()
-        let page = try XCTUnwrap(sc.tabs.selectedTabViewItem?.view)
+        func shown() throws -> NSView {
+            sc.window?.contentView?.layoutSubtreeIfNeeded()
+            return try XCTUnwrap(sc.tabs.selectedTabViewItem?.view)
+        }
         func notes(_ v: NSView) -> [String] {
             var out: [String] = []
-            if let f = v as? NSTextField, !f.isEditable, f.textColor == .secondaryLabelColor {
+            if let f = v as? NSTextField, !f.isEditable, f.textColor == .secondaryLabelColor, !f.stringValue.isEmpty {
                 out.append(f.stringValue)
             }
             for s in v.subviews { out += notes(s) }
             return out
         }
+        func choose(_ segment: Int) {
+            sc.pageBar.selectedSegment = segment
+            _ = sc.pageBar.target?.perform(sc.pageBar.action, with: sc.pageBar)
+        }
+        XCTAssertTrue(sc.lockPlayheadCheck.isDescendant(of: try shown()))
+        XCTAssertEqual(notes(try shown()), [loc("settings.general.openCue.note")])
+        choose(1)
+        XCTAssertTrue(sc.copyMediaCheck.isDescendant(of: try shown()))
+        XCTAssertFalse(sc.lockPlayheadCheck.isDescendant(of: try shown()))
         XCTAssertEqual(
-            notes(page),
+            notes(try shown()),
             [
-                loc("settings.general.openCue.note"), loc("settings.general.backupAuto.note"),
-                String(format: loc("settings.general.backupsSize"), "0 bytes"), loc("settings.general.rotate.note"),
-                loc("settings.general.copyMedia.note"),
+                loc("settings.general.copyMedia.note"), loc("settings.general.backupAuto.note"),
+                loc("settings.general.rotate.note"), String(format: loc("settings.general.backupsSize"), "0 bytes"),
             ])
+        let copy = rig.store.isOn(.copyMediaOnAdd) == true
+        sc.copyMediaCheck.performClick(nil)
+        await assertEventually { rig.store.isOn(.copyMediaOnAdd) == !copy }
+        choose(2)
+        XCTAssertTrue(sc.activeTopCheck.isDescendant(of: try shown()))
+        XCTAssertEqual(notes(try shown()), [])
+        XCTAssertEqual(sc.shownPage, .display)
     }
 
     static func find(_ text: String, in view: NSView) -> NSTextField? {

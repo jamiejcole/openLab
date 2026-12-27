@@ -126,6 +126,10 @@ impl App {
                     let call = self.client.request(key, request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
+                Do::AskApp(request, then) => {
+                    let call = self.client.app_request(request);
+                    self.then(call, move |app, answer| then(app, key, answer));
+                }
                 Do::With(then) => then(self, key),
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
@@ -1683,7 +1687,7 @@ impl App {
                 };
                 match doc.control_refusal() {
                     // Nothing moves until a cue is chosen, or the playhead goes on.
-                    None => doc.follows_here = !doc.follows_here,
+                    None => doc.follows_here = Some(!doc.follows_selection()),
                     Some(code) => {
                         let text = strings::collab::refused_for(code);
                         doc.refuse(text, Some(code));
@@ -1870,7 +1874,10 @@ impl App {
             // The stage's is asked, and answered, over the settings window.
             Kind::Problem { .. } | Kind::DeleteStage { .. } => {}
             // Asked and answered over their own window, or above.
-            Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } | Kind::SaveTemplate(_) => {}
+            Kind::DeleteTemplate { .. }
+            | Kind::ReplaceTemplate { .. }
+            | Kind::SaveTemplate(_)
+            | Kind::ForgetHost { .. } => {}
             Kind::QuitPlaying
             | Kind::ClosePlaying
             | Kind::CloseShowMode { .. }

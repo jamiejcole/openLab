@@ -1102,6 +1102,38 @@ impl Screen {
             .unwrap_or_else(|| panic!("no row is drawn for {title}"))
     }
 
+    /// How far the band behind `words`, the words of a table's cell, begins above them, and its
+    /// colour: the last long flat box drawn before them that they stand in.
+    pub fn band_behind(&self, words: &str) -> (f32, egui::Color32) {
+        type Found = Result<(f32, egui::Color32), Vec<(egui::Rect, egui::Color32)>>;
+        fn find(shape: &egui::Shape, words: &str, clip: egui::Rect, found: &mut Found) {
+            let Err(bands) = found else { return };
+            match shape {
+                egui::Shape::Vec(all) => {
+                    for s in all {
+                        find(s, words, clip, found);
+                    }
+                }
+                egui::Shape::Rect(r) if r.rect.height() < 40.0 && r.rect.width() > 200.0 => {
+                    bands.push((r.rect, r.fill));
+                }
+                egui::Shape::Text(t) if t.galley.text() == words => {
+                    let at = t.visual_bounding_rect();
+                    let behind = bands.iter().rev().find(|(b, _)| b.contains(at.center()));
+                    if let Some((band, fill)) = behind.filter(|_| clip.contains(at.center())) {
+                        *found = Ok((at.top() - band.top(), *fill));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Err(Vec::new());
+        for shape in &self.h.output().shapes {
+            find(&shape.shape, words, shape.clip_rect, &mut found);
+        }
+        found.unwrap_or_else(|_| panic!("no band behind {words}"))
+    }
+
     pub fn click(&mut self, name: &str) {
         let at = self.at(name).center();
         self.click_at(at, Modifiers::NONE);

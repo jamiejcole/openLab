@@ -1,0 +1,33 @@
+{
+  "about": "Workspace Settings' General category in its three pages, at the usual and the least window, and two pages whose descriptions were cut (#1035).",
+  "show": "Demo",
+  "appearance": "dark",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "general"},
+    {"shot": "general"},
+    {"tab": "files"},
+    {"shot": "files"},
+    {"tab": "display"},
+    {"shot": "display"},
+    {"resize": [808, 710]},
+    {"tab": "general"},
+    {"shot": "least-general"},
+    {"tab": "files"},
+    {"shot": "least-files"},
+    {"tab": "display"},
+    {"shot": "least-display"},
+    {"tab": "network"},
+    {"shot": "least-network"},
+    {"tab": "audio"},
+    {"shot": "least-audio"},
+    {"tab": "midiControls"},
+    {"shot": "least-midi-controls"},
+    {"tab": "audition"},
+    {"shot": "least-audition"},
+    {"tab": "video"},
+    {"shot": "least-video"},
+    {"focus": "preferences"},
+    {"shot": "preferences"}
+  ]
+}
