@@ -711,7 +711,7 @@ extension InspectorViewController {
     func renderMidi(_ cue: Cue, model: WorkspaceModel) {
         guard cue.kindType == "midi" else { return }
         midiPanel.isLocked = isLocked
-        let label = WarningRows.labeler(model)
+        let label = WarningRows.labeler(model, find: store.targetByID)
         let problems = store.problems[cue.id] ?? []
         let text =
             problems.isEmpty

@@ -20,11 +20,12 @@ mod stills;
 pub(crate) mod stops;
 mod work;
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{
     ClientMessage, CollaborationState, ErrorBody, ErrorCode, GuestEntry, JoinCode, OkBody, Outcome,
@@ -54,6 +55,7 @@ use files::Checks;
 use link::Book;
 use seat::{Join, Shared, UndoState, seat};
 pub(crate) use seat::{Lane, ShowStop};
+pub(crate) use work::started;
 use work::{Waiting, Wake};
 
 /// Computers joined at once, over all shows.
@@ -209,6 +211,9 @@ struct Seat {
     stops: VecDeque<Waiting>,
     effects: VecDeque<Waiting>,
     reads: VecDeque<Waiting>,
+    /// The wakes that `effects`, and `reads`, waited since something of theirs was done last.
+    effects_waited: u32,
+    reads_waited: u32,
     /// Starts sent before this are called off: it stopped or paused the whole show then.
     called_off: u64,
     /// The whole show was stopped, not only paused: nothing sent before this has a cue left to stop.
@@ -270,6 +275,13 @@ impl Seat {
     }
 }
 
+/// The two of a seat's queues that have turns, in the order they go in if they waited equally long.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Queue {
+    Effects,
+    Reads,
+}
+
 /// When a person may next have each kind of work done. By key, so joining again does not start
 /// it afresh.
 #[derive(Clone, Copy)]
@@ -294,17 +306,20 @@ pub(super) struct Guests {
     paces: BTreeMap<CollabKey, Pace>,
     next_id: u64,
     next_ticket: u64,
-    /// A read goes before the next edit.
-    read_next: bool,
     /// Stops took all of the last wake's time: the other work goes first in this one, so that
     /// stops without end do not keep it waiting.
     work_next: bool,
-    /// The guest whose work was done last: the next one's turn is after it.
+    /// The guest whose edit was done last: of stops that waited equally long, the next one's go
+    /// first.
     turn: Option<GuestId>,
     /// No guest's work before this.
     rest_until: Option<Instant>,
     /// When the first stop of the whole show since the last wake's work was begun.
     stopped_from: Option<Instant>,
+    /// What the messages of everybody else took since the last wake's work.
+    others: Duration,
+    /// An edit or a read was put off to leave the last wake to them: this one does it.
+    put_off: bool,
     /// Who may join, or is joined, changed since the docs' clients were told.
     changed: bool,
 }
@@ -313,6 +328,20 @@ impl Guests {
     /// See [`super::Control::stills_unseen`].
     pub(super) fn stills_unseen(&self) -> usize {
         self.stills.unseen()
+    }
+
+    /// The time, if work of guests may be there to be timed.
+    pub(super) fn now(&self) -> Option<Instant> {
+        let (config, _) = self.config.as_ref()?;
+        (!self.seats.is_empty()).then(|| config.clock.now())
+    }
+
+    /// A message that is no guest's was carried out since `began` ([`Self::now`]).
+    pub(super) fn others_took(&mut self, began: Option<Instant>) {
+        if let (Some(began), Some(now)) = (began, self.now()) {
+            let took = now.saturating_duration_since(began);
+            self.others = self.others.saturating_add(took);
+        }
     }
 
     /// `still`: how a small picture of a file is made; `None`: there is no way here.
@@ -340,11 +369,12 @@ impl Guests {
             paces: BTreeMap::new(),
             next_id: 0,
             next_ticket: 0,
-            read_next: false,
             work_next: false,
             turn: None,
             rest_until: None,
             stopped_from: None,
+            others: Duration::ZERO,
+            put_off: false,
             changed: false,
         }
     }
@@ -460,6 +490,32 @@ impl Guests {
         ids.rotate_left(first);
         ids
     }
+
+    /// The queues of all guests with something in them but stops, the one that waited longest since
+    /// something of its own was done first, this wake counted; of equals, what changes the show or
+    /// plays before the reads. Whichever has its turn goes behind all that wait, so each waits for
+    /// one turn of every other at most, whatever they hold and however fast they fill.
+    fn queues(&mut self) -> Vec<(GuestId, Queue)> {
+        let mut queues = Vec::new();
+        for seat in &mut self.seats {
+            for (queue, waiting, waited) in [
+                (Queue::Effects, &seat.effects, &mut seat.effects_waited),
+                (Queue::Reads, &seat.reads, &mut seat.reads_waited),
+            ] {
+                if waiting.is_empty() {
+                    *waited = 0;
+                } else {
+                    *waited = waited.saturating_add(1);
+                    queues.push((Reverse(*waited), queue, seat.id));
+                }
+            }
+        }
+        queues.sort_by_key(|(waited, queue, _)| (*waited, *queue));
+        queues
+            .into_iter()
+            .map(|(_, queue, id)| (id, queue))
+            .collect()
+    }
 }
 
 impl Engine {
@@ -532,7 +588,10 @@ impl Control {
             return;
         };
         self.review_guests();
-        let mut wake = Wake::new(&clock, self.eng.guests.stopped_from.take());
+        let guests = &mut self.eng.guests;
+        let stopped = guests.stopped_from.take();
+        let others = std::mem::take(&mut guests.others);
+        let mut wake = Wake::new(&clock, stopped, others, guests.put_off);
         let work_first = std::mem::take(&mut self.eng.guests.work_next);
         if work_first {
             self.guest_work(&mut wake);
@@ -544,6 +603,7 @@ impl Control {
         if !work_first {
             self.guest_work(&mut wake);
         }
+        self.eng.guests.put_off = wake.puts_off();
         self.guest_lists(&clock);
         self.guest_selections(&clock);
         self.guest_stills(&clock);
@@ -699,23 +759,23 @@ impl Control {
             return refuse(ErrorCode::BadRequest, problem);
         }
         let known = self.eng.config.machine.guest_rights(&request.key);
-        if known.is_none() {
+        let Some(rights) = known else {
             return refuse(
                 ErrorCode::CodeNeeded,
                 "a join code is needed the first time",
             );
-        }
-        if known.is_some_and(|rights| !rights.view) {
+        };
+        if !rights.view {
             return JoinAnswer::Refused(GuestRefusal::NoAccess.into());
         }
-        let shared: Vec<(DocId, SharedShow)> = (self.docs.iter().filter(|d| d.sharing))
+        let shared: Vec<(DocId, bool, SharedShow)> = (self.docs.iter().filter(|d| d.sharing))
             .map(|d| {
                 let ws = d.model.ws();
                 let show = SharedShow {
                     workspace_id: ws.id,
                     name: ws.name.clone(),
                 };
-                (d.id, show)
+                (d.id, d.show_mode, show)
             })
             .collect();
         if shared.is_empty() {
@@ -726,13 +786,13 @@ impl Control {
             return JoinAnswer::Refused(error);
         }
         let doc = match (request.workspace, shared.as_slice()) {
-            (Some(wanted), _) => shared.iter().find(|(_, s)| s.workspace_id == wanted),
+            (Some(wanted), _) => shared.iter().find(|(_, _, s)| s.workspace_id == wanted),
             (None, [only]) => Some(only),
             (None, _) => {
-                return JoinAnswer::Shows(shared.into_iter().map(|(_, show)| show).collect());
+                return JoinAnswer::Shows(shared.into_iter().map(|(_, _, show)| show).collect());
             }
         };
-        let Some(&(doc, _)) = doc else {
+        let Some(&(doc, show_mode, _)) = doc else {
             return refuse(ErrorCode::NoAccess, "that show is not shared");
         };
         // The same computer again: its old link is dead, whether that was noticed or not.
@@ -746,6 +806,7 @@ impl Control {
                 format!("at most {MAX_GUESTS} computers can be joined at once"),
             ));
         }
+        let rights = GuestRights::new(rights, show_mode);
         let guests = &mut self.eng.guests;
         let taken: Vec<u8> = (guests.seats.iter().filter(|s| s.doc == doc))
             .map(|s| s.colour)
@@ -764,10 +825,12 @@ impl Control {
             to,
             notices,
             shared,
-            told: None,
+            told: Some(rights),
             stops: VecDeque::new(),
             effects: VecDeque::new(),
             reads: VecDeque::new(),
+            effects_waited: 0,
+            reads_waited: 0,
             called_off: 0,
             all_stopped: 0,
             checking: None,
@@ -786,7 +849,7 @@ impl Control {
                 format!("\"{}\" ({}) joined the show", request.name, request.address),
             );
         }
-        JoinAnswer::Joined(line, feed)
+        JoinAnswer::Joined(line, feed, rights)
     }
 
     /// Keeps a computer that joins, or its new name, in this machine's settings. The rights a
@@ -971,8 +1034,7 @@ impl Engine {
         let expires_in = link.and_then(|l| l.code_expires_in());
         CollaborationState {
             sharing: doc.sharing,
-            // Not worked out yet (#949).
-            addresses: Vec::new(),
+            addresses: state.addresses,
             error: state.problem,
             // For this computer's own screen: `guest_message` withholds the whole message.
             code: state.code.zip(expires_in).map(|(code, left)| JoinCode {

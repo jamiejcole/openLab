@@ -185,6 +185,8 @@ pub struct Store {
     /// How many GOs the double-GO protection has refused: the GO button flashes on each.
     pub go_blocked: u64,
     pub status: Option<SystemStatus>,
+    /// How many statuses have come, to tell one from the one before it.
+    pub statuses: u64,
     pub log: VecDeque<(u64, LogEntry)>,
     /// The number of the engine's newest log record known of.
     log_seq: u64,
@@ -312,6 +314,7 @@ impl Store {
             go_protected: false,
             go_blocked: 0,
             status: None,
+            statuses: 0,
             log: VecDeque::new(),
             log_seq: 0,
             log_gap: false,
@@ -408,6 +411,7 @@ impl Store {
         new.files_from = new.file_changes;
         new.go_blocked = self.go_blocked;
         new.status = self.status.take();
+        new.statuses = self.statuses;
         new.log = std::mem::take(&mut self.log);
         new.log_seq = self.log_seq;
         new.log_gap = self.log_gap;
@@ -686,6 +690,7 @@ impl Store {
                 // A push dropped for a slow client shows only here.
                 self.log_gap |= status.log_seq > self.log_seq && self.log_seq > 0;
                 self.status = Some(*status);
+                self.statuses = self.statuses.wrapping_add(1);
             }
             ServerMessage::LogEntry { seq, entry } => {
                 if seq <= self.log_seq {

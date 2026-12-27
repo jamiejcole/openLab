@@ -27,7 +27,6 @@ const NAME: f32 = 150.0;
 const DEVICE: f32 = 220.0;
 const MARK: f32 = 16.0;
 const REMOVE: f32 = 20.0;
-const NOTE_WIDTH: f32 = 320.0;
 const HEADER_FONT: f32 = 12.0;
 /// The list is never shorter than this.
 const LIST_LEAST: f32 = 200.0;
@@ -52,32 +51,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let page = ui.max_rect();
     let mut form = Form::new(ui);
 
-    // Add Patch, and the note beside it.
+    // Add Patch.
     let add_button = Button::new(words::NEW_MIDI_PATCH);
     let add_size = add_button.fitting(ui);
-    let note_h = super::text_height(
-        ui,
-        words::MIDI_NOTE,
-        NOTE_WIDTH,
-        controls::font(Size::Small),
-    );
-    let top_h = add_size.y.max(note_h);
-    form.y = (top_h - add_size.y) / 2.0;
     let mut cell = form.cell(ui, 0.0, add_size.x, add_size.y);
     if add_button.show(&mut cell).clicked() || super::new_pressed(ui) {
         add(view, &patches, outputs.as_deref().unwrap_or_default());
     }
-    form.y = (top_h - note_h) / 2.0;
-    let note_x = add_size.x + STACK_GAP;
-    form.words(
-        ui,
-        note_x,
-        NOTE_WIDTH,
-        words::MIDI_NOTE,
-        controls::font(Size::Small),
-        look.label_dim,
-    );
-    form.y = top_h + STACK_GAP;
+    form.y = add_size.y + STACK_GAP;
 
     // The list: a bordered box down to the page's foot.
     let list_top = page.top() + form.y;

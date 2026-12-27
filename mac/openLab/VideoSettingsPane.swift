@@ -273,14 +273,15 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         displaysButton.target = self
         displaysButton.action = #selector(displaysClicked)
         // One line, as the page's caption; cut with an ellipsis in a narrow window, whole in its tip.
-        let note = NSTextField(labelWithString: loc("settings.video.note.\(noteKey)"))
+        // Only Video Outputs says what a stage and a route are.
+        let note = NSTextField(labelWithString: section == .outputs ? loc("settings.video.note.\(noteKey)") : "")
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
         note.lineBreakMode = .byTruncatingTail
         note.toolTip = note.stringValue
         note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         note.setAX("\(Self.id)-\(noteKey)-note")
-        var topViews: [NSView] = section == .devices ? [note] : [addPopup, note]
+        var topViews: [NSView] = section == .outputs ? [addPopup, note] : section == .routing ? [addPopup] : []
         if section != .outputs {
             let spring = NSView()
             spring.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)

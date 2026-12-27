@@ -2339,7 +2339,10 @@ proptest! {
             let (a, b) = (inc.handle(ws, input.clone(), now), full.handle(ws, input, now));
             prop_assert_eq!(a, b);
             prop_assert_eq!(inc.unsignalled_model_changes(), 0);
-            inc.verify_problem_cache(ws).map_err(TestCaseError::fail)?;
+            // While a moment too big for one call is worked on, an edit waits for the next tick.
+            if !inc.is_late() {
+                inc.verify_problem_cache(ws).map_err(TestCaseError::fail)?;
+            }
             prop_assert_eq!(inc.broken_cues(), full.broken_cues());
             for list in &ws.cue_lists {
                 prop_assert_eq!(inc.playhead(list.id), full.playhead(list.id));
@@ -2376,6 +2379,13 @@ proptest! {
             call(&mut inc, &mut full, &ws, status_input(&ws, p))?;
         }
         call(&mut inc, &mut full, &ws, Input::Tick)?;
+        for _ in 0..1000 {
+            if !inc.is_late() {
+                break;
+            }
+            call(&mut inc, &mut full, &ws, Input::Tick)?;
+        }
+        prop_assert!(!inc.is_late(), "the engine catches up");
         if !wide {
             prop_assert_eq!(inc.whole_show_passes(), passes);
         }

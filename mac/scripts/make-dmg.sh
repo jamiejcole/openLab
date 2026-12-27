@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Makes the release disk image from a built, verified openLab.app: <out>/openLab-<version>.dmg holding the app
-# and a link to /Applications. The app inside is named "openLab <version>.app" so several versions can sit side
-# by side in /Applications and a show can stay on a known-good one.
+# and a link to /Applications. The app inside is openLab.app, whatever its version: a new one takes the old
+# one's place in /Applications, and the Dock and Finder's Open With say openLab. Its version is in About openLab.
 # The licence texts stay inside the app (Resources); the app's Help menu shows them.
 # The Finder window (icon view, app and Applications link side by side, a background picture with an arrow
 # between them) comes from a .DS_Store that dmg-layout.py writes into the image, so no Finder session is needed
@@ -18,17 +18,17 @@ stage=$(mktemp -d)
 art=$(mktemp -d)
 trap 'rm -rf "$stage" "$art"' EXIT
 # ditto keeps the signature's extended attributes and symlinks.
-ditto "$app" "$stage/openLab $version.app"
+ditto "$app" "$stage/openLab.app"
 ln -s /Applications "$stage/Applications"
 mkdir "$stage/.background"
 swift "$(dirname "$0")/dmg-background.swift" "$art"
 # One TIFF with both densities: Finder picks the 2x picture on a Retina screen.
 tiffutil -cathidpicheck "$art/background.png" "$art/background@2x.png" -out "$stage/.background/background.tiff" >/dev/null
 rm -rf "$art"
-codesign --verify --deep --strict "$stage/openLab $version.app"
+codesign --verify --deep --strict "$stage/openLab.app"
 dmg="$out/openLab-$version.dmg"
 volname="openLab $version"
-python3 -I "$(dirname "$0")/dmg-layout.py" "$stage/.DS_Store" "openLab $version.app" "$volname"
+python3 -I "$(dirname "$0")/dmg-layout.py" "$stage/.DS_Store" "openLab.app" "$volname"
 
 # On CI runners hdiutil fails now and then with "Resource busy" while the system still holds the image or the
 # folder (run 44368937589); only that failure is tried again, up to three times. Any other failure stops here.

@@ -72,11 +72,55 @@ fn go_to(s: &mut Screen, name: &str) {
     assert_eq!(s.window().settings_page, page);
 }
 
-/// The General page's backups row: nothing to show before the show is saved; once it is, the
+/// The General category's three pages, as the bar over them shows them: each setting is on one
+/// of them, a tick there is the show's, and the window comes back on the page it was left on.
+#[test]
+fn the_general_category_is_three_pages_and_each_setting_is_on_its_own() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    narrowed(&mut s);
+    let own = [
+        (strings::PAGE_GENERAL, words::LOCK_PLAYHEAD),
+        (words::PAGE_FILES, words::COPY_MEDIA_ON_ADD),
+        (words::PAGE_DISPLAY, words::NEWEST_ON_TOP),
+    ];
+    for (page, box_) in own {
+        go_to(&mut s, page);
+        for (other, elsewhere) in own {
+            assert_eq!(s.shows(elsewhere), other == page, "{elsewhere} on {page}");
+        }
+        let frame = s.h.get_by_label(box_).rect();
+        let bar = s.h.get_by_role_and_label(Role::Tab, page).rect();
+        assert!(frame.top() > bar.bottom() && frame.width() > 0.0, "{box_}");
+    }
+    go_to(&mut s, words::PAGE_FILES);
+    let reveal = s.h.get_by_label(words::REVEAL_BACKUPS).rect();
+    let done = s.h.get_by_label(words::DONE).rect();
+    assert!(reveal.bottom() <= done.top(), "{reveal:?} {done:?}");
+    assert!(reveal.top() > s.h.get_by_label(words::ROTATE_BACKUPS).rect().bottom());
+    go_to(&mut s, words::PAGE_DISPLAY);
+    s.click(words::NEWEST_ON_TOP);
+    s.until("the tick", |s| {
+        s.store().workspace().settings.active_cues_newest_top
+    });
+    s.click(words::DONE);
+    s.settle();
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    assert_eq!(s.window().settings_page, Page::Display);
+    go_to(&mut s, words::PAGE_FILES);
+    // On in a new show.
+    assert!(s.store().workspace().settings.copy_media_on_add);
+    s.click(words::COPY_MEDIA_ON_ADD);
+    s.until("the other tick to go", |s| {
+        !s.store().workspace().settings.copy_media_on_add
+    });
+}
+
+/// The Files page's backups row: nothing to show before the show is saved; once it is, the
 /// size of its backups folder beside the button that shows the folder, as the macOS app's.
 #[test]
-fn the_general_page_shows_the_backups_folders_size_once_the_show_is_saved() {
-    let mut s = settings(strings::PAGE_GENERAL);
+fn the_files_page_shows_the_backups_folders_size_once_the_show_is_saved() {
+    let mut s = settings(words::PAGE_FILES);
     let reveal = |s: &Screen| {
         s.h.get_by_label(words::REVEAL_BACKUPS)
             .accesskit_node()
@@ -105,7 +149,7 @@ fn the_general_page_shows_the_backups_folders_size_once_the_show_is_saved() {
 
     // The page is read again when it is shown again.
     go_to(&mut s, words::PAGE_AUDIO);
-    go_to(&mut s, strings::PAGE_GENERAL);
+    go_to(&mut s, words::PAGE_FILES);
     s.until("the size", |s| s.shows(&words::backups_size(size())));
     assert!(size() >= 2_500);
     assert!(!reveal(&s));
@@ -927,6 +971,46 @@ fn a_templates_edits_before_the_engine_answers_all_hold() {
     let template = |s: &Screen| s.store().workspace().settings.cue_templates["fade"].clone();
     assert_eq!(template(&s).pre_wait, 1.5);
     assert!(matches!(template(&s).kind, CueKind::Fade { duration, .. } if duration == 7.0));
+}
+
+/// Notes of a template styled on the Mac: they keep their styles when typed in.
+#[test]
+fn a_templates_styled_notes_keep_their_styles_when_typed_in() {
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let field = words::template_field(strings::NOTES);
+    let bold = openlab_core::TextRun {
+        length: 4,
+        bold: true,
+        ..Default::default()
+    };
+    typed_unanswered(&mut s, &words::template_field(strings::PRE_WAIT), "1.5");
+    s.settle();
+    s.edit(Command::SetCueTemplateProperty {
+        kind: "fade".into(),
+        property: CueProperty::Notes {
+            value: "Slow".into(),
+            runs: vec![bold.clone()],
+        },
+    });
+    s.settle();
+    let at = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    s.click_at(at.center(), NONE);
+    s.key(CTRL, Key::End);
+    s.key(NONE, Key::End);
+    s.type_text(" one");
+    s.click_at(
+        s.h.get_by_role_and_label(Role::TextInput, &words::template_field(strings::PRE_WAIT))
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    let template = &s.store().workspace().settings.cue_templates["fade"];
+    assert_eq!(template.notes, "Slow one");
+    // As in a cue's notes, what is typed on goes on in the style before it.
+    let on = openlab_core::TextRun { length: 8, ..bold };
+    assert_eq!(template.notes_runs, [on]);
 }
 
 /// An output renamed and the routing copied while the engine is too busy to answer: the copy, which
@@ -3588,6 +3672,43 @@ fn input_is_on_after_a_restart() {
     }
 }
 
+/// A switch clicked before the engine has answered the one before it leaves that one as clicked,
+/// and what a remote changes afterwards is shown.
+#[test]
+fn a_second_override_switch_keeps_the_first() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.overrides_known();
+    let paused = s.pause_engine();
+    for name in [
+        words::OVERRIDE_EXTERNAL_INPUT,
+        words::OVERRIDE_LOCAL_INPUT,
+        words::OVERRIDE_NETWORK,
+        words::OVERRIDE_TIMECODE,
+    ] {
+        s.click(name);
+    }
+    drop(paused);
+    s.settle();
+    s.until("all four are off", |s| {
+        s.advance(0.3);
+        let outputs = s.store().status.as_ref().is_some_and(|status| {
+            status.network_output_disabled && status.timecode_output_disabled
+        });
+        outputs && input_off(s) == (true, true)
+    });
+    let on = Request::SetNetworkInputOverrides {
+        external_disabled: false,
+        local_disabled: true,
+    };
+    s.request(on).unwrap();
+    s.until("the remote's change is ticked", |s| {
+        s.advance(0.3);
+        let node = s.h.get_by_label(words::OVERRIDE_EXTERNAL_INPUT);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    });
+}
+
 #[test]
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();
@@ -5694,4 +5815,72 @@ fn odd_answers() {
 fn asking_with_no_answer_ready_fails_the_test() {
     let mut s = Screen::workspace();
     look_by_hand(&mut s);
+}
+
+/// A letter typed at each end of a template's notes in one visit, with a bold word between them,
+/// which stays bold; undone and made again as it is typed; and a word made bold from Edit > Format.
+#[test]
+fn a_templates_notes_typed_in_at_two_places_keep_the_style_between() {
+    use strings::{format as f, menu as m};
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let notes = words::template_field(strings::NOTES);
+    let pre_wait = words::template_field(strings::PRE_WAIT);
+    let bold = |start| openlab_core::TextRun {
+        start,
+        length: 3,
+        bold: true,
+        ..Default::default()
+    };
+    typed_unanswered(&mut s, &pre_wait, "1.5");
+    s.settle();
+    s.edit(Command::SetCueTemplateProperty {
+        kind: "fade".into(),
+        property: CueProperty::Notes {
+            value: "one TWO three".into(),
+            runs: vec![bold(4)],
+        },
+    });
+    s.settle();
+    let stored = |s: &Screen| {
+        let template = &s.store().workspace().settings.cue_templates["fade"];
+        (template.notes.clone(), template.notes_runs.clone())
+    };
+    let go_to_field = |s: &mut Screen, name: &str| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        s.click_at(at.center(), NONE);
+    };
+    go_to_field(&mut s, &notes);
+    s.key(NONE, Key::Home);
+    s.type_text("A");
+    s.key(NONE, Key::End);
+    s.type_text("Z");
+    // Both letters undone in the field, and made again.
+    s.key(CTRL, Key::Z);
+    s.key(CTRL, Key::Z);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    go_to_field(&mut s, &pre_wait);
+    s.settle();
+    assert_eq!(stored(&s), ("Aone TWO threeZ".into(), vec![bold(5)]));
+
+    // The visit is one undo step of the settings window's.
+    s.key(NONE, Key::Enter);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(stored(&s), ("one TWO three".into(), vec![bold(4)]));
+
+    // The menu acts on the word selected.
+    go_to_field(&mut s, &notes);
+    s.key(NONE, Key::Home);
+    for _ in 0..3 {
+        s.key(Modifiers::SHIFT, Key::ArrowRight);
+    }
+    s.click(m::EDIT);
+    s.choose_in_menu(&[f::FORMAT, f::FONT]);
+    s.click_at(s.menu_row(f::BOLD).row.center(), NONE);
+    s.settle();
+    go_to_field(&mut s, &pre_wait);
+    s.settle();
+    assert_eq!(stored(&s), ("one TWO three".into(), vec![bold(0), bold(4)]));
 }

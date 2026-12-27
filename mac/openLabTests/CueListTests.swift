@@ -2311,7 +2311,7 @@ final class PlayheadFlowTests: XCTestCase {
         return table.rows(in: table.visibleRect).contains(row)
     }
 
-    /// The owner's steps: click cue 1 in the list, then in the tree; GO; Esc; click cue 1 in the tree
+    /// A fault once seen: click cue 1 in the list, then in the tree; GO; Esc; click cue 1 in the tree
     /// again; GO. The tree's row still looked chosen, and choosing a cue there selected it without moving
     /// the playhead, so the second GO started cue 2.
     func testTheStepsAboveTheSecondGoStartsQ1AndTheListAndTreeShowQ1ThenQ2AsStandby() async throws {
@@ -5768,7 +5768,7 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === wc.cueList.outlineView)
     }
 
-    /// The user's answer (rows 62, 69): Return ends the typing and only Shift-Return types a new line.
+    /// As QLab 5 does (rows 62, 69): Return ends the typing and only Shift-Return types a new line.
     private func assertOnlyShiftReturnTypesALine(in notes: NSTextView) async throws {
         try await threeCues()
         let window = try XCTUnwrap(wc.window)
@@ -8429,10 +8429,10 @@ final class CueListDrawingTests: XCTestCase {
     }
 
     /// Flows "Slices and loops run at the rate" and "Narrow window and Show Mode" (a looping cue shows the rate it
-    /// started with): a 10 s file looping at rate 2 reads one 5 s pass before GO; counting down, the cell shows
-    /// what is left of the pass in seconds as they pass, and a rate edited while it plays changes neither the
-    /// sound nor the count.
-    func testALoopingCueAtARateCountsItsPassAsItPlaysAndKeepsTheRateItStartedWith() async throws {
+    /// plays at): a 10 s file looping at rate 2 reads one 5 s pass before GO; counting down, the cell shows
+    /// what is left of the pass in seconds as they pass, and a rate edited while it plays is heard and
+    /// counted at once.
+    func testALoopingCueAtARateCountsItsPassAsItPlaysAndFollowsAnEditOfTheRate() async throws {
         let rig = try await timingRig(loopsForever: true, rate: 2)
         let h = try await harness(rig)
         await assertEventually("one pass at the rate") { h.cell("duration", self.ten)?.label.stringValue == "00:05.00" }
@@ -8447,11 +8447,12 @@ final class CueListDrawingTests: XCTestCase {
         XCTAssertEqual(bar.upperBound, 0.3, accuracy: 0.06)
         _ = await rig.store.send(command: .setProperty(ten, .kindFields(["rate": .double(0.5)])))
         await assertEventually { PlaybackRate.of(rig.store.model?.cue(self.ten)?.raw["kind"]?["rate"]) == 0.5 }
-        for _ in 0..<4 { try await rig.advance(0.5) }  // 3.5 s: into the second pass at the rate it started with
-        await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 3.4 }
-        XCTAssertEqual(rig.store.playRate(ten), 2, accuracy: 1e-6, "still plays at 2")
-        let second = try XCTUnwrap(CueTime.parse(h.cell("duration", ten)?.label.stringValue ?? ""))
-        XCTAssertEqual(second, 1.5, accuracy: 0.1, "3.5 s gone: 1.5 s left of the first pass")
+        // 3 s of the file at 2, then 2 s at a half: 6 s of it are left, 12 s to come (the new rate comes in 0.1 s late).
+        for _ in 0..<4 { try await rig.advance(0.5) }
+        await assertEventually("plays at a half") { abs(rig.store.playRate(self.ten) - 0.5) < 1e-6 }
+        func leftNow() -> Double { CueTime.parse(h.cell("duration", ten)?.label.stringValue ?? "") ?? .nan }
+        await assertEventually("counts at a half") { abs(leftNow() - 11.75) <= 0.35 }
+        XCTAssertEqual(leftNow(), 11.75, accuracy: 0.35, "what is left of the pass, at the new rate")
     }
 
     /// The cue list at 520 pt wide, where the time columns are squeezed to their least.

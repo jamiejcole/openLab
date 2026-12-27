@@ -8,6 +8,7 @@ use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Positio
 
 use super::actions::{self, Action};
 use super::files::Wanted;
+use super::format::Ask;
 use super::inspector::{self, basics::cue_file};
 use super::keys::Press;
 use super::leave::REMOTE_ANSWER_WAIT;
@@ -66,10 +67,11 @@ impl App {
                     self.forget_refusals(key, refused);
                     self.edit(key, command, coalesce);
                 }
-                Do::Notes(command, cue, text) => {
+                Do::Notes(command, cue, text, visit) => {
                     self.forget_refusals(key, refused);
                     let command = self.as_sent(key, command);
-                    let call = self.client.edit_call(key, command);
+                    let call = self.client.edit_joined(key, command.clone(), visit);
+                    self.hold(key, Some(command), call.clone());
                     self.then(call, move |app, answer| {
                         if let Err(why) = answer {
                             app.notes_refused(key, cue, text, &why);
@@ -122,6 +124,10 @@ impl App {
                 Do::Tell(request) => self.client.tell(key, request),
                 Do::Ask(request, then) => {
                     let call = self.client.request(key, request);
+                    self.then(call, move |app, answer| then(app, key, answer));
+                }
+                Do::AskApp(request, then) => {
+                    let call = self.client.app_request(request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
                 Do::With(then) => then(self, key),
@@ -1415,17 +1421,27 @@ impl App {
                     window.sent.clear();
                     window.settings.undone();
                 }
-                if action == Action::Undo {
-                    self.client.undo(key);
+                let typed = self.window_mut(key).and_then(|w| w.inspector.sent_words());
+                let call = if action == Action::Undo {
+                    self.client.undo(key)
                 } else {
-                    let call = self.client.redo(key);
-                    if let Some((doc, window)) = self
+                    self.client.redo(key)
+                };
+                if let Some(typed) = typed {
+                    self.then(call.clone(), move |app, answer| {
+                        let window = app.window_mut(key).filter(|_| answer.is_ok());
+                        if let Some(window) = window {
+                            window.inspector.follow(&typed);
+                        }
+                    });
+                }
+                if action == Action::Redo
+                    && let Some((doc, window)) = self
                         .client
                         .doc(key)
                         .zip(self.windows.iter_mut().find(|w| w.key == key))
-                    {
-                        window.awaited.redo(call, &doc.store, window.list);
-                    }
+                {
+                    window.awaited.redo(call, &doc.store, window.list);
                 }
             }
             Action::Copy => {
@@ -1444,12 +1460,24 @@ impl App {
             Action::PasteFadeShape => {
                 self.ask_paste(ctx, key, Some(PasteFor::Only(paste::Prop::BuiltInFades)));
             }
-            Action::PasteMatchStyle => {
+            Action::PasteText | Action::PasteMatchStyle => {
                 if self.takes_text(key)
                     && let Some(field) = super::typing::left_for_menu(ctx)
                 {
                     super::typing::send_back(ctx, field, None);
+                    if action == Action::PasteMatchStyle {
+                        super::format::paste_plain(ctx);
+                    }
                     self.ask_paste(ctx, key, Some(PasteFor::Field));
+                }
+            }
+            Action::Format(item) => {
+                if !self.in_show_mode(key)
+                    && let Some(field) = super::typing::left_for_menu(ctx)
+                    && let Some(window) = self.window_mut(key)
+                {
+                    window.inspector.ask_format_in(field, Ask::Item(item));
+                    ctx.request_repaint();
                 }
             }
             Action::CutText | Action::CopyText | Action::SelectText => {
@@ -1659,7 +1687,7 @@ impl App {
                 };
                 match doc.control_refusal() {
                     // Nothing moves until a cue is chosen, or the playhead goes on.
-                    None => doc.follows_here = !doc.follows_here,
+                    None => doc.follows_here = Some(!doc.follows_selection()),
                     Some(code) => {
                         let text = strings::collab::refused_for(code);
                         doc.refuse(text, Some(code));
@@ -1846,7 +1874,10 @@ impl App {
             // The stage's is asked, and answered, over the settings window.
             Kind::Problem { .. } | Kind::DeleteStage { .. } => {}
             // Asked and answered over their own window, or above.
-            Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } | Kind::SaveTemplate(_) => {}
+            Kind::DeleteTemplate { .. }
+            | Kind::ReplaceTemplate { .. }
+            | Kind::SaveTemplate(_)
+            | Kind::ForgetHost { .. } => {}
             Kind::QuitPlaying
             | Kind::ClosePlaying
             | Kind::CloseShowMode { .. }

@@ -270,7 +270,7 @@ impl CueEngine {
                     run.given = Some(run::Given {
                         model: levels.clone(),
                         played: level::played(levels),
-                        rate: model.kind.playback_rate().map(|r| r as f32),
+                        playback: model.kind.playback(),
                         may_ring: (model.kind.effects()).is_some_and(|e| super::effects::any_on(e)),
                     });
                 }

@@ -3,8 +3,9 @@
 import AppKit
 import Combine
 
-/// A window on another computer's show (NET-06): marked as such in its title, its strip and its footer, with
-/// what its rights leave out greyed and, when asked for all the same, refused with the reason. And, in a window
+/// A window on another computer's show (NET-06): marked as such in its title and its strip, where what may be
+/// done from here stands too, with what its rights leave out greyed and, when asked for all the same, refused
+/// with the reason. And, in a window
 /// on a show of ours, the question before a delete that another editor's presence makes final.
 extension WorkspaceWindowController {
     /// Cues cannot be edited now: Show Mode, or another computer's show that does not allow it.
@@ -30,6 +31,7 @@ extension WorkspaceWindowController {
                 MainActor.assumeIsolated { self?.showAsking(state?.asking ?? []) }
             },
         ]
+        remoteStrip.onChoose = { [weak self] rights in self?.choose(rights) }
         askStrip.onAnswer = { [weak self] key, rights in self?.answer(key, rights) }
         if store.isRemote { remoteChanged() }
     }
@@ -82,9 +84,17 @@ extension WorkspaceWindowController {
         }
     }
 
+    /// Fewer rights than were given, or those again. `remote_show` says what is in force then.
+    private func choose(_ rights: CollabRights) {
+        choosing = Task { [weak self, store] in
+            if case .failure(let e) = await store.chooseRights(rights) {
+                self?.quietNotice(e.detailText, error: true)
+            }
+        }
+    }
+
     private func remoteChanged() {
         guard store.isRemote else { return }
-        store.endFollowing()
         tellSelection()
         applyLocks()
         inspector.syncFileButtons()
@@ -93,9 +103,9 @@ extension WorkspaceWindowController {
             syncRowSizeMinimums()
         }
         dropUntrueRefusals()
-        remoteStrip.show(store.remote)
-        let rights = RemoteText.rights(store.remote, showMode: store.isShowModeThere)
-        footer.showRemote(rights + (store.locksPlayhead ? loc("collab.following") : ""))
+        remoteStrip.show(
+            store.remote, given: store.rightsGiven, chosen: store.rightsChosen, showMode: store.isShowModeThere)
+        footer.showRemote()
         refreshTitle()
     }
 

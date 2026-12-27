@@ -397,7 +397,11 @@ struct WorkspaceModel: Sendable, Decodable {
     /// What a cue's target `id` names: the cue, else the cue list or cart as a stand-in cue that holds its
     /// cues as a Group does (`ListAsCue`); nil when it is gone.
     func targetCue(_ id: ModelID) -> Cue? {
-        if let cue = cue(id) { return cue }
+        cue(id) ?? listStandIn(id)
+    }
+
+    /// The cue list or cart `id` as a stand-in cue that holds its cues; nil when there is none.
+    func listStandIn(_ id: ModelID) -> Cue? {
         guard let list = cueLists.first(where: { $0.id == id }), var stand = ListAsCue.cue(list) else { return nil }
         stand.children = list.cues
         return stand

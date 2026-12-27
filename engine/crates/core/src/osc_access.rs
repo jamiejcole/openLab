@@ -57,6 +57,15 @@ impl OscRights {
         }
     }
 
+    /// The rights that are in both.
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            view: self.view && other.view,
+            edit: self.edit && other.edit,
+            control: self.control && other.control,
+        }
+    }
+
     /// Whether Edit and Control are only set together with View.
     pub fn is_consistent(self) -> bool {
         self.view || !(self.edit || self.control)

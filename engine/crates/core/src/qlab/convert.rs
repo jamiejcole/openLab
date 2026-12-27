@@ -404,7 +404,7 @@ impl Converter<'_, '_> {
                 "flag" => &mut keys.toggle_flag,
                 "cycleTargetType" => &mut keys.cycle_target_type,
                 // QLab actions the import does not read (audition): nothing to keep and nothing the
-                // operator needs told (owner, 2026-11-26).
+                // operator needs told.
                 _ => continue,
             };
             let entry: HashMap<String, Value<'_>> = top.dict(Some(value))?.into_iter().collect();

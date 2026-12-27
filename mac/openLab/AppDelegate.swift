@@ -403,7 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         guard let store = appController.frontController?.store, store.isRemote,
             !store.refuses(store.controlRefusal)
         else { return }
-        store.setFollowsHere(!store.followsHere)
+        store.setFollowsHere(!store.followsSelection)
     }
 
     @MainActor @objc func findMissingFiles(_ sender: Any?) {
@@ -499,10 +499,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.state = front.keyList.highlightRelated ? .on : .off
             return !front.isShowMode
         case #selector(toggleFollowSelection(_:))?:
-            // In a show of ours it is the show's own setting.
+            // In a show of ours it is the show's own setting; that holds here too until told otherwise.
             let store = appController.frontController?.store
             item.isHidden = store?.isRemote != true
-            item.state = store?.followsHere == true ? .on : .off
+            item.state = store?.followsSelection == true ? .on : .off
             return store?.isRemote == true && store?.controlRefusal == nil
         case #selector(shuffleGroupOrder(_:))?:
             // Shown for a Playlist group only; a group of fewer than two cues has no order to change.

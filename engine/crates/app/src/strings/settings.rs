@@ -21,6 +21,8 @@ pub const GROUP_AUDIO: &str = "Audio";
 pub const GROUP_VIDEO: &str = "Video";
 pub const GROUP_NETWORK: &str = "Network";
 pub const PAGE_KEYS: &str = "Keyboard";
+pub const PAGE_FILES: &str = "Files";
+pub const PAGE_DISPLAY: &str = "Display";
 pub const PAGE_OSC_CONTROLS: &str = "OSC";
 pub const PAGE_TEMPLATES: &str = "Cue Templates";
 pub const PAGE_AUDIO: &str = "Audio Outputs";
@@ -68,8 +70,7 @@ pub fn free_name(base: &str, taken: &[&str]) -> String {
 
 // General
 pub const AUTO_LOAD: &str = "New cues load when the cue before them starts";
-pub const OPEN_CLOSE_NOTE: &str =
-    "To skip the cue this time, hold down Ctrl and Alt while opening the workspace.";
+pub const OPEN_CLOSE_NOTE: &str = "Hold Ctrl and Alt while opening to skip the open cue.";
 
 // Keyboard
 pub const KEYS_WORKSPACE: &str = "Workspace";
@@ -141,12 +142,11 @@ pub fn clear_for(name: &str) -> String {
 }
 
 // OSC addresses of actions
-pub const OSC_CONTROLS_INTRO: &str = "openLab answers the addresses of its OSC dictionary, and also any address of your own set below.";
-pub const OSC_CONTROLS_OPTIONAL: &str = "These addresses are optional: they are for a device that cannot send the addresses of the OSC dictionary.";
+pub const OSC_CONTROLS_INTRO: &str =
+    "Optional addresses of your own, for a device that cannot send the OSC dictionary\u{2019}s.";
 pub const TO_OSC_ACCESS: &str = "Go to OSC Access \u{2192}";
-pub const OSC_CONTROLS_SELECTED: &str =
-    "Act on the cue selected in the workspace's main window, or on its playhead.";
-pub const OSC_CONTROLS_ALL: &str = "Act on every cue and cue list of the workspace.";
+pub const OSC_CONTROLS_SELECTED: &str = "Act on the selected cue or the playhead.";
+pub const OSC_CONTROLS_ALL: &str = "Act on every cue and cue list.";
 
 /// The line that says the page's addresses need OSC allowed.
 pub fn osc_access_line() -> String {
@@ -239,7 +239,6 @@ pub fn osc_text_state(port: u16, open: bool, error: Option<&str>) -> String {
 }
 
 // Network Outputs
-pub const NETWORK_NOTE: &str = "Each destination is a device or program that Network cues send to, and the connection it is sent from.";
 pub const AUDIO_EMPTY: &str = "No output patches yet. Choose New Patch to add one: Audio cues, and Video cues with sound, play through a patch to an audio device.";
 pub const NETWORK_EMPTY: &str = "No network destinations yet. Choose New Destination to add one, then send messages to it from Network cues.";
 pub const NETWORK_NAME: &str = "Network";
@@ -295,7 +294,6 @@ pub const PATCH_EDIT: &str = "Edit";
 pub fn patch_edit_for(patch: &str) -> String {
     format!("{PATCH_EDIT} {patch}")
 }
-pub const PATCHES_NOTE: &str = "Each patch sends cues to an audio device on the show's computer.";
 pub const PATCH_NAME: &str = "Patch";
 pub const NEW_PATCH: &str = "New Patch";
 pub const NO_DEVICE: &str = "No device";
@@ -416,7 +414,7 @@ pub fn crosspoint(output: u32, device_output: u32) -> String {
 }
 
 // Cue Templates
-pub const TEMPLATES_NOTE: &str = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
+pub const TEMPLATES_NOTE: &str = "Changes apply to new cues only.";
 pub const TEMPLATE_RESET: &str = "Reset Template";
 pub const TEMPLATE_RESET_TIP: &str = "Give this type its built-in settings again.";
 pub const TEMPLATE_NO_NUMBER: &str = "n/a";
@@ -432,9 +430,7 @@ pub fn template_field(name: &str) -> String {
 
 // Video
 pub const VIDEO_NOTE_OUTPUTS: &str =
-    "A stage is a picture Video cues are drawn on; its regions go to output routes.";
-pub const VIDEO_NOTE_ROUTING: &str = "Output routes take the regions of stages to displays.";
-pub const VIDEO_NOTE_DEVICES: &str = "The displays connected to the show's computer.";
+    "Video cues draw on stages; output routes put them on displays.";
 pub const NO_STAGES: &str = "No stages.";
 pub const NO_ROUTES: &str = "No output routes.";
 pub const NO_DISPLAYS_ROW: &str = "No displays.";
@@ -952,7 +948,6 @@ pub const PREFERENCES: &str = "Preferences";
 pub const PREFS_GENERAL: &str = "General";
 pub const PREFS_AUDIO: &str = "Audio";
 pub const AT_LAUNCH: &str = "At launch:";
-pub const AT_LAUNCH_NOTE: &str = "What openLab does each time it starts on this computer.";
 /// The launch choices' names.
 pub fn launch(choice: crate::prefs::Launch) -> &'static str {
     use crate::prefs::Launch;
@@ -964,25 +959,24 @@ pub fn launch(choice: crate::prefs::Launch) -> &'static str {
     }
 }
 pub const HOLD_KEYS: &str = "Keep the keyboard on openLab in Show Mode";
-pub const HOLD_KEYS_NOTE: &str = "While a workspace is in Show Mode and openLab is in front, Alt+Tab, Alt+Esc, Ctrl+Esc and Windows+Tab do nothing. The Windows key by itself still opens Start; the mouse, touchpad gestures and Task Manager always work.";
+pub const HOLD_KEYS_NOTE: &str =
+    "Stops Alt+Tab, Ctrl+Esc and Windows+Tab. The Windows key by itself still opens Start.";
 pub const ASK_OPEN_CUE: &str = "Ask before running a workspace\u{2019}s open cue";
-pub const ASK_OPEN_CUE_NOTE: &str = "A workspace can start a cue when it opens. With this ticked, a question comes first. Holding Ctrl and Alt while opening skips the cue.";
+pub const ASK_OPEN_CUE_NOTE: &str = "Ctrl and Alt held while opening skips the cue.";
 pub const AUTOSAVE_AFTER: &str = "Autosave after:";
-pub const AUTOSAVE_NOTE: &str = "A workspace is autosaved once it has been left alone for this long, and at least every ten minutes while it is being edited. Autosave is switched on or off for each workspace.";
+pub const AUTOSAVE_NOTE: &str = "After this long untouched, and every ten minutes while editing.";
 pub const LOG_LEVEL: &str = "Log level:";
-pub const LOG_LEVEL_NOTE: &str =
-    "How much the show log records. Each step above 0 adds a line for each such event of a cue.";
+pub const LOG_LEVEL_NOTE: &str = "Higher levels record more about each cue.";
 pub const DUPLICATE_OSC: &str = "Ignore repeated OSC messages within:";
-pub const DUPLICATE_NOTE: &str =
-    "An identical message from the same sender inside this time is dropped. 0 drops none.";
+pub const DUPLICATE_NOTE: &str = "Drops identical repeats within this time. 0 drops none.";
 pub const MILLISECONDS: &str = "ms";
 pub const CLOCK_DEVICE: &str = "Clock device:";
-pub const CLOCK_NOTE: &str =
-    "The device whose clock the show runs on. A change takes effect the next time openLab starts.";
+pub const CLOCK_NOTE: &str = "A change takes effect when openLab next starts.";
 pub const RESTART_FOR_CLOCK: &str = "The clock device changes when openLab next starts.";
 pub const OUTPUT_DEVICE: &str = "Output device";
 pub const BUFFER_SIZE: &str = "Buffer size";
-pub const BUFFER_NOTE: &str = "Frames per callback: a smaller size answers sooner, a larger one is safer on a slow computer. A change applies at once; cues playing on that device carry on after a short gap.";
+pub const BUFFER_NOTE: &str =
+    "Larger is safer on a slow computer. A change makes a short gap in sound.";
 pub const NO_OUTPUT_DEVICES: &str = "No output devices were found on this computer. Connect an audio interface, or check the system's sound settings.";
 pub const SYSTEM_DEFAULT: &str = "System Default";
 pub const CLOCK_NOW: &str = "clock device";
@@ -1212,7 +1206,6 @@ pub fn input_patch_in_use(patch: &str, cue: &str) -> String {
 }
 
 // MIDI Outputs and the MIDI controls
-pub const MIDI_NOTE: &str = "Each patch is a name MIDI cues send to, and the output device it reaches on the show's computer.";
 pub const MIDI_GRIP: &str = "Drag to move; hold Alt as you let go to make a copy there";
 /// A row grip's name, and its tooltip.
 pub const GRIP: &str = "Drag to move";
@@ -1226,7 +1219,6 @@ pub const MIDI_CHANNEL: &str = "Listen on";
 pub const MIDI_ANY_CHANNEL: &str = "Any channel";
 pub const MIDI_CHANNEL_NOTE: &str =
     "Also the channel of cue triggers set to the workspace's channel.";
-pub const MIDI_CONTROLS_INTRO: &str = "MIDI from any input device can run the workspace: GO and the other actions by a note, controller or program change, and cues by MIDI Show Control.";
 pub const MIDI_MSC: &str = "Answer MIDI Show Control (MSC)";
 pub const MIDI_MSC_DEVICE: &str = "as device";
 pub const MIDI_MSC_NOTE: &str = "0 to 126; messages to 127 (every device) are answered too.";
@@ -1359,7 +1351,8 @@ pub fn no_cue_with_number(typed: &str) -> String {
 pub const CLOSE_CUE_NUMBER: &str = "Before the workspace closes, offer cue number:";
 pub const AUTOSAVE_THIS: &str = "Autosave this workspace";
 pub const BACKUP_COPIES: &str = "Automatically make backup copies of this workspace";
-pub const BACKUP_COPIES_NOTE: &str = "Each autosave also puts a copy in a backups folder beside the show file, once it has been saved.";
+pub const BACKUP_COPIES_NOTE: &str =
+    "One copy per autosave, in a backups folder beside the saved show.";
 pub const BACKUP_BEFORE_SAVING: &str = "Make a backup copy before saving";
 pub const ROTATE_BACKUPS: &str = "Rotate backups";
 /// The button that shows the backups folder, named as each system's file browser is.
@@ -1405,7 +1398,7 @@ pub const NUMBER_STEP: &str = "Number new cues, step";
 pub const LOAD_AHEAD: &str = "New cues load ahead";
 pub const LOCK_PLAYHEAD: &str = "Lock the playhead to the selection";
 pub const COPY_MEDIA_ON_ADD: &str = "Copy media into the show folder when files are added";
-pub const COPY_MEDIA_NOTE: &str = "A file set as a cue's target is copied into the show folder's audio or video folder and the cue plays the copy, so the folder holds everything the show needs. A file the folder already has is not copied again. Not while the show has never been saved.";
+pub const COPY_MEDIA_NOTE: &str = "Cues play the copies. Nothing is copied before the first save.";
 pub const ROW_SIZE: &str = "Cue list row size";
 pub const CART_TILE_SIZE: &str = "Cart tile size";
 pub const NEWEST_ON_TOP: &str = "Show the newest active cue at the top of Active Cues";
@@ -1413,9 +1406,8 @@ pub const WAITING: &str = "Waiting\u{2026}";
 pub const ESC: &str = "Esc";
 
 // Audition
-pub const AUDITION_INTRO: &str =
-    "Where cues play when you audition them, so that they can be tried beside a running show.";
-pub const AUDITION_NOTE: &str = "A chosen output that is missing or disconnected is never replaced by the show\u{2019}s: its cues are skipped, and Warnings says so.";
+pub const AUDITION_NOTE: &str =
+    "A missing audition output is never replaced by the show\u{2019}s: its cues are skipped.";
 pub const AUDITION_AUDIO: &str = "Audio:";
 pub const AUDITION_VIDEO: &str = "Video:";
 pub const AUDITION_MIDI: &str = "MIDI:";

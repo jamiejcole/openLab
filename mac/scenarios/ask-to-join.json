@@ -9,10 +9,10 @@
           "sharing": true,
           "guests": [],
           "addresses": [
-            "192.168.1.20:53100"
+            "192.168.1.20"
           ],
           "code": {
-            "code": "7KQ2MXW9PD",
+            "code": "40718926",
             "expires_in": 565
           },
           "ask_first": true,
@@ -45,10 +45,10 @@
           "sharing": true,
           "guests": [],
           "addresses": [
-            "192.168.1.20:53100"
+            "192.168.1.20"
           ],
           "code": {
-            "code": "7KQ2MXW9PD",
+            "code": "40718926",
             "expires_in": 565
           },
           "ask_first": true,
@@ -92,10 +92,10 @@
           "sharing": true,
           "guests": [],
           "addresses": [
-            "192.168.1.20:53100"
+            "192.168.1.20"
           ],
           "code": {
-            "code": "7KQ2MXW9PD",
+            "code": "40718926",
             "expires_in": 565
           },
           "ask_first": true,

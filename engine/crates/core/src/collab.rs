@@ -503,10 +503,12 @@ fn request_class(request: &Request) -> GuestClass {
         | Request::SetAskFirst { .. }
         | Request::AnswerGuest { .. }
         | Request::JoinShow { .. }
+        // It never leaves the computer it is chosen on.
+        | Request::SetRemoteRights { .. }
         | Request::CancelJoin { .. }
         | Request::ListHosts
         | Request::ForgetHost { .. }
-        | Request::FindShows => GuestClass::HostOnly,
+        | Request::FindShows { .. } => GuestClass::HostOnly,
         #[cfg(feature = "test-support")]
         Request::Advance { .. }
         | Request::LoseDevice { .. }

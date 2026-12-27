@@ -107,8 +107,9 @@ impl DocCx<'_> {
             return;
         }
         let mut fx = Effects::default();
+        let mut rates = Vec::new();
         for &cue in &footprint.edited {
-            self.hand_back_for_end(cue, &mut fx);
+            rates.extend(self.hand_back_for_end(cue, &mut fx));
         }
         {
             let floor = self.stop_floor();
@@ -138,6 +139,7 @@ impl DocCx<'_> {
         for &cue in &footprint.edited {
             self.follow_picture_end(cue, now, &mut fx);
         }
+        self.ask_rates_again(&rates, &mut fx);
         self.follow(fx, now);
         self.follow_plans(now, footprint.edited.iter().copied().collect());
         self.follow_audition_ends(now, &footprint.edited.iter().copied().collect());

@@ -9,6 +9,7 @@ use openlab_core::{Cue, CueKind};
 
 use super::actions::{self, Action};
 use super::controls::{self, Tick};
+use super::format::{self, Format};
 use super::inspector::{self, basics::cue_file};
 use super::missing_files;
 use super::settings::Category;
@@ -262,7 +263,7 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item_doing(
         ui,
-        text(Action::Paste, Action::PasteMatchStyle),
+        text(Action::Paste, Action::PasteText),
         words::PASTE,
         edit && (typed || !typing),
     );
@@ -291,6 +292,45 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
         items.item(ui, Action::Find, words::FIND_FIND, finds);
         items.item(ui, Action::FindNext, words::FIND_NEXT, finds);
         items.item(ui, Action::FindPrevious, words::FIND_PREVIOUS, finds);
+    });
+    format_menu(ui, items);
+}
+
+/// Edit > Format, on for styled words that were being typed in as the menu was opened.
+fn format_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    let left = super::typing::left_for_menu(ui.ctx()).filter(|_| items.edit);
+    let of = left.and_then(|field| items.view.win.inspector.format_of(ui.ctx(), field));
+    let mut item = |ui: &mut Ui, format: Format| {
+        let on = of.is_some_and(|(of, any)| format::is_on(ui.ctx(), format, of, any));
+        items.item(ui, Action::Format(format), strings::format_item(format), on);
+    };
+    controls::submenu(ui, strings::format::FORMAT, |ui| {
+        controls::submenu(ui, strings::format::FONT, |ui| {
+            const GROUPS: [&[Format]; 4] = [
+                &[
+                    Format::ShowFonts,
+                    Format::Bold,
+                    Format::Italic,
+                    Format::Underline,
+                ],
+                &[Format::Bigger, Format::Smaller],
+                &[Format::ShowColours],
+                &[Format::CopyStyle, Format::PasteStyle],
+            ];
+            for (at, group) in GROUPS.into_iter().enumerate() {
+                if at > 0 {
+                    controls::menu_separator(ui);
+                }
+                for format in group {
+                    item(ui, *format);
+                }
+            }
+        });
+        controls::submenu(ui, strings::format::TEXT, |ui| {
+            for align in [Format::AlignLeft, Format::AlignCentre, Format::AlignRight] {
+                item(ui, align);
+            }
+        });
     });
 }
 
@@ -537,10 +577,16 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, runs);
     items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, runs);
-    // In a show of ours it is the show's own setting.
+    // In a show of ours it is the show's own setting; that holds here too until told otherwise.
     if !ours {
         let name = strings::action(Action::FollowSelection);
-        items.ticked(ui, Action::FollowSelection, name, doc.follows_here, runs);
+        items.ticked(
+            ui,
+            Action::FollowSelection,
+            name,
+            doc.follows_selection(),
+            runs,
+        );
     }
     items.item(ui, Action::NextSequence, words::NEXT_SEQUENCE, runs);
     items.item(ui, Action::PreviousSequence, words::PREVIOUS_SEQUENCE, runs);

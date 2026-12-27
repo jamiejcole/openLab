@@ -187,7 +187,7 @@ const FEEDBACK_LIMIT: usize = 4096;
 const MAX_CARRIES: u32 = 64;
 /// The calls of the cue engine a quit gives what is under way: four times a cycle's, which is cut.
 const MAX_LAST_CALLS: usize = 100;
-/// Workspaces open at once (REQUIREMENTS §21); one more is `command_refused`.
+/// Workspaces open at once; one more is `command_refused`.
 pub const MAX_DOCS: usize = 8;
 // Every open show's show file and recovery file may be stuck on a hung volume with a writer
 // thread still serving the others (#327).
@@ -1979,7 +1979,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::AnswerGuest { .. } => "answer_guest",
         Request::JoinShow { .. } => "join_show",
         Request::CancelJoin { .. } => "cancel_join",
-        Request::FindShows => "find_shows",
+        Request::SetRemoteRights { .. } => "set_remote_rights",
+        Request::FindShows { .. } => "find_shows",
         Request::ListHosts => "list_hosts",
         Request::ForgetHost { .. } => "forget_host",
         #[cfg(feature = "test-support")]

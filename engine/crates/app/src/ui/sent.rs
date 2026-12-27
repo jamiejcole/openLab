@@ -166,6 +166,12 @@ pub fn held(command: &Command) -> bool {
         | Command::SetCueTemplate { .. }
         | Command::SetCueTemplateProperty { .. }
         | Command::SetPatchProperty { .. } => true,
+        // Notes are given back to their field before the engine has answered: they are typed into again.
+        Command::SetCueProperty { property, .. } | Command::SetCueListProperty { property, .. }
+            if matches!(property, CueProperty::Notes { .. }) =>
+        {
+            true
+        }
         Command::Transaction { commands } => commands.iter().any(held),
         _ => whole(command),
     }
@@ -268,7 +274,19 @@ const PATH: &str = "path";
 const CURVE: &str = "fade_curve";
 /// The kind fields that go whole though each edit is of a part: a level typed, then a fader
 /// dragged before the engine answers, must not take the typed one back.
-const WHOLE: [&str; 4] = [CURVE, "levels", "patch_levels", "slices"];
+/// A Text cue's words and their styles go together: what is typed next is typed into both; and a
+/// second Bigger steps on from the size the first asked for.
+const WHOLE: [&str; 9] = [
+    CURVE,
+    "levels",
+    "patch_levels",
+    "slices",
+    "text",
+    "runs",
+    "font",
+    "font_size",
+    "text_colour",
+];
 
 /// The parts of a path the edit sets, and the cue; none for an edit of anything more.
 fn path_parts(command: &Command) -> Option<(CueId, &Map<String, Value>)> {
@@ -360,6 +378,11 @@ fn apply_kind(value: &Map<String, Value>, cue: &mut Cow<'_, Cue>) {
 fn apply_property(property: &CueProperty, cue: &mut Cow<'_, Cue>) {
     match property {
         CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
+        CueProperty::Notes { value, runs } => {
+            let cue = cue.to_mut();
+            cue.notes.clone_from(value);
+            cue.notes_runs.clone_from(runs);
+        }
         CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
         CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
         CueProperty::Effects { list, value } => {
@@ -376,6 +399,12 @@ fn apply_property(property: &CueProperty, cue: &mut Cow<'_, Cue>) {
 fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
     match command {
         Command::SetCueProperty { id, property } if *id == cue.id => apply_property(property, cue),
+        // A list is read as a cue of its id.
+        Command::SetCueListProperty { id, property } if id.0 == cue.id.0 => {
+            if matches!(property, CueProperty::Notes { .. }) {
+                apply_property(property, cue);
+            }
+        }
         Command::Transaction { commands } => {
             for command in commands {
                 apply(command, cue);

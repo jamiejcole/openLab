@@ -20,14 +20,16 @@ use openlab_core::{
 use super::actions::Action;
 use super::controls::{self, Button, Size};
 use super::keys::{self, Place, Press};
+use super::questions::{self, Kind, Reply};
+use super::stand_back::Asks;
 use super::theme::{Look, semibold};
 use super::{App, window_icon};
-use crate::client::{Answer, Call, Failure};
+use crate::client::{Answer, Call, DocKey, Failure};
 use crate::strings::{self, collab as words};
 
 const SIZE: egui::Vec2 = vec2(460.0, 568.0);
 const LEAST: egui::Vec2 = vec2(420.0, 548.0);
-const LABELS: f32 = 64.0;
+const LABELS: f32 = 72.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 36.0;
 /// The list of shows found: two rows and half of a third in their frame, so that more are seen
@@ -58,6 +60,11 @@ pub struct State {
     /// The computers joined before, and the one selected.
     pub hosts: Vec<CollabHost>,
     selected: Option<CollabKey>,
+    /// The computer to forget once the user has said so, as shows of its are open here: it, its
+    /// name and how many.
+    pub forgetting: Option<(CollabKey, String, usize)>,
+    /// Those to forget as soon as their shows have been left.
+    leaving: Vec<(CollabKey, Vec<DocKey>)>,
     /// The shows of a computer that shares several, and the one chosen.
     pub shows: Vec<SharedShow>,
     chosen: usize,
@@ -97,7 +104,13 @@ impl State {
         self.call = None;
         self.picked = None;
         self.take_found(Vec::new(), FindState::Looking);
+        self.forgetting = None;
         self.forget_typed();
+    }
+
+    /// The show `key` could not be left: its computer is not forgotten after all.
+    pub(super) fn keep_host(&mut self, key: DocKey) {
+        self.leaving.retain(|(_, shows)| !shows.contains(&key));
     }
 
     /// What was found by now. The show chosen stays so for as long as it is at that address: at
@@ -119,7 +132,11 @@ enum Asked {
     },
     /// Give up the one under way.
     GiveUp,
-    Forget(CollabKey),
+    /// Look at once.
+    LookAgain,
+    Forget(CollabKey, String),
+    /// What the question whether to forget a computer was answered.
+    Forgetting(Reply),
 }
 
 impl App {
@@ -141,11 +158,14 @@ impl App {
     fn look_for_shows(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         let state = &mut self.connect;
+        // Whatever becomes of this look, another follows: nothing else may draw this window again.
+        let left = if now < state.look_at {
+            (state.look_at - now).min(LOOK_EVERY)
+        } else {
+            LOOK_EVERY
+        };
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
         if now < state.look_at {
-            let left = state.look_at - now;
-            if let Ok(left) = std::time::Duration::try_from_secs_f64(left) {
-                ctx.request_repaint_after(left);
-            }
             return;
         }
         if !self.client.is_connected() {
@@ -157,7 +177,12 @@ impl App {
             return;
         }
         state.look_at = now + LOOK_EVERY;
-        let call = self.client.app_request(Request::FindShows);
+        self.look_now(false);
+    }
+
+    /// `again`: the user wants the network asked at once.
+    fn look_now(&mut self, again: bool) {
+        let call = self.client.app_request(Request::FindShows { again });
         self.then(call, |app, answer| {
             app.connect.looking = false;
             if !app.connect.open {
@@ -214,7 +239,17 @@ impl App {
                 .inner_margin(Margin::symmetric(20, 16));
             let (asked, close) = CentralPanel::default()
                 .frame(frame)
-                .show(ui, |ui| contents(ui, &look, state, ready))
+                .show(ui, |ui| {
+                    let Some((_, name, shows)) = state.forgetting.clone() else {
+                        return contents(ui, &look, state, ready);
+                    };
+                    ui.disable();
+                    let _ = contents(ui, &look, state, ready);
+                    let kind = Kind::ForgetHost { name, shows };
+                    let over = ui.ctx().content_rect();
+                    let answer = questions::sheet(ui.ctx(), Asks::ForgetHost, over, &kind);
+                    (answer.map(Asked::Forgetting), false)
+                })
                 .inner;
             let gone = !ui.ctx().embed_viewports() && ui.input(|i| i.viewport().close_requested());
             (asked, presses, close || gone)
@@ -243,17 +278,53 @@ impl App {
                 found,
             }) => self.join(address, code, workspace, found),
             Some(Asked::GiveUp) => self.give_up_joining(),
-            Some(Asked::Forget(key)) => {
-                let call = self.client.app_request(Request::ForgetHost { key });
-                self.then(call, |app, answer| {
-                    if let Err(failure) = answer {
-                        app.connect.say(strings::failure(&failure));
+            Some(Asked::LookAgain) => self.look_now(true),
+            Some(Asked::Forget(key, name)) => match self.shows_of(&key).len() {
+                0 => self.forget_host(key),
+                shows => self.connect.forgetting = Some((key, name, shows)),
+            },
+            Some(Asked::Forgetting(answer)) => {
+                let asked = self.connect.forgetting.take();
+                if let Some((key, ..)) = asked.filter(|_| answer == Reply::Yes) {
+                    let shows = self.shows_of(&key);
+                    for show in &shows {
+                        self.leave_remote(*show);
                     }
-                    app.read_hosts();
-                });
+                    self.connect.leaving.push((key, shows));
+                    ctx.request_repaint();
+                }
             }
             None => {}
         }
+    }
+
+    /// The shows of the computer `key` open here, told by its key: a name can be another's too.
+    fn shows_of(&self, key: &CollabKey) -> Vec<DocKey> {
+        let docs = self.client.docs().iter();
+        docs.filter(|d| d.store.remote.as_ref().is_some_and(|r| r.key == *key))
+            .map(|d| d.key)
+            .collect()
+    }
+
+    /// Forgets the computers whose shows have been left by now.
+    pub(super) fn forget_left(&mut self) {
+        let leaving = std::mem::take(&mut self.connect.leaving);
+        let (still, left): (Vec<_>, Vec<_>) = (leaving.into_iter())
+            .partition(|(_, shows)| shows.iter().any(|key| self.doc(*key).is_some()));
+        self.connect.leaving = still;
+        for (key, _) in left {
+            self.forget_host(key);
+        }
+    }
+
+    fn forget_host(&mut self, key: CollabKey) {
+        let call = self.client.app_request(Request::ForgetHost { key });
+        self.then(call, |app, answer| {
+            if let Err(failure) = answer {
+                app.connect.say(strings::failure(&failure));
+            }
+            app.read_hosts();
+        });
     }
 
     /// The engine stops asking, and the show computer's operator is asked no more. The answer
@@ -375,8 +446,20 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
     ui.spacing_mut().item_spacing = vec2(GAP, GAP);
     ui.label(RichText::new(words::LEAD).font(small).color(look.label_dim));
     ui.add_space(4.0);
-    let free = !state.busy;
-    heading(ui, look, words::FOUND);
+    let free = !state.busy && state.forgetting.is_none();
+    ui.horizontal(|ui| {
+        heading(ui, look, words::FOUND);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let again = Button::new(words::LOOK_AGAIN).size(Size::Small);
+            if ui
+                .add_enabled_ui(ready, |ui| again.show(ui))
+                .inner
+                .clicked()
+            {
+                asked = Some(Asked::LookAgain);
+            }
+        });
+    });
     if let Some(join) = found(ui, look, state, free) {
         asked = Some(join);
     }
@@ -485,11 +568,11 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
     }
     let selected = (state.hosts.iter())
         .find(|h| Some(&h.key) == state.selected.as_ref())
-        .map(|h| h.key.clone());
+        .map(|h| (h.key.clone(), h.name.clone()));
     let on = free && selected.is_some();
     let forget = Button::new(words::FORGET_HOST).size(Size::Small);
     if ui.add_enabled_ui(on, |ui| forget.show(ui)).inner.clicked() {
-        asked = selected.map(Asked::Forget);
+        asked = selected.map(|(key, name)| Asked::Forget(key, name));
     }
     (asked, close)
 }

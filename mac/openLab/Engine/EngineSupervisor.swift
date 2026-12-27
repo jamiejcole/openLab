@@ -63,7 +63,7 @@ final class EngineSupervisor {
     var maxSpawns = 3
     var spawnWindow = 60.0
     /// How long an engine this app spawned gets to write `engine.json`, and then again to answer
-    /// once the file is there. Generous: a cold start on a 2014 Mac mini with a hard disk (first
+    /// once the file is there. Generous: a cold start on an old Mac with a hard disk (first
     /// exec checked by the system, audio devices enumerated) takes tens of seconds. It applies only
     /// until a connection reaches the engine, and doubles for each consecutive engine that missed
     /// it (reset by a connection), so a start of any finite length eventually runs.

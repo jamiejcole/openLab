@@ -921,7 +921,7 @@ fn join(s: &mut OfflineShow, door: &GuestDoor, n: u8) -> (GuestLine, GuestFeed) 
         workspace: None,
     });
     s.tick();
-    let Ok(JoinAnswer::Joined(line, feed)) = joining.answer.try_recv() else {
+    let Ok(JoinAnswer::Joined(line, feed, _)) = joining.answer.try_recv() else {
         panic!("did not join");
     };
     let rights = CollabRights::ALL;

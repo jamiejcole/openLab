@@ -490,7 +490,6 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     // MARK: Building
 
     private func buildWorkspaceTemplatesTab() -> NSView {
-        let note = NSTextField(wrappingLabelWithString: loc("settings.workspaceTemplates.note"))
         let manage = NSButton(
             title: loc("settings.workspaceTemplates.manage"), target: self, action: #selector(manageTemplatesClicked))
         manage.setAX(AX.settingsManageTemplates)
@@ -499,7 +498,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         defaultTemplateLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         defaultTemplateLabel.setAX(AX.settingsDefaultTemplate)
         defaultTemplateLabel.isHidden = true
-        let column = NSStackView(views: [note, defaultTemplateLabel, manage])
+        let column = NSStackView(views: [defaultTemplateLabel, manage])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 12
@@ -518,9 +517,13 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
 
     private func buildContent() -> NSView {
         let general = buildGeneralTab()
+        let files = buildFilesTab()
+        let display = buildDisplayTab()
 
         let contents: [(label: String, view: NSView, pane: (any SettingsPane)?, id: String)] = [
             (loc(SettingsPage.general.titleKey), general, nil, "general"),
+            (loc(SettingsPage.files.titleKey), files, nil, "files"),
+            (loc(SettingsPage.display.titleKey), display, nil, "display"),
             (loc(SettingsPage.keys.titleKey), buildKeysTab(), nil, "keys"),
             (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, midiControlsPane, "midiControls"),
             (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), nil, "oscControls"),
@@ -555,13 +558,15 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
             // The tables take the pane's height.
-            if id == "osc" || id == "network" || id.hasPrefix("audio") || id == "cueTemplates" || id.hasPrefix("video")
+            if id == "files" || id == "osc" || id == "network" || id.hasPrefix("audio") || id == "cueTemplates"
+                || id.hasPrefix("video")
                 || id == "midi" || id == "collaboration"
             {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
-            if id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network" || id == "cueTemplates"
+            if id == "files" || id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network"
+                || id == "cueTemplates"
                 || id.hasPrefix("video") || id.hasPrefix("midi") || id == "collaboration" || id == "audition"
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
@@ -697,7 +702,10 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     private func showMessage() {
         let refusal = model.message ?? ""
         let store = model.store
-        let note = store.isRemote ? shownPage.flatMap { RemoteText.settingsNote($0, refusal: store.editRefusal) } : nil
+        let refused = store.editRefusal
+        let note =
+            store.isRemote
+            ? shownPage.flatMap { RemoteText.settingsNote($0, refusal: refused, gaveUp: store.gaveUp(refused)) } : nil
         messageLabel.stringValue = refusal.isEmpty ? note ?? "" : refusal
         messageLabel.textColor = refusal.isEmpty && note != nil ? .secondaryLabelColor : .systemRed
     }

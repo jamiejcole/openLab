@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::devices::{DEV2, DEV2_NAME, map_patch, two_device_show_of};
+use crate::playback_rate::set_fields;
 use crate::show::process::shell;
 use crate::show::*;
 use openlab_core::protocol::{
@@ -26,7 +27,7 @@ use openlab_core::stage_link::{EffectsState, FromStage, LINK_VERSION, ToStage, e
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     BlendMode, Command, ContinueMode, Cue, CueKind, CueProperty, CueState, Effect, EffectId,
-    Effects, GroupMode, Medium, PictureLook, PictureRamp, Stage, StageId, Workspace,
+    Effects, GroupMode, Medium, PictureLook, PictureRamp, PlayCount, Stage, StageId, Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -1802,5 +1803,176 @@ fn a_movie_paused_and_resumed_late_goes_on_with_its_sound() {
         }
         let (shown, heard) = shown_and_heard(&mut s, &gate, told);
         assert_eq!(shown, heard, "(pause, resume) late: {late:?}");
+    }
+}
+
+/// A second of a movie, played `last` times, whose sound names its frames, half a second into
+/// playing at `rate`, its pitch kept or not; its file can be gated.
+fn rated_movie(rate: f64, keep: bool, last: PlayCount) -> (Rig, PathBuf) {
+    let ramp = include_bytes!("../../../audio/tests/fixtures/ramp.m4a");
+    let path = file("m4a", ramp);
+    let mut movie = video_cue(1, &path, json!([]));
+    let CueKind::Video { timing, .. } = &mut movie.kind else {
+        panic!("another kind")
+    };
+    (timing.rate, timing.preserve_pitch) = (rate, keep);
+    timing.last_slice_play_count = last;
+    let dir = tempfile::tempdir().unwrap();
+    let (gate, clock) = (WriterGate::default(), HandClock::new());
+    let built = status(None, EffectsState::Drawn, None);
+    let (ws, mut c) = staged(vec![movie], dir.path(), true, &built, &gate, &clock);
+    c.streamer.before_open = gated_open;
+    let mut rig = Rig {
+        s: show_with(ws, c),
+        gate,
+        clock,
+        dir,
+        markers: 0,
+    };
+    rig.up();
+    rig.s.settle_media();
+    start(&mut rig.s, 1);
+    rig.s.run(u64::from(RATE) / 2);
+    (rig, path)
+}
+
+/// The file frame a sample of that movie names.
+fn movie_frame(v: f32) -> f64 {
+    f64::from(v) * 32_768.0 - 1.0
+}
+
+/// How many of its file's frames that movie's sound plays a sample, lately (the middle of what is
+/// measured over 0.3 s, so a pass's end in it does not count).
+fn heard_rate(rig: &Rig) -> f64 {
+    let ch = rig.s.channel(0);
+    let on = |i: usize| (movie_frame(ch[i]) - movie_frame(ch[i - 200])) / 200.0;
+    let mut rates: Vec<f64> = (ch.len() - 2400..ch.len()).map(on).collect();
+    rates.sort_by(f64::total_cmp);
+    rates[rates.len() / 2]
+}
+
+/// The movie's sound now plays at `rate` with its pitch not kept (one kept would scramble the
+/// frames it names), and its picture was last told the same.
+fn moves_at(rig: &mut Rig, rate: f64, why: &str) {
+    let heard = heard_rate(rig);
+    assert!((heard - rate).abs() < 0.02, "{why}: heard at {heard}");
+    let sent = rig.sent();
+    let told = (sent.iter().rev()).find_map(|m| match m {
+        ToStage::Play { glide, .. } => Some(glide.as_ref().map(|g| g.to)),
+        _ => None,
+    });
+    assert_eq!(told, Some(Some(rate)), "{why}: the picture");
+}
+
+/// A playing movie's picture and sound take an edited rate up from any rate, and with the pitch
+/// switch in the same edit.
+#[test]
+fn a_playing_movie_follows_its_rate_from_any_rate_and_with_the_pitch_switch() {
+    for (rate, keep, edit) in [
+        (1.5, false, json!({ "rate": 2.0 })),
+        (1.0, true, json!({ "rate": 2.0, "preserve_pitch": false })),
+        (2.0, true, json!({ "preserve_pitch": false })),
+    ] {
+        let (mut rig, _) = rated_movie(rate, keep, PlayCount::Endless);
+        set_fields(&mut rig.s, 1, edit.clone());
+        rig.s.run(u64::from(RATE));
+        moves_at(&mut rig, 2.0, &format!("{rate}, {edit}"));
+    }
+}
+
+/// The rate and the pitch switch edited one after the other while the disk is slow to give the
+/// first its sound: both are there in the end, in either order, whether the first was only late or
+/// given up meanwhile; and a switch put back is as it was.
+#[test]
+fn a_movies_rate_and_pitch_edited_while_its_sound_is_late_are_both_taken_up() {
+    let rate = json!({ "rate": 2.0 });
+    let (on, off) = (
+        json!({ "preserve_pitch": true }),
+        json!({ "preserve_pitch": false }),
+    );
+    for hold in [1200, 2 * u64::from(RATE)] {
+        for (from, keep, edits) in [
+            (1.5, true, [&rate, &off]),
+            (1.5, true, [&off, &rate]),
+            (2.0, false, [&on, &off]),
+        ] {
+            let (mut rig, path) = rated_movie(from, keep, PlayCount::Endless);
+            gate(&path);
+            for edit in edits {
+                set_fields(&mut rig.s, 1, edit.clone());
+                rig.s.run_holding_prepared(2 * BLOCK);
+            }
+            rig.s.run_holding_prepared(hold);
+            release(&path);
+            rig.s.run(4 * u64::from(RATE));
+            let why = format!("held {hold}, {edits:?}");
+            if from == 2.0 {
+                let heard = heard_rate(&rig);
+                assert!((heard - 2.0).abs() < 0.02, "{why}: heard at {heard}");
+            } else {
+                moves_at(&mut rig, 2.0, &why);
+            }
+        }
+    }
+}
+
+/// A pause or a seek that comes while an edit of the rate waits for its sound, and one of the pitch
+/// switch behind it, loses neither.
+#[test]
+fn a_pause_or_a_seek_keeps_a_movies_rate_and_pitch_edits_that_wait() {
+    for seek in [false, true] {
+        let (mut rig, path) = rated_movie(1.5, true, PlayCount::Endless);
+        gate(&path);
+        set_fields(&mut rig.s, 1, json!({ "rate": 2.0 }));
+        rig.s.run_holding_prepared(2 * BLOCK);
+        set_fields(&mut rig.s, 1, json!({ "preserve_pitch": false }));
+        if seek {
+            rig.s.transport(TransportAction::Seek {
+                cue: id(1),
+                position: 0.2,
+            });
+        } else {
+            rig.s.transport(TransportAction::PauseAll);
+        }
+        rig.s.run_holding_prepared(2 * BLOCK);
+        release(&path);
+        rig.s.run(u64::from(RATE));
+        rig.s.transport(TransportAction::ResumeAll);
+        rig.s.run(2 * u64::from(RATE));
+        moves_at(&mut rig, 2.0, if seek { "seek" } else { "pause" });
+    }
+}
+
+/// An end or a slice edited together with the rate, or while the rate waits for its sound, is
+/// followed as well, at the new rate.
+#[test]
+fn an_end_or_a_slice_edited_with_a_movies_rate_is_followed_too() {
+    let end = json!({ "end_time": 0.8 });
+    let slices = json!({ "slices": [{ "time": 0.6, "play_count": 2 }] });
+    for (cut, turn) in [(&end, 0.8), (&slices, 0.6)] {
+        for apart in [false, true] {
+            let (mut rig, _) = rated_movie(0.5, false, PlayCount::ONCE);
+            let mut edit = json!({ "rate": 1.0 });
+            if apart {
+                set_fields(&mut rig.s, 1, edit.clone());
+                rig.s.run_holding_prepared(BLOCK);
+                edit = cut.clone();
+            } else {
+                let cut = cut.as_object().cloned().unwrap();
+                edit.as_object_mut().unwrap().extend(cut);
+            }
+            set_fields(&mut rig.s, 1, edit);
+            rig.s.run(u64::from(RATE) / 2);
+            let why = format!("{cut}, apart {apart}");
+            moves_at(&mut rig, 1.0, &why);
+            rig.s.run(u64::from(RATE) / 2);
+            let ch = rig.s.channel(0);
+            let last = (1..ch.len())
+                .find(|&i| movie_frame(ch[i]) < movie_frame(ch[i - 1]) - 1000.0)
+                .map(|i| movie_frame(ch[i - 1]) / f64::from(RATE));
+            let last = last.expect("never turned");
+            // The stream of another rate rounds a jump off.
+            assert!((last - turn).abs() < 0.05, "{why}: turned at {last}");
+        }
     }
 }

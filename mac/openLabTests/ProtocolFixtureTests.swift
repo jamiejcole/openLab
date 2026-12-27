@@ -866,7 +866,7 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .collaboration(let state) = try ServerMessage.decode(try Fixtures.text("server", "collaboration"))
         else { return XCTFail("collaboration") }
         XCTAssertTrue(state.sharing)
-        XCTAssertEqual(state.code, JoinCode(code: "7KQ2M9XTB4", expiresIn: 540))
+        XCTAssertEqual(state.code, JoinCode(code: "40718926", expiresIn: 540))
         XCTAssertEqual(state.guests.map(\.name), ["Front of house", "Stage manager"])
         XCTAssertEqual(state.guests.map(\.address), ["192.0.2.20", nil])
         XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
@@ -910,6 +910,13 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .remoteShow(let shown) = try ServerMessage.decode(try Fixtures.text("server", "remote_show"))
         else { return XCTFail("remote_show") }
         XCTAssertEqual(shown.given, CollabRights(view: true, edit: true, control: true))
+        XCTAssertNil(shown.allowed)
+        guard
+            case .remoteShow(let lowered) = try ServerMessage.decode(
+                try Fixtures.text("server", "remote_show_lowered"))
+        else { return XCTFail("remote_show_lowered") }
+        XCTAssertEqual(lowered.allowed, CollabRights(view: true, edit: true, control: true))
+        XCTAssertEqual(shown.key, String(repeating: "f0", count: 32))
         for (fixture, link) in [
             ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
             ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),

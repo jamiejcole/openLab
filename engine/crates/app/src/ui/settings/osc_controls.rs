@@ -82,15 +82,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         form.y += h + STACK_GAP;
     }
 
-    let h = form.words(
-        ui,
-        0.0,
-        width,
-        words::OSC_CONTROLS_OPTIONAL,
-        intro,
-        look.label,
-    );
-    form.y += h + GRID_GAP_AFTER;
+    form.y += GRID_GAP_AFTER - STACK_GAP;
 
     grid(ui, view, &mut form, width);
     form.right = width;

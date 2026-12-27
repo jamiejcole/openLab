@@ -33,8 +33,9 @@ private final class Computer {
         app.noteRecent = { _ in }
         app.recentURLs = { [] }
         app.beep = {}
-        app.keyWindow = { [unowned self] in key }
-        app.presentEnded = { [unowned self] in ended.append($0) }
+        // Weak: the app can live on for a moment after its test, and may still ask.
+        app.keyWindow = { [weak self] in self?.key }
+        app.presentEnded = { [weak self] in self?.ended.append($0) }
         session.start()
         guard await eventually({ session.connectionState == .connected }) else { throw TestEngineError.notConnected }
     }
@@ -208,7 +209,7 @@ final class RemoteShowTests: XCTestCase {
         try receive(
             remote.store,
             """
-            {"type": "remote_show", "state": {"host": "Booth", "address": "127.0.0.1:53100",
+            {"type": "remote_show", "state": {"host": "Booth", "key": "f0", "address": "127.0.0.1:53100",
             "rights": {"view": true, "edit": \(up), "control": \(up)}, "link": {"type": "\(link)"}}}
             """)
     }
@@ -319,14 +320,13 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(boxes(pane), [true, true, false])
     }
 
-    func testTypingTheAddressAndCodeOpensTheShowMarkedRemoteWithViewOnlyInItsFooter() async throws {
+    func testTypingTheAddressAndCodeOpensTheShowMarkedRemoteWithViewOnlyOnItsStrip() async throws {
         let (host, remote) = try await joined()
         XCTAssertFalse(remote.remoteStrip.isHidden)
         XCTAssertEqual(
             remote.remoteStrip.stateLabel.stringValue, String(format: loc("collab.strip.connected"), "Booth"))
         XCTAssertEqual(remote.window?.title.contains("Booth"), true, remote.window?.title ?? "")
-        XCTAssertFalse(remote.footer.rightsLabel.isHidden)
-        XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.view"))
+        XCTAssertEqual(rights(remote), loc("collab.rights.view"))
         XCTAssertFalse(remote.footer.modeSwitch.isEnabled)
         XCTAssertTrue(remote.footer.settingsButton.isEnabled, "the settings can be read")
         XCTAssertFalse(laptop.app.connectWindow.window?.isVisible == true, "it closes once the show is open")
@@ -335,7 +335,7 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(
             [pane.viewBoxes[0].state, pane.editBoxes[0].state, pane.controlBoxes[0].state], [.on, .off, .off])
         XCTAssertTrue(host.remoteStrip.isHidden, "the show computer's own window is as ever")
-        XCTAssertTrue(host.footer.rightsLabel.isHidden)
+        XCTAssertNil(rights(host))
     }
 
     /// Flow `guests_and_the_app_work_with_input_off`: all network input off on Booth, and GO and the panic of both
@@ -382,10 +382,10 @@ final class RemoteShowTests: XCTestCase {
         let up = { NSApp.windows.filter { $0.isVisible && isAppWindow($0) }.map(\.title).sorted() }
         let before = up()
         for _ in 0..<5 {
-            await laptop.connect(address, "0000000000")
+            await laptop.connect(address, "00000000")
             XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.wrong_code"))
         }
-        await laptop.connect(address, "0000000000")
+        await laptop.connect(address, "00000000")
         XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.join_locked"))
         XCTAssertTrue(laptop.app.allWindows.isEmpty)
         XCTAssertEqual(up(), before, "nothing came up")
@@ -399,14 +399,14 @@ final class RemoteShowTests: XCTestCase {
         let (address, code) = try await booth.share(host)
         await laptop.app.showConnect()?.value
         let connect = laptop.app.connectWindow
-        for _ in 0..<2 { await laptop.connect(address, "0000000000") }
+        for _ in 0..<2 { await laptop.connect(address, "00000000") }
         XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.wrong_code"))
         connect.closeButton.performClick(nil)
         await connect.readHosts()  // an answer that comes late draws the closed window again
         XCTAssertEqual(connect.window?.isVisible, false, "closed")
 
         await laptop.app.showConnect()?.value
-        await laptop.connect(address, "0000000000")
+        await laptop.connect(address, "00000000")
         await laptop.connect(address, code)
         let remote = try await laptop.remoteWindow()
         await connect.readHosts()
@@ -670,11 +670,11 @@ final class RemoteShowTests: XCTestCase {
 
         init() {
             connect = ConnectWindowController(
-                join: { [unowned self] address, code, _, found in
-                    asked.append((address, code, found))
+                join: { [weak self] address, code, _, found in
+                    self?.asked.append((address, code, found))
                     return .failure(.engine(code: .codeNeeded, message: ""))
                 },
-                findShows: { [unowned self] in .success(found) },
+                findShows: { [weak self] _ in .success(self?.found ?? FoundShows()) },
                 listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         }
 
@@ -697,8 +697,14 @@ final class RemoteShowTests: XCTestCase {
         let port = try UDPListener().port
         booth = try await Computer("Booth", finder: port)
         laptop = try await Computer("Laptop", finder: port)
-        let (address, code) = try await booth.share(try await booth.open("Demo"))
+        let host = try await booth.open("Demo")
         let connect = laptop.app.connectWindow
+        // Before the show is shared: nothing yet.
+        await connect.lookOnce()
+        XCTAssertEqual(connect.found.shows, [])
+        let (address, code) = try await booth.share(host)
+        let typed = host.settingsWindow.collaborationPane.addressLabel
+        await assertEventually("the page says what to type") { typed.stringValue == address }
         func listed(known: Bool) async -> Bool {
             await eventually {
                 await connect.lookOnce()
@@ -725,6 +731,26 @@ final class RemoteShowTests: XCTestCase {
         connect.foundActivated()
         await connect.joining?.value
         _ = try await laptop.remoteWindow()
+    }
+
+    func testRefreshLooksForShowsAtOnce() async throws {
+        booth.end()
+        laptop.end()
+        let port = try UDPListener().port
+        booth = try await Computer("Booth", finder: port)
+        laptop = try await Computer("Laptop", finder: port)
+        // Not up, the window asks nothing by itself.
+        let connect = laptop.app.connectWindow
+        _ = try await booth.share(try await booth.open("Demo"))
+        XCTAssertEqual(connect.found.shows, [])
+        await assertEventually("the show is listed") {
+            connect.refreshButton.performClick(nil)
+            return connect.found.shows.map(\.name) == ["Demo"]
+        }
+        let asked = laptop.wire.sent.contains {
+            if case .request(_, .findShows(again: true)) = $0 { return true } else { return false }
+        }
+        XCTAssertTrue(asked, "the network is asked, not only what was found")
     }
 
     func testTheChosenShowStaysChosenAsTheListFollowsTheNetwork() async throws {
@@ -819,7 +845,7 @@ final class RemoteShowTests: XCTestCase {
 
     func testAComputerWithAnotherVersionIsRefusedNamingBoth() async throws {
         let connect = ConnectWindowController(
-            join: { _, _, _, _ in .failure(.otherVersion("9.8.7")) }, findShows: { .success(FoundShows()) },
+            join: { _, _, _, _ in .failure(.otherVersion("9.8.7")) }, findShows: { _ in .success(FoundShows()) },
             listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         connect.addressField.stringValue = "192.168.1.20"
         connect.connectClicked()
@@ -833,7 +859,7 @@ final class RemoteShowTests: XCTestCase {
         let long = "The rehearsal of the second act with the whole company and the band, on the big stage"
         let several = SharedShow(workspaceId: "00000000-0000-0000-0000-0000000000a1", name: long)
         let connect = ConnectWindowController(
-            join: { _, _, _, _ in .success(.choose([several])) }, findShows: { .success(FoundShows()) },
+            join: { _, _, _, _ in .success(.choose([several])) }, findShows: { _ in .success(FoundShows()) },
             listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         defer { connect.window?.close() }
         func frames() -> [NSRect] {
@@ -856,7 +882,7 @@ final class RemoteShowTests: XCTestCase {
     func testAComputerThatDoesNotAnswerIsNamedWithWhatToCheck() async throws {
         let connect = ConnectWindowController(
             join: { _, _, _, _ in .failure(.engine(code: .hostUnreachable, message: "")) },
-            findShows: { .success(FoundShows()) }, listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
+            findShows: { _ in .success(FoundShows()) }, listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         connect.addressField.stringValue = "192.168.1.77"
         connect.connectClicked()
         await connect.joining?.value
@@ -881,7 +907,7 @@ final class RemoteShowTests: XCTestCase {
             """
         try receive(
             host.store,
-            #"{"type": "collaboration", "state": {"code": {"code": "7KQ2MXW9PD", "expires_in": 500}, \#(shared)}}"#)
+            #"{"type": "collaboration", "state": {"code": {"code": "40718926", "expires_in": 500}, \#(shared)}}"#)
         let before = place()
         XCTAssertLessThan(before.x, 200, "beside its title at the page's left edge")
         XCTAssertFalse(pane.howTo.row(at: 1).isHidden)
@@ -1096,7 +1122,7 @@ final class RemoteShowTests: XCTestCase {
 
     func testWithEditAChangeShowsInBothWindowsAndSpaceIsStillRefused() async throws {
         let (host, remote) = try await joined(edit: true)
-        XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.edit"))
+        XCTAssertEqual(rights(remote), loc("collab.rights.edit"))
         XCTAssertTrue(remote.inspector.nameField.isEnabled)
         let sent = await remote.editor.setCell("name", of: intro, text: "Overture")
         XCTAssertTrue(sent)
@@ -1334,7 +1360,7 @@ final class RemoteShowTests: XCTestCase {
         await host.requestShowMode(true)
         await assertEventually { remote.isEditLocked }
         XCTAssertNil(remote.cueList.editingCell)
-        await assertEventually { remote.footer.rightsLabel.stringValue == loc("collab.rights.showMode") }
+        await assertEventually { self.rights(remote) == loc("collab.rights.showMode") }
         try laptop.pressSpace()
         await assertEventually { self.refusal(remote) == loc("collab.refused.show_mode_view_only") }
         XCTAssertEqual(name(intro, host), "Intro")
@@ -1342,7 +1368,7 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(
             host.store.cueStates.values.contains { $0.state == .running }, "the host refused it: nothing runs there")
         await host.requestShowMode(false)
-        await assertEventually { remote.footer.rightsLabel.stringValue == loc("collab.rights.all") }
+        await assertEventually { self.rights(remote) == loc("collab.rights.all") }
         XCTAssertFalse(remote.isEditLocked)
     }
 
@@ -1445,49 +1471,140 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertLessThanOrEqual(end, 800, "inside the least window")
     }
 
-    func testLock1ThePlayheadFollowsTheRemoteSelectionOnceToldTo() async throws {
+    /// Flow `lock_1_a_click_moves_the_playhead_as_on_the_show_computer`.
+    func testLock1SelectingMovesThePlayheadAsOnTheShowComputer() async throws {
         let (host, remote) = try await joined(control: true)
-        remote.cueList.selectAsUser([act])
-        let stands = host.store.engineHeads[list]
-        let offer = try chooseFollow(laptop)
-        XCTAssertTrue(offer.offered && !offer.ticked)
-        await remote.store.client.sendAndWait()
-        XCTAssertEqual(laptop.transports, [], "the tick alone moves nothing")
-        XCTAssertEqual(host.store.engineHeads[list], stands)
-        XCTAssertEqual(
-            remote.footer.rightsLabel.stringValue, loc("collab.rights.control") + loc("collab.following"))
-        remote.cueList.selectAsUser([intro])
         remote.cueList.selectAsUser([act])
         await assertEventually("it stands by on the show computer") { host.store.engineHeads[self.list] == self.act }
         remote.cueList.selectAsUser([intro])
         await assertEventually("and back") { host.store.engineHeads[self.list] == self.intro }
-        XCTAssertTrue(try chooseFollow(laptop).ticked)
+        // Off in the show, off here.
+        let off = await host.store.send(command: .setSwitch(.lockPlayhead, false))
+        guard case .success = off else { return XCTFail("the setting") }
+        await assertEventually { !remote.store.locksPlayhead }
         remote.cueList.selectAsUser([act])
         await remote.store.client.sendAndWait()
-        XCTAssertEqual(host.store.engineHeads[list], intro, "off again it moves nothing")
+        XCTAssertEqual(host.store.engineHeads[list], intro)
+        // Told to follow all the same; the tick alone moves nothing.
+        let offer = try chooseFollow(laptop)
+        XCTAssertTrue(offer.offered && !offer.ticked)
+        await remote.store.client.sendAndWait()
+        XCTAssertEqual(host.store.engineHeads[list], intro)
+        remote.cueList.selectAsUser([intro])
+        remote.cueList.selectAsUser([act])
+        await assertEventually("it follows") { host.store.engineHeads[self.list] == self.act }
+        XCTAssertTrue(try chooseFollow(laptop).ticked)
+        remote.cueList.selectAsUser([intro])
+        await remote.store.client.sendAndWait()
+        XCTAssertEqual(host.store.engineHeads[list], act, "told not to")
     }
 
-    func testLock2ItNeedsControlRestsInShowModeAndEndsWithTheRightOrTheLink() async throws {
-        let (host, remote) = try await joined()
-        XCTAssertFalse(try chooseFollow(laptop).offered, "not without Control")
-        try await give(host, edit: false, control: true, seenBy: remote)
-        _ = try chooseFollow(laptop)
-        XCTAssertTrue(remote.store.locksPlayhead)
+    /// Flow `lock_2_a_click_without_control_only_selects_and_the_playhead_stays_drawn_where_it_is`.
+    func testLock2SelectingWithoutControlOnlySelectsAndThePlayheadStaysWhereItIs() async throws {
+        let (host, remote) = try await joined(edit: true)
         let stands = host.store.engineHeads[list]
-        await host.requestShowMode(true)
-        await assertEventually("it rests") { !remote.store.locksPlayhead }
-        remote.cueList.selectAsUser([act])
-        await host.requestShowMode(false)
-        await assertEventually("it goes on") { remote.store.locksPlayhead }
+        XCTAssertNotEqual(stands, act)
+        func stays(_ when: String) async {
+            remote.cueList.selectAsUser([act])
+            await remote.store.client.sendAndWait()
+            XCTAssertEqual(host.store.engineHeads[list], stands, when)
+            XCTAssertEqual(remote.store.playheads[list], stands, when)
+        }
+        XCTAssertFalse(try chooseFollow(laptop).offered, "not without Control")
+        await stays("View and Edit")
+        try await give(host, edit: true, control: true, seenBy: remote)
+        XCTAssertTrue(remote.store.locksPlayhead)
         await remote.store.client.sendAndWait()
         XCTAssertEqual(host.store.engineHeads[list], stands, "and nothing jumps")
-        try await give(host, edit: false, control: false, seenBy: remote)
-        try await give(host, edit: false, control: true, seenBy: remote)
-        XCTAssertFalse(remote.store.locksPlayhead, "it is chosen anew")
+        await host.requestShowMode(true)
+        await assertEventually("it rests") { !remote.store.locksPlayhead }
+        await stays("Show Mode")
+        await host.requestShowMode(false)
+        await assertEventually("it goes on") { remote.store.locksPlayhead }
         _ = try chooseFollow(laptop)
         try link(remote, up: false)
         try link(remote, up: true)
-        XCTAssertFalse(remote.store.locksPlayhead)
+        await stays("told not to follow")
+    }
+
+    // MARK: Fewer rights than were given
+
+    /// What stands at the right of the strip; nil: nothing.
+    private func rights(_ wc: WorkspaceWindowController) -> String? {
+        let button = wc.remoteStrip.rightsButton
+        guard !wc.remoteStrip.isHidden, !button.isHidden else { return nil }
+        // Without the arrow, a picture at its end.
+        return button.title.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: "\u{FFFC}")))
+    }
+
+    /// Chooses `key` in the strip's menu, as a click on the item does.
+    private func choose(_ key: String, _ wc: WorkspaceWindowController) async {
+        let button = wc.remoteStrip.rightsButton
+        let at = button.menu?.items.dropFirst().firstIndex { $0.title == loc(key) }
+        guard let at else { return XCTFail("\(loc(key)) is not offered") }
+        button.menu?.performActionForItem(at: at)
+        await assertEventually("the strip says so") { self.rights(wc) == loc(key) }
+    }
+
+    private func offered(_ wc: WorkspaceWindowController) -> [String] {
+        let items = wc.remoteStrip.rightsButton.menu?.items ?? []
+        return items.dropFirst().map { $0.title }
+    }
+
+    /// Flow `rights_1_fewer_are_chosen_on_the_strip_and_hold_for_every_way_to_act`.
+    func testRights1FewerAreChosenOnTheStripAndHoldForEveryWayToAct() async throws {
+        let (host, remote) = try await joined(edit: true, control: true)
+        XCTAssertEqual(rights(remote), loc("collab.rights.all"))
+        let every = [loc("collab.rights.view"), loc("collab.rights.edit"), loc("collab.rights.all")]
+        XCTAssertEqual(offered(remote), every)
+        remote.window?.layoutIfNeeded()
+        let strip = remote.remoteStrip
+        XCTAssertGreaterThan(strip.rightsButton.frame.maxX, strip.bounds.width - 20, "at its right end")
+
+        await choose("collab.rights.edit", remote)
+        let ticked = strip.rightsButton.menu?.items.filter { $0.state == .on } ?? []
+        XCTAssertEqual(ticked.map { $0.title }, [loc("collab.rights.edit")])
+        XCTAssertFalse(remote.masthead.goButton.isEnabled)
+        try laptop.pressSpace()
+        await assertEventually { self.refusal(remote) == loc("collab.gaveUp.control") }
+        let stands = host.store.engineHeads[list]
+        remote.cueList.selectAsUser([act])
+        // What no control here would send is refused by this Mac's engine.
+        let past = await remote.store.client.send { .transport(id: $0, .panic) }
+        guard case .failure(.engine(code: .needsControl, _)) = past else { return XCTFail("\(past)") }
+        let sent = await remote.editor.setCell("name", of: intro, text: "Overture")
+        XCTAssertTrue(sent)
+        await assertEventually { self.name(self.intro, host) == "Overture" }
+        XCTAssertEqual(host.store.engineHeads[list], stands)
+        XCTAssertFalse(host.store.cueStates.values.contains { $0.state == .running })
+        XCTAssertEqual(host.store.collaboration?.guests.first?.rights.control, true, "the page there is as it was")
+
+        await choose("collab.rights.view", remote)
+        XCTAssertTrue(remote.isEditLocked)
+        XCTAssertFalse(remote.inspector.nameField.isEnabled)
+        await choose("collab.rights.all", remote)
+        XCTAssertFalse(remote.isEditLocked)
+        try laptop.pressSpace()
+        await assertEventually("GO") { host.store.cueStates.values.contains { $0.state == .running } }
+    }
+
+    /// Flow `rights_2_the_choice_follows_the_given_rights_down_and_not_up`.
+    func testRights2TheChoiceFollowsTheGivenRightsDownAndNotUp() async throws {
+        let (host, remote) = try await joined(edit: true, control: true)
+        await choose("collab.rights.edit", remote)
+        let guest = try XCTUnwrap(host.store.collaboration?.guests.first?.key)
+        func give(_ on: Bool) async {
+            guard case .success = await host.store.setGuestRights(guest, RightsChange(edit: on, control: on)) else {
+                return XCTFail("the rights")
+            }
+        }
+        await give(false)
+        await assertEventually { self.rights(remote) == loc("collab.rights.view") }
+        XCTAssertEqual(offered(remote), [loc("collab.rights.view")])
+        await give(true)
+        await assertEventually { self.offered(remote).count == 3 }
+        XCTAssertEqual(rights(remote), loc("collab.rights.view"))
+        await choose("collab.rights.all", remote)
     }
 
     /// What `store`'s operator sees stand by; nil too while something they pressed is on its way.
@@ -1516,7 +1633,6 @@ final class RemoteShowTests: XCTestCase {
         let (host, remote) = try await joined(control: true)
         var clock: TimeInterval = 100
         host.store.uptime = { clock }
-        _ = try chooseFollow(laptop)
         XCTAssertEqual(host.store.engineHeads[list], intro)
         remote.cueList.selectAsUser([act])
         await assertEventually { host.store.engineHeads[self.list] == self.act }
@@ -1549,7 +1665,6 @@ final class RemoteShowTests: XCTestCase {
 
     func testLock4GoInARemoteWindowStartsTheCueChosenOrSeenThere() async throws {
         let (host, remote) = try await joined(control: true)
-        _ = try chooseFollow(laptop)
         remote.cueList.selectAsUser([act])
         XCTAssertNil(sees(remote.store), "on its way there")
         XCTAssertEqual(remote.store.stepFrom(list), .known(act))
@@ -1565,7 +1680,6 @@ final class RemoteShowTests: XCTestCase {
 
     func testLock5GoAfterQuickChoicesInARemoteWindowIsForTheLast() async throws {
         let (host, remote) = try await joined(control: true)
-        _ = try chooseFollow(laptop)
         laptop.wire.forgetSent()
         for cue in [act, intro, act] { remote.cueList.selectAsUser([cue]) }
         // Another person's move comes before any of them is answered.
@@ -1616,7 +1730,6 @@ final class RemoteShowTests: XCTestCase {
 
     func testLock9AStepInARemoteWindowGoesFromTheCueSeenThere() async throws {
         let (host, remote) = try await joined(control: true)
-        _ = try chooseFollow(laptop)
         let next: ModelID = "00000000-0000-0000-0000-00000000000b"
         var clock: TimeInterval = 100
         remote.store.uptime = { clock }
@@ -1637,7 +1750,6 @@ final class RemoteShowTests: XCTestCase {
 
     func testLock10AStepRightAfterAGoIsToldAndStartsNothing() async throws {
         let (host, remote) = try await joined(control: true)
-        _ = try chooseFollow(laptop)
         let down = try XCTUnwrap(
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
@@ -1718,7 +1830,7 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertTrue(remote.remoteStrip.isDown)
         XCTAssertEqual(
             remote.remoteStrip.stateLabel.stringValue, String(format: loc("collab.strip.retrying"), "Booth"))
-        XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.linkDown"))
+        XCTAssertNil(rights(remote))
         XCTAssertFalse(remote.masthead.goButton.isEnabled)
         XCTAssertTrue(remote.isEditLocked && remote.isNotesLocked)
         laptop.wire.forgetSent()
@@ -1808,7 +1920,7 @@ final class RemoteShowTests: XCTestCase {
         await assertEventually("the link is down") { remote.store.isLinkDown }
         XCTAssertEqual(remote.cueList.outlineView.alphaValue, RemoteStrip.staleAlpha)
         XCTAssertEqual(remote.remoteStrip.stateLabel.stringValue, lost)
-        XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.linkDown"))
+        XCTAssertNil(rights(remote))
         XCTAssertFalse(remote.masthead.goButton.isEnabled)
 
         laptop.wire.holdResults = false
@@ -1819,7 +1931,7 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(remote.cueList.outlineView.alphaValue, 1)
         XCTAssertEqual(
             remote.remoteStrip.stateLabel.stringValue, String(format: loc("collab.strip.connected"), "Booth"))
-        XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.all"))
+        XCTAssertEqual(rights(remote), loc("collab.rights.all"))
         let sent = await remote.editor.setCell("name", of: intro, text: "Overture")
         XCTAssertTrue(sent)
         await assertEventually { self.name(self.intro, host) == "Overture" }
@@ -1834,7 +1946,7 @@ final class RemoteShowTests: XCTestCase {
     func testALostLinksMessageStandsWholeBesideARefusalAndALongNameIsCutInItsMiddle() {
         func state(_ host: String, _ link: RemoteLink) -> RemoteShowState {
             let none = CollabRights(view: true, edit: false, control: false)
-            return RemoteShowState(host: host, address: "192.168.1.20:53100", rights: none, link: link)
+            return RemoteShowState(host: host, key: "f0", address: "192.168.1.20:53100", rights: none, link: link)
         }
         let strip = RemoteStrip(frame: NSRect(x: 0, y: 0, width: 800, height: RemoteStrip.height))
         strip.scheduleClear = { _, _ in }
@@ -1861,6 +1973,73 @@ final class RemoteShowTests: XCTestCase {
         remote.store.tellRefusal(.engine(code: .tooLate, message: ""))
         XCTAssertEqual(refusal(remote), loc("collab.refused.too_late"))
         XCTAssertEqual(remote.store.logEntries.last?.message, loc("collab.refused.too_late"))
+    }
+
+    /// Laptop has Booth's show open and forgets Booth in Connect to Show: it is asked first. Cancel changes
+    /// nothing. Confirmed, the window closes, the link ends and the key is forgotten, while the show plays on.
+    func testForgettingTheComputerOfAnOpenShowAsksAndThenClosesIt() async throws {
+        let (host, remote) = try await joined(edit: true, control: true)
+        try booth.pressSpace()
+        func plays() -> Bool { host.store.cueStates[intro]?.state == .running }
+        await assertEventually("the cue plays", plays)
+        let address = try XCTUnwrap(remote.store.remote?.address)
+        let connect = laptop.app.connectWindow
+        await connect.readHosts()
+        var asked: [NSAlert] = []
+        var answer = NSApplication.ModalResponse.alertFirstButtonReturn
+        connect.ask = { alert, _, done in
+            asked.append(alert)
+            done(answer)
+        }
+        func forget() async {
+            connect.hostsTable.selectRowIndexes([0], byExtendingSelection: false)
+            connect.forgetButton.performClick(nil)
+            await connect.joining?.value
+        }
+        await forget()
+        XCTAssertEqual(asked.first?.messageText, String(format: loc("connect.forget.open.title"), "Booth"))
+        XCTAssertEqual(asked.first?.buttons.map(\.title), [loc("alert.cancel"), loc("connect.forget.open.confirm")])
+        await connect.readHosts()
+        XCTAssertEqual(connect.hosts.count, 1)
+        XCTAssertEqual(remote.store.remote?.link, .connected)
+        XCTAssertNotNil(host.store.collaboration?.guests.first?.address)
+
+        answer = .alertSecondButtonReturn
+        await forget()
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertTrue(laptop.app.allWindows.isEmpty)
+        XCTAssertEqual(connect.hosts, [])
+        await assertEventually("the link ends") { host.store.collaboration?.guests.first?.address == nil }
+        XCTAssertTrue(plays())
+        XCTAssertEqual(booth.app.allWindows.count, 1)
+        await laptop.connect(address, "")
+        XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.code_needed"))
+
+        // With no show of its open there is nothing to ask.
+        let again = try XCTUnwrap(host.store.collaboration?.code?.code)
+        await laptop.connect(address, again)
+        let window = try await laptop.remoteWindow()
+        let left = await laptop.app.closeWorkspace(window.store)
+        XCTAssertTrue(left)
+        await connect.readHosts()
+        await forget()
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertEqual(connect.hosts, [])
+    }
+
+    /// Only another computer's show is open here: the app's preferences are this Mac's own engine's.
+    func testPreferencesBesideAJoinedShowAreThisComputersOwn() async throws {
+        _ = try await joined()
+        let prefs = laptop.app.preferencesWindow
+        prefs.reload()
+        await assertEventually("the values") { prefs.autosaveField.isEnabled }
+        prefs.autosaveField.stringValue = "45"
+        prefs.autosaveField.sendAction(prefs.autosaveField.action, to: prefs.autosaveField.target)
+        await assertEventually("the new value") { prefs.audio?.autosaveInterval == 45 }
+        let theirs = booth.app.preferencesWindow
+        theirs.reload()
+        await assertEventually("the other's own") { theirs.audio?.autosaveInterval != nil }
+        XCTAssertNotEqual(theirs.audio?.autosaveInterval, 45)
     }
 
     func testForgettingAComputerClosesItsWindowWithTheReasonAndItNeedsACodeAgain() async throws {
@@ -2439,7 +2618,7 @@ final class RemoteShowTests: XCTestCase {
         let rights = { (held: Bool) -> String in
             let given = held ? #", "given": {"view": true, "edit": true, "control": true}"# : ""
             return """
-                {"type": "remote_show", "state": {"host": "Booth", "address": "127.0.0.1:53100",
+                {"type": "remote_show", "state": {"host": "Booth", "key": "f0", "address": "127.0.0.1:53100",
                 "rights": {"view": true, "edit": \(!held), "control": \(!held)}\(given),
                 "link": {"type": "connected"}}}
                 """

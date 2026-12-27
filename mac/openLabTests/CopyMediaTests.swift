@@ -265,7 +265,7 @@ final class CopyMediaTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: audio.appendingPathComponent("bell 2.wav")), try Data(contentsOf: second))
     }
 
-    /// The owner's flow (2026-11-20): two different files with the same name dropped one after the
+    /// Flow: two different files with the same name dropped one after the
     /// other → two files in the folder, each cue plays its own.
     func testTwoDifferentFilesWithTheSameNameDroppedOneAfterTheOtherEachCuePlaysItsOwn() async throws {
         let (wc, folder) = try await openDemo(copies: true)
@@ -570,7 +570,13 @@ final class CopyMediaTests: XCTestCase {
         let showFolder = place.appendingPathComponent("Iconic", isDirectory: true)
         let file = showFolder.appendingPathComponent("Iconic.openlab")
         await assertEventually("saved inside the show folder") { wc.store.document?.path == file.path }
-        XCTAssertTrue(hasCustomIcon(showFolder), "the show folder has the openLab icon")
+        await assertEventually("the show folder has an icon of its own") { self.hasCustomIcon(showFolder) }
+        // openLab's own folder is red where the system's is blue.
+        let drawn = NSWorkspace.shared.icon(forFile: showFolder.path)
+        let pixels = try XCTUnwrap(drawn.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let front = try XCTUnwrap(
+            pixels.colorAt(x: pixels.pixelsWide / 5, y: pixels.pixelsHigh * 3 / 5)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(front.redComponent, front.blueComponent + 0.2, "openLab's folder, not the system's")
         XCTAssertFalse(hasCustomIcon(plain), "a plain folder beside it has the system's")
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed)

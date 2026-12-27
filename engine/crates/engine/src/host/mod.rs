@@ -905,6 +905,7 @@ impl Collaboration {
         listener.finder = finder;
         if loopback {
             listener.bind = std::net::Ipv4Addr::LOCALHOST.into();
+            listener.addresses = Arc::new(|| Ok(vec![std::net::Ipv4Addr::LOCALHOST.into()]));
         }
         self.guests.set_link(Arc::new(Listener::new(listener)));
     }

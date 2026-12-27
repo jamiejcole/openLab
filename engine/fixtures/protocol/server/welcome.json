@@ -1,6 +1,6 @@
 {
   "type": "welcome",
-  "protocol_version": 8,
+  "protocol_version": 9,
   "doc": 3,
   "snapshot": {
     "revision": 7,

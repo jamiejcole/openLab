@@ -97,7 +97,7 @@ pub(crate) fn a_guest_moves_the_playhead(s: &mut OfflineShow, guests: &GuestConf
         workspace: None,
     });
     s.tick();
-    let Ok(JoinAnswer::Joined(line, feed)) = joining.answer.try_recv() else {
+    let Ok(JoinAnswer::Joined(line, feed, _)) = joining.answer.try_recv() else {
         panic!("did not join");
     };
     let (key, rights) = (key(1), CONTROL);
@@ -206,7 +206,7 @@ impl Rig {
     }
 
     fn join(&mut self, n: u8, rights: CollabRights) -> Guest {
-        let JoinAnswer::Joined(line, feed) = self.ask(n, true) else {
+        let JoinAnswer::Joined(line, feed, _) = self.ask(n, true) else {
             panic!("did not join");
         };
         self.host(Request::SetGuestRights {
@@ -454,7 +454,7 @@ fn refusal(answer: JoinAnswer) -> ErrorCode {
 fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
     let mut r = rig(memos(2));
     assert_eq!(refusal(r.ask(1, false)), ErrorCode::CodeNeeded);
-    let JoinAnswer::Joined(line, feed) = r.ask(1, true) else {
+    let JoinAnswer::Joined(line, feed, rights) = r.ask(1, true) else {
         panic!("did not join");
     };
     let mut g = Guest {
@@ -462,14 +462,10 @@ fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
         feed,
         next: 0,
     };
+    let new = openlab_core::GuestRights::new(openlab_core::NEW_GUEST_RIGHTS, false);
+    assert_eq!(rights, new);
     r.s.tick();
-    assert_eq!(
-        g.notices(),
-        [GuestNotice::Rights(openlab_core::GuestRights::new(
-            openlab_core::NEW_GUEST_RIGHTS,
-            false
-        ))]
-    );
+    assert_eq!(g.notices(), [], "told with the answer, and not again");
     assert_eq!(r.edit(&mut g, rename(1, "x")), Err(ErrorCode::NeedsEdit));
     let flag = set(1, CueProperty::Flagged { value: true });
     assert_eq!(r.edit(&mut g, flag), Ok(()));
@@ -530,7 +526,7 @@ fn only_a_shared_show_can_be_joined() {
     };
     let ids: BTreeSet<_> = shows.iter().map(|s| s.workspace_id).collect();
     assert_eq!(ids, BTreeSet::from([first, other]));
-    let JoinAnswer::Joined(_, feed) = r.ask_for(1, false, Some(other)) else {
+    let JoinAnswer::Joined(_, feed, _) = r.ask_for(1, false, Some(other)) else {
         panic!("did not join");
     };
     assert_eq!(feed.doc(), second);
@@ -1123,7 +1119,7 @@ fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
                     workspace: None,
                 })
             });
-            if let Ok(JoinAnswer::Joined(line, feed)) = asked.answer.try_recv() {
+            if let Ok(JoinAnswer::Joined(line, feed, _)) = asked.answer.try_recv() {
                 let next = 0;
                 guest = Some(Guest { line, feed, next });
                 (1..=STARTS).for_each(|n| inbox_tx.send(osc(n)).unwrap());
@@ -2270,6 +2266,197 @@ fn a_wake_does_one_dear_piece_of_guests_work() {
     assert!(r.active(3) && r.active(4) && !r.active(6));
 }
 
+/// An edit or a read of a guest's is put off when the show computer's own work or stops took much
+/// of the wake already, for one wake and no longer: also when that goes on without end and each
+/// edit costs more than a whole wake's budget.
+#[test]
+fn guests_edits_and_reads_leave_the_wake_of_a_dear_go_alone() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let ask = |id| ClientMessage::Request {
+        id,
+        request: Request::Snapshot,
+    };
+    a.outputs();
+    b.outputs();
+    let step = Arc::clone(&r.time.step_ms);
+    // Whatever is done takes 3 ms: the show computer's GO too.
+    step.store(3, Ordering::Release);
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(|id| edit(id, rename(1, "a")), now));
+    r.s.transport(start_cue(2));
+    r.s.tick();
+    assert!(
+        r.active(2) && r.cue(1).name != "a",
+        "in one wake with the GO"
+    );
+    r.s.transport(start_cue(3));
+    r.s.tick();
+    assert!(r.active(3) && r.cue(1).name == "a", "put off twice");
+    assert_eq!(a.results(), [Ok(())]);
+
+    // Behind stops as behind a GO.
+    r.wait(100);
+    let now = Some(r.door.clock().now_ms());
+    assert!(b.send(transport(TransportAction::HardStop { cue: id(2) }), now));
+    assert!(a.send(|id| edit(id, rename(1, "again")), now));
+    r.s.tick();
+    assert!(!r.active(2) && r.cue(1).name == "a");
+    r.s.tick();
+    assert_eq!(r.cue(1).name, "again");
+    a.outputs();
+    b.outputs();
+
+    // A dear GO in every wake, and edits without end beside the reads: each has its turns.
+    let (mut edits, mut reads) = (0, 0);
+    for wake in 0..60 {
+        r.wait(6000);
+        let now = Some(r.door.clock().now_ms());
+        a.send(|id| edit(id, rename(1, &format!("{wake}"))), now);
+        b.send(ask, now);
+        r.s.transport(start_cue(4));
+        r.s.tick();
+        let (edited, read) = (a.results().len(), b.results().len());
+        assert!(edited + read <= 1, "one a wake");
+        edits += edited;
+        reads += read;
+    }
+    assert!(edits >= 10 && reads >= 10, "{edits} edits, {reads} reads");
+}
+
+/// What one guest sends in every wake, by letters: `e` an edit, `s` two moves of the playhead (they
+/// wait as starts do), `r` a read, `x` a stop, and `l`: it leaves every third wake and comes back.
+///
+/// The most wakes that anybody had an edit or a start waiting, or a read, and none was done.
+/// `step`: how long each piece takes at least, in ms; `host`: the show computer starts a cue in
+/// every wake.
+fn longest_wait(mix: &[&str], step: u64, host: bool) -> usize {
+    let mut r = rig((1..=4).map(long).collect());
+    let numbers = 1..=u8::try_from(mix.len()).unwrap();
+    let mut guests: Vec<Guest> = (numbers.clone())
+        .map(|n| r.join(n, CollabRights::ALL))
+        .collect();
+    let read = |id| ClientMessage::Request {
+        id,
+        request: Request::ListPatchMappings,
+    };
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    // What waits: edits and starts, reads, stops.
+    let mut sent = vec![[const { BTreeSet::new() }; 3]; mix.len()];
+    let mut waits = vec![[0; 2]; mix.len()];
+    let mut longest = 0;
+    guests.iter_mut().for_each(|guest| drop(guest.outputs()));
+    let clock_step = Arc::clone(&r.time.step_ms);
+    clock_step.store(step, Ordering::Release);
+    for wake in 0..100usize {
+        r.wait(50);
+        let mut coming = Vec::new();
+        for (((n, guest), what), sent) in numbers.clone().zip(&mut guests).zip(mix).zip(&mut sent) {
+            let now = Some(r.door.clock().now_ms());
+            if what.contains('l') && wake % 3 == 2 {
+                let joining = r.door.join(JoinRequest {
+                    key: key(n),
+                    name: format!("Desk {n}"),
+                    address: "192.0.2.1".into(),
+                    workspace: None,
+                });
+                coming.push((n, joining));
+                continue;
+            }
+            if what.contains('e')
+                && guest.send(|id| edit(id, rename(1, &format!("{n} {wake}"))), now)
+            {
+                sent[0].insert(guest.next);
+            }
+            for _ in 0..if what.contains('s') { 2 } else { 0 } {
+                if guest.send(transport(head_to(3)), now) {
+                    sent[0].insert(guest.next);
+                }
+            }
+            if what.contains('r') && guest.send(read, now) {
+                sent[1].insert(guest.next);
+            }
+            let stop = TransportAction::HardStop { cue: id(2) };
+            if what.contains('x') && guest.send(transport(stop), now) {
+                sent[2].insert(guest.next);
+            }
+        }
+        if host {
+            r.s.transport(start_cue(4));
+        }
+        r.s.tick();
+        for (((n, guest), sent), waits) in (numbers.clone().zip(&mut guests))
+            .zip(&mut sent)
+            .zip(&mut waits)
+        {
+            if let Some((_, joining)) = coming.iter_mut().find(|(of, _)| *of == n) {
+                // One joins a wake.
+                let (line, feed) = loop {
+                    match joining.answer.try_recv() {
+                        Ok(JoinAnswer::Joined(line, feed, _)) => break (line, feed),
+                        Ok(_) => panic!("did not come back"),
+                        Err(_) => r.s.tick(),
+                    };
+                };
+                let next = 0;
+                *guest = Guest { line, feed, next };
+                (*sent, *waits) = Default::default();
+            }
+            let mut done = Vec::new();
+            for output in guest.outputs() {
+                if let GuestOutput::Message(m) = output
+                    && let ServerMessage::Result { id, .. } = *m
+                {
+                    done.push(id.0);
+                }
+            }
+            let before = sent.each_ref().map(BTreeSet::len);
+            for sent in sent.iter_mut() {
+                sent.retain(|id| !done.contains(id));
+            }
+            // Its own stops go first, and a read waits for the edits and starts sent before it.
+            let [effect, read, stop] = sent.each_ref().map(|sent| sent.first().copied());
+            let next = [
+                effect.is_some() && stop.is_none(),
+                read.is_some_and(|read| effect.is_none_or(|effect| read < effect)),
+            ];
+            let done = [sent[0].len() < before[0], sent[1].len() < before[1]];
+            for ((wait, next), done) in waits.iter_mut().zip(next).zip(done) {
+                *wait = if next && !done { *wait + 1 } else { 0 };
+                longest = longest.max(*wait);
+            }
+        }
+    }
+    longest
+}
+
+/// Whatever some guests send without end, and however dear it is, everybody's next edit, start and
+/// read is done within a few wakes for each guest.
+#[test]
+fn what_guests_send_without_end_keeps_no_other_guest_waiting() {
+    // The step of 0: a wake makes four starts, however cheap they are.
+    let mixes: [(&[&str], u64, bool); 12] = [
+        (&["e", "r", "e"], 3, false),
+        (&["r", "e", "r"], 3, false),
+        (&["s", "s"], 3, false),
+        (&["s", "e", "r"], 3, false),
+        (&["s", "e", "e"], 1, false),
+        (&["esr", "s", "er"], 3, false),
+        (&["sr", "e"], 3, true),
+        (&["s", "s", "s", "s", "s", "s"], 0, false),
+        (&["s", "s", "s", "s", "s", "e", "r"], 0, true),
+        (&["sl", "s", "e", "r"], 3, false),
+        (&["el", "rl", "e", "r"], 3, false),
+        (&["x", "s", "e", "r"], 3, false),
+    ];
+    for (mix, step, host) in mixes {
+        let longest = longest_wait(mix, step, host);
+        assert!(longest <= 4 * mix.len(), "{mix:?}, {step} ms: {longest}");
+    }
+}
+
 /// Every message, request, action and command the protocol has a sample of (and it has one of each
 /// kind there is), from a guest without the right for it: refused by its reason, and nothing of
 /// the show, this computer's settings or its files changes. With every right, what is the show
@@ -2869,7 +3056,7 @@ impl HostLink for StandIn {
     }
     fn state(&self) -> HostState {
         HostState {
-            code: openlab_core::CollabCode::parse("ABCDE-12345"),
+            code: openlab_core::CollabCode::parse("1234-5678"),
             problem: Some("the port is taken".into()),
             ..HostState::default()
         }
@@ -3066,18 +3253,22 @@ impl Linked {
     /// Joins and takes its place at the show.
     fn seat(&mut self, credential: Credential) -> Joined {
         let mut joined = self.join(credential);
-        let mut joined = self.beside("a place", async move {
+        self.beside("a place", async move {
             let workspace = None;
             joined.say(&FromGuest::Join { workspace }).await.unwrap();
-            while !matches!(joined.hear().await.unwrap(), FromHost::Part { .. }) {}
-            joined
-        });
-        // Its rights come at the next tick.
-        joined = self.beside("its rights", async move {
-            while !matches!(joined.hear().await.unwrap(), FromHost::Rights(_)) {}
-            joined
-        });
-        joined
+            let mut told = false;
+            loop {
+                match joined.hear().await.unwrap() {
+                    FromHost::Rights(_) => told = true,
+                    // Until it is told it goes by a new guest's rights, and refuses a GO it may give.
+                    FromHost::Part { .. } => {
+                        assert!(told, "it knows its rights before it has its place");
+                        return joined;
+                    }
+                    _ => {}
+                }
+            }
+        })
     }
 
     fn seated(&mut self) -> bool {
@@ -3362,7 +3553,7 @@ fn a_new_computer_waits_until_it_is_let_in() {
     assert_eq!(r.known(1), None);
 
     assert_eq!(r.answer_guest(1, Some(CONTROL)), Ok(()));
-    let Ok(JoinAnswer::Joined(line, feed)) = joining.answer.try_recv() else {
+    let Ok(JoinAnswer::Joined(line, feed, _)) = joining.answer.try_recv() else {
         panic!("not let in");
     };
     let next = 0;

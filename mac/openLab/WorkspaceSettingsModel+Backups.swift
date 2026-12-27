@@ -3,7 +3,7 @@
 import Foundation
 
 /// Where the workspace's backups are (beside its show file, in a folder named for it) and how much
-/// room they take, for the General page's reveal button.
+/// room they take, for the Files page's reveal button.
 extension WorkspaceSettingsModel {
     /// The show file; nil until the workspace has been saved once.
     var showFileURL: URL? { store.document?.path.map { URL(fileURLWithPath: $0) } }

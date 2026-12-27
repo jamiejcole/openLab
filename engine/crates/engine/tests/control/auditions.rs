@@ -1428,3 +1428,38 @@ fn a_stop_as_a_seek_gives_an_audition_a_new_voice_silences_it() {
         }
     }
 }
+
+/// A cue auditioned and one previewed for the audition follow an edit of the rate at once, on the
+/// audition's outputs; the same cue started in the show plays at it from its start.
+#[test]
+fn an_audition_and_its_preview_follow_an_edit_of_the_rate() {
+    let long = wav(&ramp(20 * RATE as usize));
+    for previewed in [false, true] {
+        let mut s = rig(vec![audio(1, &long, 0)]);
+        match previewed {
+            true => preview(&mut s, 1),
+            false => {
+                audition(&mut s, 1);
+            }
+        }
+        s.run(u64::from(RATE));
+        let value = json!({ "rate": 2.0 });
+        let request = s.request_id();
+        s.send(ClientMessage::Command {
+            id: request,
+            command: Box::new(Command::SetCueProperty {
+                id: id(1),
+                property: CueProperty::KindFields {
+                    value: value.as_object().cloned().unwrap(),
+                },
+            }),
+            coalesce: None,
+        });
+        s.run(u64::from(RATE) / 4);
+        let ch = s.channel(2);
+        let i = ch.len() - 100;
+        let speed = f64::from(ch[i + 40] - ch[i - 40]) * 1_048_576.0 / 80.0;
+        assert!((speed - 2.0).abs() < 0.05, "previewed {previewed}: {speed}");
+        assert!(!heard(&s, [0, 1]), "in the house");
+    }
+}

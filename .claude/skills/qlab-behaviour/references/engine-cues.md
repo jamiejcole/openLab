@@ -1,55 +1,55 @@
 # Engine and cue semantics
 
-Format: `Q<id> | decision | source`. `C-` ids are the user's QLab 5.5.3 check pages (2026-10-27). `m:` after a source lists merged ids.
+Format: `Q<id> | decision | source`. `C-` ids are checks run in QLab 5.5.3. `m:` after a source lists merged ids.
 
 ## Pause, panic, failures
-Q1 | Cue whose file fails while fading out in Panic/stop fade: shows broken (red X), nothing follows it | user 2026-10-29
-Q2 | Pause All holds a paused playlist's next child until Resume; group and failed child keep the paused icon, child shows broken after Resume. Only playlist children show Paused while held; any other paused cue that fails shows Broken at once (m: Q36) | user 2026-10-29
-Q3 | Cue paused on its own: its auto-follow/playlist step waits for its resume. A QLab oddity (pause at 4.98 s never followed) is not copied | user 2026-10-29
-Q4 | Follow held over a pause: after Resume the rest of the cue plays out, then the next follows (fresh start at the resume sample, no late-start warning) | user 2026-10-29
-Q5 | Halted playlist (child broke) with unknown/endless lengths or loop: its auto-follow never fires; the group keeps counting | user 2026-10-29
-Q6 | Shuffle switched on during a looping pass: the group name goes italic with a shuffle marker appended at once, but the current pass keeps its order and reshuffles next pass | user 2026-10-29
-Q9 | Child GOed on its own while its playlist post-waits: it carries the playlist on if it ends after the post-wait, not if during. C-Q5's 2026-10-27 "nothing happens" run reverted its own edit; this later test stands | user 2026-10-29
-Q19 | Undo/redo that removes a playing, paused or waiting cue (or a group holding one) is performed; the cue stops as for Delete | user 2026-10-29
-Q23 | Level edit on a playing Audio cue while a Fade moves that level: the Fade completes at once for that cue, the edit wins; auto-follow fires. A Fade set to stop its target does NOT stop it then (safety). Editing one child while a Fade targets the group completes the group Fade and holds the other children (m: Q33, Q34). QLab: the fade does not move the cue's master level display | user 2026-10-29; edge parts assumed
-Q30 | Running Wait takes a new duration. Running Fade takes the new duration but keeps its rate and ends where its curve is at that time (10 s to 4 s at 2 s ends at the 4 s level); targets report fading until the new end. Edit during pre-wait applies (m: Q35) | user 2026-10-29
-Q28 | Start/Stop/Pause/Resume/Reset Selected on several cues: one engine step at one sample time in selection order, each cue as if alone, Pause/Resume toggles per cue state, cue gone from the workspace skipped with `unknown_cue` warning | assumed (asked 2026-10-29, unanswered)
+Q1 | Cue whose file fails while fading out in Panic/stop fade: shows broken (red X), nothing follows it | decided
+Q2 | Pause All holds a paused playlist's next child until Resume; group and failed child keep the paused icon, child shows broken after Resume. Only playlist children show Paused while held; any other paused cue that fails shows Broken at once (m: Q36) | decided
+Q3 | Cue paused on its own: its auto-follow/playlist step waits for its resume. A QLab oddity (pause at 4.98 s never followed) is not copied | decided
+Q4 | Follow held over a pause: after Resume the rest of the cue plays out, then the next follows (fresh start at the resume sample, no late-start warning) | decided
+Q5 | Halted playlist (child broke) with unknown/endless lengths or loop: its auto-follow never fires; the group keeps counting | decided
+Q6 | Shuffle switched on during a looping pass: the group name goes italic with a shuffle marker appended at once, but the current pass keeps its order and reshuffles next pass | decided
+Q9 | Child GOed on its own while its playlist post-waits: it carries the playlist on if it ends after the post-wait, not if during. C-Q5's first "nothing happens" run reverted its own edit; this later test stands | decided
+Q19 | Undo/redo that removes a playing, paused or waiting cue (or a group holding one) is performed; the cue stops as for Delete | decided
+Q23 | Level edit on a playing Audio cue while a Fade moves that level: the Fade completes at once for that cue, the edit wins; auto-follow fires. A Fade set to stop its target does NOT stop it then (safety). Editing one child while a Fade targets the group completes the group Fade and holds the other children (m: Q33, Q34). QLab: the fade does not move the cue's master level display | decided; edge parts assumed
+Q30 | Running Wait takes a new duration. Running Fade takes the new duration but keeps its rate and ends where its curve is at that time (10 s to 4 s at 2 s ends at the 4 s level); targets report fading until the new end. Edit during pre-wait applies (m: Q35) | decided
+Q28 | Start/Stop/Pause/Resume/Reset Selected on several cues: one engine step at one sample time in selection order, each cue as if alone, Pause/Resume toggles per cue state, cue gone from the workspace skipped with `unknown_cue` warning | assumed (open question)
 Q45 | Cue moved into a group while running, or busy child moved out: a group answers only to runs started in it. Moved-in cue's end starts nothing there and neither keeps the group running nor cancels its auto-follow if it breaks. Busy child moved out keeps its group waiting (a drag is not a completion); when it ends a running playlist moves on to the child that took its place, other groups with no busy run complete and follow | assumed 2026-10-31
 Q51 | Reset All: forgets a random group's cycle (as just opened); double-GO timer kept; first cue of each list is not shown as loaded (binary primes it after any playhead move); Arm/Disarm changes kept | manual p.97-98 + assumed
 Q55 | Audio cue whose slices/trims cannot play with its known file (last slice loops under 50 ms; start trim past file end) is broken before GO with `slices_unplayable`; cleared by an edit or a fitting file; GO skips it | assumed
 Q110 | S, Stop Selected or row Panic on a previewed cue also ends the selection's previews (a group's stops the audio cues it started), also in Show Mode. Goes out apart from the cue's own panic (a batch cannot name a cue twice) and is the engine's short stop fade, not panic length | assumed 2026-11-07
 
 ## Groups (check pages and decisions)
-C-G1 | Random group: the picked child's own auto-continue is honoured | user 2026-10-27 (QLab differs, engine follows QLab)
-C-G2 | Child broken at the start of a playlist run: skipped, group still follows out to the next cue. A child that breaks at run time (file trashed while the group runs): the user's QLab run still followed out after the group's length (C-Q2); openLab cancels the group follow for a run-time break (Q203) | user 2026-10-27
-C-G3 | Playlist skips a child broken before the run and plays the next | user 2026-10-27
-C-G4 | GO on a child of an idle group: playlist mode plays that child then the following siblings; timeline mode only that child; neither shows the group running | user 2026-10-27
-C-G5 | Playhead after GO on a child: timeline, next sibling; playlist, the next cue outside the group | user 2026-10-27
-C-G6 | Group with a broken child shows broken like the child but can still be GOed; a broken descendant gives the group a warning | user 2026-10-27
-C-Q1 | GO on a child of a playlist with auto-follow: playhead goes to the next cue and it does not start; GO on the group itself: playhead to the cue after and it starts after the group | user 2026-10-27
-C-Q2 | Playlist child breaking while playing: plays on briefly then shows broken; group bar runs on; the cue after the group starts after the group's total length | user 2026-10-27
-C-Q3 | GO on a child of a stopped Random or Start-first group: only that child plays; playhead to next child in both | user 2026-10-27
-C-Q4 | Playlist played on from a child: Loop on wraps to first child; Shuffle on with loop off plays in order; shuffle switched on mid-pass keeps order | user 2026-10-27
-C-S3 | Playlist "play next" on the last child: group stops on the third GO | user 2026-10-27
-C-S4 | "Play previous" on first child stops it; on second goes back to child 1 | user 2026-10-27
-C-S6 | Group starting a child already playing: child restarts from top alongside the others | user 2026-10-27
+C-G1 | Random group: the picked child's own auto-continue is honoured | decided (QLab differs, engine follows QLab)
+C-G2 | Child broken at the start of a playlist run: skipped, group still follows out to the next cue. A child that breaks at run time (file trashed while the group runs): QLab still followed out after the group's length (C-Q2); openLab cancels the group follow for a run-time break (Q203) | decided
+C-G3 | Playlist skips a child broken before the run and plays the next | decided
+C-G4 | GO on a child of an idle group: playlist mode plays that child then the following siblings; timeline mode only that child; neither shows the group running | decided
+C-G5 | Playhead after GO on a child: timeline, next sibling; playlist, the next cue outside the group | decided
+C-G6 | Group with a broken child shows broken like the child but can still be GOed; a broken descendant gives the group a warning | decided
+C-Q1 | GO on a child of a playlist with auto-follow: playhead goes to the next cue and it does not start; GO on the group itself: playhead to the cue after and it starts after the group | decided
+C-Q2 | Playlist child breaking while playing: plays on briefly then shows broken; group bar runs on; the cue after the group starts after the group's total length | decided
+C-Q3 | GO on a child of a stopped Random or Start-first group: only that child plays; playhead to next child in both | decided
+C-Q4 | Playlist played on from a child: Loop on wraps to first child; Shuffle on with loop off plays in order; shuffle switched on mid-pass keeps order | decided
+C-S3 | Playlist "play next" on the last child: group stops on the third GO | decided
+C-S4 | "Play previous" on first child stops it; on second goes back to child 1 | decided
+C-S6 | Group starting a child already playing: child restarts from top alongside the others | decided
 Q201 | Random group repeat rule: every armed child starts once before any starts a second time (round-robin) | manual: group-cues
 Q202 | Playhead next/previous enters only "start first and enter" groups (first child starts, playhead advances inside); timeline groups: playhead moves past the group | manual: group-cues
 Q203 | Group auto-follow after a child broke at run time: none | assumed
 
 ## Devamp, Fade, Arm
-C-D1 | Devamp "start next cue" starts the cue after the Devamp cue at the moment it devamps its target | user 2026-10-27, manual: devamp-cues
-C-D2 | Devamp then pause/resume: devamp kept; the next cue plays after the devamp even while the target is paused | user 2026-10-27
-C-D3 | Devamp on a non-looping cue: nothing; Devamp cue shows no duration/progress | user 2026-10-27
-C-D4 | Devamp during a non-looping slice: no effect, a later loop keeps looping (not carried over) | user 2026-10-27, assumed for carry-over (m: Q212)
-C-D5 | Devamp "start next cue": playhead moves to the next cue immediately after the Devamp GO; that cue starts when the target leaves its loop; playhead stays on it | user 2026-10-27
-C-D7 | Devamp mode for the currently looping slice goes to slice 2, then the cue plays again and slice 1 loops forever; devamp for the looping cue while slice 1 loops does nothing (ignored with a warning, as the manual's Devamp page has it). The first mode leaves whatever loop plays; the second only the cue's own loop, none when slices loop | user 2026-10-27
-C-F1 | Fade on a stopped target runs its duration, target untouched | user 2026-10-27
-C-F2 | Fade targeting a group is relative: each child moves by the same dB, not to one level. Relative to the level at the ramp's first sample, capped at +12 dB | user 2026-10-27
-C-F3 | Fade on a paused target applies; level is there on Resume | user 2026-10-27
-C-F4 | Fade with no level changes and stop-when-done is broken and does not run (so the case cannot be made) | user 2026-10-27
-C-A1 | Reset leaves Arm/Disarm changes (target stays disarmed) | user 2026-10-27
-C-A2 | Arm/Disarm counts as an edit (dirty dot; persists after save and reopen) | user 2026-10-27
+C-D1 | Devamp "start next cue" starts the cue after the Devamp cue at the moment it devamps its target | decided, manual: devamp-cues
+C-D2 | Devamp then pause/resume: devamp kept; the next cue plays after the devamp even while the target is paused | decided
+C-D3 | Devamp on a non-looping cue: nothing; Devamp cue shows no duration/progress | decided
+C-D4 | Devamp during a non-looping slice: no effect, a later loop keeps looping (not carried over) | decided, assumed for carry-over (m: Q212)
+C-D5 | Devamp "start next cue": playhead moves to the next cue immediately after the Devamp GO; that cue starts when the target leaves its loop; playhead stays on it | decided
+C-D7 | Devamp mode for the currently looping slice goes to slice 2, then the cue plays again and slice 1 loops forever; devamp for the looping cue while slice 1 loops does nothing (ignored with a warning, as the manual's Devamp page has it). The first mode leaves whatever loop plays; the second only the cue's own loop, none when slices loop | decided
+C-F1 | Fade on a stopped target runs its duration, target untouched | decided
+C-F2 | Fade targeting a group is relative: each child moves by the same dB, not to one level. Relative to the level at the ramp's first sample, capped at +12 dB | decided
+C-F3 | Fade on a paused target applies; level is there on Resume | decided
+C-F4 | Fade with no level changes and stop-when-done is broken and does not run (so the case cannot be made) | decided
+C-A1 | Reset leaves Arm/Disarm changes (target stays disarmed) | decided
+C-A2 | Arm/Disarm counts as an edit (dirty dot; persists after save and reopen) | decided
 Q204 | Devamp "start next cue" replaces the Devamp cue's own continue; pending devamp is re-sent after its target pauses | assumed
 Q212 | Devamp on a non-looping slice/playlist/audio cue is ignored, not carried to a later loop (a carried-over devamp would surprise an operator who pressed early) | assumed
 Q225 | Devamp while a non-looping slice between two loops (a bridge) plays: ignored with a warning, no effect, its next cue does not start; the next loop keeps looping. Same rule as Q212 applied inside one slice table | assumed (searched: devamp-cues manual page: silent on bridges)
@@ -62,41 +62,41 @@ Q839 | Custom curve passes near its points, not through them: a quadratic B-spli
 Q840 | A running Fade keeps the curve it started with; a curve edit applies from its next start. The live fade preview (Q1230) follows a Fade's levels and picture values only, so a curve edit is not heard on a playing target | assumed 2026-11-26, changed with live fade preview (searched: live fade preview, live preview; manual p. 151)
 
 ## Panic, pause, stop, triggers
-C-P1 | Resume All resumes everything paused, including hand-paused cues | user 2026-10-27, manual: workspace
-C-P2 | GO during a Panic fade starts normally; the old cue keeps fading | user 2026-10-27
-C-P3 | Restarting a cue that is fading from a Panic cuts the old sound almost at once, no click | user 2026-10-27
-C-P4 | Audio cue routed to a patch with no device is broken (red X); GO does nothing | user 2026-10-27
-C-P5 | GO on a broken auto-follow cue: it does not play, the next cue starts and playhead moves past | user 2026-10-27
-C-P6 | One Esc = Panic (fade over panic time); double Esc = hard stop all; also Panic Selected (S); no separate Stop All key | user 2026-10-27, manual: keyboard shortcuts
-C-P7 | Panic does not reset double-GO protection; the second GO is ignored | user 2026-10-27
-C-Q6 | Panic fade shape is linear | user 2026-10-27 (tail may only sound faster)
-C-Q7 | Panic Selected (S): only the selected cue fades over the panic time; a second press stops it at once | user 2026-10-27
-C-T1 | Start cues triggering each other are not broken; bounded loop until Panic | user 2026-10-27 (trigger cycle gives a load warning only, Q206)
-C-S1 | Second trigger on a paused cue resumes it from where it was paused | user 2026-10-27
-C-S2 | Trigger on a cue fading from Panic restarts it (hard stop then fresh start; a short stop fade is the safer default for the binary) | user 2026-10-27 (m: Q214)
-C-S5 | "On release" of a held cue: release stops it, never resumes or restarts; start, pause, press resumes, release stops again | user 2026-10-27
-C-C1 | Gapless auto-follow has a tiny barely audible click in QLab; openLab has no gap | user 2026-10-27
+C-P1 | Resume All resumes everything paused, including hand-paused cues | decided, manual: workspace
+C-P2 | GO during a Panic fade starts normally; the old cue keeps fading | decided
+C-P3 | Restarting a cue that is fading from a Panic cuts the old sound almost at once, no click | decided
+C-P4 | Audio cue routed to a patch with no device is broken (red X); GO does nothing | decided
+C-P5 | GO on a broken auto-follow cue: it does not play, the next cue starts and playhead moves past | decided
+C-P6 | One Esc = Panic (fade over panic time); double Esc = hard stop all; also Panic Selected (S); no separate Stop All key | decided, manual: keyboard shortcuts
+C-P7 | Panic does not reset double-GO protection; the second GO is ignored | decided
+C-Q6 | Panic fade shape is linear | decided (tail may only sound faster)
+C-Q7 | Panic Selected (S): only the selected cue fades over the panic time; a second press stops it at once | decided
+C-T1 | Start cues triggering each other are not broken; bounded loop until Panic | decided (trigger cycle gives a load warning only, Q206)
+C-S1 | Second trigger on a paused cue resumes it from where it was paused | decided
+C-S2 | Trigger on a cue fading from Panic restarts it (hard stop then fresh start; a short stop fade is the safer default for the binary) | decided (m: Q214)
+C-S5 | "On release" of a held cue: release stops it, never resumes or restarts; start, pause, press resumes, release stops again | decided
+C-C1 | Gapless auto-follow has a tiny barely audible click in QLab; openLab has no gap | decided
 Q206 | Trigger cycle between cues is not broken (warning at load only) | assumed
 Q207 | Unmapped patch makes its cues broken (docs list no causes) | assumed
 Q208 | UI must show the playhead is inside a group | assumed
 
 ## Preview
-C-V1 | Groups can preview (their armed audio cues, all together whatever the mode; since then their Video cues, Q843, and Text cues, Q2051, too); Fade cannot | user 2026-10-27
-C-V2 | Preview of a disarmed cue is refused (`disarmed`) | user 2026-10-27
-C-V3 | Preview again while previewing does nothing | user 2026-10-27
-C-V4 | Pause All pauses previews, Resume All resumes them. Panic fades a playing preview over panic time and stops a paused one at once | user 2026-10-27
-C-V5 | Preview starts at the cue's own start (QLab measured 10 s in; kept) | user 2026-10-27
-C-V6 | Several previews at once allowed; Esc fades them, second Esc stops at once | user 2026-10-27
-C-Q8 | Preview uses the cue's own levels and built-in fade-in (linear curve) | user 2026-10-27
+C-V1 | Groups can preview (their armed audio cues, all together whatever the mode; since then their Video cues, Q843, and Text cues, Q2051, too); Fade cannot | decided
+C-V2 | Preview of a disarmed cue is refused (`disarmed`) | decided
+C-V3 | Preview again while previewing does nothing | decided
+C-V4 | Pause All pauses previews, Resume All resumes them. Panic fades a playing preview over panic time and stops a paused one at once | decided
+C-V5 | Preview starts at the cue's own start (QLab measured 10 s in; kept) | decided
+C-V6 | Several previews at once allowed; Esc fades them, second Esc stops at once | decided
+C-Q8 | Preview uses the cue's own levels and built-in fade-in (linear curve) | decided
 Q209 | Preview skips pre-waits, ignores auto-continue/auto-follow; several previews start through normal outputs | manual: auditioning-cues
 Q210 | StopPreview fade is 50 ms | assumed
 Q211 | Audio, Video (and Image) cues preview, Text cues too (Video: Q843; Text: Q2051), and groups of them; a Network or MIDI cue's own preview sends its message (Q1320); other kinds do not | manual: auditioning-cues
 Q2051 | A group's preview plays its armed Text cues too, with its Audio and Video cues, each as it previews by itself, all at once whatever the mode (C-V1). Its Network and MIDI cues send nothing: their preview is a message to other equipment, sent only from the cue itself (Q1320, Q211) | assumed 2026-12-24 (searched: preview, group, text, send)
-Q1720 | Audition (PB-09) is built: outputs of its own for auditioned cues, rows for audio, video, MIDI, timecode, network and cues aimed at a patch; keys Option-Space and Option-V; rows for both in the OSC and MIDI controls | user 2026-12-23 (#692)
-Q1721 | With nothing set, an audition's sound plays on the cue's own patch, its picture in an audition window, and MIDI, timecode and network messages go nowhere; a cue aimed at a patch changes nothing (Q1723). A chosen output that is missing (patch deleted, device gone) skips the cue with a notice, never the show's output | defaults: QLab 5's audition settings page, seen 2026-12-23; a missing output: orchestrator 2026-12-23, told to the user (#692)
-Q1722 | An auditioned Stop, Fade or other control cue never touches a cue of the show. QLab's Stop does stop it: deliberate deviation | orchestrator 2026-12-23, told to the user (#692)
+Q1720 | Audition (PB-09) is built: outputs of its own for auditioned cues, rows for audio, video, MIDI, timecode, network and cues aimed at a patch; keys Option-Space and Option-V; rows for both in the OSC and MIDI controls | decided (#692)
+Q1721 | With nothing set, an audition's sound plays on the cue's own patch, its picture in an audition window, and MIDI, timecode and network messages go nowhere; a cue aimed at a patch changes nothing (Q1723). A chosen output that is missing (patch deleted, device gone) skips the cue with a notice, never the show's output | defaults: QLab 5's audition settings page, seen 2026-12-23; a missing output: orchestrator 2026-12-23 (#692)
+Q1722 | An auditioned Stop, Fade or other control cue never touches a cue of the show. QLab's Stop does stop it: deliberate deviation | orchestrator 2026-12-23 (#692)
 Q1723 | An auditioned Fade or Reset aimed at a patch changes nothing by default (row `patch_cues`), as show cues may play through that patch; the row can let it act | assumed 2026-12-23 (searched: audition target patch; manual out of reach)
-Q1724 | Always audition is kept per open workspace, off at open and not saved; allowed in Show Mode with a warning | orchestrator 2026-12-23, told to the user (#692)
+Q1724 | Always audition is kept per open workspace, off at open and not saved; allowed in Show Mode with a warning | orchestrator 2026-12-23 (#692)
 Q1725 | A cue of the show that stops, fades, pauses, resets, ducks or stops others never touches an auditioning cue either; only starting the cue in the show does: its audition fades out over 50 ms (at once if paused or waiting) and the cue plays from its start | assumed 2026-12-23 (searched: audition, preview, stop others)
 Q1726 | A cue playing in the show, paused too, is not auditioned: a notice says so, the show's cue goes on, an audition's GO still moves the playhead past it. Its Audition Preview plays beside it | assumed 2026-12-23 (searched: audition, preview V4)
 Q1727 | The operator's own Stop, Pause, Resume, Reset, panic, seek and Revert on a cue act on its audition too; Load is the show's. A hotkey's release and incoming timecode never act on an audition | assumed 2026-12-23 (searched: audition, trigger released, revert fade)
@@ -131,8 +131,8 @@ Q270 | Auto-load: superseded by Q296 (measured). An auto-load cue that is disarm
 Q271 | Skip if disarmed: a skipped cue is as though absent: chains, continues and GO from the cue before pass over it; a trigger of the skipped cue starts nothing; playlists and random groups pass over it. A GO with the playhead on it: Q295 (measured) | manual p. 128
 Q272 | Second colour: a cue counts as started from the first trigger that makes it run (a disarmed cue's timing run too; a skipped cue never). A Reset (operator or Reset cue) of a group brings back the first colour of its children too; stop and panic do not | manual p. 127 + assumed (searched: second color, reset)
 Q273 | A hotkey trigger switched off keeps its key and starts nothing (also on release); a show from before the switch has its hotkeys on. A cue has no OSC address of its own: OSC starts a cue by number or id | manual pp. 128-129
-Q275 | Fade and stop others acts when the cue's action starts (after its pre-wait, as the duck does), with a linear fade. It stops paused and pre-waiting cues too (at once), stops a peer group with everything in it, and leaves a cue already fading out (stop fade, panic) to its own fade. A disarmed cue acts on nothing | manual pp. 129-130 + assumed (asked 2026-11-13, unanswered: fade-stop-states)
-Q276 | Duck or boost others: after its pre-wait, while in its action. Measured: several ducks do not add, the lowest applies (-12 and -12 stay -12; -12 and -20 go to -20, back to -12 over the -20 cue's time when it ends); a cue started during a duck starts ducked. Assumed: paused it keeps its duck; a boost never passes the maximum; even in dB; a ducking group's own children are not ducked. Default -12 dB, 1 s | user 2026-11-14 (the measured part) + manual p. 130 + assumed (the rest)
+Q275 | Fade and stop others acts when the cue's action starts (after its pre-wait, as the duck does), with a linear fade. It stops paused and pre-waiting cues too (at once), stops a peer group with everything in it, and leaves a cue already fading out (stop fade, panic) to its own fade. A disarmed cue acts on nothing | manual pp. 129-130 + assumed (open question: fade-stop-states)
+Q276 | Duck or boost others: after its pre-wait, while in its action. Measured: several ducks do not add, the lowest applies (-12 and -12 stay -12; -12 and -20 go to -20, back to -12 over the -20 cue's time when it ends); a cue started during a duck starts ducked. Assumed: paused it keeps its duck; a boost never passes the maximum; even in dB; a ducking group's own children are not ducked. Default -12 dB, 1 s | decided (the measured part) + manual p. 130 + assumed (the rest)
 Q360 | A boost and a duck at once: the lower applies, as for two ducks, so the duck wins and the boost comes back over the duck's time when it ends; of two boosts the smaller applies. Lowest-wins is the one rule the measured ducks show, and quieter is the safe side live | assumed 2026-11-15 (searched: duck boost together, several ducks; manual p. 130 silent)
 Q295 | Skip if disarmed, playhead on the skipped cue: GO starts nothing and moves the playhead to the next cue that is there; that cue is not started by that GO (the next GO starts it). GO on the cue before passes over the skipped cue (the playhead lands after it) | measured in QLab 5.6.5, 2026-11-14
 Q760 | Skip if disarmed, a cue playing or paused from before it was disarmed: a GO with the playhead on it only moves the playhead (as Q295), never its second trigger nor a resume; a trigger aimed at the cue (Start cue, hotkey, OSC, wall clock) is its second trigger (paused: resumes) | assumed 2026-11-21 (orchestrator); manual silent: p. 128 (skipped as if absent), pp. 129-130 (any start signal is a second trigger); searched: skip if disarmed, second trigger disarmed
@@ -162,11 +162,11 @@ Q400 | A click inside a slice played N times plays the rest of that pass, then i
 Q401 | A click before the start time or after the end time loads (or moves a playing or paused cue) to the nearer trim. The end time is the end of a pass of the last slice: a slice looping until devamped loops on from its start, one played N times plays its passes left, one played once has nothing left, so a playing cue's action ends there and its continue fires once | assumed 2026-11-15 (searched: waveform click outside start end time)
 Q500 | A slice's play count of 0 skips it seamlessly and it is drawn with a dark tint; a letter typed as the count loops it without end; a count is otherwise a whole number of plays. Scripting gives the endless count as -1. openLab: `PlayCount` `Times`/`Endless`/`Skip` | manual p.179 (counts), pp.487-490 and 657-658 (-1), 5.0 change log pp.49-52
 Q508 | A cue all of whose slices are skipped is broken with a warning of its own (Audio and Video alike) until one slice has a count above 0; GO passes over it as over any broken cue. openLab: problem `nothing_plays` | manual pp.184-185 and 215-217
-Q509 | A slice's play count (0 included) edited while its cue plays is heard at once (Q886); the waveform shows the new counts and tint at once. An edit after which nothing plays (every count 0) leaves the sounding plan alone: the cue shows broken once it has stopped, not while it sounds | assumed 2026-11-17, changed by the owner 2026-11-30 (#886)
-Q651 | An end time edited while an Audio or Video cue plays (dragged in the waveform, typed, or set by OSC) takes effect at once: sound, picture and playhead stop at the new end, and the cue's state, its continue (once) and a playlist's step follow as for a normal end | user 2026-11-18 (end dragged ahead of the playhead of a playing cue)
+Q509 | A slice's play count (0 included) edited while its cue plays is heard at once (Q886); the waveform shows the new counts and tint at once. An edit after which nothing plays (every count 0) leaves the sounding plan alone: the cue shows broken once it has stopped, not while it sounds | assumed 2026-11-17, then decided (#886)
+Q651 | An end time edited while an Audio or Video cue plays (dragged in the waveform, typed, or set by OSC) takes effect at once: sound, picture and playhead stop at the new end, and the cue's state, its continue (once) and a playlist's step follow as for a normal end | decided (end dragged ahead of the playhead of a playing cue)
 Q652 | The same edit moved behind the playhead ends the action at once (continue fires there); moved later, the cue plays on to the new end; on a paused cue the new end holds on resume (behind it: the cue ends on the resume); a cue loaded to a time starts with the new end | assumed 2026-11-19 (searched: end time while playing, trim during playback)
-Q653 | Edited while the cue plays and heard only from its next start: the start time, and an end time alone that falls in a slice that loops or past a marker the sounding plan lacks (also once the end was moved before a marker and back). Slice markers and play counts are heard at once (Q886), the end time with them | assumed 2026-11-19 (searched: start time while playing), changed for markers and counts by the owner 2026-11-30 (#886)
-Q886 | Slice markers and play counts edited while an Audio cue plays apply to the playing cue, as QLab 5 does: a new marker ahead of the playhead with its slice set to loop is looped; a count changed on the slice playing applies from the pass under way; a loop whose marker is removed plays on forward from the playhead, with no click or gap | owner report 2026-11-30 (#886)
+Q653 | Edited while the cue plays and heard only from its next start: the start time, and an end time alone that falls in a slice that loops or past a marker the sounding plan lacks (also once the end was moved before a marker and back). Slice markers and play counts are heard at once (Q886), the end time with them | assumed 2026-11-19 (searched: start time while playing); markers and counts decided (#886)
+Q886 | Slice markers and play counts edited while an Audio cue plays apply to the playing cue, as QLab 5 does: a new marker ahead of the playhead with its slice set to loop is looped; a count changed on the slice playing applies from the pass under way; a loop whose marker is removed plays on forward from the playhead, with no click or gap | decided (#886)
 Q886b | How openLab carries Q886 out: the edit takes over a tenth of a second after it is made (a marker passed by then is heard from the next pass or start); the pass under way counts as one pass of the new count, in a slice the edit cut anew as its first; a marker put just where the sound is ends a pass there | assumed 2026-11-30 (searched: slice while playing, loop count edit playing, edit slice running cue; manual silent)
 Q886c | With Q886: a point inside a slice now skipped goes on from the next slice that plays; a devamp under way still leaves at the end of its pass; a preview keeps its plan until started again; a cue whose file was relinked while it plays keeps its old file and plan to its end, edits or not. A playing or paused Video cue follows them the same way, picture and sound together | assumed 2026-11-30 (searched as Q886b), Video cues added 2026-12-01 (#894)
 Q902 | A click in the timeline of a playing or paused Audio cue relinked since it started moves within the file it plays, with its plan; its next start plays the new file. That file gone: a same-layout file the cue now names is read; else a playing cue ignores the click and plays on where it was with a warning, a paused one breaks | assumed 2026-12-01 (searched: relink playing, click waveform missing file, load to time running; manual pp. 151-152, 680-681 silent)
@@ -185,7 +185,7 @@ Q713 | A cue broken for its own saved target stays broken after a Target cue giv
 Q714 | A temporary target deleted later: the retargeted cue does nothing when it runs and warns `target_missing` (no fall-back to its saved target) | assumed 2026-11-20 (searched: temporary target deleted)
 Q1010 | Text cue (CT-05): its text is drawn as a picture on a stage, shown from GO until the cue is stopped (a Stop, a Fade with "stop target when done", Panic); no duration of its own (the list shows 00:00.00), no sound; a Fade cue moves its picture values (opacity, position, scale, rotation) as it does a Video cue's; the Fade's rate option has nothing to act on | manual pp. 222, 246
 Q1011 | A new Text cue's text is "Text" in Helvetica Bold 72, white, centred, no background colour (transparent: the stage's black shows through), width auto, line spacing 1, geometry as a Video cue's new one (fill stage, fit); the cue is named after its text's first line | UI map inspector.text.text and .geometry (the placeholder "Text", 142x87 at the default font); font name and size assumed 2026-12-01 (searched: text cue default font)
-Q1012 | A Text cue whose font this Mac lacks is broken (`missing_font`) from the moment the stage host says so, keeps the stored font name while open, draws nothing at GO; the editor shows it in a stand-in font; saving before the font is installed makes the cue take the default font it was drawn in (the saved file holds that name; one undo step), so it is not broken when reopened (QLab: same) | manual pp. 223-224; owner's flow in #891
+Q1012 | A Text cue whose font this Mac lacks is broken (`missing_font`) from the moment the stage host says so, keeps the stored font name while open, draws nothing at GO; the editor shows it in a stand-in font; saving before the font is installed makes the cue take the default font it was drawn in (the saved file holds that name; one undo step), so it is not broken when reopened (QLab: same) | manual pp. 223-224; #891
 Q1013 | An invalid size (a picture no stage plays: too wide, too tall) breaks the Text cue with `invalid_size`, which clears when the value is fixed; a width is accepted up to 10,000,000 so the operator can see the reason, a larger one is refused | manual p. 224; limit assumed 2026-12-01
 Q1014 | A width of 0, a negative or text that is not a number is refused with the field put back and a line saying so; an empty field or "auto" is automatic | manual p. 223; refusal wording and limits assumed 2026-12-01 (searched: text cue width)
 Q1015 | The Text tab's whole text is styled as one: one font, size, colour and alignment for the cue (QLab's text can hold several styles; mixed styles, drop shadow and the Video FX tab are later) | manual p. 223; #891 "Later"
@@ -203,7 +203,7 @@ Q1044 | A rate change keeps the labels the start and end read: frames past the n
 Q1045 | A duration of 0, or an end at the start, is no end: the cue runs until stopped | manual p. 379
 Q1060 | The end frame is exclusive: the last frame sent is the one before it, then the code sends the edge that closes it (one bit: the edge held half a bit, then silence) so a reader reads that frame; the end frame is never sent. A stop or panic cuts at once with no edge | assumed 2026-12-04 for #931 (searched: timecode end frame last frame; libltc and ltcgen read and write it so, ltcgen adds a short tail)
 Q1061 | A cue with no end runs past midnight, its labels wrapping to 0:00:00:00, until stopped; Active Cues shows its elapsed time only, with no remaining time or bar | manual p. 379 (runs until stopped); the wrap assumed 2026-12-04 for #931 (searched: timecode midnight wrap 24 hours)
-Q1062 | Why the end is exclusive: QLab 5's own new-cue default, 1:00:00:00 to 2:00:00:00 at 29.97 non-drop, shows a duration of 01:00:03.60, which is exactly 108000 frames at the real rate; that holds only if the end frame is not sent. The manual's "final frame" wording (p. 379) is read in that light | assumed 2026-12-04 for #931 (searched: qlab-ref timecode cue duration end frame; manual p. 378-379 and the new-cue default; no page states whether the end frame is sent)
+Q1062 | Why the end is exclusive: QLab 5's own new-cue default, 1:00:00:00 to 2:00:00:00 at 29.97 non-drop, shows a duration of 01:00:03.60, which is exactly 108000 frames at the real rate; that holds only if the end frame is not sent. The manual's "final frame" wording (p. 379) is read in that light | assumed 2026-12-04 for #931 (searched: manual, timecode cue duration end frame; manual p. 378-379 and the new-cue default; no page states whether the end frame is sent)
 Q1145 | The play count of a cue with no slice markers, edited while it plays, applies from the pass under way (as Q886's slice counts): a higher count plays on, infinite flows into endless looping, a count at or below the passes already played ends the cue at the end of the pass under way | assumed 2026-12-07 for #935 (searched: play count edit while playing; QLab 5 could not be driven here)
 Q1146 | A Devamp of a cue with a fixed play count and no slices ends the cue at the end of the pass under way, as for an infinite loop | assumed 2026-12-07 for #935 (searched: devamp fixed count loop, 5.5.7 change log)
 Q1230 | Live fade preview (Tools menu, manual p. 151) belongs to one open workspace: off at open, not saved, no undo step. An edit of a Fade cue (levels, or a Video target's ticked picture values) is at once seen and heard on its playing target, which goes to the Fade's absolute values over a short ramp and stays. The Curve, Levels and picture tabs' Preview buttons show and toggle this one state (pp. 199, 242-246; ui `inspector.fade.curve`) | assumed (searched: live fade preview)
@@ -218,7 +218,7 @@ Q1332 | A still whose file carries a camera's orientation tag is drawn the way u
 ## Playback rate (AUD-13, VID-07)
 Q1350 | An Audio or Video cue's built-in fade in and fade out are lengths of the file, so at rate 2 each is heard in half the time; they still start at the in point and end at the out point of the last pass | assumed 2026-12-17 for #892 (pp. 178-180; searched: rate fade in integrated fade)
 Q1351 | The list's length and the elapsed and remaining times of a cue at a rate are clock time (file time over the rate); its pre- and post-waits are not scaled. The progress of the file's place stays in file seconds | assumed 2026-12-17 for #892 (pp. 178-180, 682-684; searched: rate duration)
-Q1352 | A rate or Preserve pitch edit while the cue plays changes nothing heard; the next start plays at the new one. OSC `rate/live` is not built | assumed 2026-12-17 for #892 (p. 512; searched: rate live)
+Q1352 | A rate or pitch-switch edit while the cue plays is heard at once, as is its undo: Audio and Video (picture and sound together), paused, loaded, waiting, previewed, auditioned; time left, end and auto-follow go by it. A rate edit takes the rate from a Fade that moves it (its stop-target left undone); a pitch switch does not. OSC `rate` does the same; `rate/live` is not built | manual pp. 179, 385, 512; heard at once: reported from use; the Fade rule assumed as for levels (Q524)
 Q1353 | A rate typed or sent above 0 but out of 0.03 to 33 is held at the nearest end; 0, a negative or no number is refused and changes nothing; out of range in a file is clamped on load with a warning | manual p. 512 (0.03 to 33.0), p. 27 (5.4.5 invalid rate fix); refusal assumed 2026-12-17 for #892
 Q1354 | A Fade cue's rate goes from the rate its target plays at to the Fade's along the Fade's curve, absolute in Relative mode too, then holds until the target stops; a later Fade takes over from where the rate stands. A Group Fade moves no rate; a Fade with only its rate ticked is not broken for having nothing to fade | assumed 2026-12-17 for #892 (p. 203; searched: fade rate relative group)
 Q1355 | A Fade cue's rate fade of a Video cue moves picture and sound together, as an Audio cue's (glides, holds, takes over, stop target when done); a Video cue with no sound has its picture's rate faded, and a Fade with only its rate ticked aimed at any Video cue is not broken | manual p. 203 (rate fade for an Audio or a Video target); no sound assumed 2026-12-17 for #892 (searched: fade rate video, video playback rate fading p. 84)
@@ -228,11 +228,11 @@ Q1358 | Preserve pitch keeps the note with a time stretcher; at rate 1 the stret
 
 ## Effects (AUD-16)
 
-Q1640 | After a stop or the file's own end a cue's effects sound on: its time has stopped, it does not count as running, its row has a mark of its own while they do, and a start plays it afresh beside them. Continues go by the file's end | measured in QLab 5.6.5, 2026-12-23 (#786); continues chosen by the user there (flow 5)
+Q1640 | After a stop or the file's own end a cue's effects sound on: its time has stopped, it does not count as running, its row has a mark of its own while they do, and a start plays it afresh beside them. Continues go by the file's end | measured in QLab 5.6.5, 2026-12-23 (#786); continues decided there (flow 5)
 Q1641 | A panic leaves no tail: what plays fades out and nothing rings after, and what only rings fades out over the same time; a second panic cuts it | measured in QLab 5.6.5, 2026-12-23 (#786) that none is left; the fade of a lone tail assumed (searched: panic, effects, tail)
-Q1642 | Stop, Stop All, a Stop cue, a Fade that stops its target and a playlist stepped by hand let effects ring; Hard Stop, Hard Stop All, Reset, Reset All, a restart, a deleted cue and a lost device cut them. A second stop on a cue fading out cuts | stop and hard stop chosen by the user 2026-12-23 (#786); the rest assumed (searched: stop cue, reset, fade, effects)
+Q1642 | Stop, Stop All, a Stop cue, a Fade that stops its target and a playlist stepped by hand let effects ring; Hard Stop, Hard Stop All, Reset, Reset All, a restart, a deleted cue and a lost device cut them. A second stop on a cue fading out cuts | stop and hard stop decided (#786); the rest assumed (searched: stop cue, reset, fade, effects)
 Q1643 | A cue faded to silence and then stopped leaves no tail, as its levels come after its effects; a stop with a fade ends in silence | assumed 2026-12-23 from the design in #786 (searched: stop, fade, tail)
-Q1644 | A Fade of effects is broken until one is ticked, and says so when the target no longer has a ticked one, whatever else it fades | measured in QLab 5.6.5, 2026-12-23 (#786); the reason chosen by the user there (flow 8)
+Q1644 | A Fade of effects is broken until one is ticked, and says so when the target no longer has a ticked one, whatever else it fades | measured in QLab 5.6.5, 2026-12-23 (#786); the reason decided there (flow 8)
 Q1645 | A Fade's sound effect values (a picture's: Q1750) are where its target's end in either mode, numbers gliding evenly in their own unit on its curve; a switch or a value of a few is set as it starts; the target's own tick is never changed | assumed 2026-12-23 (searched: fade, effects, relative, bypass)
 Q1646 | An edit of an effect value a running Fade moves ends that Fade at once, as an edit of a level does; a tick, a new order or a removal ends none, the Fade going on with what is left | assumed 2026-12-23 from the level rule (searched: fade, effects, live edit)
 

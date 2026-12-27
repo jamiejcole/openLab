@@ -23,7 +23,9 @@ pub mod effect_window;
 pub mod files;
 mod find;
 pub mod first_frames;
+mod font_book;
 mod footer;
+pub mod format;
 mod help;
 mod icons;
 pub mod inspector;
@@ -61,6 +63,7 @@ mod sidebar;
 mod spoken;
 mod stand_back;
 pub mod status;
+mod styled_text;
 pub mod svg;
 pub mod templates;
 pub mod theme;
@@ -474,6 +477,7 @@ impl App {
 
         self.leave_unwanted();
         self.leave_remotes(ctx);
+        self.forget_left();
         let showing = self.connect_blocked();
         for doc in self.client.docs() {
             if !self.windows.iter().any(|w| w.key == doc.key) && !self.is_unwanted(doc.id) {

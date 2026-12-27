@@ -138,6 +138,8 @@ final class CollaborationPane: NSObject, SettingsPane {
             label.textColor = .secondaryLabelColor
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
+        // It speaks of the show computer as this one.
+        note.isHidden = store.isRemote
 
         addressLabel.setAX("\(Self.id)-addresses")
         addressLabel.isSelectable = true

@@ -1199,7 +1199,7 @@ fn an_unreadable_folder_is_said_only_while_it_is_unreadable() {
     assert!(!red(&s));
 }
 
-/// The settings page has a line, the default's name and the button that opens the manager.
+/// The settings page has the default's name and the button that opens the manager.
 #[test]
 fn the_saved_templates_page_names_the_default_and_opens_the_manager() {
     let mut s = Screen::workspace();
@@ -1213,7 +1213,7 @@ fn the_saved_templates_page_names_the_default_and_opens_the_manager() {
         s.click_at(at.center(), NONE);
         s.settle();
     }
-    s.until("the page", |s| s.shows(words::PAGE_NOTE));
+    s.until("the page", |s| s.shows(words::PAGE_MANAGE));
     // It says which is the default, as it changes, and that one is gone.
     s.until("the default", |s| s.shows(&words::default_is(words::BLANK)));
     press(&mut s, words::PAGE_MANAGE);

@@ -211,7 +211,7 @@ impl App {
 
     /// Closes the window on another computer's show, which goes on there: nothing is asked, and
     /// nothing is lost but what is typed and not sent, which goes first if it may.
-    fn leave_remote(&mut self, key: DocKey) {
+    pub(super) fn leave_remote(&mut self, key: DocKey) {
         if !self.leaving_remotes.iter().any(|(k, _)| *k == key) {
             let now = self.now();
             self.leaving_remotes.push((key, now));
@@ -234,6 +234,7 @@ impl App {
             let call = self.client.close(key, true);
             self.then(call, move |app, answer| {
                 if let Err(failure) = answer {
+                    app.connect.keep_host(key);
                     app.refuse_remote(key, strings::failure(&failure), failure.code());
                 }
             });

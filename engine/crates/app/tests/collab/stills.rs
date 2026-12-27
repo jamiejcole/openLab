@@ -637,6 +637,8 @@ fn flow_10_on_a_slow_link_go_and_stop_wait_for_no_picture() {
     let picture = pair.large_file("moon.png");
     pair.add_video(10, "moon.png");
     pair.until_read(10..=10);
+    // The cue stays selected as GO moves the playhead on.
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
     pair.geometry(10);
     pair.until_on_its_way();
 

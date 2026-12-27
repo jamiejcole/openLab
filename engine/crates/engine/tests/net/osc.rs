@@ -3343,7 +3343,9 @@ async fn a_remote_follows_a_running_cue_and_reads_several_values_at_once() {
     let running = guard("the elapsed time to be told", async {
         loop {
             let now = ask().await["data"].clone();
-            if now["actionElapsed"].as_f64().unwrap() > 0.0 {
+            // One reply may be put together while the cue starts, and hold a value from before.
+            let told = |key: &str| now[key].as_f64().unwrap() > 0.0;
+            if told("actionElapsed") && told("percentActionElapsed") {
                 return now;
             }
         }

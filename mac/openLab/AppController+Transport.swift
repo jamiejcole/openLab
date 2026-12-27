@@ -13,7 +13,7 @@ extension AppController {
         let settings = store.model?.settings
         let hotkeys = settings?["hotkeys"]
         let id = ObjectIdentifier(store)
-        let cueChords = Set((store.model?.cueHotkeys ?? []).map(\.chord))
+        let cueChords = Set(store.cueHotkeys.map(\.chord))
         let menu = menuChords()
         let cached = keyCache[id]
         // Only the key map moves keys: another setting or a cue hotkey changing re-reads and re-warns nothing

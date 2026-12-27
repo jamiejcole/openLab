@@ -38,8 +38,8 @@ pub enum Do {
     /// undo step.
     Edit(Command, Option<String>),
     /// The notes typed for cues, the first of them this one: what cannot be stored is kept in a
-    /// file and said.
-    Notes(Command, CueId, String),
+    /// file and said. The edits of one visit to the field have one name, and are one undo step.
+    Notes(Command, CueId, String, Option<String>),
     /// Notes typed for a cue that is gone.
     NotesLost(String),
     /// An edit of the workspace's settings, which Show Mode does not lock.
@@ -81,6 +81,8 @@ pub enum Do {
     Tell(Request),
     /// A request, and what to do with its answer.
     Ask(Request, Then),
+    /// The same for what is this computer's own, whichever computer's show the window is on.
+    AskApp(Request, Then),
     /// What only the app can do for a window: it asks more than one thing of the engine, or of
     /// another workspace.
     With(ByApp),
@@ -522,8 +524,8 @@ impl Window {
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
         let playhead = self.head_now(store, self.list);
-        // Another computer's playhead is the show's: the selection here and it leave each other
-        // be, unless this window was told to have them follow each other.
+        // The show's own setting, for another computer's show too while Control is given here, unless
+        // this window was told otherwise.
         let locked = doc.locks_playhead();
         if !self.placed {
             self.placed = true;
@@ -1036,6 +1038,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::list_window::windows(ui.ctx(), view);
     inspector::window(ui.ctx(), view);
     super::effect_window::windows(ui.ctx(), view);
+    super::format::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {

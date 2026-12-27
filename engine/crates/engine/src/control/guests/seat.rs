@@ -97,7 +97,8 @@ pub struct JoinRequest {
 /// The answer to a [`JoinRequest`].
 #[derive(Debug)]
 pub enum JoinAnswer {
-    Joined(GuestLine, GuestFeed),
+    /// With what it may do, which it is told before anything of the show.
+    Joined(GuestLine, GuestFeed, GuestRights),
     /// Several shows are shared and the request names none.
     Shows(Vec<SharedShow>),
     Refused(ErrorBody),

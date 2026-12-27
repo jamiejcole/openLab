@@ -148,7 +148,7 @@ final class SettingsGeneralTests: XCTestCase {
         func texts(_ view: NSView) -> [String] {
             ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(texts)
         }
-        let page = texts(sc.buildGeneralTab())
+        let page = texts(try XCTUnwrap(sc.tabs.tabViewItems.first { $0.identifier as? String == "files" }?.view))
         XCTAssertFalse(page.contains { $0.contains("seconds") && $0.contains("utosave") }, "\(page)")
         await click(sc.autosaveCheck, until: .autosave, rig, is: false)
         XCTAssertEqual(sc.autosaveCheck.state, .off)
@@ -392,7 +392,7 @@ final class SettingsGeneralTests: XCTestCase {
             "the number is wider than the field, so the tooltip is what shows it whole")
     }
 
-    /// Every control of the General page is on screen at the window's least and default sizes, clear of the
+    /// Every control of the General category's pages is on screen at the window's least and default sizes, clear of the
     /// refusal line under the page (a long refusal included), so the page needs no scrolling; also with both
     /// start-cue rows naming a cue deleted since, each with its red line.
     func testEveryGeneralControlFitsAtTheLeastAndDefaultSizeClearOfTheRefusalLine() async throws {
@@ -412,20 +412,29 @@ final class SettingsGeneralTests: XCTestCase {
         XCTAssertLessThanOrEqual(least.height, 744, "the least settings window fits a 768-high screen")
         let content = try XCTUnwrap(window.contentView)
         let page = try XCTUnwrap(sc.openCueCheck.superview, "the General page's grid")
+        func controls(_ view: NSView) -> [NSView] {
+            view is NSControl ? [view] : view.subviews.flatMap(controls)
+        }
         sc.model.message = String(repeating: "A refusal that runs on and on. ", count: 12)
         sc.redraw()
         for size in [NSSize(width: 900, height: window.contentMinSize.height), window.contentMinSize] {
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             let line = content.convert(sc.messageLabel.bounds, from: sc.messageLabel)
-            var seen = 0
-            for view in page.subviews where !view.isHiddenOrHasHiddenAncestor && view.frame.height > 0 {
-                let r = content.convert(view.bounds, from: view)
-                XCTAssertTrue(content.bounds.contains(r), "\(view) at \(size): \(r) in \(content.bounds)")
-                XCTAssertFalse(r.intersects(line), "\(view) at \(size) runs into the refusal line \(line)")
-                seen += 1
+            for (tab, least) in [(SettingsPage.files, 10), (.display, 8), (.general, 14)] {
+                sc.show(page: tab)
+                content.layoutSubtreeIfNeeded()
+                var seen = 0
+                let shown = try XCTUnwrap(sc.tabs.selectedTabViewItem?.view)
+                for view in controls(shown) where !view.isHiddenOrHasHiddenAncestor && view.frame.height > 0 {
+                    let r = content.convert(view.bounds, from: view)
+                    XCTAssertTrue(content.bounds.contains(r), "\(view) on \(tab) at \(size): \(r) in \(content.bounds)")
+                    XCTAssertFalse(
+                        r.intersects(line), "\(view) on \(tab) at \(size) runs into the refusal line \(line)")
+                    seen += 1
+                }
+                XCTAssertGreaterThanOrEqual(seen, least, "the \(tab) page's controls were looked at")
             }
-            XCTAssertGreaterThan(seen, 20, "the page's controls were looked at")
             // Each box's words are on the line of its field's text, which is drawn at the field's middle.
             let labels = page.subviews.compactMap { $0 as? NSTextField }.filter { !$0.isEditable }
             for field in [sc.goIntervalField, sc.panicField] {
@@ -440,10 +449,6 @@ final class SettingsGeneralTests: XCTestCase {
                 (sc.autoNumberCheck, sc.autoNumberField),
             ] {
                 XCTAssertEqual(box.frame.midY, field.frame.midY, accuracy: 1.5, box.title)
-            }
-            for button in RowSize.allCases.compactMap({ sc.rowSizeButtons[$0] }) {
-                let r = content.convert(button.bounds, from: button)
-                XCTAssertTrue(content.bounds.contains(r) && !r.intersects(line), "row size at \(size): \(r)")
             }
         }
     }

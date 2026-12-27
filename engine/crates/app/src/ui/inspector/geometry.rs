@@ -22,10 +22,12 @@ use crate::client::Doc;
 use crate::geometry::{self, Field, Reset};
 use crate::store::Store;
 use crate::strings;
+use crate::styled::Words;
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::first_frames;
 use crate::ui::icons::{self, Icon};
 use crate::ui::remote_stills;
+use crate::ui::styled_text::Draw;
 use crate::ui::theme::Look;
 use crate::ui::window::{Do, View};
 
@@ -108,7 +110,13 @@ pub fn picture_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
             let width = style
                 .width
                 .unwrap_or(style.font_size * 0.55 * longest as f64);
-            let height = style.font_size * 1.2 * style.line_spacing * lines as f64;
+            // Each line is as tall as the largest of its parts.
+            let height = if style.runs.is_empty() {
+                style.font_size * lines as f64
+            } else {
+                line_sizes(style).iter().sum()
+            } * 1.2
+                * style.line_spacing;
             Some((
                 width.clamp(1.0, f64::from(u32::MAX)) as u32,
                 height.clamp(1.0, f64::from(u32::MAX)) as u32,
@@ -116,6 +124,36 @@ pub fn picture_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
         }
         _ => None,
     }
+}
+
+/// The size of the largest letters of each line.
+fn line_sizes(style: &TextStyle) -> Vec<f64> {
+    let words = Words::new(style.text.as_str(), &style.runs);
+    let mut runs = words.stretches(0, words.units()).into_iter().peekable();
+    let mut at = 0_u32;
+    let mut out = Vec::new();
+    for line in style.text.lines() {
+        let units = u32::try_from(line.encode_utf16().count()).unwrap_or(u32::MAX);
+        let end = at.saturating_add(units);
+        let mut most = if units == 0 { style.font_size } else { 0.0 };
+        while let Some(run) = runs.peek() {
+            let to = run.start.saturating_add(run.length);
+            if run.start < end && to > at {
+                most = f64::max(most, run.font_size.unwrap_or(style.font_size));
+            }
+            // The line's end is a character of its own.
+            if to > end.saturating_add(1) {
+                break;
+            }
+            runs.next();
+        }
+        out.push(most);
+        at = end.saturating_add(1);
+    }
+    if out.is_empty() {
+        out.push(style.font_size);
+    }
+    out
 }
 
 fn edit(
@@ -700,37 +738,42 @@ fn draw_text(
     }
     // The lines are drawn into the picture, so nothing of them shows past its frame.
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    let ink = super::text::colour(&style.text_colour);
-    let (font, lines) = crate::ui::cue_fonts::face_and_lines(painter.ctx(), &style.font, size);
-    let natural = match lines {
-        Some(lines) => lines.height * size,
-        None => painter.ctx().fonts_mut(|f| f.row_height(&font)),
-    };
-    let drop = lines.map_or(0.0, |lines| lines.drop * size);
+    let ctx = painter.ctx().clone();
+    let mut draw = Draw::cue(&ctx, style, scale);
+    draw.spacing = 1.0;
+    // Behind the whole picture already.
+    draw.behind = None;
     #[allow(clippy::cast_possible_truncation)]
     let spacing = style.line_spacing as f32;
-    let line = natural * spacing;
-    // As the stage lays them out: what a line gains or loses with its spacing stands above its
-    // glyphs, and a spacing under 1 moves the first line down by what it takes off, as the
-    // picture is that much taller.
-    let pad = if spacing < 1.0 {
-        (1.0 - spacing) * natural
-    } else {
-        0.0
-    };
-    let mut top = rect.top() + pad + line - natural + drop;
-    for words in style.text.lines() {
+    let words = Words::new(style.text.as_str(), &style.runs);
+    let mut top = rect.top();
+    let mut at = 0_u32;
+    for (n, line) in style.text.lines().enumerate() {
         if top > rect.bottom() {
             break;
         }
-        let galley = painter.layout_no_wrap(words.to_owned(), font.clone(), ink);
+        let units = u32::try_from(line.encode_utf16().count()).unwrap_or(u32::MAX);
+        let end = at.saturating_add(units);
+        let galley = painter.layout_job(draw.job(&ctx, &words.piece(at, end)));
+        at = end.saturating_add(1);
+        let natural = match draw.natural() {
+            Some(line) if words.runs.is_empty() => line,
+            _ => galley.size().y,
+        };
+        // As the stage lays them out: what a line gains or loses with its spacing stands above
+        // its glyphs, and a spacing under 1 moves the first line down by what it takes off, as
+        // the picture is that much taller.
+        if n == 0 && spacing < 1.0 {
+            top += (1.0 - spacing) * natural;
+        }
         let left = match style.align {
             TextAlign::Centre => rect.center().x - galley.size().x / 2.0,
             TextAlign::Right => rect.right() - galley.size().x,
             _ => rect.left(),
         };
-        painter.galley(pos2(left, top), galley, ink);
-        top += line;
+        let glyphs = top + natural * spacing - natural + draw.drop();
+        painter.galley(pos2(left, glyphs), galley, draw.ink);
+        top += natural * spacing;
     }
     true
 }

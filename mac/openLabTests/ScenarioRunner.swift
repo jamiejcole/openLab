@@ -87,15 +87,17 @@ final class ScenarioRunner {
         /// the shown cart's tile at row 2, column 3 (a cue's or an empty tile's), the same way.
         case contextMenu(row: Bool, name: String, path: [String])
         /// `{"menu_bar": "Tools"}`: that menu of the menu bar shown open in the next shots, each item on or off as
-        /// the app has it now, its items in `steps.log`. This Mac's desktops are a stand-in's.
-        case menuBar(String)
+        /// the app has it now, its items in `steps.log`. This Mac's desktops are a stand-in's. `path`: the
+        /// submenus open beside it, as in `list_menu`.
+        case menuBar(String, path: [String])
         /// `{"delete_list": "Main", "answer": "show"}`: the sidebar's Delete for that list. `show`: its
         /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
         /// the question answered so.
         case deleteList(name: String, answer: String)
         /// `{"confirm": "close_show_mode"}`: the confirmation asked before a workspace in Show Mode with
         /// nothing else to ask is closed (`quit_show_mode`: before the app quits, `final_delete`: before
-        /// two cues are deleted while another computer can edit the show), drawn over the window
+        /// two cues are deleted while another computer can edit the show, `forget_host`: before a computer
+        /// whose show is open here is forgotten, over Connect to Show), drawn over the window
         /// in the next shots; nothing is closed. `delete_template` and `replace_template` (`name`: the
         /// template's): the question before one is deleted, or replaced by the save sheet.
         case confirm(String, name: String)
@@ -386,7 +388,7 @@ final class ScenarioRunner {
             "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"],
             "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "drop_folder": ["folder", "before"],
-            "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
+            "list_menu": ["path"], "row_menu": ["path"], "menu_bar": ["path"], "tile_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"], "confirm": ["name"],
             "focus": ["recents", "state", "size", "notice", "templates", "default", "list_tab"],
         ]
@@ -486,7 +488,7 @@ final class ScenarioRunner {
             }
             return .tool(name)
         case "list": return .list(try string("list"))
-        case "menu_bar": return .menuBar(try string("menu_bar"))
+        case "menu_bar": return .menuBar(try string("menu_bar"), path: o["path"] as? [String] ?? [])
         case "list_menu", "row_menu":
             let path = o["path"] as? [String] ?? []
             return .contextMenu(row: kind == "row_menu", name: try string(kind), path: path)
@@ -494,7 +496,10 @@ final class ScenarioRunner {
             return .contextMenu(row: true, name: "tile " + (try string(kind)), path: o["path"] as? [String] ?? [])
         case "confirm":
             let name = try string("confirm")
-            let known = ["close_show_mode", "quit_show_mode", "final_delete", "delete_template", "replace_template"]
+            let known = [
+                "close_show_mode", "quit_show_mode", "final_delete", "forget_host", "delete_template",
+                "replace_template",
+            ]
             guard known.contains(name) else {
                 throw Failure("unknown confirmation \"\(name)\"; known: \(known.joined(separator: ", "))")
             }
@@ -1334,7 +1339,7 @@ final class ScenarioRunner {
                 current = sub
             }
             (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
-        case .menuBar(let title):
+        case .menuBar(let title, let path):
             await catchUp()
             let bar = menuBar ?? AppDelegate()
             bar.appController = app
@@ -1342,14 +1347,24 @@ final class ScenarioRunner {
             guard let menu = MainMenu.make().bar.items.compactMap(\.submenu).first(where: { $0.title == title }) else {
                 throw Failure("the menu bar has no \"\(title)\"")
             }
-            menu.autoenablesItems = false
-            for item in menu.items where item.action != nil && item.submenu == nil {
-                item.isEnabled = bar.validateMenuItem(item)
+            func shown(_ menu: NSMenu) -> [NSMenuItem] {
+                menu.autoenablesItems = false
+                for item in menu.items where item.action != nil && item.submenu == nil {
+                    item.isEnabled = bar.validateMenuItem(item)
+                }
+                return menu.items.filter { !$0.isHidden }
             }
-            let items = menu.items.filter { !$0.isHidden }
-            note("menu_bar \(title): \(items.map(Self.menuLine).joined(separator: " | "))")
+            var levels = [shown(menu)]
+            note("menu_bar \(title): \(levels[0].map(Self.menuLine).joined(separator: " | "))")
+            for name in path {
+                guard let sub = levels[levels.count - 1].first(where: { $0.title == name })?.submenu else {
+                    throw Failure("no submenu \"\(name)\" in the menu")
+                }
+                levels.append(shown(sub))
+                note("  \(name): \(levels[levels.count - 1].map(Self.menuLine).joined(separator: " | "))")
+            }
             let top = window.contentView?.frame ?? .zero
-            (contextLevels, contextAnchor, alertWindow) = ([items], NSPoint(x: top.minX + 40, y: top.maxY - 4), nil)
+            (contextLevels, contextAnchor, alertWindow) = (levels, NSPoint(x: top.minX + 40, y: top.maxY - 4), nil)
         case .confirm(let name, let template):
             contextLevels = []
             let alert: NSAlert
@@ -1358,6 +1373,7 @@ final class ScenarioRunner {
             case "replace_template": alert = TemplateCenter.replaceQuestion(template)
             case "close_show_mode": alert = AppKitAlerts.alert(.closeShowMode(workspace: wc.workspaceName))
             case "final_delete": alert = AppKitAlerts.alert(.finalDelete(cues: 2))
+            case "forget_host": alert = ConnectWindowController.forgetAlert("Booth", open: 1)
             default: alert = AppKitAlerts.alert(.quitShowMode)
             }
             alert.layout()
@@ -1748,7 +1764,7 @@ final class ScenarioRunner {
                     connectWindow
                     ?? ConnectWindowController(
                         join: { address, code, _, _ in Self.joinAnswer(address: address, code: code) },
-                        findShows: { [unowned self] in .success(findAnswer) },
+                        findShows: { [unowned self] _ in .success(findAnswer) },
                         listHosts: { [hosts = Self.hosts] in .success(hosts) }, forgetHost: { _ in .success(()) })
                 connectWindow = connect
                 let w = try XCTUnwrap(connect.window)
@@ -1764,7 +1780,7 @@ final class ScenarioRunner {
                 w.appearance = wc.window?.appearance
                 focused = w
             } else if which == "overrides" {
-                // Override Controls, drawn off screen and kept up to date as if shown. Its network input switches work.
+                // Override Controls, drawn off screen and kept up to date as if shown. Its switches work.
                 let w = app.overrides.drawOffscreen()
                 w.appearance = wc.window?.appearance
                 app.overrides.onNetworkInputChange = { [unowned self] input in
@@ -1773,6 +1789,15 @@ final class ScenarioRunner {
                             .setNetworkInputOverrides(
                                 externalDisabled: input.externalDisabled, localDisabled: input.localDisabled))
                     }
+                }
+                app.overrides.onChange = { [unowned self] network, timecode, midi in
+                    Task {
+                        await self.engine?.request(
+                            .setOutputOverrides(networkDisabled: network, timecodeDisabled: timecode, midi: midi))
+                    }
+                }
+                app.overrides.onTimecodeInputChange = { [unowned self] disabled in
+                    Task { await self.engine?.request(.setTimecodeInputOverride(disabled: disabled)) }
                 }
                 overridesFollow = rig.store.$status.receive(on: DispatchQueue.main).sink { [unowned self] status in
                     guard let status else { return }
@@ -2774,7 +2799,7 @@ final class ScenarioRunner {
         case .tool(let name): return "tool \(name)"
         case .list(let name): return "list \(name)"
         case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
-        case .menuBar(let title): return "menu_bar \(title)"
+        case .menuBar(let title, _): return "menu_bar \(title)"
         case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
         case .confirm(let name, _): return "confirm \(name)"
         case .removeStage(let name, let answer): return "remove_stage \(name) \(answer)"

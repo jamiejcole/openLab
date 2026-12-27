@@ -378,7 +378,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             guard id == CueTemplates.id(for: kind), let model = store.model else { return nil }
             return CueTemplates.shown(kind, in: model)
         }
-        return store.model?.listAsCue(id) ?? store.model?.cue(id)
+        return store.model?.listAsCue(id) ?? store.cueByID(id)
     }
 
     /// `triggers`, `fade_and_stop_others` and `duck_others` are each replaced whole, so an edit made
@@ -809,9 +809,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                         self.render()
                     }
                     // Why a text or hex message cannot be sent stands on its tab.
-                    if let self, let model = self.store.model,
+                    if let self, self.store.model != nil,
                         self.selection.contains(where: {
-                            cues.contains($0) && model.cue($0).map { $0.sends != .osc } == true
+                            cues.contains($0) && self.store.cueByID($0).map { $0.sends != .osc } == true
                         })
                     {
                         self.render()
@@ -1420,7 +1420,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         emptyLabel.isHidden = true
         endBatchControls()
         for f in InspectorField.allCases where force.contains(f) || !isEditing(f) {
-            let text = InspectorEdit.display(f, cue: cue, model: model, media: store.mediaDurations[cue.id])
+            let text = InspectorEdit.display(
+                f, cue: cue, model: model, media: store.mediaDurations[cue.id], find: store.targetByID)
             if f == .notes {
                 notesView.show(text: text, runs: cue.raw["notes_runs"]?.arrayValue ?? [])
             } else if let tf = field(f) {
@@ -1431,7 +1432,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let kind = cue.kindType
         // An unnamed cue shows the name it defaults to as a hint (the field stays empty: nothing is stored),
         // its kind when it has none; an Audio cue's file name is the field's text.
-        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.targetCue($0) }) } ?? ""
+        let followed = cue.targetDefaultName(lookup: store.targetByID)
         nameField.placeholderString = followed.isEmpty ? CueKindStyle.kindLabel(kind) : followed
         // The same drawing and label as the row's type column, so a Group shows its mode's.
         let style = CueKindStyle.typeStyle(kind: cue.raw["kind"])
@@ -1442,7 +1443,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         durationField.isEnabled = InspectorEdit.editsDuration(cue, media: store.mediaDurations[cue.id])
         networkDurationField.isEnabled = kind == "network" && cue.sends == .osc
         networkMessageField.placeholderString = cue.sends == .osc ? loc("inspector.network.messageHint") : nil
-        syncTabs(InspectorTabs.ids(for: cue, model: model, media: store.mediaDurations), kind: kind, cue: cue.id)
+        let ids = InspectorTabs.ids(for: cue, model: model, media: store.mediaDurations, find: store.targetByID)
+        syncTabs(ids, kind: kind, cue: cue.id)
         showChoice(colourPopup, Self.colourItems, [cue.raw["color"]?.stringValue ?? "none"])
         let second = cue.raw["second_color"]?.stringValue ?? "none"
         showChoice(secondColourPopup, Self.colourItems, [second])
@@ -2081,8 +2083,8 @@ private final class LinesEditor: NSTextView {
     }
 }
 
-/// A cue's notes, wherever they are shown: only Shift-Return types a new line (the user's answer, in
-/// QLab 5). AppKit gives it no selector of its own, so it is taken here from the key.
+/// A cue's notes, wherever they are shown: only Shift-Return types a new line, as in
+/// QLab 5. AppKit gives it no selector of its own, so it is taken here from the key.
 final class NotesTextView: NSTextView {
     /// A hint drawn in the empty view (Mixed: the selected cues' notes differ). Never part of the text.
     var placeholder: String? {

@@ -542,7 +542,7 @@ async fn a_first_join_needs_the_code_and_every_later_one_the_key() {
         let session = link
             .session(link.peer().unwrap(), host.identity.public())
             .unwrap();
-        let known = stretch(&code);
+        let known = stretch(&code, &session);
         assert!(known.check(Side::Joining, &session, &hello.proof.unwrap()));
         let proof = Some(known.prove(Side::Host, &session));
         let welcome = FromHost::Welcome(Hello { proof, ..host.me() });

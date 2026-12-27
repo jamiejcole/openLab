@@ -7,7 +7,7 @@
 )]
 
 //! GO on a group's child, the playhead after groups, broken and failing children, and the
-//! auto-follow timing of a halted playlist, where QLab 5 was measured (answers of 2026-10-27) and
+//! auto-follow timing of a halted playlist, where QLab 5 was measured and
 //! openLab now does what QLab does. Virtual sample clock at 1 kHz: one second is 1000 samples.
 
 use crate::common::*;
@@ -796,7 +796,7 @@ fn a_cue_moved_into_the_group_just_before_it_enters_it_although_the_order_is_unc
     assert_eq!(rig.playhead(), Some(id(2)));
 }
 
-// ----- the QLab checks left open (answers 2026-10-27) -----
+// ----- the QLab checks left open -----
 
 /// Tells the engine the nominal length of Audio cues, in seconds, as the binary does from its
 /// plans (`None`: unknown or endless).

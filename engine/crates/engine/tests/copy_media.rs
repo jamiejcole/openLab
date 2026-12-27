@@ -418,7 +418,7 @@ fn setting_on_a_different_file_with_a_taken_name_is_numbered_and_no_file_is_repl
     );
 }
 
-/// The owner's flow (2026-11-20): sameness is by content, never by name alone.
+/// Sameness is by content, never by name alone.
 #[test]
 fn two_different_files_with_the_same_name_dropped_one_after_the_other_each_cue_plays_its_own() {
     let mut r = rig(&[]);

@@ -4,7 +4,7 @@ import XCTest
 
 @testable import openLab
 
-/// The inspector's tab memory (QLab 5, owner-checked 2026-11-27): each cue type remembers the tab last
+/// The inspector's tab memory (checked in QLab 5): each cue type remembers the tab last
 /// chosen on a cue of that type, for the session. The Demo workspace with the Video show's cues added,
 /// offline unless a test says the real engine: the tab view and the bar are what is read.
 @MainActor
@@ -132,8 +132,8 @@ final class InspectorTabMemoryTests: XCTestCase {
             })
     }
 
-    /// The owner's 7-step case on the real engine: the Demo show with the Video show's stages and cues.
-    func testTabMemoryTheOwnersOriginalFailingCase() async throws {
+    /// The 7-step case that first failed, on the real engine: the Demo show with the Video show's stages and cues.
+    func testTabMemoryTheOriginalFailingCase() async throws {
         let opened = try await openDemoWithVideo()
         rig = opened
         store = opened.store
@@ -276,7 +276,7 @@ final class InspectorTabMemoryTests: XCTestCase {
         XCTAssertEqual(shown, "geometry")
     }
 
-    /// T2 (reversed by the owner 2026-11-27): a still has the Timing & Loops tab, as a movie has, and
+    /// T2: a still has the Timing & Loops tab, as a movie has, and
     /// its fade-in and fade-out fields.
     func testImageCueHasTheTimingAndLoopsTabWithItsFadeFields() throws {
         vc.setSelection([Self.still])

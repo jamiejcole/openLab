@@ -182,7 +182,7 @@ impl MediaWarning {
     /// readable end, or one more than a packet shorter than its header says (a lossy file can lose
     /// a block mid-file that way, an audible splice). Everything else (a header that miscounts by
     /// a packet, frames dropped at a repeat, slow seeks, priming kept) plays as the file is and is
-    /// not reported (owner decision 2026-11-22: only files that are really damaged are reported).
+    /// not reported: only files that are really damaged are.
     pub fn is_audible(&self) -> bool {
         match self.kind {
             WarningKind::Missing | WarningKind::Unreadable => true,

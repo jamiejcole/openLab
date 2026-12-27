@@ -40,6 +40,8 @@ pub enum Icon {
     Close,
     /// A value put back as it was: a turning arrow.
     Reset,
+    /// What may be done from here in another computer's show: a hand-held remote control.
+    Remote,
     /// Two values kept equal: a padlock, shut or open.
     Locked,
     Unlocked,
@@ -189,6 +191,7 @@ pub fn drawing(icon: Icon) -> Option<&'static str> {
         | Icon::SelectBox
         | Icon::Pencil
         | Icon::Ring
+        | Icon::Remote
         | Icon::FlipVertical
         | Icon::FlipHorizontal
         | Icon::Turn
@@ -256,6 +259,20 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
             }
         }
         Icon::Reset => turned(&pen, false),
+        Icon::Remote => {
+            pen.line(&[
+                (0.28, 0.06),
+                (0.72, 0.06),
+                (0.72, 0.94),
+                (0.28, 0.94),
+                (0.28, 0.06),
+                (0.72, 0.06),
+            ]);
+            pen.dot(0.5, 0.29, 0.1);
+            for (x, y) in [(0.42, 0.56), (0.58, 0.56), (0.42, 0.74), (0.58, 0.74)] {
+                pen.dot(x, y, 0.05);
+            }
+        }
         Icon::Locked | Icon::Unlocked => {
             pen.solid(0.22, 0.46, 0.78, 0.9);
             let lift = if icon == Icon::Locked { 0.0 } else { 0.12 };

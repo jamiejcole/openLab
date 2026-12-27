@@ -11,7 +11,7 @@ use crate::effects::{Effects, Medium};
 use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
 use crate::picture::PictureLook;
-use crate::playback_rate::FadeRate;
+use crate::playback_rate::{FadeRate, Playback};
 use crate::timecode::TimecodeRate;
 use crate::video_geometry::VideoGeometry;
 use crate::video_sound::VideoSound;
@@ -1323,6 +1323,17 @@ impl CueKind {
             Self::Video { timing, .. } => Some(timing.rate),
             _ => None,
         }
+    }
+
+    /// How its file plays: its rate, and whether the pitch stays as recorded.
+    pub fn playback(&self) -> Option<Playback> {
+        let keep_pitch = match self {
+            Self::Audio { preserve_pitch, .. } => *preserve_pitch,
+            Self::Video { timing, .. } => timing.preserve_pitch,
+            _ => return None,
+        };
+        let rate = self.playback_rate()?;
+        Some(Playback { rate, keep_pitch })
     }
 
     /// [`Self::levels`], to change.

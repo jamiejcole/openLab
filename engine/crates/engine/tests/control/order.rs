@@ -475,7 +475,7 @@ fn run(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> Ran {
         if how == Behind {
             c.set_call_work(1);
         }
-        if let Ok(JoinAnswer::Joined(line, feed)) = joins.answer.try_recv() {
+        if let Ok(JoinAnswer::Joined(line, feed, _)) = joins.answer.try_recv() {
             desk = Some((line, feed));
         }
         while let Some(out) = desk.as_mut().and_then(|(_, feed)| feed.try_next()) {

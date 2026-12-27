@@ -76,4 +76,5 @@ The app's tests run the real engine as the Debug-only test engine (`-OpenLabEngi
 - Window > Workspace Status (Shift-Cmd-W) and View > Warnings (Cmd-B) open the workspace status window on its Warnings page (`WarningsPageController.swift`; its own window is never shown); the status window never takes the keys from the workspace window.
 - The list is live: the workspace window hands it `WarningRows` whenever the footer's count is recomputed. Choosing a row makes its workspace window key and selects its cue without moving the playhead; in Edit Mode it shows the inspector (Basics tab for file and target problems).
 - A lost or failed audio device is the footer alarm and a row here; both clear when it is back.
+  - The footer alarm is always whole (`fitCentre`, Windows' `footer::fitted`): count, notice, GO's list, audition's words, a guest's rights, then the override words give way, which keep a piece; `inputOffMark` never does; last, the lost device's name is cut in its middle. The override words' and the mark's tooltips name every override on.
 - Tests: `WarningsPageTests`, `StatusWindowTests`, `FooterWarningsTests`, `WarningsPageUITests`.

@@ -1325,12 +1325,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.showState(
                     lists[i].isCart ? CueStateStyle(icon: .listCart, labelKey: "sidebar.cart", tint: .labelColor) : nil)
             case .cue(_, let id, let depth):
-                let cue = store.model?.cue(id)
+                let cue = store.cueByID(id)
                 cell.name.toolTip = nil
                 cell.name.alphaValue = 1
                 cell.indent = CGFloat(depth) * 12
                 cell.disclosure.isHidden = true
-                let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.targetCue($0) }) } ?? ""
+                let shown = cue.map { $0.shownName(lookup: { [store] in store.targetByID($0) }) } ?? ""
                 let label = shown.isEmpty ? CueKindStyle.kindLabel(cue?.kindType ?? "") : shown
                 cell.name.stringValue = [cue?.number ?? "", label].filter { !$0.isEmpty }.joined(separator: "  ")
                 cell.name.textColor = shown.isEmpty ? .secondaryLabelColor : .labelColor

@@ -40,6 +40,8 @@ asks! {
     ResizeStage,
     /// Whether to delete a template.
     DeleteTemplate,
+    /// Whether to forget a computer whose show is open.
+    ForgetHost,
 }
 
 /// What the engine was told, over the app's connection that is up.
@@ -66,6 +68,7 @@ impl App {
             // The editors stand without the settings window.
             Asks::ResizeStage => self.windows.iter().any(|w| w.settings.resizes_stage()),
             Asks::DeleteTemplate => self.templates.asks_to_delete(),
+            Asks::ForgetHost => self.connect.open && self.connect.forgetting.is_some(),
         }
     }
 

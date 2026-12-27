@@ -23,10 +23,17 @@ extension AppController {
         if let existingConnectWindow { return existingConnectWindow }
         let made = ConnectWindowController(
             join: { [session] in await session.joinShow(address: $0, code: $1, workspace: $2, found: $3) },
-            findShows: { [session] in await session.findShows() },
+            findShows: { [session] in await session.findShows(again: $0) },
             listHosts: { [session] in await session.listHosts() },
             forgetHost: { [session] in await session.forgetHost($0) })
         made.cancelJoin = { [session] in await session.cancelJoin() }
+        made.openShows = { [weak self] host in self?.shows(of: host).count ?? 0 }
+        made.leaveShows = { [weak self] host in
+            for (doc, store) in self?.shows(of: host) ?? [] {
+                guard await self?.leave(doc, store) == true else { return false }
+            }
+            return true
+        }
         joinWaitsSub = session.appClient.joinWaits.sink { [weak made] waits in
             MainActor.assumeIsolated { made?.waits(for: waits.host) }
         }
@@ -36,6 +43,13 @@ extension AppController {
         }
         existingConnectWindow = made
         return made
+    }
+
+    /// The shows of `host` open here, told by its key: a name can be another computer's too.
+    private func shows(of host: CollabHost) -> [(ModelID, WorkspaceStore)] {
+        windows.compactMap { doc, wc in
+            wc.store.remote?.key == host.key ? (doc, wc.store) : nil
+        }
     }
 
     /// Leaves another computer's show, which goes on there: nothing is asked and nothing is lost but what is

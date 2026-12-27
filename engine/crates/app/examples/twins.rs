@@ -299,7 +299,12 @@ impl<'a> Run<'a> {
             "menu_bar" => {
                 self.close_menu();
                 self.s.click(value.as_str().unwrap_or(""));
-                self.note(format!("menu bar {value}"));
+                let path = step["path"].as_array().cloned().unwrap_or_default();
+                let path: Vec<&str> = path.iter().filter_map(Value::as_str).collect();
+                if !path.is_empty() {
+                    self.s.choose_in_menu(&path);
+                }
+                self.note(format!("menu bar {value} {}", step["path"]));
             }
             "type" if value == "find-field" => {
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
@@ -1581,12 +1586,18 @@ impl<'a> Run<'a> {
                     self.skip(step, "the sidebar's lists are not drawn");
                 }
             }
-            "override-external-input" => {
-                self.click_first(words::OVERRIDE_EXTERNAL_INPUT);
-                self.note(format!("click {id}"));
-            }
-            "override-local-input" => {
-                self.click_first(words::OVERRIDE_LOCAL_INPUT);
+            "override-external-input"
+            | "override-local-input"
+            | "override-network"
+            | "override-timecode-input"
+            | "override-midi-voice-in" => {
+                self.click_first(match id {
+                    "override-external-input" => words::OVERRIDE_EXTERNAL_INPUT,
+                    "override-local-input" => words::OVERRIDE_LOCAL_INPUT,
+                    "override-network" => words::OVERRIDE_NETWORK,
+                    "override-timecode-input" => words::OVERRIDE_TIMECODE_INPUT,
+                    _ => words::OVERRIDE_VOICE_IN,
+                });
                 self.note(format!("click {id}"));
             }
             "mode-switch" => {
@@ -2149,6 +2160,7 @@ fn inspector_field(id: Option<&str>) -> Option<&'static str> {
         "inspector-name" => strings::NAME,
         "inspector-target" => strings::TARGET,
         "inspector-pre-wait" => "Pre-Wait",
+        "inspector-text-view" => strings::TEXT_FIELD,
         "fade-rate-to" => strings::FADE_RATE_TO,
         "inspector-duck-others-db" => strings::DUCK_LEVEL,
         _ => return None,
@@ -2364,6 +2376,8 @@ mod tool_shots {
             use openlab_app::ui::settings::Page;
             let page = match id {
                 "general" => Page::General,
+                "files" => Page::Files,
+                "display" => Page::Display,
                 "keys" => Page::Keys,
                 "oscControls" => Page::OscControls,
                 "midiControls" => Page::MidiControls,

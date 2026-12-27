@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The General page, laid out as the macOS app's grid: the time between GOs and the key-up rule,
-//! the panic fade, the cues run at open and close, saving and backups, numbering and loading new
-//! cues, the playhead lock, copying media, the cue list's row size and a cart's tile size. Labels and boxes down the
-//! left, number boxes in a column of their own with their units beside them, a rule between groups.
+//! The General category's three pages, laid out as the macOS app's: General (the time between GOs
+//! and the key-up rule, the panic fade, the cues run at open and close, numbering and loading new
+//! cues, the playhead lock), Files (copying media, saving and backups) and Display (the cue list's
+//! row size, a cart's tile size, the order of the active cues). Labels and boxes down the left,
+//! number boxes in a column of their own with their units beside them, a rule between groups.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -25,44 +26,48 @@ const NOTE: f32 = 460.0;
 /// The room between the row-size buttons.
 const RADIO_GAP: f32 = 12.0;
 
+/// Sends what was clicked or typed on one of the pages.
+fn send(view: &mut View<'_>, out: Vec<WorkspaceSetting>) {
+    view.out.extend(
+        out.into_iter()
+            .map(|setting| Do::Settings(Command::SetWorkspaceSetting { setting })),
+    );
+}
+
+/// A box on a line of its own: whether it was clicked.
+fn tick(form: &mut Form, ui: &mut Ui, enabled: bool, on: bool, text: &str) -> bool {
+    let line = controls::Size::Regular.line();
+    let mut cell = form.cell(ui, 0.0, check_width(ui, text), line);
+    if !enabled {
+        cell.disable();
+    }
+    let clicked = controls::check(&mut cell, tick_of(on), text, controls::Size::Regular).clicked();
+    form.next(line, 0.0);
+    clicked
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let settings = view.doc.store.workspace().settings.clone();
     let mut out: Vec<WorkspaceSetting> = Vec::new();
-    let line = controls::Size::Regular.line();
     let field_h = controls::Size::Regular.field_height();
 
     // The first column is as wide as what it holds; the box column is the boxes'; the last as
-    // wide as the units or what spans the two (the row sizes).
+    // wide as the units.
     let first = [
         label_width(ui, words::GO_INTERVAL),
         label_width(ui, words::PANIC_TIME),
-        label_width(ui, words::ROW_SIZE),
-        label_width(ui, words::CART_TILE_SIZE),
         check_width(ui, words::KEY_UP),
         check_width(ui, words::OPEN_CUE_NUMBER),
         check_width(ui, words::CLOSE_CUE_NUMBER),
-        check_width(ui, words::AUTOSAVE_THIS),
-        check_width(ui, words::BACKUP_COPIES),
-        check_width(ui, words::BACKUP_BEFORE_SAVING),
-        check_width(ui, words::ROTATE_BACKUPS),
         check_width(ui, words::NUMBER_STEP),
         check_width(ui, words::LOAD_AHEAD),
         check_width(ui, words::LOCK_PLAYHEAD),
-        check_width(ui, words::COPY_MEDIA_ON_ADD),
-        check_width(ui, words::NEWEST_ON_TOP),
     ]
     .into_iter()
     .fold(0.0_f32, f32::max);
-    let sizes = [RowSize::Small, RowSize::Medium, RowSize::Large];
-    let radios: f32 = sizes
-        .iter()
-        .map(|s| check_width(ui, strings::row_size(*s)))
-        .sum::<f32>()
-        + RADIO_GAP * 2.0;
     let box_x = first + COLUMN_GAP;
     let unit_x = box_x + BOX + COLUMN_GAP;
-    let last = label_width(ui, words::SECONDS).max(radios - BOX - COLUMN_GAP);
-    let width = unit_x + last;
+    let width = unit_x + label_width(ui, words::SECONDS);
     let note_width = NOTE.min(width);
 
     let mut form = Form::new(ui);
@@ -78,18 +83,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             form.next(field_h, 0.0);
             typed
         };
-    // What is kept, copied and deleted on the show computer's disk is ticked there.
-    let elsewhere = view.doc.is_remote();
-    let tick = |form: &mut Form, ui: &mut Ui, on: bool, text: &str| -> bool {
-        let mut cell = form.cell(ui, 0.0, check_width(ui, text), line);
-        if elsewhere && ON_ITS_DISK.contains(&text) {
-            cell.disable();
-        }
-        let clicked =
-            controls::check(&mut cell, tick_of(on), text, controls::Size::Regular).clicked();
-        form.next(line, 0.0);
-        clicked
-    };
 
     if let Some(value) = seconds(
         &mut form,
@@ -101,7 +94,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     ) {
         out.push(WorkspaceSetting::MinGoInterval { value });
     }
-    if tick(&mut form, ui, settings.go_needs_key_up, words::KEY_UP) {
+    if tick(&mut form, ui, true, settings.go_needs_key_up, words::KEY_UP) {
         out.push(WorkspaceSetting::GoNeedsKeyUp {
             value: !settings.go_needs_key_up,
         });
@@ -122,48 +115,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     start_cues(&mut form, ui, view, &mut out, box_x, note_width);
     form.rule(ui, width);
 
-    if tick(&mut form, ui, settings.autosave, words::AUTOSAVE_THIS) {
-        out.push(WorkspaceSetting::Autosave {
-            value: !settings.autosave,
-        });
-    }
-    form.rule(ui, width);
-    if tick(
-        &mut form,
-        ui,
-        settings.backup_automatically,
-        words::BACKUP_COPIES,
-    ) {
-        out.push(WorkspaceSetting::BackupAutomatically {
-            value: !settings.backup_automatically,
-        });
-    }
-    form.note(ui, words::BACKUP_COPIES_NOTE, note_width, 4.0);
-    backups_row(&mut form, ui, view, box_x);
-    if tick(
-        &mut form,
-        ui,
-        settings.backup_before_saving,
-        words::BACKUP_BEFORE_SAVING,
-    ) {
-        out.push(WorkspaceSetting::BackupBeforeSaving {
-            value: !settings.backup_before_saving,
-        });
-    }
-    if tick(
-        &mut form,
-        ui,
-        settings.rotate_backups,
-        words::ROTATE_BACKUPS,
-    ) {
-        out.push(WorkspaceSetting::RotateBackups {
-            value: !settings.rotate_backups,
-        });
-    }
-    form.note(ui, words::ROTATE_NOTE, note_width, 4.0);
-    form.rule(ui, width);
-
     {
+        let line = controls::Size::Regular.line();
         let mut cell = form.cell(ui, 0.0, check_width(ui, words::NUMBER_STEP), line);
         let on = settings.auto_number_new_cues;
         if controls::check(
@@ -188,6 +141,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if tick(
         &mut form,
         ui,
+        true,
         settings.new_cues_auto_load,
         words::LOAD_AHEAD,
     ) {
@@ -196,14 +150,47 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         });
     }
     form.rule(ui, width);
-    if tick(&mut form, ui, settings.lock_playhead, words::LOCK_PLAYHEAD) {
+    if tick(
+        &mut form,
+        ui,
+        true,
+        settings.lock_playhead,
+        words::LOCK_PLAYHEAD,
+    ) {
         out.push(WorkspaceSetting::LockPlayhead {
             value: !settings.lock_playhead,
         });
     }
+    form.right = form.right.max(width);
+    form.end(ui);
+    send(view, out);
+}
+
+/// Copying media, saving and backups, with the backups folder's button at the foot. All of it
+/// is about the show computer's disk, so it is ticked there.
+pub fn files(ui: &mut Ui, view: &mut View<'_>) {
+    let settings = view.doc.store.workspace().settings.clone();
+    let mut out: Vec<WorkspaceSetting> = Vec::new();
+    let first = [
+        check_width(ui, words::COPY_MEDIA_ON_ADD),
+        check_width(ui, words::AUTOSAVE_THIS),
+        check_width(ui, words::BACKUP_COPIES),
+        check_width(ui, words::BACKUP_BEFORE_SAVING),
+        check_width(ui, words::ROTATE_BACKUPS),
+    ]
+    .into_iter()
+    .fold(0.0_f32, f32::max);
+    let note_width = NOTE.min(ui.available_width());
+    let width = first.max(note_width);
+    let button_width = controls::Button::new(words::REVEAL_BACKUPS).fitting(ui).x;
+    let mine = !view.doc.is_remote();
+    let bottom = ui.clip_rect().bottom();
+
+    let mut form = Form::new(ui);
     if tick(
         &mut form,
         ui,
+        mine,
         settings.copy_media_on_add,
         words::COPY_MEDIA_ON_ADD,
     ) {
@@ -213,9 +200,75 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     form.note(ui, words::COPY_MEDIA_NOTE, note_width, 0.0);
     form.rule(ui, width);
+    if tick(&mut form, ui, mine, settings.autosave, words::AUTOSAVE_THIS) {
+        out.push(WorkspaceSetting::Autosave {
+            value: !settings.autosave,
+        });
+    }
+    if tick(
+        &mut form,
+        ui,
+        mine,
+        settings.backup_automatically,
+        words::BACKUP_COPIES,
+    ) {
+        out.push(WorkspaceSetting::BackupAutomatically {
+            value: !settings.backup_automatically,
+        });
+    }
+    form.note(ui, words::BACKUP_COPIES_NOTE, note_width, 4.0);
+    form.rule(ui, width);
+    if tick(
+        &mut form,
+        ui,
+        mine,
+        settings.backup_before_saving,
+        words::BACKUP_BEFORE_SAVING,
+    ) {
+        out.push(WorkspaceSetting::BackupBeforeSaving {
+            value: !settings.backup_before_saving,
+        });
+    }
+    form.rule(ui, width);
+    if tick(
+        &mut form,
+        ui,
+        mine,
+        settings.rotate_backups,
+        words::ROTATE_BACKUPS,
+    ) {
+        out.push(WorkspaceSetting::RotateBackups {
+            value: !settings.rotate_backups,
+        });
+    }
+    form.note(ui, words::ROTATE_NOTE, note_width, 4.0);
+    // The folder's button stands at the foot of the page.
+    let foot = bottom - ui.max_rect().top() - controls::Size::Regular.height() - COLUMN_GAP;
+    form.y = form.y.max(foot);
+    backups_row(&mut form, ui, view, button_width + COLUMN_GAP);
+    form.right = form.right.max(width);
+    form.end(ui);
+    send(view, out);
+}
 
-    // The cue list's row size, then a cart's tile size (QLab 5, General: Display), each a row of
-    // the three sizes.
+/// How the workspace is drawn: the cue list's row size and a cart's tile size, each a row of
+/// the three sizes, and which end of Active Cues the newest is at.
+pub fn display(ui: &mut Ui, view: &mut View<'_>) {
+    let settings = view.doc.store.workspace().settings.clone();
+    let mut out: Vec<WorkspaceSetting> = Vec::new();
+    let line = controls::Size::Regular.line();
+    let box_x =
+        label_width(ui, words::ROW_SIZE).max(label_width(ui, words::CART_TILE_SIZE)) + COLUMN_GAP;
+    let sizes = [RowSize::Small, RowSize::Medium, RowSize::Large];
+    let radios: f32 = sizes
+        .iter()
+        .map(|s| check_width(ui, strings::row_size(*s)))
+        .sum::<f32>()
+        + RADIO_GAP * 2.0;
+    let width = (box_x + radios).max(check_width(ui, words::NEWEST_ON_TOP));
+
+    let mut form = Form::new(ui);
+    let colour = view.look.label;
     for (label, now, setting) in [
         (
             words::ROW_SIZE,
@@ -240,10 +293,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             x += w + RADIO_GAP;
         }
         form.next(line, 0.0);
+        form.rule(ui, width);
     }
     if tick(
         &mut form,
         ui,
+        true,
         settings.active_cues_newest_top,
         words::NEWEST_ON_TOP,
     ) {
@@ -253,20 +308,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     form.right = form.right.max(width);
     form.end(ui);
-    view.out.extend(
-        out.into_iter()
-            .map(|setting| Do::Settings(Command::SetWorkspaceSetting { setting })),
-    );
+    send(view, out);
 }
-
-/// The settings of the General page that are about the show computer's disk.
-const ON_ITS_DISK: [&str; 5] = [
-    words::AUTOSAVE_THIS,
-    words::BACKUP_COPIES,
-    words::BACKUP_BEFORE_SAVING,
-    words::ROTATE_BACKUPS,
-    words::COPY_MEDIA_ON_ADD,
-];
 
 /// The backups folder beside a saved show file, as the engine names it: `<name> backups`.
 fn backups_folder(show: &Path) -> Option<PathBuf> {

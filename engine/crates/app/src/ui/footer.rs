@@ -2,7 +2,7 @@
 
 //! The bottom bar, as the macOS app's: the Edit and Show switch with the Toolbox and GO area
 //! toggles on the left; the cue count, an alarm for a lost audio device, an override that is on
-//! and the newest notice in the middle; the warnings mark, the inspector and sidebar toggles and
+//! and the newest notice in the middle, which give way to the alarm where they do not all fit; the warnings mark, the inspector and sidebar toggles and
 //! the settings button on the right.
 
 use crate::ui::theme::semibold;
@@ -36,6 +36,9 @@ const NOTICE_SIZE: f32 = 13.0;
 pub const INPUT_OFF_ICON: &str = "output-overridden";
 /// Fewer points of words than these say nothing: they are left out.
 const LEAST_WORDS: f32 = 24.0;
+
+/// The most characters of a lost device's name the alarm shows where the middle does not fit whole.
+const ALARM_NAME: usize = 24;
 
 /// How long a notice stays, as the Mac's footer keeps one.
 pub const NOTICE_FOR: f64 = 60.0;
@@ -87,9 +90,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     );
     if room.width() > 1.0 {
         let centre = f32::midpoint(l.center().x, r.center().x);
-        let parts = middle(view);
-        let widths: Vec<f32> = parts.iter().map(|p| p.width(ui)).collect();
-        let widths = kept_whole(&parts, widths, room.width());
+        let mut parts = middle(view);
+        let widths = fitted(ui, &mut parts, view.doc.store.status.as_ref(), room.width());
         let shown = widths.iter().filter(|w| **w > 0.0).count();
         let total = widths.iter().sum::<f32>() + GAP * shown.saturating_sub(1) as f32;
         let total = total.min(room.width());
@@ -237,8 +239,30 @@ fn toggle(
     }
 }
 
+/// The things the middle can say, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Count,
+    Audition,
+    Alarm,
+    InputOff,
+    Overrides,
+    GoList,
+    Notice,
+}
+
+/// What gives way to a device alarm, the first first. The mark for input off never does.
+const GIVES_WAY: [Kind; 5] = [
+    Kind::Count,
+    Kind::Notice,
+    Kind::GoList,
+    Kind::Audition,
+    Kind::Overrides,
+];
+
 /// One of the things the middle says.
 struct Part {
+    kind: Kind,
     text: String,
     colour: Color32,
     icon: Option<&'static str>,
@@ -246,14 +270,75 @@ struct Part {
     /// alarm and override are semibold.
     font: FontId,
     tip: Option<String>,
+    /// What a screen reader says, where that is more than the words.
+    spoken: Option<String>,
     /// A click opens the warnings.
     opens_warnings: bool,
 }
 
-/// The widths the parts are drawn at in `room`: what stands before the mark for input that is off gives
-/// way to it, the first part first, so that the mark is never cut away.
+/// The widths the parts are drawn at in `room`. A device alarm is whole whatever else there is to
+/// say: a long device name is cut to `ALARM_NAME` characters, then the rest gives way, then the name is cut further.
+fn fitted(ui: &Ui, parts: &mut [Part], status: Option<&SystemStatus>, room: f32) -> Vec<f32> {
+    let mut widths: Vec<f32> = parts.iter().map(|p| p.width(ui)).collect();
+    let Some(alarm) = parts.iter().position(|p| p.kind == Kind::Alarm) else {
+        return kept_whole(parts, widths, room);
+    };
+    let name_cut = |parts: &mut [Part], widths: &mut [f32], most: usize| {
+        if let Some(text) = status.and_then(|s| alarm_words(s, most))
+            && let Some(part) = parts.get_mut(alarm)
+            && let Some(width) = widths.get_mut(alarm)
+        {
+            part.text = text;
+            *width = part.width(ui);
+        }
+    };
+    if over(&widths, room) > 0.0 {
+        name_cut(parts, &mut widths, ALARM_NAME);
+    }
+    let kinds: Vec<Kind> = parts.iter().map(|p| p.kind).collect();
+    give_way(&kinds, &mut widths, room);
+    for most in (3..ALARM_NAME).rev() {
+        if over(&widths, room) <= 0.0 {
+            break;
+        }
+        name_cut(parts, &mut widths, most);
+    }
+    widths
+}
+
+/// How much wider than `room` the parts are, with the gaps between them.
+fn over(widths: &[f32], room: f32) -> f32 {
+    let shown = widths.iter().filter(|w| **w > 0.0);
+    shown.map(|w| w + GAP).sum::<f32>() - GAP - room
+}
+
+/// Shortens what gives way to the alarm until the parts fit in `room`. The count goes whole, since
+/// a cut one says a wrong number; the override words always keep a piece, which says there are some.
+fn give_way(kinds: &[Kind], widths: &mut [f32], room: f32) {
+    for kind in GIVES_WAY {
+        let over = over(widths, room);
+        if over <= 0.0 {
+            return;
+        }
+        let Some(at) = kinds.iter().position(|k| *k == kind) else {
+            continue;
+        };
+        if let Some(width) = widths.get_mut(at) {
+            let left = *width - over;
+            *width = match kind {
+                Kind::Count => 0.0,
+                Kind::Overrides => left.max(LEAST_WORDS).min(*width),
+                _ if left < LEAST_WORDS => 0.0,
+                _ => left,
+            };
+        }
+    }
+}
+
+/// With no alarm: what stands before the mark for input that is off gives way to it, the first part
+/// first, so that the mark is never cut away.
 fn kept_whole(parts: &[Part], mut widths: Vec<f32>, room: f32) -> Vec<f32> {
-    let Some(mark) = parts.iter().position(|p| p.icon == Some(INPUT_OFF_ICON)) else {
+    let Some(mark) = parts.iter().position(|p| p.kind == Kind::InputOff) else {
         return widths;
     };
     for at in 0..mark {
@@ -274,7 +359,7 @@ impl Part {
     /// How wide it is in full.
     fn width(&self, ui: &Ui) -> f32 {
         // The mark for input off stands alone: its words are the next part's.
-        if self.icon == Some(INPUT_OFF_ICON) {
+        if self.kind == Kind::InputOff {
             return 16.0;
         }
         text_width_of(ui, &self.text, &self.font) + self.icon.map_or(0.0, |_| 16.0 + 4.0)
@@ -292,7 +377,7 @@ impl Part {
             egui::Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(vec2(width, 16.0), sense);
-        let text = self.text.clone();
+        let text = self.spoken.unwrap_or_else(|| self.text.clone());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
         let painter = ui.painter_at(rect);
         let mut x = rect.left();
@@ -322,6 +407,11 @@ fn middle(view: &View<'_>) -> Vec<Part> {
     // window.
     let audition = audition_text(store);
     let mut parts = vec![Part {
+        kind: if audition.is_some() {
+            Kind::Audition
+        } else {
+            Kind::Count
+        },
         text: if let Some(words) = &audition {
             words.clone()
         } else {
@@ -345,29 +435,17 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             FontId::proportional(SMALL)
         },
         tip: audition.map(|words| format!("{words}\n{}", strings::FOOTER_AUDITION_TIP)),
+        spoken: None,
         opens_warnings: false,
     }];
-    if view.doc.is_remote() {
-        let mut rights =
-            strings::collab::rights(store.remote.as_ref(), view.doc.show_mode_there()).to_owned();
-        if view.doc.locks_playhead() {
-            rights.push_str(strings::collab::FOLLOWING);
-        }
-        parts.push(Part {
-            text: rights,
-            colour: look.label,
-            icon: None,
-            font: semibold(SMALL),
-            tip: None,
-            opens_warnings: false,
-        });
-    }
     // An engine that is away has its own alarm: a stale status says nothing here.
     if view.bound
         && let Some(text) = store.status.as_ref().and_then(alarm_text)
     {
         parts.push(Part {
+            kind: Kind::Alarm,
             tip: Some(format!("{text}\n{}", strings::FOOTER_WARNINGS_TIP)),
+            spoken: Some(text.clone()),
             text,
             colour: look.red,
             icon: Some("status-alarm"),
@@ -376,25 +454,31 @@ fn middle(view: &View<'_>) -> Vec<Part> {
         });
     }
     let input = NetworkInput::of(store);
-    let input_off = input.sentence();
-    if let Some(sentence) = input_off {
+    let overrides = overrides(store);
+    // In full, however short the words are cut: the mark says it too, which may stand alone.
+    let all_overrides = overrides_in_full(store);
+    if let Some(sentence) = input.sentence() {
         parts.push(Part {
+            kind: Kind::InputOff,
             text: sentence.to_owned(),
             colour: look.red,
             icon: Some(INPUT_OFF_ICON),
             font: semibold(SMALL),
-            tip: Some(sentence.to_owned()),
+            tip: all_overrides.clone(),
+            spoken: all_overrides.clone(),
             opens_warnings: false,
         });
     }
     // Overrides are the workspace's, kept while the engine is away.
-    if let Some(words) = overrides(store) {
+    if let Some(words) = overrides {
         parts.push(Part {
+            kind: Kind::Overrides,
             text: words,
             colour: look.red,
             icon: None,
             font: semibold(SMALL),
-            tip: input_off.map(str::to_owned),
+            tip: all_overrides,
+            spoken: None,
             opens_warnings: false,
         });
     }
@@ -403,16 +487,19 @@ fn middle(view: &View<'_>) -> Vec<Part> {
         && let Some(list) = store.go_elsewhere(view.win.list)
     {
         parts.push(Part {
+            kind: Kind::GoList,
             text: strings::go_elsewhere(list),
             colour: look.caution,
             icon: None,
             font: semibold(SMALL),
             tip: Some(list.to_owned()),
+            spoken: None,
             opens_warnings: false,
         });
     }
     if let Some(notice) = notice(view) {
         parts.push(Part {
+            kind: Kind::Notice,
             text: notice.text,
             colour: if notice.error {
                 look.red
@@ -422,6 +509,7 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             icon: None,
             font: FontId::proportional(NOTICE_SIZE),
             tip: notice.detail,
+            spoken: None,
             opens_warnings: false,
         });
     }
@@ -518,6 +606,12 @@ pub fn wake(ui: &Ui, view: &View<'_>) {
 /// The alarm for the engine's audio device, or an output device patches use, that it lost or
 /// gave up on; none while all is well. The primary device comes first.
 pub fn alarm_text(status: &SystemStatus) -> Option<String> {
+    alarm_words(status, usize::MAX)
+}
+
+/// The alarm with at most `most` characters of an output device's name, cut in its middle.
+fn alarm_words(status: &SystemStatus, most: usize) -> Option<String> {
+    let name = |name: &str| super::warnings::middle_cut(name, most);
     let named = match status.device.state {
         DeviceState::Lost => Some(strings::FOOTER_DEVICE_LOST.to_owned()),
         DeviceState::Failed => Some(strings::FOOTER_DEVICE_FAILED.to_owned()),
@@ -526,8 +620,8 @@ pub fn alarm_text(status: &SystemStatus) -> Option<String> {
             .iter()
             .filter(|o| !o.primary)
             .find_map(|o| match o.state {
-                OutputState::Lost => Some(strings::footer_output_lost(&o.name)),
-                OutputState::Failed => Some(strings::footer_output_failed(&o.name)),
+                OutputState::Lost => Some(strings::footer_output_lost(&name(&o.name))),
+                OutputState::Failed => Some(strings::footer_output_failed(&name(&o.name))),
                 _ => None,
             }),
     }?;
@@ -584,18 +678,39 @@ pub fn copy_notice(
 
 /// What the footer says while an override is on.
 fn overrides(store: &crate::store::Store) -> Option<String> {
-    let status = store.status.as_ref()?;
+    // The remotes' first: a narrow window cuts the end.
+    let words = (NetworkInput::of(store).phrases().into_iter().flatten())
+        .chain(other_overrides(store))
+        .collect::<Vec<_>>();
+    joined(&words)
+}
+
+/// Every override that is on, input held back as its sentence.
+fn overrides_in_full(store: &crate::store::Store) -> Option<String> {
+    let others = joined(&other_overrides(store));
+    match (NetworkInput::of(store).sentence(), others) {
+        (Some(sentence), Some(others)) => Some(format!("{sentence}\n{others}")),
+        (Some(sentence), None) => Some(sentence.to_owned()),
+        (None, others) => others,
+    }
+}
+
+fn joined(words: &[&str]) -> Option<String> {
+    (!words.is_empty()).then(|| words.join(" \u{b7} "))
+}
+
+/// The overrides that are on beside network input.
+fn other_overrides(store: &crate::store::Store) -> Vec<&'static str> {
+    let Some(status) = store.status.as_ref() else {
+        return Vec::new();
+    };
     let midi = &status.midi_overrides;
     let output = status.network_output_disabled
         || status.timecode_output_disabled
         || midi.voice_output_disabled
         || midi.msc_output_disabled
         || midi.sysex_output_disabled;
-    // The remotes' first: a narrow window cuts the end.
-    let [external, local] = NetworkInput::of(store).phrases();
     let words = [
-        external,
-        local,
         output.then_some(strings::FOOTER_OUTPUT_OVERRIDE),
         midi.any_input_disabled()
             .then_some(strings::FOOTER_INPUT_OVERRIDE),
@@ -603,8 +718,7 @@ fn overrides(store: &crate::store::Store) -> Option<String> {
             .timecode_input_disabled
             .then_some(strings::FOOTER_TIMECODE_INPUT_OVERRIDE),
     ];
-    let words: Vec<&str> = words.into_iter().flatten().collect();
-    (!words.is_empty()).then(|| words.join(" \u{b7} "))
+    words.into_iter().flatten().collect()
 }
 
 /// What entering Show Mode says while input is off: said, never asked.
@@ -624,4 +738,72 @@ fn text_width_of(ui: &Ui, text: &str, font: &FontId) -> f32 {
         .size()
         .x
         .ceil()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn part(kind: Kind, text: &str) -> Part {
+        Part {
+            kind,
+            text: text.to_owned(),
+            colour: Color32::RED,
+            icon: matches!(kind, Kind::Alarm | Kind::InputOff).then_some("status-alarm"),
+            font: FontId::proportional(SMALL),
+            tip: None,
+            spoken: None,
+            opens_warnings: false,
+        }
+    }
+
+    /// The parts give way to the alarm one after another; the mark never does, the override words
+    /// keep a piece, and a lost device's long name is cut in its middle, never the words before it.
+    #[test]
+    fn everything_gives_way_to_a_device_alarm_and_only_then_is_its_devices_name_cut() {
+        let text = include_str!("../../../../fixtures/protocol/server/status_device_lost.json");
+        let message: openlab_core::protocol::ServerMessage = serde_json::from_str(text).unwrap();
+        let openlab_core::protocol::ServerMessage::Status { mut status } = message else {
+            panic!("not a status")
+        };
+        status.device.state = DeviceState::Ok;
+        let name = format!("Front {}(USB)", "of House Main Interface ".repeat(5));
+        status.outputs.retain(|o| o.state == OutputState::Failed);
+        status.outputs[0].name.clone_from(&name);
+        let whole = alarm_text(&status).unwrap();
+        assert!(whole.ends_with(&name));
+        let before = strings::footer_output_failed("");
+        let before = format!("{} {}", strings::FOOTER_ALARM, before.trim_end());
+
+        egui::__run_test_ui(|ui| {
+            let mut shown = Vec::new();
+            for room in (340..1600).rev().step_by(20) {
+                let mut parts = vec![
+                    part(Kind::Count, "6 cues in 1 list"),
+                    part(Kind::Alarm, &whole),
+                    part(Kind::InputOff, "All OSC is off"),
+                    part(Kind::Overrides, "Outside OSC off \u{b7} Local OSC off"),
+                    part(Kind::GoList, "GO on Other"),
+                    part(Kind::Notice, "The file was copied"),
+                ];
+                let widths = fitted(ui, &mut parts, Some(&status), room as f32);
+                assert!(over(&widths, room as f32) <= 0.0, "{room}: {widths:?}");
+                let alarm = &parts[1];
+                assert!(alarm.text.starts_with(&before), "{room}: {}", alarm.text);
+                assert_eq!(widths[1], alarm.width(ui), "{room}: drawn whole");
+                assert_eq!(widths[2], 16.0, "{room}");
+                assert!(widths[3] >= LEAST_WORDS, "{room}");
+                shown.push([0, 5, 4].map(|i| widths[i] > 0.0));
+                if alarm.text != whole {
+                    assert!(alarm.text.contains('\u{2026}'));
+                }
+            }
+            assert_eq!(shown[0], [true; 3], "a wide window has it all");
+            for one in &shown {
+                // Each is gone only when those before it are.
+                assert!(one.windows(2).all(|w| !w[0] || w[1]), "{shown:?}");
+            }
+            assert_eq!(shown.last(), Some(&[false; 3]));
+        });
+    }
 }

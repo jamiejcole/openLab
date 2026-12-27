@@ -3,7 +3,7 @@
   "show": "Demo",
   "steps": [
     {"focus": "settings"},
-    {"tab": "general"},
+    {"tab": "files"},
     {"shot": "general-copy-off"},
     {"click": "settings-copy-media"},
     {"advance": 0.1},

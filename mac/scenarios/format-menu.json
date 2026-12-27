@@ -1,0 +1,28 @@
+{
+  "about": "A cue whose notes have styled parts, beside GO and in the inspector, and a Text cue with styled words on its Text and Geometry tabs; Edit > Format's two submenus while each is typed in.",
+  "show": "styled-text.openlab",
+  "displays": "V1:1920x1080",
+  "steps": [
+    {"advance": 0.3},
+    {"select": "1"},
+    {"tab": "basics"},
+    {"shot": "styled-notes"},
+    {"key": "o"},
+    {"menu_bar": "Edit", "path": ["Format", "Font"]},
+    {"shot": "format-font-notes"},
+    {"menu_bar": "Edit", "path": ["Format", "Text"]},
+    {"shot": "format-text-notes"},
+    {"select": "2"},
+    {"tab": "text"},
+    {"shot": "styled-text-cue"},
+    {"tab": "geometry"},
+    {"shot": "styled-text-geometry"},
+    {"select": "3"},
+    {"tab": "text"},
+    {"type": "inspector-text-view", "text": "House open"},
+    {"menu_bar": "Edit", "path": ["Format", "Font"]},
+    {"shot": "format-font-text-cue"},
+    {"menu_bar": "Edit", "path": ["Format", "Text"]},
+    {"shot": "format-text-text-cue"}
+  ]
+}

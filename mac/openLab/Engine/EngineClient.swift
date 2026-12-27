@@ -620,7 +620,8 @@ extension ClientMessage {
                 .setStageMonitor, .setRouteGuides, .setRegionGrids, .setGridShade, .setGridBlends, .sequenceSpan,
                 .snapshot, .copyMedia,
                 .collaboration, .setSharing, .setGuestRights, .forgetGuest, .listHosts, .forgetHost,
-                .findShows, .setAskFirst, .answerGuest, .cancelJoin, .setSelection:
+                .findShows, .setAskFirst, .answerGuest, .cancelJoin, .setRemoteRights,
+                .setSelection:
                 return true
             #if DEBUG
                 // A stepped engine waits for its background work (up to 30 s) before it answers these.
