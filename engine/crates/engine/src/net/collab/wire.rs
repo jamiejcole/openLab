@@ -62,7 +62,8 @@ pub enum Refusal {
     WrongCode,
     /// Too many wrong codes: wait half a minute.
     Locked,
-    /// Joining again too soon, or sharing is just being switched off.
+    /// Joining again too soon, too many codes waiting to be tested, or sharing is just being
+    /// switched off.
     Wait,
     /// Known here, and not allowed to watch.
     NoAccess,

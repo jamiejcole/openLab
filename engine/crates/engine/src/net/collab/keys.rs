@@ -4,9 +4,10 @@
 //! code, and the proofs made from it.
 //!
 //! Nothing here is new cryptography. Keys are Ed25519 (RFC 8032) in PKCS#8. A code is stretched
-//! with PBKDF2-HMAC-SHA-256 (RFC 8018); a proof is HMAC-SHA-256 under that key over the TLS
-//! session's `tls-exporter` channel binding (RFC 9266) and both public keys. That is what SCRAM
-//! (RFC 7677) does with a password and a channel binding.
+//! with PBKDF2-HMAC-SHA-256 (RFC 8018), salted with a value exported from the TLS session (RFC 8446,
+//! 7.5); a proof is HMAC-SHA-256 under that key over the session's `tls-exporter` channel binding
+//! (RFC 9266) and both public keys. That is what SCRAM (RFC 7677) does with a password, a salt and
+//! a channel binding.
 
 use std::fmt;
 use std::io;
@@ -178,16 +179,13 @@ fn keep_private(path: &Path) -> Result<(), PersistError> {
 }
 
 /// PBKDF2 rounds. The joining side proves first, so an impostor posing as the show computer gets
-/// one proof to test guesses against on its own machines, for as long as the code lives. A code has
-/// eight digits, so the rounds stop only who comes unprepared: one graphics card tries about a tenth
-/// of the codes in those 10 minutes. With the keys of all codes made beforehand (the salt is the same
-/// everywhere) the code is found at once. What guards then is that the show computer asks its operator
-/// first, or lets a new computer watch only. One derivation is a few tenths of a second on an old Mac,
-/// so never on a shared thread.
+/// one proof to test guesses against on its own machines, for as long as the code lives. The salt is
+/// the session's own, so nothing made beforehand helps: it is one derivation for each guess, up to
+/// 10^8 for the eight digits. One graphics card does about a tenth of that in the code's 10 minutes,
+/// so several still find it. What guards then is that the show computer asks its operator first, or
+/// lets a new computer watch only. One derivation is a few tenths of a second on an old Mac, so never
+/// on a shared thread.
 const ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(599_999); // 600 000
-/// Separates these keys from any other use of PBKDF2. Both sides know it before they meet, so it
-/// cannot be random, and keys made beforehand are of use (see [`ROUNDS`]).
-const SALT: &[u8] = b"openLab collaboration join code 1";
 
 /// A new code, each as likely as any other, from the operating system's generator.
 pub(super) fn new_code() -> Result<CollabCode, IdentityError> {
@@ -202,13 +200,14 @@ pub(super) fn new_code() -> Result<CollabCode, IdentityError> {
     Err(IdentityError::Entropy)
 }
 
-/// The key both sides prove they hold. Slow on purpose (see [`ROUNDS`]).
-pub(super) fn stretch(code: &CollabCode) -> CodeKey {
+/// The key both sides prove they hold in this session, and in no other. Slow on purpose (see
+/// [`ROUNDS`]).
+pub(super) fn stretch(code: &CollabCode, session: &Session) -> CodeKey {
     let mut key = [0u8; 32];
     ring::pbkdf2::derive(
         ring::pbkdf2::PBKDF2_HMAC_SHA256,
         ROUNDS,
-        SALT,
+        &session.salt,
         code.as_str().as_bytes(),
         &mut key,
     );
@@ -216,7 +215,6 @@ pub(super) fn stretch(code: &CollabCode) -> CodeKey {
 }
 
 /// A stretched code.
-#[derive(Clone)]
 pub(super) struct CodeKey(hmac::Key);
 
 /// Whose proof: each side's differs, so one cannot be sent back as the other.
@@ -231,6 +229,9 @@ pub(super) enum Side {
 /// keys are named beside the exporter because TLS 1.3's does not cover the joining side's.
 #[derive(Clone, Copy)]
 pub(super) struct Session {
+    /// What the code is stretched with: fresh for each session, known to both ends, and neither
+    /// end's to choose.
+    pub salt: [u8; 32],
     pub exporter: [u8; 32],
     pub joining: PeerKey,
     pub host: PeerKey,
@@ -287,11 +288,13 @@ mod tests {
             Identity::generate().unwrap().public(),
         );
         let session = Session {
+            salt: [6; 32],
             exporter: [7; 32],
             joining: a,
             host: b,
         };
-        let key = stretch(&new_code().unwrap());
+        let code = new_code().unwrap();
+        let key = stretch(&code, &session);
         let proof = key.prove(Side::Joining, &session);
         assert!(key.check(Side::Joining, &session, &proof));
         assert!(!key.check(Side::Host, &session, &proof), "reflected");
@@ -308,8 +311,14 @@ mod tests {
         ] {
             assert!(!key.check(Side::Joining, &other, &proof));
         }
-        let wrong = stretch(&new_code().unwrap());
-        assert!(!wrong.check(Side::Joining, &session, &proof));
+        let salt = [8; 32];
+        for wrong in [
+            stretch(&new_code().unwrap(), &session),
+            // The right code's key, made before the session.
+            stretch(&code, &Session { salt, ..session }),
+        ] {
+            assert!(!wrong.check(Side::Joining, &session, &proof));
+        }
         assert_eq!(format!("{proof:?}"), "Proof(..)");
     }
 

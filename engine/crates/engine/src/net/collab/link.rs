@@ -44,6 +44,8 @@ const PRE_AUTH_BYTES: usize = 16 * 1024;
 const SEND_BUFFER: usize = 64 * 1024;
 /// RFC 9266, `tls-exporter`.
 const CHANNEL_BINDING: &[u8] = b"EXPORTER-Channel-Binding";
+/// The salt a join code is stretched with. RFC 5705 leaves labels that begin so to private use.
+const CODE_SALT: &[u8] = b"EXPERIMENTAL openLab join code salt";
 
 /// Accepts an Ed25519 bare key: the pinned one, or any. "Any" says nothing about who it is; the
 /// caller must then have the code proved, or look the key up.
@@ -311,20 +313,16 @@ impl Link {
 
     /// What proofs of this TLS session are tied to.
     pub(super) fn session(&self, joining: PeerKey, host: PeerKey) -> Result<Session, LinkError> {
-        let exporter = match &self.stream {
-            TlsStream::Client(s) => {
-                s.get_ref()
-                    .1
-                    .export_keying_material([0; 32], CHANNEL_BINDING, None)
+        let export = |label| {
+            match &self.stream {
+                TlsStream::Client(s) => s.get_ref().1.export_keying_material([0; 32], label, None),
+                TlsStream::Server(s) => s.get_ref().1.export_keying_material([0; 32], label, None),
             }
-            TlsStream::Server(s) => {
-                s.get_ref()
-                    .1
-                    .export_keying_material([0; 32], CHANNEL_BINDING, None)
-            }
+            .map_err(|_| LinkError::Tls)
         };
         Ok(Session {
-            exporter: exporter.map_err(|_| LinkError::Tls)?,
+            salt: export(CODE_SALT)?,
+            exporter: export(CHANNEL_BINDING)?,
             joining,
             host,
         })
@@ -413,7 +411,8 @@ pub enum JoinError {
 }
 
 /// Joins the show computer at `address` (a name or an IP address). `me.proof` is ignored.
-/// `limit` bounds everything after a code's stretching, which takes a moment of its own.
+/// `limit` bounds what comes before a code's stretching and again what comes after; the stretching
+/// takes a moment of its own.
 pub async fn connect(
     address: &str,
     port: u16,
@@ -422,29 +421,33 @@ pub async fn connect(
     me: &Hello,
     limit: Duration,
 ) -> Result<Joined, JoinError> {
-    let code = match credential {
-        Credential::Known(_) => None,
-        Credential::Code(code) => {
-            let code = code.clone();
-            let stretched = tokio::task::spawn_blocking(move || stretch(&code)).await;
-            Some(stretched.map_err(|_| LinkError::Tls)?)
-        }
-    };
     let pinned = match credential {
         Credential::Known(key) => Some(key.clone()),
         Credential::Code(_) => None,
     };
     let tls = joining_tls(identity, pinned).map_err(|_| LinkError::Tls)?;
-    let joining = async {
+    let opening = async {
         let tcp = TcpStream::connect((address, port))
             .await
             .map_err(JoinError::Unreachable)?;
         // What the system holds, a stop cannot overtake.
         let _ = socket2::SockRef::from(&tcp).set_send_buffer_size(SEND_BUFFER);
-        let link = Link::open(&tls, tcp).await.map_err(tls_failure)?;
-        introduce(link, identity.public(), code.as_ref(), me).await
+        Link::open(&tls, tcp).await.map_err(tls_failure)
     };
-    timeout(limit, joining)
+    let link = timeout(limit, opening)
+        .await
+        .unwrap_or(Err(JoinError::TimedOut))?;
+    let key = link.peer()?;
+    let session = link.session(identity.public(), key)?;
+    let code = match credential {
+        Credential::Known(_) => None,
+        Credential::Code(code) => {
+            let code = code.clone();
+            let stretched = tokio::task::spawn_blocking(move || stretch(&code, &session)).await;
+            Some(stretched.map_err(|_| LinkError::Tls)?)
+        }
+    };
+    timeout(limit, introduce(link, key, session, code.as_ref(), me))
         .await
         .unwrap_or(Err(JoinError::TimedOut))
 }
@@ -462,12 +465,11 @@ fn tls_failure(error: LinkError) -> JoinError {
 
 async fn introduce(
     mut link: Link,
-    own: PeerKey,
+    key: PeerKey,
+    session: Session,
     code: Option<&CodeKey>,
     me: &Hello,
 ) -> Result<Joined, JoinError> {
-    let key = link.peer()?;
-    let session = link.session(own, key)?;
     let hello = Hello {
         proof: code.map(|code| code.prove(Side::Joining, &session)),
         ..me.clone()

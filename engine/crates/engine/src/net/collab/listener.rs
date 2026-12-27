@@ -28,7 +28,8 @@ use tokio_rustls::TlsAcceptor;
 use super::addresses;
 use super::door::{Door, Entry, HandshakeRates, NetGuesses};
 use super::find::{Finder, Sharing};
-use super::keys::{CodeKey, Identity, KeyFile, PeerKey, Proof, Session, Side, new_code, stretch};
+use super::guesses::{Answer, Guess, Guesses};
+use super::keys::{Identity, KeyFile, PeerKey, Proof, Side, new_code};
 use super::link::{Link, LinkError, host_tls};
 use super::share::{self, Farewell, Shows, Who};
 use super::wire::{Bye, FromGuest, FromHost, Hello, Refusal};
@@ -212,6 +213,7 @@ impl Listener {
                 config,
                 state: Mutex::default(),
                 desk: Mutex::default(),
+                guesses: Arc::default(),
                 links: Mutex::default(),
                 next_link: AtomicU64::new(0),
                 announced: Mutex::default(),
@@ -309,43 +311,61 @@ struct Desk {
 }
 
 struct OpenCode {
-    key: CodeKey,
+    code: Arc<CollabCode>,
     until: Duration,
 }
 
 impl Desk {
-    /// Uses the code up if `proof` is right. One step under one lock, so of two computers with
-    /// the same code only one gets in, and guesses sent side by side are all counted.
-    fn redeem(
+    /// Takes a guess at the code: `ask` has it tested, which costs a stretch, so the limits come
+    /// first and the guess is counted as a wrong one until it proves right. One step under one
+    /// lock, so guesses sent side by side are all counted. The code it is tested against goes to
+    /// [`Desk::redeem`].
+    fn admit(
         &mut self,
         from: IpAddr,
         now: Duration,
-        session: &Session,
-        proof: &Proof,
-    ) -> Result<CodeKey, Refusal> {
-        // Refused unread, so a guess during a lockout learns nothing, right or wrong. The limits
+        ask: impl FnOnce(Arc<CollabCode>) -> Option<Answer>,
+    ) -> Result<(Arc<CollabCode>, Answer), Refusal> {
+        // Refused untested, so a guess during a lockout learns nothing, right or wrong. The limits
         // for a network and for everybody hold for whoever has guessed: others' guesses must not
         // keep the operator's own computer out. A guesser with ever new addresses gains one
         // guess for each, and no more than the door lets in: some 18 000 while a code lives, of
-        // its 10^8, so one code in about 5 500 is found by such a flood.
+        // its 10^8, so one code in about 5 500 at most is found by such a flood.
         let guessed = self.lockouts.has_failed(from, now);
         if self.lockouts.own_locked(from, now)
             || guessed && (self.nets.locked(from, now) || self.lockouts.global_locked(now))
         {
             return Err(Refusal::Locked);
         }
-        let right = self
-            .code
-            .take_if(|open| now >= open.until || open.key.check(Side::Joining, session, proof))
-            .filter(|open| now < open.until);
-        match right {
-            Some(open) => Ok(open.key),
-            None => {
-                self.lockouts.record_failure(from, now);
-                self.nets.wrong(from, now);
-                Err(Refusal::WrongCode)
-            }
+        let open = self.code.as_ref().filter(|open| now < open.until);
+        let asked = open.map(|open| (open.code.clone(), ask(open.code.clone())));
+        if let Some((_, None)) = asked {
+            // Not tested, so not counted.
+            return Err(Refusal::Wait);
         }
+        self.lockouts.record_failure(from, now);
+        self.nets.wrong(from, now);
+        match asked {
+            Some((code, Some(answer))) => Ok((code, answer)),
+            _ => Err(Refusal::WrongCode),
+        }
+    }
+
+    /// Uses up the code a right guess was tested against, unless it was used, changed or expired
+    /// meanwhile. One step under one lock, so of two computers with the same code only one gets in.
+    fn redeem(
+        &mut self,
+        from: IpAddr,
+        now: Duration,
+        tested: &Arc<CollabCode>,
+    ) -> Result<(), Refusal> {
+        self.code
+            .take_if(|open| Arc::ptr_eq(&open.code, tested))
+            .filter(|open| now < open.until)
+            .ok_or(Refusal::WrongCode)?;
+        self.lockouts.forgive(from);
+        self.nets.forgive(from);
+        Ok(())
     }
 }
 
@@ -377,6 +397,7 @@ struct Shared {
     announced: Mutex<Announced>,
     state: Mutex<HostState>,
     desk: Mutex<Desk>,
+    guesses: Arc<Guesses>,
     /// Connections that have not said who they are.
     door: Mutex<Door>,
     links: Mutex<Links>,
@@ -445,10 +466,10 @@ impl Shared {
 
     /// Opens a code and shows it, or takes both away. Under one lock, so the code on the screen
     /// is always the one that lets a computer in, whichever thread changes it last.
-    fn set_code(&self, open: Option<(OpenCode, CollabCode)>) {
+    fn set_code(&self, open: Option<OpenCode>) {
         let changed = {
             let mut desk = lock(&self.desk);
-            let (open, shown) = open.unzip();
+            let shown = open.as_ref().map(|open| (*open.code).clone());
             desk.code = open;
             let mut state = lock(&self.state);
             std::mem::replace(&mut state.code, shown) != state.code
@@ -610,6 +631,7 @@ fn close(shared: &Shared) {
         links.open = false;
         links.by_key.clear();
     }
+    shared.guesses.close();
     lock(&shared.desk).code = None;
     shared.show(|s| {
         s.listening = None;
@@ -623,7 +645,7 @@ fn run_thread(shared: &Arc<Shared>, mut wanted: watch::Receiver<Wanted>) {
     let ending = Ending(shared);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .thread_name("openlab-collab-aux")
-        // Reading the key, stretching a code, keeping a new computer.
+        // Reading the key, keeping a new computer.
         .max_blocking_threads(4)
         .enable_io()
         .enable_time()
@@ -670,6 +692,7 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
         }
     };
     shared.problem(note);
+    shared.guesses.open();
     lock(&shared.links).open = true;
     let listening = listener.local_addr().map_or(port, |a| a.port());
     shared.show(|s| s.listening = Some(listening));
@@ -731,6 +754,9 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
     }
     drop(listener);
     shared.announce(|a| a.open = None);
+    // Whoever waits for its code to be tested is answered now, and nobody new is let in.
+    shared.guesses.close();
+    shared.set_code(None);
     {
         let mut links = lock(&shared.links);
         links.open = false;
@@ -818,14 +844,14 @@ fn no_ipv6(error: &io::Error) -> bool {
 /// Never returns.
 async fn keep_code(shared: &Shared) {
     loop {
-        let made = spawn_blocking(|| new_code().map(|code| (stretch(&code), code)));
-        let Ok(Ok((key, code))) = made.await else {
+        let Ok(code) = new_code() else {
             shared.problem(Some("no code could be made for a new computer".into()));
             sleep(shared.config.retry).await;
             continue;
         };
         let until = shared.now().saturating_add(CODE_LIFE);
-        shared.set_code(Some((OpenCode { key, until }, code)));
+        let code = Arc::new(code);
+        shared.set_code(Some(OpenCode { code, until }));
         while shared.now() < until && lock(&shared.desk).code.is_some() {
             // Looked at every second, as this clock may stand still while the machine sleeps.
             let left = until
@@ -948,7 +974,9 @@ async fn admit(
                 Refusal::CodeNeeded => "is not known here and gave no code".into(),
                 Refusal::WrongCode => "gave a wrong code".into(),
                 Refusal::Locked => "gave too many wrong codes and must wait".into(),
-                Refusal::Wait => "joined again too soon".into(),
+                Refusal::Wait => {
+                    "must wait: it joined a moment ago, or other codes are being tested".into()
+                }
                 Refusal::NoAccess => "may not watch the show".into(),
                 Refusal::Full => "found every place taken".into(),
                 Refusal::NotKept => "could not be added to the list of computers".into(),
@@ -995,9 +1023,21 @@ async fn judge(
         // that this one knows the code.
         Some(proof) => {
             let session = link.session(peer, own).map_err(|_| Refusal::WrongCode)?;
-            let redeemed =
-                lock(&shared.desk).redeem(from.ip().to_canonical(), shared.now(), &session, proof);
-            let code = redeemed?;
+            let ip = from.ip().to_canonical();
+            let known = people.admission(&key) != Admission::Unknown;
+            let (tested, answer) = lock(&shared.desk).admit(ip, shared.now(), |code| {
+                shared.guesses.ask(Guess {
+                    from: ip,
+                    known,
+                    code,
+                    session,
+                    proof: *proof,
+                })
+            })?;
+            // Closed without an answer: sharing is being switched off.
+            let right = answer.await.map_err(|_| Refusal::Wait)?;
+            let right = right.ok_or(Refusal::WrongCode)?;
+            lock(&shared.desk).redeem(ip, shared.now(), &tested)?;
             shared.withdraw_code();
             let (people, key, name) = (people.clone(), key.clone(), hello.name.clone());
             let kept = spawn_blocking(move || people.remember(&key, &name)).await;
@@ -1008,7 +1048,7 @@ async fn judge(
                 );
                 return Err(Refusal::NotKept);
             }
-            Some(code.prove(Side::Host, &session))
+            Some(right.prove(Side::Host, &session))
         }
     };
     allowed()?;
@@ -1034,6 +1074,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::super::door::UNPACED;
+    use super::super::keys::stretch;
     use super::super::link::{Credential, Ended, JoinError, Joined, connect};
     use super::super::testing::{LONG, guard};
     use super::super::wire::MAX_FRAME_BYTES;
@@ -1357,75 +1398,228 @@ mod tests {
         host.join(&ben, Credential::Code(right)).await.unwrap();
     }
 
-    fn a_session() -> Session {
-        Session {
-            exporter: [3; 32],
-            joining: someone().public(),
-            host: someone().public(),
+    /// The code's stretch is made in the session: a proof heard in one says nothing in another,
+    /// and what was made from the code in one opens nothing in the other.
+    #[tokio::test]
+    async fn the_same_code_is_another_secret_in_each_connection() {
+        let trap = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = trap.local_addr().unwrap().port();
+        let (booth, anna) = (someone(), someone());
+        let code = new_code().unwrap();
+        let hear = async || {
+            let (tcp, _) = trap.accept().await.unwrap();
+            let mut link = Link::accept(&host_tls(&booth).unwrap(), tcp).await.unwrap();
+            let session = link.session(link.peer().unwrap(), booth.public()).unwrap();
+            let Ok(FromGuest::Hello(hello)) = FromGuest::decode(&link.body().await.unwrap()) else {
+                panic!("not a hello");
+            };
+            (session, hello.proof.unwrap())
+        };
+        let mut heard = Vec::new();
+        for _ in 0..2 {
+            let with = Credential::Code(code.clone());
+            let (one, _) = tokio::join!(hear(), join(port, &anna, with));
+            heard.push(one);
         }
+        let [(first, one), (second, two)] = heard[..] else {
+            panic!("two were heard")
+        };
+        assert!(first.salt != second.salt && first.salt != first.exporter);
+        assert!(one != two);
+        let made = [&first, &second].map(|session| stretch(&code, session));
+        assert!(made[0].check(Side::Joining, &first, &one));
+        assert!(made[1].check(Side::Joining, &second, &two));
+        assert!(!made[1].check(Side::Joining, &second, &one));
+        assert!(
+            !made[0].check(Side::Joining, &second, &two),
+            "a key made before"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_right_code_joins_with_and_without_its_hyphen() {
+        let host = Host::on(|_| {}).await;
+        for hyphen in ["", "-"] {
+            let code = host.code().await;
+            let (front, back) = code.as_str().split_at(4);
+            let typed = CollabCode::parse(&format!("{front}{hyphen}{back}")).unwrap();
+            host.join(&someone(), Credential::Code(typed))
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The next step of a stretch that is held (`Guesses::hold`).
+    async fn step(gate: &crossbeam_channel::Sender<()>) {
+        let gate = gate.clone();
+        let sent = spawn_blocking(move || gate.send(()));
+        guard("the stretch", sent).await.unwrap().unwrap();
+    }
+
+    /// While a stranger's code is being tested, others that guess are told to wait, or that they
+    /// are locked out, and cost nothing; a computer that is known joins as if nobody were there.
+    #[tokio::test]
+    async fn guesses_cost_few_stretches_and_a_known_computer_does_not_wait_for_them() {
+        let host = Host::on(|_| {}).await;
+        let guesses = host.listener.shared.guesses.clone();
+        let anna = someone();
+        let known = Credential::Known(host.first_join(&anna).await.host.key);
+        let guess = || async {
+            let with = Credential::Code(new_code().unwrap());
+            refusal(host.join(&someone(), with).await)
+        };
+        assert_eq!(guesses.stretches(), 1);
+
+        let gate = guesses.hold();
+        let crowd = async {
+            // One is tested and one waits, whichever they are; the others are turned away.
+            let all: [_; 5] = std::array::from_fn(|_| guess());
+            let [a, b, c, d, e] = all;
+            <[Refusal; 5]>::from(tokio::join!(a, b, c, d, e))
+        };
+        let meanwhile = async {
+            step(&gate).await;
+            host.join(&anna, known.clone()).await.unwrap();
+            assert_eq!(guesses.stretches(), 1 + 1);
+            drop(gate);
+        };
+        let (told, ()) = tokio::join!(crowd, meanwhile);
+        let wrong = told.iter().filter(|r| **r == Refusal::WrongCode).count();
+        let waits = told.iter().filter(|r| **r == Refusal::Wait).count();
+        assert_eq!(wrong + waits, told.len(), "{told:?}");
+        assert_eq!(guesses.stretches(), 1 + wrong);
+
+        // An address has five in all, however long it goes on.
+        for _ in 0..12 {
+            guess().await;
+        }
+        assert_eq!(guess().await, Refusal::Locked);
+        assert_eq!(guesses.stretches(), 1 + 5);
+        host.join(&anna, known).await.unwrap();
+    }
+
+    /// The code is right when its test begins and is taken back, or runs out, before it ends.
+    #[tokio::test]
+    async fn a_code_changed_or_expired_while_it_is_tested_lets_nobody_in() {
+        let host = Host::on(|_| {}).await;
+        let change: [&dyn Fn(); 2] = [&|| host.listener.new_code(), &|| host.advance(CODE_LIFE)];
+        for change in change {
+            let gate = host.listener.shared.guesses.hold();
+            let code = host.code().await;
+            let ben = someone();
+            let (late, ()) = tokio::join!(host.join(&ben, Credential::Code(code.clone())), async {
+                step(&gate).await;
+                change();
+                drop(gate);
+            });
+            assert_eq!(refusal(late), Refusal::WrongCode);
+            assert!(lock(&host.book.known).is_empty());
+            host.until("the next code", |s| {
+                s.code.as_ref().is_some_and(|c| *c != code)
+            })
+            .await;
+        }
+        host.first_join(&someone()).await;
+    }
+
+    /// Sharing is switched off while a code is tested: nobody is let in, and nothing waits for
+    /// the test to end.
+    #[tokio::test]
+    async fn switching_off_does_not_wait_for_a_code_being_tested() {
+        let host = Host::on(|_| {}).await;
+        let gate = host.listener.shared.guesses.hold();
+        let code = host.code().await;
+        let ben = someone();
+        let (late, ()) = tokio::join!(host.join(&ben, Credential::Code(code)), async {
+            step(&gate).await;
+            host.listener.set(None);
+            host.until("off", |s| *s == HostState::default()).await;
+        });
+        assert!(late.is_err());
+        host.listener.stop();
+        drop(gate);
+        assert!(lock(&host.book.known).is_empty());
+    }
+
+    fn a_desk() -> Desk {
+        Desk {
+            code: Some(an_open_code()),
+            ..Desk::default()
+        }
+    }
+
+    fn an_open_code() -> OpenCode {
+        OpenCode {
+            code: Arc::new(new_code().unwrap()),
+            until: CODE_LIFE,
+        }
+    }
+
+    /// Stands for the thread that tests a guess, which answers later.
+    fn tested(_: Arc<CollabCode>) -> Option<Answer> {
+        Some(tokio::sync::oneshot::channel().1)
+    }
+
+    fn admit(desk: &mut Desk, from: IpAddr, now: Duration) -> Result<Arc<CollabCode>, Refusal> {
+        desk.admit(from, now, tested).map(|(code, _)| code)
     }
 
     /// Guesses from many addresses run into the limit for all of them together, which keeps out
     /// nobody who has not guessed: the operator's own new computer gets in with the right code
-    /// whoever guesses. A code read by two computers at once lets in one.
+    /// whoever guesses. Past a limit nothing is tested. A code proved by two computers at once
+    /// lets in one.
     #[test]
     fn guesses_are_limited_in_all_and_a_code_is_taken_once() {
-        let code = stretch(&new_code().unwrap());
-        let session = a_session();
-        let right = code.prove(Side::Joining, &session);
-        let until = CODE_LIFE;
-        let mut desk = Desk {
-            code: Some(OpenCode { key: code, until }),
-            ..Desk::default()
-        };
+        let mut desk = a_desk();
         let from = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + n));
         let now = Duration::from_secs(1);
+        let untested = |desk: &mut Desk, from| {
+            let refused = desk.admit(from, now, |_| panic!("a stretch was asked for"));
+            assert_eq!(refused.err(), Some(Refusal::Locked), "it has guessed");
+        };
         for n in 0..crate::osc::GLOBAL_MAX_FAILURES {
-            let guess = desk.redeem(from(n), now, &session, &Proof([0; 32]));
-            assert_eq!(guess.err(), Some(Refusal::WrongCode));
+            // No room: it may try again, and has not guessed.
+            let full = desk.admit(from(n), now, |_| None);
+            assert_eq!(full.err(), Some(Refusal::Wait));
+            assert!(admit(&mut desk, from(n), now).is_ok());
         }
-        let blocked = desk.redeem(from(1), now, &session, &right);
-        assert_eq!(blocked.err(), Some(Refusal::Locked), "it has guessed");
+        untested(&mut desk, from(1));
         // Those of one IPv6 network, too, for everybody else in it.
         let near = |n: u128| IpAddr::V6(Ipv6Addr::from((0xfe80 << 112) + n));
         for n in 0..super::super::door::MAX_GUESSES_PER_NET {
-            let _ = desk.redeem(near(n.into()), now, &session, &Proof([0; 32]));
+            let _ = admit(&mut desk, near(n.into()), now);
         }
-        let blocked = desk.redeem(near(1), now, &session, &right);
-        assert_eq!(blocked.err(), Some(Refusal::Locked), "it has guessed");
-        let code = desk.code.take();
-        for fresh in [from(1000), near(1000)] {
-            desk.code = Some(OpenCode {
-                key: code.as_ref().unwrap().key.clone(),
-                until,
-            });
-            assert!(desk.redeem(fresh, now, &session, &right).is_ok());
+        untested(&mut desk, near(1));
+        for (fresh, other) in [(from(1000), from(1001)), (near(1000), from(1002))] {
+            desk.code = Some(an_open_code());
+            let first = admit(&mut desk, fresh, now).unwrap();
+            let second = admit(&mut desk, other, now).unwrap();
+            assert!(desk.redeem(fresh, now, &first).is_ok());
+            let late = desk.redeem(other, now, &second);
+            assert_eq!(late.err(), Some(Refusal::WrongCode));
+            // Nor with the code that comes next.
+            desk.code = Some(an_open_code());
+            assert!(desk.redeem(other, now, &second).is_err());
+            assert!(desk.code.is_some(), "that one is still good");
         }
-        let fresh = from(1000);
-        let second = desk.redeem(fresh, now, &session, &right);
-        assert_eq!(second.err(), Some(Refusal::WrongCode));
     }
 
     /// A neighbour on the same IPv6 network, which is every computer of a LAN, locks out itself.
+    /// A right code is not held against an address.
     #[test]
     fn a_neighbour_s_wrong_codes_lock_nobody_else_out() {
-        let code = stretch(&new_code().unwrap());
-        let session = a_session();
-        let right = code.prove(Side::Joining, &session);
-        let mut desk = Desk {
-            code: Some(OpenCode {
-                key: code,
-                until: CODE_LIFE,
-            }),
-            ..Desk::default()
-        };
+        let mut desk = a_desk();
         let (neighbour, anna) = ("fe80::1".parse().unwrap(), "fe80::2".parse().unwrap());
-        for _ in 0..6 {
-            let _ = desk.redeem(neighbour, Duration::ZERO, &session, &Proof([0; 32]));
+        for _ in 0..5 {
+            assert!(admit(&mut desk, neighbour, Duration::ZERO).is_ok());
         }
-        let locked = desk.redeem(neighbour, Duration::ZERO, &session, &right);
+        let locked = admit(&mut desk, neighbour, Duration::ZERO);
         assert_eq!(locked.err(), Some(Refusal::Locked));
-        assert!(desk.redeem(anna, Duration::ZERO, &session, &right).is_ok());
+        for _ in 0..30 {
+            desk.code = Some(an_open_code());
+            let code = admit(&mut desk, anna, Duration::ZERO).unwrap();
+            assert!(desk.redeem(anna, Duration::ZERO, &code).is_ok());
+        }
     }
 
     /// Somebody in the middle with a key of their own: what they hear opens nothing at the real

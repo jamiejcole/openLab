@@ -17,6 +17,7 @@ mod broadcasts;
 mod copy;
 mod door;
 mod find;
+mod guesses;
 mod keys;
 mod link;
 mod listener;
