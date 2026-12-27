@@ -45,6 +45,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - Host pings every 10 s, and as a guest is seated, with its monotonic clock; a link leaving 30 s of them unanswered ends. A `pong` counts once and only for a ping sent; anything else out of turn ends the link.
 - Refusals are logged at most every 10 s with a count. A port in use or an unreadable key is logged once, shown in `HostState::problem` and tried again every 5 s.
 - One socket for IPv6 and IPv4 (IPv4 alone where IPv6 is off). Addresses count whole; a /64, which a whole LAN shares, has the wider limits above.
+- What to type on another computer (`addresses.rs`, `HostState::addresses`): one address of each network this computer is on, IPv4 where there is any, the one it calls from first, a self-given one (169.254) last, a tunnel's only when there is nothing else, at most 4. Read off the listener's thread every 2 s while it listens, so it follows a change of network; a look that fails keeps the last. An engine on `--loopback` tells its loopback address.
 
 ## Finding shows on the network (`find/`)
 Announces the shared shows and lists others' by multicast DNS (`_openlab-show._tcp`, UDP 5353, IPv4). It saves typing an address and nothing else: the code, the key and the encryption stay the link's.

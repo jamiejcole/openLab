@@ -7,9 +7,9 @@
 
 use futures_util::StreamExt as _;
 use openlab_core::protocol::{
-    ClientMessage, CueProblems, DocId, ErrorCode, GuestEntry, LogLevel, OkBody, Outcome,
-    RemoteLink, RemoteShowState, Request, RequestId, ResultData, RuntimeChange, ServerMessage,
-    Snapshot, TransportAction, WireCueState, WireProblem, WorkspaceInfo,
+    ClientMessage, CollaborationState, CueProblems, DocId, ErrorCode, GuestEntry, LogLevel, OkBody,
+    Outcome, RemoteLink, RemoteShowState, Request, RequestId, ResultData, RuntimeChange,
+    ServerMessage, Snapshot, TransportAction, WireCueState, WireProblem, WorkspaceInfo,
 };
 use openlab_core::{
     CollabCode, CollabRights, Command, ContinueMode, CueKind, CueProperty, FoundShow, GroupMode,
@@ -107,6 +107,18 @@ impl Computer {
             self.app.next().await;
         };
         (port, code)
+    }
+
+    /// What its Collaboration page shows.
+    async fn sharing(&mut self) -> CollaborationState {
+        let asked = |id| request(id, Request::Collaboration);
+        match self.window.call(asked).await {
+            Outcome::Ok(OkBody {
+                data: Some(ResultData::Collaboration(state)),
+                ..
+            }) => *state,
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The computers that may join, once one has.
@@ -699,7 +711,7 @@ async fn without_the_option_nothing_is_shared_or_joined() {
     for (n, asked) in [
         join,
         Request::ListHosts,
-        Request::FindShows,
+        Request::FindShows { again: false },
         Request::Collaboration,
     ]
     .into_iter()
@@ -710,6 +722,49 @@ async fn without_the_option_nothing_is_shared_or_joined() {
         assert_eq!(refused(answer), ErrorCode::Unsupported);
     }
     end(engine);
+}
+
+/// Sharing on -> the show computer says what to type on another one -> typed as it stands, with
+/// the code, the show opens there, and the other computer names whom it joined by the key it can
+/// be forgotten by. Sharing off: nothing is left to type.
+#[tokio::test]
+async fn the_address_the_show_computer_shows_is_the_one_that_joins() {
+    let mut booth = Computer::start("Booth").await;
+    let mut laptop = Computer::start("Laptop").await;
+    let (port, code) = booth.share().await;
+    let address = loop {
+        if let [address] = booth.sharing().await.addresses.as_slice() {
+            break address.clone();
+        }
+    };
+    assert_eq!(address, format!("127.0.0.1:{port}"));
+    let join = Request::JoinShow {
+        address,
+        code: Some(code),
+        workspace: None,
+        found: None,
+    };
+    let doc = opened(laptop.ask(join).await);
+    let (mut window, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+    let there = loop {
+        if let ServerMessage::RemoteShow { state } = window.next().await {
+            break state;
+        }
+    };
+    match laptop.ask(Request::ListHosts).await {
+        Outcome::Ok(OkBody {
+            data: Some(ResultData::Hosts { hosts }),
+            ..
+        }) => assert_eq!(hosts[0].key, there.key),
+        other => panic!("{other:?}"),
+    }
+    ok_call(&mut booth.window, |id| {
+        request(id, Request::SetSharing { on: false })
+    })
+    .await;
+    assert_eq!(booth.sharing().await.addresses, [""; 0]);
+    end(booth.engine);
+    end(laptop.engine);
 }
 
 /// Two computers that hear each other's announcements, on this computer alone, and nobody else's.
@@ -729,7 +784,7 @@ async fn found(laptop: &mut Computer, done: impl Fn(&[FoundShow]) -> bool) -> Ve
     // of how long the other one had to be heard.
     let asking = async {
         loop {
-            match laptop.ask(Request::FindShows).await {
+            match laptop.ask(Request::FindShows { again: false }).await {
                 Outcome::Ok(ok) => match ok.data {
                     Some(ResultData::FoundShows { shows, .. }) if done(&shows) => return shows,
                     Some(ResultData::FoundShows { .. }) => {}

@@ -25,6 +25,7 @@ use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 use tokio_rustls::TlsAcceptor;
 
+use super::addresses;
 use super::door::{Door, Entry, HandshakeRates, NetGuesses};
 use super::find::{Finder, Sharing};
 use super::keys::{CodeKey, Identity, KeyFile, PeerKey, Proof, Session, Side, new_code, stretch};
@@ -58,6 +59,8 @@ pub const STOP_WAIT: Duration = Duration::from_secs(2);
 const FAREWELL_WAIT: Duration = Duration::from_millis(500);
 /// How often something that failed (a port in use, an unreadable key) is tried again.
 const RETRY: Duration = Duration::from_secs(5);
+/// How soon a change of network shows in what is to be typed.
+const ADDRESSES_EVERY: Duration = Duration::from_secs(2);
 
 /// What the list of computers says of one that asks to join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +104,8 @@ pub struct ListenerConfig {
     pub changed: Arc<dyn Fn() + Send + Sync>,
     /// The interface to listen on: all of them, IPv4 and IPv6.
     pub bind: IpAddr,
+    /// This computer's addresses that others can type. Called on a thread that may block.
+    pub addresses: Arc<dyn Fn() -> io::Result<Vec<IpAddr>> + Send + Sync>,
     /// Monotonic; codes and lockouts are timed by it.
     pub clock: Arc<dyn Fn() -> Duration + Send + Sync>,
     /// From accepting a connection to having read its hello and answered.
@@ -113,6 +118,8 @@ pub struct ListenerConfig {
     /// A computer may not join again sooner than this after it last did.
     pub rejoin_after: Duration,
     pub retry: Duration,
+    /// How often `addresses` is asked while others can join.
+    pub addresses_every: Duration,
     /// How many handshakes others may make this computer begin.
     pub handshakes: HandshakeRates,
 }
@@ -135,6 +142,7 @@ impl ListenerConfig {
             inbox,
             changed,
             bind: IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+            addresses: Arc::new(addresses::of_this_computer),
             clock: Arc::new(move || start.elapsed()),
             hello_timeout: Duration::from_secs(10),
             ping_interval: Duration::from_secs(10),
@@ -142,6 +150,7 @@ impl ListenerConfig {
             write_timeout: Duration::from_secs(10),
             rejoin_after: Duration::from_secs(1),
             retry: RETRY,
+            addresses_every: ADDRESSES_EVERY,
             handshakes: HandshakeRates::default(),
         }
     }
@@ -160,6 +169,8 @@ pub struct Connected {
 pub struct HostState {
     /// The port others can join on; `None`: no socket is open.
     pub listening: Option<u16>,
+    /// What to type on another computer while it is open, the likeliest first.
+    pub addresses: Vec<String>,
     /// Why nobody can join, or what the user should know about this computer's key.
     pub problem: Option<String>,
     /// The code to show. A secret: for the local screen only.
@@ -602,6 +613,7 @@ fn close(shared: &Shared) {
     lock(&shared.desk).code = None;
     shared.show(|s| {
         s.listening = None;
+        s.addresses.clear();
         s.code = None;
         s.connected.clear();
     });
@@ -674,11 +686,13 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     {
         let codes = keep_code(shared);
-        tokio::pin!(codes);
+        let networks = follow_addresses(shared, listening);
+        tokio::pin!(codes, networks);
         loop {
             tokio::select! {
                 _ = wanted.changed() => break,
                 () = &mut codes => {}
+                () = &mut networks => {}
                 Some(ended) = tasks.join_next() => {
                     if ended.is_err_and(|e| e.is_panic()) {
                         shared.log(
@@ -823,6 +837,20 @@ async fn keep_code(shared: &Shared) {
             }
         }
         shared.set_code(None);
+    }
+}
+
+/// Keeps the addresses shown those this computer has now, as its networks change. One that the
+/// system does not tell leaves the last ones.
+async fn follow_addresses(shared: &Shared, port: u16) {
+    loop {
+        let read = shared.config.addresses.clone();
+        if let Ok(Ok(now)) = spawn_blocking(move || read()).await {
+            let now = now.into_iter().map(|ip| addresses::written(ip, port));
+            let now = now.collect();
+            shared.show(|s| s.addresses = now);
+        }
+        sleep(shared.config.addresses_every).await;
     }
 }
 
@@ -1082,6 +1110,7 @@ mod tests {
             config.hello_timeout = LONG;
             config.write_timeout = LONG;
             config.retry = Duration::from_millis(10);
+            config.addresses_every = Duration::from_millis(10);
             tune(&mut config);
             Self {
                 dir,
@@ -1738,6 +1767,44 @@ mod tests {
         let _again = Place::take(shared, who(first.clone())).unwrap();
         drop(places);
         assert_eq!(host.listener.state().connected.len(), 1);
+    }
+
+    /// What is to be typed follows the networks: a cable plugged in, one pulled out, a look that
+    /// failed; and it goes as sharing ends.
+    #[tokio::test]
+    async fn the_addresses_shown_follow_the_networks_and_go_with_the_sharing() {
+        type Networks = io::Result<Vec<IpAddr>>;
+        let now: Arc<Mutex<Networks>> = Arc::new(Mutex::new(Ok(Vec::new())));
+        let networks = now.clone();
+        let host = Host::on(|c| {
+            c.addresses = Arc::new(move || match &*lock(&networks) {
+                Ok(ips) => Ok(ips.clone()),
+                Err(e) => Err(e.kind().into()),
+            });
+        })
+        .await;
+        let port = host.port();
+        let plug = |ips: &[&str]| {
+            *lock(&now) = Ok(ips.iter().map(|ip| ip.parse().unwrap()).collect());
+            ips.iter()
+                .map(|ip| format!("{ip}:{port}"))
+                .collect::<Vec<_>>()
+        };
+        for ips in [
+            &["10.0.0.5"][..],
+            &["192.168.0.3", "10.0.0.5"],
+            &["192.168.0.3"],
+        ] {
+            let typed = plug(ips);
+            host.until("the networks", |s| s.addresses == typed).await;
+        }
+        *lock(&now) = Err(io::ErrorKind::Other.into());
+        for _ in 0..3 {
+            sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(host.listener.state().addresses.len(), 1, "the last stay");
+        host.listener.set(None);
+        host.until("it is off", |s| s.addresses.is_empty()).await;
     }
 
     #[tokio::test]

@@ -1032,8 +1032,7 @@ impl Engine {
         let expires_in = link.and_then(|l| l.code_expires_in());
         CollaborationState {
             sharing: doc.sharing,
-            // Not worked out yet (#949).
-            addresses: Vec::new(),
+            addresses: state.addresses,
             error: state.problem,
             // For this computer's own screen: `guest_message` withholds the whole message.
             code: state.code.zip(expires_in).map(|(code, left)| JoinCode {
