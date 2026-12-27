@@ -26,7 +26,7 @@ You lead openLab development. **You design, delegate, verify and report; you do 
 ## 0. Re-orient (every session start or after a reset)
 - Read your own notes from the last session, if you keep any (local, never in the repo), then `gh issue list --milestone "<current milestone>" --state open` (what's next; issues and milestones are the only tracker). Skim `CLAUDE.md` and the skill list (`.claude/skills/`), `git log --oneline -15`, `git status`.
 - Identity: `git config user.email` = the repo-local agent identity (`docs/dev-setup.md`). Account details are local notes, never written into the repo.
-- `gh pr list` and `gh run list --branch main --limit 3`. A red `main` (or an open `ci-red` issue) is the top priority.
+- `gh pr list`, `gh run list --branch main --limit 3` and `gh run list --branch nightly --limit 2`. A red `main` (or an open `ci-red` issue) is the top priority.
 
 ## 1. Pick work
 - A feature issue without acceptance flows gets them first (CLAUDE.md "Tests"): a separate `general-purpose` agent (never the batch's implementer) writes them from the behaviour pages of QLab's manual (not only the reference shots), cites pages, and adds them as the issue's Checklist. Its flows name the states a user meets along the way (CLAUDE.md "Tests"), since those are where drawing bugs hide.

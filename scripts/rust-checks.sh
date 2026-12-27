@@ -117,6 +117,15 @@ case "${1:-}" in
     ;;
   test) tests --workspace ;;
   test-no-video) tests --workspace --exclude openlab-video ;;
+  # What CI does on main, where the merged pull request ran the tests: they build, and fill the caches.
+  build-tests-no-video)
+    cargo test --locked --no-run --workspace --exclude openlab-video
+    if [ "$(uname)" = Darwin ]; then cargo test --locked --no-run --release --workspace --exclude openlab-video; fi
+    ;;
+  build-tests-video)
+    cargo build --locked -p openlab-engine --features test-support
+    cargo test --locked --no-run -p openlab-video -p openlab-app
+    ;;
   test-video)
     cargo build --locked -p openlab-engine --features test-support
     video_tests
@@ -144,7 +153,7 @@ case "${1:-}" in
     video_tests --release
     ;;
   *)
-    echo "usage: scripts/rust-checks.sh fmt|clippy|clippy-windows|fuzz-lint|test|test-no-video|test-video|test-release|test-release-no-video|test-release-video" >&2
+    echo "usage: scripts/rust-checks.sh fmt|clippy|clippy-windows|fuzz-lint|test|test-no-video|test-video|build-tests-no-video|build-tests-video|test-release|test-release-no-video|test-release-video" >&2
     exit 2
     ;;
 esac
