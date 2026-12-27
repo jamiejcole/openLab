@@ -84,7 +84,7 @@ enum Heard {
 pub(crate) fn stops_all(action: &TransportAction) -> bool {
     matches!(
         action,
-        TransportAction::Panic
+        TransportAction::Panic { .. }
             | TransportAction::StopAll
             | TransportAction::HardStopAll
             | TransportAction::ResetAll
@@ -166,14 +166,14 @@ impl Control {
                 (vec![doc], action)
             }
             // Every show's, from any connection of the app.
-            (ClientMessage::Panic { .. }, _)
-            | (
+            (ClientMessage::Panic { .. }, _) => (self.doc_ids(), &TransportAction::PANIC),
+            (
                 ClientMessage::Transport {
-                    action: TransportAction::Panic,
+                    action: action @ TransportAction::Panic { .. },
                     ..
                 },
                 None,
-            ) => (self.doc_ids(), &TransportAction::Panic),
+            ) => (self.doc_ids(), action),
             _ => return Vec::new(),
         };
         let hushed = docs.into_iter().filter(|doc| {
@@ -259,7 +259,11 @@ impl DocCx<'_> {
     pub(super) fn hush(&mut self, action: &TransportAction) {
         let now = self.now();
         let engine = self.doc.model.engine();
-        let frames = engine.panic_frames(self.doc.model.ws());
+        let over = match action {
+            TransportAction::Panic { over } => *over,
+            _ => None,
+        };
+        let frames = engine.panic_frames_over(self.doc.model.ws(), over);
         let hushes = &mut self.doc.hushes;
         hushes.waiting += 1;
         let under_way = match hushes.sent {
@@ -267,7 +271,7 @@ impl DocCx<'_> {
             Some(_) => None,
             None => engine.panic_end(),
         };
-        let fades = *action == TransportAction::Panic
+        let fades = matches!(action, TransportAction::Panic { .. })
             && frames > 0
             && under_way.is_none_or(|end| end <= now)
             && !self.eng.outputs.is_frozen();

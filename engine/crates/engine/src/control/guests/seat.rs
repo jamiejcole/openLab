@@ -275,12 +275,15 @@ pub(super) struct Shared {
 }
 
 /// A stop of everything that plays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ShowStop {
     PauseAll,
     StopAll,
     HardStopAll,
-    Panic,
+    /// Over that many seconds, if it says so.
+    Panic {
+        over: Option<f64>,
+    },
 }
 
 impl ShowStop {
@@ -296,7 +299,7 @@ impl ShowStop {
             TransportAction::PauseAll => Some(Self::PauseAll),
             TransportAction::StopAll => Some(Self::StopAll),
             TransportAction::HardStopAll => Some(Self::HardStopAll),
-            TransportAction::Panic => Some(Self::Panic),
+            TransportAction::Panic { over } => Some(Self::Panic { over: *over }),
             _ => None,
         }
     }
@@ -306,13 +309,22 @@ impl ShowStop {
             Self::PauseAll => TransportAction::PauseAll,
             Self::StopAll => TransportAction::StopAll,
             Self::HardStopAll => TransportAction::HardStopAll,
-            Self::Panic => TransportAction::Panic,
+            Self::Panic { over } => TransportAction::Panic { over },
         }
     }
 
     /// How often at one moment does more than once: a second panic cuts the fade of the first.
     pub(crate) fn most(self) -> usize {
-        if self == Self::Panic { 2 } else { 1 }
+        if matches!(self, Self::Panic { .. }) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Whether both do the same, but for how long a panic fades.
+    pub(crate) fn same_as(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
     }
 }
 

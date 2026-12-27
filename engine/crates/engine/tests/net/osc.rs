@@ -5410,7 +5410,10 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
     assert!(
         matches!(
             seen[..],
-            [TransportAction::Panic, TransportAction::HardStop { .. }]
+            [
+                TransportAction::Panic { .. },
+                TransportAction::HardStop { .. }
+            ]
         ),
         "{seen:?}"
     );
@@ -7005,7 +7008,7 @@ async fn a_stop_of_everything_does_not_wait_for_a_workspaces_state_to_be_read() 
     f.control
         .wait_for("the hard stop", |c| c.inputs().len() == 2)
         .await;
-    let stops = [TransportAction::Panic, TransportAction::HardStopAll];
+    let stops = [TransportAction::PANIC, TransportAction::HardStopAll];
     assert_eq!(actions(&f), stops);
     f.control
         .hold
@@ -7102,7 +7105,7 @@ async fn a_stop_of_a_cue_is_heard_while_a_workspaces_state_is_read_and_no_start_
     f.control
         .wait_for("the start after them", |c| c.inputs().len() == 5)
         .await;
-    assert_eq!(actions(3), [TransportAction::Panic, start(2)]);
+    assert_eq!(actions(3), [TransportAction::PANIC, start(2)]);
 }
 
 /// Cue 1 plays a file. The app makes `last` and is told that it is done, and its news has come to the OSC
@@ -7258,7 +7261,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_an_edit() {
         real.inbox.send(waits).unwrap();
     }
     let (reply, mut answer) = openlab_engine::control::reply_channel();
-    let message = transport(TransportAction::Panic);
+    let message = transport(TransportAction::PANIC);
     real.inbox
         .send(Inbox::Conn {
             doc,

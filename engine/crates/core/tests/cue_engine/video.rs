@@ -214,7 +214,7 @@ fn pause_resume_load_to_time_and_panic_act_on_a_video_cue_as_on_an_audio_cue() {
         "{actions:?}"
     );
     // Panic fades the picture over the panic time, then stops it.
-    let actions = rig.at(1000, Input::Panic);
+    let actions = rig.at(1000, Input::PANIC);
     let stops = voice_stops(&actions);
     assert_eq!(stops.len(), 1, "{actions:?}");
     assert_eq!(stops[0].2.map(|f| f.frames), Some(1000));
@@ -1163,7 +1163,7 @@ fn a_panic_holds_a_picture_fade_where_it_is_while_the_picture_fades_out() {
     rig.ws.settings.panic_duration = 2.0;
     rig.start(0, 1);
     rig.start(0, 2);
-    let panic = rig.at(1000, Input::Panic);
+    let panic = rig.at(1000, Input::PANIC);
     assert_eq!(
         picture_ramps(&panic),
         vec![(
@@ -2196,10 +2196,10 @@ fn a_panic_holds_a_fade_of_a_picture_effect_where_it_is() {
     rig.ws.settings.panic_duration = 2.0;
     rig.start(0, 1);
     rig.start(0, 2);
-    let panic = rig.at(1000, Input::Panic);
+    let panic = rig.at(1000, Input::PANIC);
     assert_eq!(effect_ramps(&panic), vec![(BRIGHTNESS, 1000, 0.25, 0)]);
     assert_eq!(voice_stops(&panic)[0].2.map(|f| f.frames), Some(2000));
-    let again = rig.at(1500, Input::Panic);
+    let again = rig.at(1500, Input::PANIC);
     assert!(effect_ramps(&again).is_empty());
     assert_eq!(voice_stops(&again).len(), 1);
     assert_eq!(rig.state(1), CueState::Idle);

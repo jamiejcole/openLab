@@ -881,7 +881,7 @@ fn an_auditioning_picture_stays_where_it_is() {
 #[test]
 fn panic_stop_all_and_pause_all_reach_the_pictures_of_auditions() {
     for all in [
-        TransportAction::Panic,
+        TransportAction::PANIC,
         TransportAction::StopAll,
         TransportAction::PauseAll,
     ] {
@@ -909,13 +909,14 @@ fn panic_stop_all_and_pause_all_reach_the_pictures_of_auditions() {
 /// second Escape behind the first cuts.
 #[test]
 fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
-    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    use TransportAction::{HardStopAll, ResetAll, StopAll};
+    const PANIC: TransportAction = TransportAction::PANIC;
     for (stops, fades) in [
-        (vec![Panic], vec![800]),
-        (vec![Panic, Panic], vec![800, 0]),
+        (vec![PANIC], vec![800]),
+        (vec![PANIC, PANIC], vec![800, 0]),
         (vec![StopAll], vec![0]),
         (vec![HardStopAll], vec![0]),
-        (vec![ResetAll, Panic], vec![0]),
+        (vec![ResetAll, PANIC], vec![0]),
     ] {
         let mut rig = Rig::window(vec![text(1), text(2), text(3)]);
         start(&mut rig.s, 1);
@@ -964,8 +965,9 @@ fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
 /// at once; the one the GO still starts never comes up, and one started after the stop does.
 #[test]
 fn a_picture_that_a_stopped_go_still_starts_is_never_seen() {
-    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
-    for stop in [Panic, StopAll, HardStopAll, ResetAll] {
+    use TransportAction::{HardStopAll, ResetAll, StopAll};
+    const PANIC: TransportAction = TransportAction::PANIC;
+    for stop in [PANIC, StopAll, HardStopAll, ResetAll] {
         let starts = |n: u128, next| {
             let target = Some(id(next));
             cue(n, CueKind::Start { target })
@@ -1844,8 +1846,8 @@ fn a_stop_or_pause_as_an_auditioned_movies_sound_changes_voice_reaches_it() {
                 continue;
             }
             if how == "panics" {
-                rig.act(TransportAction::Panic);
-                rig.act(TransportAction::Panic);
+                rig.act(TransportAction::PANIC);
+                rig.act(TransportAction::PANIC);
             } else {
                 rig.act(TransportAction::HardStopAll);
             }
@@ -2412,7 +2414,7 @@ fn a_new_stage_host_gets_a_hushed_picture_without_the_effects_it_lost() {
     start(&mut rig.s, 1);
     rig.s.run(2 * BLOCK);
     rig.overload(false, 1);
-    rig.hush_behind_another(TransportAction::Panic);
+    rig.hush_behind_another(TransportAction::PANIC);
     let before = rig.show.sent().len();
     rig.lose_show();
     rig.quiet();

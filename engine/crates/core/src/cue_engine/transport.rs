@@ -68,17 +68,24 @@ impl CueEngine {
 
     /// The workspace's panic time in samples (0: a panic stops at once).
     pub fn panic_frames(&self, ws: &Workspace) -> SampleTime {
-        seconds_to_samples(ws.settings.panic_duration, self.config.sample_rate())
+        self.panic_frames_over(ws, None)
+    }
+
+    /// The same of a panic over `over` seconds, if it has its own.
+    pub fn panic_frames_over(&self, ws: &Workspace, over: Option<f64>) -> SampleTime {
+        let seconds = over.unwrap_or(ws.settings.panic_duration);
+        seconds_to_samples(seconds, self.config.sample_rate())
     }
 
     /// Panic: every playing voice fades out to silence by the same end sample, then stops there;
     /// everything else stops at once, so nothing pending fires. A second Panic before that end,
-    /// or a `panic_duration` of 0, stops everything at once. Children go before their groups
+    /// or a duration of 0, stops everything at once, whatever `over` says (`None`: over the
+    /// workspace's `panic_duration`). Children go before their groups
     /// (as in Stop), so a group sees which of its children are still fading out.
-    pub(super) fn panic(&mut self, cx: &mut Ctx) {
+    pub(super) fn panic(&mut self, over: Option<f64>, cx: &mut Ctx) {
         self.drop_waiting_starts();
         self.ended_ahead.clear();
-        let frames = self.panic_frames(cx.ws);
+        let frames = self.panic_frames_over(cx.ws, over);
         let second = self.panic.is_some_and(|(_, end)| cx.now < end);
         let hard = frames == 0 || second;
         let end = cx.now.saturating_add(frames);

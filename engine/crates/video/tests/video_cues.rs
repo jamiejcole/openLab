@@ -1193,10 +1193,10 @@ fn panic_takes_a_video_preview_away() {
         });
         s.run(samples(0.5));
         assert!(shown(&mut s).is_some(), "{name}: previewing");
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         if twice {
             s.run(samples(0.1));
-            s.transport(TransportAction::Panic);
+            s.transport(TransportAction::PANIC);
             s.run(samples(0.2));
         } else {
             s.run(samples(1.2));
@@ -1491,7 +1491,7 @@ fn panic_fades_the_picture_over_the_panic_time() {
     s.run(samples(0.2));
     let red = [[0.25, 0.3]];
     assert_eq!(probe_at(&mut s, &red).1, vec![[255, 0, 0, 255]]);
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     let at = s.now();
     run_to(&mut s, at + samples(0.5));
     let half = probe_at(&mut s, &red).1[0];
@@ -2003,7 +2003,7 @@ fn panic_takes_every_stage_to_black_over_the_panic_time_and_closes_its_window() 
     for stage in [stage_id(), stage_two()] {
         assert_eq!(stage_shows(&mut s, stage, &[RED_AT]).1, vec![RED]);
     }
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     let at = s.now();
     run_to(&mut s, at + samples(0.5));
     for stage in [stage_id(), stage_two()] {
@@ -7293,7 +7293,7 @@ fn a_panic_while_a_start_waits_for_its_open_shows_nothing() {
     s.wait_for_pictures(false);
     let at = go(&mut s);
     s.run(samples(0.1));
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(samples(3.0));
     expect_state(&s, 1, CueState::Idle, "the panic ended it");
     s.control().advance_stage_media_clock(SLOW_OPEN_MS);
@@ -8108,7 +8108,7 @@ fn a_panic_while_a_sequence_waits_never_lets_its_held_audio_cue_be_heard() {
         return skipped("no codec decodes reliably on this machine");
     }
     let (mut s, at, _dir) = held_sequence();
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(samples(3.0));
     expect_state(&s, 2, CueState::Idle, "the panic ended it");
     release_held(&mut s, 0.5);
@@ -9240,7 +9240,7 @@ fn picture_sound_and_the_cues_state_end_on_the_same_sample_when_a_stop_fades_pas
             curve: openlab_core::FadeCurve::Linear,
         }),
     };
-    for (stop, what) in [(stop, "a stop"), (TransportAction::Panic, "a panic")] {
+    for (stop, what) in [(stop, "a stop"), (TransportAction::PANIC, "a panic")] {
         let looping = timed_sounding_cue(1, &movie, |t| {
             t.end_time = Some(0.8);
             t.last_slice_play_count = 0.into();
@@ -9824,7 +9824,7 @@ fn stop_and_panic_fade_the_sound_with_the_picture() {
     let mut s = video_show_of(ws);
     let at = go(&mut s);
     run_to(&mut s, at + samples(1.0));
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     let panicked = s.now();
     // Half way: both still there, the sound quieter.
     run_to(&mut s, panicked + samples(0.25));
@@ -9845,7 +9845,7 @@ fn stop_and_panic_fade_the_sound_with_the_picture() {
     // GO during a panic fade: both start again from the top.
     let at = start(&mut s, 1);
     run_to(&mut s, at + samples(0.5));
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(samples(0.1));
     let again = start(&mut s, 1);
     run_to(&mut s, again + samples(0.3));
@@ -9867,8 +9867,8 @@ fn stop_and_panic_fade_the_sound_with_the_picture() {
         (s.rendered() - 1 - other) as f64 / f64::from(RATE),
         "cue 2",
     );
-    s.transport(TransportAction::Panic);
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
+    s.transport(TransportAction::PANIC);
     let cut = s.now();
     s.run(samples(0.1));
     expect_state(&s, 2, CueState::Idle, "cut at once");
@@ -12805,7 +12805,7 @@ fn pause_and_resume_mid_fade_hold_and_continue_and_panic_fades_picture_and_sound
     let (_, before) = heard(&s);
     assert!(before > 0.0, "the sound plays on, faded part way");
     // Panic: both fade out from where they are over the panic time, and are gone after it.
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     let panic = s.now();
     run_to(&mut s, panic + samples(0.5));
     let half = opacity_on_stage(&mut s) / full;
@@ -15761,7 +15761,7 @@ fn a_panic_while_a_go_waits_for_its_picture_fades_the_sound_it_kept_playing() {
     let at = go(&mut s);
     run_to(&mut s, at + samples(0.2));
     assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     let panicked = s.rendered();
     run_to(&mut s, panicked + samples(0.6));
     let heard = s.channel(0);
@@ -16021,7 +16021,7 @@ fn a_held_stop_is_followed_by_a_clock_past_its_end(
 fn a_panic_while_a_go_waits_for_its_probe_takes_the_stopped_picture_off_the_stage() {
     a_held_stop_is_followed_by_a_clock_past_its_end(|s, _| {
         s.run(samples(0.5));
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         s.run(samples(3.0));
     });
 }

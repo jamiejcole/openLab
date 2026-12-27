@@ -708,7 +708,7 @@ async fn the_tries_end_and_nothing_is_kept_for_later() {
     assert_eq!(rights["control"], false);
     // The first try hangs while the test asks for things.
     let (half, _) = host.socket.accept().await.unwrap();
-    for (ask, n) in [(go(), 1), (TransportAction::Panic, 2)] {
+    for (ask, n) in [(go(), 1), (TransportAction::PANIC, 2)] {
         assert_eq!(window.transport(ask), n);
         assert_eq!(window.answer().await, (n, Err(ErrorCode::HostUnreachable)));
     }
@@ -896,7 +896,7 @@ async fn esc_overtakes_what_waits_for_a_show_computer_that_does_not_read() {
         match guard("a message", line.message()).await.unwrap() {
             (ClientMessage::Command { .. }, _) => edits += 1,
             (ClientMessage::Transport { action, .. }, sent) => {
-                assert_eq!(action, TransportAction::Panic);
+                assert_eq!(action, TransportAction::PANIC);
                 break sent;
             }
             (other, _) => panic!("{other:?}"),

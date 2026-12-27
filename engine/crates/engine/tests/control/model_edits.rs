@@ -540,7 +540,7 @@ fn a_patch_with_no_free_mixer_slot_waits_for_the_one_a_voice_still_uses() {
     heard_as_routed(&s);
     assert!(notice_codes(&s).contains(&"mixer_patches_exhausted".to_owned()));
     // The voice ends; its slot is freed and patch 3 gets it (mapped to output 1 twice).
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(RATE as u64);
     s.run(BLOCK * 16);
     assert!(!notice_codes(&s).contains(&"mixer_patches_exhausted".to_owned()));

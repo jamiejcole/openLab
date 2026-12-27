@@ -387,7 +387,7 @@ pub fn may_only_stop(action: &TransportAction) -> bool {
 
 fn transport_class(action: &TransportAction) -> GuestClass {
     match action {
-        TransportAction::Panic
+        TransportAction::Panic { .. }
         | TransportAction::StopAll
         | TransportAction::HardStopAll
         | TransportAction::PanicCue { .. }

@@ -90,6 +90,12 @@ enum Kind {
     Answer,
 }
 
+/// Whether two stops of everything are the same but for how long they fade: after two panics a third
+/// does nothing, whatever its time.
+fn same_stop(a: &Input, b: &Input) -> bool {
+    a == b || matches!((a, b), (Input::Panic { .. }, Input::Panic { .. }))
+}
+
 fn kind(input: &Input) -> Kind {
     match input {
         // The auditions go on: it has its turn.
@@ -97,7 +103,7 @@ fn kind(input: &Input) -> Kind {
             Kind::All => Kind::Stop,
             kind => kind,
         },
-        Input::StopAll | Input::HardStopAll | Input::Panic | Input::ResetAll => Kind::All,
+        Input::StopAll | Input::HardStopAll | Input::Panic { .. } | Input::ResetAll => Kind::All,
         Input::PauseAll | Input::DeviceLost => Kind::Stop,
         Input::Stop { .. }
         | Input::HardStop { .. }
@@ -565,7 +571,11 @@ impl CueEngine {
                     self.take_along(ws, &input);
                     // More of the same than a second press do nothing.
                     let last = self.waiting.iter().rev().take(2);
-                    if last.filter(|w| w.all && w.input == input).count() < 2 {
+                    if last
+                        .filter(|w| w.all && same_stop(&w.input, &input))
+                        .count()
+                        < 2
+                    {
                         self.wait(vec![input]);
                     }
                 }
@@ -634,7 +644,7 @@ impl CueEngine {
             | Input::RevertFade { .. }
             | Input::StopAll
             | Input::HardStopAll
-            | Input::Panic
+            | Input::Panic { .. }
             | Input::PauseAll
             | Input::ResetAll
             | Input::DeviceLost

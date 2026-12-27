@@ -1,7 +1,7 @@
 # Panic, Stop All, Reset All, Pause All, preview
 
 ## Panic (PB-03)
-`Input::Panic` stops everything: every cue of every list at every depth.
+`Input::Panic { over }` stops everything: every cue of every list at every depth. `over` is its own time in seconds, `None` the workspace's `panic_duration` (`panic_frames_over`); below, `panic_duration` is whichever it has.
 - Fade: every playing voice (audio cue in its action, not paused) gets `StopVoice { at, fade: { frames: E - at, curve: PANIC_CURVE } }`, `E = now + panic_duration`, `at` as for any stop (no earlier than `now`, voice start or a committed command). Every voice reaches silence and stops on the same sample `E`; the cue is `stopping` and goes `idle` on `E` without waiting for feedback.
 - `PANIC_CURVE` is linear in gain (`transport.rs`; the setting has only a duration, and a gain-linear fade matches QLab's measured sound). The stop gain multiplies the voice's other gains, so the fade starts from wherever the voice is.
 - Takeover: a Fade cue moving levels is stopped (holds its ramps), then the panic fades the voice from there. A cue already fading out with a stop ending after `E` gets the panic's `StopVoice` (the mixer restarts the stop gain from its current value, ending on `E`); one ending on or before `E` keeps its stop.
@@ -12,7 +12,7 @@
 - The same holds for a cue's own panic and for a stop-with-fade without panic: the failure only ends a stop under way.
 - Lost device (`ActionFailed`/`StartFailed` with `device_lost`, panic or not) ends the run as a stop: no auto-follow, no auto-continue (pre-wait and post-wait cancelled), no playlist step or halt; its group hears a stop. A cue that played or waited shows `paused` with nothing to resume (`timing.md` Broken state).
   The binary sends these failures one input before `Input::DeviceLost`; in between, a playlist moving on could run a control cue (a Disarm is saved with the show) although its audio children are refused.
-- Second press: a Panic before `E` (`panic_end()` is `Some(E)`, `now < E`) hard-stops everything at once, cues started since included. `panic_duration` 0 is always that. A Panic on or after `E` is new, as is one after the clock went back before the panic.
+- Second press: a Panic before `E` (`panic_end()` is `Some(E)`, `now < E`) hard-stops everything at once, cues started since included. `panic_duration` 0 is always that, and the second one's own time counts for nothing (Q2146). Panics that wait are two at most, whatever their times (`same_stop`). A Panic on or after `E` is new, as is one after the clock went back before the panic.
 - After it: nothing active, loaded or pending (`next_deadline()` `None`, `cue_states()` only broken cues, `panic_end()` `None` from the first call on or after `E`). Fade levels go with their runs. Playheads do not move.
 - GO during the fade is accepted and starts cues normally (the workspace is not locked); the panic end does not touch them, a second Panic does. Double-GO protection is untouched by Panic.
 - A cue fading out in the panic is not active for the second-trigger rule (recovering from a panic): Start, GO or a continue on it hard-stops its fading voice and starts it afresh (new run and `RunId`; a hard stop cuts on its sample without de-click, so a partly faded voice can click). On a group it hard-stops everything in it and starts the group again.

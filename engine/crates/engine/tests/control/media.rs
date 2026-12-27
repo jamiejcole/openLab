@@ -875,7 +875,7 @@ fn previewing_then_panic(blocks: u64) -> (OfflineShow, usize) {
     assert_eq!(s.control().live_voices(), 1);
     s.take_outbound();
     let at = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     (s, at)
 }
 
@@ -910,7 +910,7 @@ fn a_second_panic_during_the_fade_stops_the_preview_at_once() {
     assert_eq!(s.control().live_voices(), 1);
     s.take_outbound();
     let second = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(BLOCK * 4);
     assert_eq!(s.control().live_voices(), 0);
     let all = s.channel(0);
@@ -935,7 +935,7 @@ fn a_paused_preview_stops_at_once_on_panic() {
     assert!(s.control().engine().is_previewing(id(1)));
     s.take_outbound();
     let at = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(BLOCK * 3);
     // Gone at once, not after the 800-frame panic time.
     assert!(!s.control().engine().is_previewing(id(1)));
@@ -957,7 +957,7 @@ fn panic_fades_the_show_cue_and_its_preview_together() {
     assert_eq!(s.control().live_voices(), 2);
     s.take_outbound();
     let at = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(BLOCK * 3);
     // Both still fading partway: the show cue is not hard-stopped by the preview's Panic.
     assert_eq!(s.control().live_voices(), 2);
@@ -1715,7 +1715,7 @@ fn time_paused_does_not_count_towards_the_stream_start_limit() {
 fn a_panic_silences_a_stalled_tail_within_its_fade() {
     let mut s = stalled_tail();
     let at = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     // panic_duration 0.1 s = 800 frames.
     s.run(1200);
     let ch0 = s.channel(0);

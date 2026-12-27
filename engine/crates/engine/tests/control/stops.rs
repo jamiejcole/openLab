@@ -100,13 +100,13 @@ fn hard_stop_all(s: &mut OfflineShow) -> u64 {
 }
 
 fn double_panic(s: &mut OfflineShow) -> u64 {
-    s.transport(TransportAction::Panic);
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
+    s.transport(TransportAction::PANIC);
     0
 }
 
 fn panic(s: &mut OfflineShow) -> u64 {
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     PANIC
 }
 
@@ -406,7 +406,7 @@ fn take(s: &mut OfflineShow, step: &Step) {
                 curve: FadeCurve::Linear,
             }),
         },
-        Step::Panic => TransportAction::Panic,
+        Step::Panic => TransportAction::PANIC,
     };
     s.transport(action);
 }

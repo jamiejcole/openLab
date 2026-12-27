@@ -366,8 +366,11 @@ pub enum Input {
         cue: Option<CueId>,
     },
     /// Panic (PB-03): every cue fades out over the workspace's `panic_duration` and stops; a
-    /// second Panic during that fade stops everything at once.
-    Panic,
+    /// second Panic during that fade stops everything at once. `over`: over that many seconds
+    /// instead, for this panic alone (0: at once).
+    Panic {
+        over: Option<f64>,
+    },
     /// GO from a given cue (OSC `/go "3"`): the list's playhead moves to `cue`, then GO. One input,
     /// so nothing starts if the cue is not on the list's playhead positions (a stale client
     /// cannot fire the old playhead cue): the engine warns `NotInList` and does nothing else.
@@ -1242,6 +1245,9 @@ pub enum PreviewIgnoredReason {
 }
 
 impl Input {
+    /// A panic over the workspace's own duration.
+    pub const PANIC: Self = Self::Panic { over: None };
+
     /// The run whose voice this is feedback about.
     pub fn run(&self) -> Option<RunId> {
         match self {

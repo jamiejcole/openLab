@@ -182,7 +182,7 @@ fn panic_and_stop_end_the_progress_messages() {
         s.run(SEC * 2);
         assert!(!reports(&s.take_outbound()).is_empty());
         if panic {
-            s.transport(TransportAction::Panic);
+            s.transport(TransportAction::PANIC);
         } else {
             s.transport(TransportAction::StopAll);
         }

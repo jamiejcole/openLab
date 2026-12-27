@@ -350,7 +350,7 @@ fn a_panic_with_no_panic_time_stops_previews_at_once() {
     rig.ws.settings.panic_duration = 0.0;
     rig.preview(0, 1);
     rig.preview(0, 2);
-    let panic = rig.at(300, Input::Panic);
+    let panic = rig.at(300, Input::PANIC);
     let s = stops(&panic);
     assert_eq!(s.len(), 2);
     assert!(
@@ -1034,7 +1034,7 @@ fn panic_stop_all_and_pause_all_take_the_auditions_with_the_show() {
         rig
     };
     let mut rig = playing();
-    let first = rig.at(100, Input::Panic);
+    let first = rig.at(100, Input::PANIC);
     let fades = Some(StopFade {
         frames: 1000,
         curve: PANIC_CURVE,
@@ -1045,7 +1045,7 @@ fn panic_stop_all_and_pause_all_take_the_auditions_with_the_show() {
     assert_eq!(stops(&tried)[0].3, fades);
     // Both fade as long, so both keep their marks as long.
     assert_eq!(rig.auditioning(), vec![id(2), id(3)]);
-    let second = rig.at(200, Input::Panic);
+    let second = rig.at(200, Input::PANIC);
     assert_eq!(rig.auditioning(), vec![]);
     assert_eq!(voice_stops(&second), vec![(id(1), 200, None)]);
     let tried = audition_voices(&second);
@@ -1056,7 +1056,7 @@ fn panic_stop_all_and_pause_all_take_the_auditions_with_the_show() {
     let mut rig = stage_and_phones(vec![sound(1)]);
     rig.start(0, 1);
     rig.at(0, Input::AuditionPreview { cue: id(1) });
-    rig.at(100, Input::Panic);
+    rig.at(100, Input::PANIC);
     rig.tick(1000);
     assert_eq!(rig.auditioning(), vec![id(1)]);
     let over = rig.tick(1100);
@@ -1070,9 +1070,9 @@ fn panic_stop_all_and_pause_all_take_the_auditions_with_the_show() {
     // The first press came before anything auditioned: the next is the second all the same.
     let mut rig = stage_and_phones(vec![sound(1), sound(2)]);
     rig.start(0, 1);
-    rig.at(100, Input::Panic);
+    rig.at(100, Input::PANIC);
     rig.audition(200, 2);
-    let second = rig.at(300, Input::Panic);
+    let second = rig.at(300, Input::PANIC);
     assert_eq!(
         voice_stops(&audition_voices(&second)),
         vec![(id(2), 300, None)]

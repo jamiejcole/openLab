@@ -1331,7 +1331,7 @@ fn stops_cues(input: &OscInput) -> bool {
         OscInput::Transport(
             TransportAction::StopAll
                 | TransportAction::HardStopAll
-                | TransportAction::Panic
+                | TransportAction::Panic { .. }
                 | TransportAction::ResetAll
                 | TransportAction::Stop { .. }
                 | TransportAction::HardStop { .. }

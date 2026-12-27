@@ -205,7 +205,7 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
                 audition: false,
             },
         ),
-        ("panic", TransportAction::Panic),
+        ("panic", TransportAction::PANIC),
         ("pause_all", TransportAction::PauseAll),
         ("resume_all", TransportAction::ResumeAll),
         (
@@ -3891,7 +3891,7 @@ fn every_message_type_and_variant_has_a_fixture() {
     for (_, action) in all_actions() {
         match action {
             TransportAction::Go { .. }
-            | TransportAction::Panic
+            | TransportAction::Panic { .. }
             | TransportAction::StopAll
             | TransportAction::HardStopAll
             | TransportAction::PanicCue { .. }
@@ -4528,6 +4528,31 @@ fn virtual_input_ltc_needs_a_channel_a_start_of_its_rate_and_a_level_to_one() {
 }
 
 #[test]
+fn a_panics_own_time_is_checked_and_a_plain_one_says_none() {
+    let decode = |over: &str| {
+        decode_client(&format!(
+            r#"{{"type":"transport","id":1,"action":{{"type":"panic","over":{over}}}}}"#
+        ))
+    };
+    for good in ["0", "1.5", "60"] {
+        assert!(decode(good).is_ok(), "{good}");
+    }
+    let err = Err(ProtocolError::OutOfRange {
+        field: "transport.panic.over",
+    });
+    assert_eq!(decode("60.01"), err);
+    assert_eq!(decode("-0.1"), err);
+    assert!(decode("\"1\"").is_err() && decode("1e999").is_err());
+    let plain = encode_client(&transport(11, TransportAction::PANIC)).unwrap();
+    assert_eq!(
+        plain,
+        r#"{"type":"transport","id":11,"action":{"type":"panic"}}"#
+    );
+    // Not one a batch carries.
+    assert_eq!(TransportAction::Panic { over: Some(1.0) }.batch_cue(), None);
+}
+
+#[test]
 fn a_batch_is_refused_whole_unless_well_formed() {
     let batch = |actions: Vec<TransportAction>| {
         // Written past `encode_client`, which refuses a bad batch too: a hostile peer would.
@@ -4562,7 +4587,7 @@ fn a_batch_is_refused_whole_unless_well_formed() {
             list: list(),
             audition: false,
         },
-        TransportAction::Panic,
+        TransportAction::PANIC,
         TransportAction::StopAll,
         TransportAction::PauseAll,
         TransportAction::ResetAll,
@@ -6205,6 +6230,8 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
         "request_set_audition_windows_every",
         client(request(310, every)),
     );
+    let over = TransportAction::Panic { over: Some(1.5) };
+    add("transport_panic_over", client(transport(311, over)));
     for (n, (name, action)) in audition_actions().into_iter().enumerate() {
         let name = format!("transport_{name}_audition");
         add(&name, client(transport(300 + n as u64, action)));
@@ -7504,7 +7531,7 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
     prop_oneof![
         (arb_list(), any::<bool>())
             .prop_map(|(list, audition)| TransportAction::Go { list, audition }),
-        Just(TransportAction::Panic),
+        Just(TransportAction::PANIC),
         Just(TransportAction::PauseAll),
         Just(TransportAction::ResumeAll),
         Just(TransportAction::ResetAll),
@@ -8970,13 +8997,13 @@ fn what_a_late_press_may_still_do() {
         T::Resume { cue },
         T::ResumeAll,
         T::Batch {
-            actions: vec![T::Panic, go],
+            actions: vec![T::PANIC, go],
         },
     ] {
         assert!(expires(&action, &ws), "{action:?}");
     }
     for action in [
-        T::Panic,
+        T::PANIC,
         T::Stop {
             cue,
             fade_out: None,
@@ -8986,7 +9013,7 @@ fn what_a_late_press_may_still_do() {
         T::Reset { cue },
         T::ResetAll,
         T::Batch {
-            actions: vec![T::Panic, T::ResetAll],
+            actions: vec![T::PANIC, T::ResetAll],
         },
     ] {
         assert!(!expires(&action, &ws), "{action:?}");

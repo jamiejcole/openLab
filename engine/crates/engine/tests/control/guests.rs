@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use openlab_core::protocol::{
     ClientMessage, DocumentState, ErrorCode, OkBody, Outcome, RemoteEnd, Request, RequestId,
-    ResultData, ServerMessage, SharedShow, TransportAction,
+    ResultData, ServerMessage, SharedShow, TransportAction, WireCueState,
 };
 use openlab_core::{
     CollabKey, CollabRight, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState,
@@ -904,9 +904,9 @@ fn guests_and_the_app_work_with_input_off() {
     assert!(matches!(outcome(replies.last()), Outcome::Ok(_)));
     assert!(r.active(2), "the operator's GO");
     // The second cuts what the first fades.
-    assert_eq!(r.transport(&mut g, TransportAction::Panic), Ok(()));
+    assert_eq!(r.transport(&mut g, TransportAction::PANIC), Ok(()));
     let id = r.s.request_id();
-    let action = TransportAction::Panic;
+    let action = TransportAction::PANIC;
     r.s.send(ClientMessage::Transport { id, action });
     r.s.tick();
     assert!(!r.active(1) && !r.active(2));
@@ -976,7 +976,7 @@ fn a_late_start_is_refused_and_a_late_stop_is_not() {
     assert!(r.active(1));
     let panic = |id| ClientMessage::Transport {
         id,
-        action: TransportAction::Panic,
+        action: TransportAction::PANIC,
     };
     r.wait(60_000);
     assert!(g.send(panic, Some(sent)));
@@ -1133,7 +1133,7 @@ fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
         if panicked == 0 && (1..=STARTS).any(|n| runs(&n)) {
             // Twice, which cuts.
             for n in 1..=2 {
-                let (id, action) = (RequestId(n), TransportAction::Panic);
+                let (id, action) = (RequestId(n), TransportAction::PANIC);
                 assert!(
                     line.send(ClientMessage::Transport { id, action }, None)
                         .is_ok()
@@ -1379,6 +1379,43 @@ fn the_cues_of_a_guest_that_is_gone_play_on() {
     assert!(r.sounds_on(1) && r.sounds_on(2));
 }
 
+/// What `/panicInTime` asks of the show computer, and the same asked by a guest: the sound fades over that
+/// time and not the show's, the wait ends at once, and the other computer is told both.
+#[test]
+fn a_timed_panic_is_seen_on_another_computer() {
+    let rate = u64::from(RATE);
+    let sound = wav(&dc(20 * RATE as usize, 0.5));
+    let mut r = rig(vec![audio(1, &sound, 0), long(2)]);
+    r.host_edit(Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::PanicDuration { value: 3.0 },
+    });
+    let mut g = r.join(1, CONTROL);
+    let told = |r: &mut Rig, g: &Guest| {
+        let out = r.s.take_outbound_tagged();
+        let sent: Vec<_> = out.iter().filter_map(|m| g.feed.broadcast(m)).collect();
+        [1, 2].map(|n| states(&sent, id(n)).last().map(|(state, _)| *state))
+    };
+    for from_guest in [false, true] {
+        for n in 1..=2 {
+            r.s.transport(start_cue(n));
+        }
+        r.s.run(BLOCK * 4);
+        assert_eq!(told(&mut r, &g), [Some(WireCueState::Running); 2]);
+        let panic = TransportAction::Panic { over: Some(1.0) };
+        if from_guest {
+            assert_eq!(r.transport(&mut g, panic), Ok(()));
+        } else {
+            r.s.transport(panic);
+        }
+        r.s.run(rate - 8 * BLOCK);
+        let fading = [Some(WireCueState::Stopping), Some(WireCueState::Idle)];
+        assert_eq!(told(&mut r, &g), fading, "from the guest: {from_guest}");
+        r.s.run(10 * BLOCK);
+        let over = [Some(WireCueState::Idle), None];
+        assert_eq!(told(&mut r, &g), over, "from the guest: {from_guest}");
+    }
+}
+
 /// Nor does its going start anything: a cue that has been set to start again as its trigger is
 /// let go stays in the run it is in.
 #[test]
@@ -1565,7 +1602,7 @@ fn no_limit_keeps_a_stop_out() {
         r.s.tick();
     }
     while g.send(|id| edit(id, rename(3, "x")), None) {}
-    assert!(g.send(transport(TransportAction::Panic), None));
+    assert!(g.send(transport(TransportAction::PANIC), None));
     r.s.tick();
     assert!(!r.sounds_on(1));
     // Without a turn between them, too.
@@ -1639,8 +1676,9 @@ fn a_start_never_overtakes_the_edit_before_it_nor_a_stop_the_start_before_it() {
 /// what came before it, a guest's own stop just before that or not, and nothing that came after it.
 #[test]
 fn every_stop_of_the_show_by_a_guest_has_its_own_place() {
-    use TransportAction::{Panic, PauseAll, StopAll};
-    for (first, second) in [(Panic, Panic), (StopAll, StopAll), (PauseAll, Panic)] {
+    use TransportAction::{PauseAll, StopAll};
+    const PANIC: TransportAction = TransportAction::PANIC;
+    for (first, second) in [(PANIC, PANIC), (StopAll, StopAll), (PauseAll, PANIC)] {
         let mut r = rig((1..=2).map(long).collect());
         let mut g = r.join(1, CollabRights::ALL);
         let now = Some(r.door.clock().now_ms());
@@ -1819,7 +1857,7 @@ fn the_stops_of_a_batch_called_off_are_carried_out_in_their_place() {
     let now = Some(r.door.clock().now_ms());
     behind_edits(&mut g);
     assert!(g.send(batch(vec![pause(1), start_cue(2)]), now));
-    assert!(g.send(transport(TransportAction::Panic), now));
+    assert!(g.send(transport(TransportAction::PANIC), now));
     r.s.tick();
     start(&mut r.s, 1);
     turns(&mut r);
@@ -2054,7 +2092,7 @@ fn a_panic_shares_no_queue_with_anything() {
     }
     let now = Some(r.door.clock().now_ms());
     let panic = g.id();
-    let message = transport(TransportAction::Panic)(panic);
+    let message = transport(TransportAction::PANIC)(panic);
     g.line.send(message, None).unwrap();
     assert!(!g.send(transport(start_cue(2)), now), "starts have a limit");
     r.s.tick();
@@ -4097,7 +4135,7 @@ fn a_go_after_requests_that_moved_nothing_is_for_the_cue_seen() {
         cue: id(6),
         audition: false,
     };
-    let keys = [start, again(1), TransportAction::Panic, again(3)];
+    let keys = [start, again(1), TransportAction::PANIC, again(3)];
     assert_eq!(r.then_all(&mut b, keys), [Ok(()); 4]);
     assert_eq!(r.head(), Some(id(3)));
     assert!(r.active(2));

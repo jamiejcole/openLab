@@ -454,7 +454,7 @@ impl CueEngine {
                 (Input::Tick, input)
             }
             Input::StopPreview { .. }
-            | Input::Panic
+            | Input::Panic { .. }
             | Input::StopAll
             | Input::HardStopAll
             | Input::PauseAll

@@ -300,7 +300,7 @@ fn act(s: &mut OfflineShow, act: Act) {
                 },
                 6 => TransportAction::PauseAll,
                 7 => TransportAction::ResumeAll,
-                8 => TransportAction::Panic,
+                8 => TransportAction::PANIC,
                 9 => TransportAction::StopAll,
                 10 => TransportAction::Go {
                     list: list_id(),
@@ -699,12 +699,12 @@ fn panic_stop_all_and_closing_silence_auditions() {
         // The panic lasts 0.1 s here.
         let within = match how {
             0 => {
-                s.transport(TransportAction::Panic);
+                s.transport(TransportAction::PANIC);
                 RATE as usize / 10
             }
             1 => {
-                s.transport(TransportAction::Panic);
-                s.transport(TransportAction::Panic);
+                s.transport(TransportAction::PANIC);
+                s.transport(TransportAction::PANIC);
                 0
             }
             2 => {
@@ -1211,7 +1211,7 @@ fn every_start_of_two_shows_gets_what_it_gets_without_auditions() {
                         },
                         8 => TransportAction::HardStop { cue },
                         9 => TransportAction::StopAll,
-                        10 => TransportAction::Panic,
+                        10 => TransportAction::PANIC,
                         _ => TransportAction::Start { cue, audition },
                     };
                     s.transport_doc(doc, action);
@@ -1415,8 +1415,8 @@ fn a_stop_as_a_seek_gives_an_audition_a_new_voice_silences_it() {
                 if hard {
                     s.transport(TransportAction::HardStopAll);
                 } else {
-                    s.transport(TransportAction::Panic);
-                    s.transport(TransportAction::Panic);
+                    s.transport(TransportAction::PANIC);
+                    s.transport(TransportAction::PANIC);
                 }
                 let from = (s.now() + BLOCK) as usize;
                 s.run(2400);

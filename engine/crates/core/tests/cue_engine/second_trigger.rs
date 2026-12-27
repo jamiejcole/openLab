@@ -922,7 +922,7 @@ fn a_cue_fading_out_in_a_workspace_panic_restarts_whatever_its_option() {
     for option in [ST::Nothing, ST::Stop, ST::Devamp] {
         let mut rig = Rig::panicking(vec![with(sound(1), option)]);
         rig.start(0, 1);
-        rig.at(100, Input::Panic);
+        rig.at(100, Input::PANIC);
         let out = rig.start(200, 1);
         assert_eq!(voice_starts(&out).len(), 1, "{option:?}");
         assert_eq!(rig.state(1), CueState::Running);

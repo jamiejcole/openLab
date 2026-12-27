@@ -448,9 +448,9 @@ impl Control {
                 // The one transport an app connection may send: Esc, which is app-scope.
                 ClientMessage::Transport {
                     id,
-                    action: TransportAction::Panic,
+                    action: TransportAction::Panic { over },
                 } => {
-                    self.panic_all();
+                    self.panic_all_over(over);
                     reply(to, self.acted(id));
                     Flow::Continue
                 }

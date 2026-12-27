@@ -522,12 +522,15 @@ pub enum NetworkProtocol {
     Tcp,
 }
 
+/// The longest a panic fades, in seconds.
+pub const MAX_PANIC_DURATION: f64 = 60.0;
+
 /// Settings that travel with the show file (WS-06). Times in seconds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
     /// Double-GO protection: GOs closer together than this are ignored (PB-02). 0 to 10 s; 0 = off.
     pub min_go_interval: f64,
-    /// Panic fade-out time (PB-03), 0 to 60 s.
+    /// Panic fade-out time (PB-03), 0 to [`MAX_PANIC_DURATION`].
     pub panic_duration: f64,
     /// Who may do what over OSC (NET-02): the passcode table with each passcode's rights.
     pub osc_access: OscAccess,

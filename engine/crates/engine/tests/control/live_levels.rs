@@ -1138,7 +1138,7 @@ fn panic_during_a_duck_leaves_no_ducked_level_on_the_next_run() {
     start(&mut s, 1);
     start(&mut s, 2);
     s.run(u64::from(RATE));
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(u64::from(RATE));
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
     let again = start(&mut s, 1) as usize;
@@ -1194,7 +1194,7 @@ fn panic_during_a_duck_never_brings_the_ducked_cue_up_whatever_the_cue_order() {
         let mut s = ducked_show(ducker_first, 5.0, -40.0, 1.0);
         s.run(u64::from(RATE) * 2);
         let p = s.now() as usize;
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         s.run(u64::from(RATE) * 2);
         let out = s.channel(0);
         assert_eq!(rise_after(&out, p), 0.0, "ducker first {ducker_first}");
@@ -1223,7 +1223,7 @@ fn a_duck_return_under_way_stops_rising_when_the_cue_starts_fading_out() {
     };
     let late = u64::from(RATE) * 45 / 10;
     for (what, action) in [
-        ("panic", TransportAction::Panic),
+        ("panic", TransportAction::PANIC),
         ("stop with a fade", stop_fade),
     ] {
         let mut s = ducked_show(false, 3.0, -40.0, 2.0);
@@ -1601,7 +1601,7 @@ fn stopping_the_deepest_ducking_cue_hands_back_to_the_next_and_panic_lets_all_go
     at_db(&out, stop + rate / 4, -16.0, "half way back");
     at_db(&out, stop + rate / 2 + 10, -12.0, "B's");
     assert!(largest_step(&out, stop - 10) < LEVEL * 0.003);
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(u64::from(RATE));
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
     assert_eq!(s.control().engine().state(id(2)), CueState::Idle);

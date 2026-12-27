@@ -767,7 +767,7 @@ async fn a_full_show_session_over_the_websocket() {
         c.state(2) == Some(WireCueState::Running)
     })
     .await;
-    c.transport(TransportAction::Panic).await;
+    c.transport(TransportAction::PANIC).await;
     show.advance(2000);
     c.wait("every cue idle", |c| c.states.is_empty()).await;
     assert!(show.advance(256).peak == 0.0, "panic leaves silence");
@@ -1725,7 +1725,7 @@ async fn websocket_and_osc_clients_see_one_consistent_show() {
     assert!(show.advance(1000).peak == 0.0);
     b.transport(TransportAction::ResumeAll).await;
     assert!(show.advance(1000).peak > 0.2);
-    a.transport(TransportAction::Panic).await;
+    a.transport(TransportAction::PANIC).await;
     show.advance(2000);
     for ws in [&mut a, &mut b] {
         ws.wait("everything idle", |c| c.states.is_empty()).await;
@@ -1890,7 +1890,7 @@ async fn stepped_session(show: &std::path::Path) -> Told {
     assert!(second <= 0.2, "{first} then {second}");
     assert_eq!(ws.state(1), Some(WireCueState::Running));
 
-    ws.transport(TransportAction::Panic).await;
+    ws.transport(TransportAction::PANIC).await;
     // Past the show's 0.1 s panic fade.
     ok_call(&mut ws, advance_by(VRATE / 5)).await;
     ws.wait("cue 1 idle after the panic", |c| c.state(1).is_none())

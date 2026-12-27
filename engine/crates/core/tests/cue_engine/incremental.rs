@@ -1014,7 +1014,7 @@ fn what_is_at_rest_and_sound_costs_no_allocation() {
     assert!(bytes < 1_000, "{bytes} bytes for a snapshot's questions");
 
     let stop_all = Input::StopAll;
-    let steps = [Input::PauseAll, Input::ResumeAll, Input::Panic, stop_all];
+    let steps = [Input::PauseAll, Input::ResumeAll, Input::PANIC, stop_all];
     for (at, input) in (100..).step_by(100).zip(steps) {
         // A debug build checks the whole model on every call: a tick costs that and nothing else.
         let tick = allocated(|| rig.tick(at)).1;

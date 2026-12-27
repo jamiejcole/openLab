@@ -703,7 +703,7 @@ fn a_paused_cue_whose_stream_fails_before_playing_follows_only_on_resume() {
     rig.go(0);
     rig.at(10, Input::Pause { cue: id(1) });
     failed_before_playing(&mut rig, 20, 1);
-    rig.at(30, Input::Panic);
+    rig.at(30, Input::PANIC);
     assert!(starts(&rig.at(40, Input::Resume { cue: id(1) })).is_empty());
     assert!(starts(&rig.tick(10_000)).is_empty());
 }
@@ -1034,7 +1034,7 @@ fn stop_or_panic_while_the_halted_playlist_waits_cancels_its_follow() {
 
         let (mut rig, _) = halted_rig(sound(12), Some(10.0), false);
         rig.tick(at.min(20_000));
-        rig.at(at, Input::Panic);
+        rig.at(at, Input::PANIC);
         assert_eq!(rig.state(1), CueState::Idle);
         assert!(rig.engine.next_deadline().is_none());
         assert!(starts(&rig.tick(30_000)).is_empty());
@@ -1217,7 +1217,7 @@ fn panic_ends_a_looping_follow_through() {
     rig.go(0);
     rig.tick(1000);
     rig.tick(2000);
-    rig.at(2500, Input::Panic);
+    rig.at(2500, Input::PANIC);
     assert!(rig.engine.next_deadline().is_none());
     assert!(starts(&rig.tick(10_000)).is_empty());
 }

@@ -303,7 +303,7 @@ fn ringing() -> OfflineShow {
 fn a_panic_leaves_nothing_ringing_in_an_output() {
     let mut s = ringing();
     let from = s.now() as usize;
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(4000);
     let x = s.channel(0);
     let (early, late) = (rms(&x[from..from + 400]), rms(&x[from + 1200..from + 1600]));
@@ -312,7 +312,7 @@ fn a_panic_leaves_nothing_ringing_in_an_output() {
 
     // A cue started within the fade is heard whole a moment later, and rings.
     let mut s = ringing();
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(400);
     let from = start(&mut s, 2) as usize;
     s.run(4000);
@@ -330,7 +330,7 @@ fn a_panic_leaves_nothing_ringing_in_an_output() {
     );
 
     for (what, silent) in [
-        (vec![TransportAction::Panic, TransportAction::Panic], true),
+        (vec![TransportAction::PANIC, TransportAction::PANIC], true),
         (vec![TransportAction::HardStopAll], true),
         (vec![TransportAction::ResetAll], true),
         (vec![TransportAction::StopAll], false),
@@ -365,7 +365,7 @@ fn what_a_panic_fades_leaves_no_echo_under_the_next_go() {
         (1000, go()),
         (400, vec![play(2, true)]),
         (400, vec![play(2, false), play(3, false)]),
-        (400, vec![play(2, false), TransportAction::Panic]),
+        (400, vec![play(2, false), TransportAction::PANIC]),
         (400, vec![play(2, false), TransportAction::HardStopAll]),
         (
             400,
@@ -388,7 +388,7 @@ fn what_a_panic_fades_leaves_no_echo_under_the_next_go() {
         set(&mut s, effects(&cue_output(0), &[endless()]));
         start(&mut s, 1);
         s.run(2000);
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         s.run(after);
         let from = s.now() as usize;
         for action in actions {
@@ -418,7 +418,7 @@ fn a_cut_right_after_a_pause_leaves_no_echo() {
         for cut in [
             vec![TransportAction::HardStopAll],
             vec![TransportAction::ResetAll],
-            vec![TransportAction::Panic, TransportAction::Panic],
+            vec![TransportAction::PANIC, TransportAction::PANIC],
         ] {
             for apart in [0, SHORT] {
                 let what = format!("{at} {cut:?} {apart}");
@@ -572,7 +572,7 @@ fn cut_around_voices(second: bool) {
     };
     let hard = [TransportAction::HardStopAll];
     let reset = [TransportAction::ResetAll];
-    let panics = [TransportAction::Panic, TransportAction::Panic];
+    let panics = [TransportAction::PANIC, TransportAction::PANIC];
     // None: the show is closed.
     let cuts: [Option<&[TransportAction]>; 4] = [Some(&hard), Some(&reset), Some(&panics), None];
     let mut wrong = Vec::new();
@@ -921,7 +921,7 @@ fn an_outputs_effects_go_with_the_patch_to_another_device() {
     let last = |s: &DeviceShow, dev: &str| *s.device_channel(dev, 0).last().unwrap();
     assert!(last(&s, DEV2) > 0.4, "through them: {}", last(&s, DEV2));
     assert!(last(&s, DEV) > 0.05, "rings out: {}", last(&s, DEV));
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(1200);
     let silent = |s: &DeviceShow, dev: &str| {
         let x = s.device_channel(dev, 0);
@@ -1280,7 +1280,7 @@ fn a_patch_on_a_device_at_another_rate_fades_in_the_same_time() {
         s.run(2000);
         let from = s.device_channel(DEV2, 0).len();
         s.transport(if rings {
-            TransportAction::Panic
+            TransportAction::PANIC
         } else {
             start(2)
         });

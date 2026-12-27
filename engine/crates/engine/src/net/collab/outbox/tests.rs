@@ -162,7 +162,7 @@ fn a_panic_overtakes_everything_that_waits_here() {
     r.notes(4, 1);
     r.transport(5, start(3));
     r.request(6, Request::Save);
-    r.transport(7, TransportAction::Panic);
+    r.transport(7, TransportAction::PANIC);
     assert_eq!(r.told(), [(2, OFF), (5, OFF)]);
     let arrived = r.arrives();
     let kinds: Vec<_> = arrived.iter().map(ClientMessage::type_name).collect();
@@ -173,7 +173,7 @@ fn a_panic_overtakes_everything_that_waits_here() {
     assert!(matches!(
         &arrived[0],
         ClientMessage::Transport {
-            action: TransportAction::Panic,
+            action: TransportAction::PANIC,
             ..
         }
     ));
@@ -182,10 +182,10 @@ fn a_panic_overtakes_everything_that_waits_here() {
     let actions: Vec<_> = (1..=300).map(start).collect();
     r.transport(8, TransportAction::Batch { actions });
     assert_eq!(r.part(), Some(None));
-    r.transport(9, TransportAction::Panic);
+    r.transport(9, TransportAction::PANIC);
     assert_eq!(r.told(), [(8, OFF)]);
     r.transport(10, start(1));
-    assert_eq!(r.actions(), [TransportAction::Panic, start(1)]);
+    assert_eq!(r.actions(), [TransportAction::PANIC, start(1)]);
 }
 
 /// The rule for a stop of one cue is the show computer's own: the start it is meant for never
@@ -211,9 +211,9 @@ fn a_stop_never_arrives_before_a_start_it_is_meant_for() {
     r.transport(8, go());
     r.transport(9, stop(1));
     r.transport(10, stop(2));
-    r.transport(11, TransportAction::Panic);
+    r.transport(11, TransportAction::PANIC);
     assert_eq!(r.told(), [(8, OFF)]);
-    assert_eq!(r.actions(), [TransportAction::Panic, stop(1), stop(2)]);
+    assert_eq!(r.actions(), [TransportAction::PANIC, stop(1), stop(2)]);
 
     // Letting go of this cue starts it again: no stop.
     let release = TransportAction::TriggerReleased { cue: id(9) };
@@ -282,9 +282,9 @@ fn the_stops_of_a_batch_called_off_are_still_sent() {
     r.notes(9, 1);
     r.transport(10, batch(&[stop(1), start(2)]));
     r.transport(11, stop(2));
-    r.transport(12, TransportAction::Panic);
+    r.transport(12, TransportAction::PANIC);
     assert_eq!(r.told(), [(10, OFF)]);
-    assert_eq!(r.actions(), [TransportAction::Panic, stop(2)]);
+    assert_eq!(r.actions(), [TransportAction::PANIC, stop(2)]);
 }
 
 /// Panics that wait are two at most, as more do nothing, and whoever asked for one more learns
@@ -293,7 +293,8 @@ fn the_stops_of_a_batch_called_off_are_still_sent() {
 fn many_panics_are_two_and_none_is_refused() {
     let mut r = rig();
     for n in 1..=100 {
-        r.transport(n, TransportAction::Panic);
+        let over = (n % 3 != 0).then_some((n % 3) as f64);
+        r.transport(n, TransportAction::Panic { over });
         r.transport(n + 100, stop(1));
     }
     // Those past what is kept are told at once that nobody will tell them.
@@ -308,7 +309,7 @@ fn many_panics_are_two_and_none_is_refused() {
         .filter_map(|m| match m {
             ClientMessage::Transport {
                 id,
-                action: TransportAction::Panic,
+                action: TransportAction::Panic { .. },
             } => Some(*id),
             _ => None,
         })

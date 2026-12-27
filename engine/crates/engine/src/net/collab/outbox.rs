@@ -300,7 +300,7 @@ impl Outbox {
         call_off(&mut self.stops, off, keep);
         call_off(&mut self.ordered, off, keep);
         self.take_back_if(off, keep);
-        let same = |w: &&mut Waiting| w.show_stop() == Some(stop);
+        let same = |w: &&mut Waiting| w.show_stop().is_some_and(|s| s.same_as(stop));
         if self.stops.iter_mut().filter(same).count() < stop.most() {
             let others = self.stops.iter().take_while(|w| w.show_stop().is_some());
             let at = others.count();

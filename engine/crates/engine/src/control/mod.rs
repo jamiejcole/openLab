@@ -1842,8 +1842,8 @@ impl Control {
                 cx.hush(&TransportAction::HardStopAll);
             }
             // A second panic within the fade is a hard stop.
-            cx.feed(Input::Panic, now);
-            cx.feed(Input::Panic, now);
+            cx.feed(Input::PANIC, now);
+            cx.feed(Input::PANIC, now);
             // It has its turn after a GO under way, whose work is bounded.
             for _ in 0..MAX_LAST_CALLS {
                 if cx.doc.model.engine().stops_of_all() == 0 {

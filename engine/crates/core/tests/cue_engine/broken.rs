@@ -1531,7 +1531,7 @@ fn stop_panic_and_reset_clear_a_paused_mark_left_by_a_lost_device() {
             fade_out: None,
         },
         Input::StopAll,
-        Input::Panic,
+        Input::PANIC,
         Input::ResetAll,
         Input::Reset { cue: id(1) },
         Input::PanicCue { cue: id(1) },

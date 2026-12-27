@@ -1920,7 +1920,7 @@ mod tests {
 
         let first = ask(&mut client, to_top.clone(), upto(1));
         let second = ask(&mut client, to_top.clone(), upto(2));
-        let esc = ask(&mut client, TransportAction::Panic, upto(2));
+        let esc = ask(&mut client, TransportAction::PANIC, upto(2));
         assert!(esc.is_answered());
         client.pump(1.0);
         assert!(!first.is_answered() && !second.is_answered());

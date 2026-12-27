@@ -301,7 +301,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 
 ## Several docs
 - Panic and hotkey are **app-scope** and fan out to every doc; Pause All, Stop All, GO and the rest act on the doc they are sent to.
-- **Panic** (`panic_all`, Esc or `transport: panic` on an app connection) panics every doc as a `panic` transport (twice within the fade is a hard stop in each).
+- **Panic** (`panic_all`, Esc or `transport: panic` on an app connection) panics every doc as a `panic` transport (twice within the fade is a hard stop in each); with `over`, over that time (`panic_all_over`). The hush of it, and a guest's (`ShowStop::Panic`), take the same time.
 - **Hotkeys**: `Control::hotkey` (`phase: down`) fires (`fire`) every list `Workspace::lists_with_hotkey` and every cue `Workspace::cues_with_hotkey` returns, in every doc (same key and modifiers, workspace order; shared hotkeys all start, no warning).
   A doc whose workspace map (transport, selected-cue or cue-editing keys) uses that key starts nothing (the workspace action wins; that action is the front window's, not the engine's; the engine does nothing on a cue-editing key).
   `Control::hotkey_released` (`phase: up`) sends `ListTriggerReleased` and `TriggerReleased` to the same lists and cues; a cue whose second trigger is not on release ignores it. A press on a paused cue resumes it. Semantics: skill `cue-engine`.

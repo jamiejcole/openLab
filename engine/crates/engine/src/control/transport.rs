@@ -158,7 +158,7 @@ impl DocCx<'_> {
 
     /// What a stop of the whole show leaves to do here once the cue engine has made it.
     pub(super) fn after_stop_of_all(&mut self, action: &TransportAction, now: SampleTime) {
-        let panic = matches!(action, TransportAction::Panic);
+        let panic = matches!(action, TransportAction::Panic { .. });
         let cuts = matches!(
             action,
             TransportAction::HardStopAll | TransportAction::ResetAll
@@ -167,7 +167,7 @@ impl DocCx<'_> {
         // everything at once: a second Panic within the fade is a hard stop (unless this one
         // already was).
         if panic && self.eng.outputs.is_frozen() && self.doc.model.engine().panic_end().is_some() {
-            self.feed(Input::Panic, now);
+            self.feed(Input::PANIC, now);
         }
         // Stops held for a GO's pictures to open go with everything else, not after it.
         let end = (self.doc.model.engine().panic_end()).filter(|e| panic && *e > now);
@@ -284,9 +284,14 @@ impl Control {
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
     pub fn panic_all(&mut self) {
+        self.panic_all_over(None);
+    }
+
+    /// [`Self::panic_all`], over `over` seconds if it says so.
+    pub(super) fn panic_all_over(&mut self, over: Option<f64>) {
         self.each_doc(|cx| {
             let now = cx.now();
-            cx.transport(TransportAction::Panic, now);
+            cx.transport(TransportAction::Panic { over }, now);
         });
         self.eng.outputs.pump();
     }
@@ -359,7 +364,7 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Start { cue, audition } if audition => Input::AuditionStart { cue },
         TransportAction::Preview { cue, audition } if audition => Input::AuditionPreview { cue },
         TransportAction::Go { list, .. } => Input::Go { list },
-        TransportAction::Panic => Input::Panic,
+        TransportAction::Panic { over } => Input::Panic { over },
         TransportAction::GoFrom { list, cue, .. } => Input::GoFrom { list, cue },
         TransportAction::StopAll => Input::StopAll,
         TransportAction::HardStopAll => Input::HardStopAll,

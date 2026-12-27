@@ -135,7 +135,7 @@ fn an_auditioned_start_of_a_list_due_with_a_stop_of_everything_is_stopped_with_i
     let ws = with_second(vec![waiting], vec![wait(20, 9.0), wait(21, 9.0)]);
     for (input, stops) in [
         (Input::Tick, false),
-        (Input::Panic, true),
+        (Input::PANIC, true),
         (Input::StopAll, true),
         (Input::HardStopAll, true),
         (Input::ResetAll, true),
@@ -162,7 +162,7 @@ fn a_start_of_a_list_due_as_everything_is_stopped_leaves_nothing_running() {
     let mut waiting = start_at(10, two().as_target());
     waiting.pre_wait = 1.0;
     let ws = with_second(vec![waiting], vec![wait(20, 9.0)]);
-    for input in [Input::Panic, Input::StopAll, Input::ResetAll] {
+    for input in [Input::PANIC, Input::StopAll, Input::ResetAll] {
         let mut rig = rig(ws.clone());
         rig.go(0);
         rig.at(1000, input.clone());
@@ -490,7 +490,7 @@ fn a_stop_has_its_turn_right_after_what_falls_due_with_it() {
     for input in [
         Input::StopAll,
         Input::HardStopAll,
-        Input::Panic,
+        Input::PANIC,
         Input::PauseAll,
         Input::ResetAll,
         Input::DeviceLost,
@@ -672,7 +672,7 @@ fn stopping_everything_in_the_middle_of_a_cycle_leaves_nothing_queued() {
     for input in [
         Input::StopAll,
         Input::HardStopAll,
-        Input::Panic,
+        Input::PANIC,
         Input::ResetAll,
         Input::DeviceLost,
     ] {
@@ -757,7 +757,7 @@ fn a_stop_by_hand_is_carried_out_at_the_sample_a_cycle_was_cut() {
     let target = Some(two().as_target());
     for input in [
         Input::StopAll,
-        Input::Panic,
+        Input::PANIC,
         Input::Stop {
             cue: id(900),
             fade_out: None,
@@ -1285,7 +1285,7 @@ fn a_stop_in_the_show_takes_no_start_of_an_audition_with_it() {
     for stop in stops_of(1000).into_iter().chain([
         Input::Pause { cue: id(1000) },
         Input::StopAll,
-        Input::Panic,
+        Input::PANIC,
     ]) {
         let stop = Input::InShow(Box::new(stop));
         let mut rig = busy_with_sounds();
@@ -1338,7 +1338,7 @@ fn a_stop_in_a_batch_with_a_panic_is_heard_as_a_stop() {
     rig.ws.settings.panic_duration = 1.0;
     rig.engine.model_changed();
     let stop = Input::HardStop { cue: id(1000) };
-    let inputs = vec![stop, Input::Panic];
+    let inputs = vec![stop, Input::PANIC];
     let out = all_of(&mut rig, &[Input::Each { inputs }]);
     let fade = voice_stops(&out).iter().map(|s| (s.0, s.2)).next();
     assert_eq!(fade, Some((id(1000), None)));

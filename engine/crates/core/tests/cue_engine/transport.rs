@@ -75,7 +75,7 @@ impl Rig {
     }
 
     fn panic(&mut self, now: SampleTime) -> Vec<Action> {
-        self.at(now, Input::Panic)
+        self.at(now, Input::PANIC)
     }
 
     /// Only cues with static problems report a state, and nothing is pending.
@@ -312,6 +312,44 @@ fn a_second_panic_during_the_fade_stops_everything_at_once() {
         voice_stops(&rig.panic(3100)),
         vec![(id(3), 3100, panic_fade(1000))]
     );
+}
+
+/// A panic over a time of its own fades over that, not the workspace's; the next one within it, of
+/// any time, cuts, and one of 0 cuts by itself. The workspace's own time stands for the next plain one.
+#[test]
+fn a_panic_over_its_own_time() {
+    let over = |seconds| Input::Panic {
+        over: Some(seconds),
+    };
+    let mut rig = Rig::panicking(vec![sound(1), sound(2)]);
+    rig.start(0, 1);
+    let panic = rig.at(100, over(0.25));
+    assert_eq!(voice_stops(&panic), vec![(id(1), 100, panic_fade(250))]);
+    assert_eq!(rig.engine.panic_end(), Some(350));
+    rig.tick(350);
+    assert!(!rig.engine.has_active_cues());
+
+    for second in [over(60.0), Input::PANIC, over(0.0)] {
+        rig.start(1000, 1);
+        rig.at(1100, over(2.0));
+        let cut = rig.at(2100, second);
+        assert_eq!(voice_stops(&cut), vec![(id(1), 2100, None)]);
+        assert_eq!(rig.engine.panic_end(), None);
+        rig = Rig::panicking(vec![sound(1), sound(2)]);
+    }
+    rig.start(0, 1);
+    // Fading in a panic of its own, which is longer: all are over by the time asked for.
+    rig.at(100, Input::PanicCue { cue: id(1) });
+    let panic = rig.at(200, over(0.25));
+    assert_eq!(voice_stops(&panic), vec![(id(1), 200, panic_fade(250))]);
+
+    let mut rig = Rig::panicking(vec![sound(1)]);
+    rig.start(0, 1);
+    let cut = rig.at(100, over(0.0));
+    assert_eq!(voice_stops(&cut), vec![(id(1), 100, None)]);
+    rig.start(200, 1);
+    let plain = rig.panic(300);
+    assert_eq!(voice_stops(&plain), vec![(id(1), 300, panic_fade(1000))]);
 }
 
 #[test]
@@ -1185,7 +1223,7 @@ fn a_held_playlist_step_is_cancelled_by_a_stop_or_panic_and_kept_by_a_resume() {
             cue: id(1),
             fade_out: None,
         },
-        Input::Panic,
+        Input::PANIC,
         Input::StopAll,
     ] {
         let mut rig = Rig::panicking(vec![playlist(1, vec![sound(2), sound(3)])]);
@@ -1245,11 +1283,11 @@ fn a_failure_while_paused_in_a_running_playlist_starts_nothing_until_the_resume(
 /// and is ignored.
 #[test]
 fn a_stream_failure_after_stop_all_or_a_hard_panic_is_ignored() {
-    for hard in [Input::StopAll, Input::Panic] {
+    for hard in [Input::StopAll, Input::PANIC] {
         let mut rig = Rig::panicking(vec![playlist(1, vec![sound(2), sound(3)])]);
         rig.start(0, 2);
         let run = rig.run(2);
-        if matches!(hard, Input::Panic) {
+        if matches!(hard, Input::PANIC) {
             rig.panic(50);
         }
         rig.at(100, hard);
@@ -1785,7 +1823,7 @@ fn a_held_end_is_cancelled_by_a_stop_reset_or_panic() {
             fade_out: None,
         },
         Input::Reset { cue: id(2) },
-        Input::Panic,
+        Input::PANIC,
         Input::StopAll,
     ];
     for cancel in cancels {
@@ -2154,7 +2192,7 @@ fn a_panic_leaves_no_tail_and_fades_out_those_there_are() {
     rig.stop(300, 2);
     rig.start(300, 3);
     let playing = rig.run(3);
-    let a = rig.at(400, Input::Panic);
+    let a = rig.at(400, Input::PANIC);
     let fade = Some(1000);
     assert_eq!(
         rings(&a),
@@ -2179,16 +2217,16 @@ fn a_panic_leaves_no_tail_and_fades_out_those_there_are() {
     // Only a tail left; and the second press.
     let old = rig.ringing(2000, 1);
     assert_eq!(
-        rings(&rig.at(2200, Input::Panic)),
+        rings(&rig.at(2200, Input::PANIC)),
         vec![(old, 2200, fade, false)]
     );
-    let a = rig.at(2300, Input::Panic);
+    let a = rig.at(2300, Input::PANIC);
     assert_eq!(rings(&a), vec![(old, 2300, None, false)]);
     assert!(!rig.engine.is_tailing(id(1)));
 
     // Stop All cuts what the panic was fading out, though it lets the rest ring.
     let old = rig.ringing(3000, 1);
-    rig.at(3200, Input::Panic);
+    rig.at(3200, Input::PANIC);
     let a = rig.at(3300, Input::StopAll);
     assert_eq!(rings(&a), vec![(old, 3300, None, false)]);
 
@@ -2196,7 +2234,7 @@ fn a_panic_leaves_no_tail_and_fades_out_those_there_are() {
     let old = rig.ringing(4000, 1);
     rig.start(4200, 1);
     let run = rig.run(1);
-    rig.at(4300, Input::Panic);
+    rig.at(4300, Input::PANIC);
     let a = rig.start(4400, 1);
     assert_eq!(
         rings(&a),
@@ -2392,7 +2430,7 @@ fn a_previews_tail_is_not_shown_and_a_panic_silences_it() {
     let a = rig.tail_began(500, 1, run);
     assert!(tail_changes(&a).is_empty());
     assert!(!rig.engine.is_previewing(id(1)) && !rig.engine.is_tailing(id(1)));
-    let a = rig.at(600, Input::Panic);
+    let a = rig.at(600, Input::PANIC);
     assert_eq!(
         a,
         vec![Action::PreviewStop {
@@ -2413,10 +2451,10 @@ fn a_second_panic_cuts_the_echoes_of_a_preview_that_ended_in_the_fade() {
     let mut rig = Rig::panicking(vec![echoing(1)]);
     rig.preview(0, 1);
     let run = rig.engine.preview_run(id(1)).unwrap();
-    rig.at(100, Input::Panic);
+    rig.at(100, Input::PANIC);
     let (cue, at) = (id(1), 200);
     rig.at(200, Input::ActionEnded { cue, run, at });
-    let a = rig.at(300, Input::Panic);
+    let a = rig.at(300, Input::PANIC);
     let cut = Action::PreviewStop {
         cue,
         run,

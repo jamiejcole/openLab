@@ -445,7 +445,7 @@ fn a_slow_device_open_does_not_hold_up_the_inbox() {
     assert_eq!(replies.len(), 2);
     assert_eq!(list_devices(&mut s), vec![primary(OutputState::Lost)]);
     let at = go(&mut s);
-    let replies = s.transport(TransportAction::Panic);
+    let replies = s.transport(TransportAction::PANIC);
     assert!(matches!(
         replies.as_slice(),
         [ServerMessage::Result {
@@ -1320,8 +1320,8 @@ fn a_lost_device_stops_exactly_the_runs_on_it_and_breaks_the_cues_routed_to_it()
     s.run(BLOCK * 3);
     assert_eq!(s.channel(0)[at as usize], 0.25);
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
-    s.transport(TransportAction::Panic);
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
+    s.transport(TransportAction::PANIC);
     s.run(BLOCK * 4);
     assert_eq!(s.control().live_voices(), 0);
     assert_eq!(s.control().held_streams(), s.control().primed().len());
@@ -1411,7 +1411,7 @@ fn panic_and_stop_during_an_outage_leave_nothing_to_resume() {
     lose(&mut s);
     s.take_outbound();
     s.transport(TransportAction::HardStop { cue: id(1) });
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.wait_wall(Duration::from_secs(2), 2);
     replug(&mut s);
     s.run(BLOCK * 4);
@@ -1432,13 +1432,13 @@ fn a_panic_fade_under_way_when_the_device_goes_ends_with_it() {
     let mut s = device_show(ws);
     start(&mut s, 1);
     s.run(BLOCK * 3);
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(BLOCK * 2);
     let cut = s.rendered() as usize;
     lose(&mut s);
     // The fading voice is stopped with the rest; a second Panic is the hard stop (a fade could
     // not play) and starts no new fade.
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     assert_eq!(s.control().engine().panic_end(), None);
     replug(&mut s);
     s.run(BLOCK * 4);
@@ -6397,7 +6397,7 @@ fn a_looping_cue_moved_then_devamped_and_paused_before_the_swap_plays_nothing_ex
 #[test]
 fn a_looping_cue_moved_then_devamped_and_panicked_before_the_swap_plays_nothing_extra() {
     let heard = moved_then_devamped(false, 0, |s| {
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
     });
     for [h, still] in &heard {
         assert_eq!(h, still);
@@ -6712,7 +6712,7 @@ fn a_stop_or_panic_while_a_move_waits_to_be_tried_again_leaves_nothing() {
         let mut m = slow_move(3400);
         assert_eq!(m.warns().len(), 1, "the move was given up first");
         if panic {
-            m.s.transport(TransportAction::Panic);
+            m.s.transport(TransportAction::PANIC);
         } else {
             m.s.transport(TransportAction::Stop {
                 cue: id(1),

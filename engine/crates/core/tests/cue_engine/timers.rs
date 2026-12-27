@@ -159,7 +159,7 @@ fn panic_stop_and_reset_clear_every_timer() {
 
     let mut rig = Rig::panicking(cues());
     started(&mut rig);
-    rig.at(1000, Input::Panic);
+    rig.at(1000, Input::PANIC);
     assert_eq!(rig.read(1000), []);
     assert_eq!(rig.timers(3000), []);
 

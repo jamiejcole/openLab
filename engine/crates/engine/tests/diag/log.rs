@@ -153,7 +153,7 @@ fn other_transport_actions_are_logged_with_the_cue_they_name() {
         cue: id(2),
         fade_out: None,
     });
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     let log = events(&mut s);
     let transports: Vec<(&str, Option<_>)> = log
         .iter()

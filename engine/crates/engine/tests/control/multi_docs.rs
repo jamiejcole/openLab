@@ -190,7 +190,7 @@ fn a_count_change_in_one_doc_fits_its_mapping_and_leaves_the_other_docs() {
 #[test]
 fn panic_stop_all_and_pause_all_in_one_doc_leave_the_other_alone() {
     for action in [
-        TransportAction::Panic,
+        TransportAction::PANIC,
         TransportAction::StopAll,
         TransportAction::PauseAll,
     ] {
@@ -1032,7 +1032,7 @@ fn a_random_operator_over_several_docs_leaves_nothing_behind() {
             let doc = ids[next(ids.len() as u64) as usize];
             let n = u128::from(next(3)) + 1;
             match next(10) {
-                0 => s.transport_doc(doc, TransportAction::Panic),
+                0 => s.transport_doc(doc, TransportAction::PANIC),
                 1 => s.transport_doc(doc, TransportAction::StopAll),
                 2 => s.transport_doc(doc, TransportAction::PauseAll),
                 3 => s.transport_doc(doc, TransportAction::ResumeAll),

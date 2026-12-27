@@ -1922,8 +1922,8 @@ impl DocCx<'_> {
     pub(super) fn stop_everything(&mut self) {
         let now = self.now();
         // A second Panic within the first's fade is a hard stop.
-        self.feed(Input::Panic, now);
-        self.feed(Input::Panic, now);
+        self.feed(Input::PANIC, now);
+        self.feed(Input::PANIC, now);
         self.silence_orphans(Scope::All, now);
         // Whatever the engine did not own any more.
         let floor = self.stop_floor();

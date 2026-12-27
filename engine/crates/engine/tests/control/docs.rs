@@ -3198,7 +3198,7 @@ fn always_audition_is_seen_by_all_unsaved_and_off_at_open() {
     assert!(r.s.control().snapshot().document.always_audition);
     assert!(warned(&mut r.s));
     assert!(!r.s.control().is_unsaved(), "a switch is not an edit");
-    r.s.transport(TransportAction::Panic);
+    r.s.transport(TransportAction::PANIC);
     r.s.run(100);
     assert!(r.s.control().snapshot().document.always_audition);
     save_as(&mut r.s, &path);

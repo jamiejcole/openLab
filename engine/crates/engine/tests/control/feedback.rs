@@ -400,7 +400,7 @@ fn a_long_show_leaves_no_voice_or_stream_behind() {
         }
         s.run(500);
     }
-    s.transport(TransportAction::Panic);
+    s.transport(TransportAction::PANIC);
     s.run(2000);
     assert_eq!(s.control().engine().cue_states().count(), 0);
     assert!(s.control().is_idle());
@@ -896,12 +896,12 @@ fn a_panic_fades_the_echoes_with_the_sound_and_leaves_none() {
             s.run(1000);
         }
         let t = s.now() as usize;
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         let mut end = t + 800;
         if twice {
             s.run(BLOCK * 2);
             end = s.now() as usize;
-            s.transport(TransportAction::Panic);
+            s.transport(TransportAction::PANIC);
         }
         s.run(3000);
         let one = s.channel(0);
@@ -1464,7 +1464,7 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
                     cue: c,
                     position: next(20) as f64 / 10.0,
                 },
-                11 if next(3) == 0 => TransportAction::Panic,
+                11 if next(3) == 0 => TransportAction::PANIC,
                 11 => TransportAction::StopAll,
                 12 => TransportAction::Preview {
                     cue: c,

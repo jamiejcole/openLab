@@ -333,7 +333,7 @@ fn each_supported_address_becomes_its_protocol_input() {
                 audition: false,
             }),
         ),
-        ("/panic", vec![], transport(TransportAction::Panic)),
+        ("/panic", vec![], transport(TransportAction::PANIC)),
         ("/pause", vec![], transport(TransportAction::PauseAll)),
         ("/resume", vec![], transport(TransportAction::ResumeAll)),
         ("/reset", vec![], transport(TransportAction::ResetAll)),
@@ -445,12 +445,12 @@ fn each_supported_address_becomes_its_protocol_input() {
 
 #[test]
 fn inputs_become_the_messages_the_ui_sends() {
-    let input = transport(TransportAction::Panic);
+    let input = transport(TransportAction::PANIC);
     assert_eq!(
         input.into_client_message(RequestId(9)).unwrap(),
         ClientMessage::Transport {
             id: RequestId(9),
-            action: TransportAction::Panic
+            action: TransportAction::PANIC
         }
     );
 }
@@ -2345,7 +2345,7 @@ fn stop_hard_stop_and_per_cue_panic_and_hard_stop_are_transport_actions() {
     );
     assert_eq!(
         one_input(&mut osc, &show, "/panic", vec![]),
-        transport(TransportAction::Panic)
+        transport(TransportAction::PANIC)
     );
     assert_eq!(
         one_input(&mut osc, &show, "/cue/1/panic", vec![]),
@@ -3500,7 +3500,7 @@ fn a_tcp_stream_dispatches_and_counts_oversize_and_garbage() {
                 list: LIST,
                 audition: false
             }),
-            transport(TransportAction::Panic)
+            transport(TransportAction::PANIC)
         ]
     );
     assert_eq!(replies.len(), 1);
@@ -3540,7 +3540,7 @@ fn a_bundle_is_flattened_in_order_and_time_tags_are_ignored() {
                 audition: false
             }),
             transport(TransportAction::PauseAll),
-            transport(TransportAction::Panic)
+            transport(TransportAction::PANIC)
         ]
     );
     assert_eq!(osc.stats().messages, 3);

@@ -1199,7 +1199,7 @@ fn a_hard_stop_cuts_the_fade_of_a_cue_panicked_during_a_click() {
         s.run(1024);
         seek(&mut s, 1, 4.0);
         s.run(BLOCK);
-        s.transport(TransportAction::Panic);
+        s.transport(TransportAction::PANIC);
         s.run(320);
         let t = s.now() as usize;
         s.transport(TransportAction::HardStopAll);

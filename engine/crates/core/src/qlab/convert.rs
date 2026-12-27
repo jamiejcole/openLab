@@ -316,7 +316,7 @@ impl Converter<'_, '_> {
         };
         let s = &mut ws.settings;
         if let Some(v) = num("panicDuration")? {
-            s.panic_duration = v.clamp(0.0, 60.0);
+            s.panic_duration = v.clamp(0.0, crate::MAX_PANIC_DURATION);
         }
         if let Some(v) = num("minTimeBetweenGOs")? {
             s.min_go_interval = v.clamp(0.0, 10.0);

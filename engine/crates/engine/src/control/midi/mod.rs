@@ -526,7 +526,7 @@ impl DocCx<'_> {
             OscControlAction::PlayheadNextSequence => {
                 list.map(|list| TransportAction::PlayheadNextSequence { list })
             }
-            OscControlAction::PanicAll => Some(TransportAction::Panic),
+            OscControlAction::PanicAll => Some(TransportAction::PANIC),
             OscControlAction::PauseAll => Some(TransportAction::PauseAll),
             OscControlAction::ResumeAll => Some(TransportAction::ResumeAll),
             OscControlAction::ResetAll => Some(TransportAction::ResetAll),
@@ -606,7 +606,7 @@ impl DocCx<'_> {
             (MscCommand::Load, cue) => cue
                 .or(playhead)
                 .map(|cue| TransportAction::Load { cue, at: 0.0 }),
-            (MscCommand::AllOff, _) => Some(TransportAction::Panic),
+            (MscCommand::AllOff, _) => Some(TransportAction::PANIC),
             (MscCommand::Reset, None) => Some(TransportAction::ResetAll),
             (MscCommand::Reset, Some(cue)) => Some(TransportAction::Reset { cue }),
             (MscCommand::StandbyPlus, _) => list.map(|list| TransportAction::PlayheadNext { list }),

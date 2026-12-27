@@ -951,7 +951,7 @@ fn stop_and_panic_end_the_messages_at_once() {
         rig.go(0);
         assert!(!sent_until(&mut rig, 0, 1_000, 10).is_empty());
         if panic_all {
-            rig.at(1_010, Input::Panic);
+            rig.at(1_010, Input::PANIC);
         } else {
             rig.stop(1_010, 1);
         }
