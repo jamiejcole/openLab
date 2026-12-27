@@ -361,7 +361,8 @@ final class OutputOverrideTests: XCTestCase {
             try? await self.real.advance(seconds: 0.3)
             return both.allSatisfy { $0.footer.overrideLabel.stringValue == external }
         }
-        XCTAssertEqual(app.overrides.externalInputSwitch.state, .off)
+        // The panel shows the first workspace's status, a turn of the main queue after that has come.
+        await assertEventually("the panel's box follows") { self.app.overrides.externalInputSwitch.state == .off }
         XCTAssertEqual(app.overrides.localInputSwitch.state, .on)
         await assertEventually { settings.oscInputOffLabels[1].stringValue == loc("inputOff.long.external") }
         XCTAssertEqual(settings.oscCaptureAction, .go, "this computer is still heard")
