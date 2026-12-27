@@ -174,9 +174,7 @@ jobs:
       - name: Build the tests (main)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         timeout-minutes: 60
-        run: |
-          cargo test --locked --no-run --workspace --exclude openlab-video
-          if [ "$RUNNER_OS" = macOS ]; then cargo test --locked --no-run --release --workspace --exclude openlab-video; fi
+        run: ../scripts/rust-checks.sh build-tests-no-video
       - name: Tests
         if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: ../scripts/rust-checks.sh test-no-video
@@ -307,9 +305,7 @@ jobs:
       - name: Build the tests (main)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         timeout-minutes: 50
-        run: |
-          cargo build --locked -p openlab-engine --features test-support
-          cargo test --locked --no-run -p openlab-video -p openlab-app
+        run: ../scripts/rust-checks.sh build-tests-video
       - name: Tests
         if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         run: ../scripts/rust-checks.sh test-video
