@@ -2522,29 +2522,29 @@
 "connect.forget.open.one" = "Its show is open here. The window closes; the show goes on there. Joining again needs a new code.";
 "connect.forget.open.many" = "Its shows are open here. Their windows close; the shows go on there. Joining again needs a new code.";
 "connect.forget.open.confirm" = "Forget and Close";
-"connect.refused.bad_request" = "That address or code cannot be right. An address reads like 192.168.1.20, a code has 10 letters and digits.";
+"connect.refused.bad_request" = "That address or code cannot be right. An address reads like 192.168.1.20, a code has 8 digits. If the show computer shows one with letters, its openLab is older and has to be updated.";
 "connect.refused.unsupported" = "This openLab cannot join other computers now. Quit openLab and open it again.";
 "connect.noAnswer" = "No answer from %@. Check that the show is open there, that other computers may join it, and that both are on the same network.";
 "connect.refused.no_access" = "That computer does not let this one in: nothing is shared there now, or View is not ticked for this computer.";
 "collab.window.title" = "%1$@ (on %2$@)";
 "collab.strip.esc" = "Esc in this window stops this show, if this computer has Control, and every show open on this computer.";
+"collab.rights.tip" = "%@\nWhat can be done from this computer. Click to allow less, or again what the show computer allows.";
 "collab.strip.joining" = "Joining another computer…";
 "collab.strip.connected" = "This show runs on %@";
 "collab.strip.retrying" = "No connection to %@. The show goes on there. Trying again…";
-"collab.rights.linkDown" = "Not connected";
 "collab.rights.showMode" = "Show Mode: view only";
 "collab.rights.view" = "View only";
 "collab.rights.edit" = "View and edit";
 "collab.rights.control" = "View and control";
 "collab.rights.all" = "View, edit and control";
-/* After the rights in the footer, while the playhead follows the selection. */
-"collab.following" = ", playhead follows your selection";
 /* The names of those who have the cue selected. */
 "collab.selectedBy" = "Selected by %@";
 "collab.refused.host_only" = "Only the show computer can do that.";
 "collab.refused.no_access" = "Not done: this computer needs View. Have it ticked on the show computer.";
 "collab.refused.needs_edit" = "Not changed: this computer needs Edit. Have it ticked on the show computer.";
 "collab.refused.needs_control" = "Not done: this computer needs Control. Have it ticked on the show computer.";
+"collab.gaveUp.edit" = "Not changed: editing is given up here. Take it back at the right.";
+"collab.gaveUp.control" = "Not done: control is given up here. Take it back at the right.";
 "collab.refused.show_mode_view_only" = "Not done: the show computer is in Show Mode, and other computers only watch.";
 "collab.refused.too_late" = "Not started: it reached the show computer too late.";
 "collab.refused.file_outside_show" = "Not changed: a file has to be in the show’s own folder on the show computer.";
@@ -2568,6 +2568,7 @@
 "collab.settings.locked.link" = "There is no connection to the show computer. These settings are as last seen.";
 "collab.settings.locked.showMode" = "The show computer is in Show Mode, so other computers can only read its settings.";
 "collab.settings.locked.edit" = "This computer can only read these settings. Have Edit ticked on the show computer.";
+"collab.settings.gaveUp" = "This window was set to only view the show. Allow editing again at the top right of the show’s window.";
 "collab.settings.templateFile" = "Files of this computer are not in the show’s folder.";
 "collab.files" = "Not added: files dropped here are on this computer, not in the show’s folder.";
 "collab.file.missing" = "Missing on the show computer.";
@@ -2630,7 +2631,7 @@
 "settings.collab.askFirst.note" = "When enabled, clients must be let in manually";
 "settings.collab.address" = "Address to type there:";
 "settings.collab.code" = "Code:";
-"settings.collab.codeTime" = "for one computer, replaced in %@";
+"settings.collab.codeTime" = "Refreshes in %@";
 "settings.collab.computers" = "Computers";
 "settings.collab.nobody" = "No computer has joined yet.";
 "settings.collab.away" = "Not here now";

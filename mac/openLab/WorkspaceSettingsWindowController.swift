@@ -697,7 +697,10 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     private func showMessage() {
         let refusal = model.message ?? ""
         let store = model.store
-        let note = store.isRemote ? shownPage.flatMap { RemoteText.settingsNote($0, refusal: store.editRefusal) } : nil
+        let refused = store.editRefusal
+        let note =
+            store.isRemote
+            ? shownPage.flatMap { RemoteText.settingsNote($0, refusal: refused, gaveUp: store.gaveUp(refused)) } : nil
         messageLabel.stringValue = refusal.isEmpty ? note ?? "" : refusal
         messageLabel.textColor = refusal.isEmpty && note != nil ? .secondaryLabelColor : .systemRed
     }

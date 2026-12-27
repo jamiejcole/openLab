@@ -456,6 +456,8 @@ enum Request: Hashable, Sendable, Codable {
     case setSelection(cues: [ModelID])
     /// Gives up the `joinShow` sent with the id `join`: it is answered `cancelled`. App-scope.
     case cancelJoin(join: UInt64)
+    /// What may be done from here in the joined show of the connection: at most what its computer gave.
+    case setRemoteRights(CollabRights)
     /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
     /// which. `code`: that computer's join code, needed the first time only. `found`: the tag of the entry of
     /// `findShows` it was chosen by. App-scope.
@@ -646,6 +648,7 @@ enum Request: Hashable, Sendable, Codable {
             return ("answer_guest", f)
         case .setSelection(let cues): return ("set_selection", [("cues", cues)])
         case .cancelJoin(let join): return ("cancel_join", [("join", join)])
+        case .setRemoteRights(let rights): return ("set_remote_rights", [("rights", rights)])
         case .joinShow(let address, let code, let workspace, let found):
             f.append(("address", address))
             opt(&f, "code", code)
@@ -849,6 +852,8 @@ enum Request: Hashable, Sendable, Codable {
                 rights: try c.decodeIfPresent(CollabRights.self, forKey: "rights"))
         case "set_selection": self = .setSelection(cues: try c.decode([ModelID].self, forKey: "cues"))
         case "cancel_join": self = .cancelJoin(join: try c.decode(UInt64.self, forKey: "join"))
+        case "set_remote_rights":
+            self = .setRemoteRights(try c.decode(CollabRights.self, forKey: "rights"))
         case "join_show":
             self = .joinShow(
                 address: try c.decode(String.self, forKey: "address"),

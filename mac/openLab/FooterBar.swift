@@ -46,7 +46,6 @@ final class FooterBar: NSView {
     /// They take the cue count's place, so both words stand whole in a narrow window.
     let auditionLabel = NSTextField(labelWithString: "")
     /// What may be done in another computer's show, as its rights and link are now; hidden over a show of ours.
-    let rightsLabel = NSTextField(labelWithString: "")
     /// Names the list GO fires while the window shows another and the GO area, which says it, is put away.
     let goListLabel = NSTextField(labelWithString: "")
     let settingsButton = NSButton()
@@ -109,10 +108,6 @@ final class FooterBar: NSView {
         auditionLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         auditionLabel.lineBreakMode = .byTruncatingTail
         auditionLabel.isHidden = true
-        rightsLabel.setAX("footer-rights")
-        rightsLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        rightsLabel.lineBreakMode = .byTruncatingTail
-        rightsLabel.isHidden = true
         goListLabel.setAX("footer-go-list")
         goListLabel.textColor = MarkColour.caution
         goListLabel.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -150,7 +145,7 @@ final class FooterBar: NSView {
             right.addArrangedSubview(v)
         }
         for v in [
-            countLabel, auditionLabel, rightsLabel, alarmButton, inputOffMark, overrideLabel, goListLabel, noticeLabel,
+            countLabel, auditionLabel, alarmButton, inputOffMark, overrideLabel, goListLabel, noticeLabel,
         ] { centre.addArrangedSubview(v) }
         for v in [left, centre, right] { bar.addArrangedSubview(v) }
         bar.distribution = .equalCentering
@@ -189,7 +184,7 @@ final class FooterBar: NSView {
 
     /// What gives way to a device alarm, the first first. The mark for input off never does.
     private var givesWay: [NSTextField] {
-        [countLabel, noticeLabel, goListLabel, auditionLabel, rightsLabel, overrideLabel]
+        [countLabel, noticeLabel, goListLabel, auditionLabel, overrideLabel]
     }
 
     /// While a device alarm is on, it is whole whatever else there is to say: the rest gives way to it, and only
@@ -207,7 +202,6 @@ final class FooterBar: NSView {
                 Self.set(label, hidden: label !== noticeLabel && !wanted(label))
             }
             Self.set(countLabel, resistance: 750)
-            Self.set(rightsLabel, resistance: 750)
             Self.set(auditionLabel, resistance: 3)
             Self.set(overrideLabel, resistance: 2)
             Self.set(goListLabel, resistance: 2)
@@ -274,12 +268,8 @@ final class FooterBar: NSView {
         return shown.reduce(-group.spacing) { $0 + $1.intrinsicContentSize.width.rounded(.up) + group.spacing }
     }
 
-    /// The footer of a window on another computer's show: `rights` in words, and the mode switch off,
-    /// which is that computer's.
-    func showRemote(_ rights: String) {
-        rightsLabel.stringValue = rights
-        rightsLabel.toolTip = rights
-        fitCentre()
+    /// The footer of a window on another computer's show: the mode switch is that computer's, and off.
+    func showRemote() {
         modeSwitch.isEnabled = false
         modeSwitch.toolTip = loc("collab.refused.host_only")
     }

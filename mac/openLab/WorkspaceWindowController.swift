@@ -136,6 +136,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let updateStrip = UpdateStrip()
     /// The last answer to it (tests wait for it).
     var answering: Task<Void, Never>?
+    /// Fewer or more rights chosen on the strip, until this Mac's engine has answered.
+    var choosing: Task<Void, Never>?
     /// What the window follows of such a show, and of who else is on ours (`+Remote`).
     var remoteSubs: [AnyCancellable] = []
     /// What the others on the show were told is selected here, and the telling under way.

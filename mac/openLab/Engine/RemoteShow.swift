@@ -45,6 +45,33 @@ extension WorkspaceStore {
         return has(remote.rights) ? nil : code
     }
 
+    /// What the show computer gave this one, which Show Mode does not take away; nil: not known now.
+    var rightsGiven: CollabRights? {
+        guard let remote, remote.link == .connected else { return nil }
+        return remote.allowed ?? remote.given ?? remote.rights
+    }
+
+    /// Of those, what was chosen here for now.
+    var rightsChosen: CollabRights? {
+        guard let remote, remote.link == .connected else { return nil }
+        return remote.given ?? remote.rights
+    }
+
+    /// Whether what is refused with `code` is allowed there, and was given up here.
+    func gaveUp(_ code: ErrorCode?) -> Bool {
+        switch code {
+        case .needsEdit?: return rightsGiven?.edit == true
+        case .needsControl?: return rightsGiven?.control == true
+        default: return false
+        }
+    }
+
+    /// Takes fewer of the given rights, or the given ones again: this Mac's engine keeps to it from then on,
+    /// for every window of the show.
+    func chooseRights(_ rights: CollabRights) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setRemoteRights(rights)) }
+    }
+
     /// True with a reason, which the window then says; false with none.
     func refuses(_ code: ErrorCode?) -> Bool {
         guard let code else { return false }
@@ -56,7 +83,9 @@ extension WorkspaceStore {
     func tellRefusal(_ error: EngineError) {
         var code: ErrorCode?
         if case .engine(let c, _) = error { code = c }
-        refused.send(RemoteRefusal(code: code, text: RemoteText.reason(error) ?? FailureText.detail(error)))
+        // What the show computer allows is not to be asked for there.
+        let own = gaveUp(code) ? loc(code == .needsEdit ? "collab.gaveUp.edit" : "collab.gaveUp.control") : nil
+        refused.send(RemoteRefusal(code: code, text: own ?? RemoteText.reason(error) ?? FailureText.detail(error)))
     }
 
     /// Whether a refusal shown is still true, now that the rights, the link or the show's mode may have changed.
@@ -91,11 +120,13 @@ extension WorkspaceStore {
         return true
     }
 
-    /// The playhead and the selection move together: by the show's setting on the show computer, by this
-    /// window's own choice elsewhere, while it may run cues.
-    var locksPlayhead: Bool {
-        isRemote ? followsHere && controlRefusal == nil : isOn(.lockPlayhead) != false
-    }
+    /// The playhead and the selection move together: by the show's setting, so a click does here what it does
+    /// on the show computer. In another computer's show only while cues may be run from here, and unless this
+    /// window was told otherwise.
+    var locksPlayhead: Bool { followsSelection && controlRefusal == nil }
+
+    /// The same while cues may be run.
+    var followsSelection: Bool { followsHere ?? (isOn(.lockPlayhead) != false) }
 
     /// Somebody at another computer is on this show, so who has what selected matters.
     var othersHere: Bool {
@@ -207,11 +238,11 @@ enum RemoteText {
     }
 
     /// Under a page of another computer's settings: why something on it is off; nil: nothing is for that.
-    static func settingsNote(_ page: SettingsPage, refusal: ErrorCode?) -> String? {
+    static func settingsNote(_ page: SettingsPage, refusal: ErrorCode?, gaveUp: Bool = false) -> String? {
         if page.isTheComputers { return loc("collab.settings.page") }
         if refusal == .hostUnreachable { return loc("collab.settings.locked.link") }
         if refusal == .showModeViewOnly { return loc("collab.settings.locked.showMode") }
-        if refusal != nil { return loc("collab.settings.locked.edit") }
+        if refusal != nil { return loc(gaveUp ? "collab.settings.gaveUp" : "collab.settings.locked.edit") }
         switch page {
         case .general: return loc("collab.settings.disk")
         case .oscControls, .midiControls: return loc("collab.settings.capture")
@@ -230,11 +261,9 @@ enum RemoteText {
         }
     }
 
-    /// The rights in force, for the footer: what may be done here now.
-    static func rights(_ state: RemoteShowState?, showMode: Bool) -> String {
-        guard let state, state.link == .connected else { return loc("collab.rights.linkDown") }
-        if showMode { return loc("collab.rights.showMode") }
-        switch (state.rights.edit, state.rights.control) {
+    /// What may be done from here, at the right of the strip and in its menu.
+    static func rights(_ rights: CollabRights) -> String {
+        switch (rights.edit, rights.control) {
         case (false, false): return loc("collab.rights.view")
         case (true, false): return loc("collab.rights.edit")
         case (false, true): return loc("collab.rights.control")
@@ -276,10 +305,10 @@ enum RemoteText {
     /// folder comes as `:/` and its name.
     static func fileName(_ media: String) -> String { media.hasPrefix(":/") ? String(media.dropFirst(2)) : media }
 
-    /// `ABCDE-FGHJK`: a code is read and typed more easily in two halves.
+    /// `1234-5678`: a code is read and typed more easily in two halves.
     static func code(_ code: String) -> String {
-        guard code.count == 10 else { return code }
-        return "\(code.prefix(5))-\(code.suffix(5))"
+        guard code.count == 8 else { return code }
+        return "\(code.prefix(4))-\(code.suffix(4))"
     }
 
     /// `9:05`: how long a code is still good for.

@@ -4,9 +4,10 @@ import AppKit
 
 /// The strip across the top of a window on another computer's show (NET-06): whose show it is, so it is
 /// never taken for one of this Mac's, or that the link to it is down. Why something asked for here was not
-/// done is said at its right end. A lost link comes first: its message stands whole and a refusal takes what
+/// done is said beside that. A lost link comes first: its message stands whole and a refusal takes what
 /// room is left, or none. A computer's name too long for the strip is cut in its middle, never the words after
-/// it. Hidden over a show of ours.
+/// it. At its right end stands what may be done from here, with a menu to allow less of it. Hidden over a show of
+/// ours.
 final class RemoteStrip: NSView {
     static let height: CGFloat = 24
     /// How long a refusal stays up.
@@ -24,6 +25,14 @@ final class RemoteStrip: NSView {
 
     let stateLabel = NSTextField(labelWithString: "")
     let refusalLabel = NSTextField(labelWithString: "")
+    /// What may be done from here; hidden while that is not known.
+    let rightsButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    /// The rights the operator chose in its menu.
+    var onChoose: (CollabRights) -> Void = { _ in }
+    private var given: CollabRights?
+    private var chosen: CollabRights?
+    private var rightsWords: String?
+    private static let rightsFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
     /// The link is down: the strip is drawn as a caution.
     private(set) var isDown = false
     /// What the refusal shown rests on (`WorkspaceStore.stillHolds`).
@@ -53,6 +62,15 @@ final class RemoteStrip: NSView {
         refusalLabel.alignment = .right
         // Placed by their frames (`place`), so neither ever widens the window.
         for label in [stateLabel, refusalLabel] { addSubview(label) }
+        rightsButton.setAX("remote-strip-rights")
+        rightsButton.isBordered = false
+        // The keys stay the show's: GO and Esc go past it.
+        rightsButton.refusesFirstResponder = true
+        // Its own arrow has the window's colours, not the strip's: one stands in the title.
+        (rightsButton.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        rightsButton.imagePosition = .imageLeading
+        rightsButton.isHidden = true
+        addSubview(rightsButton)
         heightAnchor.constraint(equalToConstant: Self.height).isActive = true
         setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .vertical)
@@ -62,9 +80,18 @@ final class RemoteStrip: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// `state`: nil before the show computer has said anything.
-    func show(_ state: RemoteShowState?) {
+    /// `state`: nil before the show computer has said anything. `given`: what it lets this one do, and
+    /// `chosen` what of that was chosen here; nil: not known now.
+    func show(
+        _ state: RemoteShowState?, given: CollabRights? = nil, chosen: CollabRights? = nil, showMode: Bool = false
+    ) {
         self.state = state
+        let words = showMode ? loc("collab.rights.showMode") : chosen.map(RemoteText.rights)
+        // An open menu is not swapped under the pointer for the same one.
+        if given != self.given || chosen != self.chosen || words != rightsWords {
+            (self.given, self.chosen, rightsWords) = (given, chosen, words)
+            showRights(words)
+        }
         isDown = state.map { $0.link != .connected } ?? false
         let text = RemoteText.strip(state)
         stateLabel.toolTip = state.map { "\(text)\n\($0.address)\n\(loc("collab.strip.esc"))" }
@@ -74,6 +101,47 @@ final class RemoteStrip: NSView {
         place()
     }
 
+    /// A pull-down of the given rights and every lower set, the ones in force ticked; `words` is its title.
+    private func showRights(_ words: String?) {
+        rightsButton.isHidden = given == nil || words == nil
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        guard let given, let words else {
+            rightsButton.menu = menu
+            return
+        }
+        let title = NSMutableAttributedString(
+            string: "\(words)  ", attributes: [.font: Self.rightsFont, .foregroundColor: NSColor.white])
+        let arrow = NSTextAttachment()
+        arrow.image = Self.symbol("chevron.down", size: 9)
+        title.append(NSAttributedString(attachment: arrow))
+        let first = NSMenuItem(title: words, action: nil, keyEquivalent: "")
+        first.attributedTitle = title
+        first.image = Self.symbol("av.remote", size: 13)
+        menu.addItem(first)
+        for rights in given.choices {
+            let item = NSMenuItem(title: RemoteText.rights(rights), action: #selector(chose), keyEquivalent: "")
+            item.target = self
+            item.representedObject = rights
+            item.state = rights == chosen ? .on : .off
+            menu.addItem(item)
+        }
+        rightsButton.menu = menu
+        rightsButton.setAccessibilityLabel(words)
+        rightsButton.toolTip = String(format: loc("collab.rights.tip"), words)
+    }
+
+    private static func symbol(_ name: String, size: CGFloat) -> NSImage? {
+        let look = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold)
+            .applying(.init(paletteColors: [.white]))
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(look)
+    }
+
+    @objc private func chose(_ item: NSMenuItem) {
+        guard let rights = item.representedObject as? CollabRights, rights != chosen else { return }
+        onChoose(rights)
+    }
+
     override func layout() {
         super.layout()
         place()
@@ -81,7 +149,15 @@ final class RemoteStrip: NSView {
 
     /// Gives the two labels their room, and the computer's name what is left of its own.
     private func place() {
-        let room = bounds.width - 2 * Self.side
+        var room = bounds.width - 2 * Self.side
+        if !rightsButton.isHidden {
+            let size = rightsButton.fittingSize
+            let width = size.width.rounded(.up)
+            rightsButton.frame = NSRect(
+                x: bounds.width - Self.side - width, y: ((bounds.height - size.height) / 2).rounded(), width: width,
+                height: size.height)
+            room -= width + Self.gap
+        }
         let refusal = Self.width(refusalLabel)
         guard room > 0 else {
             stateLabel.stringValue = RemoteText.strip(state)
@@ -101,7 +177,7 @@ final class RemoteStrip: NSView {
         if stateLabel.stringValue != text { stateLabel.stringValue = text }
         refusalLabel.isHidden = share == 0
         for (label, x, width) in [
-            (stateLabel, Self.side, forState), (refusalLabel, bounds.width - Self.side - share, share),
+            (stateLabel, Self.side, forState), (refusalLabel, Self.side + room - share, share),
         ] {
             let height = label.intrinsicContentSize.height
             label.frame = NSRect(
