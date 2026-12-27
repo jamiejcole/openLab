@@ -68,9 +68,19 @@ impl Wish {
 }
 
 /// `table` of a file played at rate `from` as it is at rate `to`, the file being `total` frames
-/// long there.
-pub(in crate::control) fn respeed(table: &[Slice], from: f64, to: f64, total: u64) -> Vec<Slice> {
-    let at = |frame: u64| ((frame as f64 * (from / to)).round() as u64).min(total);
+/// long there. A bound that is one of the plan's own `cuts` ([`Planned::cuts_at`]) goes where the
+/// plan at `to` has it, so a loop taken to another rate and back is as long as it was.
+pub(in crate::control) fn respeed(
+    table: &[Slice],
+    (from, to): (f64, f64),
+    total: u64,
+    cuts: &[(u64, u64)],
+) -> Vec<Slice> {
+    let at = |frame: u64| {
+        let cut = cuts.iter().find(|(old, _)| *old == frame);
+        let scaled = || (frame as f64 * (from / to)).round() as u64;
+        cut.map_or_else(scaled, |(_, new)| *new).min(total)
+    };
     let entry = |s: &Slice| {
         let end = at(s.start.saturating_add(s.frames)).max(1);
         let start = at(s.start).min(end - 1);
@@ -164,7 +174,11 @@ impl MovePlan {
             let info = (o.source.as_ref()).map(|s| s.probe.probed.info);
             let total = info.map_or(u64::MAX, |i| i.frames_at_speed(local, speed));
             let (from, to) = (before.rate(), speed.rate());
-            self.table = respeed(&self.table, from, to, total);
+            let cuts = match (&self.planned, NonZeroU32::new(scale.master_rate())) {
+                (Some(p), Some(master)) => p.cuts_at(speed, master, local),
+                _ => Vec::new(),
+            };
+            self.table = respeed(&self.table, (from, to), total, &cuts);
             if let Some(p) = self.planned.as_mut() {
                 p.set_speed(speed);
             }

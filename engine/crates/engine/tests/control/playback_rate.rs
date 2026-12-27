@@ -43,7 +43,7 @@ fn rated(mut c: Cue, rate: f64, keep: bool) -> Cue {
 }
 
 /// `KindFields` of cue `n`, as the Time & Loops tab sends them.
-fn set_fields(s: &mut OfflineShow, n: u128, fields: serde_json::Value) {
+pub(crate) fn set_fields(s: &mut OfflineShow, n: u128, fields: serde_json::Value) {
     let command = Command::SetCueProperty {
         id: id(n),
         property: CueProperty::KindFields {
@@ -1132,4 +1132,33 @@ fn a_preview_follows_its_cues_rate() {
     s.transport(TransportAction::StopPreview { cue: Some(id(1)) });
     s.run(SEC / 2);
     assert_eq!(s.channel(0).last(), Some(&0.0), "it stops");
+}
+
+/// A loop taken to a rate its frames do not divide by, and back, repeats after as many frames as it
+/// did before, to the frame.
+#[test]
+fn a_loop_taken_to_another_rate_and_back_is_as_long_as_it_was() {
+    let path = wav(&ramp(3 * RATE as usize));
+    let looped = with_counts(
+        audio(1, &path, 0),
+        &[(0.93, openlab_core::PlayCount::Endless)],
+        openlab_core::PlayCount::ONCE,
+    );
+    let mut s = show(workspace(vec![looped]));
+    start(&mut s, 1);
+    s.run(SEC / 2);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 33.0 }));
+    s.run(SEC / 2);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 1.0 }));
+    s.run(SEC);
+    let from = s.rendered() as usize;
+    s.run(4 * SEC);
+    let ch = s.channel(0);
+    let wraps: Vec<usize> = (from + 1..ch.len())
+        .filter(|&i| frame(ch[i]) < frame(ch[i - 1]) - 3000.0)
+        .collect();
+    assert!(wraps.len() > 2);
+    for pass in wraps.windows(2) {
+        assert_eq!(pass[1] - pass[0], 7440);
+    }
 }

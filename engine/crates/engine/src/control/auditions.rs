@@ -318,9 +318,10 @@ impl DocCx<'_> {
         if self.doc.auditions.is_idle() && !self.auditions_pictures() {
             return;
         }
+        let mut rates = Vec::new();
         self.each_audition_place(now, |cx, fx| {
             for &cue in cues {
-                cx.hand_back_for_end(cue, fx);
+                rates.extend(cx.hand_back_for_end(cue, fx));
             }
         });
         let fx = self.with_auditions(now, |voices, runs, env, fx| {
@@ -333,6 +334,7 @@ impl DocCx<'_> {
             for &cue in cues {
                 cx.follow_picture_end(cue, now, fx);
             }
+            cx.ask_rates_again(&rates, fx);
         });
         self.follow_audition_plans(now, cues);
     }
