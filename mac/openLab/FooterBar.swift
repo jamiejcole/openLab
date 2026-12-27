@@ -45,7 +45,6 @@ final class FooterBar: NSView {
     /// Blue words while always audition is on (PB-09): GO is not heard in the house, and where its sound goes.
     /// They take the cue count's place, so both words stand whole in a narrow window.
     let auditionLabel = NSTextField(labelWithString: "")
-    /// What may be done in another computer's show, as its rights and link are now; hidden over a show of ours.
     /// Names the list GO fires while the window shows another and the GO area, which says it, is put away.
     let goListLabel = NSTextField(labelWithString: "")
     let settingsButton = NSButton()

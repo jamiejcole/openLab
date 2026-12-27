@@ -524,8 +524,7 @@ impl Window {
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
         let playhead = self.head_now(store, self.list);
-        // Another computer's playhead is the show's: the selection here and it leave each other
-        // be, unless this window was told to have them follow each other.
+        // The show's own setting, for another computer's show too while Control is given here.
         let locked = doc.locks_playhead();
         if !self.placed {
             self.placed = true;

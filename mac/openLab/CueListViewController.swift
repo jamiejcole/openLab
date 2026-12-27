@@ -1361,8 +1361,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Workspace Settings, General, "lock playhead to selection" (on by default): the selection and
     /// the playhead move together. Off, a click or an arrow key moves only the selection and a GO
     /// or an OSC move of the playhead only the playhead. A new workspace window still opens on the
-    /// playhead's cue. In another computer's show the selection is this computer's own and moves nothing, unless
-    /// this window was told to have them follow each other (`WorkspaceStore.followsHere`).
+    /// playhead's cue. In another computer's show its setting holds here too, for as long as this computer has
+    /// Control.
     private var locksPlayhead: Bool { store.locksPlayhead }
 
     /// Moves the playhead to `id` for the selection. Compared only with what was last sent: A, B, A
