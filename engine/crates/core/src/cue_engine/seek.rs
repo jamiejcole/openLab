@@ -181,6 +181,9 @@ impl CueEngine {
     /// same device: the run's length is forgotten paused or not, as the plan the moved voice
     /// plays may be longer, shorter or loop until devamped; that voice tells it again.
     pub(super) fn device_moved(&mut self, cue: CueId, run_id: RunId, replan: bool, cx: &mut Ctx) {
+        if replan && self.preview_run(cue) == Some(run_id) {
+            return self.replace_preview(cue, cx);
+        }
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -274,6 +277,30 @@ impl CueEngine {
         // answered one keeps its leave deadline, and the binary gives the moved voice that
         // leave from the old voice's, so nothing is sent again.
         regive_levels(cue, run, at, None, cx);
+    }
+
+    /// The voice of `cue`'s preview is replaced in step, from where it is (a paused one stays
+    /// paused): by one at the rate its cue has now.
+    fn replace_preview(&mut self, cue: CueId, cx: &mut Ctx) {
+        let fresh = self.new_preview_run();
+        let Some(preview) = self.previews.get_mut(&cue) else {
+            return;
+        };
+        let at = cx.now.max(preview.started);
+        let here = preview.paused_at.unwrap_or(at);
+        let position = (preview.offset).saturating_add(here.saturating_sub(preview.started));
+        cx.out.push(Action::RelocateVoice {
+            cue,
+            run: fresh,
+            from: preview.run,
+            at,
+            position,
+        });
+        preview.run = fresh;
+        if preview.paused_at.is_none() {
+            preview.started = at;
+            preview.offset = position;
+        }
     }
 
     /// A preview of `cue` (an audio cue's own) jumps to `position`, playing or paused.

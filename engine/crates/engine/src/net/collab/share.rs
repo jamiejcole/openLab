@@ -351,10 +351,13 @@ impl Session<'_> {
     /// The control loop's answer to its `Join`.
     fn placed(&mut self, answer: JoinAnswer) -> Result<(), Over> {
         let (at, outcome) = match answer {
-            JoinAnswer::Joined(line, feed) => {
+            JoinAnswer::Joined(line, feed, rights) => {
                 let Some(shows) = &self.config.shows else {
                     return Err(out_of_turn());
                 };
+                // Small frames go before answers: it has its rights before it has the show, and never
+                // takes itself for a new guest with View alone.
+                self.small.push_back(FromHost::Rights(rights).encode());
                 // From before its first snapshot is asked for, so nothing in between is missed.
                 let broadcasts = shows.broadcasts.subscribe(feed.doc());
                 let place = Place {

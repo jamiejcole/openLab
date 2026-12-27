@@ -1454,7 +1454,7 @@ fn guest_rounds(rounds: usize) -> GuestTimes {
             workspace: None,
         });
         s.tick();
-        let JoinAnswer::Joined(line, feed) = answer.answer.try_recv().unwrap() else {
+        let JoinAnswer::Joined(line, feed, _) = answer.answer.try_recv().unwrap() else {
             panic!("did not join");
         };
         (line, feed)

@@ -759,23 +759,23 @@ impl Control {
             return refuse(ErrorCode::BadRequest, problem);
         }
         let known = self.eng.config.machine.guest_rights(&request.key);
-        if known.is_none() {
+        let Some(rights) = known else {
             return refuse(
                 ErrorCode::CodeNeeded,
                 "a join code is needed the first time",
             );
-        }
-        if known.is_some_and(|rights| !rights.view) {
+        };
+        if !rights.view {
             return JoinAnswer::Refused(GuestRefusal::NoAccess.into());
         }
-        let shared: Vec<(DocId, SharedShow)> = (self.docs.iter().filter(|d| d.sharing))
+        let shared: Vec<(DocId, bool, SharedShow)> = (self.docs.iter().filter(|d| d.sharing))
             .map(|d| {
                 let ws = d.model.ws();
                 let show = SharedShow {
                     workspace_id: ws.id,
                     name: ws.name.clone(),
                 };
-                (d.id, show)
+                (d.id, d.show_mode, show)
             })
             .collect();
         if shared.is_empty() {
@@ -786,13 +786,13 @@ impl Control {
             return JoinAnswer::Refused(error);
         }
         let doc = match (request.workspace, shared.as_slice()) {
-            (Some(wanted), _) => shared.iter().find(|(_, s)| s.workspace_id == wanted),
+            (Some(wanted), _) => shared.iter().find(|(_, _, s)| s.workspace_id == wanted),
             (None, [only]) => Some(only),
             (None, _) => {
-                return JoinAnswer::Shows(shared.into_iter().map(|(_, show)| show).collect());
+                return JoinAnswer::Shows(shared.into_iter().map(|(_, _, show)| show).collect());
             }
         };
-        let Some(&(doc, _)) = doc else {
+        let Some(&(doc, show_mode, _)) = doc else {
             return refuse(ErrorCode::NoAccess, "that show is not shared");
         };
         // The same computer again: its old link is dead, whether that was noticed or not.
@@ -806,6 +806,7 @@ impl Control {
                 format!("at most {MAX_GUESTS} computers can be joined at once"),
             ));
         }
+        let rights = GuestRights::new(rights, show_mode);
         let guests = &mut self.eng.guests;
         let taken: Vec<u8> = (guests.seats.iter().filter(|s| s.doc == doc))
             .map(|s| s.colour)
@@ -824,7 +825,7 @@ impl Control {
             to,
             notices,
             shared,
-            told: None,
+            told: Some(rights),
             stops: VecDeque::new(),
             effects: VecDeque::new(),
             reads: VecDeque::new(),
@@ -848,7 +849,7 @@ impl Control {
                 format!("\"{}\" ({}) joined the show", request.name, request.address),
             );
         }
-        JoinAnswer::Joined(line, feed)
+        JoinAnswer::Joined(line, feed, rights)
     }
 
     /// Keeps a computer that joins, or its new name, in this machine's settings. The rights a

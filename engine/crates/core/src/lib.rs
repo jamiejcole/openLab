@@ -100,7 +100,7 @@ pub use network_text::*;
 pub use osc_access::*;
 pub use osc_controls::*;
 pub use picture::*;
-pub use playback_rate::{FadeRate, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, rate_ok};
+pub use playback_rate::{FadeRate, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, Playback, rate_ok};
 pub use qlab::*;
 pub use rate_line::{Glide, RateLine, RateWarp};
 pub use recovery::*;

@@ -97,7 +97,7 @@ pub(crate) fn a_guest_moves_the_playhead(s: &mut OfflineShow, guests: &GuestConf
         workspace: None,
     });
     s.tick();
-    let Ok(JoinAnswer::Joined(line, feed)) = joining.answer.try_recv() else {
+    let Ok(JoinAnswer::Joined(line, feed, _)) = joining.answer.try_recv() else {
         panic!("did not join");
     };
     let (key, rights) = (key(1), CONTROL);
@@ -206,7 +206,7 @@ impl Rig {
     }
 
     fn join(&mut self, n: u8, rights: CollabRights) -> Guest {
-        let JoinAnswer::Joined(line, feed) = self.ask(n, true) else {
+        let JoinAnswer::Joined(line, feed, _) = self.ask(n, true) else {
             panic!("did not join");
         };
         self.host(Request::SetGuestRights {
@@ -454,7 +454,7 @@ fn refusal(answer: JoinAnswer) -> ErrorCode {
 fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
     let mut r = rig(memos(2));
     assert_eq!(refusal(r.ask(1, false)), ErrorCode::CodeNeeded);
-    let JoinAnswer::Joined(line, feed) = r.ask(1, true) else {
+    let JoinAnswer::Joined(line, feed, rights) = r.ask(1, true) else {
         panic!("did not join");
     };
     let mut g = Guest {
@@ -462,14 +462,10 @@ fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
         feed,
         next: 0,
     };
+    let new = openlab_core::GuestRights::new(openlab_core::NEW_GUEST_RIGHTS, false);
+    assert_eq!(rights, new);
     r.s.tick();
-    assert_eq!(
-        g.notices(),
-        [GuestNotice::Rights(openlab_core::GuestRights::new(
-            openlab_core::NEW_GUEST_RIGHTS,
-            false
-        ))]
-    );
+    assert_eq!(g.notices(), [], "told with the answer, and not again");
     assert_eq!(r.edit(&mut g, rename(1, "x")), Err(ErrorCode::NeedsEdit));
     let flag = set(1, CueProperty::Flagged { value: true });
     assert_eq!(r.edit(&mut g, flag), Ok(()));
@@ -530,7 +526,7 @@ fn only_a_shared_show_can_be_joined() {
     };
     let ids: BTreeSet<_> = shows.iter().map(|s| s.workspace_id).collect();
     assert_eq!(ids, BTreeSet::from([first, other]));
-    let JoinAnswer::Joined(_, feed) = r.ask_for(1, false, Some(other)) else {
+    let JoinAnswer::Joined(_, feed, _) = r.ask_for(1, false, Some(other)) else {
         panic!("did not join");
     };
     assert_eq!(feed.doc(), second);
@@ -1123,7 +1119,7 @@ fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
                     workspace: None,
                 })
             });
-            if let Ok(JoinAnswer::Joined(line, feed)) = asked.answer.try_recv() {
+            if let Ok(JoinAnswer::Joined(line, feed, _)) = asked.answer.try_recv() {
                 let next = 0;
                 guest = Some(Guest { line, feed, next });
                 (1..=STARTS).for_each(|n| inbox_tx.send(osc(n)).unwrap());
@@ -2361,7 +2357,7 @@ fn longest_wait(mix: &[&str], step: u64, host: bool) -> usize {
                 // One joins a wake.
                 let (line, feed) = loop {
                     match joining.answer.try_recv() {
-                        Ok(JoinAnswer::Joined(line, feed)) => break (line, feed),
+                        Ok(JoinAnswer::Joined(line, feed, _)) => break (line, feed),
                         Ok(_) => panic!("did not come back"),
                         Err(_) => r.s.tick(),
                     };
@@ -3219,18 +3215,22 @@ impl Linked {
     /// Joins and takes its place at the show.
     fn seat(&mut self, credential: Credential) -> Joined {
         let mut joined = self.join(credential);
-        let mut joined = self.beside("a place", async move {
+        self.beside("a place", async move {
             let workspace = None;
             joined.say(&FromGuest::Join { workspace }).await.unwrap();
-            while !matches!(joined.hear().await.unwrap(), FromHost::Part { .. }) {}
-            joined
-        });
-        // Its rights come at the next tick.
-        joined = self.beside("its rights", async move {
-            while !matches!(joined.hear().await.unwrap(), FromHost::Rights(_)) {}
-            joined
-        });
-        joined
+            let mut told = false;
+            loop {
+                match joined.hear().await.unwrap() {
+                    FromHost::Rights(_) => told = true,
+                    // Until it is told it goes by a new guest's rights, and refuses a GO it may give.
+                    FromHost::Part { .. } => {
+                        assert!(told, "it knows its rights before it has its place");
+                        return joined;
+                    }
+                    _ => {}
+                }
+            }
+        })
     }
 
     fn seated(&mut self) -> bool {
@@ -3515,7 +3515,7 @@ fn a_new_computer_waits_until_it_is_let_in() {
     assert_eq!(r.known(1), None);
 
     assert_eq!(r.answer_guest(1, Some(CONTROL)), Ok(()));
-    let Ok(JoinAnswer::Joined(line, feed)) = joining.answer.try_recv() else {
+    let Ok(JoinAnswer::Joined(line, feed, _)) = joining.answer.try_recv() else {
         panic!("not let in");
     };
     let next = 0;

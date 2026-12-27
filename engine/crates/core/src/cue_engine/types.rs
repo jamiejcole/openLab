@@ -932,6 +932,17 @@ pub enum Action {
         at: SampleTime,
         position: SampleTime,
     },
+    /// The run's cue was edited to play its file at another rate, or to keep its pitch or not
+    /// (AUD-13): its voice, and a Video cue's picture with it, goes on so from sample `at` or as
+    /// soon after it as its sound can be made ready, playing or paused. `rate` is `None` when
+    /// only the pitch was switched: the rate a Fade cue has it at stays.
+    SetSpeed {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        rate: Option<f64>,
+        keep_pitch: bool,
+    },
     /// Release a loaded run that never started. A stop of everything that takes back a start not
     /// yet given out sends it whether the run was loaded or not: one never heard of is ignored.
     UnloadVoice {

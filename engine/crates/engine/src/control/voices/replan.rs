@@ -41,6 +41,12 @@ pub(super) struct Frozen {
     speed: Option<Speed>,
 }
 
+impl Frozen {
+    pub(super) fn plays_at(&self, speed: Option<Speed>) -> bool {
+        self.speed == speed
+    }
+}
+
 impl VoiceRec {
     /// Keeps where it is paused, before the first edit since the pause is carried out.
     pub(super) fn freeze(&mut self, now: SampleTime) {

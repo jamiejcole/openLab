@@ -3866,15 +3866,16 @@ impl Pair {
     }
 
     fn until_plays(&mut self, cues: &[u128]) {
-        for _ in 0..300 {
-            if self.plays() == cues {
-                break;
-            }
-            self.booth.wait();
+        // As in `until`: the engine's own news is not what is waited for.
+        let (mut waited, mut turns) = (0, 0);
+        while self.plays() != cues && waited < 750 && turns < 1_200 {
+            waited += u32::from(!self.booth.wait());
+            turns += 1;
             self.booth.frame();
         }
         self.booth.settle();
-        assert_eq!(self.plays(), cues);
+        let there = self.laptop.strip();
+        assert_eq!(self.plays(), cues, "the other computer says {there:?}");
     }
 }
 
@@ -4742,6 +4743,18 @@ fn lock_17_go_after_the_show_computers_engine_was_started_again() {
     pair.until("it stands by there", |_, l| head(l) == Some(cue_id(4)));
     let list = pair.laptop.window().list;
     let before = pair.laptop.store().go_seen(list, false, f64::MAX);
+    // Settings are written beside the show: a crash in that moment would take the Control just given.
+    let kept = common::launch(pair.booth.dir.path())
+        .info_path()
+        .with_file_name("settings.json");
+    pair.until("Control is saved", |_, _| {
+        let saved = std::fs::read(&kept).ok();
+        let saved = saved.and_then(|s| serde_json::from_slice::<serde_json::Value>(&s).ok());
+        saved.is_some_and(|s| {
+            let guests = s.pointer("/collaboration/guests").map(ToString::to_string);
+            guests.is_some_and(|g| g.contains(r#""control":true"#))
+        })
+    });
     kill(&pair.booth);
     pair.laptop
         .until("the link is down", |l| l.doc().link_down());

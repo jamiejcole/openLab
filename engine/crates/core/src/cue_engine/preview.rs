@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 use crate::cue::{Cue, CueKind, FadeCurve};
 use crate::model::{CueId, Workspace};
+use crate::playback_rate::Playback;
 
 use super::audition::Route;
 use super::time::{SampleTime, seconds_to_samples};
@@ -54,6 +55,8 @@ pub(super) struct Preview {
     /// It has effects that can sound on after it has ended by itself. A stop fades it to silence,
     /// and a timed one is cut on its known end, so neither leaves a tail.
     pub rings: bool,
+    /// How the cue has its file play, as of the last edit its voice was given.
+    pub playback: Option<Playback>,
 }
 
 /// The voice of a preview fading out in a Panic: no longer a preview (its cue can be previewed
@@ -281,6 +284,7 @@ impl CueEngine {
             .is_some_and(|c| matches!(c.kind, CueKind::Video { .. } | CueKind::Text { .. }));
         let effects = cx.ws.find_cue(cue).and_then(|c| c.kind.effects());
         let rings = effects.is_some_and(|e| super::effects::any_on(e));
+        let playback = cx.ws.find_cue(cue).and_then(|c| c.kind.playback());
         self.previews.insert(
             cue,
             Preview {
@@ -291,6 +295,7 @@ impl CueEngine {
                 timed,
                 ends: None,
                 rings,
+                playback,
             },
         );
         cx.out.push(Action::PreviewStart { cue, run, at });
@@ -558,6 +563,7 @@ impl CueEngine {
                 timed: preview.timed,
                 ends: None,
                 rings: preview.rings,
+                playback: preview.playback,
             };
             cx.out.push(Action::ResumeVoice {
                 cue,
