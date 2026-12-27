@@ -101,7 +101,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .go, .goFrom, .goSeen, .start, .startList, .preview: return true
         case .batch(let actions): return actions.contains(where: \.starts)
         case .panic, .panicOver, .pauseAll, .resumeAll, .resetAll, .setPlayhead, .setPlayheadByNumber,
-            .playheadNext, .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop, .pause, .resume,
+            .playheadNext, .playheadPrevious, .playheadNextSequence, .playheadPreviousSequence, .stop, .hardStop,
+            .pause, .resume,
             .load, .seek, .reset, .revertFade, .triggerReleased, .listTriggerReleased, .stopPreview, .stopAll,
             .hardStopAll, .panicCue:
             return false
