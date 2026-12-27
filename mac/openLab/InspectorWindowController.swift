@@ -72,8 +72,8 @@ final class InspectorWindowController: NSWindowController, NSWindowDelegate {
     /// The title (the workspace and the selected cue) and the count of selected cues follow the selection and the model.
     func refresh() {
         let ids = inspector.selection
-        let shown = ids.count == 1 ? ids.first.flatMap { store.model?.cue($0) } : nil
-        let cueName = shown.map { $0.shownName(lookup: { [store] in store.model?.targetCue($0) }) }
+        let shown = ids.count == 1 ? ids.first.flatMap { store.cueByID($0) } : nil
+        let cueName = shown.map { $0.shownName(lookup: store.targetByID) }
         if ids.count > 1 {
             window?.title = String(format: loc("inspector.window.title.cues"), workspaceName, ids.count)
         } else if let cueName, !cueName.isEmpty {

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::cue::CueLevels;
 use crate::fade_curve::RampCurve;
 use crate::model::CueId;
+use crate::playback_rate::Playback;
 
 use super::level::{Level, LevelParam, Played};
 use super::time::SampleTime;
@@ -274,9 +275,9 @@ pub(super) struct Given {
     pub model: CueLevels,
     /// Per parameter, the gain and mute the voice was given (missing: silent).
     pub played: BTreeMap<LevelParam, Played>,
-    /// The rate its file plays at from the start (no Fade has moved it yet); an edit of the
-    /// cue's is heard from its next start.
-    pub rate: Option<f32>,
+    /// How the cue has its file play, as of the last comparison: a Fade that has moved the rate
+    /// holds it in `Run::levels`.
+    pub playback: Option<Playback>,
     /// Its sound has gone through an effect that is on: something may sound on after its end,
     /// also when an edit has taken the effect away since (the edit may have come too late).
     pub may_ring: bool,
@@ -541,9 +542,10 @@ impl Run {
     /// The rate its file plays at on sample `at`, if it has one.
     pub fn rate(&self, at: SampleTime) -> Option<f64> {
         let faded = self.levels.get(&LevelParam::Rate).map(|l| l.value(at));
-        faded
-            .or_else(|| self.given.as_ref().and_then(|g| g.rate))
-            .map(f64::from)
+        faded.map(f64::from).or_else(|| {
+            let playback = self.given.as_ref()?.playback?;
+            Some(playback.rate)
+        })
     }
 
     /// Samples into the action the voice has reached at sample `at` (the action offset while

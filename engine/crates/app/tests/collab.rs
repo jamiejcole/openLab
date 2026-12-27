@@ -430,6 +430,55 @@ fn typing_the_address_and_code_opens_the_show_marked_remote_with_view_only_in_it
     );
 }
 
+/// All network input off on Booth: GO and Esc of both computers act, and Laptop's window says that input
+/// is off there and has no way to switch it.
+#[test]
+fn guests_and_the_app_work_with_input_off() {
+    let mut pair = Pair::joined(false, true);
+    let off = openlab_core::protocol::Request::SetNetworkInputOverrides {
+        external_disabled: true,
+        local_disabled: true,
+    };
+    pair.booth.request(off).unwrap();
+    pair.booth.advance(1.2);
+    pair.until("both windows say so", |b, l| {
+        [b, l]
+            .iter()
+            .all(|s| s.shows(strings::ALL_INPUT_OFF_LONG) && s.shows(&input_off_words()))
+    });
+    for laptop in [true, false] {
+        let press = |pair: &mut Pair, key| {
+            let s = if laptop {
+                &mut pair.laptop
+            } else {
+                &mut pair.booth
+            };
+            s.key_unanswered(NONE, key);
+        };
+        press(&mut pair, Key::Space);
+        pair.until("GO plays", |b, l| {
+            b.store().is_playing() && l.store().is_playing()
+        });
+        press(&mut pair, Key::Escape);
+        pair.booth.advance(3.0);
+        pair.until("the panic stops it", |b, l| {
+            !b.store().is_playing() && !l.store().is_playing()
+        });
+    }
+    let laptop = &mut pair.laptop;
+    laptop.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    laptop.settle();
+    assert!(!laptop.window().settings.overrides_open, "it is greyed");
+}
+
+fn input_off_words() -> String {
+    format!(
+        "{} \u{b7} {}",
+        strings::EXTERNAL_INPUT_OFF,
+        strings::LOCAL_INPUT_OFF
+    )
+}
+
 #[test]
 fn a_wrong_code_is_refused_in_the_window_five_make_it_wait_and_the_host_in_show_mode_sees_nothing()
 {
@@ -3554,15 +3603,16 @@ impl Pair {
     }
 
     fn until_plays(&mut self, cues: &[u128]) {
-        for _ in 0..300 {
-            if self.plays() == cues {
-                break;
-            }
-            self.booth.wait();
+        // As in `until`: the engine's own news is not what is waited for.
+        let (mut waited, mut turns) = (0, 0);
+        while self.plays() != cues && waited < 750 && turns < 1_200 {
+            waited += u32::from(!self.booth.wait());
+            turns += 1;
             self.booth.frame();
         }
         self.booth.settle();
-        assert_eq!(self.plays(), cues);
+        let there = self.laptop.strip();
+        assert_eq!(self.plays(), cues, "the other computer says {there:?}");
     }
 }
 
@@ -4430,6 +4480,18 @@ fn lock_17_go_after_the_show_computers_engine_was_started_again() {
     pair.until("it stands by there", |_, l| head(l) == Some(cue_id(4)));
     let list = pair.laptop.window().list;
     let before = pair.laptop.store().go_seen(list, false, f64::MAX);
+    // Settings are written beside the show: a crash in that moment would take the Control just given.
+    let kept = common::launch(pair.booth.dir.path())
+        .info_path()
+        .with_file_name("settings.json");
+    pair.until("Control is saved", |_, _| {
+        let saved = std::fs::read(&kept).ok();
+        let saved = saved.and_then(|s| serde_json::from_slice::<serde_json::Value>(&s).ok());
+        saved.is_some_and(|s| {
+            let guests = s.pointer("/collaboration/guests").map(ToString::to_string);
+            guests.is_some_and(|g| g.contains(r#""control":true"#))
+        })
+    });
     kill(&pair.booth);
     pair.laptop
         .until("the link is down", |l| l.doc().link_down());

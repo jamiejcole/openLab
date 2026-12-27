@@ -33,16 +33,17 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout
 
 use super::hub::{Tap, TapSlot};
 use super::osc_mirror::{Applied, Followed, LatestProgress, Mirror, MirrorShow, Update, UpdateId};
+use super::own_addresses::{OwnAddresses, OwnCopy};
 use super::refusals::Refusals;
 use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
 use crate::control::hush::stops_all;
 use crate::control::{Inbox, OscJudged, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::diag::health::Throttle;
 use crate::osc::{
-    Asking, DocShow, HeavyQueries, Here, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput,
-    OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, Turn,
-    decode_packet, encode_message, holds_a_stop, named_workspaces, parse_text, slip_encode,
-    stops_everything, upper,
+    Asking, DocShow, HeavyQueries, Here, INPUT_OFF, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT,
+    Osc, OscInput, OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo,
+    SlipDecoder, Turn, decode_packet, encode_message, holds_a_stop, named_workspaces, parse_text,
+    slip_encode, stops_everything, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -165,6 +166,8 @@ pub struct OscConfig {
     /// The Override Controls switches that are off, as the control loop publishes them
     /// ([`crate::osc::OverrideSwitch::bit`]); every listener made from this config shares it.
     pub overrides_off: Arc<AtomicU16>,
+    /// This computer's addresses, which [`OscServer::start`] keeps up to date.
+    pub own_addresses: Arc<OwnAddresses>,
     /// The stops of everything so far, those of the listeners noted as they are sent.
     pub stops: Arc<StopCounts>,
     /// The window in milliseconds, shared by every listener of the server so a change (the
@@ -207,6 +210,7 @@ impl Default for OscConfig {
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
             overrides_off: Arc::default(),
+            own_addresses: Arc::default(),
             stops: Arc::default(),
             window_ms: Arc::new(AtomicU64::new(
                 u64::try_from(crate::osc::DUPLICATE_WINDOW.as_millis()).unwrap_or(100),
@@ -514,6 +518,7 @@ pub fn start(
         called_off: Throttle::default(),
         inflight: HashMap::new(),
         overrides_waiting: Vec::new(),
+        own: OwnCopy::default(),
         fail_udp_sends: config.fail_udp_sends,
         start: Instant::now(),
         listener: OscListenerStats::default(),
@@ -1345,7 +1350,7 @@ fn has_room_kept(input: &OscInput) -> bool {
 /// Most inputs waiting here whose stops of cues are heard already: the control loop looks each cue up.
 const MAX_HUSHED_HERE: usize = 64;
 
-/// Whether `event` may give a cue another number, or its peer other rights.
+/// Whether `event` may give a cue another number, its peer other rights, or switch input off.
 fn unsettles(event: &Event) -> bool {
     let frames = match event {
         Event::Datagram { bytes, .. } => std::slice::from_ref(bytes),
@@ -1353,7 +1358,7 @@ fn unsettles(event: &Event) -> bool {
         _ => return false,
     };
     let named = |w: &[u8]| {
-        [b"numb", b"conn", b"forg"]
+        [b"numb", b"conn", b"forg", b"over"]
             .iter()
             .any(|n| w.eq_ignore_ascii_case(*n))
     };
@@ -1500,6 +1505,8 @@ struct Actor {
     /// Override sets forwarded and not yet answered, in order: the published state does not
     /// have them yet, and a read or toggle must.
     overrides_waiting: Vec<(RequestId, OverrideSwitch, bool)>,
+    /// This computer's addresses.
+    own: OwnCopy,
     /// UDP sends still to be failed on purpose (see [`OscConfig::fail_udp_sends`]).
     fail_udp_sends: u32,
     start: Instant,
@@ -1714,12 +1721,13 @@ impl Actor {
                 if let Some(Some((peer, doc, asked))) = self.inflight.remove(&id)
                     && let Outcome::Error(why) = &outcome
                 {
-                    let stopped =
-                        why.code == ErrorCode::CommandRefused && why.message == CALLED_OFF;
+                    let known = [CALLED_OFF, INPUT_OFF].into_iter().find(|known| {
+                        why.code == ErrorCode::CommandRefused && why.message == *known
+                    });
                     if denied {
                         self.tell_denied(peer, doc, &asked);
                     } else {
-                        self.tell_refused(peer, doc, &asked, stopped);
+                        self.tell_refused(peer, doc, &asked, known);
                     }
                 }
                 self.overrides_waiting.retain(|w| w.0 != id);
@@ -2238,7 +2246,9 @@ impl Actor {
             let named = |w: &[u8]| w == b"stop" || w == b"Stop" || w == b"pani";
             frame.windows(4).any(named)
         };
-        if self.hushed_here.load(Ordering::Relaxed) >= MAX_HUSHED_HERE
+        self.own.follow(&self.config.own_addresses);
+        if self.overrides_off() & self.input_of(peer).bit() != 0
+            || self.hushed_here.load(Ordering::Relaxed) >= MAX_HUSHED_HERE
             || !frames.iter().any(may_stop)
             // It may stop something else then, or nothing: it is heard in its turn.
             || unsettles(event)
@@ -2532,15 +2542,14 @@ impl Actor {
         });
     }
 
-    /// Answers a message of `peer`'s that was not carried out; `stopped`: for a stop.
-    fn tell_refused(&mut self, peer: Peer, doc: DocId, asked: &Asking, stopped: bool) {
+    /// Answers a message of `peer`'s that was not carried out; `why`: worth telling it.
+    fn tell_refused(&mut self, peer: Peer, doc: DocId, asked: &Asking, why: Option<&str>) {
         let now = self.now();
         let shows = shows(&self.docs);
         let docs = doc_shows(&shows);
         let Some(show) = docs.into_iter().find(|d| d.doc == doc) else {
             return;
         };
-        let why = stopped.then_some(CALLED_OFF);
         let replies = self.osc.refused(peer, now, show, asked, why);
         self.send_replies(peer, &replies);
     }
@@ -2568,7 +2577,20 @@ impl Actor {
         }
     }
 
+    /// The Override Controls switches that are off, those set over OSC on their way included.
+    fn overrides_off(&self) -> u16 {
+        let published = self.config.overrides_off.load(Ordering::SeqCst);
+        (self.overrides_waiting.iter())
+            .fold(published, |off, &(_, switch, on)| switch.apply(off, on))
+    }
+
+    /// The input switch `peer` comes under, by its address alone.
+    fn input_of(&self, peer: Peer) -> OverrideSwitch {
+        OverrideSwitch::of_sender(self.own.holds(peer.ip()))
+    }
+
     fn event(&mut self, event: Event) {
+        self.own.follow(&self.config.own_addresses);
         self.answered = !matches!(event, Event::Datagram { text: true, .. });
         let stale = match &event {
             Event::Datagram { at, .. } | Event::TcpFrames { at, .. } => {
@@ -2583,10 +2605,9 @@ impl Actor {
             .iter()
             .any(|d| d.mirror.as_ref().is_some_and(Mirror::logs_osc_in));
         self.osc.set_log_received(log);
-        let published = self.config.overrides_off.load(Ordering::SeqCst);
-        let off = (self.overrides_waiting.iter())
-            .fold(published, |off, &(_, switch, on)| switch.apply(off, on));
-        self.osc.set_overrides_off(off);
+        self.osc.set_overrides_off(self.overrides_off());
+        self.osc
+            .set_input(self.peer_of(&event).map(|peer| self.input_of(peer)));
         match event {
             Event::Datagram {
                 ip,
@@ -2783,7 +2804,7 @@ impl Actor {
                 if off == CalledOff::Refused {
                     self.log_called_off();
                     if self.answered {
-                        self.tell_refused(peer, doc, &asked, true);
+                        self.tell_refused(peer, doc, &asked, Some(CALLED_OFF));
                     }
                 }
                 continue;
@@ -2861,6 +2882,7 @@ impl Actor {
         if let OscInput::Here(here) = input {
             let sent = self.post(Inbox::OscHere {
                 doc,
+                input: self.input_of(peer),
                 id,
                 here,
                 source: format!("osc {ip}"),
@@ -2901,6 +2923,7 @@ impl Actor {
         // To the doc it is for, as on a connection bound to it.
         let sent = self.post(Inbox::Osc {
             doc,
+            input: self.input_of(peer),
             message,
             judged,
             reply: self.reply_tx.clone(),
@@ -3183,6 +3206,12 @@ impl OscServer {
     /// Tries to open `config`'s port. A failure is logged and the server stays off (the UI protocol
     /// is unaffected); `state` says so.
     pub fn start(config: OscConfig, inbox: Sender<Inbox>, slot: TapSlot) -> Arc<Self> {
+        if let Err(why) = config.own_addresses.follow() {
+            let _ = inbox.send(Inbox::Log {
+                level: LogLevel::Warn,
+                message: format!("only the loopback address counts as this computer's: {why}"),
+            });
+        }
         let first = open(&config, &inbox);
         let (live, error) = match first {
             Ok((live, tap)) => {

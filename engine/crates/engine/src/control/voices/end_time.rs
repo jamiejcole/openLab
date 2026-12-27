@@ -21,7 +21,7 @@ pub struct Planned {
     slices: Vec<SliceMarker>,
     last: PlayCount,
     info: openlab_audio::MediaInfo,
-    /// The speed it plays at: a rate edited since is for the cue's next start.
+    /// The speed it plays at: a rate edited since is followed by a voice of its own.
     speed: Speed,
     /// An end edited since dropped entries a stream may already have written: the last entry
     /// can no longer grow.
@@ -69,7 +69,7 @@ impl Planned {
 
     /// Whether `spec` cuts the file into the slices this was planned with and plays them as
     /// this did (the trims and the speed are not compared: an end time edited is followed on
-    /// its own, and a start time or a rate edited is heard from the next start).
+    /// its own, a rate edited by `rate.rs`, and a start time is heard from the next start).
     pub fn same_slices(&self, spec: &PlanSpec<'_>) -> bool {
         self.slices == spec.slices && self.last == spec.last_slice_play_count
     }
@@ -114,6 +114,26 @@ impl Planned {
     /// The file's length at its speed, in frames at `rate`: what its table's entries lie in.
     pub fn frames_at(&self, rate: u32) -> u64 {
         self.info.frames_at_speed(rate, self.speed)
+    }
+
+    /// Where each cut of the file its table is made of (the trims and the slices' bounds) lies in
+    /// it, and where in the same plan at `speed`: frames at `local`, planned at `rate`. Empty if
+    /// either cannot be planned (a loop too short at that speed).
+    pub fn cuts_at(&self, speed: Speed, rate: NonZeroU32, local: u32) -> Vec<(u64, u64)> {
+        let mut there = self.clone();
+        there.set_speed(speed);
+        let bounds = |p: &Planned| {
+            let top = p.top(rate).unwrap_or_default();
+            openlab_audio::rescale(&top, rate.get(), local, p.frames_at(local))
+                .iter()
+                .flat_map(|s| [s.start, s.start.saturating_add(s.frames)])
+                .collect::<Vec<u64>>()
+        };
+        let (from, to) = (bounds(self), bounds(&there));
+        if from.len() != to.len() {
+            return Vec::new();
+        }
+        from.into_iter().zip(to).collect()
     }
 
     /// The same plan for a file played at `speed`.

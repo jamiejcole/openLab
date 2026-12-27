@@ -6,6 +6,9 @@ format may change between releases, and openLab is not yet meant for production 
 
 ## Unreleased
 
+- Mac: the app is called openLab, without its version, in the Dock, Finder and Open With. A new version takes the old
+  one's place; an "openLab 0.1.0" from before stays until you delete it.
+- A new rate, or keeping the pitch or not, is heard at once in a cue that plays; before, only from its next start.
 - openLab can tell you that a newer version is out: tick it in Preferences (off at first), or choose Look for a Newer
   Version in the app menu (Help on Windows). It never looks during a show, and downloads and installs nothing.
 - Tools > Turn Desktops Black: the desktop of every display black behind the video, and Put Desktop Pictures Back

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Combine
 import XCTest
 
 @testable import openLab
@@ -86,8 +87,9 @@ final class ScenarioRunner {
         /// the shown cart's tile at row 2, column 3 (a cue's or an empty tile's), the same way.
         case contextMenu(row: Bool, name: String, path: [String])
         /// `{"menu_bar": "Tools"}`: that menu of the menu bar shown open in the next shots, each item on or off as
-        /// the app has it now, its items in `steps.log`. This Mac's desktops are a stand-in's.
-        case menuBar(String)
+        /// the app has it now, its items in `steps.log`. This Mac's desktops are a stand-in's. `path`: the
+        /// submenus open beside it, as in `list_menu`.
+        case menuBar(String, path: [String])
         /// `{"delete_list": "Main", "answer": "show"}`: the sidebar's Delete for that list. `show`: its
         /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
         /// the question answered so.
@@ -385,7 +387,7 @@ final class ScenarioRunner {
             "input": ["name", "channels", "access"], "mtc": ["from", "seconds", "rate", "full"],
             "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "drop_folder": ["folder", "before"],
-            "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
+            "list_menu": ["path"], "row_menu": ["path"], "menu_bar": ["path"], "tile_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"], "confirm": ["name"],
             "focus": ["recents", "state", "size", "notice", "templates", "default", "list_tab"],
         ]
@@ -485,7 +487,7 @@ final class ScenarioRunner {
             }
             return .tool(name)
         case "list": return .list(try string("list"))
-        case "menu_bar": return .menuBar(try string("menu_bar"))
+        case "menu_bar": return .menuBar(try string("menu_bar"), path: o["path"] as? [String] ?? [])
         case "list_menu", "row_menu":
             let path = o["path"] as? [String] ?? []
             return .contextMenu(row: kind == "row_menu", name: try string(kind), path: path)
@@ -621,11 +623,11 @@ final class ScenarioRunner {
                 [
                     "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
                     "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
-                    "inspector-window", "effect-window", "timecode-status", "connect", "remote-ended",
+                    "inspector-window", "effect-window", "timecode-status", "connect", "remote-ended", "overrides",
                 ] + Self.templateFocus
             guard known.contains(which) else {
                 throw Failure(
-                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\", \"connect\", \"remote-ended\" or \"sheet\""
+                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\", \"connect\", \"remote-ended\", \"overrides\" or \"sheet\""
                 )
             }
             guard which == "launcher" || Self.templateFocus.contains(which) else {
@@ -859,6 +861,7 @@ final class ScenarioRunner {
     private var qlabNotes: QlabNotesController?
     /// The Connect to Show window, once a step focused it, and what its computers answer.
     private var connectWindow: ConnectWindowController?
+    private var overridesFollow: AnyCancellable?
     private static let hosts = [
         CollabHost(key: String(repeating: "a", count: 64), name: "Booth", address: "192.168.1.20:53100"),
         CollabHost(
@@ -1332,7 +1335,7 @@ final class ScenarioRunner {
                 current = sub
             }
             (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
-        case .menuBar(let title):
+        case .menuBar(let title, let path):
             await catchUp()
             let bar = menuBar ?? AppDelegate()
             bar.appController = app
@@ -1340,14 +1343,24 @@ final class ScenarioRunner {
             guard let menu = MainMenu.make().bar.items.compactMap(\.submenu).first(where: { $0.title == title }) else {
                 throw Failure("the menu bar has no \"\(title)\"")
             }
-            menu.autoenablesItems = false
-            for item in menu.items where item.action != nil && item.submenu == nil {
-                item.isEnabled = bar.validateMenuItem(item)
+            func shown(_ menu: NSMenu) -> [NSMenuItem] {
+                menu.autoenablesItems = false
+                for item in menu.items where item.action != nil && item.submenu == nil {
+                    item.isEnabled = bar.validateMenuItem(item)
+                }
+                return menu.items.filter { !$0.isHidden }
             }
-            let items = menu.items.filter { !$0.isHidden }
-            note("menu_bar \(title): \(items.map(Self.menuLine).joined(separator: " | "))")
+            var levels = [shown(menu)]
+            note("menu_bar \(title): \(levels[0].map(Self.menuLine).joined(separator: " | "))")
+            for name in path {
+                guard let sub = levels[levels.count - 1].first(where: { $0.title == name })?.submenu else {
+                    throw Failure("no submenu \"\(name)\" in the menu")
+                }
+                levels.append(shown(sub))
+                note("  \(name): \(levels[levels.count - 1].map(Self.menuLine).joined(separator: " | "))")
+            }
             let top = window.contentView?.frame ?? .zero
-            (contextLevels, contextAnchor, alertWindow) = ([items], NSPoint(x: top.minX + 40, y: top.maxY - 4), nil)
+            (contextLevels, contextAnchor, alertWindow) = (levels, NSPoint(x: top.minX + 40, y: top.maxY - 4), nil)
         case .confirm(let name, let template):
             contextLevels = []
             let alert: NSAlert
@@ -1760,6 +1773,39 @@ final class ScenarioRunner {
                 app.remoteShowEnded("0", show: wc.workspaceName, host: "Booth", reason: .showClosed)
                 guard let w = app.endedAlert?.window else { throw Failure("no alert was raised") }
                 w.appearance = wc.window?.appearance
+                focused = w
+            } else if which == "overrides" {
+                // Override Controls, drawn off screen and kept up to date as if shown. Its switches work.
+                let w = app.overrides.drawOffscreen()
+                w.appearance = wc.window?.appearance
+                app.overrides.onNetworkInputChange = { [unowned self] input in
+                    Task {
+                        await self.engine?.request(
+                            .setNetworkInputOverrides(
+                                externalDisabled: input.externalDisabled, localDisabled: input.localDisabled))
+                    }
+                }
+                app.overrides.onChange = { [unowned self] network, timecode, midi in
+                    Task {
+                        await self.engine?.request(
+                            .setOutputOverrides(networkDisabled: network, timecodeDisabled: timecode, midi: midi))
+                    }
+                }
+                app.overrides.onTimecodeInputChange = { [unowned self] disabled in
+                    Task { await self.engine?.request(.setTimecodeInputOverride(disabled: disabled)) }
+                }
+                overridesFollow = rig.store.$status.receive(on: DispatchQueue.main).sink { [unowned self] status in
+                    guard let status else { return }
+                    MainActor.assumeIsolated {
+                        self.app.overrides.sync(
+                            networkDisabled: status.networkOutputDisabled,
+                            timecodeDisabled: status.timecodeOutputDisabled, midi: status.midiOverrides,
+                            timecodeInputDisabled: status.timecodeInputDisabled,
+                            networkInput: NetworkInputOverrides(status))
+                    }
+                }
+                w.setContentSize(w.contentView?.fittingSize ?? w.frame.size)
+                w.contentView?.layoutSubtreeIfNeeded()
                 focused = w
             } else if which == "timecode-status" {
                 // The app's Timecode Status window, drawn off screen and kept up to date as if shown.
@@ -2748,7 +2794,7 @@ final class ScenarioRunner {
         case .tool(let name): return "tool \(name)"
         case .list(let name): return "list \(name)"
         case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
-        case .menuBar(let title): return "menu_bar \(title)"
+        case .menuBar(let title, _): return "menu_bar \(title)"
         case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
         case .confirm(let name, _): return "confirm \(name)"
         case .removeStage(let name, let answer): return "remove_stage \(name) \(answer)"

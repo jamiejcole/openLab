@@ -41,7 +41,7 @@ final class EffectEdits {
 
     /// The cue `id`, or the template a Cue Templates page shows under it.
     func cue(_ id: ModelID) -> Cue? {
-        if let cue = store.model?.cue(id) { return cue }
+        if let cue = store.cueByID(id) { return cue }
         guard let kind = templateKind(id), let model = store.model else { return nil }
         return CueTemplates.shown(kind, in: model)
     }

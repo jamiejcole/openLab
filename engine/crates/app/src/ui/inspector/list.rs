@@ -22,8 +22,7 @@ use openlab_core::{
 };
 
 use super::{
-    Chosen, Entry, basics as cue_basics, caption, entry, label, label_sized, pick_sized,
-    popup_width, set, tick,
+    Chosen, basics as cue_basics, caption, label, label_sized, pick_sized, popup_width, set, tick,
 };
 use crate::lists;
 use crate::strings::{self, timecode as words};
@@ -382,15 +381,7 @@ fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList, chosen: Chosen<'_>) 
             caption(ui, words::LIST_NOTES);
             let room = (ui.available_height() - GAP).max(48.0);
             ui.add_enabled_ui(!locked, |ui| {
-                entry(
-                    ui,
-                    view,
-                    chosen,
-                    strings::NOTES,
-                    |list| list.notes.clone(),
-                    cue_basics::notes_command,
-                    Entry::new(middle).tall(room),
-                );
+                super::notes_entry(ui, view, chosen, vec2(middle, room));
             });
         });
         ui.allocate_ui_with_layout(vec2(RIGHT, height), Layout::top_down(Align::Min), |ui| {

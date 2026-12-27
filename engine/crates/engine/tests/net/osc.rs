@@ -362,6 +362,7 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 here,
                 source,
                 reply,
+                ..
             } => {
                 let list = c.active.lock().unwrap().unwrap_or(list_id());
                 let (name, action) = here_action(&here.address, list);
@@ -6871,6 +6872,50 @@ async fn a_panic_on_a_new_connection_calls_off_a_go_that_waits() {
     real.stop();
 }
 
+/// Input goes off while a GO, a start and a write from OSC wait in the control loop's line behind the switch: they
+/// are held back as what comes after it is. A stop of a cue sent before it is done.
+#[tokio::test]
+async fn what_waits_behind_input_going_off_is_held_back() {
+    let real = nine_lasting().await;
+    real.send(msg("/cue/9/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(9)]);
+    let switch = |local_disabled| ClientMessage::Request {
+        id: RequestId(7),
+        request: Request::SetNetworkInputOverrides {
+            external_disabled: false,
+            local_disabled,
+        },
+    };
+    let held = real.hold().await;
+    let (reply, _answers) = openlab_engine::control::reply_channel();
+    let message = switch(true);
+    real.inbox.send(Inbox::Client { message, reply }).unwrap();
+    for address in ["/go", "/cue/3/start", "/cue/9/stop"] {
+        real.send(msg(address, vec![])).await;
+    }
+    real.send(msg("/cue/2/name", vec![text("late")])).await;
+    real.all_sent_on().await;
+    drop(held);
+    let mut told = Vec::new();
+    for _ in 0..3 {
+        let answer = body(&real.recv().await);
+        assert_eq!(answer["status"], "error", "{answer}");
+        assert_eq!(answer["warning"], openlab_engine::osc::INPUT_OFF);
+        told.push(answer["address"].as_str().unwrap_or_default().to_owned());
+    }
+    for address in ["/go", "/cue/3/start", "/cue/2/name"] {
+        assert!(told.iter().any(|t| t.ends_with(address)), "{told:?}");
+    }
+    let seen = real.snapshot().await;
+    assert!(seen.cue_states.is_empty(), "{:?}", seen.cue_states);
+    assert_eq!(seen.playheads[0].cue, Some(id(1)));
+    assert_ne!(seen.workspace.find_cue(id(2)).unwrap().name, "late");
+    real.call(switch(false)).await;
+    real.send(msg("/go", vec![])).await;
+    assert_eq!(runs(&real).await, (vec![id(1)], Some(id(2))));
+    real.stop();
+}
+
 /// A flood of writes to the selected cue and of GOs waits: the panic behind it stops all
 /// at once and calls the GOs off, with a line in the log now and then and not one for each.
 #[tokio::test]
@@ -7193,6 +7238,7 @@ async fn an_app_panic_passes_a_go_over_osc_behind_an_edit() {
         coalesce: None,
     };
     let go = Inbox::Osc {
+        input: openlab_engine::osc::OverrideSwitch::NetworkExternalInput,
         judged: None,
         doc: DOC,
         message: transport(TransportAction::Go {
@@ -7345,8 +7391,8 @@ async fn until(met: impl AsyncFn() -> bool) {
 
 // ---- Override Controls over OSC (PB-10)
 
-/// The nine switches: the word that reads and sets each, and the word that flips it.
-const OVERRIDE_WORDS: [(&str, &str); 9] = [
+/// The switches: the word that reads and sets each, and the word that flips it.
+const OVERRIDE_WORDS: [(&str, &str); 11] = [
     ("midiInputEnabled", "toggleMidiInput"),
     ("midiOutputEnabled", "toggleMidiOutput"),
     ("mscInputEnabled", "toggleMscInput"),
@@ -7359,6 +7405,8 @@ const OVERRIDE_WORDS: [(&str, &str); 9] = [
     ),
     ("timecodeInputEnabled", "toggleTimecodeInput"),
     ("timecodeOutputEnabled", "toggleTimecodeOutput"),
+    ("networkExternalInputEnabled", "toggleNetworkExternalInput"),
+    ("networkLocalInputEnabled", "toggleNetworkLocalInput"),
 ];
 
 /// What `/overrides/{word}` reads in the first workspace to answer.

@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use crate::cue::{ContinueMode, Cue, CueKind, GroupMode};
+use crate::cue_index::CueContainer;
 use crate::model::{CueId, Workspace};
 use crate::tree;
 
@@ -131,6 +132,19 @@ impl CueEngine {
             return Some(place);
         }
         Some((tree::find_path(ws, cue)?.list, ancestors(ws, cue)))
+    }
+
+    /// [`Self::place_of`] of a cue with a runtime. Edits are followed before anything is done, so
+    /// it is where the index has it: one that is in no group is not looked for in the workspace.
+    pub(super) fn place_of_run(&self, ws: &Workspace, cue: CueId) -> Option<(usize, Vec<CueId>)> {
+        let tree = self.problems.tree();
+        match tree.container(cue) {
+            Some(CueContainer::List(list)) if !tree.has_duplicates() => {
+                let at = ws.cue_lists.iter().position(|l| l.id == list)?;
+                Some((at, Vec::new()))
+            }
+            _ => self.place_of(ws, cue),
+        }
     }
 
     /// Lets go of the runs that started in `group` but whose cues have been moved out of it: the

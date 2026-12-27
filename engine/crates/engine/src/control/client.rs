@@ -13,7 +13,7 @@ use openlab_core::protocol::{
 use openlab_core::{Editor, Footprint};
 
 use super::docs::DocSource;
-use crate::osc::OverrideSwitch;
+use crate::osc::{INPUT_OFF, OverrideSwitch};
 
 /// The `osc` answer.
 fn osc_result(
@@ -34,7 +34,8 @@ fn osc_result(
         }),
     }
 }
-use super::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED};
+use super::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, called_off};
+use super::hush::stops_all;
 use super::inbox::reply;
 use super::voices::Until;
 use super::watch::WatchAnswer;
@@ -49,6 +50,16 @@ impl Control {
     /// driver) addresses the first open doc. A worker's answer goes to the doc it was for, and one for
     /// a doc closed since is dropped.
     pub fn handle(&mut self, msg: Inbox) -> Flow {
+        let began = match msg {
+            Inbox::Guest(_) => None,
+            _ => self.eng.guests.now(),
+        };
+        let flow = self.carry_out(msg);
+        self.eng.guests.others_took(began);
+        flow
+    }
+
+    fn carry_out(&mut self, msg: Inbox) -> Flow {
         #[cfg(feature = "test-support")]
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
@@ -59,9 +70,19 @@ impl Control {
                 return self.client(Addr::Doc(first), message, &to);
             }
             Inbox::OscHere {
+                id,
+                here,
+                input,
+                reply: to,
+                ..
+            } if self.is_switched_off(input) && !here.only_stops() => {
+                fail(&to, id, ErrorCode::CommandRefused, INPUT_OFF);
+            }
+            Inbox::OscHere {
                 doc,
                 id,
                 here,
+                input: _,
                 source,
                 reply: to,
             } => match self.cx_of(doc) {
@@ -184,9 +205,16 @@ impl Control {
             Inbox::Osc {
                 doc,
                 message,
+                input,
                 judged,
                 reply: to,
             } => {
+                if self.is_switched_off(input)
+                    && let Some(id) = held_back(&message)
+                {
+                    fail(&to, id, ErrorCode::CommandRefused, INPUT_OFF);
+                    return Flow::Continue;
+                }
                 if let ClientMessage::Transport { id, .. } = &message
                     && !self.osc_may_stop(doc, judged.as_deref())
                 {
@@ -480,6 +508,14 @@ impl Control {
                 }
                 Request::SetTimecodeInputOverride { disabled } => {
                     self.set_timecode_input_disabled(disabled);
+                    self.publish_overrides();
+                    reply(to, ok(id, None));
+                }
+                Request::SetNetworkInputOverrides {
+                    external_disabled,
+                    local_disabled,
+                } => {
+                    self.set_network_input_disabled(external_disabled, local_disabled);
                     self.publish_overrides();
                     reply(to, ok(id, None));
                 }
@@ -1213,6 +1249,18 @@ impl DocCx<'_> {
     }
 }
 
+/// The id of a message from OSC that the control loop holds back too, when its input went off while it was
+/// in line behind that. A stop or pause sent while it was on is done: its sound may be gone already.
+fn held_back(message: &ClientMessage) -> Option<RequestId> {
+    match message {
+        ClientMessage::Transport { id, action } => (!stops_all(action)
+            && called_off(action, false) != Some(CalledOff::Done))
+        .then_some(*id),
+        ClientMessage::Command { id, .. } | ClientMessage::Request { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
 impl Control {
     /// Sets one Override Controls switch, the others left as they are.
     fn set_override(&mut self, switch: OverrideSwitch, enabled: bool) {
@@ -1228,6 +1276,12 @@ impl Control {
             OverrideSwitch::MscOutput => midi.msc_output_disabled = off,
             OverrideSwitch::SysexInput => midi.sysex_input_disabled = off,
             OverrideSwitch::SysexOutput => midi.sysex_output_disabled = off,
+            OverrideSwitch::NetworkExternalInput => {
+                self.set_network_input_disabled(off, self.eng.network_local_input_disabled);
+            }
+            OverrideSwitch::NetworkLocalInput => {
+                self.set_network_input_disabled(self.eng.network_external_input_disabled, off);
+            }
         }
         self.eng.set_midi_overrides(midi);
         self.publish_overrides();
@@ -1238,20 +1292,26 @@ impl Control {
         let Some(osc) = &self.eng.config.osc else {
             return;
         };
-        let midi = self.eng.midi.overrides;
         let off = (OverrideSwitch::ALL.into_iter())
-            .filter(|switch| match switch {
-                OverrideSwitch::NetworkOutput => self.eng.network_disabled(),
-                OverrideSwitch::TimecodeInput => self.eng.timecode_input_disabled,
-                OverrideSwitch::TimecodeOutput => self.eng.timecode_disabled(),
-                OverrideSwitch::MidiInput => midi.voice_input_disabled,
-                OverrideSwitch::MidiOutput => midi.voice_output_disabled,
-                OverrideSwitch::MscInput => midi.msc_input_disabled,
-                OverrideSwitch::MscOutput => midi.msc_output_disabled,
-                OverrideSwitch::SysexInput => midi.sysex_input_disabled,
-                OverrideSwitch::SysexOutput => midi.sysex_output_disabled,
-            })
+            .filter(|switch| self.is_switched_off(*switch))
             .fold(0, |bits, switch| bits | switch.bit());
         osc.publish_overrides(off);
+    }
+
+    fn is_switched_off(&self, switch: OverrideSwitch) -> bool {
+        let midi = self.eng.midi.overrides;
+        match switch {
+            OverrideSwitch::NetworkOutput => self.eng.network_disabled(),
+            OverrideSwitch::TimecodeInput => self.eng.timecode_input_disabled,
+            OverrideSwitch::TimecodeOutput => self.eng.timecode_disabled(),
+            OverrideSwitch::MidiInput => midi.voice_input_disabled,
+            OverrideSwitch::MidiOutput => midi.voice_output_disabled,
+            OverrideSwitch::MscInput => midi.msc_input_disabled,
+            OverrideSwitch::MscOutput => midi.msc_output_disabled,
+            OverrideSwitch::SysexInput => midi.sysex_input_disabled,
+            OverrideSwitch::SysexOutput => midi.sysex_output_disabled,
+            OverrideSwitch::NetworkExternalInput => self.eng.network_external_input_disabled,
+            OverrideSwitch::NetworkLocalInput => self.eng.network_local_input_disabled,
+        }
     }
 }

@@ -339,6 +339,39 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertTrue(host.footer.rightsLabel.isHidden)
     }
 
+    /// Flow `guests_and_the_app_work_with_input_off`: all network input off on Booth, and GO and the panic of both
+    /// computers act. Laptop's window says that input is off there, and cannot switch it.
+    func testGuestsAndTheAppWorkWithInputOff() async throws {
+        let (host, remote) = try await joined(control: true)
+        await booth.app.setNetworkInputOverrides(NetworkInputOverrides(externalDisabled: true, localDisabled: true))
+        let words = loc("inputOff.short.external") + " · " + loc("inputOff.short.local")
+        await assertEventually("both windows say so") {
+            try? await self.booth.engine.advance(seconds: 0.3)
+            return [host, remote].allSatisfy {
+                !$0.footer.inputOffMark.isHidden && $0.footer.overrideLabel.stringValue == words
+            }
+        }
+        for computer in [laptop!, booth!] {
+            try computer.pressSpace()
+            await assertEventually("\(computer.name)'s GO plays") {
+                try? await self.booth.engine.advance(seconds: 0.05)
+                return host.store.anyPlaying() && remote.store.anyPlaying()
+            }
+            try computer.pressEscape()
+            await assertEventually("\(computer.name)'s panic stops it") {
+                try? await self.booth.engine.advance(seconds: 0.3)
+                return !host.store.anyActive() && !remote.store.anyActive()
+            }
+            guard case .success = await booth.app.run(.resetAll, on: host.store).value else { return XCTFail("reset") }
+        }
+        // Laptop's switches are its own engine's: with only Booth's show open they cannot be used.
+        laptop.app.showOverrideControls()
+        XCTAssertFalse(laptop.app.overrides.externalInputSwitch.isEnabled)
+        XCTAssertFalse(laptop.app.overrides.localInputSwitch.isEnabled)
+        laptop.app.overrides.panel?.close()
+        XCTAssertFalse(host.footer.inputOffMark.isHidden)
+    }
+
     func testAWrongCodeIsRefusedInTheWindowFiveMakeItWaitAndTheHostInShowModeSeesNothing() async throws {
         let host = try await booth.open("Demo")
         let (address, _) = try await booth.share(host)

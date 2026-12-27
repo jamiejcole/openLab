@@ -627,6 +627,28 @@ final class CueHotkeyFiringTests: XCTestCase {
         }
     }
 
+    /// The keys and the cues are looked up in what the store made at the first look-up: a change of the show and a
+    /// cue deleted are each seen by the next look-up, with nothing of the show before.
+    func testAHotkeyChangedAfterItWasLookedUpTakesTheNewKeyAndLeavesTheOld() async throws {
+        let old = try event("x")
+        XCTAssertNil(app.handleKeyDown(old), "looked up once")
+        app.handleKeyUp(old)
+        let chord = KeyChord("y", [])
+        _ = await first.send(command: .setProperty(intro, .triggers(hotkey: chord.hotkeyJSON, enabled: true)))
+        _ = await other.send(command: .removeCue(second))
+        await assertEventually {
+            self.first.model?.cue(self.intro)?.raw["triggers"]?["hotkey"] == chord.hotkeyJSON
+                && self.other.model?.cue(self.second) == nil
+        }
+        XCTAssertEqual(first.cueHotkeys.map(\.chord), first.model?.cueHotkeys.map(\.chord))
+        XCTAssertEqual(first.cueByID(intro), first.model?.cue(intro))
+        XCTAssertNil(other.cueByID(second), "a deleted cue is not found")
+        XCTAssertNil(other.targetByID(second), "nor as a target")
+        XCTAssertNil(app.handleKeyDown(try event("y")), "the new key is a hotkey")
+        let gone = try event("x")
+        XCTAssertTrue(app.handleKeyDown(gone) === gone, "the old one is no cue's any more")
+    }
+
     func testKeyWithNoMatchIsNotConsumed() async throws {
         let e = try event("y")
         XCTAssertTrue(app.handleKeyDown(e) === e)

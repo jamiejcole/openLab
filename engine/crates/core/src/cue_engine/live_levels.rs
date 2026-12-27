@@ -104,9 +104,78 @@ impl CueEngine {
                 });
             }
         }
+        self.follow_playback_edits(&mut ended, cx);
         self.follow_geometry_edits(&mut ended, cx);
         self.follow_effect_edits(&mut ended, cx);
         self.complete_fades_now(&ended, cx);
+    }
+
+    /// An edit of a cue's rate, or of whether its pitch is kept (AUD-13), reaches the voices that
+    /// play it, playing or paused, its preview's too ([`Action::SetSpeed`]). A rate a Fade has
+    /// set or is moving is taken over, as an edit of a level is (the Fade goes in `ended`); a
+    /// pitch switched leaves the rate to the Fade. Several edits between two calls are one.
+    fn follow_playback_edits(&mut self, ended: &mut BTreeSet<(CueId, u64)>, cx: &mut Ctx) {
+        let ws = cx.ws;
+        let tree = self.problems.tree();
+        let duplicates = tree.has_duplicates();
+        let playback = |id: CueId| {
+            let cue = if duplicates {
+                ws.find_cue(id)
+            } else {
+                tree.locate(ws, id)
+            };
+            cue.and_then(|c| c.kind.playback())
+        };
+        let mut walk = self.slots.walk(|_, run| run.has_voice());
+        while let Some((id, slot)) = walk.next() {
+            let Slot::Active(run) = slot else { continue };
+            let Voice::Started { at: started, .. } = run.voice else {
+                continue;
+            };
+            if run.is_broken() {
+                continue;
+            }
+            let Some(given) = run.given.as_mut() else {
+                continue;
+            };
+            let (Some(was), Some(now)) = (given.playback, playback(id)) else {
+                continue;
+            };
+            if was == now {
+                continue;
+            }
+            given.playback = Some(now);
+            let rate = (was.rate != now.rate).then_some(now.rate);
+            if rate.is_some()
+                && let Some(held) = run.levels.remove(&LevelParam::Rate)
+            {
+                ended.extend(held.owner);
+            }
+            let at = run.commit(cx.now.max(started));
+            cx.out.push(Action::SetSpeed {
+                cue: id,
+                run: run.run,
+                at,
+                rate,
+                keep_pitch: now.keep_pitch,
+            });
+        }
+        for (&cue, preview) in &mut self.previews {
+            let (Some(was), Some(now)) = (preview.playback, playback(cue)) else {
+                continue;
+            };
+            if was == now {
+                continue;
+            }
+            preview.playback = Some(now);
+            cx.out.push(Action::SetSpeed {
+                cue,
+                run: preview.run,
+                at: cx.now.max(preview.started),
+                rate: (was.rate != now.rate).then_some(now.rate),
+                keep_pitch: now.keep_pitch,
+            });
+        }
     }
 
     /// An edit of a Video cue's geometry value that a Fade has set or is moving on its playing

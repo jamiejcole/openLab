@@ -694,12 +694,16 @@ fn a_guest_is_told_the_engines_health_but_no_output_device() {
     };
     assert!(status.device.name.is_some() && !status.outputs.is_empty());
     let mut expected = status.clone();
-    // That incoming timecode is off is told: its lists then start nothing.
+    // That incoming timecode or network input is off is told: lists and remotes then start nothing.
     let mut message = message.clone();
     if let ServerMessage::Status { status } = &mut message {
         status.timecode_input_disabled = true;
+        status.network_external_input_disabled = true;
+        status.network_local_input_disabled = true;
     }
     expected.timecode_input_disabled = true;
+    expected.network_external_input_disabled = true;
+    expected.network_local_input_disabled = true;
     expected.device.name = None;
     expected.outputs.clear();
     let expected = ServerMessage::Status { status: expected };

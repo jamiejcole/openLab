@@ -929,6 +929,46 @@ fn a_templates_edits_before_the_engine_answers_all_hold() {
     assert!(matches!(template(&s).kind, CueKind::Fade { duration, .. } if duration == 7.0));
 }
 
+/// Notes of a template styled on the Mac: they keep their styles when typed in.
+#[test]
+fn a_templates_styled_notes_keep_their_styles_when_typed_in() {
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let field = words::template_field(strings::NOTES);
+    let bold = openlab_core::TextRun {
+        length: 4,
+        bold: true,
+        ..Default::default()
+    };
+    typed_unanswered(&mut s, &words::template_field(strings::PRE_WAIT), "1.5");
+    s.settle();
+    s.edit(Command::SetCueTemplateProperty {
+        kind: "fade".into(),
+        property: CueProperty::Notes {
+            value: "Slow".into(),
+            runs: vec![bold.clone()],
+        },
+    });
+    s.settle();
+    let at = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    s.click_at(at.center(), NONE);
+    s.key(CTRL, Key::End);
+    s.key(NONE, Key::End);
+    s.type_text(" one");
+    s.click_at(
+        s.h.get_by_role_and_label(Role::TextInput, &words::template_field(strings::PRE_WAIT))
+            .rect()
+            .center(),
+        NONE,
+    );
+    s.settle();
+    let template = &s.store().workspace().settings.cue_templates["fade"];
+    assert_eq!(template.notes, "Slow one");
+    // As in a cue's notes, what is typed on goes on in the style before it.
+    let on = openlab_core::TextRun { length: 8, ..bold };
+    assert_eq!(template.notes_runs, [on]);
+}
+
 /// An output renamed and the routing copied while the engine is too busy to answer: the copy, which
 /// sends every output, keeps the name.
 #[test]
@@ -3421,6 +3461,210 @@ fn a_file_found_twice_asks_which_one_and_relinks_the_one_chosen() {
     assert!(media.ends_with("found/b/gone.wav"), "{media}");
 }
 
+/// The network input switches as the engine last said them.
+fn input_off(s: &Screen) -> (bool, bool) {
+    let input = openlab_app::ui::settings::NetworkInput::of(s.store());
+    (input.external_off, input.local_off)
+}
+
+/// Clicks one and waits until the engine says both as wanted.
+fn input_switch(s: &mut Screen, name: &str, want: (bool, bool)) {
+    s.overrides_known();
+    s.click(name);
+    s.until("the engine says the switch moved", |s| {
+        s.advance(0.3);
+        input_off(s) == want
+    });
+}
+
+/// Where the footer's mark for input that is off is drawn.
+fn input_mark(s: &Screen) -> Option<egui::Rect> {
+    let name = strings::ALL_INPUT_OFF_LONG;
+    let node =
+        s.h.query_all_by_label(name)
+            .find(|n| n.rect().width() <= 16.5);
+    node.map(|n| n.rect())
+}
+
+/// Both network input switches off: the footer says so wide and at the least size, in Edit and Show
+/// Mode; so do entering Show Mode, the Warnings page and the OSC pages, where Capture
+/// hears nothing. On again, all of it goes.
+#[test]
+fn input_off_is_seen_everywhere() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    input_switch(&mut s, words::OVERRIDE_LOCAL_INPUT, (false, true));
+    assert!(s.shows(strings::LOCAL_INPUT_OFF));
+    input_switch(&mut s, words::OVERRIDE_LOCAL_INPUT, (false, false));
+    input_switch(&mut s, words::OVERRIDE_EXTERNAL_INPUT, (true, false));
+    assert!(s.shows(strings::EXTERNAL_INPUT_OFF));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.settle();
+    s.key(CTRL, Key::Comma);
+    go_to(&mut s, words::PAGE_OSC_CONTROLS);
+    assert!(!s.shows(words::CAPTURE_HEARS_NOTHING));
+    click_nth(&mut s, words::CAPTURE, 0);
+    s.until("the wait", |s| s.store().document.osc_capture.is_some());
+    assert!(s.shows(words::WAITING), "this computer is still heard");
+    // The other kind goes off elsewhere, as by a remote.
+    let both = Request::SetNetworkInputOverrides {
+        external_disabled: true,
+        local_disabled: true,
+    };
+    s.request(both).unwrap();
+    s.until("both are off", |s| {
+        s.advance(0.3);
+        input_off(s) == (true, true)
+    });
+    s.until("the wait ends", |s| {
+        s.store().document.osc_capture.is_none()
+    });
+    assert!(s.shows(words::CAPTURE_HEARS_NOTHING));
+    assert!(!s.shows(words::WAITING));
+    let captures = s.h.query_all_by_label(words::CAPTURE);
+    assert!(
+        captures
+            .into_iter()
+            .all(|b| b.accesskit_node().is_disabled())
+    );
+    go_to(&mut s, words::PAGE_OSC);
+    assert!(s.shows(strings::ALL_INPUT_OFF_LONG));
+    s.click(words::DONE);
+    s.settle();
+
+    let warned = |s: &Screen| {
+        let rows = openlab_app::ui::warnings::rows(s.store());
+        rows.iter()
+            .any(|r| format!("{} {}", r.title, r.detail).contains("OSC input is off"))
+    };
+    s.until("the Warnings page lists it", |s| warned(s));
+    let words = format!(
+        "{} \u{b7} {}",
+        strings::EXTERNAL_INPUT_OFF,
+        strings::LOCAL_INPUT_OFF
+    );
+    let size = s.h.ctx.content_rect().size();
+    for (show_mode, action) in [(false, Key::OpenBracket), (true, Key::CloseBracket)] {
+        s.key(CTRL | Modifiers::SHIFT, action);
+        s.until("the mode", |s| s.store().document.show_mode == show_mode);
+        for size in [size, openlab_app::ui::window::MIN_SIZE] {
+            s.h.set_size(size);
+            s.frame();
+            s.frame();
+            let mark = input_mark(&s).expect("the mark is there");
+            assert_eq!(mark.size(), egui::vec2(16.0, 16.0), "{size} {show_mode}");
+            assert!(s.h.ctx.content_rect().contains_rect(mark), "{mark}");
+            let whole =
+                |(t, r): &(String, egui::Rect)| t.is_empty() && mark.expand(1.0).contains_rect(*r);
+            assert!(s.drawn().iter().any(whole), "its picture is drawn whole");
+        }
+        s.h.set_size(size);
+        s.frame();
+        s.frame();
+        assert!(s.shows(&words), "{show_mode}");
+        let notice = s.drawn().iter().any(|(t, _)| {
+            t.starts_with("All OSC is off")
+                || strings::ALL_INPUT_OFF_LONG.starts_with(t.trim_end_matches('\u{2026}'))
+                    && t.len() > 8
+        });
+        assert_eq!(notice, show_mode, "said on entering Show Mode");
+    }
+    assert!(s.h.state().question().is_none(), "nothing asks");
+
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    input_switch(&mut s, words::OVERRIDE_EXTERNAL_INPUT, (false, true));
+    input_switch(&mut s, words::OVERRIDE_LOCAL_INPUT, (false, false));
+    assert!(input_mark(&s).is_none() && !s.shows(&words));
+    let still = s.drawn_words().into_iter().any(|(t, _, _)| {
+        t.starts_with("All OSC is off") || t.starts_with("OSC from this computer is off")
+    });
+    assert!(!still, "nothing says it is off");
+    s.until("the warning goes", |s| !warned(s));
+}
+
+/// Network input off stays off over a close and an open of the show; with a new engine it is on, the
+/// footer says nothing and the switches agree.
+#[test]
+fn input_is_on_after_a_restart() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    input_switch(&mut s, words::OVERRIDE_EXTERNAL_INPUT, (true, false));
+    input_switch(&mut s, words::OVERRIDE_LOCAL_INPUT, (true, true));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.key_unanswered(CTRL, Key::W);
+    s.until("it is closed", |s| s.h.state().windows().is_empty());
+    s.hand_over(vec![file]);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    s.until("it says so again", |s| {
+        s.advance(0.3);
+        input_mark(s).is_some()
+    });
+
+    let launch = common::launch(s.dir.path());
+    let old = openlab_app::processes::read_info(&launch.info_path()).unwrap();
+    {
+        use openlab_app::processes::{Processes as _, SystemProcesses};
+        SystemProcesses::new(launch).end(old.pid);
+    }
+    let key = s.window().key;
+    s.until("a new engine", |s| {
+        s.has_engine_after(Some(old.pid)) && s.h.state().client.is_bound(key)
+    });
+    s.until("the new engine's status", |s| {
+        s.advance(0.3);
+        s.store().status.is_some() && input_off(s) == (false, false)
+    });
+    assert!(input_mark(&s).is_none());
+    assert!(!s.shows(strings::EXTERNAL_INPUT_OFF));
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    for name in [words::OVERRIDE_EXTERNAL_INPUT, words::OVERRIDE_LOCAL_INPUT] {
+        let node = s.h.get_by_label(name);
+        let ticked = node.accesskit_node().toggled();
+        assert_eq!(ticked, Some(egui::accesskit::Toggled::True), "{name}");
+    }
+}
+
+/// A switch clicked before the engine has answered the one before it leaves that one as clicked,
+/// and what a remote changes afterwards is shown.
+#[test]
+fn a_second_override_switch_keeps_the_first() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.overrides_known();
+    let paused = s.pause_engine();
+    for name in [
+        words::OVERRIDE_EXTERNAL_INPUT,
+        words::OVERRIDE_LOCAL_INPUT,
+        words::OVERRIDE_NETWORK,
+        words::OVERRIDE_TIMECODE,
+    ] {
+        s.click(name);
+    }
+    drop(paused);
+    s.settle();
+    s.until("all four are off", |s| {
+        s.advance(0.3);
+        let outputs = s.store().status.as_ref().is_some_and(|status| {
+            status.network_output_disabled && status.timecode_output_disabled
+        });
+        outputs && input_off(s) == (true, true)
+    });
+    let on = Request::SetNetworkInputOverrides {
+        external_disabled: false,
+        local_disabled: true,
+    };
+    s.request(on).unwrap();
+    s.until("the remote's change is ticked", |s| {
+        s.advance(0.3);
+        let node = s.h.get_by_label(words::OVERRIDE_EXTERNAL_INPUT);
+        node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    });
+}
+
 #[test]
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();
@@ -3447,6 +3691,7 @@ fn output_overrides_stop_network_cues_sending_until_switched_back() {
             .map(|st| (st.network_output_disabled, st.timecode_output_disabled))
     };
     let switch = |s: &mut Screen, name: &str, want| {
+        s.overrides_known();
         let at = s.h.get_by_label(name).rect();
         s.click_at(at.center(), NONE);
         s.settle();
@@ -4162,6 +4407,7 @@ fn midi_overrides_now(s: &Screen) -> openlab_core::MidiOverrides {
 
 /// Clicks an override switch and waits until the engine says it is as clicked.
 fn override_switch(s: &mut Screen, name: &str, check: fn(&openlab_core::MidiOverrides) -> bool) {
+    s.overrides_known();
     let before = check(&midi_overrides_now(s));
     s.click(name);
     s.until("the engine says the switch moved", |s| {
@@ -5525,4 +5771,72 @@ fn odd_answers() {
 fn asking_with_no_answer_ready_fails_the_test() {
     let mut s = Screen::workspace();
     look_by_hand(&mut s);
+}
+
+/// A letter typed at each end of a template's notes in one visit, with a bold word between them,
+/// which stays bold; undone and made again as it is typed; and a word made bold from Edit > Format.
+#[test]
+fn a_templates_notes_typed_in_at_two_places_keep_the_style_between() {
+    use strings::{format as f, menu as m};
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let notes = words::template_field(strings::NOTES);
+    let pre_wait = words::template_field(strings::PRE_WAIT);
+    let bold = |start| openlab_core::TextRun {
+        start,
+        length: 3,
+        bold: true,
+        ..Default::default()
+    };
+    typed_unanswered(&mut s, &pre_wait, "1.5");
+    s.settle();
+    s.edit(Command::SetCueTemplateProperty {
+        kind: "fade".into(),
+        property: CueProperty::Notes {
+            value: "one TWO three".into(),
+            runs: vec![bold(4)],
+        },
+    });
+    s.settle();
+    let stored = |s: &Screen| {
+        let template = &s.store().workspace().settings.cue_templates["fade"];
+        (template.notes.clone(), template.notes_runs.clone())
+    };
+    let go_to_field = |s: &mut Screen, name: &str| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        s.click_at(at.center(), NONE);
+    };
+    go_to_field(&mut s, &notes);
+    s.key(NONE, Key::Home);
+    s.type_text("A");
+    s.key(NONE, Key::End);
+    s.type_text("Z");
+    // Both letters undone in the field, and made again.
+    s.key(CTRL, Key::Z);
+    s.key(CTRL, Key::Z);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    s.key(CTRL | Modifiers::SHIFT, Key::Z);
+    go_to_field(&mut s, &pre_wait);
+    s.settle();
+    assert_eq!(stored(&s), ("Aone TWO threeZ".into(), vec![bold(5)]));
+
+    // The visit is one undo step of the settings window's.
+    s.key(NONE, Key::Enter);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(stored(&s), ("one TWO three".into(), vec![bold(4)]));
+
+    // The menu acts on the word selected.
+    go_to_field(&mut s, &notes);
+    s.key(NONE, Key::Home);
+    for _ in 0..3 {
+        s.key(Modifiers::SHIFT, Key::ArrowRight);
+    }
+    s.click(m::EDIT);
+    s.choose_in_menu(&[f::FORMAT, f::FONT]);
+    s.click_at(s.menu_row(f::BOLD).row.center(), NONE);
+    s.settle();
+    go_to_field(&mut s, &pre_wait);
+    s.settle();
+    assert_eq!(stored(&s), ("one TWO three".into(), vec![bold(0), bold(4)]));
 }

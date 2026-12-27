@@ -22,7 +22,7 @@ use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_app::strings;
 use openlab_core::protocol::WireCueState;
-use openlab_core::{Command, ContinueMode, CueColor, CueKind, CueProperty};
+use openlab_core::{Command, ContinueMode, CueColor, CueKind, CueProperty, TextRun};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -5699,6 +5699,7 @@ fn play_mtc_in_and_see_the_cues_fire() {
 fn the_timecode_input_switch_holds_incoming_timecode_back() {
     let (mut s, [first, ..]) = timecode_list(true);
     s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.overrides_known();
     let off = |s: &Screen| {
         s.store()
             .status
@@ -9993,6 +9994,484 @@ fn a_press_in_the_field_and_the_right_button_keep_the_typing() {
     assert_eq!(number_of(&s, 0, 0, "threshold"), was);
     s.key(NONE, Key::Enter);
     assert_eq!(number_of(&s, 0, 0, "threshold"), -30.0);
+}
+
+/// The hint in the empty notes beside GO says that notes can be typed there: none in Show Mode
+/// nor with no cue standing by, as on the Mac.
+#[test]
+fn the_notes_beside_go_have_a_hint_only_where_they_can_be_typed() {
+    let mut s = Screen::workspace();
+    let hinted = |s: &Screen| {
+        let go = s.at("GO");
+        let beside = |r: &eframe::egui::Rect| r.left() > go.right() && r.bottom() < go.bottom();
+        let mut drawn = s.drawn().into_iter();
+        drawn.any(|(text, rect)| text == "Notes" && beside(&rect))
+    };
+    assert!(!hinted(&s), "no cue stands by");
+    s.add_waits(&[30.0]);
+    assert!(hinted(&s));
+    s.click(strings::action(Action::ShowMode));
+    s.settle();
+    assert!(!hinted(&s), "Show Mode");
+    s.click(strings::action(Action::EditMode));
+    s.settle();
+    assert!(hinted(&s));
+}
+
+/// The notes of cue `n` as they are stored.
+fn styled_notes(s: &Screen, n: u128) -> (String, Vec<TextRun>) {
+    let cue = s.store().cue(cue_id(n)).unwrap();
+    (cue.notes.clone(), cue.notes_runs.clone())
+}
+
+fn red(start: u32, length: u32) -> TextRun {
+    TextRun {
+        start,
+        length,
+        colour: Some("#ff0000".to_owned()),
+        ..TextRun::default()
+    }
+}
+
+/// Gives cue 1 these notes and puts the caret in them, in the box beside GO.
+fn notes_to_edit(s: &mut Screen, text: &str, runs: Vec<TextRun>) {
+    s.add_waits(&[30.0]);
+    s.edit(Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::Notes {
+            value: text.to_owned(),
+            runs,
+        },
+    });
+    s.settle();
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, NOTES_BESIDE_GO)
+            .rect();
+    s.click_at(at.left_top() + egui::vec2(8.0, 8.0), NONE);
+}
+
+/// The last of three alike letters is red. With the middle one deleted a comparison of the text
+/// before and after cannot say which went, and the red one lost its style.
+#[test]
+fn deleting_one_of_repeated_letters_in_styled_notes_keeps_the_styles_of_the_others() {
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "aaa b", vec![red(2, 1)]);
+    s.key(NONE, Key::Home);
+    s.key(NONE, Key::ArrowRight);
+    s.key(NONE, Key::Delete);
+    s.key(NONE, Key::Enter);
+    assert_eq!(styled_notes(&s, 1), ("aa b".to_owned(), vec![red(1, 1)]));
+}
+
+/// Undo while notes are typed in brings back the words and their styles.
+#[test]
+fn undo_in_styled_notes_brings_back_a_styled_word_deleted() {
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "red b", vec![red(0, 3)]);
+    s.key(NONE, Key::Home);
+    for _ in 0..3 {
+        s.key(NONE, Key::Delete);
+    }
+    s.key(CTRL, Key::Z);
+    s.type_text("!");
+    s.key(NONE, Key::Enter);
+    assert_eq!(styled_notes(&s, 1), ("red! b".to_owned(), vec![red(0, 4)]));
+}
+
+const NOTES_BESIDE_GO: &str = "Notes of the cue standing by";
+
+/// Chooses the last `n` characters of what is typed in.
+fn select_back(s: &mut Screen, n: usize) {
+    for _ in 0..n {
+        s.key(SHIFT, Key::ArrowLeft);
+    }
+}
+
+fn format(s: &mut Screen, submenu: &str, item: &str) {
+    use strings::{format as f, menu as m};
+    s.click(m::EDIT);
+    s.choose_in_menu(&[f::FORMAT, submenu]);
+    s.click_at(s.menu_row(item).row.center(), NONE);
+    s.settle();
+}
+
+/// Edit > Format on a word selected in the notes, each item: the menu gives the notes their
+/// selection back, so one follows another; what is typed next goes on in the word's style; the
+/// styles are in the file and there when it is opened again; and all of it is one undo step.
+#[test]
+fn a_word_of_the_notes_is_styled_from_the_menu_saved_and_opened_again() {
+    use strings::format as f;
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "", Vec::new());
+    s.type_text("mind the gap");
+    select_back(&mut s, 3);
+    for item in [f::BOLD, f::ITALIC, f::UNDERLINE, f::BIGGER] {
+        format(&mut s, f::FONT, item);
+    }
+    s.key(NONE, Key::ArrowRight);
+    s.type_text("s");
+    s.key(NONE, Key::Enter);
+    let styled = TextRun {
+        start: 9,
+        length: 4,
+        font_size: Some(14.0),
+        bold: true,
+        italic: true,
+        underline: true,
+        ..TextRun::default()
+    };
+    let want = ("mind the gaps".to_owned(), vec![styled]);
+    assert_eq!(styled_notes(&s, 1), want);
+    let file = s.dir.path().join("Styled.openlab");
+    s.picks.borrow_mut().push_back(file);
+    saved_and_opened(&mut s, "Styled");
+    assert_eq!(styled_notes(&s, 1), want);
+    s.click_at(
+        s.h.get_by_role_and_label(Role::TextInput, NOTES_BESIDE_GO)
+            .rect()
+            .left_center(),
+        NONE,
+    );
+    s.key(CTRL, Key::A);
+    format(&mut s, f::FONT, f::BOLD);
+    s.type_text("x");
+    s.key(NONE, Key::Enter);
+    assert_eq!(styled_notes(&s, 1).0, "x");
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(styled_notes(&s, 1), want, "one visit is one step");
+}
+
+/// The menu's items are on for styled words being typed in, and only what those can take: no
+/// alignment in notes, no Paste Style with none copied; none where a name is typed, none in
+/// Show Mode.
+#[test]
+fn the_format_menu_is_on_for_styled_words_only() {
+    use strings::{format as f, menu as m};
+    // The items that are on, of all the menu has, with the field of this name typed in.
+    let on = |s: &mut Screen, field: Option<&str>| {
+        let mut on = Vec::new();
+        for (submenu, items) in [
+            (
+                f::FONT,
+                &[
+                    f::SHOW_FONTS,
+                    f::BOLD,
+                    f::ITALIC,
+                    f::UNDERLINE,
+                    f::BIGGER,
+                    f::SMALLER,
+                    f::SHOW_COLOURS,
+                    f::COPY_STYLE,
+                    f::PASTE_STYLE,
+                ][..],
+            ),
+            (f::TEXT, &[f::ALIGN_LEFT, f::ALIGN_CENTRE, f::ALIGN_RIGHT]),
+        ] {
+            if let Some(field) = field {
+                let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
+                s.click_at(at.left_top() + egui::vec2(8.0, 8.0), NONE);
+            }
+            s.click(m::EDIT);
+            s.choose_in_menu(&[f::FORMAT, submenu]);
+            let mut last = 0.0;
+            for item in items {
+                let all = s.h.query_all_by_label_contains(item);
+                let item_at = all.last().expect("the item");
+                assert!(item_at.rect().top() > last, "{item} is out of order");
+                last = item_at.rect().top();
+                if !item_at.accesskit_node().is_disabled() {
+                    on.push(*item);
+                }
+            }
+            for _ in 0..3 {
+                s.key(NONE, Key::Escape);
+            }
+            s.settle();
+        }
+        on
+    };
+    let notes = [
+        f::SHOW_FONTS,
+        f::BOLD,
+        f::ITALIC,
+        f::UNDERLINE,
+        f::BIGGER,
+        f::SMALLER,
+        f::SHOW_COLOURS,
+        f::COPY_STYLE,
+    ];
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "one two", Vec::new());
+    assert_eq!(on(&mut s, Some(NOTES_BESIDE_GO)), notes);
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, NOTES_BESIDE_GO)
+            .rect();
+    s.click_at(at.left_top() + egui::vec2(8.0, 8.0), NONE);
+    format(&mut s, f::FONT, f::COPY_STYLE);
+    let with_paste: Vec<&str> = notes.into_iter().chain([f::PASTE_STYLE]).collect();
+    assert_eq!(on(&mut s, Some(NOTES_BESIDE_GO)), with_paste);
+    assert!(on(&mut s, None).is_empty(), "nothing is typed in");
+    assert!(on(&mut s, Some("Name")).is_empty(), "a name has no styles");
+}
+
+/// Edit > Format from the menu bar acts on the words selected and leaves them selected: what is
+/// typed next takes their place. Edit's Copy and Paste carry the style
+/// too, and Paste and Match Style does not. With no such field typed in Format is greyed.
+#[test]
+fn format_from_the_menu_bar_acts_on_the_selection_and_leaves_it_selected() {
+    use strings::{format as f, menu as m};
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "one two", Vec::new());
+    s.key(NONE, Key::End);
+    select_back(&mut s, 3);
+    format(&mut s, f::FONT, f::BOLD);
+    format(&mut s, f::FONT, f::UNDERLINE);
+    s.type_text("2");
+    select_back(&mut s, 1);
+    let edit = |s: &mut Screen, item: &str, keys: &str| {
+        let item = format!("{item} {keys}");
+        s.click(m::EDIT);
+        s.until("the engine has the notes", |s| {
+            !s.menu_item(&item).accesskit_node().is_disabled()
+        });
+        s.click_at(s.menu_item(&item).rect().center(), NONE);
+        s.settle();
+    };
+    edit(&mut s, m::COPY, "Ctrl+C");
+    assert_eq!(s.clipboard, "2");
+    s.key(NONE, Key::Home);
+    edit(&mut s, m::PASTE_MATCH_STYLE, "Ctrl+Alt+Shift+V");
+    s.paste();
+    edit(&mut s, m::PASTE, "Ctrl+V");
+    s.paste();
+    s.key(NONE, Key::Enter);
+    let (text, runs) = styled_notes(&s, 1);
+    let bold = |start, length| TextRun {
+        start,
+        length,
+        bold: true,
+        underline: true,
+        ..TextRun::default()
+    };
+    assert_eq!(text, "22one 2");
+    assert_eq!(runs, vec![bold(1, 1), bold(6, 1)]);
+
+    let greyed = |s: &mut Screen| {
+        s.click(m::EDIT);
+        s.choose_in_menu(&[f::FORMAT, f::FONT]);
+        let off = [f::BOLD, f::ITALIC, f::UNDERLINE]
+            .map(|item| s.menu_item(item).accesskit_node().is_disabled());
+        s.key(NONE, Key::Escape);
+        s.key(NONE, Key::Escape);
+        s.key(NONE, Key::Escape);
+        off == [true; 3]
+    };
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    assert!(greyed(&mut s), "no caret");
+    let name = s.h.get_by_role_and_label(Role::TextInput, "Name").rect();
+    s.click_at(name.center(), NONE);
+    assert!(greyed(&mut s), "a field of plain text");
+}
+
+/// The keys: Bigger and Smaller, Copy and Paste Style. Paste of words copied here brings their
+/// styles; Paste and Match Style, and words from elsewhere, take those where they go.
+#[test]
+fn styles_are_copied_and_pasted_by_their_keys_and_a_plain_paste_brings_none() {
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "red b", vec![red(0, 3)]);
+    s.key(NONE, Key::Home);
+    for _ in 0..3 {
+        s.key(SHIFT, Key::ArrowRight);
+    }
+    s.key(CTRL | Modifiers::ALT, Key::C);
+    s.copy();
+    assert_eq!(s.clipboard, "red");
+    s.key(NONE, Key::End);
+    s.paste();
+    s.key(CTRL | SHIFT | Modifiers::ALT, Key::V);
+    s.paste();
+    s.clipboard = " new".to_owned();
+    s.key(NONE, Key::Home);
+    s.key(NONE, Key::End);
+    s.paste();
+    select_back(&mut s, 1);
+    s.key(CTRL | Modifiers::ALT, Key::V);
+    s.key(CTRL, Key::Minus);
+    s.key(CTRL, Key::Minus);
+    s.key(CTRL, Key::Plus);
+    s.key(NONE, Key::Enter);
+    let last = TextRun {
+        font_size: Some(12.0),
+        ..red(14, 1)
+    };
+    let (text, runs) = styled_notes(&s, 1);
+    assert_eq!(text, "red bredred new");
+    assert_eq!(runs, vec![red(0, 3), red(5, 9), last]);
+}
+
+/// A note styled on the Mac (the shared fixture), edited here: what is not touched is as it was.
+#[test]
+fn a_note_styled_on_the_mac_keeps_its_styles_when_edited_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("styled.openlab");
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/show/v9-example.openlab"
+    );
+    std::fs::copy(fixture, &file).unwrap();
+    let mut s = Screen::new();
+    s.hand_over(vec![file]);
+    s.until("the show is open", |s| {
+        !s.h.state().windows().is_empty() && !s.row_names().is_empty()
+    });
+    s.settle();
+    let music = |s: &Screen| {
+        let store = s.store();
+        let mut cues = store.workspace().cues();
+        cues.find(|c| c.name == "Preshow music").cloned().unwrap()
+    };
+    let before = music(&s);
+    assert_eq!(before.notes_runs.len(), 2);
+    let title = s
+        .row_names()
+        .into_iter()
+        .find(|r| r.contains("Preshow music"))
+        .unwrap();
+    s.click_at(s.row(&title).center(), NONE);
+    s.settle();
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, NOTES_BESIDE_GO)
+            .rect();
+    s.click_at(at.left_top() + egui::vec2(8.0, 8.0), NONE);
+    s.key(NONE, Key::Home);
+    s.type_text("It ");
+    s.key(NONE, Key::Enter);
+    let after = music(&s);
+    assert_eq!(after.notes, format!("It {}", before.notes));
+    // Words at the start take the style of what they stand before, as the Mac's.
+    let mut moved = before.notes_runs.clone();
+    moved[0].length += 3;
+    moved[1].start += 3;
+    assert_eq!(after.notes_runs, moved);
+}
+
+/// The windows of fonts and colours change the words selected, and give what is typed next back
+/// to them.
+#[test]
+fn the_font_and_colour_windows_style_the_words_selected() {
+    use strings::format as f;
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "one two", Vec::new());
+    s.key(NONE, Key::End);
+    select_back(&mut s, 3);
+    format(&mut s, f::FONT, f::SHOW_FONTS);
+    s.until("the sizes are listed", |s| {
+        s.h.query_by_role_and_label(Role::ListItem, "18").is_some()
+    });
+    let size = s.h.get_by_role_and_label(Role::ListItem, "18").rect();
+    s.click_at(size.center(), NONE);
+    s.settle();
+    s.type_text("2");
+    s.key(NONE, Key::Enter);
+    let (text, runs) = styled_notes(&s, 1);
+    assert_eq!(text, "one 2");
+    assert_eq!(
+        runs.first().and_then(|r| r.font_size),
+        Some(18.0),
+        "{runs:?}"
+    );
+    assert_eq!((runs[0].start, runs[0].length), (4, 1));
+}
+
+/// Show Colours, then a press in the corner of the picker where red is: the word selected is red
+/// and the others keep their colour. The window alone, opened, colours nothing.
+#[test]
+fn a_colour_picked_in_its_window_colours_the_words_selected() {
+    use strings::format as f;
+    let mut s = Screen::workspace();
+    // As in the app: the picker has a glyph the fonts here lack.
+    s.h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    notes_to_edit(&mut s, "one two", Vec::new());
+    s.key(NONE, Key::End);
+    select_back(&mut s, 3);
+    format(&mut s, f::FONT, f::SHOW_COLOURS);
+    s.settle();
+    s.key(NONE, Key::Enter);
+    let opened = styled_notes(&s, 1).1;
+    assert!(opened.is_empty(), "opening it styles nothing: {opened:?}");
+    notes_to_edit(&mut s, "one two", Vec::new());
+    s.key(NONE, Key::End);
+    select_back(&mut s, 3);
+    let first = s.h.get_by_label("U8").rect();
+    s.click_at(first.left_bottom() + egui::vec2(228.0, 38.0), NONE);
+    s.settle();
+    s.key(NONE, Key::Enter);
+    let (text, runs) = styled_notes(&s, 1);
+    assert_eq!((text.as_str(), runs.len()), ("one two", 1), "{runs:?}");
+    assert_eq!((runs[0].start, runs[0].length), (4, 3));
+    let colour = runs[0].colour.as_deref().expect("a colour");
+    let [r, g, b] = openlab_core::parse_text_colour(colour).expect("one that is read");
+    assert!(r > 200 && g < 40 && b < 40, "{colour}");
+}
+
+/// Notes another program may have written: about as long and in as many styles as they can be, in fonts
+/// that do not exist and sizes from the least to the most, with control characters and words that
+/// run both ways. They are drawn, styled whole and typed in.
+#[test]
+fn hostile_styled_notes_are_drawn_styled_and_typed_in() {
+    use strings::format as f;
+    let mut s = Screen::workspace();
+    // As in the app, which draws a box for a glyph no font has.
+    s.h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let odd = "a\u{202e}\u{5d0}\u{1f469}\u{200d}\u{1f680}e\u{301}\u{7}\n";
+    let text = odd.repeat(65_000 / odd.len());
+    let each = 2 * u32::try_from(odd.encode_utf16().count()).unwrap();
+    let runs: Vec<TextRun> = (0..1000)
+        .map(|n| TextRun {
+            start: n * each,
+            length: each,
+            font: (n % 3 == 0).then(|| format!("No Such Font {n}")),
+            font_size: Some(if n % 2 == 0 { 1.0 } else { 1000.0 }),
+            ..TextRun::default()
+        })
+        .collect();
+    notes_to_edit(&mut s, &text, runs);
+    assert_eq!(styled_notes(&s, 1).0.len(), text.len());
+    s.key(CTRL, Key::A);
+    format(&mut s, f::FONT, f::UNDERLINE);
+    s.key(CTRL, Key::Minus);
+    s.key(NONE, Key::ArrowRight);
+    s.type_text("z");
+    s.key(NONE, Key::Enter);
+    let (now, runs) = styled_notes(&s, 1);
+    assert_eq!(now.len(), text.len() + 1);
+    assert!(now.ends_with('z'));
+    assert!(runs.iter().all(|r| r.underline), "each part is underlined");
+    let sizes: Vec<f64> = runs.iter().filter_map(|r| r.font_size).collect();
+    assert!(sizes.contains(&1.0) && sizes.contains(&800.0));
+}
+
+/// Notes typed as a GO comes from elsewhere are all there, in their styles.
+#[test]
+fn styled_notes_typed_as_a_go_arrives_are_not_lost() {
+    let mut s = Screen::workspace();
+    notes_to_edit(&mut s, "red", vec![red(0, 3)]);
+    s.key(NONE, Key::End);
+    s.type_text("d");
+    let list = s.window().list;
+    let key = key_of(&s);
+    let go = openlab_core::protocol::TransportAction::Go {
+        list,
+        audition: false,
+    };
+    s.h.state_mut().client.transport(key, go);
+    s.until("the cue runs", |s| s.store().is_playing());
+    s.type_text("er");
+    s.key(NONE, Key::Enter);
+    assert_eq!(styled_notes(&s, 1), ("redder".to_owned(), vec![red(0, 6)]));
 }
 
 /// Long notes are scrolled by their bar with the caret still in them, as a Mac text view's.
@@ -14507,6 +14986,151 @@ fn go_on_another_list_is_said_and_fired_while_the_shown_list_stays() {
     s.until("GO is back with the operator", |s| playing(s, cue_id(1)));
 }
 
+/// The footer's alarm at the least window size, drawn whole: its icon and its words.
+fn whole_alarm(s: &mut Screen, alarm: &str, context: &str) -> Rect {
+    s.h.set_size(openlab_app::ui::window::MIN_SIZE);
+    s.frame();
+    s.frame();
+    let words = s.drawn().into_iter().find(|(t, _)| t == alarm);
+    let (_, words) = words.unwrap_or_else(|| panic!("{context}: {:?}", s.drawn_words()));
+    let part = s.at(alarm);
+    assert!(part.expand(0.5).contains_rect(words), "{context}: {part}");
+    assert!(s.h.ctx.content_rect().contains_rect(part), "{context}");
+    assert!(picture_in(s, part), "{context}: the alarm's icon");
+    part
+}
+
+fn picture_in(s: &Screen, at: Rect) -> bool {
+    let drawn = s.drawn();
+    let mut pictures = drawn.iter().filter(|(t, _)| t.is_empty());
+    pictures.any(|(_, r)| at.expand(1.0).contains_rect(*r))
+}
+
+/// The device lost with everything else the footer can say on: its alarm is drawn whole at the
+/// least window size, in Edit and Show Mode, with the mark for input that is off beside it.
+#[test]
+fn a_lost_devices_alarm_is_whole_in_the_least_footer_with_every_override_on() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let at = openlab_core::Position {
+        list: s.window().list,
+        parent: None,
+        index: 0,
+    };
+    let target = Some(cue_id(102));
+    s.edit(Command::AddCue {
+        at,
+        cue: common::cue(50, CueKind::GoTo { target }),
+        auto_number: false,
+    });
+    select_row(&mut s, cue_id(50));
+    s.key(NONE, Key::Space);
+    s.until("GO is on the other list", |s| {
+        s.store().go_list.now() == Some(other)
+    });
+    // The GO area put away: the footer names GO's list too.
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleMasthead,
+    ));
+    s.settle();
+    assert!(s.shows(&strings::go_elsewhere("Other")));
+    for request in [
+        Request::SetOutputOverrides {
+            network_disabled: true,
+            timecode_disabled: true,
+            midi: openlab_core::MidiOverrides {
+                voice_input_disabled: true,
+                voice_output_disabled: true,
+                ..Default::default()
+            },
+        },
+        Request::SetTimecodeInputOverride { disabled: true },
+        Request::LoseDevice { device: None },
+    ] {
+        s.request(request).unwrap();
+    }
+    let alarm = format!("{} {}", strings::FOOTER_ALARM, strings::FOOTER_DEVICE_LOST);
+    s.until("the engine says so", |s| {
+        s.advance(0.3);
+        let status = s.store().status.as_ref();
+        s.shows(&alarm) && status.is_some_and(|s| s.timecode_input_disabled)
+    });
+    // Always audition's longest words.
+    let rows = [
+        openlab_core::AuditionRow::Midi {
+            value: openlab_core::AuditionOutput::Unchanged,
+        },
+        openlab_core::AuditionRow::Timecode {
+            value: openlab_core::AuditionOutput::Unchanged,
+        },
+        openlab_core::AuditionRow::Network {
+            value: openlab_core::AuditionOutput::Unchanged,
+        },
+    ];
+    for row in rows {
+        s.edit(Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::Audition { row },
+        });
+    }
+    s.menu(strings::menu::TOOLS, strings::menu::ALWAYS_AUDITION);
+    s.until("it auditions", |s| s.store().document.always_audition);
+    whole_alarm(&mut s, &alarm, "outputs held back, every kind in the show");
+    let input = Request::SetNetworkInputOverrides {
+        external_disabled: true,
+        local_disabled: true,
+    };
+    s.request(input).unwrap();
+    s.until("input is off", |s| {
+        s.advance(0.3);
+        s.shows(strings::EXTERNAL_INPUT_OFF)
+    });
+    let every = [
+        strings::EXTERNAL_INPUT_OFF,
+        strings::LOCAL_INPUT_OFF,
+        strings::FOOTER_OUTPUT_OVERRIDE,
+        strings::FOOTER_INPUT_OVERRIDE,
+        strings::FOOTER_TIMECODE_INPUT_OVERRIDE,
+    ]
+    .join(" \u{b7} ");
+    let others = every.splitn(3, " \u{b7} ").last().unwrap();
+    let spoken = format!("{}\n{others}", strings::ALL_INPUT_OFF_LONG);
+    for (audition, show_mode) in [(false, false), (false, true), (true, true), (true, false)] {
+        if s.store().document.always_audition != audition {
+            s.menu(strings::menu::TOOLS, strings::menu::ALWAYS_AUDITION);
+        }
+        let mode = if show_mode {
+            Key::CloseBracket
+        } else {
+            Key::OpenBracket
+        };
+        s.key(CTRL | SHIFT, mode);
+        s.until("the modes", |s| {
+            let document = &s.store().document;
+            document.show_mode == show_mode && document.always_audition == audition
+        });
+        let context = format!("audition {audition}, Show Mode {show_mode}");
+        let part = whole_alarm(&mut s, &alarm, &context);
+        let mark = s.at(&spoken);
+        assert!(
+            picture_in(&s, mark) && mark.left() >= part.right(),
+            "{context}"
+        );
+        // Of the words, the start is drawn; all of them are spoken.
+        let cut = s.at(&every);
+        assert!(
+            cut.left() >= mark.right() && cut.width() >= 24.0,
+            "{context}"
+        );
+    }
+    // Pointed at, the cut words say every override.
+    let at = s.at(&every).center();
+    s.point(at);
+    s.until("the tooltip", |s| {
+        s.nudge(0.1);
+        s.drawn().iter().any(|(t, _)| *t == spoken)
+    });
+}
+
 /// Coming to a list window takes GO to its list, and coming back brings it back.
 #[test]
 fn go_goes_with_the_window_the_operator_is_in() {
@@ -16161,6 +16785,7 @@ fn a_dead_device_does_not_hold_the_show() {
 
     // The network's output off: both run, the row says so, and nothing is told.
     s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    s.overrides_known();
     let at = s.at(words::OVERRIDE_NETWORK).center();
     s.click_at(at, NONE);
     s.settle();

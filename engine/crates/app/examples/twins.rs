@@ -299,7 +299,12 @@ impl<'a> Run<'a> {
             "menu_bar" => {
                 self.close_menu();
                 self.s.click(value.as_str().unwrap_or(""));
-                self.note(format!("menu bar {value}"));
+                let path = step["path"].as_array().cloned().unwrap_or_default();
+                let path: Vec<&str> = path.iter().filter_map(Value::as_str).collect();
+                if !path.is_empty() {
+                    self.s.choose_in_menu(&path);
+                }
+                self.note(format!("menu bar {value} {}", step["path"]));
             }
             "type" if value == "find-field" => {
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
@@ -1581,6 +1586,20 @@ impl<'a> Run<'a> {
                     self.skip(step, "the sidebar's lists are not drawn");
                 }
             }
+            "override-external-input"
+            | "override-local-input"
+            | "override-network"
+            | "override-timecode-input"
+            | "override-midi-voice-in" => {
+                self.click_first(match id {
+                    "override-external-input" => words::OVERRIDE_EXTERNAL_INPUT,
+                    "override-local-input" => words::OVERRIDE_LOCAL_INPUT,
+                    "override-network" => words::OVERRIDE_NETWORK,
+                    "override-timecode-input" => words::OVERRIDE_TIMECODE_INPUT,
+                    _ => words::OVERRIDE_VOICE_IN,
+                });
+                self.note(format!("click {id}"));
+            }
             "mode-switch" => {
                 let name = if x < 0.5 {
                     strings::action(Action::EditMode)
@@ -1856,6 +1875,14 @@ impl<'a> Run<'a> {
                     self.act(Action::TimecodeStatus);
                 }
                 self.focus = "timecode-status".into();
+            }
+            "overrides" => {
+                if !self.s.window().settings.overrides_open {
+                    self.act(Action::Overrides);
+                }
+                // The switches are greyed until the engine has said how they are.
+                self.s.overrides_known();
+                self.focus = "overrides".into();
             }
             "launcher" => {
                 // The app starts again with the recents the scenario names ("Name" or
@@ -2133,6 +2160,7 @@ fn inspector_field(id: Option<&str>) -> Option<&'static str> {
         "inspector-name" => strings::NAME,
         "inspector-target" => strings::TARGET,
         "inspector-pre-wait" => "Pre-Wait",
+        "inspector-text-view" => strings::TEXT_FIELD,
         "fade-rate-to" => strings::FADE_RATE_TO,
         "inspector-duck-others-db" => strings::DUCK_LEVEL,
         _ => return None,
@@ -2409,6 +2437,7 @@ mod tool_shots {
             "settings" => Which::of(Tool::Settings),
             "preferences" => Which::of(Tool::Preferences),
             "timecode-status" => Which::of(Tool::TimecodeStatus),
+            "overrides" => Which::of(Tool::Overrides),
             "status" => Which::of(Tool::Status),
             "missing" => Which::of(Tool::MissingFiles),
             "about" => Which::of(Tool::About),
@@ -2524,6 +2553,7 @@ mod tool_shots {
             Tool::Status,
             Tool::Preferences,
             Tool::About,
+            Tool::Overrides,
             Tool::TimecodeStatus,
             Tool::TimecodeMonitor,
             Tool::MissingFiles,

@@ -37,10 +37,14 @@ use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{rest_after, stopped_cues};
 use super::stops::{Before, Stopped, answer_in_part, before_stop, may_start};
-use super::{Checking, GuestMail, HostClock, Listing, Pace, ShowStop};
+use super::{Checking, GuestMail, HostClock, Listing, Pace, Queue, ShowStop};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
+/// An edit or a read is the dearest piece there is: none begins once the messages of a wake,
+/// everybody else's and the guests' own, took this long (the tick's other steps are not counted).
+/// It is put off so once, then only [`TIME_PER_WAKE`] counts.
+const TIME_BEFORE_WORK: Duration = Duration::from_millis(1);
 /// The most of it whatever the clock says: starts and playhead moves, and cues stopped.
 const STARTS_PER_WAKE: usize = 4;
 const STOPS_PER_WAKE: usize = 1000;
@@ -106,11 +110,23 @@ pub(super) struct Wake<'a> {
     starts: usize,
     /// An edit or a read was done: there is one a wake.
     worked: bool,
+    /// What the messages of everybody else took of it.
+    others: Duration,
+    /// The last wake put an edit or a read off.
+    waited: bool,
+    /// This one did.
+    put_off: bool,
 }
 
 impl<'a> Wake<'a> {
     /// `stopped`: when the whole show was stopped ahead of it, whose time counts as this wake's.
-    pub(super) fn new(clock: &'a HostClock, stopped: Option<Instant>) -> Self {
+    /// `others`: what everybody else's messages took; `waited`: the last wake put work off for them.
+    pub(super) fn new(
+        clock: &'a HostClock,
+        stopped: Option<Instant>,
+        others: Duration,
+        waited: bool,
+    ) -> Self {
         Self {
             clock,
             began: stopped.unwrap_or_else(|| clock.now()),
@@ -118,7 +134,26 @@ impl<'a> Wake<'a> {
             show_stopped: stopped.is_some(),
             starts: STARTS_PER_WAKE,
             worked: false,
+            others,
+            waited,
+            put_off: false,
         }
+    }
+
+    /// Whether an edit or a read that is due may begin; else it is put off to the next wake.
+    fn may_work(&mut self) -> bool {
+        let own = match self.any || self.show_stopped {
+            true => self.age(),
+            false => Duration::ZERO,
+        };
+        let old = own.saturating_add(self.others);
+        self.put_off = !self.waited && old >= TIME_BEFORE_WORK;
+        !self.put_off
+    }
+
+    /// Whether the next wake is to do an edit or a read whatever everybody else's messages take.
+    pub(super) fn puts_off(&self) -> bool {
+        self.put_off || (self.waited && !self.worked && self.over())
     }
 
     /// Whether nothing but a stop is done any more.
@@ -138,7 +173,11 @@ impl<'a> Wake<'a> {
     }
 
     fn late(&self) -> bool {
-        self.clock.now().saturating_duration_since(self.began) >= TIME_PER_WAKE
+        self.age() >= TIME_PER_WAKE
+    }
+
+    fn age(&self) -> Duration {
+        self.clock.now().saturating_duration_since(self.began)
     }
 }
 
@@ -520,18 +559,19 @@ impl Control {
         admit(message, &cx).map(|admitted| (admitted.message, admitted.new_files))
     }
 
-    /// Starts, playhead moves and edits, each guest's in the order it sent them and the guests in
-    /// turn, then one read if no edit was made.
+    /// Starts, playhead moves, edits and reads: each guest's starts, moves and edits in the order it
+    /// sent them, and the queues of all guests in turn ([`super::Guests::queues`]).
     pub(super) fn guest_work(&mut self, wake: &mut Wake<'_>) {
-        // After an edit a read goes first, so edits without end do not keep reads waiting.
-        if !wake.over() && std::mem::take(&mut self.eng.guests.read_next) {
-            self.guest_read(wake);
-        }
-        let mut waiting = self.eng.guests.in_turn();
+        let mut waiting = self.eng.guests.queues();
         while !waiting.is_empty() && !wake.over() {
-            waiting.retain(|&guest| !wake.over() && self.next_effect(guest, wake));
+            waiting.retain(|&(guest, queue)| {
+                !wake.over()
+                    && match queue {
+                        Queue::Effects => self.next_effect(guest, wake),
+                        Queue::Reads => self.next_read(guest, wake),
+                    }
+            });
         }
-        self.guest_read(wake);
     }
 
     /// Does the next thing of a guest's that has to be done in order; `false`: there is none, or
@@ -559,22 +599,21 @@ impl Control {
             return true;
         }
         let now = wake.clock.now();
-        if wake.worked || !self.work_due(guest, now) {
+        if wake.worked || !self.work_due(guest, now) || !wake.may_work() {
             return false;
         }
         wake.worked = true;
         wake.any = true;
-        self.eng.guests.read_next = true;
+        self.eng.guests.turn = Some(guest);
         self.next_edit(guest, now);
-        self.rest(guest, wake.clock, now);
+        self.rest(wake.clock, now);
         true
     }
 
-    /// Guests' work begun at `began` is done: the next is another's turn, after a rest.
-    fn rest(&mut self, guest: GuestId, clock: &HostClock, began: Instant) {
+    /// Guests' work begun at `began` is done: the next comes after a rest.
+    fn rest(&mut self, clock: &HostClock, began: Instant) {
         let done = clock.now();
         let cost = done.saturating_duration_since(began);
-        self.eng.guests.turn = Some(guest);
         self.eng.guests.rest_until = done.checked_add(rest_after(cost));
     }
 
@@ -582,6 +621,7 @@ impl Control {
         let next = (self.eng.guests.seat(guest)).and_then(|s| {
             let called_off = s.called_off;
             let all_stopped = s.all_stopped;
+            s.effects_waited = 0;
             Some((s.doc, called_off, all_stopped, s.effects.pop_front()?))
         });
         let Some((doc, called_off, all_stopped, mut waiting)) = next else {
@@ -669,6 +709,7 @@ impl Control {
         let Some(seat) = self.eng.guests.seat(guest) else {
             return;
         };
+        seat.effects_waited = 0;
         let checked = seat.checking.take();
         let Some(waiting) = seat.effects.pop_front() else {
             return;
@@ -736,7 +777,7 @@ impl Control {
             | ClientMessage::Undo { .. }
             | ClientMessage::Redo { .. } => self.guest_message(guest, doc, message, &to),
             // Core gives a class to every message; what this loop does for a guest is listed
-            // here and in `guest_read`, so a message core lets in one day is still refused until
+            // here and in `do_read`, so a message core lets in one day is still refused until
             // it is added.
             _ => reply(&to, failed(id, GuestRefusal::HostOnly.into())),
         }
@@ -783,30 +824,34 @@ impl Control {
         });
     }
 
-    /// Does one read or save, if one is due and nothing sent before it still waits.
-    fn guest_read(&mut self, wake: &mut Wake<'_>) {
+    /// Does a guest's next read or save; `false`: none is due with nothing sent before it waiting,
+    /// or not in this wake.
+    fn next_read(&mut self, guest: GuestId, wake: &mut Wake<'_>) -> bool {
+        if wake.worked {
+            return false;
+        }
         let now = wake.clock.now();
-        let resting = self.eng.guests.rest_until.is_some_and(|until| now < until);
-        if wake.worked
-            || wake.over()
-            || resting
-            || self.eng.guests.seats.iter().all(|s| s.reads.is_empty())
-        {
-            return;
+        if self.eng.guests.rest_until.is_some_and(|until| now < until) {
+            return false;
         }
-        for guest in self.eng.guests.in_turn() {
-            let Some(at) = self.read_due(guest, now) else {
-                continue;
-            };
-            wake.worked = true;
-            wake.any = true;
-            let next = (self.eng.guests.seat(guest)).and_then(|seat| seat.reads.remove(at));
-            if let Some(next) = next {
-                self.do_read(guest, next.message, now);
-            }
-            self.rest(guest, wake.clock, now);
-            return;
+        let Some(at) = self.read_due(guest, now) else {
+            return false;
+        };
+        if !wake.may_work() {
+            return false;
         }
+        let Some(seat) = self.eng.guests.seat(guest) else {
+            return false;
+        };
+        let Some(next) = seat.reads.remove(at) else {
+            return false;
+        };
+        seat.reads_waited = 0;
+        wake.worked = true;
+        wake.any = true;
+        self.do_read(guest, next.message, now);
+        self.rest(wake.clock, now);
+        true
     }
 
     /// The first of a guest's reads that is due.

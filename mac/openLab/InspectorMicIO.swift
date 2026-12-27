@@ -251,7 +251,9 @@ extension InspectorViewController {
         }
         let problem = (store.problems[cue.id] ?? []).first { !$0.letsPlay }
         m.problemLabel.stringValue =
-            problem.map { ProblemText.problem($0, label: WarningRows.labeler(model), kind: "mic") } ?? ""
+            problem.map {
+                ProblemText.problem($0, label: WarningRows.labeler(model, find: store.targetByID), kind: "mic")
+            } ?? ""
         m.rows.last?.isHidden = problem == nil
     }
 

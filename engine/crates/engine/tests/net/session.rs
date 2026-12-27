@@ -28,21 +28,25 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use crate::show::{BLOCK, audio, config, cue, dc, id, list_id, mixer_config, wav, workspace};
+use crate::show::{
+    BLOCK, audio, config, cue, dc, id, list_id, mixer_config, wav, with_slices, workspace,
+};
 use crossbeam_channel::{Receiver, Sender};
 use futures_util::{SinkExt, StreamExt};
 use openlab_audio::{Mixer, OfflineRenderer};
 use openlab_core::protocol::{
-    ClientMessage, Delete, DocId, ErrorCode, LogLevel, Outcome, PROTOCOL_VERSION, Request,
-    RequestId, ResultData, RuntimeChange, ServerMessage, Snapshot, TransportAction, Upsert,
-    WireBrokenReason, WireCueState, decode_server, encode_client,
+    ClientMessage, Delete, DocId, ErrorCode, LogEntry, LogKind, LogLevel, Outcome,
+    PROTOCOL_VERSION, Request, RequestId, ResultData, RuntimeChange, ServerMessage, Snapshot,
+    TransportAction, Upsert, WireBrokenReason, WireCueState, decode_server, encode_client,
 };
 use openlab_core::{Command, CueId, CueKind, CueProperty, Position, Workspace};
 use openlab_engine::control::{
     Backend, Control, Flow, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel,
 };
 use openlab_engine::net::{OscConfig, ServerConfig, WsServer};
-use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
+use openlab_engine::osc::{
+    INPUT_OFF, SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode,
+};
 use rosc::{OscMessage, OscType};
 use serde_json::Value;
 use tokio::net::{TcpStream, UdpSocket};
@@ -203,17 +207,44 @@ struct Show {
     dir: tempfile::TempDir,
 }
 
+/// OSC on a free port, its UDP answers sent to `reply_port`.
+fn osc_on(reply_port: u16) -> OscConfig {
+    OscConfig {
+        bind: Ipv4Addr::LOCALHOST.into(),
+        port: 0,
+        reply_port,
+        // The sessions repeat the same read as a barrier.
+        duplicate_window: Duration::ZERO,
+        max_input_age: crate::osc::NEVER_TOO_OLD,
+        ..OscConfig::default()
+    }
+}
+
 impl Show {
     fn start(ws: &Workspace, osc_reply_port: Option<u16>) -> Self {
+        Self::start_with(ws, osc_reply_port.map(osc_on))
+    }
+
+    fn start_with(ws: &Workspace, osc: Option<OscConfig>) -> Self {
         let (ctl, mixer_rt) = Mixer::new(mixer_config()).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (adv, adv_rx) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
         let dir = tempfile::tempdir().unwrap();
+        let server = WsServer::start(
+            inbox_tx.clone(),
+            outbound,
+            ServerConfig {
+                osc,
+                ..ServerConfig::default()
+            },
+        )
+        .unwrap();
         let mut c = config(ws);
         c.app_dirs = Some(openlab_engine::persist::AppDirs::new(
             dir.path().join("support"),
         ));
+        c.osc = server.osc_server();
         let control = Control::new(
             ws.clone(),
             ctl,
@@ -225,23 +256,6 @@ impl Show {
         .unwrap();
         let renderer = OfflineRenderer::new(mixer_rt);
         let worker = thread::spawn(move || control_loop(control, renderer, &inbox, &adv_rx));
-        let server = WsServer::start(
-            inbox_tx.clone(),
-            outbound,
-            ServerConfig {
-                osc: osc_reply_port.map(|reply_port| OscConfig {
-                    bind: Ipv4Addr::LOCALHOST.into(),
-                    port: 0,
-                    reply_port,
-                    // The sessions repeat the same read as a barrier.
-                    duplicate_window: Duration::ZERO,
-                    max_input_age: crate::osc::NEVER_TOO_OLD,
-                    ..OscConfig::default()
-                }),
-                ..ServerConfig::default()
-            },
-        )
-        .unwrap();
         Self {
             inbox: inbox_tx,
             adv,
@@ -1048,6 +1062,499 @@ impl Osc {
     fn playhead_on(&self, n: u128) -> bool {
         self.playhead.as_deref() == Some(&id(n).to_string())
     }
+}
+
+// Network input off (PB-10), other devices and this computer apart
+
+/// `ws` in Show Mode, played by the app, with a remote that counts as another device.
+async fn with_a_remote(ws: Workspace) -> (Show, Ws, Osc) {
+    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let osc = osc_on(sock.local_addr().unwrap().port());
+    osc.own_addresses.count_loopback_as_a_device(true);
+    let show = Show::start_with(&ws, Some(osc));
+    let (mut app, _) = Ws::connect(&show).await;
+    let show_mode = Request::SetShowMode { on: true };
+    ok_call(&mut app, |id| request(id, show_mode)).await;
+    let remote = Osc::udp(sock, &show, &ws);
+    show.advance(0);
+    (show, app, remote)
+}
+
+/// Three long sounds; the first plays for ever.
+fn lasting_workspace() -> Workspace {
+    let long = wav(&dc(16_000, 0.25));
+    workspace(vec![
+        with_slices(audio(1, &long, 0), &[], 0),
+        audio(2, &long, 1),
+        audio(3, &long, 1),
+    ])
+}
+
+async fn switch_input(app: &mut Ws, external: bool, local: bool) {
+    let off = Request::SetNetworkInputOverrides {
+        external_disabled: !external,
+        local_disabled: !local,
+    };
+    ok_call(app, |id| request(id, off)).await;
+}
+
+/// Asserts that `addr` is held back and its sender told so.
+async fn is_held_back(remote: &mut Osc, addr: &str, args: Vec<OscType>) {
+    let told = remote.ask(addr, args).await;
+    assert_eq!(told["status"], "error", "{addr}: {told}");
+    assert_eq!(told["warning"], INPUT_OFF, "{addr}: {told}");
+}
+
+/// The rows of the show log of which `which` holds.
+async fn log_rows(app: &mut Ws, which: impl Fn(&LogEntry) -> bool) -> Vec<String> {
+    let tail = Request::LogTail { max: None };
+    match app.call(|id| request(id, tail)).await {
+        Outcome::Ok(openlab_core::protocol::OkBody {
+            data: Some(ResultData::LogTail { entries, .. }),
+            ..
+        }) => (entries.into_iter())
+            .filter(which)
+            .map(|e| e.message)
+            .collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn held_back(entry: &LogEntry) -> bool {
+    entry.level == LogLevel::Warn && entry.message.contains(" was held back")
+}
+
+/// Whether the workspace's last list of warnings has input off in it.
+fn warned_off(app: &Ws) -> Option<bool> {
+    app.seen.iter().rev().find_map(|m| match m {
+        ServerMessage::Warnings { warnings } => {
+            Some(format!("{warnings:?}").contains("network_input_off"))
+        }
+        _ => None,
+    })
+}
+
+async fn bundle(remote: &mut Osc, addrs: &[(&str, Vec<OscType>)]) {
+    let message = |(addr, args): &(&str, Vec<OscType>)| {
+        rosc::OscPacket::Message(OscMessage {
+            addr: (*addr).to_owned(),
+            args: args.clone(),
+        })
+    };
+    let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+        timetag: (0, 1).into(),
+        content: addrs.iter().map(message).collect(),
+    });
+    let Link::Udp { sock, target } = &remote.link else {
+        panic!("a UDP remote");
+    };
+    let bytes = rosc::encoder::encode(&bundle).unwrap();
+    sock.send_to(&bytes, *target).await.unwrap();
+}
+
+/// The cues that run, in the order of their ids.
+async fn runs(show: &Show) -> Vec<CueId> {
+    let engine = show.engine_snapshot().await;
+    let mut runs: Vec<_> = engine.cue_states.iter().map(|c| c.cue).collect();
+    runs.sort();
+    runs
+}
+
+/// H1.
+#[tokio::test]
+async fn network_input_off_holds_a_remote_back() {
+    let mut ws = lasting_workspace();
+    ws.settings.log_osc_in = true;
+    ws.settings.osc_controls.go = Some("/my/go".into());
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    app.transport(go()).await;
+    assert!(show.advance(1000).peak > 0.2);
+    switch_input(&mut app, false, true).await;
+
+    is_held_back(&mut remote, "/go", vec![]).await;
+    is_held_back(&mut remote, "/cue/3/start", vec![]).await;
+    is_held_back(&mut remote, "/my/go", vec![]).await;
+    assert!(show.advance(1000).peak > 0.2, "the sound goes on");
+    let engine = show.engine_snapshot().await;
+    assert_eq!(engine.cue_states.len(), 1, "{:?}", engine.cue_states);
+    assert_eq!(engine.playheads[0].cue, Some(id(2)));
+    let rows = log_rows(&mut app, |e| e.kind == LogKind::OscIn).await;
+    let marked = |r: &String| r.ends_with("(held back: network input is off)");
+    assert!(rows.len() == 3 && rows.iter().all(marked), "{rows:?}");
+    let told = log_rows(&mut app, held_back).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("127.0.0.1"), "{told:?}");
+    app.wait("the warning", |app| warned_off(app) == Some(true))
+        .await;
+
+    // The app's own GO is not network input.
+    app.transport(go()).await;
+    show.advance(1000);
+    app.wait("cue 2 running", |app| {
+        app.state(2) == Some(WireCueState::Running)
+    })
+    .await;
+
+    switch_input(&mut app, true, true).await;
+    show.advance(1000);
+    let engine = show.engine_snapshot().await;
+    assert_eq!(engine.playheads[0].cue, Some(id(3)), "no old GO acts");
+    remote.command("/go", vec![]).await;
+    show.advance(1000);
+    app.wait("cue 3 running", |app| {
+        app.state(3) == Some(WireCueState::Running)
+    })
+    .await;
+    show.finish();
+}
+
+/// This computer's own address on its network, if it has one. Nothing is sent.
+fn network_address() -> Option<Ipv4Addr> {
+    let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()? {
+        SocketAddr::V4(own) if !own.ip().is_loopback() => Some(*own.ip()),
+        _ => None,
+    }
+}
+
+/// H2.
+#[tokio::test]
+#[allow(clippy::print_stdout)]
+async fn this_computers_input_is_its_own_switch() {
+    let patch = openlab_core::NetworkPatchId(uuid::Uuid::from_u128(9));
+    let mut ws = lasting_workspace();
+    let sends = CueKind::Network {
+        destination: patch,
+        address: "/cue/3/start".into(),
+        args: vec![],
+        send: Default::default(),
+    };
+    ws.cue_lists[0].cues[0] = cue(1, sends);
+    ws.network_patches = vec![openlab_core::NetworkPatch {
+        id: patch,
+        name: "Here".into(),
+        host: "127.0.0.1".into(),
+        port: 9,
+        protocol: openlab_core::NetworkProtocol::Udp,
+        interface: None,
+        message: Default::default(),
+    }];
+    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let mut osc = osc_on(sock.local_addr().unwrap().port());
+    osc.bind = Ipv4Addr::UNSPECIFIED.into();
+    let own = std::sync::Arc::clone(&osc.own_addresses);
+    let show = Show::start_with(&ws, Some(osc));
+    let (mut app, _) = Ws::connect(&show).await;
+    let port = show.server.osc_ports().unwrap().udp;
+    let set = async |app: &mut Ws, property| {
+        let set = Command::SetNetworkPatchProperty {
+            id: patch,
+            property,
+        };
+        assert!(matches!(app.command(set).await, Outcome::Ok(_)));
+    };
+    use openlab_core::NetworkPatchProperty::{Host, Port};
+    set(&mut app, Port { value: port }).await;
+    show.advance(0);
+    let sends = TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    };
+    let held = || show.server.osc_stats().unwrap().osc.held_back;
+
+    let network = network_address();
+    if network.is_none() {
+        println!("SKIPPED in part: this computer has no address on a network");
+    }
+    for host in [Some(Ipv4Addr::LOCALHOST), network].into_iter().flatten() {
+        set(
+            &mut app,
+            Host {
+                value: host.to_string(),
+            },
+        )
+        .await;
+        switch_input(&mut app, false, true).await;
+        if !host.is_loopback() {
+            // Read by a thread of its own.
+            guard("the computer's addresses", async {
+                while !own.lists(host.into()) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        }
+        app.transport(sends.clone()).await;
+        guard("cue 3 to start", async {
+            while !runs(&show).await.contains(&id(3)) {
+                show.advance(256);
+            }
+        })
+        .await;
+        let before = held();
+        app.transport(TransportAction::HardStopAll).await;
+        show.advance(256);
+        assert!(runs(&show).await.is_empty());
+
+        switch_input(&mut app, true, false).await;
+        app.transport(sends.clone()).await;
+        guard("the message", async {
+            while held() == before {
+                show.advance(256);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        show.advance(1000);
+        assert!(runs(&show).await.is_empty(), "{host}");
+    }
+
+    // A remote's GO acts meanwhile.
+    own.count_loopback_as_a_device(true);
+    let mut remote = Osc::udp(sock, &show, &ws);
+    remote.command("/playhead/2", vec![]).await;
+    remote.command("/go", vec![]).await;
+    show.advance(256);
+    app.wait("cue 2 running", |app| {
+        app.state(2) == Some(WireCueState::Running)
+    })
+    .await;
+    show.finish();
+}
+
+/// A Fade of cue `target` down to -60 dB.
+fn fade_of(target: u128, duration: f64) -> CueKind {
+    CueKind::Fade {
+        picture_effects: Default::default(),
+        target: Some(id(target)),
+        duration,
+        curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
+        levels: openlab_core::FadeLevels {
+            gangs: Box::default(),
+            input_db: Box::default(),
+            master_db: Some(-60.0),
+            output_db: vec![],
+            crosspoints: vec![],
+        },
+        stop_target_when_done: false,
+        mode: Default::default(),
+        geometry: Default::default(),
+        path: Default::default(),
+        patch_levels: Default::default(),
+        rate: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
+        effects: Default::default(),
+    }
+}
+
+/// H3.
+#[tokio::test]
+async fn a_stop_is_heard_with_input_off() {
+    let mut ws = lasting_workspace();
+    ws.cue_lists[0].cues[1] = cue(2, fade_of(1, 30.0));
+    ws.settings.osc_access.no_passcode = crate::common::rights(true, false, false);
+    ws.settings.osc_access.passcodes = vec![openlab_core::OscPasscode {
+        passcode: "3333".into(),
+        rights: crate::common::rights(true, false, true),
+    }];
+    ws.settings.osc_controls.panic_all = Some("/my/panic".into());
+    let (show, mut app, mut remote) = with_a_remote(ws.clone()).await;
+    let mut stranger = Osc::tcp(&show, &ws).await;
+    switch_input(&mut app, false, false).await;
+    let joined = remote.ask("/connect", vec![text("3333")]).await;
+    assert_eq!(joined["data"], "ok:view|control", "{joined}");
+
+    let play = async |app: &mut Ws| {
+        for n in [1, 2] {
+            app.transport(TransportAction::Start {
+                cue: id(n),
+                audition: false,
+            })
+            .await;
+        }
+        assert!(show.advance(1000).peak > 0.1);
+        assert_eq!(show.engine_snapshot().await.cue_states.len(), 2);
+    };
+    let is_silent = async |what: &str| {
+        show.advance(2000);
+        assert!(show.advance(256).peak == 0.0, "{what}");
+        let engine = show.engine_snapshot().await;
+        assert!(engine.cue_states.is_empty(), "{what}: {engine:?}");
+        assert_eq!(engine.playheads[0].cue, Some(id(1)), "{what}");
+    };
+    for stop in ["/panic", "/stop", "/hardStop", "/my/panic"] {
+        play(&mut app).await;
+        remote.send(stop, vec![]).await;
+        is_held_back(&mut remote, "/version", vec![]).await;
+        is_silent(stop).await;
+        play(&mut app).await;
+        bundle(
+            &mut remote,
+            &[("/go", vec![]), (stop, vec![]), ("/go", vec![])],
+        )
+        .await;
+        is_held_back(&mut remote, "/version", vec![]).await;
+        is_silent(&format!("{stop} between two GOs")).await;
+    }
+
+    play(&mut app).await;
+    let refused = stranger.ask("/panic", vec![]).await;
+    assert_eq!(refused["status"], "denied", "{refused}");
+    assert!(show.advance(2000).peak > 0.1);
+    assert_eq!(show.engine_snapshot().await.cue_states.len(), 2);
+    show.finish();
+}
+
+/// H4.
+#[tokio::test]
+async fn a_remote_can_turn_input_on_again() {
+    const ENABLED: &str = "/overrides/networkExternalInputEnabled";
+    const TOGGLE: &str = "/overrides/toggleNetworkExternalInput";
+    let mut ws = lasting_workspace();
+    ws.settings.osc_access.no_passcode = crate::common::rights(true, false, false);
+    ws.settings.osc_access.passcodes = vec![openlab_core::OscPasscode {
+        passcode: "3333".into(),
+        rights: crate::common::rights(true, false, true),
+    }];
+    let (show, mut app, mut remote) = with_a_remote(ws.clone()).await;
+    let mut viewer = Osc::tcp(&show, &ws).await;
+    remote.ask("/connect", vec![text("3333")]).await;
+    remote.send(ENABLED, vec![OscType::Int(0)]).await;
+    assert_eq!(remote.ask(ENABLED, vec![]).await["data"], false);
+    app.wait("the warning", |app| warned_off(app) == Some(true))
+        .await;
+    is_held_back(&mut remote, "/go", vec![]).await;
+
+    assert_eq!(viewer.ask(ENABLED, vec![]).await["data"], false);
+    let refused = viewer.ask(TOGGLE, vec![]).await;
+    assert_eq!(refused["status"], "denied", "{refused}");
+
+    remote.send(TOGGLE, vec![]).await;
+    assert_eq!(remote.ask(ENABLED, vec![]).await["data"], true);
+    app.wait("the warning to go", |app| warned_off(app) == Some(false))
+        .await;
+    remote.command("/go", vec![]).await;
+    show.advance(1000);
+    app.wait("cue 1 running", |app| {
+        app.state(1) == Some(WireCueState::Running)
+    })
+    .await;
+
+    // Judged one message at a time: what follows the switch in its packet comes under it.
+    remote.send(ENABLED, vec![OscType::Int(0)]).await;
+    let on = (ENABLED, vec![OscType::Int(1)]);
+    bundle(
+        &mut remote,
+        &[("/cue/3/start", vec![]), on, ("/go", vec![])],
+    )
+    .await;
+    assert_eq!(remote.ask(ENABLED, vec![]).await["data"], true);
+    show.advance(1000);
+    assert_eq!(runs(&show).await, [id(1), id(2)]);
+    show.finish();
+}
+
+/// Whether the last status that came has input from other devices off.
+fn status_says_off(app: &Ws) -> Option<bool> {
+    app.seen.iter().rev().find_map(|m| match m {
+        ServerMessage::Status { status } => Some(status.network_external_input_disabled),
+        _ => None,
+    })
+}
+
+/// H7, the engine's part: the switches outlive the show, and an app that comes later is told; a new engine
+/// has them on.
+#[tokio::test]
+async fn input_is_on_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = three_cue_show(dir.path());
+    let (engine, _support, port, token) = spawn_virtual("stepped");
+    let (mut app, _) = App::connect_to(port, &token).await;
+    let doc = open_show(&mut app, 1, &path).await;
+    let off = Request::SetNetworkInputOverrides {
+        external_disabled: true,
+        local_disabled: true,
+    };
+    let done = app.call(2, request(RequestId(2), off)).await;
+    assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+    let close = ClientMessage::Close {
+        id: RequestId(3),
+        doc: Some(doc),
+        discard_changes: false,
+    };
+    assert!(matches!(app.call(3, close).await, Outcome::Ok(_)));
+    let doc = open_show(&mut app, 4, &path).await;
+    let (mut ws, snapshot) = Ws::connect_to(port, &token, doc).await;
+    assert!(format!("{:?}", snapshot.warnings).contains("network_input_off"));
+    ok_call(&mut ws, advance_by(VRATE * 2)).await;
+    ws.wait("off in the status", |ws| status_says_off(ws) == Some(true))
+        .await;
+    end(engine);
+
+    let (engine, _support, port, token) = spawn_virtual("stepped");
+    let (mut app, _) = App::connect_to(port, &token).await;
+    let doc = open_show(&mut app, 1, &path).await;
+    let (mut ws, snapshot) = Ws::connect_to(port, &token, doc).await;
+    assert!(!format!("{:?}", snapshot.warnings).contains("network_input_off"));
+    ok_call(&mut ws, advance_by(VRATE * 2)).await;
+    ws.wait("on in the status", |ws| status_says_off(ws) == Some(false))
+        .await;
+    end(engine);
+}
+
+/// A remote that sends without end while its input is off fills no log and holds nothing up: the app's GO sounds
+/// as soon as it would without.
+#[tokio::test]
+async fn a_flood_of_held_back_messages_fills_no_log_and_delays_no_go() {
+    const FLOOD: u64 = 20_000;
+    let mut ws = lasting_workspace();
+    ws.settings.log_osc_in = true;
+    let (show, mut app, _) = with_a_remote(ws.clone()).await;
+    switch_input(&mut app, false, true).await;
+    let port = show.server.osc_ports().unwrap().tcp;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let flood = tokio::spawn(async move {
+        let go = OscMessage {
+            addr: "/go".into(),
+            args: vec![],
+        };
+        let frame = slip_encode(&encode_message(&go).unwrap());
+        for _ in 0..FLOOD / 100 {
+            tokio::io::AsyncWriteExt::write_all(&mut stream, &frame.repeat(100))
+                .await
+                .unwrap();
+        }
+        stream
+    });
+    let held = || show.server.osc_stats().unwrap().osc.held_back;
+    guard("the flood to begin", async {
+        while held() < 100 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    app.transport(go()).await;
+    // A start is sent a block ahead.
+    assert!(show.advance(2 * BLOCK).peak > 0.2, "the GO sounds at once");
+    guard("the flood to be over", async {
+        while held() < FLOOD {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let _open = flood.await.unwrap();
+    ok_call(&mut app, |id| request(id, Request::Snapshot)).await;
+    show.advance(1000);
+    let engine = show.engine_snapshot().await;
+    assert_eq!(engine.playheads[0].cue, Some(id(2)), "no GO of the flood's");
+    assert_eq!(log_rows(&mut app, held_back).await.len(), 1);
+    let rows = log_rows(&mut app, |e| e.kind == LogKind::OscIn).await.len();
+    assert!(rows <= 200, "{rows} rows");
+    show.finish();
 }
 
 /// Over the wire: undoing the add of a cue that is playing is performed (as QLab 5 does) and

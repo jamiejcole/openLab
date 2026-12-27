@@ -4303,6 +4303,97 @@ fn return_ends_the_typing_of_a_sysex_message_and_space_is_go() {
     );
 }
 
+/// Edit > Format in a Text cue's words: with none selected its items are for the whole cue, its
+/// font and colour, one undo step each; with some selected for those words alone, sent at once.
+#[test]
+fn the_format_menu_styles_a_text_cue_or_the_words_selected_in_it() {
+    use strings::{format as f, menu as m};
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    let style = |s: &Screen| match &cue(s).kind {
+        CueKind::Text { style, .. } => (**style).clone(),
+        _ => panic!("a Text cue"),
+    };
+    let item = |s: &mut Screen, submenu: &str, item: &str| {
+        s.click(m::EDIT);
+        s.choose_in_menu(&[f::FORMAT, submenu]);
+        s.click_at(s.menu_row(item).row.center(), PLAIN);
+        s.settle();
+    };
+    type_unended(&mut s, strings::TEXT_FIELD, "Act One");
+    s.settle();
+    let was = style(&s);
+    // The font it is in, larger, twice before the engine has answered the first.
+    s.key_down(CONTROL, Key::Plus, false);
+    s.key_down(CONTROL, Key::Plus, false);
+    s.settle();
+    let steps = [96.0, 120.0, 144.0, 192.0, 240.0, 300.0];
+    let larger: Vec<f64> = steps.into_iter().filter(|v| *v > was.font_size).collect();
+    assert_eq!(style(&s).font_size, larger[1], "from {}", was.font_size);
+    item(&mut s, f::TEXT, f::ALIGN_RIGHT);
+    assert_eq!(style(&s).align, openlab_core::TextAlign::Right);
+    // No words are selected, and a cue has no underline of its own.
+    s.click(m::EDIT);
+    s.choose_in_menu(&[f::FORMAT, f::FONT]);
+    assert!(s.menu_item(f::UNDERLINE).accesskit_node().is_disabled());
+    s.click_at(s.menu_row(f::BOLD).row.center(), PLAIN);
+    s.settle();
+    // A new cue's font is bold already.
+    assert_eq!(was.font, "Helvetica-Bold");
+    assert_eq!(style(&s).font, "Helvetica");
+    assert!(style(&s).runs.is_empty());
+
+    for _ in 0..3 {
+        s.key(Modifiers::SHIFT, Key::ArrowLeft);
+    }
+    item(&mut s, f::FONT, f::UNDERLINE);
+    item(&mut s, f::FONT, f::SMALLER);
+    let runs = style(&s).runs;
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!((runs[0].start, runs[0].length), (4, 3));
+    assert!(runs[0].underline);
+    assert_eq!(runs[0].font_size, Some(larger[0]));
+    assert_eq!(style(&s).font_size, larger[1]);
+
+    // Each is a step of its own, undone from the words too.
+    undo(&mut s);
+    assert_eq!(style(&s).runs[0].font_size, None);
+    undo(&mut s);
+    assert!(style(&s).runs.is_empty());
+    undo(&mut s);
+    assert_eq!(style(&s).font, was.font);
+    undo(&mut s);
+    assert_eq!(style(&s).align, was.align);
+    assert_eq!(style(&s).text, "Act One");
+}
+
+/// A cue on a key Edit > Format has too is fired by it while notes are typed, and nothing is
+/// styled; no other cue can be given such a key.
+#[test]
+fn a_cues_own_key_wins_over_the_format_menus() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let id = cue_id(1);
+    let mut triggers = s.store().cue(id).unwrap().triggers.clone();
+    triggers.hotkey = openlab_app::ui::keys::hotkey(Key::Minus, CONTROL);
+    triggers.hotkey_enabled = true;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Triggers { value: triggers },
+    });
+    s.settle();
+    let at = widget(&s, Role::TextInput, "Notes of the cue standing by");
+    s.click_at(at.center(), PLAIN);
+    s.type_text("low");
+    s.key(CONTROL, Key::A);
+    s.key(CONTROL, Key::Minus);
+    s.until("it plays", |s| s.store().is_playing());
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    let cue = s.store().cue(id).unwrap();
+    assert_eq!((cue.notes.as_str(), cue.notes_runs.len()), ("low", 0));
+}
+
 /// The stage shows them as they are typed; all the typing is one undo step.
 #[test]
 fn a_text_cues_words_are_sent_as_they_are_typed() {
@@ -6842,6 +6933,71 @@ fn x5_a_consoles_target_shows_in_the_cell() {
     s.settle();
     assert_eq!(target_cell(&s, 0), "E");
     assert_eq!(target_cell(&s, 1), strings::NO_TARGET);
+}
+
+/// Input from this computer is off: a remote's GO here does nothing and is answered so. It turns input on
+/// itself: the footer's red words go at once, and its GO plays.
+#[test]
+fn a_remote_can_turn_input_on_again() {
+    use std::io::{Read as _, Write as _};
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    let port = {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+    });
+    s.edit(Command::SetOscRights {
+        target: openlab_core::OscRightsTarget::NoPasscode,
+        rights: openlab_core::OscRights::ALL,
+    });
+    let mut console = None;
+    s.until("the show listens", |_| {
+        console = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
+        console.is_some()
+    });
+    let mut console = console.unwrap();
+    let limit = std::time::Duration::from_secs(20);
+    console.set_read_timeout(Some(limit)).unwrap();
+    let packet = |address: &str| [&[0xC0], &osc(address, None)[..], &[0xC0]].concat();
+
+    s.request(openlab_core::protocol::Request::SetNetworkInputOverrides {
+        external_disabled: false,
+        local_disabled: true,
+    })
+    .unwrap();
+    s.until("the footer says so", |s| {
+        s.advance(0.3);
+        s.shows(strings::LOCAL_INPUT_OFF)
+    });
+    console.write_all(&packet("/go")).unwrap();
+    let (mut answer, mut byte) = (Vec::new(), [0]);
+    while answer.len() < 2 || answer.last() != Some(&0xC0) {
+        console.read_exact(&mut byte).expect("an answer");
+        answer.push(byte[0]);
+    }
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    assert!(answer.contains(r#""status":"error""#), "{answer}");
+    s.settle();
+    assert!(!s.store().is_playing());
+
+    console
+        .write_all(&packet("/overrides/toggleNetworkLocalInput"))
+        .unwrap();
+    s.until("the words go", |s| {
+        s.advance(0.05);
+        !s.shows(strings::LOCAL_INPUT_OFF)
+    });
+    assert!(!s.shows(strings::LOCAL_INPUT_OFF_LONG), "nor the mark");
+    console.write_all(&packet("/go")).unwrap();
+    s.until("it plays", |s| s.store().is_playing());
 }
 
 /// A workspace of QLab whose Start, Fade and Target cues name a list and a cart: they arrive so aimed,

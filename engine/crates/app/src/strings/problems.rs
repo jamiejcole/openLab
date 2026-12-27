@@ -360,6 +360,9 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "disk_behind" => {
             "Disk reads are falling behind: cues playing from disk may drop out or play late."
         }
+        "network_input_off" => {
+            "OSC input is off in Output Overrides. Turn it on again if remotes or other programs run this show."
+        }
         "always_audition" => {
             "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off before a performance in the Tools menu on the computer that runs the show."
         }
@@ -495,7 +498,7 @@ pub fn is_of_output_effects(warning: &WireWarning) -> bool {
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason, when a cue was due): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 17] = [
+const DETAIL_NOTICES: [&str; 18] = [
     "effect_fault",
     "effects_over_budget",
     "effects_failed",
@@ -513,6 +516,7 @@ const DETAIL_NOTICES: [&str; 17] = [
     "always_audition",
     "audition_output_missing",
     "wall_clock_missed",
+    "network_input_off",
 ];
 
 /// Straight double quotes made curly, in pairs.

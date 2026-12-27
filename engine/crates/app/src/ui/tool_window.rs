@@ -49,6 +49,9 @@ pub enum Tool {
     TemplateRename,
     /// An effect's editor.
     Effect,
+    /// Edit > Format's windows, for the words typed in the workspace's.
+    Fonts,
+    Colours,
 }
 
 /// How a window opens: its inside the first time, the least it can be made, and whether the
@@ -117,7 +120,7 @@ impl Tool {
             // The macOS window grows from 500 by 330 until its General form fits.
             Self::Preferences => Spec::sized(509.0, 626.0, 509.0, 626.0),
             Self::MissingFiles | Self::ShowFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
-            Self::Overrides => Spec::fixed(320.0, 240.0),
+            Self::Overrides => Spec::fixed(404.0, 322.0),
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
@@ -126,6 +129,8 @@ impl Tool {
             Self::TemplateChooser | Self::TemplateManager => {
                 Spec::sized(634.0, 470.0, 440.0, 320.0).floating()
             }
+            Self::Fonts => Spec::sized(460.0, 280.0, 380.0, 200.0).floating(),
+            Self::Colours => Spec::fixed(340.0, 366.0).floating(),
             // As high as what it says, which its caller gives.
             Self::TemplateRename => Spec::fixed(390.0, 88.0).floating(),
             // Each kind of effect gives its own.

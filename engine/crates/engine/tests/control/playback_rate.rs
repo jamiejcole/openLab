@@ -14,7 +14,7 @@
 use crate::devices::{DEV2_NAME, map_patch, on_both, two_device_show};
 use crate::show::device::DeviceShow;
 use crate::show::*;
-use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction};
+use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction, WireWarning};
 use openlab_core::{Command, Cue, CueKind, CueProperty, CueState, DevampMode, FadeCurve, FadeSpec};
 use openlab_engine::control::offline::OfflineShow;
 
@@ -43,7 +43,7 @@ fn rated(mut c: Cue, rate: f64, keep: bool) -> Cue {
 }
 
 /// `KindFields` of cue `n`, as the Time & Loops tab sends them.
-fn set_fields(s: &mut OfflineShow, n: u128, fields: serde_json::Value) {
+pub(crate) fn set_fields(s: &mut OfflineShow, n: u128, fields: serde_json::Value) {
     let command = Command::SetCueProperty {
         id: id(n),
         property: CueProperty::KindFields {
@@ -221,45 +221,6 @@ fn a_loop_at_double_speed_is_left_by_a_devamp_at_the_end_of_its_pass() {
     seg(6000, 4000, 8000.0);
     assert!(ch[at + 10_000..].iter().all(|&v| v == 0.0));
     assert_eq!(state(&s, 1), CueState::Idle);
-}
-
-/// A running cue keeps the rate it started at, through an edit of the rate and a seek after
-/// it; its next GO takes the edit, and so does a cue loaded before it.
-#[test]
-fn a_rate_edited_while_the_cue_plays_is_heard_from_its_next_start() {
-    let path = wav(&ramp(4 * RATE as usize));
-    let mut s = show(workspace(vec![rated(audio(1, &path, 0), 2.0, false)]));
-    let at = start(&mut s, 1) as usize;
-    s.run(1600);
-    set_fields(&mut s, 1, serde_json::json!({ "rate": 0.5 }));
-    s.run(1600);
-    plays_at(&s.channel(0), at + 40, at + 3000, 80.0, 2.0);
-    s.transport(TransportAction::Seek {
-        cue: id(1),
-        position: 2.0,
-    });
-    let sought = s.now() as usize;
-    s.run(1600);
-    let ch = s.channel(0);
-    let from = sought + 400;
-    plays_at(&ch, from, from + 1000, frame(ch[from]), 2.0);
-    assert!((frame(ch[from]) - (16_000.0 + 800.0)).abs() < 200.0);
-    s.run(SEC);
-    assert_eq!(state(&s, 1), CueState::Idle);
-    let at = start(&mut s, 1) as usize;
-    s.run(1600);
-    plays_at(&s.channel(0), at + 80, at + 1500, 40.0, 0.5);
-    s.transport(TransportAction::StopAll);
-    s.run(SEC);
-    s.transport(TransportAction::Load {
-        cue: id(1),
-        at: 0.0,
-    });
-    s.run(BLOCK);
-    set_fields(&mut s, 1, serde_json::json!({ "rate": 4.0 }));
-    let at = start(&mut s, 1) as usize;
-    s.run(1600);
-    plays_at(&s.channel(0), at + 40, at + 1500, 160.0, 4.0);
 }
 
 /// The built-in fades lie on the file, so at double speed they take half as long.
@@ -764,5 +725,440 @@ fn stems_resumed_during_a_rate_fade_stay_together_when_a_file_opens_late() {
     for late in [0, 64, 640] {
         let apart = apart(late);
         assert!(apart < 60.0, "late {late}: {apart} file frames apart");
+    }
+}
+
+/// The sample from which the ramp file is heard at `rate`, from sample `from` on.
+fn heard_at(ch: &[f32], from: usize, rate: f64) -> usize {
+    (from..ch.len() - 41)
+        .find(|&i| (speed_at(ch, i) - rate).abs() < 0.05)
+        .unwrap_or_else(|| panic!("never heard at {rate}"))
+}
+
+/// The place in the ramp file never steps from sample `from` to `to`: each sample is at most
+/// `fastest` frames on from the one before it, and what a crossfade to it from half that adds.
+fn no_step(ch: &[f32], from: usize, to: usize, fastest: f64) {
+    for i in from..to {
+        let on = frame(ch[i + 1]) - frame(ch[i]);
+        assert!(
+            on > -0.5 && on < 1.5 * fastest + 0.2,
+            "at {i}: {on} frames in a sample"
+        );
+    }
+}
+
+/// How soon an edit of the rate is heard: a tenth of a second and a block or two.
+const SOON: usize = 1200;
+
+fn undo(s: &mut OfflineShow) {
+    let request = s.request_id();
+    s.send(ClientMessage::Undo { id: request });
+    s.settle_media();
+}
+
+/// The latest progress told of cue `n`: its place in the file, elapsed and remaining.
+fn progress(s: &mut OfflineShow, n: u128) -> (f64, f64, f64) {
+    let item = |m: &ServerMessage| match m {
+        ServerMessage::Progress { items, .. } => items.iter().find(|i| i.cue == id(n)).cloned(),
+        _ => None,
+    };
+    let p = s.take_outbound().iter().rev().find_map(item).unwrap();
+    (p.position.unwrap(), p.elapsed, p.remaining.unwrap())
+}
+
+/// Flow "a cue plays; its rate is changed in the Timing & Loops tab": the sound changes speed at
+/// once with no stop, gap or step, and the time left, the place on the waveform, the cue's end and
+/// its auto-follow go by the new rate; undone, they go back. A seek keeps the rate it has.
+#[test]
+fn a_rate_edited_while_the_cue_plays_is_heard_at_once_and_its_times_agree() {
+    let path = wav(&ramp(10 * RATE as usize));
+    let mut first = audio(1, &path, 0);
+    first.continue_mode = openlab_core::ContinueMode::AutoFollow;
+    let next = wav(&dc(RATE as usize, 0.25));
+    let mut s = show(workspace(vec![first, audio(2, &next, 1)]));
+    let at = go(&mut s) as usize;
+    s.run(SEC);
+    let edit = s.now() as usize;
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 2.0 }));
+    s.run(SEC);
+    let ch = s.channel(0);
+    let on = heard_at(&ch, edit, 2.0);
+    assert!(on - edit < SOON, "heard {} samples later", on - edit);
+    no_step(&ch, at + 100, ch.len() - 1, 2.0);
+    let here = frame(ch[ch.len() - 1]) / SEC as f64;
+    let (place, elapsed, left) = progress(&mut s, 1);
+    assert!((place - here).abs() < 0.1, "place {place}, heard {here}");
+    assert!((elapsed - 2.0).abs() < 0.1, "{elapsed}");
+    assert!((left - (10.0 - place) / 2.0).abs() < 0.02, "{left} left");
+
+    let edit = s.now() as usize;
+    undo(&mut s);
+    s.run(SEC);
+    let ch = s.channel(0);
+    let on = heard_at(&ch, edit, 1.0);
+    assert!(on - edit < SOON, "undone {} samples later", on - edit);
+    no_step(&ch, at + 100, ch.len() - 1, 2.0);
+    let (place, _, left) = progress(&mut s, 1);
+    assert!((left - (10.0 - place)).abs() < 0.02, "{left} left");
+
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 4.0 }));
+    s.run(SEC / 4);
+    s.transport(TransportAction::Seek {
+        cue: id(1),
+        position: 6.0,
+    });
+    s.run(SEC / 4);
+    let ch = s.channel(0);
+    assert!((speed_at(&ch, ch.len() - 100) - 4.0).abs() < 0.02);
+    let left = 10.0 - frame(ch[ch.len() - 1]) / SEC as f64;
+    let ends = ch.len() as f64 + left / 4.0 * SEC as f64;
+    s.run(SEC * 3 / 2);
+    assert_eq!(state(&s, 1), CueState::Idle);
+    let over = s.channel(0).iter().rposition(|&v| v != 0.0).unwrap();
+    let followed = first_nonzero(&s.channel(1)).unwrap();
+    assert!((over as f64 - ends).abs() < 50.0, "over at {over}, {ends}");
+    assert!(followed.abs_diff(over) < 60, "{followed} after {over}");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Flow "keep pitch is switched while the cue plays": the note moves at once, with no click and no
+/// gap, and the speed stays. At the rate recorded the switch changes nothing at all.
+#[test]
+fn keep_pitch_switched_while_the_cue_plays_is_heard_at_once_without_a_click() {
+    let path = tone(12.0);
+    let mut s = show(workspace(vec![rated(audio(1, &path, 0), 2.0, false)]));
+    let at = start(&mut s, 1) as usize;
+    s.run(SEC);
+    // Twice the step of the fastest note: a click is more.
+    let most = 2.0 * 0.5 * (std::f32::consts::TAU * 880.0 / RATE as f32);
+    for (keep, note) in [(true, 440.0), (false, 880.0)] {
+        let edit = s.now() as usize;
+        set_fields(&mut s, 1, serde_json::json!({ "preserve_pitch": keep }));
+        s.run(SEC);
+        let ch = s.channel(0);
+        let heard = hz(&ch[edit + SOON..]);
+        assert!((heard - note).abs() < 6.0, "kept {keep}: {heard} Hz");
+        for i in edit - 100..ch.len() - 1 {
+            assert!((ch[i + 1] - ch[i]).abs() < most, "a click at {i}");
+        }
+        for w in ch[edit - 100..].as_chunks::<40>().0 {
+            assert!(w.iter().any(|v| v.abs() > 0.05), "a gap");
+        }
+    }
+    let end = at as u64 + 6 * SEC;
+    s.run(end - s.now() - 4 * BLOCK);
+    assert_eq!(state(&s, 1), CueState::Running);
+    s.run(8 * BLOCK);
+    assert_eq!(state(&s, 1), CueState::Idle, "its length stays");
+
+    let played = |switched: bool| {
+        let mut s = show(workspace(vec![audio(1, &path, 0)]));
+        go(&mut s);
+        s.run(SEC);
+        if switched {
+            set_fields(&mut s, 1, serde_json::json!({ "preserve_pitch": true }));
+        }
+        s.run(SEC);
+        s.channel(0)
+    };
+    assert!(played(true) == played(false));
+}
+
+/// A number dragged: the sound follows on the way, settles on the last value, and no more than one
+/// change waits at a time.
+#[test]
+fn many_rates_in_a_row_are_followed_on_the_way_and_settle_on_the_last() {
+    let path = wav(&ramp(40 * RATE as usize));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    let at = start(&mut s, 1) as usize;
+    s.run(SEC);
+    let first = s.now() as usize;
+    let mut most = 0;
+    for i in 1..=60 {
+        let rate = 1.0 + f64::from(i) / 40.0;
+        set_fields(&mut s, 1, serde_json::json!({ "rate": rate }));
+        s.run(SEC / 50);
+        most = most.max(s.control().open_streams());
+    }
+    // What plays, what takes over, what still fades out, and the cue's next start primed twice.
+    assert!(most <= 5, "{most} streams at once");
+    let last = s.now() as usize;
+    s.run(SEC);
+    let ch = s.channel(0);
+    assert!(speed_at(&ch, first + 2 * SOON) > 1.05, "nothing on the way");
+    let settled = heard_at(&ch, last - 2 * SOON, 2.5);
+    assert!(settled < last + 2 * SOON, "settled at {settled}, {last}");
+    plays_at(
+        &ch,
+        settled + 200,
+        ch.len() - 1,
+        frame(ch[settled + 200]),
+        2.5,
+    );
+    no_step(&ch, at + 100, ch.len() - 1, 2.5);
+}
+
+/// A paused, a loaded and a pre-waiting cue: each is at its new rate from the first sample it
+/// plays, from where it was. Undone while paused, it is as if never edited.
+#[test]
+fn a_rate_edited_while_paused_loaded_or_waiting_is_there_when_the_cue_sounds() {
+    let path = wav(&ramp(20 * RATE as usize));
+    for undone in [false, true] {
+        let mut s = show(workspace(vec![audio(1, &path, 0)]));
+        start(&mut s, 1);
+        s.run(SEC);
+        s.transport(TransportAction::Pause { cue: id(1) });
+        s.run(SEC);
+        let ch = s.channel(0);
+        let held = ch.iter().rposition(|&v| v != 0.0).unwrap();
+        set_fields(&mut s, 1, serde_json::json!({ "rate": 3.0 }));
+        let want = if undone { 1.0 } else { 3.0 };
+        if undone {
+            s.run(SEC / 4);
+            undo(&mut s);
+        }
+        s.run(SEC / 4);
+        let on = s.now() as usize;
+        s.transport(TransportAction::Resume { cue: id(1) });
+        s.run(SEC);
+        let ch = s.channel(0);
+        assert!((speed_at(&ch, on + 130) - want).abs() < 0.05, "{undone}");
+        let from = frame(ch[on + 90]) - 90.0 * want;
+        assert!((from - frame(ch[held - 90])).abs() < 200.0, "from {from}");
+        let (place, _, left) = progress(&mut s, 1);
+        assert!((left - (20.0 - place) / want).abs() < 0.02, "{left} left");
+    }
+    let mut waits = audio(1, &path, 0);
+    waits.pre_wait = 1.0;
+    let mut s = show(workspace(vec![waits]));
+    start(&mut s, 1);
+    s.run(SEC / 2);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 3.0 }));
+    s.run(SEC);
+    let ch = s.channel(0);
+    let from = first_nonzero(&ch).unwrap();
+    plays_at(&ch, from + 40, ch.len() - 1, frame(ch[from + 40]), 3.0);
+    s.transport(TransportAction::StopAll);
+    s.run(SEC);
+    s.transport(TransportAction::Load {
+        cue: id(1),
+        at: 0.0,
+    });
+    s.run(BLOCK);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 0.5 }));
+    let asked = start(&mut s, 1) as usize;
+    s.run(2 * SEC);
+    let ch = s.channel(0);
+    let from = asked + first_nonzero(&ch[asked..]).unwrap();
+    plays_at(&ch, from + 80, ch.len() - 1, frame(ch[from + 80]), 0.5);
+}
+
+/// Flow "a looping slice": edited in its loop, the cue wraps at its markers at the new rate, plays
+/// the passes its count has left, and a Devamp leaves its endless loop at the end of the pass.
+#[test]
+fn a_rate_edited_in_a_loop_keeps_its_markers_its_count_and_its_devamp() {
+    let path = wav(&ramp(3 * RATE as usize));
+    // 0-1 s four times, 1-2 s until devamped, 2-3 s once.
+    let looped = with_counts(
+        audio(1, &path, 0),
+        &[
+            (1.0, openlab_core::PlayCount::from_stored(4)),
+            (2.0, openlab_core::PlayCount::Endless),
+        ],
+        openlab_core::PlayCount::ONCE,
+    );
+    let devamp = cue(
+        2,
+        CueKind::Devamp {
+            target: Some(id(1)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = show(workspace(vec![looped, devamp]));
+    let at = start(&mut s, 1) as usize;
+    // In the second pass.
+    s.run(SEC * 3 / 2);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 2.0 }));
+    // The rest of that pass, two more and two and a half of the second loop.
+    s.run(SEC * 5 / 2 + SEC / 4);
+    start(&mut s, 2);
+    s.run(SEC);
+    let ch = s.channel(0);
+    let over = ch.iter().rposition(|&v| v != 0.0).unwrap();
+    let place = |i: usize| frame(ch[i]) / 8000.0;
+    let mut jumps = Vec::new();
+    let mut i = at + 160;
+    while i < over {
+        if place(i) < place(i - 160) - 0.5 {
+            let (from, to) = (place(i - 160), place(i + 80));
+            let end = from.ceil();
+            assert!(end - from < 0.05 && to - (end - 1.0) < 0.05, "{from} {to}");
+            jumps.push(end as u32);
+            i += 160;
+        }
+        i += 1;
+    }
+    assert_eq!(jumps, [1, 1, 1, 2, 2]);
+    assert!((frame(ch[over - 40]) - 23_920.0).abs() < 80.0, "to the end");
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// Two stems edited in one go stay together to the sample.
+#[test]
+fn stems_whose_rate_is_edited_together_stay_together() {
+    let files: Vec<_> = (0..2).map(|_| wav(&ramp(10 * RATE as usize))).collect();
+    let mut s = show(workspace(vec![
+        audio(1, &files[0], 0),
+        audio(2, &files[1], 1),
+    ]));
+    start(&mut s, 1);
+    start(&mut s, 2);
+    s.run(SEC);
+    let edit = |n| Command::SetCueProperty {
+        id: id(n),
+        property: CueProperty::KindFields {
+            value: serde_json::json!({ "rate": 1.5 })
+                .as_object()
+                .cloned()
+                .unwrap(),
+        },
+    };
+    let request = s.request_id();
+    s.send(ClientMessage::Command {
+        id: request,
+        command: Box::new(Command::Transaction {
+            commands: vec![edit(1), edit(2)],
+        }),
+        coalesce: None,
+    });
+    s.run(SEC);
+    let (a, b) = (s.channel(0), s.channel(1));
+    assert!((speed_at(&a, a.len() - 100) - 1.5).abs() < 0.02);
+    assert!(a == b);
+}
+
+/// An edit takes the rate over from a Fade cue that moves it: the Fade is over, its "stop target
+/// when done" left undone, and the cue plays on at the rate typed. The pitch switched meanwhile
+/// leaves the rate to the Fade.
+#[test]
+fn a_rate_edited_during_a_rate_fade_takes_it_over_and_the_pitch_switch_does_not() {
+    let path = wav(&ramp(30 * RATE as usize));
+    let mut s = show(workspace(vec![
+        audio(1, &path, 0),
+        rate_fade(2, 2.0, 4.0, true),
+    ]));
+    start(&mut s, 1);
+    s.run(SEC / 2);
+    start(&mut s, 2);
+    s.run(SEC);
+    set_fields(&mut s, 1, serde_json::json!({ "preserve_pitch": true }));
+    s.run(SEC);
+    assert_eq!(state(&s, 2), CueState::Running);
+    let (one, _, _) = progress(&mut s, 1);
+    s.run(SEC / 2);
+    let (two, _, _) = progress(&mut s, 1);
+    let speed = (two - one) * 2.0;
+    assert!((speed - 1.55).abs() < 0.1, "the fade goes on: {speed}");
+    let edit = s.now() as usize;
+    set_fields(
+        &mut s,
+        1,
+        serde_json::json!({ "rate": 0.5, "preserve_pitch": false }),
+    );
+    s.run(3 * SEC);
+    assert_eq!(state(&s, 2), CueState::Idle);
+    assert_eq!(state(&s, 1), CueState::Running);
+    let ch = s.channel(0);
+    plays_at(&ch, edit + SOON, ch.len() - 1, frame(ch[edit + SOON]), 0.5);
+}
+
+/// A disk that does not answer: the cue plays on at its old rate, untouched, with a notice, and
+/// takes the new one up once its file can be read again.
+#[test]
+fn a_rate_edited_with_a_disk_that_hangs_plays_on_as_it_was_and_follows_later() {
+    let path = wav(&ramp(30 * RATE as usize));
+    let ws = workspace(vec![audio(1, &path, 0)]);
+    let mut c = config(&ws);
+    c.prime_cues = 0;
+    c.streamer.before_open = gated_open;
+    let mut s = show_with(ws, c);
+    let at = start(&mut s, 1) as usize;
+    s.run(SEC / 2);
+    gate(&path);
+    s.take_outbound();
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 2.0 }));
+    s.run_holding_prepared(SEC);
+    let ch = s.channel(0);
+    plays_at(&ch, at, ch.len(), 0.0, 1.0);
+    let told = warnings(&s.take_outbound()).iter().any(|w| {
+        matches!(w, WireWarning::Notice { code, message, .. }
+            if code == "move_delayed" && message.contains("rate"))
+    });
+    assert!(told, "nothing said");
+    release(&path);
+    s.run(6 * SEC);
+    let ch = s.channel(0);
+    assert!((speed_at(&ch, ch.len() - 100) - 2.0).abs() < 0.02);
+    no_step(&ch, at + 100, ch.len() - 1, 2.0);
+}
+
+/// A preview, playing or paused, follows its cue's rate as the show's run does.
+#[test]
+fn a_preview_follows_its_cues_rate() {
+    let path = wav(&ramp(20 * RATE as usize));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
+    s.run(SEC / 2);
+    let edit = s.now() as usize;
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 2.0 }));
+    s.run(SEC / 2);
+    let ch = s.channel(0);
+    assert!(heard_at(&ch, edit, 2.0) - edit < SOON);
+    no_step(&ch, edit, ch.len() - 1, 2.0);
+    s.transport(TransportAction::PauseAll);
+    s.run(SEC / 2);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 3.0 }));
+    s.run(SEC / 4);
+    s.transport(TransportAction::ResumeAll);
+    let on = s.now() as usize;
+    s.run(SEC / 2);
+    let ch = s.channel(0);
+    assert!((speed_at(&ch, on + 200) - 3.0).abs() < 0.05);
+    s.transport(TransportAction::StopPreview { cue: Some(id(1)) });
+    s.run(SEC / 2);
+    assert_eq!(s.channel(0).last(), Some(&0.0), "it stops");
+}
+
+/// A loop taken to a rate its frames do not divide by, and back, repeats after as many frames as it
+/// did before, to the frame.
+#[test]
+fn a_loop_taken_to_another_rate_and_back_is_as_long_as_it_was() {
+    let path = wav(&ramp(3 * RATE as usize));
+    let looped = with_counts(
+        audio(1, &path, 0),
+        &[(0.93, openlab_core::PlayCount::Endless)],
+        openlab_core::PlayCount::ONCE,
+    );
+    let mut s = show(workspace(vec![looped]));
+    start(&mut s, 1);
+    s.run(SEC / 2);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 33.0 }));
+    s.run(SEC / 2);
+    set_fields(&mut s, 1, serde_json::json!({ "rate": 1.0 }));
+    s.run(SEC);
+    let from = s.rendered() as usize;
+    s.run(4 * SEC);
+    let ch = s.channel(0);
+    let wraps: Vec<usize> = (from + 1..ch.len())
+        .filter(|&i| frame(ch[i]) < frame(ch[i - 1]) - 3000.0)
+        .collect();
+    assert!(wraps.len() > 2);
+    for pass in wraps.windows(2) {
+        assert_eq!(pass[1] - pass[0], 7440);
     }
 }

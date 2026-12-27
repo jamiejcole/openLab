@@ -126,7 +126,7 @@ extension InspectorViewController {
         syncTabBar()
         audioLevels.meter.bank = store.meters
         audioLevels.meter.source = audio ? .cue(cue.id) : nil
-        audioLevels.matrix.outputNames = Self.outputNames(of: cue, model: model)
+        audioLevels.matrix.outputNames = Self.outputNames(of: cue, model: model, find: store.cueByID)
         audioLevels.hasPatch = Self.sharedPatch(of: [cue], model: model) != nil
         if audio, let set {
             audioLevels.show(
@@ -143,7 +143,8 @@ extension InspectorViewController {
         }
         if fade {
             // Aimed at a patch, the top row's boxes are device outputs, drawn with their numbers.
-            fadeLevels.matrix.outputNames = PatchTarget.isPatch(cue) ? [] : Self.outputNames(of: cue, model: model)
+            fadeLevels.matrix.outputNames =
+                PatchTarget.isPatch(cue) ? [] : Self.outputNames(of: cue, model: model, find: store.cueByID)
             fadeSettings.show(kind: kind)
             showFadeLevels(kind: kind, model: model)
             renderFadeRate(cue, model: model)
@@ -169,9 +170,11 @@ extension InspectorViewController {
     }
 
     /// The names of the cue outputs of the patch an Audio or Video cue plays through, or a Fade's target's.
-    static func outputNames(of cue: Cue, model: WorkspaceModel) -> [String] {
+    /// `find`: how the target is found (nil: searched for in the show).
+    static func outputNames(of cue: Cue, model: WorkspaceModel, find: ((ModelID) -> Cue?)? = nil) -> [String] {
+        let find = find ?? { model.cue($0) }
         let audio =
-            cue.kindType == "fade" ? cue.raw["kind"]?["target"]?.stringValue.flatMap { model.cue(ModelID($0)) } : cue
+            cue.kindType == "fade" ? cue.raw["kind"]?["target"]?.stringValue.flatMap { find(ModelID($0)) } : cue
         guard let id = audio?.raw["kind"]?["patch"]?.stringValue,
             let outputs = model.patches.first(where: { $0.id.raw == id })?.raw["outputs"]?.arrayValue
         else { return [] }
@@ -186,7 +189,7 @@ extension InspectorViewController {
         audioLevels.limits = limits
         trimLevels.limits = limits
 
-        let target = cue?.raw["kind"]?["target"]?.stringValue.flatMap { store.model?.targetCue(ModelID($0)) }
+        let target = cue?.raw["kind"]?["target"]?.stringValue.flatMap { store.targetByID(ModelID($0)) }
         let holdsChanges = target.map { $0.kindType == "group" || ListAsCue.isList($0) } ?? false
         fadeLevels.limits =
             holdsChanges ? VolumeLimits(max: LevelText.maxDb, min: limits.min) : limits
@@ -202,7 +205,7 @@ extension InspectorViewController {
             return LevelText.silence
         }
         let set = LevelSet(kind: kind)
-        let target = kind["target"]?.stringValue.flatMap { model.targetCue(ModelID($0)) }
+        let target = kind["target"]?.stringValue.flatMap { store.targetByID(ModelID($0)) }
         let extent =
             target.map { Self.levelExtent(of: $0, durations: store.mediaDurations, model: model) }
             ?? (inputs: 0, outputs: 0)

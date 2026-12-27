@@ -488,6 +488,7 @@ fn request_class(request: &Request) -> GuestClass {
         // How the show runs for everyone. A capture takes the next message meant for the show.
         | Request::SetOutputOverrides { .. }
         | Request::SetTimecodeInputOverride { .. }
+        | Request::SetNetworkInputOverrides { .. }
         | Request::SetShowMode { .. }
         | Request::SetLiveFadePreview { .. }
         | Request::SetAlwaysAudition { .. }

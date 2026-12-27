@@ -8,14 +8,17 @@ use std::sync::atomic::Ordering;
 use crate::gain::{Curve, Param, Shapes};
 use crate::meter::track_all;
 
+use super::commands::ramp_voice;
 use super::inserts::Sound;
 use super::outputs::{Room, Shut, has_row};
 use super::voice::{Hush, Lay, Move, Paused, ReadOutcome, Target, Voice};
-use super::{Event, FinishReason, Mixer, Outbox, Patch, SLIP_EVERY, SampleTime, Scratch, Stage};
+use super::{
+    AnyCommand, Event, FinishReason, Mixer, Outbox, Patch, SLIP_EVERY, SampleTime, Scratch, Stage,
+};
 
 impl Mixer {
     /// Renders frames `a..a + len` of the chunk: voices → patch buses → patch matrices →
-    /// master.
+    /// master. Each voice takes its ramps of [`Mixer::take_ramps`] on the way.
     pub(super) fn render(&mut self, out: &mut [f32], a: usize, len: usize) {
         let t0 = self.now + a as u64;
         let (block, outs) = (self.block, self.outputs);
@@ -34,8 +37,11 @@ impl Mixer {
             split_dev,
             output_fx,
             dezip,
+            ramps,
             #[cfg(test)]
             panic_voice,
+            #[cfg(test)]
+            panic_apply,
             ..
         } = self;
 
@@ -54,7 +60,38 @@ impl Mixer {
                     v.shut = v.shut.and(p.shut_to(v, output_fx));
                 }
             }
-            render_one(v, len, t0, block, patches, move_bus, scratch, outbox);
+            let mut at = 0;
+            loop {
+                // In parts that end where a ramp of its gains is due.
+                let due = ramps.last().and_then(|r| r.due(i));
+                let end = due.map_or(len, |due| (due.saturating_sub(t0) as usize).min(len));
+                if v.is_active() && end > at {
+                    let (part, t) = (
+                        Part {
+                            at,
+                            len: end - at,
+                            of: len,
+                        },
+                        t0 + at as u64,
+                    );
+                    render_one(v, part, t, block, patches, move_bus, scratch, outbox);
+                }
+                at = end;
+                let Some(ramp) = due.and_then(|_| ramps.pop()) else {
+                    break;
+                };
+                let cmd = ramp.kind();
+                stage.now = Stage::of(&cmd);
+                let AnyCommand::Mixer(cmd) = cmd else {
+                    continue;
+                };
+                #[cfg(test)]
+                if panic_apply.is_some_and(|f| f(&cmd)) {
+                    panic!("injected command fault");
+                }
+                ramp_voice(Some(&mut *v), cmd, *dezip, &mut scratch.shapes, outbox);
+                stage.enter(Stage::Voice(i));
+            }
         }
         stage.enter(Stage::Idle);
 
@@ -192,12 +229,30 @@ impl Mixer {
     }
 }
 
-/// Renders `len` frames of one active voice from sample `t0` into its patch's bus (both patches
-/// of a move), and notes that it has played them.
+/// Frames `at..at + len` of a segment `of` frames long.
+#[derive(Clone, Copy)]
+pub(super) struct Part {
+    at: usize,
+    len: usize,
+    of: usize,
+}
+
+impl Part {
+    pub(super) fn whole(len: usize) -> Self {
+        Part {
+            at: 0,
+            len,
+            of: len,
+        }
+    }
+}
+
+/// Renders a part of a segment of one active voice, from sample `t0` on, into its patch's bus (both
+/// patches of a move), and notes that it has played it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_one(
     v: &mut Voice,
-    len: usize,
+    part: Part,
     t0: SampleTime,
     block: usize,
     patches: &mut [Patch],
@@ -205,6 +260,7 @@ pub(super) fn render_one(
     s: &mut Scratch,
     outbox: &mut Outbox,
 ) {
+    let len = part.len;
     if v.silent() {
         // A paused voice past its declick tails and its echoes contributes nothing; a move it was
         // making is over, there is nothing left to crossfade.
@@ -219,13 +275,14 @@ pub(super) fn render_one(
             });
         }
     } else if let Some(m) = v.moving {
-        render_moving(v, m, len, t0, block, patches, move_bus, s, outbox);
+        render_moving(v, m, part, t0, block, patches, move_bus, s, outbox);
     } else if let Some(p) = patches.get_mut(v.patch) {
-        p.reach(v.width, block, len);
+        p.reach(v.width, block, part.of);
+        let bus = p.bus.get_mut(part.at..).unwrap_or_default();
         if v.paused.is_some() {
-            render_tail(v, len, t0, block, &mut p.bus, s, outbox);
+            render_tail(v, len, t0, block, bus, s, outbox);
         } else {
-            render_voice(v, len, t0, block, &mut p.bus, s, outbox);
+            render_voice(v, len, t0, block, bus, s, outbox);
         }
     }
     // Last: a voice whose render faulted has not played these frames.
@@ -238,7 +295,7 @@ pub(super) fn render_one(
 fn render_moving(
     v: &mut Voice,
     m: Move,
-    len: usize,
+    part: Part,
     t0: SampleTime,
     block: usize,
     patches: &mut [Patch],
@@ -246,7 +303,7 @@ fn render_moving(
     s: &mut Scratch,
     outbox: &mut Outbox,
 ) {
-    let width = v.width;
+    let (width, len) = (v.width, part.len);
     if let Some(b) = move_bus.get_mut(..width * block) {
         clear(b, block, len);
     }
@@ -260,14 +317,15 @@ fn render_moving(
         let Some(p) = patches.get_mut(k) else {
             continue;
         };
-        p.reach(width, block, len);
+        p.reach(width, block, part.of);
         for (bo, vo) in p
             .bus
             .chunks_exact_mut(block)
             .zip(move_bus.chunks_exact(block))
             .take(width)
         {
-            for (j, (y, x)) in bo.iter_mut().zip(vo).take(len).enumerate() {
+            let bo = bo.iter_mut().skip(part.at);
+            for (j, (y, x)) in bo.zip(vo).take(len).enumerate() {
                 let g = m.gain(j);
                 *y += x * if leaving { 1.0 - g } else { g };
             }

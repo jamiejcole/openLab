@@ -3,13 +3,15 @@
 //! The top of the window: the GO button, the cue standing by and its notes.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, RichText, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
+    self, Align2, Color32, FontId, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2,
 };
 use openlab_core::Cue;
 
 use super::actions::Action;
 use super::inspector::{Chosen, basics};
+use super::styled_text::Draw;
 use super::window::View;
+use crate::styled::Words;
 use crate::{cues, strings};
 
 /// The GO area's sizes for a window of `window` points: the macOS app's.
@@ -347,20 +349,19 @@ fn notes(ui: &mut Ui, view: &mut View<'_>, cue: Option<&Cue>, rect: egui::Rect, 
             );
         }
         _ => {
-            let text = cue.map_or("", |c| c.notes.as_str());
-            // Where the field has them, and the hint in the field's own ink.
+            let words = cue.map(|c| Words::new(c.notes.as_str(), &c.notes_runs));
+            // Where the field has them. No hint: it says that notes can be typed here.
             let at = inner.with_min_x(inner.left() + child.spacing().button_padding.x);
-            let hint = child.visuals().weak_text_color();
             child.scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("show-notes")
                     .max_height(at.height())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if text.is_empty() {
-                            ui.label(RichText::new(strings::NOTES).color(hint));
-                        } else {
-                            ui.label(RichText::new(text).color(look.text));
+                        if let Some(words) = words.filter(|w| !w.text.is_empty()) {
+                            let draw = Draw::notes(font, look.text);
+                            let galley = draw.galley(ui, &words, ui.available_width());
+                            ui.label(galley);
                         }
                     });
             });

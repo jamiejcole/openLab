@@ -333,9 +333,9 @@ pub struct VoiceRec {
     /// Its table's frames (its device's) against the master clock's.
     scale: Scale,
     /// The speed it plays its file at, once it started or took over from a voice: an edit of
-    /// its cue's rate is for the cue's next start.
+    /// its cue's rate is a `wish` until a voice at that rate takes over.
     speed: Option<Speed>,
-    /// The rate a Fade cue has moved its run to, or moves it to (see `rate.rs`).
+    /// The rate an edit or a Fade cue has moved its run to, or moves it to (see `rate.rs`).
     wish: Option<rate::Wish>,
     /// It glides: the rate it plays its table at (then in frames of the file) along the frames
     /// it plays.
@@ -568,6 +568,7 @@ impl VoiceRec {
         self.planned = plan.planned;
         self.fades = rate::fades_at(self.fades.take(), self.speed, plan.speed);
         (self.speed, self.line) = (plan.speed, plan.line);
+        self.frozen = (self.frozen.take()).filter(|f| f.plays_at(plan.speed));
         self.leaves = plan.leaves;
         // An edited plan: a length told for the run before (a device move's, the old voice's
         // after a devamp) is not this plan's. The voice tells its own as it starts.

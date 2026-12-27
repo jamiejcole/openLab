@@ -648,6 +648,19 @@ impl DocCx<'_> {
             ));
             self.audition_output_warnings(&outputs, &mut list);
         }
+        if let Some(whose) = match (
+            self.eng.network_external_input_disabled,
+            self.eng.network_local_input_disabled,
+        ) {
+            (true, true) => Some("other devices and from this computer"),
+            (true, false) => Some("other devices"),
+            (false, true) => Some("this computer"),
+            (false, false) => None,
+        } {
+            // As always audition: no one runs a show with its remotes off unaware.
+            let text = format!("OSC from {whose} is held back, but for a stop of everything");
+            list.push(notice("network_input_off", text, None));
+        }
         self.missed_time_warnings(&mut list);
         self.device_warnings(&mut list);
         self.output_chain_warnings(&mut list);

@@ -698,13 +698,18 @@ impl Client {
 
     /// As [`Client::edit`], for a caller that looks at the answer.
     pub fn edit_call(&mut self, doc: DocKey, command: Command) -> Call {
+        self.edit_joined(doc, command, None)
+    }
+
+    /// As [`Client::edit_call`], one undo step with the edits of the same name before it.
+    pub fn edit_joined(&mut self, doc: DocKey, command: Command, coalesce: Option<String>) -> Call {
         if self.locked(doc, Report::No) {
             return Call::answered(Err(Failure::ShowMode));
         }
         self.ask_doc(doc, Report::No, |id| ClientMessage::Command {
             id,
             command: Box::new(command),
-            coalesce: None,
+            coalesce,
         })
     }
 
@@ -722,11 +727,11 @@ impl Client {
         })
     }
 
-    pub fn undo(&mut self, doc: DocKey) {
+    pub fn undo(&mut self, doc: DocKey) -> Call {
         if self.locked(doc, Report::Footer) {
-            return;
+            return Call::answered(Err(Failure::ShowMode));
         }
-        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Undo { id });
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Undo { id })
     }
 
     pub fn redo(&mut self, doc: DocKey) -> Call {

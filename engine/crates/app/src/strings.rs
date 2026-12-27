@@ -19,6 +19,7 @@ use crate::ui::inspector::Tab;
 pub mod collab;
 pub mod desktop;
 pub mod effects;
+pub mod format;
 pub mod menu;
 pub mod problems;
 pub mod settings;
@@ -295,6 +296,12 @@ pub fn audition_kind(row: openlab_core::AuditionRow) -> &'static str {
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
 pub const FOOTER_TIMECODE_INPUT_OVERRIDE: &str = "Timecode input override on";
+pub const EXTERNAL_INPUT_OFF: &str = "Outside OSC off";
+pub const LOCAL_INPUT_OFF: &str = "Local OSC off";
+pub const EXTERNAL_INPUT_OFF_LONG: &str = "OSC from other devices is off in Output Overrides: remotes do nothing here, but for a stop of everything.";
+pub const LOCAL_INPUT_OFF_LONG: &str = "OSC from this computer is off in Output Overrides: it does nothing here, but for a stop of everything.";
+pub const ALL_INPUT_OFF_LONG: &str =
+    "All OSC is off in Output Overrides: it does nothing here, but for a stop of everything.";
 
 /// A cue's state, then why, as its mark's tooltip says it.
 pub fn state_reason(cue: WireCueState, why: &str) -> String {
@@ -419,8 +426,10 @@ pub fn action(action: Action) -> &'static str {
         Action::Paste => "Paste",
         Action::PasteProperties => "Paste Properties\u{2026}",
         Action::PasteMatchStyle => menu::PASTE_MATCH_STYLE,
+        Action::Format(item) => format_item(item),
         Action::CutText => menu::CUT,
         Action::CopyText => menu::COPY,
+        Action::PasteText => menu::PASTE,
         Action::SelectText => menu::SELECT_ALL,
         Action::Delete => "Delete",
         Action::Connect => collab::CONNECT_TITLE,
@@ -1123,6 +1132,26 @@ pub fn font_missing(font: &str) -> String {
 }
 pub const LINE_SPACING: &str = "Line Spacing:";
 pub const TEXT_PREVIEW: &str = "Preview:";
+/// An item of Edit > Format.
+pub const fn format_item(item: crate::ui::format::Format) -> &'static str {
+    use crate::ui::format::Format;
+    match item {
+        Format::ShowFonts => format::SHOW_FONTS,
+        Format::Bold => format::BOLD,
+        Format::Italic => format::ITALIC,
+        Format::Underline => format::UNDERLINE,
+        Format::Bigger => format::BIGGER,
+        Format::Smaller => format::SMALLER,
+        Format::ShowColours => format::SHOW_COLOURS,
+        Format::CopyStyle => format::COPY_STYLE,
+        Format::PasteStyle => format::PASTE_STYLE,
+        Format::AlignLeft => format::ALIGN_LEFT,
+        Format::AlignRight => format::ALIGN_RIGHT,
+        Format::AlignCentre => format::ALIGN_CENTRE,
+    }
+}
+pub const TOO_MANY_STYLES: &str =
+    "This text has as many styled parts as one can hold, so the style was not changed.";
 pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";
 pub const RANGE_TEXT_WIDTH: &str = "Type a width in pixels, or auto for as wide as the text.";
 pub const RANGE_LINE_SPACING: &str = "Line spacing is from 0.1 to 10.";

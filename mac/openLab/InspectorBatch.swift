@@ -36,8 +36,8 @@ extension InspectorViewController {
 
     /// The selected cues still in the show, each with its unanswered edits (several selected only).
     var batchCues: [Cue] {
-        guard isBatch, let model = store.model else { return [] }
-        return selection.compactMap { model.cue($0) }.map(withPendingEdits)
+        guard isBatch else { return [] }
+        return selection.compactMap { store.cueByID($0) }.map(withPendingEdits)
     }
 
     /// The cues an edit is for: the one shown, or every selected cue.
@@ -62,7 +62,10 @@ extension InspectorViewController {
         let kind = kinds.count == 1 ? kinds.first : nil
         for f in InspectorField.allCases where force.contains(f) || !isEditing(f) {
             let shown = Set(
-                cues.map { InspectorEdit.display(f, cue: $0, model: model, media: store.mediaDurations[$0.id]) })
+                cues.map {
+                    InspectorEdit.display(
+                        f, cue: $0, model: model, media: store.mediaDurations[$0.id], find: store.targetByID)
+                })
             let text = shown.count == 1 ? shown.first ?? "" : ""
             if f == .notes {
                 // Notes alike in words and style show their style; any other show plain.
@@ -243,7 +246,9 @@ extension InspectorViewController {
         audioLevels.hasPatch = shared != nil
         audioLevels.matrix.outputNames =
             shared == nil
-            ? [] : store.model.flatMap { m in cues.first.map { Self.outputNames(of: $0, model: m) } } ?? []
+            ? []
+            : store.model.flatMap { m in cues.first.map { Self.outputNames(of: $0, model: m, find: store.cueByID) } }
+                ?? []
         followVolumeLimits()
         audioLevels.meter.source = nil
         let sets = cues.compactMap { LevelSet(kind: $0.raw["kind"] ?? .null) }

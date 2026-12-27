@@ -160,6 +160,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     // Custom OSC addresses (`+OscControls`): one field and Capture button per action.
     var oscControlFields: [OscControlAction: SettingsField] = [:]
     var oscCaptureButtons: [OscControlAction: NSButton] = [:]
+    /// That OSC is held back (Output Overrides), on the OSC access page and over the addresses.
+    let oscInputOffLabels = [NSTextField(wrappingLabelWithString: ""), NSTextField(wrappingLabelWithString: "")]
     /// The row waiting for the next OSC message (Capture); nil: none.
     var oscCaptureAction: OscControlAction?
     /// The last request switching the engine's wait for a message.

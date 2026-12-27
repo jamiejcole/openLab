@@ -226,6 +226,14 @@ impl Control {
         self.eng.timecode_input_disabled
     }
 
+    /// Whether the network input overrides are on: for other devices, and for this computer.
+    pub fn network_input_disabled(&self) -> (bool, bool) {
+        (
+            self.eng.network_external_input_disabled,
+            self.eng.network_local_input_disabled,
+        )
+    }
+
     /// The first open doc's workspace.
     pub fn workspace(&self) -> &Workspace {
         self.first().map_or(&self.none.ws, |d| d.model.ws())

@@ -1065,11 +1065,18 @@ pub fn relinked(done: usize, left: usize) -> String {
 
 // Overrides and copying media
 pub const OVERRIDES_TITLE: &str = "Output Overrides";
-pub const OVERRIDE_NETWORK: &str = "Network cues send nothing";
-pub const OVERRIDE_TIMECODE: &str = "Timecode cues send nothing";
-pub const OVERRIDE_TIMECODE_INPUT: &str = "Incoming timecode starts nothing";
-pub const OVERRIDES_NOTE: &str =
-    "For every open workspace, until switched back or openLab starts again. Cues still run.";
+pub const OVERRIDE_NETWORK: &str = "Network output";
+pub const OVERRIDE_TIMECODE: &str = "Timecode output";
+pub const OVERRIDE_TIMECODE_INPUT: &str = "Timecode input";
+pub const OVERRIDE_EXTERNAL_INPUT: &str = "OSC from other devices";
+pub const OVERRIDE_LOCAL_INPUT: &str = "OSC from this computer";
+pub const OVERRIDE_IN: &str = "In";
+pub const OVERRIDE_OUT: &str = "Out";
+pub const OVERRIDES_OF_NETWORK: &str = "Network";
+pub const OVERRIDES_OF_TIMECODE: &str = "Timecode";
+pub const OVERRIDES_NOTE: &str = "For every open workspace. Output off: cues run but send nothing. Input off: what comes in does nothing, but an OSC stop of everything still stops the show.";
+pub const CAPTURE_HEARS_NOTHING: &str =
+    "Capture cannot hear anything: all OSC is off in Output Overrides.";
 
 pub fn copying(cues: usize) -> String {
     format!("Copying the files of {cues} cues\u{2026}")

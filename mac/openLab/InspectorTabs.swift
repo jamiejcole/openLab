@@ -255,7 +255,7 @@ extension InspectorViewController {
         let isCueTarget = InspectorEdit.targetKinds.contains(kind) && !onPatch
         let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
         let targetID = isCueTarget ? cue.raw["kind"]?["target"]?.stringValue.map { ModelID($0) } : nil
-        let target = targetID.flatMap { model.targetCue($0) }
+        let target = targetID.flatMap { store.targetByID($0) }
         targetField.placeholderString = isFile && media.isEmpty ? loc("inspector.target.noFile") : nil
         // A file cue's field is not typed in, and a field that can be selected would swallow the double-click.
         if targetField.isEditable != isCueTarget {
@@ -310,7 +310,7 @@ extension InspectorViewController {
         } else if isCueTarget {
             // A target that is gone leaves the field empty and the note says so.
             targetNote.stringValue =
-                target.map { model.listName($0) }
+                target.map { $0.listName(lookup: store.targetByID) }
                 ?? loc(targetID == nil ? "inspector.target.none" : "inspector.target.missing")
         } else {
             targetNote.stringValue = loc("inspector.target.notApplicable")
@@ -340,7 +340,9 @@ extension InspectorViewController {
 
     /// Its tooltip: the engine's problem in full.
     func fileTip(_ problem: WireProblem, model: WorkspaceModel) -> String {
-        store.isRemote ? fileNote(problem) : ProblemText.problem(problem, label: WarningRows.labeler(model))
+        store.isRemote
+            ? fileNote(problem)
+            : ProblemText.problem(problem, label: WarningRows.labeler(model, find: store.targetByID))
     }
 
     /// The target-type pop-up (Fade and Reset cues only: QLab 5 has it on no other cue) and, while
@@ -427,7 +429,7 @@ extension InspectorViewController {
 
     /// Selects the target cue, or chooses the target list, as a click on its row would.
     @objc func jumpToTargetClicked() {
-        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.model?.targetCue(id) != nil
+        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.targetByID(id) != nil
         else { return }
         onJumpToTarget?(id)
     }

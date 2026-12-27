@@ -520,7 +520,7 @@ final class AppController {
     /// that key (logged once in `keys(for:)`).
     private func cueHotkeys(for store: WorkspaceStore) -> [(cue: ModelID, chord: KeyChord)] {
         let taken = Set(keys(for: store).bound.values)
-        return (store.model?.cueHotkeys ?? []).filter { !taken.contains($0.chord) }
+        return store.cueHotkeys.filter { !taken.contains($0.chord) }
     }
 
     /// Key up: the hotkey's `up`, so the engine releases the cues it fired that use

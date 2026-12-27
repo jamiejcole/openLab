@@ -1454,7 +1454,7 @@ fn guest_rounds(rounds: usize) -> GuestTimes {
             workspace: None,
         });
         s.tick();
-        let JoinAnswer::Joined(line, feed) = answer.answer.try_recv().unwrap() else {
+        let JoinAnswer::Joined(line, feed, _) = answer.answer.try_recv().unwrap() else {
             panic!("did not join");
         };
         (line, feed)
@@ -2881,6 +2881,7 @@ fn stop_behind_edits_budget(gates: &mut Gates) {
                 let reply = reply.clone();
                 let stop = Inbox::Osc {
                     judged: None,
+                    input: openlab_engine::osc::OverrideSwitch::NetworkExternalInput,
                     doc,
                     message,
                     reply,
