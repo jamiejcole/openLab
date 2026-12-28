@@ -396,6 +396,9 @@ jobs:
       # openlab-audio's default `device` feature pulls in cpal, which needs ALSA headers on Linux.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
       - run: rustup toolchain install "$SAN_TOOLCHAIN" --profile minimal -c rust-src -c miri
+      # TSan looks up each report's stack to match it with tsan.supp, and stops the program meanwhile. With the
+      # addr2line it finds by default that took 40 s, so connections timed out; it takes this one first.
+      - run: sudo ln -s "$(ls /usr/bin/llvm-symbolizer-* | sort -V | tail -1)" /usr/local/bin/llvm-symbolizer
       # No rust-cache: a build takes minutes, and twelve saved targets would push the caches pull requests
       # use out of the repo's 10 GB.
       - run: make ${{ matrix.check }} SAN_PART=${{ matrix.part }} SAN_TOOLCHAIN="$SAN_TOOLCHAIN" SAN_TARGET="$SAN_TARGET"

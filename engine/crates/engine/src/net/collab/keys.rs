@@ -185,7 +185,12 @@ fn keep_private(path: &Path) -> Result<(), PersistError> {
 /// so several still find it. What guards then is that the show computer asks its operator first, or
 /// lets a new computer watch only. One derivation is a few tenths of a second on an old Mac, so never
 /// on a shared thread.
+#[cfg(not(openlab_sanitizer))]
 const ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(599_999); // 600 000
+/// A sanitizer build alone (the Makefile's two targets): instrumented, a derivation takes seconds,
+/// and a join, which has one at each end, would not fit the connection's time limits.
+#[cfg(openlab_sanitizer)]
+const ROUNDS: NonZeroU32 = NonZeroU32::MIN.saturating_add(999); // 1 000
 
 /// A new code, each as likely as any other, from the operating system's generator.
 pub(super) fn new_code() -> Result<CollabCode, IdentityError> {
@@ -279,6 +284,12 @@ impl CodeKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(openlab_sanitizer))]
+    #[test]
+    fn a_code_is_stretched_with_all_its_rounds() {
+        assert_eq!(ROUNDS.get(), 600_000);
+    }
 
     /// A proof holds only for its side, its session, both its keys and its code.
     #[test]
