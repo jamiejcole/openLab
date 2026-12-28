@@ -712,6 +712,11 @@ fn join(issues: &[ValidationIssue]) -> String {
 }
 
 impl Workspace {
+    /// Where the cue `id` is.
+    pub fn position(&self, id: CueId) -> Option<Position> {
+        position_of(self, &find_path(self, id)?)
+    }
+
     /// Applies `command`. On success returns the command that undoes it; on failure the
     /// workspace is exactly as it was.
     pub fn apply(&mut self, command: Command) -> Result<Inverse, CommandError> {
