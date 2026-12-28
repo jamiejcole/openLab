@@ -791,7 +791,7 @@ impl Osc {
             matches!(
                 parsed.address,
                 Address::Cue {
-                    verb: Verb::Field(_) | Verb::Toggle(_),
+                    verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Step { .. },
                     ..
                 }
             )

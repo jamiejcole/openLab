@@ -22,15 +22,16 @@ use openlab_core::{
     OscRight, OscRights, WorkspaceId,
 };
 use openlab_engine::osc::{
-    Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, EVENT_BURST, EVENT_RESERVE,
-    EVENTS_PER_SEC, Form, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW, HIDDEN_PASSCODE, HeavyQueries,
-    LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH, MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
-    MAX_KEYS_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET,
-    MAX_PACKET_BYTES, MAX_PEERS, MAX_QUERIES_WAITING, MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT,
-    MAX_RECEIVED_LISTED_PER_CALL, MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL,
-    MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow, Outcome, Pace, Peer,
-    Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE, Verb, WORDS,
-    decode_packet, encode_message, parse_address, reply_message, slip_encode, upper,
+    Address, CUE_VERBS, CueField, CuePattern, CueRef, DecodeError, DocShow, EVENT_BURST,
+    EVENT_RESERVE, EVENTS_PER_SEC, Form, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW, HIDDEN_PASSCODE,
+    HeavyQueries, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH, MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH,
+    MAX_FRAME_BYTES, MAX_KEYS_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS, MAX_MATCHES,
+    MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_PEERS, MAX_QUERIES_WAITING,
+    MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT, MAX_RECEIVED_LISTED_PER_CALL,
+    MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES,
+    Osc, OscInput, OscShow, Outcome, Pace, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder,
+    SlipEvent, Target, UDP_IDLE, Verb, WORDS, decode_packet, encode_message, parse_address,
+    reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -176,6 +177,12 @@ impl OscShow for Show {
             CueField::IsPaused => Some(json!(self.paused.contains(&id))),
             _ => None,
         }
+    }
+    fn writable(&self, id: CueId, field: CueField) -> bool {
+        field != CueField::Rate || id == CUE_1
+    }
+    fn stepped(&self, id: CueId, field: CueField, by: f64) -> Option<f64> {
+        Some(self.props.get(&(id, field.name()))?.as_f64()? + by)
     }
     fn live_fade_preview(&self) -> bool {
         self.preview
@@ -4153,6 +4160,9 @@ fn classified() -> Vec<(OscMessage, OscRight)> {
         (msg("/select/next", vec![]), Edit),
         (msg("/cue/1/flagged/toggle", vec![]), Edit),
         (msg("/cue/1/flagged", vec![s("toggle")]), Edit),
+        (msg("/cue/1/preWait/+", vec![]), Edit),
+        (msg("/cue/1/preWait/+", vec![OscType::Int(1)]), Edit),
+        (msg("/cue/*/level/0/1/-/2", vec![]), Edit),
         // Control: transport and the playhead.
         (msg("/go", vec![]), Control),
         (msg("/go", vec![s("1")]), Control),
@@ -4929,6 +4939,10 @@ fn every_address_osc_answers_is_in_the_user_reference() {
                 "/cue/playhead/...",
                 "/cue/active/...",
                 "/cue/{number}/{switch}/toggle",
+                "/cue/{number}/{field}/+",
+                "/cue/{number}/{field}/-",
+                "/cue/{number}/{field}/+/{step}",
+                "/cue/{number}/{field}/-/{step}",
                 "/cue/{number}/playhead/{target}",
                 "/cue/{number}/playheadID/{target}",
             ],
@@ -5773,6 +5787,121 @@ fn the_custom_address_rules_know_every_dictionary_address() {
         if flips {
             assert!(openlab_core::osc_address_problem(&address).is_some());
         }
+        let step = format!("/cue/1/{}/+", verb.name());
+        if let Some(Address::Cue { .. }) = parse_address(&step).map(|p| p.address) {
+            let problem = openlab_core::osc_address_problem(&step);
+            assert_eq!(problem, Some(OscAddressProblem::Dictionary), "{step}");
+        }
+    }
+}
+
+/// A step up or down, as an argument or the last part of the address: the plain write of what it comes to,
+/// for a cue whatever it is called. All but one finite number is refused, and so is a field that takes none,
+/// with the reason; where the show may be behind, the control loop works it out.
+#[test]
+fn a_step_is_the_plain_write_of_what_it_comes_to() {
+    let mut show = Show::open();
+    show.props.insert((CUE_25, "preWait"), json!(4.0));
+    show.playheads.insert(LIST, CUE_1);
+    let mut osc = quiet_osc();
+    let by_id = format!("/cue_id/{}/preWait/+/0.25", upper(CUE_1.0));
+    let steps: [(&str, Vec<OscType>, f64); 8] = [
+        ("/cue/1/preWait/+/0.1", vec![], 1.6),
+        ("/cue/1/preWait/+", vec![OscType::Float(0.1)], 1.6),
+        ("/cue/1/preWait/-", vec![OscType::Int(1)], 0.5),
+        ("/cue/1/preWait/-/-1", vec![], 2.5),
+        ("/cue/selected/preWait/-/0.5", vec![], 1.0),
+        ("/cue/[!2-9]/preWait/-/0.5", vec![], 1.0),
+        ("/workspace/Hamlet/cue/1/preWait/+/1", vec![], 2.5),
+        (&by_id, vec![], 1.75),
+    ];
+    for (addr, args, to) in steps {
+        let stepped = send(&mut osc, &show, udp(), T0, &msg(addr, args.clone()));
+        let plain = one_input(&mut osc, &show, "/cue/1/preWait", vec![OscType::Double(to)]);
+        assert!(
+            stepped.inputs.contains(&plain),
+            "{addr} {args:?}: {stepped:?}"
+        );
+    }
+
+    show.behind = true;
+    for (addr, args) in [
+        ("/cue/2.5/preWait/+/1", vec![]),
+        (
+            "/cue/2.5/level/+",
+            vec![OscType::Int(0), OscType::Int(1), OscType::Int(1)],
+        ),
+        ("/cue/selected/preWait/+/1", vec![]),
+    ] {
+        let there = one_input(&mut osc, &show, addr, args);
+        assert!(matches!(there, OscInput::Here(_)), "{there:?}");
+    }
+    let refused = |osc: &mut Osc, addr: &str, args: Vec<OscType>| {
+        let out = send(osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+        let reply = reply_json(&out.replies[0]);
+        assert_eq!(reply["status"], "error", "{addr}");
+        reply["warning"].as_str().map(str::to_owned)
+    };
+    let one = OscType::Int(1);
+    for (addr, args, why) in [
+        ("/cue/1/preWait/+", vec![], "one finite number"),
+        (
+            "/cue/1/preWait/+",
+            vec![one.clone(), one.clone()],
+            "one finite number",
+        ),
+        ("/cue/1/preWait/+/1", vec![one.clone()], "one finite number"),
+        ("/cue/1/preWait/+/much", vec![], "one finite number"),
+        ("/cue/1/preWait/-/inf", vec![], "one finite number"),
+        (
+            "/cue/1/preWait/+",
+            vec![OscType::Float(f32::NAN)],
+            "one finite number",
+        ),
+        ("/cue/1/preWait/+", vec![s("1")], "one finite number"),
+        ("/cue/1/level/+/1", vec![], "one finite number"),
+        ("/cue/1/name/+/1", vec![], "takes a step"),
+        ("/cue/selected/name/+", vec![one.clone()], "takes a step"),
+        ("/cue/1/armed/+/1", vec![], "takes a step"),
+        ("/cue/1/fileTarget/-/1", vec![], "takes a step"),
+        ("/cue/1/uniqueID/+/1", vec![], "takes a step"),
+        ("/cue/1/scale/+/1", vec![], "x or y"),
+    ] {
+        let told = refused(&mut osc, addr, args.clone()).unwrap_or_default();
+        assert!(told.contains(why), "{addr} {args:?}: {told}");
+    }
+    // The cue has not the field, and what is no address.
+    for addr in [
+        "/cue/2.5/rate/+/1",
+        "/cue/1/start/+",
+        "/cue/1/+",
+        "/cue/1/preWait/+/1/2",
+        "/cue/1/level/0/+/1",
+    ] {
+        assert_eq!(refused(&mut osc, addr, vec![]), None, "{addr}");
+    }
+
+    // A cue may be called as the signs are, and a sign after a playhead is such a cue.
+    for number in ["+", "-", "A-1"] {
+        let is_number = |cue: &CueRef| *cue == CueRef::Number(number.into());
+        let step = parse_address(&format!("/cue/{number}/preWait/-/2"))
+            .unwrap()
+            .address;
+        assert!(
+            matches!(&step, Address::Cue { cue, verb: verb @ Verb::Step { .. } }
+                if is_number(cue) && verb.name() == "preWait/-/2"),
+            "{step:?}"
+        );
+        let start = parse_address(&format!("/cue/{number}/start"))
+            .unwrap()
+            .address;
+        assert!(matches!(&start, Address::Cue { cue, verb: Verb::Start } if is_number(cue)));
+        let head = parse_address(&format!("/cue/Second/playhead/{number}")).unwrap();
+        assert!(
+            matches!(head.address, Address::ListPlayhead { .. }),
+            "{head:?}"
+        );
     }
 }
 

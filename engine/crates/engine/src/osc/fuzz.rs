@@ -54,6 +54,9 @@ impl OscShow for FuzzShow {
         };
         Some(CueProperty::PreWait { value })
     }
+    fn stepped(&self, _id: CueId, _field: CueField, by: f64) -> Option<f64> {
+        Some(1.0 + by)
+    }
     fn top_level_list(&self, cue: CueId) -> Option<CueListId> {
         self.cue_exists(cue)
             .then_some(CueListId(Uuid::from_u128(2)))

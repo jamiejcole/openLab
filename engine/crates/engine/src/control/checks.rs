@@ -562,6 +562,11 @@ impl PlanChecks {
             .collect()
     }
 
+    /// How long the cue's file is, in seconds, as clients were last told; `None` while that is not known.
+    pub fn file_length(&self, cue: CueId) -> Option<f64> {
+        self.sent.get(&cue)?.file
+    }
+
     /// The media lengths clients were last told, by cue id (the snapshot's `media_durations`).
     pub fn media_durations(&self) -> Vec<Arc<CueMediaDuration>> {
         self.sent.values().cloned().collect()

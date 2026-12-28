@@ -389,6 +389,10 @@ the same way as one made in the app, Show Mode or not: it is the Edit right that
 | `/cue/{number}/armed` | 1 or 0, or true or false | |
 | `/cue/{number}/flagged` | 1 or 0, or true or false | |
 | `/cue/{number}/{switch}/toggle` | none; Edit | flips a switch: `armed`, `flagged`, `fillStage`, `smooth`, `preserveAspectRatio`, `pathSmooth`, `preservePitch` or `infiniteLoop`. The text `toggle` as the argument of one of them does the same. A cue without that switch is an `error` |
+| `/cue/{number}/{field}/+` | the step, a number; Edit | adds the step to what the field has now; see [Steps](#steps) for the fields that take one |
+| `/cue/{number}/{field}/-` | the step, a number; Edit | takes the step away |
+| `/cue/{number}/{field}/+/{step}` | none; Edit | the same, with the step in the address: `/cue/5/preWait/+/0.5` |
+| `/cue/{number}/{field}/-/{step}` | none; Edit | the same |
 | `/cue/{number}/playhead` | cue number | a cue list's playhead: name the list by its number or id. Reads the number of the cue it is on, empty for a cue without one, `none` for none. Written (**Control**, no Edit) with the number of a cue at the top of that list, or `next`, `previous`, `nextSequence`, `previousSequence` or `none`. The active list stays the one it was. A cue or a cart has none: `error`. A pattern reads, and writes nothing |
 | `/cue/{number}/playhead/{target}` | none; Control | the same, with the number or word in the address |
 | `/cue/{number}/playheadID` | cue id | as `playhead`, by unique id |
@@ -445,6 +449,32 @@ the same way as one made in the app, Show Mode or not: it is the Edit right that
 | `/cue/{number}/cartPosition` | read only | A cart's cue's tile as `[row, column]`, counted from 1; `[0, 0]` for a cue not in a cart. The `/row` and `/column` selectors are not built |
 | `/cue/{number}/cartRows` | read only | A cart's rows. Only a cart answers: name it by its number, by its id (`/cue_id/{id}/cartRows`) or with a pattern. A cue, or a cue list that is not a cart, has none (`error`). Change the grid in the app |
 | `/cue/{number}/cartColumns` | read only | A cart's columns, as `cartRows` |
+
+### Steps
+
+`/cue/5/preWait/+ 0.5` and `/cue/5/preWait/+/0.5` both make cue 5's pre-wait half a second longer than it is as
+the message has its turn, so two different steps in one packet both count. The cue may be named in any way: by number or
+id, `selected`, `active`, or a pattern, whose cues each move from their own value.
+
+- **Numbers, times and levels take a step:** `preWait`, `postWait`, `duration`, `startTime`, `endTime`, `playCount`,
+  `rate`, `level`, `sliderLevel`, `opacity`, `layer`, `cropTop`, `cropBottom`, `cropLeft`, `cropRight`,
+  `translation/x`, `translation/y`, `scale/x`, `scale/y`, `fadeFrom`, `fadeTo` and `fps`. A level's place goes in the
+  address (`/cue/5/level/0/1/+/3`) or before the step (`/cue/5/level/+ 0 1 3`).
+- **Lists of choices go round at their ends**, by whole steps: `continueMode`, `fillStyle`, `targetMode`, `fadeType` and
+  `fadeNumberType`.
+- **All other fields refuse** with an `error` that says why: text, files, targets, colours, switches (they have
+  `toggle`), and `translation` and `scale` without `/x` or `/y`. So does a step that is missing or not a finite number.
+- **A limit refuses.** A step past what the field may hold, or past the workspace's volume limit, is an `error` and
+  changes nothing; it does not stop at the limit.
+- **Silence is the end of a level.** A step down to the workspace's lowest level or past it is silence, and one down from
+  silence is an `error`. A step up from silence counts from that lowest level: with the usual -60 dB, `+ 3` gives -57.
+- `endTime` of a cue that plays to the end of its file counts from there. `playCount` of a cue that loops for ever, and
+  `duration` of a Mic or Timecode cue that runs until stopped, have no number to count from: `error`. A step of
+  such a `duration` down to nothing is one too, as the cue would then run until stopped.
+- A Timecode cue's `duration` is kept in whole frames: a step lands on the nearest, and one too small to reach another
+  is an `error`.
+- **The same step twice within 100 ms counts once**, as any [repeat](#things-to-know). For a fast knob send steps of
+  different sizes, or fewer and larger ones.
 
 What a cue is and does, for a remote that shows it. All are read only:
 
@@ -688,7 +718,7 @@ argument, or a name that is none of these, is an `error`.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group and Cue List are
   openLab's.
 - **A level is moved alone**, whatever it is ganged with, and an output is named by its number, not its name.
-  Words that nudge a value up or down (`+`, `-`) or change only the running cue (`/live`) are not answered.
+  Words that change only the running cue (`/live`) are not answered.
 - A cue has no OSC trigger address of its own; start it by number or id.
 - `defaultName` knows no name for a cue that acts on another (a Fade, a Stop): the app names those after
   their target, in the computer's language.
