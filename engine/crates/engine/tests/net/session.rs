@@ -902,6 +902,8 @@ struct Osc {
     /// Update messages seen per cue id, and the last playhead update.
     updates: HashMap<CueId, u64>,
     playhead: Option<String>,
+    /// The events seen since [`Osc::told`]: the address after the part all have, then the arguments.
+    events: Vec<String>,
 }
 
 impl Osc {
@@ -911,6 +913,7 @@ impl Osc {
             ws_id: ws.id.to_string().to_uppercase(),
             updates: HashMap::new(),
             playhead: None,
+            events: Vec::new(),
         }
     }
 
@@ -1014,8 +1017,38 @@ impl Osc {
                 [] => None,
                 _ => panic!("{m:?}"),
             };
+        } else if let Some(event) = m.addr.strip_prefix("/qlab/event/workspace/") {
+            let args = m.args.iter().map(|a| match a {
+                OscType::String(s) => s.as_str(),
+                _ => panic!("{m:?}"),
+            });
+            let words: Vec<&str> = std::iter::once(event).chain(args).collect();
+            self.events.push(words.join("|"));
         }
         m
+    }
+
+    /// The events of all that has been done so far: an edit goes behind them, and this remote reads it.
+    async fn told(&mut self, app: &mut Ws) -> Vec<String> {
+        let mark = format!("mark {}", app.next_id);
+        let edited = app.command(rename(MARK, &mark)).await;
+        assert!(matches!(edited, Outcome::Ok(_)), "{edited:?}");
+        while self.name_of(MARK).await != mark {}
+        std::mem::take(&mut self.events)
+    }
+
+    /// [`Self::told`] in short: only the messages that say all of an event, as `go 1`.
+    async fn told_in_short(&mut self, app: &mut Ws) -> Vec<String> {
+        (self.told(app).await.iter())
+            .filter_map(|event| {
+                let words: Vec<&str> = event.split('|').collect();
+                match words[..] {
+                    [event] => Some(event.to_owned()),
+                    [event, number, _, _, _] => Some(format!("{event} {number}")),
+                    _ => None,
+                }
+            })
+            .collect()
     }
 
     /// Sends a message and reads until its reply, returning the reply's JSON.
@@ -2103,6 +2136,623 @@ async fn osc_toggles_a_switch() {
         assert_eq!(reply["status"], "error", "{addr}: {reply}");
     }
     assert_eq!(app.changed.len(), from + 2);
+    show.finish();
+}
+
+// What a remote that listens is told of
+
+/// A cue in a list of its own that nothing plays, for [`Osc::told`].
+const MARK: u128 = 99;
+
+fn with_mark(mut ws: Workspace) -> Workspace {
+    let mut marks = second_list(vec![cue(MARK, CueKind::Memo)]);
+    (marks.id, marks.number) = (CueListId(uuid::Uuid::from_u128(952)), Some("Marks".into()));
+    ws.cue_lists.push(marks);
+    ws
+}
+
+/// What the app was told of cues and playheads, less the numbers its moves have.
+fn runtime_of(app: &Ws) -> Vec<RuntimeChange> {
+    (app.seen.iter())
+        .filter_map(|m| match m {
+            ServerMessage::Runtime { changes, .. } => Some(changes),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|change| match change.clone() {
+            state @ RuntimeChange::CueState { .. } => Some(state),
+            RuntimeChange::Playhead {
+                list,
+                cue,
+                active,
+                by,
+                ..
+            } => Some(RuntimeChange::Playhead {
+                list,
+                cue,
+                active,
+                by,
+                rev: Default::default(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_listener_is_told_of_a_go() {
+    let short = wav(&dc(3000, 0.25));
+    let long = wav(&dc(16_000, 0.25));
+    let mut ws = with_mark(workspace(vec![audio(1, &short, 0), audio(2, &long, 1)]));
+    ws.cue_lists[0].cues[0].name = "Thunder".into();
+    let mut shows = Vec::new();
+    for listens in [false, true] {
+        let (show, mut app, mut remote) = with_a_remote(ws.clone()).await;
+        if listens {
+            remote.command("/listen", vec![]).await;
+        }
+        app.transport(go()).await;
+        let mut peaks = vec![show.advance(1000).peak];
+        let of = |event: &str, n: u128, name: &str| {
+            let id = id(n).to_string().to_uppercase();
+            vec![
+                format!("{event}|{n}|{name}|{id}|Audio"),
+                format!("{event}/number|{n}"),
+                format!("{event}/name|{name}"),
+                format!("{event}/uniqueID|{id}"),
+                format!("{event}/type|Audio"),
+            ]
+        };
+        let told = remote.told(&mut app).await;
+        let mut want = of("go", 1, "Thunder");
+        want.extend(of("playhead", 2, "cue 2"));
+        assert_eq!(told, if listens { want } else { vec![] });
+        // It runs out by itself.
+        peaks.extend((0..4).map(|_| show.advance(1000).peak));
+        let told = remote.told(&mut app).await;
+        let want = of("cue/stop", 1, "Thunder");
+        assert_eq!(told, if listens { want } else { vec![] });
+        shows.push((peaks, runtime_of(&app)));
+        show.finish();
+    }
+    assert!(shows[0].0[0] > 0.2 && !shows[0].1.is_empty());
+    assert_eq!(shows[0], shows[1], "the app hears and sees no difference");
+}
+
+/// A group, a cue with no length, the end of the list, and a cue deleted while it plays.
+#[tokio::test]
+async fn a_listener_is_told_what_a_go_leads_to() {
+    let long = wav(&dc(16_000, 0.25));
+    let group = CueKind::Group {
+        mode: openlab_core::GroupMode::Timeline,
+        children: vec![audio(11, &long, 0)],
+    };
+    let ws = workspace(vec![cue(1, group), cue(2, CueKind::Memo)]);
+    let (show, mut app, mut remote) = with_a_remote(with_mark(ws)).await;
+    remote.command("/listen", vec![]).await;
+    app.transport(go()).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["go 1", "playhead 2", "cue/start 11"]);
+    app.transport(go()).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["go 2", "playhead ", "cue/stop 2"]);
+    app.transport(go()).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert!(told.is_empty(), "nothing stood by: {told:?}");
+    app.command(Command::RemoveCue { id: id(11) }).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(sorted(told), ["cue/stop 1", "cue/stop 11"]);
+    show.finish();
+}
+
+#[tokio::test]
+async fn a_start_is_not_a_go() {
+    let long = wav(&dc(16_000, 0.25));
+    let mut cues: Vec<_> = (1..=6).map(|n| audio(n, &long, 0)).collect();
+    cues[0].continue_mode = openlab_core::ContinueMode::AutoContinue;
+    cues[4].triggers.hotkey = Some(openlab_core::Hotkey {
+        key: "b".into(),
+        modifiers: Default::default(),
+    });
+    let mut ws = with_mark(workspace(cues));
+    let mut tile = audio(21, &long, 0);
+    tile.cart_position = Some(openlab_core::CartPosition { row: 0, column: 0 });
+    let mut cart = second_list(vec![tile]);
+    cart.cart = Some(openlab_core::CartGrid::default());
+    ws.cue_lists.push(cart);
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    remote.command("/listen", vec![]).await;
+
+    app.transport(go()).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["go 1", "playhead 3", "cue/start 2"]);
+    let key = |id| ClientMessage::Hotkey {
+        id,
+        key: "b".into(),
+        modifiers: Default::default(),
+        phase: openlab_core::protocol::HotkeyPhase::Down,
+    };
+    ok_call(&mut app, key).await;
+    app.transport(TransportAction::Start {
+        cue: id(21),
+        audition: false,
+    })
+    .await;
+    app.transport(TransportAction::Preview {
+        cue: id(6),
+        audition: false,
+    })
+    .await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["cue/start 5", "cue/start 21", "cue/start 6"]);
+    app.transport(TransportAction::Pause { cue: id(5) }).await;
+    show.advance(1000);
+    assert!(remote.told_in_short(&mut app).await.is_empty());
+    app.transport(TransportAction::Resume { cue: id(5) }).await;
+    show.advance(1000);
+    assert_eq!(remote.told_in_short(&mut app).await, ["cue/start 5"]);
+    let stop = TransportAction::StopPreview { cue: Some(id(6)) };
+    app.transport(stop).await;
+    show.advance(1000);
+    assert_eq!(remote.told_in_short(&mut app).await, ["cue/stop 6"]);
+    show.finish();
+}
+
+/// Somebody at another computer who has joined the show, with Control.
+struct Joined {
+    line: openlab_engine::control::guests::GuestLine,
+    _feed: openlab_engine::control::guests::GuestFeed,
+    door: openlab_engine::control::guests::GuestDoor,
+    asked: u64,
+}
+
+impl Joined {
+    async fn new(
+        show: &Show,
+        app: &mut Ws,
+        guests: &openlab_engine::control::guests::GuestConfig,
+    ) -> Self {
+        use openlab_engine::control::guests::{GuestDoor, JoinAnswer, JoinRequest};
+        use openlab_engine::net::collab::People;
+        let door = GuestDoor::new(guests, show.inbox.clone());
+        let key = openlab_core::CollabKey::from_hash([1; 32]);
+        // In Show Mode a guest only watches.
+        ok_call(app, |id| request(id, Request::SetShowMode { on: false })).await;
+        ok_call(app, |id| request(id, Request::SetSharing { on: true })).await;
+        ok_call(app, |id| request(id, Request::SetAskFirst { on: false })).await;
+        let (at, theirs) = (door.clone(), key.clone());
+        let known = tokio::task::spawn_blocking(move || at.remember(&theirs, "Desk"));
+        guard("the desk to be known", known).await.unwrap().unwrap();
+        let joining = door.join(JoinRequest {
+            key: key.clone(),
+            name: "Desk".into(),
+            address: "192.0.2.1".into(),
+            workspace: None,
+        });
+        let answer = guard("the desk to join", joining.answer).await.unwrap();
+        let JoinAnswer::Joined(line, _feed, _) = answer else {
+            panic!("did not join");
+        };
+        let rights = openlab_core::CollabRights {
+            view: true,
+            edit: false,
+            control: true,
+        };
+        let rights = Request::SetGuestRights {
+            key,
+            rights: rights.into(),
+        };
+        ok_call(app, |id| request(id, rights)).await;
+        Self {
+            line,
+            _feed,
+            door,
+            asked: 0,
+        }
+    }
+
+    fn does(&mut self, action: TransportAction) {
+        self.asked += 1;
+        let id = RequestId(self.asked);
+        let now = self.door.clock().now_ms();
+        let sent = (self.line).send(ClientMessage::Transport { id, action }, Some(now));
+        assert!(sent.is_ok());
+    }
+}
+
+/// A guest's config for [`Show::start_tuned`].
+fn guests_welcome() -> openlab_engine::control::guests::GuestConfig {
+    let clock = openlab_engine::control::ProbeClock::system();
+    openlab_engine::control::guests::GuestConfig::new(clock)
+}
+
+fn sorted(mut told: Vec<String>) -> Vec<String> {
+    told.sort();
+    told
+}
+
+#[tokio::test]
+async fn a_listener_is_told_when_everything_stops() {
+    let midi = openlab_engine::control::midi::VirtualMidi::with(&["Keys"], &[]);
+    let guests = guests_welcome();
+    let mut ws = with_mark(lasting_workspace());
+    ws.settings.midi_controls = openlab_core::MidiControls {
+        musical: true,
+        controls: vec![openlab_core::MidiControl {
+            action: openlab_core::OscControlAction::PanicAll,
+            command: openlab_core::MidiCommand::ProgramChange,
+            byte1: openlab_core::ByteMatch::Is(9),
+            byte2: openlab_core::ByteMatch::Any,
+        }],
+        ..Default::default()
+    };
+    let (show, mut app, mut remote) = with_a_remote_tuned(ws, |c| {
+        c.midi = openlab_engine::control::midi::MidiConfig::Virtual(midi.clone());
+        c.guests = Some(guests.clone());
+    })
+    .await;
+    let mut guest = Joined::new(&show, &mut app, &guests).await;
+    remote.command("/listen", vec![]).await;
+    let starts = ["cue/start 1", "cue/start 2", "cue/start 3"];
+    let stops = ["cue/stop 1", "cue/stop 2", "cue/stop 3"];
+    let all = |s: &mut Vec<TransportAction>| {
+        s.extend((1..=3).map(|n| TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        }));
+    };
+    let mut start = Vec::new();
+    all(&mut start);
+    let start = TransportAction::Batch { actions: start };
+
+    app.transport(start.clone()).await;
+    show.advance(1000);
+    assert_eq!(remote.told_in_short(&mut app).await, starts);
+    app.transport(TransportAction::PauseAll).await;
+    show.advance(1000);
+    assert_eq!(remote.told_in_short(&mut app).await, ["pauseAll"]);
+    app.transport(TransportAction::ResumeAll).await;
+    show.advance(1000);
+    let mut told = remote.told_in_short(&mut app).await;
+    assert_eq!(told.remove(0), "resumeAll");
+    assert_eq!(sorted(told), starts);
+
+    for how in [
+        "Esc",
+        "guest",
+        "MIDI",
+        "OSC",
+        "stopAll",
+        "hardStopAll",
+        "resetAll",
+    ] {
+        step(how);
+        match how {
+            "Esc" => ok_call(&mut app, |id| ClientMessage::Panic { id }).await,
+            "guest" => guest.does(TransportAction::Panic { over: None }),
+            "MIDI" => assert!(midi.receive("Keys", &[0xC0, 9])),
+            "OSC" => remote.send("/panic", vec![]).await,
+            "stopAll" => app.transport(TransportAction::StopAll).await,
+            "hardStopAll" => app.transport(TransportAction::HardStopAll).await,
+            _ => app.transport(TransportAction::ResetAll).await,
+        }
+        let whole = match how {
+            "stopAll" | "hardStopAll" | "resetAll" => how,
+            _ => "panicAll",
+        };
+        // Told as it is done; the cues of a panic end once it has faded.
+        let mut told = Vec::new();
+        guard(how, async {
+            while !told.iter().any(|t| t == whole) {
+                told.extend(remote.told_in_short(&mut app).await);
+            }
+        })
+        .await;
+        assert_eq!(told[0], whole);
+        if whole == "panicAll" {
+            assert_eq!(told.len(), 1, "{told:?}");
+        }
+        show.advance(2000);
+        told.extend(remote.told_in_short(&mut app).await);
+        assert_eq!(sorted(told.split_off(1)), stops, "{how}");
+        app.transport(start.clone()).await;
+        show.advance(1000);
+        assert_eq!(remote.told_in_short(&mut app).await, starts);
+    }
+    show.finish();
+}
+
+#[tokio::test]
+async fn an_audition_is_told_as_one() {
+    let (show, mut app, mut remote) = with_a_remote(with_mark(lasting_workspace())).await;
+    remote.command("/listen", vec![]).await;
+    let on = Request::SetAlwaysAudition { on: true };
+    ok_call(&mut app, |id| request(id, on)).await;
+    // What the app sends for GO while it is on.
+    app.transport(TransportAction::Go {
+        list: list_id(),
+        audition: true,
+    })
+    .await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["auditionGo 1", "playhead 2"]);
+    remote.send("/go", vec![]).await;
+    remote.name_of(1).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["go 2", "playhead 3"]);
+    show.finish();
+}
+
+#[tokio::test]
+async fn listen_to_one_thing_and_ignore_it() {
+    let guests = guests_welcome();
+    let mut ws = with_mark(lasting_workspace());
+    ws.cue_lists.push(second_list(vec![
+        cue(21, CueKind::Memo),
+        cue(22, CueKind::Memo),
+    ]));
+    let c = guests.clone();
+    let (show, mut app, mut numbers) =
+        with_a_remote_tuned(ws.clone(), |config| config.guests = Some(c)).await;
+    let mut guest = Joined::new(&show, &mut app, &guests).await;
+    let mut all = Osc::tcp(&show, &ws).await;
+    numbers.command("/listen/playhead/number", vec![]).await;
+    all.command("/listen", vec![]).await;
+    let to = |n: u128| TransportAction::SetPlayhead {
+        list: list_id(),
+        cue: Some(id(n)),
+    };
+
+    app.transport(to(3)).await;
+    assert_eq!(numbers.told(&mut app).await, ["playhead/number|3"]);
+    app.transport(to(1)).await;
+    app.transport(go()).await;
+    show.advance(1000);
+    let told = numbers.told(&mut app).await;
+    assert_eq!(told, ["playhead/number|1", "playhead/number|2"]);
+    numbers.command("/playhead/next", vec![]).await;
+    show.advance(1000);
+    assert_eq!(numbers.told(&mut app).await, ["playhead/number|3"]);
+    guest.does(to(2));
+    let mut told = Vec::new();
+    guard("the guest's move", async {
+        while told.is_empty() {
+            told = numbers.told(&mut app).await;
+        }
+    })
+    .await;
+    assert_eq!(told, ["playhead/number|2"]);
+    // An edit, and another list's playhead.
+    app.command(rename(2, "Rain")).await;
+    let aside = "/cue/Second/playhead/next";
+    numbers.command(aside, vec![]).await;
+    show.advance(1000);
+    assert!(numbers.told(&mut app).await.is_empty());
+    assert_eq!(
+        all.told_in_short(&mut app).await,
+        [
+            "playhead 3",
+            "playhead 1",
+            "go 1",
+            "playhead 2",
+            "playhead 3",
+            "playhead 2"
+        ]
+    );
+
+    numbers.command("/ignore/playhead/number", vec![]).await;
+    app.transport(to(3)).await;
+    assert!(numbers.told(&mut app).await.is_empty());
+    assert_eq!(all.told_in_short(&mut app).await, ["playhead 3"]);
+    show.finish();
+}
+
+#[tokio::test]
+async fn a_dead_listener_never_holds_a_go() {
+    const STARTS: u128 = 500;
+    let long = wav(&dc(16_000, 0.25));
+    let children = (0..STARTS)
+        .map(|n| cue(1000 + n, CueKind::Wait { duration: 600.0 }))
+        .chain([audio(2, &long, 0)])
+        .collect();
+    let group = CueKind::Group {
+        mode: openlab_core::GroupMode::Timeline,
+        children,
+    };
+    let mut ws = with_mark(workspace(vec![cue(1, group), cue(3, CueKind::Memo)]));
+    ws.cue_lists[0].cues[1].notes = "x".repeat(60_000);
+    let mut shows = Vec::new();
+    for listens in [false, true] {
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let osc = OscConfig {
+            write_timeout: Duration::from_millis(200),
+            stats_log_interval: Duration::from_millis(50),
+            ..osc_on(sock.local_addr().unwrap().port())
+        };
+        let show = Show::start_with(&ws, Some(osc));
+        let (mut app, _) = Ws::connect(&show).await;
+        let mut good = Osc::tcp(&show, &ws).await;
+        let mut dead = Osc::tcp(&show, &ws).await;
+        if listens {
+            good.command("/listen", vec![]).await;
+            dead.command("/listen", vec![]).await;
+            // One that is switched off: nobody reads what is sent to it from now on.
+            let mut gone = Osc::udp(sock, &show, &ws);
+            gone.command("/listen", vec![]).await;
+        }
+        show.advance(0);
+        app.transport(go()).await;
+        let mut peaks = vec![show.advance(BLOCK).peak];
+        peaks.extend((0..20).map(|_| show.advance(BLOCK).peak));
+        let running = show.engine_snapshot().await.cue_states.len();
+        assert_eq!(running as u128, STARTS + 2, "the group and all in it");
+        let told = good.told_in_short(&mut app).await;
+        shows.push((peaks, runtime_of(&app)));
+        if !listens {
+            assert!(told.is_empty());
+            show.finish();
+            continue;
+        }
+        // Each event is five messages, and the last 100 of its 1000 are for a GO.
+        assert_eq!(told[..2], ["go 1", "playhead 3"]);
+        let starts = told[2..].iter().filter(|t| t.starts_with("cue/start"));
+        assert_eq!(starts.count(), told.len() - 2, "{told:?}");
+        assert!((179..=190).contains(&(told.len() - 1)), "{}", told.len());
+        // A stop of everything still comes through.
+        app.transport(TransportAction::HardStopAll).await;
+        let told = good.told_in_short(&mut app).await;
+        assert_eq!(told.first().map(String::as_str), Some("hardStopAll"));
+        let left_out = |e: &LogEntry| e.message.contains("remotes that listen");
+        guard("the log", async {
+            while log_rows(&mut app, left_out).await.is_empty() {}
+        })
+        .await;
+        // The one that never reads is cut once nothing more fits, and holds up nobody.
+        guard("the dead remote to be cut", async {
+            while show.server.osc_stats().unwrap().tcp_connections > 1 {
+                for _ in 0..20 {
+                    let Link::Tcp { stream, .. } = &dead.link else {
+                        panic!("a TCP remote");
+                    };
+                    let ask = encode_message(&OscMessage {
+                        addr: "/cue/3/notes".into(),
+                        args: vec![],
+                    });
+                    if stream.try_write(&slip_encode(&ask.unwrap())).is_err() {
+                        break;
+                    }
+                }
+                good.name_of(3).await;
+            }
+        })
+        .await;
+        assert_eq!(log_rows(&mut app, left_out).await.len(), 1);
+        show.finish();
+    }
+    // From the block after the GO on.
+    let peaks = &shows[0].0;
+    assert!(peaks[1..].iter().all(|&peak| peak > 0.2), "{peaks:?}");
+    assert_eq!(shows[0], shows[1], "no cue later, no sound broken");
+}
+
+#[tokio::test]
+async fn listening_needs_view_and_ends_with_the_show() {
+    let mut ws = with_passcodes(with_mark(lasting_workspace()));
+    ws.settings.osc_access.no_passcode = crate::common::rights(false, false, false);
+    let (show, mut app, mut remote) = with_a_remote(ws.clone()).await;
+    let refused = remote.ask("/listen", vec![]).await;
+    assert_eq!(refused["status"], "denied");
+    joins(&mut remote, "3333").await;
+    app.transport(go()).await;
+    show.advance(1000);
+    assert!(remote.told(&mut app).await.is_empty(), "it was refused");
+    remote.command("/listen", vec![]).await;
+    app.transport(go()).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["go 2", "playhead 3"]);
+
+    // Its passcode is taken away. Another remote reads how far the news has come.
+    let gone = Command::RemoveOscPasscode {
+        passcode: "3333".into(),
+    };
+    assert!(matches!(app.command(gone).await, Outcome::Ok(_)));
+    let mut other = Osc::tcp(&show, &ws).await;
+    guard("the table to be known", async {
+        while other.ask("/connect", vec![text("3333")]).await["data"] != "badpass" {}
+    })
+    .await;
+    joins(&mut other, "4444").await;
+    app.transport(go()).await;
+    show.advance(1000);
+    other.told(&mut app).await;
+    // Neither an event nor an error came before this answer.
+    remote.send("/version", vec![]).await;
+    assert_eq!(remote.recv().await.addr, "/reply/version");
+
+    // The show is closed while cues play.
+    other.command("/listen", vec![]).await;
+    let mut desk = App::connect(&show).await;
+    let close = ClientMessage::Close {
+        id: RequestId(1),
+        doc: Some(DocId(0)),
+        discard_changes: true,
+    };
+    assert!(matches!(desk.call(1, close).await, Outcome::Ok(_)));
+    let new = request(RequestId(2), Request::New {});
+    assert!(matches!(desk.call(2, new).await, Outcome::Ok(_)));
+    let id = RequestId(3);
+    assert!(matches!(
+        desk.call(3, ClientMessage::Panic { id }).await,
+        Outcome::Ok(_)
+    ));
+    guard("the closed show to be gone", async {
+        while other.ask("/cue/1/name", vec![]).await["status"] == "ok" {}
+    })
+    .await;
+    let told = std::mem::take(&mut other.events);
+    assert!(told.iter().all(|t| t.starts_with("cue/stop")), "{told:?}");
+    show.finish();
+}
+
+#[tokio::test]
+async fn a_listener_that_calls_back_does_not_run_away() {
+    const ROUNDS: usize = 150;
+    let mut ws = with_mark(lasting_workspace());
+    for n in [11, 12] {
+        ws.cue_lists[0].cues.push(cue(n, CueKind::Memo));
+    }
+    let (show, mut app, mut script) = with_a_remote(ws).await;
+    for what in [
+        "/listen/go/number",
+        "/listen/cue/start/number",
+        "/listen/panicAll",
+    ] {
+        script.command(what, vec![]).await;
+    }
+    app.transport(go()).await;
+    // Each start is answered by a start of the other cue, for ever.
+    let (mut starts, mut panicked, mut after) = (0, false, 0);
+    guard("the panic to end it", async {
+        loop {
+            for event in std::mem::take(&mut script.events) {
+                match event.as_str() {
+                    "panicAll" => panicked = true,
+                    "go/number|1" | "cue/start/number|12" if !panicked => {
+                        script.send("/cue/11/start", vec![]).await;
+                    }
+                    "cue/start/number|11" if !panicked => {
+                        script.send("/cue/12/start", vec![]).await;
+                    }
+                    _ => after += 1,
+                }
+                starts += 1;
+            }
+            if starts == ROUNDS {
+                // What it asked for is a message as any other, and the show plays on.
+                assert!(show.advance(BLOCK * 4).peak > 0.2);
+                app.transport(TransportAction::Panic { over: None }).await;
+            }
+            if panicked {
+                break;
+            }
+            script.recv().await;
+        }
+    })
+    .await;
+    // At most the start under way as the panic came is still told of; then it is quiet.
+    show.advance(2000);
+    let left = script.told(&mut app).await;
+    assert!(left.len() + after <= 1, "{left:?}");
+    assert!(runs(&show).await.is_empty());
     show.finish();
 }
 

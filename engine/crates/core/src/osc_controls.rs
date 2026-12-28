@@ -19,6 +19,8 @@ pub const MAX_OSC_CONTROL_ADDRESS_PARTS: usize = 8;
 pub const OSC_DICTIONARY_WORDS: &[&str] = &[
     "connect",
     "updates",
+    "listen",
+    "ignore",
     "udpReplyPort",
     "version",
     "workspaces",
@@ -52,7 +54,7 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 /// The dictionary's addresses of more than one part, by first part and part count
 /// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`,
 /// `/overrides/{name}`, `/go/{number}`, `/auditionGo/{number}`, the `/toggle` of a switch, the short
-/// forms of the lists of cues, and `/listen/...` and `/ignore/...`, refused).
+/// forms of the lists of cues, and `/listen/...` and `/ignore/...`).
 pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
     ("playhead", 2),
     ("playheadID", 2),
@@ -78,8 +80,10 @@ pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
     ("auditionMonitors", 2),
     ("listen", 2),
     ("listen", 3),
+    ("listen", 4),
     ("ignore", 2),
     ("ignore", 3),
+    ("ignore", 4),
 ];
 
 /// The words after `/cue/{number}/` and `/cue_id/{id}/` that have words or numbers after them in their

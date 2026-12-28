@@ -20,6 +20,7 @@ use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::events::Listening;
 use super::pattern::{CuePattern, PatternError, has_pattern_chars};
 use crate::control::ahead::CalledOff;
 
@@ -905,6 +906,11 @@ impl Form {
 pub enum Address {
     Connect,
     Updates,
+    /// `/listen...` (`on`) and `/ignore...`: the peer is told of these events from now on, or no more.
+    Listen {
+        on: bool,
+        to: Listening,
+    },
     UdpReplyPort,
     Version,
     Workspaces,
@@ -1064,12 +1070,10 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
         ["auditionGo", number] => Address::AuditionGo(Some((*number).to_owned())),
         ["alwaysAudition", "toggle"] => Address::ToggleAlwaysAudition,
         ["auditionMonitors", "toggle"] => Address::ToggleAuditionMonitors { own_word: false },
-        ["listen" | "ignore", "auditionGo"]
-        | [
-            "listen" | "ignore",
-            "auditionGo",
-            "number" | "name" | "uniqueID",
-        ] => Address::Unsupported(NO_EVENTS),
+        [word @ ("listen" | "ignore"), events @ ..] => {
+            let on = *word == "listen";
+            Listening::named(events).map_or_else(other, |to| Address::Listen { on, to })
+        }
         ["playhead" | "playbackPosition", target] => Address::Playhead(target_of(target)),
         ["playheadID" | "playbackPositionID", id] => {
             id_target_of(id).map_or(Address::Unsupported(NO_ID), Address::Playhead)
@@ -1185,9 +1189,6 @@ fn list_target_of(part: &str, by_id: bool) -> Option<PlayheadTarget> {
     step_of(part).or_else(named)
 }
 
-/// Why `/listen/auditionGo` and its like are refused.
-const NO_EVENTS: &str = "openLab does not broadcast show control events (/listen, /ignore), \
-     so no audition GO is reported; use /updates and ask isAuditioning";
 /// Why the audition windows are neither shown nor hidden.
 const NO_WINDOWS: &str = "there is no video output, so there are no audition windows";
 
@@ -1197,6 +1198,20 @@ const NO_WINDOWS: &str = "there is no video output, so there are no audition win
 pub const WORDS: &[(&str, Address)] = &[
     ("connect", Address::Connect),
     ("updates", Address::Updates),
+    (
+        "listen",
+        Address::Listen {
+            on: true,
+            to: Listening::ALL,
+        },
+    ),
+    (
+        "ignore",
+        Address::Listen {
+            on: false,
+            to: Listening::ALL,
+        },
+    ),
     ("udpReplyPort", Address::UdpReplyPort),
     ("version", Address::Version),
     ("workspaces", Address::Workspaces),
@@ -1405,7 +1420,7 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
 /// about the show is looked up before the peer is known to be allowed.
 /// `None` for `/connect`, `/version`, `/workspaces` and `/updates`, which every peer may send.
 ///
-/// - View: every read, `/thump`, `/udpReplyPort`, and writing a cue's `notes`.
+/// - View: every read, `/thump`, `/udpReplyPort`, `/listen`, `/ignore`, and writing a cue's `notes`.
 /// - Edit: writing any other cue property (name, number, pre-wait, post-wait, duration, armed,
 ///   flagged), `/toggle` included, and `/select`.
 /// - Control: transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/panicInTime`, `/pause`, `/resume`,
@@ -1422,6 +1437,7 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
             return None;
         }
         Address::UdpReplyPort
+        | Address::Listen { .. }
         | Address::Query(_)
         | Address::Thump
         | Address::BasePath
@@ -1778,6 +1794,7 @@ pub fn resolve(
     match address {
         Address::Connect
         | Address::Updates
+        | Address::Listen { .. }
         | Address::UdpReplyPort
         | Address::Version
         | Address::Workspaces => Resolved::error(),

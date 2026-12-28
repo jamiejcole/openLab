@@ -18,7 +18,8 @@ use openlab_core::protocol::{
 use tokio::sync::{Notify, mpsc};
 
 use super::collab::Broadcasts;
-use crate::control::{OutboundRx, Outgoing};
+use crate::control::{OutboundRx, OutboundTx, Outgoing, Sent, is_half_full};
+use crate::osc::events::ShowEvent;
 
 /// Broadcasts that can wait in one client's queue. Meters and progress are dropped for the
 /// client once it is half full.
@@ -245,7 +246,9 @@ fn encode(message: &ServerMessage) -> Option<Arc<str>> {
 /// `runtime`, `document`, `video_outputs`, `snapshot` and `closed`, and the `workspaces` list (which docs are
 /// open, in open order).
 pub struct Tap {
-    pub tx: mpsc::Sender<Outgoing>,
+    pub tx: OutboundTx,
+    /// Told what a listener misses here.
+    pub listeners: Arc<super::osc::Listeners>,
     /// How far the cues are: only the latest counts, so it takes no room in the queue and wakes nobody.
     pub progress: Arc<super::osc_mirror::LatestProgress>,
     /// Set when a message did not fit: the copies are behind and must be rebuilt.
@@ -282,8 +285,19 @@ impl Tap {
         if !wanted || self.lagged.load(Ordering::Acquire) {
             return;
         }
-        if self.tx.try_send(out.clone()).is_err() {
+        if self.tx.try_send(out.clone().into()).is_err() {
             self.mark_lagged();
+        }
+    }
+
+    /// An event for the peers that listen. One that is lost leaves the copies as they are, so it is
+    /// only counted, and it takes no room the messages that make the copies may need.
+    fn offer_event(&self, doc: DocId, event: ShowEvent) {
+        let lost = self.lagged.load(Ordering::Acquire)
+            || is_half_full(&self.tx)
+            || self.tx.try_send(Sent::Event { doc, event }).is_err();
+        if lost {
+            self.listeners.leave_out(1);
         }
     }
 }
@@ -295,7 +309,14 @@ pub async fn distribute(
     taps: TapSlot,
     guests: Broadcasts,
 ) {
-    while let Some(out) = outbound.recv().await {
+    while let Some(sent) = outbound.recv().await {
+        let out = match sent {
+            Sent::News(out) => out,
+            Sent::Event { doc, event } => {
+                taps.offer_event(doc, event);
+                continue;
+            }
+        };
         taps.offer(&out);
         let length = hub.deliver(&out);
         guests.offer(out, length);
@@ -312,7 +333,11 @@ pub async fn hold_news(
     file: std::path::PathBuf,
 ) {
     while let Some(out) = from.recv().await {
-        if let ServerMessage::Runtime { seq, .. } = &out.message {
+        if let Sent::News(Outgoing {
+            message: ServerMessage::Runtime { seq, .. },
+            ..
+        }) = &out
+        {
             let held = || {
                 // A file caught while it is written has no number yet: it holds, or all would pass.
                 match std::fs::read_to_string(&file) {
@@ -369,6 +394,15 @@ impl TapSet {
         }
         for tap in crate::lock(&self.own).values() {
             tap.offer(out);
+        }
+    }
+
+    fn offer_event(&self, doc: DocId, event: ShowEvent) {
+        if let Some(tap) = crate::lock(&self.app).as_ref() {
+            tap.offer_event(doc, event);
+        }
+        for tap in crate::lock(&self.own).values() {
+            tap.offer_event(doc, event);
         }
     }
 }
@@ -664,12 +698,13 @@ mod tap_tests {
 
     use super::*;
 
-    fn tap(capacity: usize) -> (Tap, mpsc::Receiver<Outgoing>) {
+    fn tap(capacity: usize) -> (Tap, OutboundRx) {
         let (tx, rx) = mpsc::channel(capacity);
         (
             Tap {
                 progress: Arc::default(),
                 tx,
+                listeners: Arc::default(),
                 lagged: Arc::new(AtomicBool::new(false)),
                 wake: Arc::new(Notify::new()),
             },
@@ -811,7 +846,7 @@ mod tap_tests {
         // An engine-wide message that is not the list changes no copy.
         tap.offer(&Outgoing::all(runtime(9)));
         let docs: Vec<Option<DocId>> =
-            std::iter::from_fn(|| rx.try_recv().ok().map(|o| o.doc)).collect();
+            std::iter::from_fn(|| rx.try_recv().ok().map(|o| o.doc())).collect();
         assert_eq!(
             docs,
             vec![Some(DocId(1)), Some(DocId(0)), Some(DocId(1)), None]

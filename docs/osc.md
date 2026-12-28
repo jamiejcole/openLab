@@ -68,7 +68,7 @@ passcode and the rights it gives:
 
 | Right | Lets a remote |
 |---|---|
-| View | read cue properties and the cue lists, receive updates, edit cue notes, set its reply port |
+| View | read cue properties and the cue lists, receive updates and [events](#events), edit cue notes, set its reply port |
 | Edit | change cue names, numbers, waits, durations, armed and flagged, flip a cue's switches, move the selection, and switch always audition |
 | Control | GO, stop, pause, panic, reset, move the playhead, change the current cue list, switch live fade preview, and start, stop or load single cues |
 
@@ -231,10 +231,6 @@ address play in the show, whether always audition is on or not.
 | `/auditionMonitors` | none to read, or 1 or true / 0 or false to set, or `"toggle"` | View to read, Edit or Control to set | shows or hides the audition windows of every stage. A read replies `true` when all of them are open. Hiding them stops no cue. With no video output, an `error` whose `warning` says so |
 | `/auditionMonitors/toggle` | none | Edit or Control | hides them when all are open, else shows them all. No reply |
 | `/toggleAuditionMonitors` | none | Edit | the same (QLab 5 gives this spelling to Edit alone) |
-| `/listen/auditionGo` | none | View | refused: openLab does not broadcast show control events. An `error` whose `warning` says so; use [updates](#updates) and ask `isAuditioning` |
-| `/listen/auditionGo/{form}` | none | View | the same, for `number`, `name` and `uniqueID` |
-| `/ignore/auditionGo` | none | View | the same |
-| `/ignore/auditionGo/{form}` | none | View | the same |
 
 ### Override Controls
 
@@ -529,6 +525,82 @@ Updates go only to a remote with View. Over UDP they stop after 60 seconds of si
 remote (see [Connecting](#passcodes-and-rights)); a remote that falls behind loses updates and
 should ask again when it sees `__root__`.
 
+## Events
+
+A remote that asks is told of what happens in the show as it happens: every GO, each cue that starts
+or stops, each move of the playhead, and what is done to the whole show. The addresses are QLab 5's, so a
+remote made for them needs no change. An event says what happened; an [update](#updates) only says
+what to ask for again.
+
+### Asking for events
+
+| Address | Arguments | Right | Does |
+|---|---|---|---|
+| `/listen` | none | View | tells this remote of every event of the workspace, each in every form |
+| `/listen/go` | none | View | of every GO that starts or resumes a cue |
+| `/listen/auditionGo` | none | View | of every audition GO |
+| `/listen/cue/start` | none | View | of every cue that starts by anything but a GO, or is resumed |
+| `/listen/cue/stop` | none | View | of every cue that ends or is stopped |
+| `/listen/playhead` | none | View | of every move of the current cue list's playhead |
+| `/listen/pauseAll` | none | View | of Pause All |
+| `/listen/resumeAll` | none | View | of Resume All |
+| `/listen/panicAll` | none | View | of Panic |
+| `/listen/stopAll` | none | View | of Stop All |
+| `/listen/hardStopAll` | none | View | of Hard Stop All |
+| `/listen/resetAll` | none | View | of Reset All |
+| `/listen/{event}/{detail}` | none | View | of `go`, `auditionGo` or `playhead`, only as the message with that detail: `number`, `name`, `uniqueID` or `type` |
+| `/listen/cue/start/{detail}` | none | View | the same for starts |
+| `/listen/cue/stop/{detail}` | none | View | the same for stops |
+| `/ignore` | none | View | ends all of it |
+| `/ignore/{event}` | none | View | ends that event: any that `/listen/` takes, `cue/start` and `cue/stop` too |
+| `/ignore/{event}/{detail}` | none | View | ends that one message of it |
+| `/ignore/cue/start/{detail}` | none | View | the same for starts |
+| `/ignore/cue/stop/{detail}` | none | View | the same for stops |
+
+They add up: `/listen` then `/ignore/playhead` is everything but the playhead. None has a reply; an
+argument, or a name that is none of these, is an `error`.
+
+### What is sent
+
+`{event}` is `go`, `auditionGo`, `cue/start`, `cue/stop` or `playhead`:
+
+| Message | Arguments |
+|---|---|
+| `/qlab/event/workspace/{event}` | the cue's number, name, unique id and type, four strings |
+| `/qlab/event/workspace/{event}/number` | its number, empty for none |
+| `/qlab/event/workspace/{event}/name` | its name as the cue list shows it |
+| `/qlab/event/workspace/{event}/uniqueID` | its unique id |
+| `/qlab/event/workspace/{event}/type` | its type |
+| `/qlab/event/workspace/pauseAll` | none; likewise `resumeAll`, `panicAll`, `stopAll`, `hardStopAll` and `resetAll` |
+
+- **A GO is no start.** The cue it starts gives `go`, then the playhead's move; what follows from it
+  (auto-continues, the cues in a group) gives `cue/start`. A GO that starts nothing gives no event.
+- A preview gives `cue/start` as it begins and `cue/stop` as it ends. A pause gives no event for the cue, its
+  resume gives `cue/start`.
+- A cue with no length gives its start, or its `go`, and its stop at once.
+- What is done to the whole show gives one event whoever did it, and then a `cue/stop` for each cue as it
+  ends: after a panic, once it has faded.
+- A playhead that comes to no cue gives empty strings. A move of another list's playhead gives nothing.
+- An edit of a cue gives no event: use [updates](#updates).
+
+### What to count on
+
+- **A remote that must be right reads the state too.** An event is sent once and never again; UDP can
+  lose it, and what is over the limits below is left out. Ask `/runningCues` and `/cue/playhead/number` now
+  and then.
+- **To repeat every GO on a second machine, listen to `go`, not to starts:** the second machine does its
+  own auto-continues and auto-follows, and would do them twice.
+- A remote is sent at most 200 messages of a workspace's events a second, 1000 at once after a quiet time. The last
+  100 are kept for a GO and for what is done to the whole show, so no burst of starts hides
+  those. All remotes together are sent 2000 starts, stops and playhead moves a second. What is
+  over is left out, and the show log says how many, at most once a minute. Each form is a message:
+  a remote that listens only to what it shows gets five times as many events.
+- Over UDP it ends after 60 seconds of silence from the remote (send something, `/listen` again for example),
+  over TCP with the connection. It also ends when the workspace is closed and when the passcode the remote
+  connected with is changed or removed. A workspace opened later is listened to only when asked again.
+- Without View nothing is sent; that is judged for each event.
+- However slow or many the remotes are, a GO is never held up for them.
+
 ## Things to know
 
 - **A repeat within 100 ms is ignored.** The same address with the same arguments from the same
@@ -560,6 +632,7 @@ should ask again when it sees `__root__`.
 - Wrong passcodes are counted per IP address and across all workspaces, and over TCP as over
   UDP; QLab 5 counts them per connection.
 - Updates are sent once (QLab 5 sends each twice). `/updates 1` after a lapse subscribes again.
+- [Events](#events) have a limit for each remote, so that a flood of them never holds up the show.
 - A reply too big for a datagram is an `error`; QLab 5 sends nothing.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group and Cue List are
   openLab's.

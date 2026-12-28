@@ -43,6 +43,7 @@ description: "Load when changing or reviewing the engine control thread, engine/
 - Client messages arrive as `Inbox::Conn { doc, .. }` (a WebSocket connection bound to a doc, or the app connection `None`); OSC's as `Inbox::Osc`, or `Inbox::OscHere` for the active list or the cue at its playhead, worked out in its turn (`here.rs`, skill `osc`).
   `Control::app_scope` takes the app-scope messages first, its `match` being the list: opening, closing, recovering and importing shows, templates, devices, displays, preferences, overrides, `set_stand_back`, `log_tail`, collaboration, `panic`, `hotkey`, and the test-only requests. Everything else goes to the sender's doc (`no_workspace` for an app connection or a closed doc). `Inbox::Client` (tests, offline driver) addresses the first doc.
 - Every broadcast is an `Outgoing { doc, message }`: a doc's reports tagged with it; the engine's own (`log`, `log_entry`, `status`, `workspaces`) with `None`.
+  - The outbound channel carries it as `Sent::News`, and beside it `Sent::Event` for the OSC remotes that listen, sent only while there are any (`tell_listeners`; skill `osc`, reference `events.md`).
 
 ### Threads
 | Thread | Owns | Notes |

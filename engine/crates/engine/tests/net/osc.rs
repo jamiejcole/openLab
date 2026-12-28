@@ -30,7 +30,7 @@ use openlab_core::protocol::{
 use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
-    Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
+    Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx, Sent,
     outbound_channel, runner,
 };
 use openlab_engine::net::{
@@ -435,15 +435,15 @@ impl Out {
                 host: None,
             }],
         };
-        tx.try_send(Outgoing::all(list)).unwrap();
+        tx.try_send(Outgoing::all(list).into()).unwrap();
         Self(tx)
     }
 
     async fn send(
         &self,
         m: ServerMessage,
-    ) -> Result<(), tokio::sync::mpsc::error::SendError<Outgoing>> {
-        self.0.send(Outgoing::doc(DOC, m)).await
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<Sent>> {
+        self.0.send(Outgoing::doc(DOC, m).into()).await
     }
 }
 
@@ -3969,7 +3969,7 @@ impl Fix {
                 },
             ],
         };
-        self.out.0.send(Outgoing::all(both)).await.unwrap();
+        self.out.0.send(Outgoing::all(both).into()).await.unwrap();
     }
 }
 
@@ -4118,7 +4118,7 @@ async fn a_lag_rebuild_drops_a_doc_whose_closed_was_lost() {
     *f.control.second.lock().unwrap() = None;
     f.out
         .0
-        .send(Outgoing::doc(DOC2, ServerMessage::Closed { doc: DOC2 }))
+        .send(Outgoing::doc(DOC2, ServerMessage::Closed { doc: DOC2 }).into())
         .await
         .unwrap();
     // Offered (and dropped, the tap being lagged) before the held answer goes.
@@ -5205,9 +5205,7 @@ async fn a_closed_doc_is_not_answered_from_and_a_list_never_drops_a_doc() {
     // An empty list on the tap: the doc stays.
     f.out
         .0
-        .send(Outgoing::all(ServerMessage::Workspaces {
-            workspaces: vec![],
-        }))
+        .send(Outgoing::all(ServerMessage::Workspaces { workspaces: vec![] }).into())
         .await
         .unwrap();
     f.udp_send(&msg("/cue/1/name", vec![])).await;

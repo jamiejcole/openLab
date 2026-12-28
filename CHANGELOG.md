@@ -29,6 +29,9 @@ format may change between releases, and openLab is not yet meant for production 
   flip a cue's switches with `toggle`; `/thump`, `/basePath` and `/doubleGoWindowRemaining` (`docs/osc.md`).
   **A custom address of a show that is now one of these is removed when the show opens**, and the Warnings page names
   the address and the action that lost it: give that action another one in Workspace Settings.
+- An OSC remote can ask to be told of what happens: `/listen` for every GO, cue start and stop, playhead move and
+  whole-show pause, resume, panic, stop and reset, or only some of them, with QLab 5's addresses; `/ignore` ends it
+  (`docs/osc.md`). A custom address called `/listen` or `/ignore`, or one of those after them, is removed as above.
 - On Windows the computer and display stay awake in Show Mode and while cues play, and the engine starts the app
   again if it ends unexpectedly during a show.
 

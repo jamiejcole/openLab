@@ -15,6 +15,8 @@ use openlab_core::{
 
 use super::patches::LiveRamp;
 use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
+use crate::osc::events::ShowEvent;
+
 use super::{DocCx, MAX_CARRIES, ProbeAnswer, output_chains};
 
 /// A runtime notice from the binary.
@@ -412,6 +414,12 @@ impl DocCx<'_> {
             let loaded = self.doc.model.engine().loaded_count();
             self.eng.loaded.insert(self.doc.id, loaded);
         }
+        // Before the changes it made, so a listener can tell this start from the others.
+        for action in actions {
+            if let Action::Went { cue, audition, .. } = *action {
+                self.tell_listeners(ShowEvent::Went { cue, audition });
+            }
+        }
         if !changes.is_empty() {
             self.observe_changes(&changes);
             self.runtime(changes);
@@ -437,6 +445,18 @@ impl DocCx<'_> {
             Duration::from_secs_f64(samples / f64::from(self.eng.rate.get()))
         });
         osc.publish_go_window(self.doc.id, left);
+    }
+
+    /// Tells the OSC remotes that listen, if any do. Never waits: what does not fit is counted as left
+    /// out.
+    pub(super) fn tell_listeners(&self, event: ShowEvent) {
+        let Some(osc) = &self.eng.config.osc else {
+            return;
+        };
+        let listeners = osc.listeners();
+        if listeners.any() && !self.eng.out.event(self.doc.id, event) {
+            listeners.leave_out(1);
+        }
     }
 
     /// Makes `list` the active one, its playhead left where it is. It has its turn in the cue engine as a

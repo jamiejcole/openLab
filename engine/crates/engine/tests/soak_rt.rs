@@ -472,7 +472,9 @@ impl Driver for Realtime {
     }
 
     fn take_outbound(&mut self) -> Vec<ServerMessage> {
-        std::iter::from_fn(|| self.outbound.try_recv().ok().map(|o| o.message)).collect()
+        std::iter::from_fn(|| self.outbound.try_recv().ok())
+            .filter_map(|sent| Some(sent.news()?.message))
+            .collect()
     }
 
     /// Waits for the device to render the next block.

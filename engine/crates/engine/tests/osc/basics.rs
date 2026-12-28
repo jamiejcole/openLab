@@ -22,14 +22,14 @@ use openlab_core::{
     OscRight, OscRights, WorkspaceId,
 };
 use openlab_engine::osc::{
-    Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, Form, GLOBAL_MAX_FAILURES,
-    GLOBAL_WINDOW, HIDDEN_PASSCODE, HeavyQueries, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH,
-    MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES, MAX_KEYS_BYTES, MAX_KNOWN_IPS,
-    MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_PEERS,
-    MAX_QUERIES_WAITING, MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT,
+    Address, CUE_VERBS, CueField, CuePattern, DecodeError, DocShow, EVENT_BURST, EVENT_RESERVE,
+    EVENTS_PER_SEC, Form, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW, HIDDEN_PASSCODE, HeavyQueries,
+    LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH, MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
+    MAX_KEYS_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET,
+    MAX_PACKET_BYTES, MAX_PEERS, MAX_QUERIES_WAITING, MAX_QUERIES_WAITING_PER_HOST, MAX_QUERY_WAIT,
     MAX_RECEIVED_LISTED_PER_CALL, MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL,
-    MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow, Outcome, Peer, Reply,
-    SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE, Verb, WORDS,
+    MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow, Outcome, Pace, Peer,
+    Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE, Verb, WORDS,
     decode_packet, encode_message, parse_address, reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
@@ -4977,17 +4977,45 @@ fn every_address_osc_answers_is_in_the_user_reference() {
             &["/auditionMonitors/toggle"],
             "/auditionMonitors/toggle",
         ),
-        (("listen", 2), &["/listen/auditionGo"], "/listen/auditionGo"),
+        (
+            ("listen", 2),
+            &[
+                "/listen/go",
+                "/listen/auditionGo",
+                "/listen/playhead",
+                "/listen/pauseAll",
+                "/listen/resumeAll",
+                "/listen/panicAll",
+                "/listen/stopAll",
+                "/listen/hardStopAll",
+                "/listen/resetAll",
+            ],
+            "/listen/auditionGo",
+        ),
         (
             ("listen", 3),
-            &["/listen/auditionGo/{form}"],
-            "/listen/auditionGo/number",
+            &[
+                "/listen/cue/start",
+                "/listen/cue/stop",
+                "/listen/{event}/{detail}",
+            ],
+            "/listen/cue/start",
         ),
-        (("ignore", 2), &["/ignore/auditionGo"], "/ignore/auditionGo"),
+        (
+            ("listen", 4),
+            &["/listen/cue/start/{detail}", "/listen/cue/stop/{detail}"],
+            "/listen/cue/stop/type",
+        ),
+        (("ignore", 2), &["/ignore/{event}"], "/ignore/auditionGo"),
         (
             ("ignore", 3),
-            &["/ignore/auditionGo/{form}"],
+            &["/ignore/{event}/{detail}"],
             "/ignore/auditionGo/uniqueID",
+        ),
+        (
+            ("ignore", 4),
+            &["/ignore/cue/start/{detail}", "/ignore/cue/stop/{detail}"],
+            "/ignore/cue/start/name",
         ),
         (
             ("cue_id", 3),
@@ -5280,12 +5308,6 @@ fn an_audition_address_openlab_cannot_carry_out_says_why() {
         ("/auditionMonitors", vec![OscType::Int(1)]),
         ("/auditionMonitors/toggle", vec![]),
         ("/toggleAuditionMonitors", vec![]),
-        ("/listen/auditionGo", vec![]),
-        ("/listen/auditionGo/number", vec![]),
-        ("/listen/auditionGo/name", vec![]),
-        ("/listen/auditionGo/uniqueID", vec![]),
-        ("/ignore/auditionGo", vec![]),
-        ("/ignore/auditionGo/name", vec![]),
     ] {
         let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
         assert!(out.inputs.is_empty(), "{addr}: {out:?}");
@@ -5304,6 +5326,84 @@ fn an_audition_address_openlab_cannot_carry_out_says_why() {
         &msg("/auditionMonitors", vec![]),
     );
     assert_eq!(reply_json(&out.replies[0])["data"], false);
+}
+
+/// Asking to be told of events is answered only when it fails, and does nothing to the show.
+#[test]
+fn listen_and_ignore_take_the_addresses_of_events_and_nothing_else() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    let listening = |osc: &Osc| osc.listeners(T0).count();
+    for (addr, listens) in [
+        ("/listen", 1),
+        ("/ignore/go", 1),
+        ("/ignore", 0),
+        ("/listen/cue/start/number", 1),
+        ("/ignore/cue/start/name", 1),
+        ("/ignore/cue/start", 0),
+        ("/listen/panicAll", 1),
+        ("/ignore/panicAll", 0),
+        // What nobody listened to.
+        ("/ignore/playhead", 0),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
+        assert!(out.inputs.is_empty() && out.replies.is_empty(), "{addr}");
+        assert_eq!(listening(&osc), listens, "{addr}");
+    }
+    for (addr, args) in [
+        ("/listen", vec![OscType::Int(1)]),
+        ("/listen/stop", vec![]),
+        ("/listen/go/colour", vec![]),
+        ("/listen/panicAll/number", vec![]),
+        ("/ignore/cue", vec![]),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+        assert_eq!(reply_json(&out.replies[0])["status"], "error", "{addr}");
+        assert_eq!(listening(&osc), 0, "{addr}");
+    }
+}
+
+/// A remote that is switched off is forgotten after a minute over UDP, and with its connection over TCP.
+#[test]
+fn a_listener_that_is_gone_is_forgotten() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    for peer in [udp(), tcp_peer(7)] {
+        send(&mut osc, &show, peer, T0, &msg("/listen", vec![]));
+    }
+    let left = |osc: &Osc, at| osc.listeners(at).collect::<Vec<Peer>>();
+    let last = UDP_IDLE - Duration::from_millis(1);
+    assert_eq!(left(&osc, T0 + last).len(), 2);
+    // Anything it sends keeps it.
+    send(&mut osc, &show, udp(), T0 + last, &msg("/version", vec![]));
+    assert_eq!(left(&osc, T0 + UDP_IDLE).len(), 2);
+    assert_eq!(left(&osc, T0 + last + UDP_IDLE), [tcp_peer(7)]);
+    osc.disconnect(tcp_peer(7));
+    assert!(left(&osc, T0 + last + UDP_IDLE).is_empty());
+}
+
+/// A burst of starts is cut before it takes what a GO needs, and each second gives some back.
+#[test]
+fn a_listener_is_sent_so_many_messages_and_the_last_are_for_a_go() {
+    let mut pace = Pace::full(T0, EVENT_BURST);
+    let starts = (0..EVENT_BURST).take_while(|_| pace.take(5, false)).count();
+    assert_eq!(starts as u64 * 5, EVENT_BURST - EVENT_RESERVE);
+    let gos = (0..EVENT_BURST).take_while(|_| pace.take(5, true)).count();
+    assert_eq!(gos as u64 * 5, EVENT_RESERVE);
+    // Asked again and again, the parts of a message add up.
+    let mut now = T0;
+    for _ in 0..1000 {
+        now += Duration::from_millis(1);
+        pace.refill(now, EVENT_BURST, EVENTS_PER_SEC);
+    }
+    assert!(!pace.take(EVENTS_PER_SEC + 1, true));
+    assert!(pace.take(EVENTS_PER_SEC, true));
+    pace.refill(now + Duration::from_secs(3600), EVENT_BURST, EVENTS_PER_SEC);
+    assert!(
+        !pace.take(EVENT_BURST + 1, true),
+        "never more than the burst"
+    );
 }
 
 /// The rights of QLab 5's table: Control auditions, Edit turns always audition on and off and flips

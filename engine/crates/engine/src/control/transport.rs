@@ -14,6 +14,7 @@ use super::fire::Fired;
 use super::hush::stops_all;
 use super::voices::Effects;
 use super::{Control, DocCx, Engine, voices};
+use crate::osc::events::{ShowEvent, WholeShow};
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
@@ -107,6 +108,10 @@ impl DocCx<'_> {
         };
         let scope = orphan_scope(&action);
         self.observe_transport(&action);
+        // Every way to the whole show passes here once, before anything of it is done.
+        if let Some(whole) = WholeShow::of(&action).filter(|_| press == Press::Operator) {
+            self.tell_listeners(ShowEvent::Whole(whole));
+        }
         // Timecode stops cues, never the whole show.
         let whole = press == Press::Operator && stops_all(&action);
         let arrived = whole && self.stopped_all();

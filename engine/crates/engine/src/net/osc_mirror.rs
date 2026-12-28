@@ -27,6 +27,7 @@ use openlab_core::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::osc::events::{CueEvent, Facts, Happened};
 use crate::osc::writes::{self, is_running};
 use crate::osc::{CueField, Form, OscShow, OverrideSwitch, Setting, Target, upper};
 
@@ -212,6 +213,11 @@ pub struct Mirror {
     /// The cue each playlist group plays next.
     playlist_next: HashMap<CueId, CueId>,
     live: Option<Followed>,
+    /// Cues being previewed.
+    previewing: HashSet<CueId>,
+    /// What cues that were removed while active are called, until their stop has been
+    /// told.
+    removed: HashMap<CueId, Facts>,
 }
 
 /// Where a cue sits: its list, the groups around it (outermost first) and its place among its
@@ -234,6 +240,8 @@ impl Mirror {
                 .map(|entry| (entry.group, entry.cue))
                 .collect(),
             live: None,
+            previewing: snapshot.previewing.iter().copied().collect(),
+            removed: HashMap::new(),
             active: snapshot.active_list,
             playheads: snapshot.playheads.iter().map(|p| (p.list, p.cue)).collect(),
             states: snapshot
@@ -298,6 +306,7 @@ impl Mirror {
             return;
         }
         self.windows.clone_from(&old.windows);
+        self.removed.clone_from(&old.removed);
         self.video = old.video;
     }
 
@@ -426,6 +435,7 @@ impl Mirror {
                 .map(|id| locate(&self.workspace, *id))
                 .collect()
         };
+        self.keep_facts(deletes);
         if self.workspace.apply_changes(upserts, deletes).is_err() {
             return Applied::Resync;
         }
@@ -466,6 +476,10 @@ impl Mirror {
             return Applied::Resync;
         }
         self.runtime_seq = seq;
+        // Those that stopped before this: the stops told last have been read by now.
+        let (states, previewing) = (&self.states, &self.previewing);
+        self.removed
+            .retain(|cue, _| is_active(states.get(cue).copied()) || previewing.contains(cue));
         let mut updates = Updates::default();
         let mut playheads = Vec::new();
         let mut states: Vec<CueId> = Vec::new();
@@ -501,6 +515,13 @@ impl Mirror {
                         self.auditioning.remove(cue);
                     }
                     push_told(&mut states, *cue);
+                }
+                RuntimeChange::Preview { cue, active, .. } => {
+                    if *active {
+                        self.previewing.insert(*cue);
+                    } else {
+                        self.previewing.remove(cue);
+                    }
                 }
                 RuntimeChange::PlaylistNext { group, cue } => {
                     let before = match cue {
@@ -552,6 +573,102 @@ impl Mirror {
             }
         }
         Applied::Updates(updates.finish_with(playheads))
+    }
+
+    /// What the `runtime` broadcast `seq` with `changes`, not applied yet, is to those who listen, in
+    /// order. `gone`: the cues that GOs just told of started, whose start is no event of its own. None
+    /// of one the copy has already, or that comes after one it missed.
+    pub fn events(
+        &self,
+        seq: u64,
+        changes: &[RuntimeChange],
+        mut gone: Vec<CueId>,
+    ) -> Vec<Happened> {
+        let mut events = Vec::new();
+        if seq != self.runtime_seq + 1 {
+            return events;
+        }
+        let mut states: HashMap<CueId, WireCueState> = HashMap::new();
+        let mut previews: HashMap<CueId, bool> = HashMap::new();
+        let mut playheads: HashMap<CueListId, Option<CueId>> = HashMap::new();
+        let mut current = MirrorShow(self).active_list();
+        for change in changes {
+            match change {
+                RuntimeChange::CueState { cue, state, .. } => {
+                    let was = states.insert(*cue, *state).or(self.running_state(*cue));
+                    let state = Some(*state);
+                    let resumed =
+                        was == Some(WireCueState::Paused) && state != Some(WireCueState::Stopping);
+                    if is_running(state) && (!is_active(was) || resumed) {
+                        match gone.iter().position(|went| went == cue) {
+                            Some(at) => drop(gone.swap_remove(at)),
+                            None => events.push(Happened::Cue(CueEvent::Start, Some(*cue))),
+                        }
+                    } else if is_active(was) && !is_active(state) {
+                        events.push(Happened::Cue(CueEvent::Stop, Some(*cue)));
+                    }
+                }
+                RuntimeChange::Preview { cue, active, .. } => {
+                    let was = previews.insert(*cue, *active);
+                    if was.unwrap_or_else(|| self.previewing.contains(cue)) != *active {
+                        let event = match active {
+                            true => CueEvent::Start,
+                            false => CueEvent::Stop,
+                        };
+                        events.push(Happened::Cue(event, Some(*cue)));
+                    }
+                }
+                RuntimeChange::Playhead {
+                    list, cue, active, ..
+                } => {
+                    if *active {
+                        current = Some(*list);
+                    }
+                    let was = (playheads.insert(*list, *cue))
+                        .or_else(|| self.playheads.get(list).copied());
+                    if was != Some(*cue) && current == Some(*list) {
+                        events.push(Happened::Cue(CueEvent::Playhead, *cue));
+                    }
+                }
+                _ => {}
+            }
+        }
+        events
+    }
+
+    /// What an event says of `cue`; a cue removed since is as it was then, `None` says nothing.
+    pub fn facts(&self, cue: Option<CueId>) -> Facts {
+        let Some(id) = cue else {
+            return Facts::default();
+        };
+        let removed = || self.removed.get(&id).cloned();
+        (self.workspace.find_cue(id).map(facts_of))
+            .or_else(removed)
+            .unwrap_or_else(|| Facts {
+                id: upper(id),
+                ..Facts::default()
+            })
+    }
+
+    /// Notes what the active cues that `deletes` takes away are called: their stop is told after it.
+    fn keep_facts(&mut self, deletes: &[Delete]) {
+        if self.states.is_empty() && self.previewing.is_empty() {
+            return;
+        }
+        for delete in deletes {
+            let cues = match delete {
+                Delete::Cue { id } => self.workspace.find_cue(*id).map(std::slice::from_ref),
+                Delete::CueList { id } => (self.workspace.cue_lists.iter())
+                    .find(|l| l.id == *id)
+                    .map(|l| &l.cues[..]),
+                _ => None,
+            };
+            for cue in openlab_core::descendants(cues.unwrap_or_default()) {
+                if is_active(self.running_state(cue.id)) || self.previewing.contains(&cue.id) {
+                    self.removed.insert(cue.id, facts_of(cue));
+                }
+            }
+        }
     }
 
     /// A save-as or another file: the workspace may be a different one, which only a snapshot
@@ -632,6 +749,15 @@ fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
     LOOKED_THROUGH.set(LOOKED_THROUGH.get() + items.len());
     if !items.contains(&item) {
         items.push(item);
+    }
+}
+
+fn facts_of(cue: &Cue) -> Facts {
+    Facts {
+        number: cue.number.clone().unwrap_or_default(),
+        name: cue.display_name().to_string(),
+        id: upper(cue.id),
+        kind: kind_name(&cue.kind).to_owned(),
     }
 }
 
