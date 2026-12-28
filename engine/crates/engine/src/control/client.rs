@@ -82,9 +82,18 @@ impl Control {
                 doc,
                 id,
                 here,
-                input: _,
+                source,
+                answer,
+                reply: to,
+                ..
+            } if here.word().is_some() => self.osc_word(doc, id, &here, &source, &answer, &to),
+            Inbox::OscHere {
+                doc,
+                id,
+                here,
                 source,
                 reply: to,
+                ..
             } => match self.cx_of(doc) {
                 Some(mut cx) => {
                     cx.eng.by_console = true;
@@ -239,7 +248,7 @@ impl Control {
 
     /// A client message: app-scope ones first, whoever sends them; the rest act on the doc the
     /// sender is bound to.
-    fn client(&mut self, from: Addr, message: ClientMessage, to: &ReplyTx) -> Flow {
+    pub(super) fn client(&mut self, from: Addr, message: ClientMessage, to: &ReplyTx) -> Flow {
         if matches!(message, ClientMessage::Goodbye { shutdown: true }) {
             self.eng.quitting = true;
         }
@@ -916,7 +925,7 @@ impl Control {
 /// Who a client message comes from: a sender bound to a doc (`None`: it is closed, or none is
 /// open for `Inbox::Client`), or an app connection.
 #[derive(Clone, Copy, Debug)]
-enum Addr {
+pub(super) enum Addr {
     Doc(Option<DocId>),
     App,
 }

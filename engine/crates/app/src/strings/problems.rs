@@ -467,6 +467,13 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "undo_left_out" => {
             "Part of that undo or redo was left out, as somebody else has changed or used the same things since."
         }
+        // The engine's sentence under each names the sender.
+        "osc_edit_in_show_mode" => {
+            "A remote asked to change cues over OSC. Show Mode kept them as they are."
+        }
+        "osc_left_show_mode" => {
+            "A remote turned Show Mode off over OSC, so the cues can be changed again."
+        }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,
     })
@@ -498,7 +505,7 @@ pub fn is_of_output_effects(warning: &WireWarning) -> bool {
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason, when a cue was due): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 18] = [
+const DETAIL_NOTICES: [&str; 20] = [
     "effect_fault",
     "effects_over_budget",
     "effects_failed",
@@ -517,6 +524,8 @@ const DETAIL_NOTICES: [&str; 18] = [
     "audition_output_missing",
     "wall_clock_missed",
     "network_input_off",
+    "osc_edit_in_show_mode",
+    "osc_left_show_mode",
 ];
 
 /// Straight double quotes made curly, in pairs.

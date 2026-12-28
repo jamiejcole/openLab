@@ -40,7 +40,8 @@ use super::refusals::Refusals;
 use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
 use crate::control::hush::stops_all;
 use crate::control::{
-    Inbox, OscJudged, OscLogTicket, OutboundRx, Outgoing, ReplyRx, ReplyTx, Sent, reply_channel,
+    Inbox, OscAnswer, OscJudged, OscLogTicket, OutboundRx, Outgoing, ReplyRx, ReplyTx, Sent,
+    reply_channel,
 };
 use crate::diag::health::Throttle;
 use crate::osc::events::{CueEvent, Facts, Happened, Listening, ShowEvent, is_urgent, messages};
@@ -581,6 +582,8 @@ pub fn start(
         own_stops: BTreeMap::new(),
         called_off: Throttle::default(),
         inflight: HashMap::new(),
+        words: HashSet::new(),
+        done: VecDeque::new(),
         overrides_waiting: Vec::new(),
         own: OwnCopy::default(),
         fail_udp_sends: config.fail_udp_sends,
@@ -1413,10 +1416,17 @@ fn has_room_kept(input: &OscInput) -> bool {
     stops_cues(input) || matches!(input, OscInput::Transport(action) if may_only_stop(action))
 }
 
+/// Most edits and saves of a show ([`crate::osc::ShowWord`]) sent on and not answered yet: a GO behind
+/// them waits for each. As many as queries may wait.
+const MAX_WORDS_WAITING: usize = crate::osc::MAX_QUERIES_WAITING;
+/// What the sender of one more is told.
+const TOO_MANY_WORDS: &str = "too many edits and saves are waiting: send it again";
+
 /// Most inputs waiting here whose stops of cues are heard already: the control loop looks each cue up.
 const MAX_HUSHED_HERE: usize = 64;
 
-/// Whether `event` may give a cue another number, its peer other rights, or switch input off.
+/// Whether `event` may take a cue away or give it another number, its peer other rights, or switch input
+/// off.
 fn unsettles(event: &Event) -> bool {
     let frames = match event {
         Event::Datagram { bytes, .. } => std::slice::from_ref(bytes),
@@ -1424,8 +1434,8 @@ fn unsettles(event: &Event) -> bool {
         _ => return false,
     };
     let named = |w: &[u8]| {
-        [b"numb", b"conn", b"forg", b"over"]
-            .iter()
+        ([b"numb", b"conn", b"forg", b"over"].iter())
+            .chain([b"/new", b"/mov", b"/del", b"/und", b"/red"].iter())
             .any(|n| w.eq_ignore_ascii_case(*n))
     };
     frames.iter().any(|frame| frame.windows(4).any(named))
@@ -1573,7 +1583,11 @@ struct Actor {
     /// How many [`HushedHere`] there are, at most [`MAX_HUSHED_HERE`].
     hushed_here: Arc<AtomicUsize>,
     /// Who waits for the answer, for what may be called off: to be told if it was.
-    inflight: HashMap<RequestId, Option<(Peer, DocId, Asking)>>,
+    inflight: HashMap<RequestId, Option<Asker>>,
+    /// Those of them that are edits and saves ([`crate::osc::ShowWord`]).
+    words: HashSet<RequestId>,
+    /// Those done and not answered yet, in order.
+    done: VecDeque<Done>,
     /// Override sets forwarded and not yet answered, in order: the published state does not
     /// have them yet, and a read or toggle must.
     overrides_waiting: Vec<(RequestId, OverrideSwitch, bool)>,
@@ -1586,6 +1600,25 @@ struct Actor {
     reported: Problems,
     /// `Inbox::OscReceived` batches the control thread has not taken yet.
     log_waiting: Arc<AtomicUsize>,
+}
+
+/// Who waits for the answer to an input.
+struct Asker {
+    peer: Peer,
+    doc: DocId,
+    asked: Asking,
+    /// For an edit, a save or a switch of the show: it is told why one was refused too.
+    word: Option<OscAnswer>,
+}
+
+/// An edit or save that is done and has an answer.
+struct Done {
+    peer: Peer,
+    doc: DocId,
+    asked: Asking,
+    data: serde_json::Value,
+    /// The model revision it made.
+    revision: u64,
 }
 
 impl Actor {
@@ -1629,6 +1662,7 @@ impl Actor {
             if !self.release() {
                 return;
             }
+            self.tell_done();
             // Only refusals, so they take no time from the input.
             while self.osc.query_overdue(self.now()) {
                 self.answer_query();
@@ -1814,16 +1848,35 @@ impl Actor {
             }
             ServerMessage::Result { id, outcome } => {
                 let denied = matches!(&outcome, Outcome::Error(why) if why.message == NOT_ALLOWED);
-                if let Some(Some((peer, doc, asked))) = self.inflight.remove(&id)
-                    && let Outcome::Error(why) = &outcome
+                self.words.remove(&id);
+                let waited = self.inflight.remove(&id).flatten();
+                if let Some(Asker {
+                    peer,
+                    doc,
+                    asked,
+                    word,
+                }) = waited
                 {
-                    let known = [CALLED_OFF, INPUT_OFF].into_iter().find(|known| {
-                        why.code == ErrorCode::CommandRefused && why.message == *known
-                    });
-                    if denied {
-                        self.tell_denied(peer, doc, &asked);
-                    } else {
-                        self.tell_refused(peer, doc, &asked, known);
+                    match &outcome {
+                        Outcome::Ok(ok) => {
+                            if let Some(data) = word.as_ref().and_then(|answer| answer.get()) {
+                                self.done.push_back(Done {
+                                    peer,
+                                    doc,
+                                    asked,
+                                    data: data.clone(),
+                                    revision: ok.revision.unwrap_or(0),
+                                });
+                            }
+                        }
+                        Outcome::Error(_) if denied => self.tell_denied(peer, doc, &asked),
+                        Outcome::Error(why) => {
+                            let known = [CALLED_OFF, INPUT_OFF].into_iter().find(|known| {
+                                why.code == ErrorCode::CommandRefused && why.message == *known
+                            });
+                            let known = known.or(word.is_some().then_some(why.message.as_str()));
+                            self.tell_refused(peer, doc, &asked, known);
+                        }
                     }
                 }
                 self.overrides_waiting.retain(|w| w.0 != id);
@@ -2675,6 +2728,28 @@ impl Actor {
         self.send_replies(peer, &replies);
     }
 
+    /// Answers what is done, once the copy has it: a remote told of a new cue names it at once.
+    fn tell_done(&mut self) {
+        while let Some(done) = self.done.front() {
+            let copy = self.docs.iter().find(|d| d.doc == done.doc);
+            let behind = |d: &DocCopy| {
+                (d.mirror.as_ref()).is_none_or(|copy| copy.revision() < done.revision)
+            };
+            if copy.is_some_and(behind) {
+                return;
+            }
+            let Some(done) = self.done.pop_front() else {
+                return;
+            };
+            let now = self.now();
+            let shows = shows(&self.docs);
+            if let Some(show) = doc_shows(&shows).into_iter().find(|d| d.doc == done.doc) {
+                let replies = (self.osc).done(done.peer, now, show, &done.asked, &done.data);
+                self.send_replies(done.peer, &replies);
+            }
+        }
+    }
+
     /// As [`Self::tell_refused`], for a peer that may not send it any more.
     fn tell_denied(&mut self, peer: Peer, doc: DocId, asked: &Asking) {
         let now = self.now();
@@ -2977,6 +3052,20 @@ impl Actor {
             self.listener.inputs_dropped += 1;
             return;
         }
+        let word = match &input {
+            OscInput::Here(here) => here.word(),
+            _ => None,
+        };
+        // A switch to Show Mode is not what a flood of edits may keep out.
+        let counted = word.is_some_and(|word| !word.switches_mode());
+        let answer = word.map(|_| OscAnswer::default());
+        if counted && self.words.len() + self.done.len() >= MAX_WORDS_WAITING {
+            self.listener.inputs_dropped += 1;
+            if self.answered {
+                self.tell_refused(peer, doc, &asked, Some(TOO_MANY_WORDS));
+            }
+            return;
+        }
         let id = self.next_id();
         let may_fail = match &input {
             OscInput::Transport(action) => called_off(action, false) == Some(CalledOff::Refused),
@@ -2986,8 +3075,16 @@ impl Actor {
         };
         let stops = matches!(&input, OscInput::Transport(action) if stops_all(action));
         let judged = stops.then(|| self.judged(peer, doc)).flatten();
-        let asked = ((may_fail || stops) && self.answered).then_some((peer, doc, asked));
-        self.inflight.insert(id, asked);
+        let waiting = ((may_fail || stops) && self.answered).then(|| Asker {
+            peer,
+            doc,
+            asked,
+            word: answer.clone(),
+        });
+        self.inflight.insert(id, waiting);
+        if counted {
+            self.words.insert(id);
+        }
         let ip = match peer {
             Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
         };
@@ -3012,10 +3109,12 @@ impl Actor {
                 id,
                 here,
                 source: format!("osc {ip}"),
+                answer: answer.unwrap_or_default(),
                 reply: self.reply_tx.clone(),
             });
             if sent.is_err() {
                 self.inflight.remove(&id);
+                self.words.remove(&id);
             }
             return;
         }

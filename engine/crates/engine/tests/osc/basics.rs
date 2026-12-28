@@ -5018,6 +5018,21 @@ fn every_address_osc_answers_is_in_the_user_reference() {
             "/ignore/cue/start/name",
         ),
         (
+            ("move", 2),
+            &["/move/{id}"],
+            "/move/00000000-0000-0000-0000-000000000001",
+        ),
+        (
+            ("delete", 2),
+            &["/delete/{number}", "/delete/selected", "/delete/active"],
+            "/delete/5",
+        ),
+        (
+            ("delete_id", 2),
+            &["/delete_id/{id}"],
+            "/delete_id/00000000-0000-0000-0000-000000000001",
+        ),
+        (
             ("cue_id", 3),
             &["/cue_id/{id}/..."],
             "/cue_id/00000000-0000-0000-0000-000000000001/name",

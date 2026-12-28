@@ -50,6 +50,7 @@ mod netout;
 mod network;
 mod observe;
 pub mod offline;
+mod osc_words;
 mod output_chains;
 mod outputs;
 mod overdue;
@@ -108,7 +109,7 @@ pub use docs::{
     DocAnswer, DocHook, DocSource, EpochClock, FinalWrites, Loaded, ManualClock, SaveHook,
 };
 pub use inbox::{
-    Inbox, OUTBOUND_CAPACITY, OscJudged, OscLogTicket, OutboundRx, OutboundTx, Outgoing,
+    Inbox, OUTBOUND_CAPACITY, OscAnswer, OscJudged, OscLogTicket, OutboundRx, OutboundTx, Outgoing,
     ProbeAnswer, ReplyRx, ReplyTx, Sent, outbound_channel, reply_channel,
 };
 pub use inspect::DocView;
@@ -671,6 +672,8 @@ struct Engine {
     quitting: bool,
     /// What is being carried out came by OSC.
     by_console: bool,
+    /// The time edits and saves over OSC took of late.
+    osc_work: osc_words::Work,
     /// The people at other computers, joined to the shows shared here.
     guests: guests::Guests,
 }
@@ -829,6 +832,8 @@ struct Doc {
     /// The number the last capture wait got: each new one gets the next, so the OSC task tells
     /// a new wait from one it already filled.
     osc_capture_serial: u64,
+    /// Who was told of for what they asked of the show over OSC.
+    osc_told: osc_words::Told,
     /// The MIDI capture wait under way (`set_midi_capture`), by its number; never saved.
     midi_capture: Option<u64>,
     midi_capture_serial: u64,
@@ -1120,6 +1125,7 @@ impl Control {
             awake: false,
             quitting: false,
             by_console: false,
+            osc_work: osc_words::Work::default(),
             guests,
         };
         if let Some(e) = writer_error {
@@ -1666,6 +1672,7 @@ impl Doc {
             wall_clock_unknown: None,
             osc_capture: None,
             osc_capture_serial: 0,
+            osc_told: osc_words::Told::default(),
             midi_capture: None,
             midi_capture_serial: 0,
             active_list: main_list,

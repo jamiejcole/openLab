@@ -191,7 +191,8 @@ enum ProblemText {
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
         "effects_failed", "effect_fault", "template_unavailable", "audition_failed", "always_audition",
-        "audition_output_missing", "wall_clock_missed", "network_input_off",
+        "audition_output_missing", "wall_clock_missed", "network_input_off", "osc_edit_in_show_mode",
+        "osc_left_show_mode",
     ]
 
     /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that

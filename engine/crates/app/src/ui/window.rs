@@ -457,6 +457,11 @@ impl Window {
         }
     }
 
+    /// Whether Show Mode was on as the window was drawn last.
+    pub(super) fn show_mode_seen(&self) -> bool {
+        self.show_mode_seen
+    }
+
     /// Brings the window's own state in line with the workspace's. `held`: the selected cues are
     /// being worked on, so the selection stays where it is. True when it selected cues the operator just made: the
     /// playhead goes with them.

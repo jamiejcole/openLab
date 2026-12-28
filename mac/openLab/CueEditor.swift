@@ -438,8 +438,8 @@ final class CueEditor {
     /// checks it, so a bad time or a cue without a settable duration is refused here and never sent.
     /// True when there was nothing to send or the engine took it.
     @discardableResult
-    func setDuration(of id: ModelID, text: String) async -> Bool {
-        guard await begin() else { return false }
+    func setDuration(of id: ModelID, text: String, begun: Bool = false) async -> Bool {
+        if !begun { guard await begin() else { return false } }
         guard let cue = store.model?.cue(id) else { return false }
         switch InspectorEdit.durationCommand(text: text, cue: cue, media: store.mediaDurations[id]) {
         case .failure(let rejection):
@@ -454,16 +454,16 @@ final class CueEditor {
     }
 
     /// Sends what was typed in a cue list cell (`column`: number, name, target or duration) for the cue the
-    /// edit was begun for.
+    /// edit was begun for. `begun`: it was taken before the lock that is on by now, so it is not asked about.
     @discardableResult
-    func setCell(_ column: String, of id: ModelID, text: String) async -> Bool {
+    func setCell(_ column: String, of id: ModelID, text: String, begun: Bool = false) async -> Bool {
         switch CueListViewController.editableColumns[column] {
-        case .number?: return await setCellText(.number, of: id, text: text)
-        case .name?: return await setCellText(.name, of: id, text: text)
-        case .target?: return await setCellText(.target, of: id, text: text)
-        case .preWait?: return await setCellText(.preWait, of: id, text: text)
-        case .postWait?: return await setCellText(.postWait, of: id, text: text)
-        default: return await setDuration(of: id, text: text)
+        case .number?: return await setCellText(.number, of: id, text: text, begun: begun)
+        case .name?: return await setCellText(.name, of: id, text: text, begun: begun)
+        case .target?: return await setCellText(.target, of: id, text: text, begun: begun)
+        case .preWait?: return await setCellText(.preWait, of: id, text: text, begun: begun)
+        case .postWait?: return await setCellText(.postWait, of: id, text: text, begun: begun)
+        default: return await setDuration(of: id, text: text, begun: begun)
         }
     }
 
@@ -472,8 +472,10 @@ final class CueEditor {
     /// an emptied name goes back to the cue's default. The cue is the one the edit was begun for.
     /// True when there was nothing to send or the engine took it.
     @discardableResult
-    func setCellText(_ field: InspectorField, of id: ModelID, text: String) async -> Bool {
-        guard await begin() else { return false }
+    func setCellText(
+        _ field: InspectorField, of id: ModelID, text: String, begun: Bool = false
+    ) async -> Bool {
+        if !begun { guard await begin() else { return false } }
         guard let cue = store.model?.cue(id), let model = store.model else {
             notify(loc("cuelist.edit.cueGone"))
             return false
@@ -528,6 +530,12 @@ final class CueEditor {
             }
             return .blocked
         }
+        return await sendNotes(of: id, text: text, runs: runs)
+    }
+
+    /// `setNotes` for notes taken before the lock that is on by now.
+    @discardableResult
+    func sendNotes(of id: ModelID, text: String, runs: [JSONValue]?) async -> NotesOutcome {
         guard let cue = store.model?.cue(id), let model = store.model else {
             notesNotSaved(NotesNotice(message: loc("notes.notSaved.cueGone"), text: text))
             return .notSaved

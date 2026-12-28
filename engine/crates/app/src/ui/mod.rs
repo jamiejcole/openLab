@@ -433,6 +433,7 @@ impl App {
         for event in self.client.take_events() {
             self.event(ctx, event);
         }
+        self.send_typed_before_show_mode(ctx);
         let (answered, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
             .into_iter()
             .map(|(call, then)| (call.take(), call, then))

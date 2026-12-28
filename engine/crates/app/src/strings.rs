@@ -42,7 +42,6 @@ pub const REATTACH_NOT_OPENED: &str =
     "The engine did not open it. Try opening it again with File > Open.";
 
 // Cues
-pub const NEW_NETWORK_PATCH: &str = "Network 1";
 pub const NO_PATCH: &str =
     "The workspace has no audio patch to play it on. Add one in Workspace Settings > Audio.";
 pub const NOT_MEDIA: &str = "openLab cannot play that. Drop audio, movie or picture files.";
@@ -648,20 +647,11 @@ pub const PAUSE: &str = "Pause";
 pub const RESUME: &str = "Resume";
 pub const PANIC_CUE: &str = "Fade out and stop";
 
-pub fn list_name(number: usize) -> String {
-    format!("Cue List {number}")
-}
+pub use openlab_core::new_list_name as list_name;
 
 // Carts
 pub const NEW_CART: &str = "New Cart";
-/// A new cart's name: the first is plain, the next ones are numbered from 2.
-pub fn cart_name(number: usize) -> String {
-    if number <= 1 {
-        "Cue Cart".to_owned()
-    } else {
-        format!("Cue Cart {number}")
-    }
-}
+pub use openlab_core::new_cart_name as cart_name;
 /// An empty tile, as a screen reader names it: where it is.
 pub fn empty_tile(row: u16, column: u16) -> String {
     format!("Empty tile, row {row}, column {column}")
@@ -1736,6 +1726,18 @@ pub const DISMISS: &str = "Dismiss";
 pub const NOTES_NOT_SAVED: &str = "Notes not saved";
 pub const NOTES_COPY: &str = "Copy Text";
 pub const NOTES_CUE_GONE: &str = "The cue these notes were typed for was deleted.";
+
+/// Words typed as Show Mode came on from outside, which nothing could store.
+pub fn typed_not_saved(words: &[String]) -> String {
+    let words: Vec<_> = (words.iter())
+        .map(|w| format!("\u{201c}{w}\u{201d}"))
+        .collect();
+    format!(
+        "Show Mode came on before this could be saved: {}",
+        words.join(", ")
+    )
+}
+
 pub const NOTES_WORKSPACE_GONE: &str = "The workspace these notes were typed in has closed.";
 
 pub fn notes_refused(cue: &str, why: &str) -> String {

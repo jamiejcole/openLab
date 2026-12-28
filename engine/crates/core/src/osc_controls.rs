@@ -37,6 +37,13 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
     "pause",
     "resume",
     "reset",
+    "new",
+    "renumber",
+    "undo",
+    "redo",
+    "save",
+    "showMode",
+    "toggleEditShowMode",
     "liveFadePreview",
     "toggleLiveFadePreview",
     "auditionGo",
@@ -54,7 +61,8 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 /// The dictionary's addresses of more than one part, by first part and part count
 /// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`,
 /// `/overrides/{name}`, `/go/{number}`, `/auditionGo/{number}`, the `/toggle` of a switch, the short
-/// forms of the lists of cues, and `/listen/...` and `/ignore/...`).
+/// forms of the lists of cues, `/listen/...` and `/ignore/...`, and `/move/{id}`, `/delete/{number}` and
+/// `/delete_id/{id}`).
 pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
     ("playhead", 2),
     ("playheadID", 2),
@@ -84,6 +92,9 @@ pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
     ("ignore", 2),
     ("ignore", 3),
     ("ignore", 4),
+    ("move", 2),
+    ("delete", 2),
+    ("delete_id", 2),
 ];
 
 /// The words after `/cue/{number}/` and `/cue_id/{id}/` that have words or numbers after them in their

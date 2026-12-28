@@ -84,6 +84,10 @@ impl ListWindow {
         }
     }
 
+    pub(super) fn editing(&self) -> Option<&CellEdit> {
+        self.editing.as_ref()
+    }
+
     /// The cell being typed in here, taken for what must have it now.
     pub(super) fn take_editing(&mut self) -> Option<CellEdit> {
         self.editing.take()

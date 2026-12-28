@@ -193,6 +193,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// This workspace's Show Mode (SM-01), as its window shows it. The engine is told so it can
     /// hold off sleep (SM-07); its `document.show_mode` is read back and wins when it changes.
     @Published private(set) var showMode = false
+    /// Called as `showMode` is about to come on by the engine's word: the last moment before the lock.
+    var onOutsideShowMode: (() -> Void)?
     /// The workspace's live fade preview (QLab 5 Tools menu): the engine keeps it, so a reconnect or relaunch takes its word.
     @Published private(set) var liveFadePreview = false
     /// Always audition (PB-09): the app's own GO and Preview go to the audition outputs. What the GO button
@@ -1037,8 +1039,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         if showModeUnsent || (showMode && !engine) {
             if showMode != engine { Task { _ = await sendShowMode() } } else { showModeUnsent = false }
         } else if showMode != engine {
-            showMode = engine
+            takeShowMode(engine)
         }
+    }
+
+    /// The engine's word is the mode now. Another computer's show locks by its rights, and keeps what is
+    /// typed by itself.
+    private func takeShowMode(_ on: Bool) {
+        if on, !isRemote { onOutsideShowMode?() }
+        showMode = on
     }
 
     /// This Mac's audio devices. In another computer's show they are not asked for: that show never plays on them.
@@ -1130,7 +1139,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
             if alwaysAuditionUnanswered == 0, d.alwaysAudition != alwaysAudition { alwaysAudition = d.alwaysAudition }
             // Another client (or the engine) changed it: the engine's word is the mode now.
-            if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
+            if engineChanged, d.showMode != showMode, !showModeUnsent { takeShowMode(d.showMode) }
             if engineChanged || folderChanged, isRemote { rightsChanged.send() }
         case .progress(let items, let w, let moved):
             let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })

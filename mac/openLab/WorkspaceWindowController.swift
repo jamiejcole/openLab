@@ -515,6 +515,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         syncMasthead()
         // The store's mode moves on the operator's choice and on the engine's word (a reconnect,
         // another client): the window follows either. Published before it changes: use the value.
+        store.onOutsideShowMode = { [weak self] in self?.commitBeforeOutsideShowMode() }
         showModeSub = store.$showMode.sink { [weak self] on in
             MainActor.assumeIsolated { self?.applyShowMode(on) }
         }
@@ -669,11 +670,46 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if committed { committed = await settingsController?.commitPendingEdits() ?? true }
             guard committed else {
                 NSSound.beep()
-                footer.setShowMode(false)
+                // It may have come on from outside meanwhile.
+                footer.setShowMode(isShowMode)
                 return
             }
         }
         setShowMode(on)
+    }
+
+    /// Show Mode comes on by the engine's word (a remote's OSC, another client), not by the operator here:
+    /// what is typed is sent as `requestShowMode` sends it, but before this returns, as the lock that follows
+    /// waits for nothing. Words that are refused are named, never dropped in silence.
+    func commitBeforeOutsideShowMode() {
+        endLostGesture()
+        // Nothing is raised over the show that begins.
+        enteringShowMode = true
+        for (list, editor) in [(cueList, editor)] + listWindows.map({ ($0.cueList, $0.editor) }) {
+            guard let edit = list.takeCellEdit() else { continue }
+            Task { [weak self] in
+                if await !editor.setCell(edit.column, of: edit.id, text: edit.text, begun: true) {
+                    self?.sayNotTaken([edit.text])
+                }
+            }
+        }
+        if let notes = masthead.pendingNotes() {
+            let runs = mastheadRuns(for: notes.text)
+            Task { [weak self] in
+                guard let self else { return }
+                if await editor.sendNotes(of: notes.id, text: notes.text, runs: runs) != .saved {
+                    masthead.endTypingAfterRefusal()
+                }
+            }
+        }
+        inspector.commitBeforeLock { [weak self] in self?.sayNotTaken($0) }
+        settingsController?.commitLockedPages()
+    }
+
+    /// Typed words Show Mode came on over and nobody took: the footer and the show log have them.
+    private func sayNotTaken(_ words: [String]) {
+        let said = words.map { "\u{201C}\($0)\u{201D}" }.joined(separator: ", ")
+        quietNotice(String(format: loc("showMode.typed.refused"), said), error: true)
     }
 
     /// Enters or leaves Show Mode now, without committing typed edits (callers do that first).
@@ -714,6 +750,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     private func applyShowMode(_ on: Bool) {
         guard on != isShowMode else { return }
+        defer { if on { enteringShowMode = false } }
         // Find and Load to Time are off in Show Mode (QLab): the bar gives the row back before the mode hides it.
         if on {
             closeFind()

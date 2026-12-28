@@ -8,8 +8,8 @@
 //! blocks (`UnboundedSender::send`, `Sender::try_send`).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use openlab_audio::{MediaError, Preloaded, Probed, Waveform, WaveformError, WaveformPartial};
 use openlab_core::protocol::{ClientMessage, LogLevel, ServerMessage, Timing};
@@ -47,6 +47,10 @@ impl Drop for OscLogTicket {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
+
+/// What the sender of an OSC message is told once it is done: put in by the control loop, null for a bare
+/// `ok`, and read by the OSC side when the `result` comes.
+pub type OscAnswer = Arc<OnceLock<serde_json::Value>>;
 
 /// The rights the OSC side judged the sender of a stop by. Its copy of the show follows the edits and can
 /// be far behind them, so the control loop judges again.
@@ -116,6 +120,8 @@ pub enum Inbox {
         input: crate::osc::OverrideSwitch,
         /// Who sent it, for the show log.
         source: String,
+        /// What its sender is told once it is done; left empty: nothing.
+        answer: OscAnswer,
         reply: ReplyTx,
     },
     /// Stops of cues that wait at the OSC listener, for the sake of what sounds: heard as this arrives,
