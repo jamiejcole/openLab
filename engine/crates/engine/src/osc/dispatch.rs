@@ -27,7 +27,7 @@ use crate::control::ahead::CalledOff;
 
 /// Longest address accepted.
 pub const MAX_ADDRESS_BYTES: usize = 256;
-/// Most `/`-separated parts in an address.
+/// Most `/`-separated parts in an address, those of a `/workspace/{id}` before it not counted.
 pub const MAX_ADDRESS_PARTS: usize = 8;
 /// Most cues one message may act on or answer for through a pattern (`/cue/*/...`) or
 /// `/cue/active/...`. The rest are left out and counted.
@@ -79,6 +79,12 @@ pub trait OscShow {
     /// of its levels ([`CueField::Level`]), or its loop turned off ([`CueField::InfiniteLoop`]). `None`:
     /// the cue does not take it.
     fn worked_out(&self, _id: CueId, _field: CueField, _to: Setting) -> Option<CueProperty> {
+        None
+    }
+    /// What `field` of `id` comes to `by` further on from the value it has now, a list of choices going
+    /// round at its ends. `None`: it has no value to count from, or there is nothing that far. The plain
+    /// write's own limits are not judged here. Asked only where [`Self::knows_place`].
+    fn stepped(&self, _id: CueId, _field: CueField, _by: f64) -> Option<f64> {
         None
     }
     /// Whether the show has a folder, which a file named without its own is looked for in.
@@ -600,7 +606,7 @@ impl Here {
                 reset.then_some(CalledOff::Done)
             }
             Address::Cue {
-                verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Reset,
+                verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Step { .. } | Verb::Reset,
                 ..
             }
             | Address::ActiveList { .. }
@@ -685,6 +691,33 @@ pub enum Verb {
     Field(CueField),
     /// `/toggle` after a field that is a switch: flips it.
     Toggle(CueField),
+    /// `/+` or `/-` after a field: that much more or less than it has now. `by` is the last part of the
+    /// address, `None` where the step is the argument.
+    Step {
+        field: CueField,
+        up: bool,
+        by: Option<Amount>,
+    },
+}
+
+/// How far a [`Verb::Step`] goes, by the bits of the number so that addresses compare; no number, and no
+/// finite one, is refused when it is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Amount(u64);
+
+impl Amount {
+    fn of(value: f64) -> Self {
+        Self(value.to_bits())
+    }
+
+    /// The last part of an address.
+    fn read(part: &str) -> Self {
+        Self::of(part.parse().unwrap_or(f64::NAN))
+    }
+
+    fn get(self) -> f64 {
+        f64::from_bits(self.0)
+    }
 }
 
 impl Verb {
@@ -704,6 +737,11 @@ impl Verb {
             Self::AuditionPreview => "auditionPreview",
             Self::Field(field) => return field.path(),
             Self::Toggle(field) => return format!("{}/toggle", field.path()).into(),
+            Self::Step { field, up, by } => {
+                let sign = if up { '+' } else { '-' };
+                let by = by.map_or(String::new(), |by| format!("/{}", by.get()));
+                return format!("{}/{sign}{by}", field.path()).into();
+            }
         })
     }
 }
@@ -838,6 +876,46 @@ impl CueField {
         )
     }
 
+    /// How many choices it is one of, numbered from 0; `None` for all that is no list of choices.
+    pub fn choices(self) -> Option<u8> {
+        match self {
+            Self::ContinueMode | Self::FillStyle | Self::FadeType => Some(3),
+            Self::TargetMode | Self::FadeNumberType => Some(2),
+            _ => None,
+        }
+    }
+
+    /// Whether `/+` and `/-` move it: one number, time or level, or a list of choices (QLab 5's OSC
+    /// dictionary says so of each).
+    fn takes_steps(self) -> bool {
+        self.choices().is_some()
+            || matches!(
+                self,
+                Self::PreWait
+                    | Self::PostWait
+                    | Self::Duration
+                    | Self::StartTime
+                    | Self::EndTime
+                    | Self::PlayCount
+                    | Self::Rate
+                    | Self::Level(_)
+                    | Self::SliderLevel(_)
+                    | Self::Opacity
+                    | Self::Layer
+                    | Self::CropTop
+                    | Self::CropBottom
+                    | Self::CropLeft
+                    | Self::CropRight
+                    | Self::TranslationX
+                    | Self::TranslationY
+                    | Self::ScaleX
+                    | Self::ScaleY
+                    | Self::FadeFrom
+                    | Self::FadeTo
+                    | Self::Fps
+            )
+    }
+
     /// Whether it answers for the words of a list.
     fn is_values(self) -> bool {
         matches!(self, Self::ValuesForKeys | Self::ValuesForKeysWithArguments)
@@ -870,7 +948,7 @@ impl Verb {
     pub fn writes(self, args: &[OscType]) -> bool {
         match self {
             Self::Field(field) => !field.is_playhead() && !field.is_read(args),
-            Self::Toggle(_) => true,
+            Self::Toggle(_) | Self::Step { .. } => true,
             _ => false,
         }
     }
@@ -1044,13 +1122,16 @@ pub fn parse_address(address: &str) -> Option<Parsed> {
     // One trailing slash is tolerated; "//" anywhere else is not.
     let path = path.strip_suffix('/').unwrap_or(path);
     let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() > MAX_ADDRESS_PARTS || parts.iter().any(|p| p.is_empty()) {
+    if parts.iter().any(|p| p.is_empty()) {
         return None;
     }
     let (workspace, rest) = match parts.as_slice() {
         ["workspace", id, rest @ ..] if !rest.is_empty() => (Some((*id).to_owned()), rest),
         _ => (None, parts.as_slice()),
     };
+    if rest.len() > MAX_ADDRESS_PARTS {
+        return None;
+    }
     let path = format!("/{}", rest.join("/"));
     let address = parse_rest(rest, workspace.is_some(), &path);
     Some(Parsed {
@@ -1445,8 +1526,30 @@ fn is_application(address: &Address) -> bool {
     )
 }
 
+/// The field and the way of an address that ends in `/+` or `/-`, or in one of them and how far; `None`:
+/// it is no such address.
+fn step_verb(parts: &[&str]) -> Option<Verb> {
+    let (field, sign, by) = match parts {
+        [field @ .., sign @ ("+" | "-")] => (field, sign, None),
+        [field @ .., sign @ ("+" | "-"), by] => (field, sign, Some(Amount::read(by))),
+        _ => return None,
+    };
+    match verb_of(field)? {
+        // A playhead takes the number of a cue after it, which may be `+`.
+        Verb::Field(field) if !field.is_playhead() => Some(Verb::Step {
+            field,
+            up: *sign == "+",
+            by,
+        }),
+        _ => None,
+    }
+}
+
 /// The verb of the address parts after the cue; `None` for none by that name.
 fn verb_of(parts: &[&str]) -> Option<Verb> {
+    if let Some(step) = step_verb(parts) {
+        return Some(step);
+    }
     let digits = |part: &str| {
         (part.bytes().all(|b| b.is_ascii_digit()))
             .then(|| part.parse::<u8>().ok())
@@ -1480,7 +1583,8 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
 ///
 /// - View: every read, `/thump`, `/udpReplyPort`, `/listen`, `/ignore`, and writing a cue's `notes`.
 /// - Edit: writing any other cue property (name, number, pre-wait, post-wait, duration, armed,
-///   flagged), `/toggle` included, `/select`, and what edits, saves or switches the show ([`ShowWord`]).
+///   flagged), `/toggle`, `/+` and `/-` included, `/select`, and what edits, saves or switches the show
+///   ([`ShowWord`]).
 /// - Control: transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/panicInTime`, `/pause`, `/resume`,
 ///   `/reset`, the cue verbs `start` ... `auditionPreview`), every move of a playhead or to another
 ///   active list, and an address nothing answers to (a peer
@@ -1537,8 +1641,12 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
             // A property without an argument is a read.
             _ if verb.reads(args) => OscRight::View,
             _ if verb.moves_playhead(args) => OscRight::Control,
-            Verb::Field(CueField::Notes) => OscRight::View,
-            Verb::Field(_) | Verb::Toggle(_) => OscRight::Edit,
+            Verb::Field(CueField::Notes)
+            | Verb::Step {
+                field: CueField::Notes,
+                ..
+            } => OscRight::View,
+            Verb::Field(_) | Verb::Toggle(_) | Verb::Step { .. } => OscRight::Edit,
             _ => OscRight::Control,
         },
     })
@@ -1853,6 +1961,15 @@ pub fn resolve(
         if let Err(why) = word.wanted(args) {
             return Resolved::refused(why);
         }
+    }
+    // What no cue takes is told at once, and why, for the cue at the playhead too.
+    if let Address::Cue {
+        cue: CueRef::Selected | CueRef::Playhead,
+        verb: Verb::Step { field, by, .. },
+    } = address
+        && let Err(why) = step_asked(*field, *by, args)
+    {
+        return Resolved::refused(why);
     }
     if Here::is(address, args) && (!show.knows_place() || matches!(address, Address::Show(_))) {
         let here = Here {
@@ -2595,6 +2712,10 @@ fn cue_verb(
     }
     match verb {
         Verb::Toggle(_) => bad(out),
+        Verb::Step { field, up, by } => match step_asked(field, by, args) {
+            Ok(asked) => step(show, cue, asked, up, keys, out),
+            Err(why) => out.replies.push(Reply::error_for(why)),
+        },
         Verb::Start
         | Verb::Stop
         | Verb::HardStop
@@ -2722,14 +2843,83 @@ fn toggled(verb: Verb, args: &[OscType]) -> Option<CueField> {
 /// The same for the control loop, which knows how the switch stands: two sent back to back must not
 /// both go by the copy, which may be behind.
 fn toggle_here(cue: CueId, field: CueField) -> OscInput {
+    cue_here(cue, Verb::Toggle(field), Vec::new())
+}
+
+/// `verb` of `cue` for the control loop to work out in its turn.
+fn cue_here(cue: CueId, verb: Verb, args: Vec<OscType>) -> OscInput {
     let address = Address::Cue {
         cue: CueRef::Id(cue),
-        verb: Verb::Toggle(field),
+        verb,
     };
-    OscInput::Here(Box::new(Here {
-        address,
-        args: Vec::new(),
-    }))
+    OscInput::Here(Box::new(Here { address, args }))
+}
+
+/// Why a step is refused whatever cue it is for.
+const NO_STEP: &str = "only a number, a time, a level or a list of choices takes a step";
+const STEP_ONE_SIDE: &str = "a step is for x or y alone";
+const BAD_STEP: &str = "a step is one finite number, after the + or - or as the argument";
+
+/// The field a step is for and how far it goes, or why it is refused: judged on the message alone.
+fn step_asked(
+    field: CueField,
+    by: Option<Amount>,
+    args: &[OscType],
+) -> Result<(CueField, f64), &'static str> {
+    if matches!(field, CueField::Translation | CueField::Scale) {
+        return Err(STEP_ONE_SIDE);
+    }
+    if !field.takes_steps() {
+        return Err(NO_STEP);
+    }
+    let (field, rest) = field.select(args).ok_or(BAD_STEP)?;
+    let by = match (by, rest) {
+        (Some(by), []) => Some(by.get()),
+        (None, [arg]) => step_arg(arg),
+        _ => None,
+    };
+    let by = by.filter(|by| by.is_finite()).ok_or(BAD_STEP)?;
+    Ok((field, by))
+}
+
+/// The length of a step. One sent as a 32-bit float is the decimal number it was typed as: 0.1, not the
+/// 0.10000000149 it widens to, or many steps would creep.
+fn step_arg(arg: &OscType) -> Option<f64> {
+    match arg {
+        OscType::Float(by) => by.to_string().parse().ok(),
+        arg => number_arg(arg),
+    }
+}
+
+/// Moves `field` of `cue`: the plain write of what it comes to, with all that one checks. The control loop
+/// works that out, from the value as the message before it left it.
+fn step(
+    show: &dyn OscShow,
+    cue: CueId,
+    (field, by): (CueField, f64),
+    up: bool,
+    keys: &Keys,
+    out: &mut Resolved,
+) {
+    if !show.writable(cue, field) {
+        return out.replies.push(Reply::error());
+    }
+    if !show.knows_place() {
+        let by = Some(Amount::of(by));
+        let verb = Verb::Step { field, up, by };
+        return out.inputs.push(cue_here(cue, verb, Vec::new()));
+    }
+    let to = show.stepped(cue, field, if up { by } else { -by });
+    let arg = to.map(|to| match field.choices() {
+        Some(_) => OscType::Int(to as i32),
+        None => OscType::Double(to),
+    });
+    // A plain write puts a rate out of range at the end of it; a step there is refused as any other.
+    let arg = arg.filter(|arg| field != CueField::Rate || rate_arg(arg) == to);
+    match arg {
+        Some(arg) => cue_verb(show, cue, Verb::Field(field), &[arg], keys, out),
+        None => out.replies.push(Reply::error()),
+    }
 }
 
 /// A write of what hangs on the rest of the cue. On the OSC side, whose copy may be behind, it goes on as it was
@@ -2750,12 +2940,7 @@ fn set_worked_out(
         let command = Command::SetCueProperty { id: cue, property };
         return Some(OscInput::Command(Box::new(command)));
     }
-    let address = Address::Cue {
-        cue: CueRef::Id(cue),
-        verb: Verb::Field(field),
-    };
-    let args = args.to_vec();
-    Some(OscInput::Here(Box::new(Here { address, args })))
+    Some(cue_here(cue, Verb::Field(field), args.to_vec()))
 }
 
 /// The longest path of a file taken.
@@ -2955,14 +3140,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
                     && (f64::from(MIN_SEND_RATE)..=f64::from(MAX_SEND_RATE)).contains(v)
             })? as u32),
         ),
-        CueField::Rate => kind_field(
-            "rate",
-            json!(
-                number_arg(arg)
-                    .filter(|v| *v > 0.0 && v.is_finite())?
-                    .clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE)
-            ),
-        ),
+        CueField::Rate => kind_field("rate", json!(rate_arg(arg)?)),
         CueField::PreservePitch => kind_field("preserve_pitch", json!(flag_arg(arg)?)),
         CueField::ColorName => set(CueProperty::Color {
             value: CueColor::from_shared_name(&string_arg(arg)?)?,
@@ -3085,6 +3263,12 @@ fn fade_value_arg(arg: &OscType) -> Option<f64> {
 /// A time in seconds a cue can hold: 0 to a day.
 fn time_arg(arg: &OscType) -> Option<f64> {
     number_arg(arg).filter(|v| (0.0..=MAX_TIME).contains(v))
+}
+
+/// A playback rate, one out of range held at the nearest end.
+fn rate_arg(arg: &OscType) -> Option<f64> {
+    let rate = number_arg(arg).filter(|v| *v > 0.0)?;
+    Some(rate.clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE))
 }
 
 /// The number of a row or column of the levels.

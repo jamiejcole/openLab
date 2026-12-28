@@ -60,7 +60,7 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 
 /// The dictionary's addresses of more than one part, by first part and part count
 /// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`,
-/// `/overrides/{name}`, `/go/{number}`, `/auditionGo/{number}`, the `/toggle` of a switch, the short
+/// `/overrides/{name}`, `/go/{number}`, `/auditionGo/{number}`, the `/toggle` of a switch, `/+` and `/-`, the short
 /// forms of the lists of cues, `/listen/...` and `/ignore/...`, and `/move/{id}`, `/delete/{number}` and
 /// `/delete_id/{id}`).
 pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
@@ -384,6 +384,8 @@ pub fn osc_address_problem(address: &str) -> Option<OscAddressProblem> {
         ["workspace", ..] => true,
         [word] => OSC_DICTIONARY_WORDS.contains(word),
         ["cue" | "cue_id", _, word, "toggle"] if OSC_DICTIONARY_SWITCHES.contains(word) => true,
+        // A step up or down, with how far as the last part or not.
+        ["cue" | "cue_id", _, _, "+" | "-"] | ["cue" | "cue_id", _, _, "+" | "-", _] => true,
         ["cue" | "cue_id", _, word, _, ..] => OSC_DICTIONARY_DEEP_CUE_WORDS.contains(word),
         [head, ..] => OSC_DICTIONARY_SHAPES.contains(&(*head, parts.len())),
         [] => false,
@@ -422,6 +424,7 @@ mod tests {
             "/cue/1/x/y",
             "/cue/1/flagged/on",
             "/cue/1/name/toggle",
+            "/btn/+",
         ] {
             assert_eq!(osc_address_problem(good), None, "{good}");
         }
@@ -455,6 +458,9 @@ mod tests {
             ("/cueLists/uniqueIDs/shallow", OscAddressProblem::Dictionary),
             ("/cue/1/playhead/next", OscAddressProblem::Dictionary),
             ("/cue/1/flagged/toggle", OscAddressProblem::Dictionary),
+            ("/cue/1/preWait/+", OscAddressProblem::Dictionary),
+            ("/cue_id/x/rate/-/0.5", OscAddressProblem::Dictionary),
+            ("/cue/1/level/0/1/+/2", OscAddressProblem::Dictionary),
             ("/workspace/x/go", OscAddressProblem::Dictionary),
         ] {
             assert_eq!(osc_address_problem(bad), Some(problem), "{bad:?}");

@@ -5,9 +5,11 @@
 
 use openlab_core::protocol::WireCueState;
 use openlab_core::{
-    Crosspoint, Cue, CueId, CueKind, CueLevels, CueListId, CueOutput, CueProperty, MAX_CHANNELS,
-    MAX_CUE_OUTPUTS, NetworkFadeType, NetworkSend, PlayCount, SILENCE_DB, Workspace,
+    ContinueMode, Crosspoint, Cue, CueId, CueKind, CueLevels, CueListId, CueOutput, CueProperty,
+    FillStyle, LevelLimits, MAX_CHANNELS, MAX_CUE_OUTPUTS, NetworkFadeType, NetworkNumberType,
+    NetworkSend, PlayCount, SILENCE_DB, TargetType, Workspace,
 };
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{CueField, Setting};
@@ -279,6 +281,194 @@ pub fn switch(ws: &Workspace, cue: &Cue, field: CueField) -> Option<bool> {
         CueField::InfiniteLoop => own_loop(&cue.kind)? == PlayCount::Endless,
         _ => return None,
     })
+}
+
+/// What `field` of `cue` reads, for what the workspace alone says; `None`: the cue has none, or it is not told here.
+pub fn value(ws: &Workspace, cue: &Cue, field: CueField) -> Option<Value> {
+    Some(match field {
+        CueField::ContinueMode => json!(match cue.continue_mode {
+            ContinueMode::DoNotContinue => 0,
+            ContinueMode::AutoContinue => 1,
+            ContinueMode::AutoFollow => 2,
+        }),
+        CueField::StartTime => match &cue.kind {
+            CueKind::Audio { start_time, .. } => json!(start_time),
+            CueKind::Video { timing, .. } => json!(timing.start_time),
+            _ => return None,
+        },
+        // None set: the end of its file, which the workspace does not hold.
+        CueField::EndTime => match &cue.kind {
+            CueKind::Audio { end_time, .. } => json!((*end_time)?),
+            CueKind::Video { timing, .. } => json!(timing.end_time?),
+            _ => return None,
+        },
+        CueField::PlayCount => json!(match own_loop(&cue.kind)? {
+            PlayCount::Times(n) => n.get(),
+            PlayCount::Endless => 1,
+            PlayCount::Skip => 0,
+        }),
+        CueField::Level(Some(place)) => {
+            json!(level(ws, &cue.kind, place)?)
+        }
+        CueField::SliderLevel(Some(output)) => {
+            json!(level(ws, &cue.kind, (0, output))?)
+        }
+        CueField::PreWait => json!(cue.pre_wait),
+        CueField::PostWait => json!(cue.effective_post_wait()),
+        CueField::FadeType
+        | CueField::FadeFrom
+        | CueField::FadeTo
+        | CueField::FadeNumberType
+        | CueField::Fps => {
+            let send = osc_message(ws, &cue.kind)?;
+            match field {
+                CueField::FadeType => json!(match send.fade_type {
+                    NetworkFadeType::None => 0,
+                    NetworkFadeType::Fade1d => 1,
+                    NetworkFadeType::Fade2d => 2,
+                }),
+                CueField::FadeFrom => json!(send.fade_from),
+                CueField::FadeTo => json!(send.fade_to),
+                CueField::FadeNumberType => json!(match send.number_type {
+                    NetworkNumberType::Integers => 0,
+                    NetworkNumberType::Floats => 1,
+                }),
+                _ => json!(send.fps),
+            }
+        }
+        CueField::Rate => json!(cue.kind.playback_rate()?),
+        CueField::TargetMode => match cue.kind.target_type() {
+            _ if !matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. }) => {
+                return None;
+            }
+            TargetType::Patch => json!(1),
+            TargetType::Cue | TargetType::Invalid => json!(0),
+        },
+        geometry => {
+            let g = match &cue.kind {
+                CueKind::Video { geometry, .. } => geometry,
+                // It has the rest too, but nothing of them shows on a text.
+                CueKind::Text { geometry, .. } if takes(ws, cue, field) => geometry,
+                _ => return None,
+            };
+            match geometry {
+                CueField::Translation => json!([g.translation.x, g.translation.y]),
+                CueField::TranslationX => json!(g.translation.x),
+                CueField::TranslationY => json!(g.translation.y),
+                CueField::Scale => json!([g.scale.x, g.scale.y]),
+                CueField::ScaleX => json!(g.scale.x),
+                CueField::ScaleY => json!(g.scale.y),
+                CueField::Opacity => json!(g.opacity),
+                CueField::Layer => json!(g.layer),
+                CueField::FillStyle => json!(match g.fill_style {
+                    FillStyle::Fit => 0,
+                    FillStyle::Fill => 1,
+                    FillStyle::Stretch => 2,
+                }),
+                CueField::CropTop => json!(g.crop.top),
+                CueField::CropBottom => json!(g.crop.bottom),
+                CueField::CropLeft => json!(g.crop.left),
+                CueField::CropRight => json!(g.crop.right),
+                _ => return None,
+            }
+        }
+    })
+}
+
+/// What `/cue/{n}/duration` reports: a Wait or Fade cue's duration, an Audio or Video cue's
+/// action length as the engine last reported it (`played`), 0 for a cue whose action is instant; `None`
+/// (an error reply) for an Audio or Video cue whose length is unknown (not probed, missing,
+/// looping until devamped, a still shown until stopped) and for a Group, whose length is
+/// not worked out here, and a Network cue on a text or hex patch, which has no duration.
+pub fn action_length(ws: &Workspace, cue: &Cue, played: Option<f64>) -> Option<f64> {
+    match &cue.kind {
+        CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
+        // How long it resends or fades its message; 0 when it sends once.
+        kind @ CueKind::Network { .. } => osc_message(ws, kind).map(|s| s.duration),
+        // How long it fades its value; 0 when it sends once.
+        CueKind::Midi { message, .. } => Some(if message.is_timed() {
+            message.duration
+        } else {
+            0.0
+        }),
+        // Its typed duration; none while it runs until stopped.
+        CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
+        // A Video cue's: its movie's length or its still's typed duration, as the engine
+        // reports it (none while unknown, or for a still shown until stopped).
+        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => played,
+        CueKind::Group { .. } => None,
+        // From its frames; none while it runs until stopped.
+        CueKind::Timecode {
+            rate,
+            start_frame,
+            end_frame,
+            ..
+        } => end_frame.map(|end| rate.seconds_between(*start_frame, end)),
+        CueKind::Memo
+        | CueKind::Start { .. }
+        | CueKind::Stop { .. }
+        | CueKind::Pause { .. }
+        | CueKind::Load { .. }
+        | CueKind::Reset { .. }
+        | CueKind::Devamp { .. }
+        | CueKind::GoTo { .. }
+        | CueKind::Arm { .. }
+        | CueKind::Disarm { .. }
+        | CueKind::Target { .. } => Some(0.0),
+    }
+}
+
+/// [`OscShow::stepped`](super::OscShow::stepped); `file` is how long the cue's file is, where that is known.
+pub fn stepped(
+    ws: &Workspace,
+    id: CueId,
+    field: CueField,
+    by: f64,
+    file: Option<f64>,
+) -> Option<f64> {
+    let cue = ws.find_cue(id)?;
+    if field == CueField::PlayCount && own_loop(&cue.kind)? == PlayCount::Endless {
+        // It reads as 1, and a step from there would end the loop of a sound that plays.
+        return None;
+    }
+    let now = match field {
+        CueField::Duration => action_length(ws, cue, None)?,
+        CueField::EndTime => match value(ws, cue, field) {
+            Some(set) => set.as_f64()?,
+            None => file?,
+        },
+        _ => value(ws, cue, field)?.as_f64()?,
+    };
+    if let Some(count) = field.choices() {
+        let whole = by.fract() == 0.0;
+        return whole.then(|| (now + by.rem_euclid(count.into())).rem_euclid(count.into()));
+    }
+    if let CueField::Level(_) | CueField::SliderLevel(_) = field {
+        return level_stepped(ws.settings.limits(), now, by);
+    }
+    Some(tidy(now + by)).filter(|to| to.is_finite())
+}
+
+/// A level `by` dB on. Silence is as far down as there is: a step up from it counts from the lowest level
+/// heard, so it is never a jump, one down to that level or past it is silence, and one down from it is
+/// refused (`None`), as one past the highest level is.
+fn level_stepped(limits: LevelLimits, now: f64, by: f64) -> Option<f64> {
+    let floor = limits.min_db.max(SILENCE_DB);
+    if by == 0.0 {
+        return Some(now);
+    }
+    if by < 0.0 && now <= floor {
+        return None;
+    }
+    let to = tidy(now.max(floor) + by);
+    let held = limits.apply(to);
+    (to <= floor || held == to).then_some(held)
+}
+
+/// `value` to nine decimals, so that steps of a tenth do not add up to something beside the number shown.
+fn tidy(value: f64) -> f64 {
+    // Not -0, which would be shown so.
+    format!("{value:.9}").parse().unwrap_or(value) + 0.0
 }
 
 /// [`OscShow::top_level_list`](super::OscShow::top_level_list).

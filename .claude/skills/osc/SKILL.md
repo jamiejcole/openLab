@@ -79,7 +79,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - `/currentCueList` makes a list active with its playhead where it stands: `OscInput::ActiveList`, `go_to_list`, told as a `playhead` that did not move once it had its turn in the cue engine (`Input::GoToList`), behind the GOs and starts under way. The copy takes `active` from it and sends no update.
 - The copy takes the active list from the engine (`snapshot.active_list`, `playhead` with `active`; rule: skill `engine-control`) and guesses nothing.
 - **What acts on the active list or the cue at its playhead is not worked out on the OSC side.** It goes to the control loop as it was asked (`OscInput::Here`, `Inbox::OscHere`), which runs the same dispatcher on the show as it is in the message's turn (`control/here.rs`; `OscShow::knows_place`).
-  - That is (`Here::is`): `/go` and `/auditionGo` with no number, every `/playhead/...` that names no cue, every move of a named list's playhead, `/currentCueList` set, an action on or a write to `/cue/selected` or `/cue/playhead`, a `toggle`, a custom address of one of those.
+  - That is (`Here::is`): `/go` and `/auditionGo` with no number, every `/playhead/...` that names no cue, every move of a named list's playhead, `/currentCueList` set, an action on or a write to `/cue/selected` or `/cue/playhead`, a `toggle`, a step (`/+`, `/-`), a custom address of one of those.
   - Two `/playhead/nextSequence` in one packet so take two steps, and two toggles end as they began. (Two of one text within the duplicate window are one message: tell them apart by `/playbackPosition/...`.)
   - So the order of a bundle, a read or a burst is the order of the control loop's line, and each message finds the playhead as the one before it left it. Never ask the control loop a question and hold input for the answer: every stop would need a way round it.
   - Refused there (no cue at the playhead, a wrong argument, a kind without the property) it answers as any request, and the peer gets the `error` (`Osc::refused`).
@@ -141,6 +141,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/duration` | one number, 0 to 86400 | `command set_cue_property` `duration`, Wait, Fade, Network, Mic and Timecode cues only (`writes::takes`; `error` for others; a positive one on a Network cue makes it resend). Read: a Wait, Fade or Network cue's duration, an Audio cue's action length from the media durations the copy follows (`error` while unknown), 0 for an instant cue, `error` for a Group (Q356) and for a Network cue on a text or hex patch, read or written (Q1490) |
 | `/cue/{number}/armed`, `/flagged` | int 0/1 or OSC boolean | `command set_cue_property` |
 | `/cue/{number}/{switch}/toggle`, `/{switch} "toggle"` | none | the other way round of what the control loop has (`toggle_here`), for `CueField::is_switch`, core's `OSC_DICTIONARY_SWITCHES` and a named list's `armed` and `flagged`. As any write: Edit, each match of a pattern |
+| `/cue/{number}/{field}/+`, `/-`, each also `/{step}` | the step, or none with it in the address | `Verb::Step`: `step_asked` judges the message, the control loop works out the value (`writes::stepped`) and sends it through the field's plain write (see Steps below). Edit |
 | `/cue/{number}/opacity`, `/layer`, `/fillStage`, `/fillStyle`, `/smooth`, `/preserveAspectRatio`, `/cropTop` ... `/cropRight` | opacity 0 to 1; layer whole 0 to 1000; fill style int 0 fit, 1 fill, 2 stretch; flags 0/1 or boolean; crop pixels 0 to 16384 | Video cues only, opacity, layer and scale lock Text cues too (`error` for others): `kind_fields` with the one field (a crop edge alone; core merges it, so edges sent back to back all hold). No rotation or anchor (Q446) |
 | `/cue/{number}/translation`, `/scale`, each also `/x`, `/y` | two numbers, or one; within 65536 and 100 | Video and Text cues: `kind_fields` with the parts sent, merged by core as a crop edge. The scale lock is not applied (Q2067) |
 | `/cue/{number}/colorName`, `/continueMode` | a colour of `CueColor::from_shared_name`; 0, 1, 2 | `set_cue_property`; `colorName` also of a list named by id or number |
@@ -170,7 +171,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/active/{verb}` | as the verb | every running cue: a read answers per cue, a write or action reaches each (Q359) |
 | any other address | none | `error` (`unknown_address`). A cue has no OSC address of its own (QLab 5 starts a cue by number or id); an `osc` key in an older show's triggers is ignored |
 
-Not implemented: Fade cues' levels, slices, `/live`, `+` and `-` forms (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
+Not implemented: Fade cues' levels, slices, `/live` (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
 
 - A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, at once; an edit the engine refuses later gets its `error` then (`tell_refused`).
 - A refused change to a cue's property is counted (`writes_refused`) and named in the 10 s problems warning; refused reads are not, as a remote polls words openLab lacks.
@@ -178,6 +179,13 @@ Not implemented: Fade cues' levels, slices, `/live`, `+` and `-` forms (a Load c
 - A pattern's read stops at the target where what it wrote passes `MAX_REPLY_BYTES_PER_CALL`, or past `MAX_VALUES` words asked for, known or not (counted `matches_capped`; the list of words is read once for a message): the rest would be built only to be thrown away, and a GO behind it would wait.
 - The addresses are the `WORDS`, `CUE_VERBS` and `SHAPES` tables in `osc/dispatch.rs` (`parse_rest` answers no longer address outside `SHAPES` but a verb of several words). Each needs its own table row (first cell the address) in `docs/osc.md`, the user reference: test `every_address_osc_answers_is_in_the_user_reference` fails otherwise, and for a shape without rows in its list; a change to that page runs the engine job.
 - Update `docs/osc.md` with any address or user-visible OSC behaviour change.
+
+### Steps (`/+`, `/-`)
+- `CueField::takes_steps` is the list of fields (Q2186); a new writable number, time or level goes there, a list of choices in `choices` too.
+- **One path:** a step becomes the plain write of what it comes to, so no limit is written a second time. Two plain writes hold a value at a limit instead of refusing it: the rate (`step` compares with `rate_arg`) and a level (`level_stepped`, by `LevelLimits::apply`).
+- **Never worked out on the OSC side's copy**, which may be behind: `Here` carries the cue's id and the step. So a limit is told late (`tell_refused`), with no reason; what no cue takes is refused at once, with one.
+- A value read for a step is the one a read gives (`writes::value`, `action_length`, shared with the copy), rounded to nine decimals (`tidy`); a 32-bit float step is read as the decimal it was typed as.
+- `/cue/{list}/playhead/+` is a cue numbered `+`. The repeat filter drops an equal step like any message (Q2188).
 
 ### Custom addresses and capture (Workspace Settings, Controls, OSC)
 - `settings.osc_controls` maps a workspace action (`OscControlAction`: GO, Preview Selected, Load, Panic Selected, Pause or Resume Selected, Playhead Previous/Next, Playhead Previous/Next Sequence, Panic All, Pause All, Resume All, Reset All) to an address of the user's. Exact and case-sensitive; arguments ignored.

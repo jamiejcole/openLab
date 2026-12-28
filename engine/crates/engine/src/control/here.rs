@@ -146,6 +146,11 @@ impl OscShow for Standing<'_, '_> {
         writes::worked_out(self.0.doc.model.ws(), id, field, to)
     }
 
+    fn stepped(&self, id: CueId, field: CueField, by: f64) -> Option<f64> {
+        let file = self.0.doc.checks.file_length(id);
+        writes::stepped(self.0.doc.model.ws(), id, field, by, file)
+    }
+
     fn has_folder(&self) -> bool {
         self.0.doc.show_path.is_some()
     }

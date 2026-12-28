@@ -2403,6 +2403,208 @@ async fn osc_toggles_a_switch() {
     show.finish();
 }
 
+/// The cue as the app has been told of it last, for its inspector.
+fn inspected(app: &Ws, n: u128) -> openlab_core::Cue {
+    (app.changed.iter().rev())
+        .flat_map(|(upserts, _)| upserts)
+        .find_map(|u| match u {
+            Upsert::Cue { cue, .. } if cue.id == id(n) => Some(cue.as_ref().clone()),
+            _ => None,
+        })
+        .expect("an edit of the cue")
+}
+
+fn main_level(app: &Ws, n: u128) -> f64 {
+    inspected(app, n).kind.levels().unwrap().master_db
+}
+
+async fn edits(app: &mut Ws, count: usize) {
+    app.wait("the edits", |app| app.changed.len() >= count)
+        .await;
+    assert_eq!(app.changed.len(), count);
+}
+
+/// E9.
+#[tokio::test]
+async fn osc_relative_writes_count_from_now() {
+    let mut ws = with_passcodes(lasting_workspace());
+    let cues = &mut ws.cue_lists[0].cues;
+    for (n, cue) in cues.iter_mut().enumerate() {
+        cue.pre_wait = n as f64;
+        cue.kind.levels_mut().unwrap().master_db = -10.0;
+    }
+    cues[0].name = "Rain".into();
+    cues.push(cue(4, CueKind::Memo));
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    let show_mode = Request::SetShowMode { on: false };
+    ok_call(&mut app, |id| request(id, show_mode)).await;
+    let step = vec![OscType::Float(2.0)];
+    for code in ["", "3333"] {
+        if !code.is_empty() {
+            joins(&mut remote, code).await;
+        }
+        let refused = remote.ask("/cue/1/level/0/0/+", step.clone()).await;
+        assert_eq!(refused["status"], "denied", "{refused}");
+    }
+    joins(&mut remote, "4444").await;
+
+    let sounds = |show: &Show, db: f64| {
+        show.advance(4_800);
+        let peak = f64::from(show.advance(1_000).peak);
+        let want = 0.25 * 10f64.powf(db / 20.0);
+        assert!(
+            (peak - want).abs() < want * 0.02,
+            "{db} dB: {peak}, not {want}"
+        );
+    };
+    app.transport(go()).await;
+    sounds(&show, -10.0);
+    let from = app.changed.len();
+    let both = [
+        ("/cue/1/level/0/0/+", step),
+        ("/cue/1/sliderLevel/0/-/5", vec![]),
+    ];
+    bundle(&mut remote, &both).await;
+    edits(&mut app, from + 2).await;
+    assert_eq!(main_level(&app, 1), -13.0);
+    sounds(&show, -13.0);
+    let past = remote.ask("/cue/1/level/0/0/+/25.5", vec![]).await;
+    assert_eq!(past["status"], "error", "{past}");
+    sounds(&show, -13.0);
+    let same = remote.ask("/cue/1/level/0/0", vec![]).await;
+    assert_eq!(same["data"], -13.0);
+    edits(&mut app, from + 2).await;
+
+    let flips = [
+        ("/cue/1/flagged/toggle", vec![]),
+        ("/cue/1/flagged", vec![text("toggle")]),
+    ];
+    bundle(&mut remote, &flips).await;
+    edits(&mut app, from + 4).await;
+    assert!(!inspected(&app, 1).flagged);
+
+    // Each of a pattern from its own value; the memo among them has no level and stops none.
+    remote.command("/cue/[1-3]/preWait/+/0.5", vec![]).await;
+    edits(&mut app, from + 7).await;
+    for n in 1..=3 {
+        assert_eq!(inspected(&app, n).pre_wait, n as f64 - 0.5);
+    }
+    let one = remote.ask("/cue/[1-4]/level/0/0/-/1", vec![]).await;
+    assert_eq!(one["status"], "error", "{one}");
+    edits(&mut app, from + 10).await;
+    assert_eq!(
+        [1, 2, 3].map(|n| main_level(&app, n)),
+        [-14.0, -11.0, -11.0]
+    );
+
+    // The cue at the playhead, and one undo for each step.
+    remote.command("/cue/selected/preWait/+/2", vec![]).await;
+    edits(&mut app, from + 11).await;
+    assert_eq!(inspected(&app, 2).pre_wait, 3.5);
+    remote.command("/undo", vec![]).await;
+    edits(&mut app, from + 12).await;
+    assert_eq!(inspected(&app, 2).pre_wait, 1.5);
+    show.finish();
+}
+
+/// A list of choices goes round at its ends; what holds no number refuses a step and says why, and so does
+/// the count of a loop without end, which a step would end.
+#[tokio::test]
+async fn an_osc_step_goes_round_choices_and_refuses_text() {
+    let ws = with_passcodes(lasting_workspace());
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    joins(&mut remote, "4444").await;
+    let mode =
+        async |remote: &mut Osc| remote.ask("/cue/2/continueMode", vec![]).await["data"].clone();
+    let from = app.changed.len();
+    let mut told = Vec::new();
+    for (n, addr) in ["+/1", "+/1", "+/1", "-/1", "-/4"].iter().enumerate() {
+        remote
+            .command(&format!("/cue/2/continueMode/{addr}"), vec![])
+            .await;
+        edits(&mut app, from + n + 1).await;
+        told.push(mode(&mut remote).await);
+    }
+    assert_eq!(told, [1, 2, 0, 2, 1]);
+    for (addr, reason) in [
+        ("/cue/2/continueMode/+/0.5", false),
+        ("/cue/2/name/+/1", true),
+        ("/cue/2/fileTarget/+/1", true),
+        ("/cue/2/flagged/+/1", true),
+        ("/cue/1/playCount/+/1", false),
+        ("/cue/2/duration/+/1", false),
+        ("/cue/Second/name/+/1", false),
+    ] {
+        let reply = remote.ask(addr, vec![]).await;
+        assert_eq!(reply["status"], "error", "{addr}: {reply}");
+        assert_eq!(reply["warning"].is_string(), reason, "{addr}: {reply}");
+    }
+    edits(&mut app, from + 5).await;
+    // A cue that plays its whole file ends where the file does.
+    remote.command("/cue/2/endTime/-/0.1", vec![]).await;
+    edits(&mut app, from + 6).await;
+    let end = remote.ask("/cue/2/endTime", vec![]).await["data"].as_f64();
+    assert_eq!(end, Some(1.9), "its two seconds less a tenth");
+    show.finish();
+}
+
+/// Silence is as far down as a level goes, and a step up from it starts at the quietest level heard. Steps of
+/// a tenth there and back end on the number they began with. A limit refuses and changes nothing.
+#[tokio::test]
+async fn osc_steps_end_at_silence_and_do_not_creep() {
+    let mut ws = with_passcodes(lasting_workspace());
+    ws.settings.output_max_db = 0.0;
+    ws.cue_lists[0].cues[1].kind.levels_mut().unwrap().master_db = -58.0;
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    joins(&mut remote, "4444").await;
+    let mut count = app.changed.len();
+    let mut goes = async |app: &mut Ws, remote: &mut Osc, addr: &str| {
+        remote.command(&format!("/cue/2/{addr}"), vec![]).await;
+        count += 1;
+        edits(app, count).await;
+    };
+    for (addr, db) in [
+        ("level/0/0/-/3", -120.0),
+        ("level/0/0/+/3", -57.0),
+        ("level/0/0/-/1000", -120.0),
+        ("level/0/0/+/60", 0.0),
+    ] {
+        goes(&mut app, &mut remote, addr).await;
+        assert_eq!(main_level(&app, 2), db, "{addr}");
+    }
+    let past = async |remote: &mut Osc, addr: &str| {
+        let reply = remote.ask(addr, vec![]).await;
+        assert_eq!(reply["status"], "error", "{addr}: {reply}");
+    };
+    past(&mut remote, "/cue/2/level/0/0/+/0.1").await;
+    goes(&mut app, &mut remote, "level/0/0/-/200").await;
+    for addr in [
+        "/cue/2/level/0/0/-/1",
+        "/cue/2/rate/+/33",
+        "/cue/2/rate/-/0.98",
+        "/cue/2/preWait/-/0.1",
+        "/cue/2/preWait/+/86400.1",
+    ] {
+        past(&mut remote, addr).await;
+    }
+    goes(&mut app, &mut remote, "level/0/0/+/10").await;
+    assert_eq!(main_level(&app, 2), -50.0);
+    for sign in ["+", "-"] {
+        for _ in 0..10 {
+            goes(&mut app, &mut remote, &format!("level/0/0/{sign}/0.1")).await;
+            goes(&mut app, &mut remote, &format!("preWait/{sign}/0.1")).await;
+        }
+        let there = inspected(&app, 2);
+        let (db, wait) = if sign == "+" {
+            (-49.0, 1.0)
+        } else {
+            (-50.0, 0.0)
+        };
+        assert_eq!((main_level(&app, 2), there.pre_wait), (db, wait));
+    }
+    show.finish();
+}
+
 // What a remote that listens is told of
 
 /// A cue in a list of its own that nothing plays, for [`Osc::told`].

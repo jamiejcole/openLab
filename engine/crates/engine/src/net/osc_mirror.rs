@@ -21,9 +21,8 @@ use openlab_core::protocol::{
     Upsert, WaitProgress, WireCueState, WireWait,
 };
 use openlab_core::{
-    ContinueMode, Cue, CueId, CueKind, CueList, CueListId, CueProperty, FillStyle, MAX_CHANNELS,
-    MidiMessageType, NetworkFadeType, NetworkNumberType, OscAccess, OscRights, PlayCount, StageId,
-    TargetType, Workspace, WorkspaceId,
+    Cue, CueId, CueKind, CueList, CueListId, CueProperty, MAX_CHANNELS, MidiMessageType, OscAccess,
+    OscRights, StageId, Workspace, WorkspaceId,
 };
 use serde_json::{Map, Value, json};
 
@@ -881,11 +880,6 @@ impl MirrorShow<'_> {
             CueField::DefaultName => json!(cue.default_name()),
             CueField::DisplayName | CueField::ListName => json!(cue.display_name()),
             CueField::ColorName | CueField::LiveColorName => json!(cue.color.shared_name()),
-            CueField::ContinueMode => json!(match cue.continue_mode {
-                ContinueMode::DoNotContinue => 0,
-                ContinueMode::AutoContinue => 1,
-                ContinueMode::AutoFollow => 2,
-            }),
             CueField::PreWaitElapsed => json!(self.0.progress(id, PRE_WAIT).0),
             CueField::PercentPreWaitElapsed => json!(self.0.progress(id, PRE_WAIT).1),
             CueField::PostWaitElapsed => json!(self.0.progress(id, POST_WAIT).0),
@@ -917,37 +911,17 @@ impl MirrorShow<'_> {
             },
             // Several of these: `cue_properties`.
             CueField::ValuesForKeys | CueField::ValuesForKeysWithArguments => return None,
-            CueField::StartTime => match &cue.kind {
-                CueKind::Audio { start_time, .. } => json!(start_time),
-                CueKind::Video { timing, .. } => json!(timing.start_time),
-                _ => return None,
-            },
             // The end of its file where none is set.
-            CueField::EndTime => {
-                let set = match &cue.kind {
-                    CueKind::Audio { end_time, .. } => *end_time,
-                    CueKind::Video { timing, .. } => timing.end_time,
-                    _ => return None,
-                };
-                json!(set.or_else(|| self.0.files.get(&id)?.0)?)
-            }
-            CueField::PlayCount => json!(match writes::own_loop(&cue.kind)? {
-                PlayCount::Times(n) => n.get(),
-                PlayCount::Endless => 1,
-                PlayCount::Skip => 0,
-            }),
+            CueField::EndTime => match writes::value(&self.0.workspace, cue, field) {
+                None if cue.kind.has_media() => json!(self.0.files.get(&id)?.0?),
+                set => set?,
+            },
             CueField::Text => match &cue.kind {
                 CueKind::Text { style, .. } => json!(style.text),
                 _ => return None,
             },
             // Named by the message's arguments, which are taken into it before.
             CueField::Level(None) | CueField::SliderLevel(None) => return None,
-            CueField::Level(Some(place)) => {
-                json!(writes::level(&self.0.workspace, &cue.kind, place)?)
-            }
-            CueField::SliderLevel(Some(output)) => {
-                json!(writes::level(&self.0.workspace, &cue.kind, (0, output))?)
-            }
             CueField::SliderLevels => {
                 json!(writes::rows(&self.0.workspace, &cue.kind, 0)?.first()?)
             }
@@ -969,10 +943,9 @@ impl MirrorShow<'_> {
             CueField::Name => json!(cue.name),
             CueField::Number => json!(cue.number.as_deref().unwrap_or("")),
             CueField::Notes => json!(cue.notes),
-            CueField::PreWait => json!(cue.pre_wait),
-            CueField::PostWait => json!(cue.effective_post_wait()),
             CueField::Duration | CueField::CurrentDuration => {
-                json!(action_length(&self.0.workspace, cue, &self.0.lengths)?)
+                let played = self.0.lengths.get(&id).copied();
+                json!(writes::action_length(&self.0.workspace, cue, played)?)
             }
             CueField::UniqueId => json!(upper(cue.id)),
             CueField::IsLoaded => json!(state == Some(WireCueState::Loaded)),
@@ -993,35 +966,6 @@ impl MirrorShow<'_> {
             | CueField::CartColumns
             | CueField::Playhead
             | CueField::PlayheadId => return None,
-            CueField::FadeType
-            | CueField::FadeFrom
-            | CueField::FadeTo
-            | CueField::FadeNumberType
-            | CueField::Fps => {
-                let send = writes::osc_message(&self.0.workspace, &cue.kind)?;
-                match field {
-                    CueField::FadeType => json!(match send.fade_type {
-                        NetworkFadeType::None => 0,
-                        NetworkFadeType::Fade1d => 1,
-                        NetworkFadeType::Fade2d => 2,
-                    }),
-                    CueField::FadeFrom => json!(send.fade_from),
-                    CueField::FadeTo => json!(send.fade_to),
-                    CueField::FadeNumberType => json!(match send.number_type {
-                        NetworkNumberType::Integers => 0,
-                        NetworkNumberType::Floats => 1,
-                    }),
-                    _ => json!(send.fps),
-                }
-            }
-            CueField::Rate => json!(cue.kind.playback_rate()?),
-            CueField::TargetMode => match cue.kind.target_type() {
-                _ if !matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. }) => {
-                    return None;
-                }
-                TargetType::Patch => json!(1),
-                TargetType::Cue | TargetType::Invalid => json!(0),
-            },
             CueField::PatchTargetId => match &cue.kind {
                 CueKind::Fade { target_patch, .. } | CueKind::Reset { target_patch, .. } => {
                     json!(target_patch.map(|p| upper(p.0)).unwrap_or_default())
@@ -1039,38 +983,7 @@ impl MirrorShow<'_> {
                     .unwrap_or("")
             ),
             CueField::CueTargetId => json!(cue.kind.target().map_or("none".to_owned(), upper)),
-            geometry => {
-                let g = match &cue.kind {
-                    CueKind::Video { geometry, .. } => geometry,
-                    // It has the rest too, but nothing of them shows on a text.
-                    CueKind::Text { geometry, .. }
-                        if writes::takes(&self.0.workspace, cue, field) =>
-                    {
-                        geometry
-                    }
-                    _ => return None,
-                };
-                match geometry {
-                    CueField::Translation => json!([g.translation.x, g.translation.y]),
-                    CueField::TranslationX => json!(g.translation.x),
-                    CueField::TranslationY => json!(g.translation.y),
-                    CueField::Scale => json!([g.scale.x, g.scale.y]),
-                    CueField::ScaleX => json!(g.scale.x),
-                    CueField::ScaleY => json!(g.scale.y),
-                    CueField::Opacity => json!(g.opacity),
-                    CueField::Layer => json!(g.layer),
-                    CueField::FillStyle => json!(match g.fill_style {
-                        FillStyle::Fit => 0,
-                        FillStyle::Fill => 1,
-                        FillStyle::Stretch => 2,
-                    }),
-                    CueField::CropTop => json!(g.crop.top),
-                    CueField::CropBottom => json!(g.crop.bottom),
-                    CueField::CropLeft => json!(g.crop.left),
-                    CueField::CropRight => json!(g.crop.right),
-                    _ => return None,
-                }
-            }
+            field => writes::value(&self.0.workspace, cue, field)?,
         })
     }
 
@@ -1151,51 +1064,6 @@ fn cue_json(cue: &Cue, form: Form, depth: usize) -> Value {
         object.insert("cues".to_owned(), Value::Array(children));
     }
     object
-}
-
-/// What `/cue/{n}/duration` reports: a Wait or Fade cue's duration, an Audio or Video cue's
-/// action length as the engine last reported it, 0 for a cue whose action is instant; `None`
-/// (an error reply) for an Audio or Video cue whose length is unknown (not probed, missing,
-/// looping until devamped, a still shown until stopped) and for a Group, whose length this copy
-/// does not work out, and a Network cue on a text or hex patch, which has no duration.
-fn action_length(ws: &Workspace, cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
-    match &cue.kind {
-        CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
-        // How long it resends or fades its message; 0 when it sends once.
-        kind @ CueKind::Network { .. } => writes::osc_message(ws, kind).map(|s| s.duration),
-        // How long it fades its value; 0 when it sends once.
-        CueKind::Midi { message, .. } => Some(if message.is_timed() {
-            message.duration
-        } else {
-            0.0
-        }),
-        // Its typed duration; none while it runs until stopped.
-        CueKind::Mic { duration, .. } => (*duration > 0.0).then_some(*duration),
-        // A Video cue's: its movie's length or its still's typed duration, as the engine
-        // reports it (none while unknown, or for a still shown until stopped).
-        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
-            lengths.get(&cue.id).copied()
-        }
-        CueKind::Group { .. } => None,
-        // From its frames; none while it runs until stopped.
-        CueKind::Timecode {
-            rate,
-            start_frame,
-            end_frame,
-            ..
-        } => end_frame.map(|end| rate.seconds_between(*start_frame, end)),
-        CueKind::Memo
-        | CueKind::Start { .. }
-        | CueKind::Stop { .. }
-        | CueKind::Pause { .. }
-        | CueKind::Load { .. }
-        | CueKind::Reset { .. }
-        | CueKind::Devamp { .. }
-        | CueKind::GoTo { .. }
-        | CueKind::Arm { .. }
-        | CueKind::Disarm { .. }
-        | CueKind::Target { .. } => Some(0.0),
-    }
 }
 
 const PRE_WAIT: Part = Part::Wait(WireWait::PreWait);
