@@ -54,7 +54,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
   An engine that dies before a playhead move's news came has the next one stand where the move went (`Doc::heads_sent`), as the Mac's.
   A refusal is given at once; the wait ends as a failure after `REQUEST_WAIT`, or when the link or the workspace goes. A later click replaces the call held (`Window::playhead_asked`). GO, Esc and the other transport answers never wait: what was pressed after an Esc goes out on its answer.
 - The engine does not refuse edits in Show Mode: `Client::edit`, `edit_call`, `undo` and `redo` do (`Failure::ShowMode`).
-  - Show Mode that comes from outside (a remote's OSC) is on before the app knows: `send_typed_before_show_mode` (`ui/perform.rs`), as the news is taken in and before anything is drawn, sends what is typed past that lock (`Doc::sending_typed`). Notes refused go to their file, other words refused are named in the footer.
+  - Show Mode that comes from outside (a remote's OSC) is on before the app knows: `send_typed_before_show_mode` (`ui/perform.rs`), as the news is taken in and before anything is drawn, sends what is typed past that lock (`Doc::sending_typed`). Notes refused go to their file; other words the app refuses, and those of a cue list's own field, which only its drawing can send, are named in the footer.
 - Workspace settings are not locked, as on the Mac, except the two MIDI pages, which Show Mode greys (`ui/settings/mod.rs`).
 - The app sleeps until a message, a key or the pointer wakes it, and draws about 30 times a second only while something plays.
 

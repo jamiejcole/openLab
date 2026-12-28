@@ -34,8 +34,8 @@ format may change between releases, and openLab is not yet meant for production 
   (`docs/osc.md`). A custom address called `/listen` or `/ignore`, or one of those after them, is removed as above.
 - An OSC remote can edit and save the workspace: `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo`,
   `/redo` and `/save`, and read and switch Show Mode with `/showMode` and `/toggleEditShowMode` (`docs/osc.md`). All need
-  the Edit right, and in Show Mode the cues stay as they are. What is half typed in the app as a remote turns Show
-  Mode on is stored first. **A custom address of a show called one of these (a
+  the Edit right, and those that add, move, delete or number cues, undo and redo are refused in Show Mode. What is half typed in the app as a remote turns Show
+  Mode on is stored first, or named if it cannot be. **A custom address of a show called one of these (a
   button that sends `/save` or `/undo` for GO, say) is removed when the show opens**, and the Warnings page names the
   address and its action: give that action another one in Workspace Settings.
 - On Windows the computer and display stay awake in Show Mode and while cues play, and the engine starts the app

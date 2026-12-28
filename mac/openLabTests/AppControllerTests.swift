@@ -204,7 +204,7 @@ final class AppControllerTests: XCTestCase {
     /// to the Fade cue below it) and unsaved changes, and the app connected to it with one window.
     private func build() async throws {
         app?.closeAllWindows()
-        real = try await TestEngine.start()
+        real = try await TestEngine.start(osc: name.contains("testOsc"))
         let real = real!
         NotesKeeper.folder = real.folder.appendingPathComponent("kept-notes", isDirectory: true)
         infoURL = real.infoURL
@@ -3880,7 +3880,8 @@ final class AppControllerTests: XCTestCase {
         let store = wc.store
         wc.window?.setContentSize(NSSize(width: 800, height: 500))
         guard case .success = await store.send(command: .setOscRights(nil, .all)) else { return XCTFail("rights") }
-        let console = try XCTUnwrap(OscTcpClient(port: try await store.listenOnOwnOscPort()))
+        let port = try await store.listenOnOwnOscPort()
+        let console = try XCTUnwrap(OscTcpClient(port: port))
         wc.cueList.select([intro])
         wc.inspector.setSelection([intro])
         XCTAssertTrue(wc.isVisible(.inspector))
@@ -3933,7 +3934,8 @@ final class AppControllerTests: XCTestCase {
         let wc = try XCTUnwrap(app.windows["1"])
         let store = wc.store
         guard case .success = await store.send(command: .setOscRights(nil, .all)) else { return XCTFail("rights") }
-        let console = try XCTUnwrap(OscTcpClient(port: try await store.listenOnOwnOscPort()))
+        let port = try await store.listenOnOwnOscPort()
+        let console = try XCTUnwrap(OscTcpClient(port: port))
         let standing = try XCTUnwrap(wc.standingByCue)
         let notes = wc.masthead.notesView
         XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(notes))

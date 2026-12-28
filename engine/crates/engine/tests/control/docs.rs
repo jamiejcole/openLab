@@ -2087,6 +2087,37 @@ fn saves_of_what_is_being_written_already_are_that_save() {
     let saved = load_show(&fs::read_to_string(&path).unwrap()).unwrap();
     assert!(!saved.workspace.show_mode);
     assert_eq!(saved.workspace.find_cue(id(1)).unwrap().name, "edited");
+
+    // One that says the same as the save under way, but with another asked for between them, is its own.
+    let mut asked = Vec::new();
+    let mut ask = |r: &mut Rig, what: Request| {
+        let (to, replies) = reply_channel();
+        let (id, request) = (r.s.request_id(), what);
+        r.s.control_mut().handle(Inbox::Client {
+            message: ClientMessage::Request { id, request },
+            reply: to,
+        });
+        asked.push(replies);
+    };
+    rename(&mut r.s, 1, "again");
+    ask(&mut r, Request::Save);
+    ask(&mut r, Request::SetShowMode { on: true });
+    ask(&mut r, Request::Save);
+    ask(&mut r, Request::SetShowMode { on: false });
+    ask(&mut r, Request::Save);
+    for _ in 0..3 {
+        release_tx.send(()).unwrap();
+    }
+    r.s.settle_docs();
+    for replies in &mut asked {
+        let answers: Vec<ServerMessage> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
+        ok_result(&answers);
+    }
+    let saved = load_show(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(
+        !saved.workspace.show_mode,
+        "the last save is what the file holds"
+    );
 }
 
 /// Two Saves As into two other folders asked one after the other, before either is answered:

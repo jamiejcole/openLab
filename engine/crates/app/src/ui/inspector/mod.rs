@@ -727,10 +727,11 @@ pub(super) fn half_typed(window: &mut super::window::Window, list: bool) -> Vec<
     }
     let draft = state.draft.as_ref().filter(|d| !d.notes);
     let words = draft.map(|d| (&d.text.words().text, &d.shown.text));
-    let cell = window.editing.as_ref().map(|c| (&c.text, &c.shown));
+    let in_lists = window.list_windows.iter().filter_map(|w| w.editing());
+    let cells = window.editing.iter().chain(in_lists);
     let typed = words
         .into_iter()
-        .chain(cell)
+        .chain(cells.map(|c| (&c.text, &c.shown)))
         .filter(|(now, was)| now != was);
     typed.map(|(now, _)| now.clone()).collect()
 }

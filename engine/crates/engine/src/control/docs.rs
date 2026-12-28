@@ -2032,14 +2032,15 @@ impl DocCx<'_> {
         let moved = self.doc.show_path.as_deref() != Some(path.as_path())
             && new_dir.is_some()
             && new_dir != old_dir;
-        // The very workspace is on its way to that file: this save is that one.
+        // The very workspace is on its way to that file: this save is that one. Only the newest will do: one
+        // asked for after it writes something else over it.
         let same = |s: &&mut PendingSave| {
             s.revision == self.doc.revision
                 && s.show_mode == self.doc.show_mode
                 && s.moved.is_none()
                 && s.path == path
         };
-        if !moved && let Some(under_way) = self.doc.file.saves.iter_mut().find(same) {
+        if !moved && let Some(under_way) = self.doc.file.saves.last_mut().filter(same) {
             under_way.waiters.push((id, to.clone()));
             return;
         }

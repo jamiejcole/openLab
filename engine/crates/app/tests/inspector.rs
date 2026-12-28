@@ -7257,4 +7257,29 @@ fn osc_show_mode_keeps_typed_text() {
     s.frame();
     switch(&mut s, true);
     assert!(s.shows("\u{201c}abc\u{201d}"), "{:?}", s.drawn());
+    switch(&mut s, false);
+
+    // The same in a window of the list's own, on a cue that is not standing by.
+    s.add_waits(&[30.0]);
+    s.h.set_size(egui::vec2(1280.0, 800.0));
+    s.settle();
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    let name = s.row_names()[1].clone();
+    let there = common::all_at(&s, &name)[1].center();
+    s.click_at(there, PLAIN);
+    s.settle();
+    s.key(PLAIN, Key::E);
+    s.settle();
+    s.type_text("xyz");
+    s.frame();
+    assert!(
+        s.window().editing.is_none(),
+        "not the workspace window's cell"
+    );
+    switch(&mut s, true);
+    assert!(s.shows("\u{201c}xyz\u{201d}"), "{:?}", s.drawn());
 }

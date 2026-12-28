@@ -230,17 +230,18 @@ cue, a place that does not exist) gets an `error` and changes nothing. None of t
 | `/delete/active` | none | Edit | deletes every cue that runs or is paused, as one step of undo. An `error` when none does |
 | `/delete_id/{id}` | none | Edit | deletes the cue, cue list or cart with that unique id |
 | `/renumber` | first number, step above 0, then, if you like, a prefix and a suffix | Edit | numbers the cue at the active list's playhead |
-| `/undo` | none | Edit | takes back the **newest** edit made on the show computer, whoever made it: a remote or the operator in the app |
+| `/undo` | none | Edit | takes back the **newest** edit made on the show computer, whoever made it: a remote or the operator in the app. With none left nothing happens, as with `/redo` |
 | `/redo` | none | Edit | makes the edit taken back last again |
 | `/save` | none | Edit | saves the workspace to its file; the reply comes once the file is written. A workspace never saved has no file: `error`; save it in the app first |
 | `/showMode` | none to read, or 1 or true / 0 or false to set | View to read, Edit to set | Show Mode. A read replies `true` or `false`; a set has no reply |
 | `/toggleEditShowMode` | none | Edit | switches between Edit Mode and Show Mode. No reply |
 
-- **In Show Mode the cues stay as they are.** `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo` and
-  `/redo` get an `error`, and Warnings names the sender. `/save`, `/showMode` and `/toggleEditShowMode` work.
+- **In Show Mode cues are not added, moved, deleted or numbered by these.** `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo` and
+  `/redo` get an `error`, and Warnings names the sender. What is written to one cue (`/cue/{number}/name`, `/number` and the like) works as in Edit Mode. `/save`, `/showMode` and `/toggleEditShowMode` work.
 - A remote may turn Show Mode off; Warnings then names it. Give **Edit** only to remotes that may do so.
 - What is half typed in the app as a remote turns Show Mode on is stored first. Notes that cannot be stored are kept
-  in a file, other text is named in the footer.
+  in a file, other text the app cannot store is named in the footer (on Windows also what is typed in a cue
+  list's own field, such as its number).
 - Edits and saves that come faster than the show can take them get an `error` with a `warning` that says so, so
   that a GO never waits long for them: send them again. At most 256 wait at a time.
 
@@ -661,7 +662,7 @@ argument, or a name that is none of these, is an `error`.
 - `/panicInTime` takes at most 60 seconds, as the workspace's panic time does; QLab 5 takes any.
 - `/go/{number}` and `/go` with a number take no cue list's number: `/cue/{number}/start` starts a list.
 - `/currentCueList` cannot make a cart the active list.
-- In Show Mode a remote cannot add, delete, move or number cues, or undo; QLab 5 lets it.
+- In Show Mode `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo` and `/redo` are refused; QLab 5 takes them.
 - `/delete/selected` and `/renumber` act on the cue at the playhead, not on the rows highlighted in the app.
 - `/new` makes no Light, Camera, Script or MIDI File cue: `error`.
 - Wrong passcodes are counted per IP address and across all workspaces, and over TCP as over
