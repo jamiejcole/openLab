@@ -705,13 +705,16 @@ fn other_overrides(store: &crate::store::Store) -> Vec<&'static str> {
         return Vec::new();
     };
     let midi = &status.midi_overrides;
-    let output = status.network_output_disabled
+    let network = status.network_output();
+    let output = network.is_all()
         || status.timecode_output_disabled
         || midi.voice_output_disabled
         || midi.msc_output_disabled
         || midi.sysex_output_disabled;
     let words = [
         output.then_some(strings::FOOTER_OUTPUT_OVERRIDE),
+        (network.external_disabled && !network.is_all()).then_some(strings::EXTERNAL_OUTPUT_OFF),
+        (network.local_disabled && !network.is_all()).then_some(strings::LOCAL_OUTPUT_OFF),
         midi.any_input_disabled()
             .then_some(strings::FOOTER_INPUT_OVERRIDE),
         status

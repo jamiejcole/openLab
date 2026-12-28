@@ -172,12 +172,15 @@ impl SystemTransport {
     }
 }
 
-pub(super) fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-    let bare = host
-        .strip_prefix('[')
+/// A host without the brackets an IPv6 address may be written in.
+fn bare(host: &str) -> &str {
+    host.strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    let found: Vec<SocketAddr> = (bare, port)
+        .unwrap_or(host)
+}
+
+pub(super) fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let found: Vec<SocketAddr> = (bare(host), port)
         .to_socket_addrs()
         .map_err(|e| e.to_string())?
         .collect();
@@ -195,6 +198,16 @@ pub fn prefer_ipv4(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
     let (v4, v6): (Vec<SocketAddr>, Vec<SocketAddr>) =
         addrs.iter().copied().partition(SocketAddr::is_ipv4);
     v4.into_iter().chain(v6).collect()
+}
+
+/// The IP address a host is written as, if it is one.
+pub(super) fn literal(host: &str) -> Option<std::net::IpAddr> {
+    bare(host).parse().ok()
+}
+
+/// The address a message goes to, of those found for its host ([`prefer_ipv4`]).
+pub(super) fn first_address(addrs: &[SocketAddr]) -> Option<&SocketAddr> {
+    (addrs.iter().find(|a| a.is_ipv4())).or_else(|| addrs.first())
 }
 
 /// Where a message to `to` goes: the addresses found for it, or its host resolved now.

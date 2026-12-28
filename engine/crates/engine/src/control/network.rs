@@ -5,7 +5,7 @@
 
 use std::sync::atomic::Ordering;
 
-use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
+use openlab_core::protocol::{LogKind, LogLevel, NetworkOutputOverrides, RuntimeChange};
 use openlab_core::{
     CueId, CueKind, NetworkFadeType, NetworkMessage, NetworkMessageType, NetworkPatchId, OscArg,
 };
@@ -46,22 +46,27 @@ fn message_text(message: &NetworkMessage) -> String {
     }
 }
 
+/// Where network messages come from or go to, in the log.
+const DEVICES: &str = "other devices";
+const THIS_COMPUTER: &str = "this computer";
+
+/// What the patches held back were worked out from: the switches, this computer's addresses and
+/// those of the doc's destinations, by the number of their last change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct HeldBackBy {
+    off: NetworkOutputOverrides,
+    own: u64,
+    destinations: u64,
+}
+
 impl super::Control {
     /// The network input overrides, for every doc: OSC from other devices, and from this computer.
     pub(super) fn set_network_input_disabled(&mut self, external: bool, local: bool) {
         let eng = &mut self.eng;
         let mut said = Vec::new();
         for (off, now, whose) in [
-            (
-                external,
-                &mut eng.network_external_input_disabled,
-                "other devices",
-            ),
-            (
-                local,
-                &mut eng.network_local_input_disabled,
-                "this computer",
-            ),
+            (external, &mut eng.network_external_input_disabled, DEVICES),
+            (local, &mut eng.network_local_input_disabled, THIS_COMPUTER),
         ] {
             if *now == off {
                 continue;
@@ -89,15 +94,23 @@ impl super::Control {
 
 impl Engine {
     /// PB-10, for every doc.
-    pub(super) fn set_network_disabled(&mut self, disabled: bool) {
-        if self.network_disabled() != disabled {
-            self.net_disabled.store(disabled, Ordering::SeqCst);
-            let text = if disabled {
-                "network output disabled: Network cues send nothing"
-            } else {
-                "network output enabled"
-            };
-            self.log_override(text.to_owned());
+    pub(super) fn set_network_output(&mut self, off: NetworkOutputOverrides) {
+        let was = self.network_output();
+        if was == off {
+            return;
+        }
+        self.net_switches.set(off);
+        for (was, off, whose) in [
+            (was.external_disabled, off.external_disabled, DEVICES),
+            (was.local_disabled, off.local_disabled, THIS_COMPUTER),
+        ] {
+            if was != off {
+                self.log_override(if off {
+                    format!("network output to {whose} disabled: nothing is sent there")
+                } else {
+                    format!("network output to {whose} enabled")
+                });
+            }
         }
     }
 }
@@ -118,6 +131,36 @@ impl Engine {
 }
 
 impl DocCx<'_> {
+    /// Keeps the list of patches whose cues send nothing, and tells it when it changed. With all
+    /// output on it looks at one number.
+    pub(super) fn follow_held_back(&mut self) {
+        let off = self.eng.network_output();
+        let on = off == NetworkOutputOverrides::default();
+        if on && self.doc.held_back_by.off == off {
+            return;
+        }
+        if !on {
+            (self.eng.own).follow_unless_busy(&self.eng.own_addresses);
+        }
+        let by = HeldBackBy {
+            off,
+            own: self.eng.own.seen(),
+            destinations: self.doc.net.changes(),
+        };
+        if by == self.doc.held_back_by {
+            return;
+        }
+        self.doc.held_back_by = by;
+        let held: Vec<NetworkPatchId> = (self.doc.model.ws().network_patches.iter())
+            .filter(|p| !on && self.doc.net.held_back(p, off, &self.eng.own))
+            .map(|p| p.id)
+            .collect();
+        if held != self.doc.network_held_back {
+            self.doc.network_held_back = held;
+            self.document();
+        }
+    }
+
     /// A Network cue's turn (CT-30): encodes the message and hands it to its destination's
     /// worker. Whatever goes wrong is a warning; the cue completes regardless (QLab: a Network
     /// cue does not wait for, or learn of, delivery).
@@ -163,6 +206,10 @@ impl DocCx<'_> {
             );
             return;
         }
+        // Known already to go nowhere: its worker says so, and the log does not list it as sent.
+        let off = self.eng.network_output();
+        let held = off != NetworkOutputOverrides::default()
+            && self.doc.net.held_back(&patch, off, &self.eng.own);
         let sent = match message {
             NetworkMessage::Osc { address, args } => {
                 match netout::packet(address, args, patch.protocol) {
@@ -179,7 +226,7 @@ impl DocCx<'_> {
         match sent {
             // Only while the workspace's OSC output log is on (QLab's Logs tab tick); off, not
             // even the text is built.
-            SendOutcome::Queued if self.doc.model.ws().settings.log_osc_out => {
+            SendOutcome::Queued if self.doc.model.ws().settings.log_osc_out && !held => {
                 // The message as it was handed over, so the log shows what the device was sent;
                 // a failed delivery is its own warning later.
                 let text = message_text(message);
@@ -215,6 +262,28 @@ impl DocCx<'_> {
                 // A TCP failure also asks for a fresh look-up of the host.
                 self.doc.net.answer(answer, now);
                 self.net_warning(cue, raw, message);
+            }
+            NetAnswer::HeldBack {
+                cue,
+                destination,
+                local,
+                raw,
+            } => {
+                if let Some(more) = self.reportable(cue, raw) {
+                    let label = self.cue_label(cue);
+                    let whose = if local { THIS_COMPUTER } else { DEVICES };
+                    self.record(
+                        LogKind::Engine,
+                        LogLevel::Info,
+                        format!(
+                            "{label}: network output to {whose} is disabled, message to \
+                             {destination} not sent{}",
+                            more_text(more)
+                        ),
+                        Some(cue),
+                        None,
+                    );
+                }
             }
             lookup @ NetAnswer::Lookup { .. } => {
                 self.doc.net.answer(lookup, now);

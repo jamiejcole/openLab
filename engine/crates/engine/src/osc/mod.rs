@@ -55,6 +55,8 @@ pub use session::{
 pub use text::{MAX_TEXT_ARGS, MAX_TEXT_STRING_BYTES, TextError, parse_text};
 pub use words::{Beside, Doomed, NewItem, ShowWord, Wanted};
 
+use crate::net::{OwnAddresses, OwnCopy};
+
 /// The UDP port QLab listens on, and so do we (UDP and TCP).
 pub const OSC_PORT: u16 = 53000;
 /// The UDP port replies and updates go to.
@@ -292,6 +294,8 @@ pub struct Osc {
     overrides_off: u16,
     /// The input switch the messages being handled come under; `None`: none.
     input: Option<OverrideSwitch>,
+    /// This computer's addresses: which output switch a remote comes under.
+    own: OwnCopy,
     /// Who was told of in the log for sending while input was off.
     held_back: input_off::Warned<std::net::IpAddr>,
     /// Per doc, the capture wait that already took its message: the copy says a wait is on
@@ -359,6 +363,7 @@ impl Osc {
             log_received: false,
             overrides_off: 0,
             input: None,
+            own: OwnCopy::default(),
             held_back: input_off::Warned::default(),
             captured: HashMap::new(),
             listening_changed: false,
@@ -401,6 +406,9 @@ impl Osc {
         let query = self.queries.pop_front()?;
         let show = docs.iter().find(|d| d.doc == query.doc)?.show;
         if show.workspace_id() != query.workspace {
+            return None;
+        }
+        if self.is_output_off(query.peer) {
             return None;
         }
         let mut out = Outcome::default();
@@ -485,6 +493,22 @@ impl Osc {
     /// (`/overrides/...` reads and toggles).
     pub fn set_overrides_off(&mut self, off: u16) {
         self.overrides_off = off;
+    }
+
+    /// Takes over a change of this computer's addresses.
+    pub(crate) fn follow_own(&mut self, own: &OwnAddresses) {
+        self.own.follow(own);
+    }
+
+    /// Whether `peer` is at an address of this computer.
+    pub(crate) fn is_own(&self, peer: Peer) -> bool {
+        self.own.holds(peer.ip())
+    }
+
+    /// Whether network output to `peer` is off: it is sent no update, no event and no reply but to a
+    /// word of the switches. What is not sent is never kept for later.
+    pub fn is_output_off(&self, peer: Peer) -> bool {
+        self.overrides_off & OverrideSwitch::of_receiver(self.is_own(peer)).bit() != 0
     }
 
     pub fn stats(&self) -> &OscStats {
@@ -1315,6 +1339,8 @@ impl Osc {
         if is_heavy_query(&parsed.address, args) {
             match self.heavy {
                 HeavyQueries::Answered => {}
+                // Its answer would go nowhere.
+                HeavyQueries::Waiting if self.is_output_off(ask.peer) => return false,
                 HeavyQueries::Waiting => {
                     self.queue_query(doc, (parsed, args), &ask, out);
                     return false;
@@ -1524,7 +1550,13 @@ impl Osc {
     /// one that may not), and for a UDP peer that has not connected with a passcode a
     /// per-source-IP byte budget (a forged source address must not turn us into an amplifier).
     /// Dropped replies are counted.
+    ///
+    /// With network output to the peer off it is not made at all, but for the answer to a word of the
+    /// override switches.
     fn push_reply(&mut self, ask: &Asked<'_>, reply: &Reply, out: &mut Outcome) {
+        if self.is_output_off(ask.peer) && !is_override_word(ask.path) {
+            return;
+        }
         // Checked before the reply is built: once a call is at a cap the rest of a flood costs
         // nothing.
         if out.replies.len() >= MAX_REPLIES_PER_CALL
@@ -1570,6 +1602,16 @@ impl Osc {
         }
         out.replies.push(message);
     }
+}
+
+/// Whether `path` reads, sets or flips an Override Controls switch.
+fn is_override_word(path: &str) -> bool {
+    parse_address(path).is_some_and(|parsed| {
+        matches!(
+            parsed.address,
+            Address::Override(_) | Address::ToggleOverride(_)
+        )
+    })
 }
 
 /// QLab's answers to `/connect`: `ok:` and the granted rights (`ok:view|edit`, `ok:` for none),

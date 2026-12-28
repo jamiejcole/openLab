@@ -609,6 +609,7 @@ mod tests {
                     live_fade_preview: false,
                     osc_capture: None,
                     always_audition: false,
+                    network_held_back: Vec::new(),
                 },
                 workspace,
                 cue_states: vec![],
@@ -729,6 +730,7 @@ mod tap_tests {
                 live_fade_preview: false,
                 osc_capture: None,
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
             workspace: Workspace::new_empty(
                 WorkspaceId(uuid::Uuid::from_u128(1)),
@@ -785,6 +787,7 @@ mod tap_tests {
                     live_fade_preview: false,
                     osc_capture: None,
                     always_audition: false,
+                    network_held_back: Vec::new(),
                 },
             },
         ));

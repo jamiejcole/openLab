@@ -369,7 +369,10 @@ fn guest_status(mut status: SystemStatus) -> SystemStatus {
         outputs: _,
         log_dropped: _,
         log_seq: _,
+        // Told: why its Network cues send nothing.
         network_output_disabled: _,
+        network_external_output_disabled: _,
+        network_local_output_disabled: _,
         timecode_output_disabled: _,
         // Told: why incoming timecode starts nothing in the show it sees.
         timecode_input_disabled: _,
@@ -406,6 +409,8 @@ fn guest_document(mut document: DocumentState) -> DocumentState {
         midi_capture: _,
         // Told: its own GO auditions too while this is on.
         always_audition: _,
+        // Told: the marks of its cues.
+        network_held_back: _,
     } = &document;
     document.path = document.path.as_deref().map(guest_path);
     document

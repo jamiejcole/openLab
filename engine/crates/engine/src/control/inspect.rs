@@ -99,6 +99,7 @@ impl Control {
                     osc_capture: None,
                     midi_capture: None,
                     always_audition: false,
+                    network_held_back: Vec::new(),
                 },
                 workspace: self.none.ws.clone(),
                 cue_states: Vec::new(),
@@ -211,9 +212,14 @@ impl Control {
         self.eng.midi.overrides
     }
 
-    /// PB-10: whether the network output override is on (one flag for every doc).
+    /// PB-10: whether all network output is off (for every doc).
     pub fn network_output_disabled(&self) -> bool {
-        self.eng.network_disabled()
+        self.eng.network_output().is_all()
+    }
+
+    /// Which kinds of network output are off (for every doc).
+    pub fn network_output(&self) -> openlab_core::protocol::NetworkOutputOverrides {
+        self.eng.network_output()
     }
 
     /// Whether the Timecode output override is on.

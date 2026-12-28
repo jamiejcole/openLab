@@ -1589,12 +1589,14 @@ impl<'a> Run<'a> {
             "override-external-input"
             | "override-local-input"
             | "override-network"
+            | "override-local-output"
             | "override-timecode-input"
             | "override-midi-voice-in" => {
                 self.click_first(match id {
                     "override-external-input" => words::OVERRIDE_EXTERNAL_INPUT,
                     "override-local-input" => words::OVERRIDE_LOCAL_INPUT,
-                    "override-network" => words::OVERRIDE_NETWORK,
+                    "override-network" => words::OVERRIDE_EXTERNAL_OUTPUT,
+                    "override-local-output" => words::OVERRIDE_LOCAL_OUTPUT,
                     "override-timecode-input" => words::OVERRIDE_TIMECODE_INPUT,
                     _ => words::OVERRIDE_VOICE_IN,
                 });

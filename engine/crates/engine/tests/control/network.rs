@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, TransportAction, WireWarning,
+    ClientMessage, NetworkOutputOverrides, Outcome, Request, RuntimeChange, ServerMessage,
+    TransportAction, WireWarning,
 };
 use openlab_core::{
     ContinueMode, CueKind, CueProblem, CueState, NetworkMessageType, NetworkPatch, NetworkPatchId,
@@ -213,9 +214,48 @@ fn override_request(s: &mut OfflineShow, disabled: bool) -> Vec<ServerMessage> {
         request: Request::SetOutputOverrides {
             midi: Default::default(),
             network_disabled: disabled,
+            network: None,
             timecode_disabled: false,
         },
     })
+}
+
+/// A client that knows only `network_disabled`: it means both kinds, and one kind that is off is
+/// left as it is by a client that sees output on and says so again.
+#[test]
+fn an_older_clients_network_switch_means_both_kinds() {
+    let off = |external_disabled, local_disabled| NetworkOutputOverrides {
+        external_disabled,
+        local_disabled,
+    };
+    let mut s = show_of(
+        vec![osc(1, "/one", vec![])],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::new(Fake::default())),
+    );
+    override_request(&mut s, true);
+    assert_eq!(s.control().network_output(), off(true, true));
+    override_request(&mut s, false);
+    assert_eq!(s.control().network_output(), off(false, false));
+
+    let id = s.request_id();
+    s.send(ClientMessage::Request {
+        id,
+        request: Request::SetOutputOverrides {
+            midi: Default::default(),
+            network_disabled: false,
+            network: Some(off(true, false)),
+            timecode_disabled: false,
+        },
+    });
+    assert_eq!(s.control().network_output(), off(true, false));
+    assert!(!s.control().network_output_disabled());
+    override_request(&mut s, false);
+    assert_eq!(s.control().network_output(), off(true, false), "kept");
+    override_request(&mut s, true);
+    assert_eq!(s.control().network_output(), off(true, true));
+    override_request(&mut s, false);
+    assert_eq!(s.control().network_output(), off(false, false));
 }
 
 /// `/lx/go ,ifsT 7 0.5 "x"`, written out by hand so the encoder is not the oracle.

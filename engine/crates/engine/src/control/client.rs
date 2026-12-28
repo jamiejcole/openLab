@@ -6,9 +6,9 @@
 use std::path::PathBuf;
 
 use openlab_core::protocol::{
-    ClientMessage, DocSeq, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, OkBody, Outcome,
-    PatchMappingEntry, Request, RequestId, ResultData, ServerMessage, TransportAction,
-    WireResolution,
+    ClientMessage, DocSeq, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, NetworkOutputOverrides,
+    OkBody, Outcome, PatchMappingEntry, Request, RequestId, ResultData, ServerMessage,
+    TransportAction, WireResolution,
 };
 use openlab_core::{Editor, Footprint};
 
@@ -506,10 +506,12 @@ impl Control {
             ClientMessage::Request { id, request } => match request {
                 Request::SetOutputOverrides {
                     network_disabled,
+                    network,
                     timecode_disabled,
                     midi,
                 } => {
-                    self.set_network_disabled(network_disabled);
+                    let now = self.eng.network_output();
+                    (self.eng).set_network_output(now.asked(network_disabled, network));
                     self.eng.set_timecode_disabled(timecode_disabled);
                     self.eng.set_midi_overrides(midi);
                     self.publish_overrides();
@@ -915,11 +917,6 @@ impl Control {
             .collect();
         osc.sync_workspaces(&wanted);
     }
-
-    /// PB-10: Network cues of every open doc send nothing (or again).
-    fn set_network_disabled(&mut self, disabled: bool) {
-        self.eng.set_network_disabled(disabled);
-    }
 }
 
 /// Who a client message comes from: a sender bound to a doc (`None`: it is closed, or none is
@@ -1281,7 +1278,18 @@ impl Control {
         let off = !enabled;
         let mut midi = self.eng.midi.overrides;
         match switch {
-            OverrideSwitch::NetworkOutput => self.set_network_disabled(off),
+            OverrideSwitch::NetworkExternalOutput => {
+                self.eng.set_network_output(NetworkOutputOverrides {
+                    external_disabled: off,
+                    ..self.eng.network_output()
+                });
+            }
+            OverrideSwitch::NetworkLocalOutput => {
+                self.eng.set_network_output(NetworkOutputOverrides {
+                    local_disabled: off,
+                    ..self.eng.network_output()
+                });
+            }
             OverrideSwitch::TimecodeInput => self.set_timecode_input_disabled(off),
             OverrideSwitch::TimecodeOutput => self.eng.set_timecode_disabled(off),
             OverrideSwitch::MidiInput => midi.voice_input_disabled = off,
@@ -1315,7 +1323,8 @@ impl Control {
     fn is_switched_off(&self, switch: OverrideSwitch) -> bool {
         let midi = self.eng.midi.overrides;
         match switch {
-            OverrideSwitch::NetworkOutput => self.eng.network_disabled(),
+            OverrideSwitch::NetworkExternalOutput => self.eng.network_output().external_disabled,
+            OverrideSwitch::NetworkLocalOutput => self.eng.network_output().local_disabled,
             OverrideSwitch::TimecodeInput => self.eng.timecode_input_disabled,
             OverrideSwitch::TimecodeOutput => self.eng.timecode_disabled(),
             OverrideSwitch::MidiInput => midi.voice_input_disabled,

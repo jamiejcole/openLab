@@ -15093,6 +15093,7 @@ fn a_lost_devices_alarm_is_whole_in_the_least_footer_with_every_override_on() {
     for request in [
         Request::SetOutputOverrides {
             network_disabled: true,
+            network: None,
             timecode_disabled: true,
             midi: openlab_core::MidiOverrides {
                 voice_input_disabled: true,
@@ -16842,9 +16843,13 @@ fn a_dead_device_does_not_hold_the_show() {
     // The network's output off: both run, the row says so, and nothing is told.
     s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     s.overrides_known();
-    let at = s.at(words::OVERRIDE_NETWORK).center();
-    s.click_at(at, NONE);
-    s.settle();
+    for name in [
+        words::OVERRIDE_EXTERNAL_OUTPUT,
+        words::OVERRIDE_LOCAL_OUTPUT,
+    ] {
+        s.click(name);
+        s.settle();
+    }
     s.until("the override", |s| {
         s.advance(0.3);
         let status = s.store().status.as_ref();

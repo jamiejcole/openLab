@@ -5,7 +5,8 @@
 //! manual clock.
 
 use openlab_core::protocol::{
-    DeviceState, DeviceStatus, DiskStatus, OutputState, OutputStatus, SystemStatus,
+    DeviceState, DeviceStatus, DiskStatus, NetworkOutputOverrides, OutputState, OutputStatus,
+    SystemStatus,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +38,7 @@ pub struct Counters {
     pub log_dropped: u64,
     /// Sequence number of the newest show-log record.
     pub log_seq: u64,
-    pub network_output_disabled: bool,
+    pub network_output: NetworkOutputOverrides,
     pub timecode_output_disabled: bool,
     pub midi_overrides: openlab_core::MidiOverrides,
     pub timecode_input_disabled: bool,
@@ -64,7 +65,7 @@ pub struct Peek<'a> {
     /// The open output devices and their states, packed so a change is seen without a copy
     /// ([`outputs_fingerprint`]).
     pub outputs: u64,
-    pub network_output_disabled: bool,
+    pub network_output: NetworkOutputOverrides,
     pub timecode_output_disabled: bool,
     pub midi_overrides: openlab_core::MidiOverrides,
     pub timecode_input_disabled: bool,
@@ -108,7 +109,7 @@ impl<'a> Peek<'a> {
             device_name: c.device.name.as_deref(),
             device_state: c.device.state,
             outputs: outputs_fingerprint(c.outputs.iter().map(|o| o.state)),
-            network_output_disabled: c.network_output_disabled,
+            network_output: c.network_output,
             timecode_output_disabled: c.timecode_output_disabled,
             midi_overrides: c.midi_overrides,
             timecode_input_disabled: c.timecode_input_disabled,
@@ -126,7 +127,7 @@ struct Discrete {
     healthy: bool,
     device: (Option<String>, DeviceState),
     outputs: u64,
-    network_output_disabled: bool,
+    network_output: NetworkOutputOverrides,
     timecode_output_disabled: bool,
     midi_overrides: openlab_core::MidiOverrides,
     timecode_input_disabled: bool,
@@ -142,7 +143,7 @@ impl Discrete {
             healthy,
             device: (p.device_name.map(str::to_owned), p.device_state),
             outputs: p.outputs,
-            network_output_disabled: p.network_output_disabled,
+            network_output: p.network_output,
             timecode_output_disabled: p.timecode_output_disabled,
             midi_overrides: p.midi_overrides,
             timecode_input_disabled: p.timecode_input_disabled,
@@ -159,7 +160,7 @@ impl Discrete {
             && self.device.0.as_deref() == p.device_name
             && self.device.1 == p.device_state
             && self.outputs == p.outputs
-            && self.network_output_disabled == p.network_output_disabled
+            && self.network_output == p.network_output
             && self.midi_overrides == p.midi_overrides
             && self.timecode_input_disabled == p.timecode_input_disabled
             && self.network_external_input_disabled == p.network_external_input_disabled
@@ -234,7 +235,9 @@ impl StatusReporter {
             outputs: counters.outputs.clone(),
             log_dropped: counters.log_dropped,
             log_seq: counters.log_seq,
-            network_output_disabled: counters.network_output_disabled,
+            network_output_disabled: counters.network_output.is_all(),
+            network_external_output_disabled: counters.network_output.external_disabled,
+            network_local_output_disabled: counters.network_output.local_disabled,
             timecode_output_disabled: counters.timecode_output_disabled,
             midi_overrides: counters.midi_overrides,
             timecode_input_disabled: counters.timecode_input_disabled,
@@ -263,7 +266,7 @@ mod tests {
             streams: 2,
             log_dropped: 0,
             log_seq: 0,
-            network_output_disabled: false,
+            network_output: Default::default(),
             timecode_output_disabled: false,
             midi_overrides: Default::default(),
             timecode_input_disabled: false,
@@ -342,13 +345,14 @@ mod tests {
         let mut r = StatusReporter::new(StatusConfig::default());
         let mut c = counters();
         assert!(!poll(&mut r, 0, &c).unwrap().network_output_disabled);
-        c.network_output_disabled = true;
+        c.network_output.local_disabled = true;
         assert!(poll(&mut r, 100, &c).is_none(), "inside the gap");
         let s = poll(&mut r, 250, &c).expect("changed, gap over");
-        assert!(s.network_output_disabled);
+        assert!(s.network_local_output_disabled && !s.network_external_output_disabled);
+        assert!(!s.network_output_disabled, "one kind is still sent");
         assert!(poll(&mut r, 600, &c).is_none(), "nothing new since");
-        c.network_output_disabled = false;
-        assert!(!poll(&mut r, 850, &c).unwrap().network_output_disabled);
+        c.network_output.external_disabled = true;
+        assert!(poll(&mut r, 850, &c).unwrap().network_output_disabled);
     }
 
     /// Any output device opening or changing state sends a status early; the same states do

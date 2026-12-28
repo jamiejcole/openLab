@@ -493,6 +493,7 @@ impl DocCx<'_> {
         self.reclaim_slots(now);
         self.doc.net.tick(now);
         self.note_lookup_limit();
+        self.follow_held_back();
         self.deliver_deferred(now);
         self.tails(now);
         self.wall_clock_triggers(now);

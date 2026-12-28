@@ -40,6 +40,11 @@ format may change between releases, and openLab is not yet meant for production 
   address and its action: give that action another one in Workspace Settings.
 - On Windows the computer and display stay awake in Show Mode and while cues play, and the engine starts the app
   again if it ends unexpectedly during a show.
+- Override Controls has two network output switches, to other devices and to this computer, as it has for input. A
+  switch that is off also holds back the replies, updates and events for OSC remotes of that kind, except the
+  answers about the switches themselves. **The OSC address `/overrides/networkExternalOutputEnabled` and its toggle now
+  mean other devices only**; before, they stopped what goes to this computer too. A show or remote that counts on
+  that sends `/overrides/networkLocalOutputEnabled` as well (`docs/osc.md`).
 
 ## 0.1.0 (beta 3, 2026-12-08)
 

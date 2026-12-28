@@ -152,11 +152,12 @@
 "cue.outputOverridden" = "Network output is disabled";
 "menu.window.overrides" = "Output Overrides";
 "overrides.window" = "Output Overrides";
-"overrides.network" = "Network output";
+"overrides.externalOutput" = "Output to other devices";
+"overrides.localOutput" = "Output to this computer";
 "overrides.timecode" = "Timecode output";
 "overrides.timecodeInput" = "Timecode input";
 "footer.override" = "Output override on";
-"overrides.note" = "For every open workspace. Output off: cues run but send nothing. Input off: what comes in does nothing, but an OSC stop of everything still stops the show.";
+"overrides.note" = "For every open workspace. Output off: cues run but send nothing, and OSC remotes get no answers. Input off: what comes in does nothing, but an OSC stop of everything still stops the show.";
 "overrides.noWorkspace" = "Open a workspace to change the overrides.";
 "overrides.midi" = "MIDI";
 "overrides.midi.in" = "In";
@@ -165,6 +166,8 @@
 "overrides.section.timecode" = "Timecode";
 "overrides.externalInput" = "OSC from other devices";
 "overrides.localInput" = "OSC from this computer";
+"outputOff.short.external" = "Outside network output off";
+"outputOff.short.local" = "Local network output off";
 "inputOff.short.external" = "Outside OSC off";
 "inputOff.short.local" = "Local OSC off";
 "inputOff.long.external" = "OSC from other devices is off in Output Overrides: remotes do nothing here, but for a stop of everything.";

@@ -49,6 +49,7 @@ impl NetOut {
                 }
             }
         }
+        self.changes += 1;
         self.start_wanted(now);
         self.note_if_stuck();
     }
@@ -70,6 +71,8 @@ impl NetOut {
                 ticket,
                 result,
             } => (patch, ticket, result),
+            // Nothing was tried there.
+            NetAnswer::HeldBack { .. } => return,
             NetAnswer::SendFailed {
                 patch,
                 destination,
@@ -95,6 +98,7 @@ impl NetOut {
         {
             match result {
                 Ok(addrs) => {
+                    self.changes += 1;
                     l.known.clone_from(&addrs);
                     l.resolved_once = true;
                     l.failing = false;
@@ -158,6 +162,7 @@ impl NetOut {
             return;
         }
         l.known.clear();
+        self.changes += 1;
         if let Some(link) = self.links.get(&patch)
             && link.to.host == l.host
             && link.to.port == l.port

@@ -1311,18 +1311,18 @@ final class NetworkInspectorTests: XCTestCase {
             return self.store.status != nil
         }
         app.showOverrideControls()
-        app.overrides.networkSwitch.performClick(nil)
+        app.overrides.localOutputSwitch.performClick(nil)
         await assertEventually("network output is off") {
             try? await self.engine.advance(seconds: 0.3)
-            return self.store.status?.networkOutputDisabled == true
+            return self.store.status?.networkOutput.localDisabled == true
         }
         inspector.networkSendButton.performClick(nil)
         let silent = try await quiet()
         XCTAssertTrue(silent, "Send respects the output override")
-        app.overrides.networkSwitch.performClick(nil)
+        app.overrides.localOutputSwitch.performClick(nil)
         await assertEventually("network output is back on") {
             try? await self.engine.advance(seconds: 0.3)
-            return self.store.status?.networkOutputDisabled == false
+            return self.store.status?.networkOutput.localDisabled == false
         }
         inspector.networkSendButton.performClick(nil)
         let got = await received(one)

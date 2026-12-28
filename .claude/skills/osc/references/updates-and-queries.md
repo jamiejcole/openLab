@@ -15,6 +15,7 @@ One int, 1 to 65535, from a UDP peer: replies **and updates** to that peer go to
 - `/updates 1` (int or true) subscribes, `/updates 0` unsubscribes. Works at any access level; data goes only to subscribers with View. It is an application message sent to **every open doc**, and to every doc opened later while the peer's entry lives; each doc sends its updates only to subscribers with View **in it**.
 - Allowed: no reply. Bad argument, a full peer table in some doc, or no doc open: one `error` without `workspace_id`. `/workspace/{ID}/updates` is `error`.
 - Subscriptions lapse after 60 s of UDP silence.
+- None are sent, nor kept, while network output to the subscriber is off; its subscription stays (`references/network-cue.md`).
 
 ## Update messages
 Sent to a subscriber's IP on 53001 (or its `/udpReplyPort`) for UDP, one message per datagram; SLIP-framed on its own connection for TCP and nowhere else. `{WS}`, `{ID}`, `{LIST}` are upper-case UUIDs; `__root__` is lower case. QLab sends each burst twice; we send once.

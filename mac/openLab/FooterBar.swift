@@ -433,14 +433,15 @@ final class FooterBar: NSView {
     /// shown (the engine alarm window speaks for a missing engine).
     func show(status: SystemStatus?, connected: Bool) {
         let midi = status?.midiOverrides ?? MidiOverrides()
-        let output =
-            status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true || midi.anyOutputDisabled
+        let network = status?.networkOutput ?? NetworkOutputOverrides()
+        let output = network.sendsNothing || status?.timecodeOutputDisabled == true || midi.anyOutputDisabled
         // An input override has its own words: the show's MIDI or timecode does nothing.
         let timecodeInput = status?.timecodeInputDisabled == true
         let input = status.map { NetworkInputOverrides($0) } ?? NetworkInputOverrides()
         let inputOff = connected ? input.sentence : nil
         let others = [
-            output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil,
+            output ? loc("footer.override") : nil, network.phrase,
+            midi.anyInputDisabled ? loc("footer.overrideInput") : nil,
             timecodeInput ? loc("footer.overrideTimecodeInput") : nil,
         ].compactMap { $0 }
         // In full, however short the words are cut: the mark says it too, which may stand alone.

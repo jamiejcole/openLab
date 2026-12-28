@@ -418,6 +418,37 @@ impl TransportAction {
     }
 }
 
+/// The network output overrides, each kind on its own: `external` is every other device (broadcast
+/// and multicast addresses too), `local` this computer (loopback or an address of its own).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkOutputOverrides {
+    #[serde(default)]
+    pub external_disabled: bool,
+    #[serde(default)]
+    pub local_disabled: bool,
+}
+
+impl NetworkOutputOverrides {
+    /// Nothing is sent, wherever it goes.
+    pub fn is_all(self) -> bool {
+        self.external_disabled && self.local_disabled
+    }
+
+    /// What a request with `network_disabled` and `network` makes of these.
+    pub fn asked(self, network_disabled: bool, network: Option<Self>) -> Self {
+        let both = |off| Self {
+            external_disabled: off,
+            local_disabled: off,
+        };
+        match network {
+            _ if network_disabled => both(true),
+            Some(kinds) => kinds,
+            None if self.is_all() => both(false),
+            None => self,
+        }
+    }
+}
+
 /// Document and device requests. The reply is a `result` with the same id; `snapshot` also
 /// sends a fresh `snapshot` message first (a `workspaces` message on the app connection).
 ///
@@ -587,8 +618,15 @@ pub enum Request {
     /// in any show file and gone when the engine restarts, as QLab's Overrides are. The
     /// `status` message reports them. Answers `ok` with no data.
     SetOutputOverrides {
-        /// Network cues still run, complete and continue, but send nothing.
+        /// Network output, to other devices and to this computer: Network cues still run,
+        /// complete and continue, but send nothing. True means both kinds off whatever `network`
+        /// says.
         network_disabled: bool,
+        /// Each kind on its own. Absent (a client that knows one switch): `network_disabled` true
+        /// turns both off, and false turns them on only if both are off, so that a client that
+        /// sends back what `status` told it leaves one kind's switch as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        network: Option<NetworkOutputOverrides>,
         /// Timecode cues still run and keep their clock, but send no LTC. Absent: off.
         #[serde(default)]
         timecode_disabled: bool,

@@ -10,6 +10,8 @@
     {"advance": 1.2},
     {"click": "override-network"},
     {"advance": 1.2},
+    {"click": "override-local-output"},
+    {"advance": 1.2},
     {"click": "override-timecode-input"},
     {"advance": 1.2},
     {"click": "override-midi-voice-in"},

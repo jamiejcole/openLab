@@ -94,9 +94,9 @@ use openlab_audio::{
     MixerController, ShapedRamp, StreamerConfig, VoiceId,
 };
 use openlab_core::protocol::{
-    CueProblems, CueStateEntry, DocumentState, ErrorBody, ErrorCode, LogKind, LogLevel, OkBody,
-    Outcome, PlayheadEntry, PlaylistNextEntry, Request, RuntimeChange, ServerMessage, Snapshot,
-    TransportAction, WireProblem, WireWarning,
+    CueProblems, CueStateEntry, DocumentState, ErrorBody, ErrorCode, LogKind, LogLevel,
+    NetworkOutputOverrides, OkBody, Outcome, PlayheadEntry, PlaylistNextEntry, Request,
+    RuntimeChange, ServerMessage, Snapshot, TransportAction, WireProblem, WireWarning,
 };
 use openlab_core::{
     CommandError, CueEngine, CueId, DeviceInfo, EngineConfig, EngineConfigError, Histories, Input,
@@ -603,8 +603,12 @@ struct Engine {
     watch: WatchShare,
     /// Watch batches taken from the inbox, handled at the next tick.
     watch_batches: Vec<WatchBatch>,
-    /// PB-10: Network cues of every doc send nothing (runtime state, never saved).
-    net_disabled: Arc<AtomicBool>,
+    /// PB-10: Network cues of every doc send nothing to other devices, or to this computer (runtime
+    /// state, never saved).
+    net_switches: Arc<netout::OutputSwitches>,
+    /// This computer's addresses, and the copy looked at here.
+    own_addresses: Arc<crate::net::OwnAddresses>,
+    own: crate::net::OwnCopy,
     /// The Timecode output override: Timecode cues keep running but their LTC is silent
     /// (runtime state, never saved).
     timecode_disabled: AtomicBool,
@@ -805,6 +809,10 @@ struct Doc {
     /// The app's GO and Preview audition (`set_always_audition`): it sends them so, and the
     /// engine only keeps the switch, for every client to show. Off at open, never saved.
     always_audition: bool,
+    /// The network patches held back by a network output switch, as `document` tells them, and what
+    /// they were last worked out from.
+    network_held_back: Vec<openlab_core::NetworkPatchId>,
+    held_back_by: network::HeldBackBy,
     /// Output routes whose alignment guides show (`set_route_guides`): a view aid, never saved
     /// and no undo step, so a reopened workspace shows none. A route that goes takes its
     /// guides with it (`DocCx::edited`), and the doc's closing takes them all.
@@ -1050,6 +1058,9 @@ impl Control {
             ),
             engine: CueEngine::new(engine_config),
         };
+        let own_addresses = (config.osc.as_ref())
+            .map(|osc| osc.own_addresses())
+            .unwrap_or_default();
         let mut eng = Engine {
             outputs,
             streamer,
@@ -1091,7 +1102,9 @@ impl Control {
             waveform_reader,
             watch,
             watch_batches: Vec::new(),
-            net_disabled: Arc::new(AtomicBool::new(false)),
+            net_switches: Arc::default(),
+            own_addresses,
+            own: Default::default(),
             timecode_disabled: AtomicBool::new(false),
             timecode_input_disabled: false,
             network_external_input_disabled: false,
@@ -1381,9 +1394,9 @@ impl Engine {
         Some(DocId(id))
     }
 
-    /// PB-10: whether the network output override is on.
-    fn network_disabled(&self) -> bool {
-        self.net_disabled.load(Ordering::SeqCst)
+    /// PB-10: which kinds of network output are off.
+    fn network_output(&self) -> NetworkOutputOverrides {
+        self.net_switches.off()
     }
 
     /// Whether the Timecode output override is on.
@@ -1617,7 +1630,8 @@ impl Doc {
             eng.inbox.clone(),
             eng.config.sample_rate,
             id,
-            Arc::clone(&eng.net_disabled),
+            Arc::clone(&eng.net_switches),
+            Arc::clone(&eng.own_addresses),
             eng.lookups.clone(),
         );
         let main_list = model.ws().main_list();
@@ -1638,6 +1652,8 @@ impl Doc {
             auditions: Voices::for_auditions(),
             hushes: hush::Hushes::default(),
             always_audition: false,
+            network_held_back: Vec::new(),
+            held_back_by: Default::default(),
             checks: PlanChecks::default(),
             show_path,
             file: DocFile::new(),
@@ -1715,6 +1731,7 @@ impl Doc {
             osc_capture: self.osc_capture,
             midi_capture: self.midi_capture,
             always_audition: self.always_audition,
+            network_held_back: self.network_held_back.clone(),
         }
     }
 

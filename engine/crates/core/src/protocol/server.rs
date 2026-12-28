@@ -898,10 +898,17 @@ pub struct SystemStatus {
     /// received missed a push and reads the gap with `log_tail`. Absent from older engines: 0.
     #[serde(default)]
     pub log_seq: u64,
-    /// The OSC/network output override is on (PB-10): Network cues send nothing. The UI must
-    /// show this plainly while it is true.
+    /// Network output is off to other devices and to this computer (PB-10): Network cues send
+    /// nothing. The UI must show this plainly while it is true.
     #[serde(default)]
     pub network_output_disabled: bool,
+    /// Network output to other devices is off, whatever that to this computer is. The UI must
+    /// show this plainly while it is true. Absent: as `network_output_disabled` says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network_external_output_disabled: bool,
+    /// The same for output to this computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network_local_output_disabled: bool,
     /// The timecode output override is on: Timecode cues keep running and keep their clock but
     /// send no LTC. The UI must show this plainly while it is true.
     #[serde(default)]
@@ -921,6 +928,17 @@ pub struct SystemStatus {
     /// off. The UI must show these plainly while any is on.
     #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
     pub midi_overrides: crate::midi::MidiOverrides,
+}
+
+impl SystemStatus {
+    /// Which kinds of network output are off.
+    pub fn network_output(&self) -> super::NetworkOutputOverrides {
+        super::NetworkOutputOverrides {
+            external_disabled: self.network_output_disabled
+                || self.network_external_output_disabled,
+            local_disabled: self.network_output_disabled || self.network_local_output_disabled,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1320,6 +1338,11 @@ pub struct DocumentState {
     /// runs, not saved. Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_audition: bool,
+    /// The network patches whose cues send nothing now, for a cue's mark: with one kind of network
+    /// output off, those whose destination is known to be of that kind (a name not looked up yet is
+    /// not known); with both off, all. Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub network_held_back: Vec<NetworkPatchId>,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and

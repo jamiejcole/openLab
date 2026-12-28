@@ -1156,10 +1156,11 @@ final class EngineCrashFlowTests: XCTestCase {
         let hamlet = try XCTUnwrap(hamletStore)
         let wc = try XCTUnwrap(app.controllers[ObjectIdentifier(hamlet)])
         app.showOverrideControls()
-        _ = await app.session.setOutputOverrides(networkDisabled: true)
+        _ = await app.session.setOutputOverrides(
+            network: NetworkOutputOverrides(externalDisabled: true, localDisabled: true))
         let shown = await eventually {
             try? await self.advance(0.3)
-            return self.app.overrides.networkSwitch.state == .off
+            return self.app.overrides.localOutputSwitch.state == .off
         }
         XCTAssertTrue(shown, "the switch follows the engine")
         try await crash()
@@ -1167,7 +1168,7 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertTrue(back)
         let matched = await eventually {
             try? await self.advance(0.3)
-            return self.app.overrides.networkSwitch.state == .on
+            return self.app.overrides.localOutputSwitch.state == .on
                 && wc.store.status != nil
         }
         XCTAssertTrue(matched, "the new engine has no override, so the switch shows none")

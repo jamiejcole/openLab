@@ -110,6 +110,7 @@ fn snapshot() -> Snapshot {
             live_fade_preview: false,
             osc_capture: None,
             always_audition: false,
+            network_held_back: Vec::new(),
         },
         workspace: workspace(vec![sample_cue(), {
             // A Fade that moves its target's first input level, the second left alone.
@@ -407,6 +408,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                     ..Default::default()
                 },
                 network_disabled: true,
+                network: None,
                 timecode_disabled: false,
             },
         ),
@@ -2056,6 +2058,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 live_fade_preview: false,
                 osc_capture: None,
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
         }),
     );
@@ -2074,6 +2077,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 live_fade_preview: true,
                 osc_capture: None,
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
         }),
     );
@@ -2083,6 +2087,15 @@ fn fixtures() -> Vec<(String, Sample)> {
             document: DocumentState {
                 show_mode: true,
                 always_audition: true,
+                ..DocumentState::default()
+            },
+        }),
+    );
+    add(
+        "document_network_held_back",
+        server(ServerMessage::Document {
+            document: DocumentState {
+                network_held_back: vec![NetworkPatchId(uuid::Uuid::from_u128(30))],
                 ..DocumentState::default()
             },
         }),
@@ -2102,6 +2115,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 live_fade_preview: false,
                 osc_capture: Some(3),
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
         }),
     );
@@ -2410,6 +2424,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 live_fade_preview: false,
                 osc_capture: None,
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
         }),
     );
@@ -2821,6 +2836,7 @@ fn fixtures() -> Vec<(String, Sample)> {
     lost.engine_load = None;
     lost.disk.healthy = false;
     lost.network_output_disabled = true;
+    lost.network_external_output_disabled = true;
     lost.device = DeviceStatus {
         name: None,
         state: DeviceState::Lost,
@@ -6213,6 +6229,8 @@ fn status_sample() -> SystemStatus {
         log_dropped: 0,
         log_seq: 42,
         network_output_disabled: false,
+        network_external_output_disabled: false,
+        network_local_output_disabled: true,
         timecode_output_disabled: false,
         timecode_input_disabled: false,
         network_external_input_disabled: true,
@@ -6243,6 +6261,19 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     add(
         "request_set_audition_windows_every",
         client(request(310, every)),
+    );
+    let by_kind = Request::SetOutputOverrides {
+        midi: Default::default(),
+        network_disabled: false,
+        network: Some(NetworkOutputOverrides {
+            external_disabled: true,
+            local_disabled: false,
+        }),
+        timecode_disabled: false,
+    };
+    add(
+        "request_set_output_overrides_by_kind",
+        client(request(312, by_kind)),
     );
     let over = TransportAction::Panic { over: Some(1.5) };
     add("transport_panic_over", client(transport(311, over)));
@@ -7706,11 +7737,19 @@ fn arb_request() -> impl Strategy<Value = Request> {
                 local_disabled,
             }
         }),
-        any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
-            midi: Default::default(),
-            network_disabled,
-            timecode_disabled: !network_disabled,
-        }),
+        any::<[bool; 4]>().prop_map(
+            |[network_disabled, by_kind, external_disabled, local_disabled]| {
+                Request::SetOutputOverrides {
+                    midi: Default::default(),
+                    network_disabled,
+                    network: by_kind.then_some(NetworkOutputOverrides {
+                        external_disabled,
+                        local_disabled,
+                    }),
+                    timecode_disabled: !network_disabled,
+                }
+            },
+        ),
         Just(Request::PreshowCheck),
         Just(Request::CopyMedia),
         Just(Request::ListPatchMappings),

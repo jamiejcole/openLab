@@ -133,7 +133,7 @@ final class OutputOverrideTests: XCTestCase {
     private func clickSwitch(thenWait done: (WorkspaceWindowController) -> Bool, _ windows: [WorkspaceWindowController])
         async
     {
-        app.overrides.networkSwitch.performClick(nil)
+        app.overrides.localOutputSwitch.performClick(nil)
         await assertEventually("the status followed the switch") {
             try? await self.real.advance(seconds: 0.3)
             return windows.allSatisfy(done)
@@ -171,9 +171,9 @@ final class OutputOverrideTests: XCTestCase {
         let panel = try XCTUnwrap(app.overrides.panel)
         XCTAssertTrue(app.overrides.isVisible)
         XCTAssertTrue(panel.isFloatingPanel)
-        XCTAssertEqual(app.overrides.networkSwitch.title, loc("overrides.network"))
-        XCTAssertEqual(app.overrides.networkSwitch.state, .on)
-        XCTAssertTrue(app.overrides.networkSwitch.isEnabled)
+        XCTAssertEqual(app.overrides.localOutputSwitch.title, loc("overrides.localOutput"))
+        XCTAssertEqual(app.overrides.localOutputSwitch.state, .on)
+        XCTAssertTrue(app.overrides.localOutputSwitch.isEnabled)
         XCTAssertNil(overrideMark(net, in: wc))
         // Not modal: the workspace still takes GO.
         XCTAssertNil(NSApp.modalWindow)
@@ -189,10 +189,9 @@ final class OutputOverrideTests: XCTestCase {
 
         XCTAssertTrue(wc.isShowMode, "the override changes no mode")
         XCTAssertFalse(wc.footer.isHidden)
-        XCTAssertEqual(app.overrides.networkSwitch.state, .off)
+        XCTAssertEqual(app.overrides.localOutputSwitch.state, .off)
         XCTAssertNil(NSApp.modalWindow)
-        // The footer's own words are the shared override message (never the word "network").
-        XCTAssertEqual(footerWords(wc.footer).filter { $0.localizedCaseInsensitiveContains("network") }, [])
+        XCTAssertEqual(wc.footer.overrideLabel.stringValue, loc("outputOff.short.local"))
         XCTAssertTrue(wc.footer.alarmButton.isHidden)
         // A focused selection draws its marks white, so the colour is read on a row that is not selected.
         let outline = wc.cueList.outlineView
@@ -202,6 +201,45 @@ final class OutputOverrideTests: XCTestCase {
         XCTAssertFalse(try drawsRed(XCTUnwrap(overrideMarkView(net, in: wc)?.image)), "white on a focused selection")
         outline.deselectAll(nil)
         XCTAssertTrue(try drawsRed(XCTUnwrap(overrideMarkView(net, in: wc)?.image)), "the mark is drawn red")
+    }
+
+    /// Flow `network_output_off_by_kind`, what the app shows: output to other devices off leaves a cue to this
+    /// computer unmarked and sending; the other way round it has the mark; the footer names the kind, and with
+    /// both off says that output is off.
+    func testNetworkOutputOffByKind() async throws {
+        let wc = try await openNetworkShow("Demo")
+        keyDoc = app.windows.first { $0.value === wc }?.key
+        await statusArrives(wc)
+        app.showOverrideControls()
+        let panel = app.overrides
+        let footer = wc.footer
+        func click(_ button: NSButton, _ words: String?) async {
+            button.performClick(nil)
+            await assertEventually("the footer says \(words ?? "nothing")") {
+                try? await self.real.advance(seconds: 0.3)
+                return footer.overrideLabel.isHidden == (words == nil)
+                    && (words == nil || footer.overrideLabel.stringValue == words)
+            }
+        }
+        await click(panel.externalOutputSwitch, loc("outputOff.short.external"))
+        await assertEventually { panel.externalOutputSwitch.state == .off }
+        XCTAssertEqual(panel.localOutputSwitch.state, .on)
+        XCTAssertTrue(overrideCleared(wc), "the cue goes to this computer")
+        XCTAssertNil(app.handleKeyDown(try space()))
+        var received: Data?
+        await assertEventually("the message arrives") {
+            try? await self.real.advance(seconds: 0.1)
+            received = received ?? self.listener.receive()
+            return received != nil
+        }
+
+        await click(panel.externalOutputSwitch, nil)
+        await click(panel.localOutputSwitch, loc("outputOff.short.local"))
+        await assertEventually("the mark") { self.overrideShown(wc) }
+        await click(panel.externalOutputSwitch, loc("footer.override"))
+        XCTAssertTrue(overrideShown(wc))
+        await click(panel.localOutputSwitch, loc("outputOff.short.external"))
+        await assertEventually("the mark goes") { self.overrideCleared(wc) }
     }
 
     /// The opaque pixels of `image` are red (the tint is part of the drawn image).
@@ -222,15 +260,6 @@ final class OutputOverrideTests: XCTestCase {
         return red > 0 && other == 0
     }
 
-    /// Every word the footer shows: button titles, labels and their tips.
-    private func footerWords(_ view: NSView) -> [String] {
-        var out: [String] = []
-        if let b = view as? NSButton { out += [b.title, b.attributedTitle.string, b.toolTip ?? ""] }
-        if let t = view as? NSTextField { out += [t.stringValue, t.toolTip ?? ""] }
-        for sub in view.subviews { out += footerWords(sub) }
-        return out.filter { !$0.isEmpty }
-    }
-
     func testAFailedSendPutsTheSwitchBackBeepsAndLogs() async throws {
         let wc = try await openNetworkShow("Demo")
         await statusArrives(wc)
@@ -239,15 +268,15 @@ final class OutputOverrideTests: XCTestCase {
         app.showOverrideControls()
         app.session.appClient.stop()
         await assertEventually { self.app.session.appClient.state != .connected }
-        app.overrides.networkSwitch.performClick(nil)
-        await assertEventually("switch back on") { self.app.overrides.networkSwitch.state == .on }
+        app.overrides.localOutputSwitch.performClick(nil)
+        await assertEventually("switch back on") { self.app.overrides.localOutputSwitch.state == .on }
         XCTAssertEqual(beeps, 1)
         XCTAssertTrue(wc.store.logEntries.contains { $0.level == .error })
     }
 
     func testWithNoWorkspaceTheSwitchIsDisabledAndTheNoteSaysSo() async throws {
         app.showOverrideControls()
-        XCTAssertFalse(app.overrides.networkSwitch.isEnabled)
+        XCTAssertFalse(app.overrides.localOutputSwitch.isEnabled)
         XCTAssertEqual(app.overrides.note.stringValue, loc("overrides.noWorkspace"))
     }
 
@@ -303,7 +332,7 @@ final class OutputOverrideTests: XCTestCase {
         }
 
         await clickSwitch(thenWait: overrideCleared, [wc])
-        XCTAssertEqual(app.overrides.networkSwitch.state, .on)
+        XCTAssertEqual(app.overrides.localOutputSwitch.state, .on)
         // Back to the first cue, then GO again.
         guard case .success = await app.run(.resetAll, on: wc.store).value else { return XCTFail("reset") }
         await assertEventually { wc.store.cueStates[self.intro]?.state != .running }
@@ -333,7 +362,7 @@ final class OutputOverrideTests: XCTestCase {
         app.showOverrideControls()
         XCTAssertNotNil(panel)
         XCTAssertTrue(app.overrides.panel === panel)
-        XCTAssertEqual(app.overrides.networkSwitch.state, .off)
+        XCTAssertEqual(app.overrides.localOutputSwitch.state, .off)
     }
 
     /// Flow `input_off_is_seen_everywhere`: both network input switches off, and the footer says so in every open
@@ -372,7 +401,7 @@ final class OutputOverrideTests: XCTestCase {
             try? await self.real.advance(seconds: 0.3)
             return both.allSatisfy { $0.footer.overrideLabel.stringValue == words }
         }
-        XCTAssertEqual(app.overrides.networkSwitch.state, .on, "the output switch is its own")
+        XCTAssertEqual(app.overrides.localOutputSwitch.state, .on, "the output switch is its own")
 
         await assertEventually("Capture ends its wait and is off") {
             settings.oscCaptureAction == nil && !capture.isEnabled
@@ -442,7 +471,7 @@ final class OutputOverrideTests: XCTestCase {
             return again.store.status != nil
         }
         app.showOverrideControls()
-        await assertEventually { self.app.overrides.networkSwitch.state == .on }
+        await assertEventually { self.app.overrides.localOutputSwitch.state == .on }
     }
 
     /// Flow "Overridden Timecode cue shows the overridden mark" and "Timecode output override stops LTC"
@@ -477,7 +506,7 @@ final class OutputOverrideTests: XCTestCase {
         let wc = try await openNetworkShow("Demo")
         await statusArrives(wc)
         app.showOverrideControls()
-        for box in [app.overrides.networkSwitch, app.overrides.timecodeSwitch] {
+        for box in [app.overrides.localOutputSwitch, app.overrides.timecodeSwitch] {
             box.performClick(nil)
             await assertEventually("the status followed") {
                 try? await self.real.advance(seconds: 0.3)
@@ -486,14 +515,15 @@ final class OutputOverrideTests: XCTestCase {
         }
         await assertEventually("both on") {
             try? await self.real.advance(seconds: 0.3)
-            return wc.store.status?.networkOutputDisabled == true && wc.store.status?.timecodeOutputDisabled == true
+            return wc.store.status?.networkOutput.localDisabled == true
+                && wc.store.status?.timecodeOutputDisabled == true
         }
         app.overrides.timecodeSwitch.performClick(nil)
         await assertEventually("timecode back on") {
             try? await self.real.advance(seconds: 0.3)
             return wc.store.status?.timecodeOutputDisabled == false
         }
-        XCTAssertTrue(wc.store.status?.networkOutputDisabled == true)
+        XCTAssertTrue(wc.store.status?.networkOutput.localDisabled == true)
         XCTAssertTrue(overrideShown(wc), "the network cue keeps its mark")
         XCTAssertNil(overrideMark(tc, in: wc))
         XCTAssertFalse(wc.footer.overrideLabel.isHidden, "the footer message stays")

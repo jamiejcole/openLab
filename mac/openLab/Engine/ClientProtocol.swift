@@ -373,10 +373,12 @@ enum Request: Hashable, Sendable, Codable {
     case listPatchMappings
     case preshowCheck
     case logTail(max: UInt32? = nil)
-    /// PB-10: Network cues still run but send nothing. Engine-wide, in memory only. `midi`: the
-    /// MIDI overrides, each kind of input and output on its own.
+    /// PB-10: Network cues still run but send nothing, to other devices, to the engine's own computer or to
+    /// both (`networkDisabled` alone is what a client with one switch sends). Engine-wide, in memory only.
+    /// `midi`: the MIDI overrides, each kind of input and output on its own.
     case setOutputOverrides(
-        networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
+        networkDisabled: Bool, network: NetworkOutputOverrides? = nil, timecodeDisabled: Bool = false,
+        midi: MidiOverrides = MidiOverrides())
     /// The timecode input override: while `disabled`, incoming LTC and MTC start, pause and stop nothing.
     /// Engine-wide, in memory only; no other request changes it.
     case setTimecodeInputOverride(disabled: Bool)
@@ -591,8 +593,10 @@ enum Request: Hashable, Sendable, Codable {
             return ("log_tail", f)
         case .setBufferSize(let device, let frames):
             return ("set_buffer_size", [("device", device), ("frames", frames)])
-        case .setOutputOverrides(let network, let timecode, let midi):
-            f = [("network_disabled", network), ("timecode_disabled", timecode)]
+        case .setOutputOverrides(let disabled, let network, let timecode, let midi):
+            f = [("network_disabled", disabled)]
+            opt(&f, "network", network)
+            f.append(("timecode_disabled", timecode))
             if !midi.isOff { f.append(("midi", midi)) }
             return ("set_output_overrides", f)
         case .setTimecodeInputOverride(let disabled):
@@ -775,6 +779,7 @@ enum Request: Hashable, Sendable, Codable {
         case "set_output_overrides":
             self = .setOutputOverrides(
                 networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"),
+                network: try c.decodeIfPresent(NetworkOutputOverrides.self, forKey: "network"),
                 timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false,
                 midi: try c.decodeIfPresent(MidiOverrides.self, forKey: "midi") ?? MidiOverrides())
         case "set_timecode_input_override":

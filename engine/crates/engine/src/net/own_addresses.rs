@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! This computer's own addresses, by which a sender is of this computer or another device. Read on a
-//! thread of its own, as a system call about the network can take long; the OSC listeners look at a
-//! copy.
+//! This computer's own addresses, by which a sender, or where a message goes, is this computer or
+//! another device. Read on a thread of its own, as a system call about the network can take long; the
+//! OSC listeners and the senders of Network cues look at a copy.
 
 use std::io;
 use std::net::IpAddr;
@@ -80,9 +80,9 @@ fn read() -> io::Result<Vec<IpAddr>> {
         .collect())
 }
 
-/// A listener's copy of [`OwnAddresses`].
+/// A copy of [`OwnAddresses`] of whoever asks.
 #[derive(Debug, Default)]
-pub(super) struct OwnCopy {
+pub(crate) struct OwnCopy {
     list: Vec<IpAddr>,
     seen: u64,
     loopback_is_a_device: bool,
@@ -90,21 +90,46 @@ pub(super) struct OwnCopy {
 
 impl OwnCopy {
     /// Takes over a change, if there was one: one read of a number otherwise.
-    pub(super) fn follow(&mut self, own: &OwnAddresses) {
+    pub(crate) fn follow(&mut self, own: &OwnAddresses) {
         let changes = own.changes.load(Ordering::Acquire);
         if changes != self.seen {
-            self.seen = changes;
-            self.list.clone_from(&crate::lock(&own.list));
-            #[cfg(feature = "test-support")]
-            {
-                self.loopback_is_a_device = own.loopback_is_a_device.load(Ordering::Acquire);
-            }
+            self.take(own, changes, &crate::lock(&own.list));
         }
     }
 
-    /// Whether `ip` is this computer.
-    pub(super) fn holds(&self, ip: IpAddr) -> bool {
+    /// As [`Self::follow`], for the control thread: a list that is just being changed is left for the
+    /// next time.
+    pub(crate) fn follow_unless_busy(&mut self, own: &OwnAddresses) {
+        let changes = own.changes.load(Ordering::Acquire);
+        if changes != self.seen
+            && let Ok(list) = own.list.try_lock()
+        {
+            self.take(own, changes, &list);
+        }
+    }
+
+    #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+    fn take(&mut self, own: &OwnAddresses, changes: u64, list: &Vec<IpAddr>) {
+        self.seen = changes;
+        self.list.clone_from(list);
+        #[cfg(feature = "test-support")]
+        {
+            self.loopback_is_a_device = own.loopback_is_a_device.load(Ordering::Acquire);
+        }
+    }
+
+    /// Which change it has: another number, another list.
+    pub(crate) fn seen(&self) -> u64 {
+        self.seen
+    }
+
+    /// Whether `ip` is this computer. The unspecified address is no sender's, and what is sent to it
+    /// stays here.
+    pub(crate) fn holds(&self, ip: IpAddr) -> bool {
         let ip = ip.to_canonical();
+        if ip.is_unspecified() {
+            return true;
+        }
         if ip.is_loopback() {
             return !self.loopback_is_a_device;
         }
@@ -123,6 +148,9 @@ mod tests {
         let mut copy = OwnCopy::default();
         assert!(copy.holds(ip("127.0.0.1")) && copy.holds(ip("127.0.0.9")));
         assert!(copy.holds(ip("::1")) && !copy.holds(ip("10.0.0.5")));
+        // Where a message may go: to this computer, and to every device of a network or group.
+        assert!(copy.holds(ip("0.0.0.0")));
+        assert!(!copy.holds(ip("255.255.255.255")) && !copy.holds(ip("239.1.2.3")));
 
         own.take(Ok(vec![ip("10.0.0.5"), ip("127.0.0.1")]));
         copy.follow(&own);

@@ -15,6 +15,7 @@ A remote that asks is told of GOs, starts, stops, playhead moves and what is don
 - A cue removed while it plays is told of with what it was called (`Mirror::removed`). A `runtime` the copy missed gives no events: nothing is sent again.
 
 ## Limits
+- Nothing is told to a listener whose network output is off (`references/network-cue.md`), nor kept for later.
 - One listener: 200 messages a second, 1000 saved, the last 100 for GOs and the whole show (`EVENTS_PER_SEC`, `EVENT_BURST`, `EVENT_RESERVE`). An event goes whole, in all forms asked for, or not at all.
 - All listeners of one port together: 2000 a second, 4000 saved, not counting GOs and the whole show, so the task is never kept from its input by a burst.
 - The byte budget of updates applies on top (`event_allowed`): a whole event or nothing, and `EVENT_RESERVE_BYTES` kept for GOs and the whole show; replies and updates may still use those. A TCP peer gets one queue entry for each round, or a burst would fill its queue.

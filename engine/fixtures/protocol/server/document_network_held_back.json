@@ -1,0 +1,12 @@
+{
+  "type": "document",
+  "document": {
+    "path": null,
+    "dirty": false,
+    "can_undo": false,
+    "can_redo": false,
+    "network_held_back": [
+      "00000000-0000-0000-0000-00000000001e"
+    ]
+  }
+}

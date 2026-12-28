@@ -1,0 +1,13 @@
+{
+  "type": "request",
+  "id": 312,
+  "request": {
+    "type": "set_output_overrides",
+    "network_disabled": false,
+    "network": {
+      "external_disabled": true,
+      "local_disabled": false
+    },
+    "timecode_disabled": false
+  }
+}

@@ -35,7 +35,7 @@ use super::hub::{Tap, TapSlot};
 use super::osc_mirror::{
     Applied, Followed, GoWindows, LatestProgress, Mirror, MirrorShow, Update, UpdateId,
 };
-use super::own_addresses::{OwnAddresses, OwnCopy};
+use super::own_addresses::OwnAddresses;
 use super::refusals::Refusals;
 use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
 use crate::control::hush::stops_all;
@@ -585,7 +585,6 @@ pub fn start(
         words: HashSet::new(),
         done: VecDeque::new(),
         overrides_waiting: Vec::new(),
-        own: OwnCopy::default(),
         fail_udp_sends: config.fail_udp_sends,
         start: Instant::now(),
         listener: OscListenerStats::default(),
@@ -1591,8 +1590,6 @@ struct Actor {
     /// Override sets forwarded and not yet answered, in order: the published state does not
     /// have them yet, and a read or toggle must.
     overrides_waiting: Vec<(RequestId, OverrideSwitch, bool)>,
-    /// This computer's addresses.
-    own: OwnCopy,
     /// UDP sends still to be failed on purpose (see [`OscConfig::fail_udp_sends`]).
     fail_udp_sends: u32,
     start: Instant,
@@ -2418,7 +2415,7 @@ impl Actor {
             let named = |w: &[u8]| w == b"stop" || w == b"Stop" || w == b"pani";
             frame.windows(4).any(named)
         };
-        self.own.follow(&self.config.own_addresses);
+        self.osc.follow_own(&self.config.own_addresses);
         if self.overrides_off() & self.input_of(peer).bit() != 0
             || self.hushed_here.load(Ordering::Relaxed) >= MAX_HUSHED_HERE
             || !frames.iter().any(may_stop)
@@ -2598,6 +2595,7 @@ impl Actor {
 
     /// Answers the oldest heavy query waiting (`Osc::answer_query`).
     fn answer_query(&mut self) {
+        self.follow_switches();
         let now = self.now();
         let shows = shows(&self.docs);
         let answer = self.osc.answer_query(now, &doc_shows(&shows));
@@ -2718,6 +2716,7 @@ impl Actor {
 
     /// Answers a message of `peer`'s that was not carried out; `why`: worth telling it.
     fn tell_refused(&mut self, peer: Peer, doc: DocId, asked: &Asking, why: Option<&str>) {
+        self.follow_switches();
         let now = self.now();
         let shows = shows(&self.docs);
         let docs = doc_shows(&shows);
@@ -2741,6 +2740,7 @@ impl Actor {
             let Some(done) = self.done.pop_front() else {
                 return;
             };
+            self.follow_switches();
             let now = self.now();
             let shows = shows(&self.docs);
             if let Some(show) = doc_shows(&shows).into_iter().find(|d| d.doc == done.doc) {
@@ -2752,6 +2752,7 @@ impl Actor {
 
     /// As [`Self::tell_refused`], for a peer that may not send it any more.
     fn tell_denied(&mut self, peer: Peer, doc: DocId, asked: &Asking) {
+        self.follow_switches();
         let now = self.now();
         let shows = shows(&self.docs);
         let docs = doc_shows(&shows);
@@ -2780,13 +2781,20 @@ impl Actor {
             .fold(published, |off, &(_, switch, on)| switch.apply(off, on))
     }
 
+    /// Has the OSC layer judge by the switches and this computer's addresses as they are now. Before
+    /// anything is answered or told.
+    fn follow_switches(&mut self) {
+        self.osc.follow_own(&self.config.own_addresses);
+        self.osc.set_overrides_off(self.overrides_off());
+    }
+
     /// The input switch `peer` comes under, by its address alone.
     fn input_of(&self, peer: Peer) -> OverrideSwitch {
-        OverrideSwitch::of_sender(self.own.holds(peer.ip()))
+        OverrideSwitch::of_sender(self.osc.is_own(peer))
     }
 
     fn event(&mut self, event: Event) {
-        self.own.follow(&self.config.own_addresses);
+        self.follow_switches();
         self.answered = !matches!(event, Event::Datagram { text: true, .. });
         let stale = match &event {
             Event::Datagram { at, .. } | Event::TcpFrames { at, .. } => {
@@ -2801,7 +2809,6 @@ impl Actor {
             .iter()
             .any(|d| d.mirror.as_ref().is_some_and(Mirror::logs_osc_in));
         self.osc.set_log_received(log);
-        self.osc.set_overrides_off(self.overrides_off());
         self.osc
             .set_input(self.peer_of(&event).map(|peer| self.input_of(peer)));
         match event {
@@ -3222,6 +3229,7 @@ impl Actor {
         if updates.is_empty() {
             return;
         }
+        self.follow_switches();
         let now = self.now();
         let Some(mirror) = self
             .docs
@@ -3240,6 +3248,7 @@ impl Actor {
             .update_subscribers_in(doc, now)
             .into_iter()
             .filter(|&p| self.osc.may_receive_updates(doc, p, mirror.access()))
+            .filter(|&p| !self.osc.is_output_off(p))
             .collect();
         if subscribers.is_empty() {
             return;
@@ -3290,6 +3299,7 @@ impl Actor {
         if events.is_empty() {
             return;
         }
+        self.follow_switches();
         let now = self.now();
         let mirror = self.docs.iter().find(|d| d.doc == doc);
         let Some(mirror) = mirror.and_then(|d| d.mirror.as_ref()) else {
@@ -3298,6 +3308,7 @@ impl Actor {
         // Judged now, as for updates.
         let mut listeners: Vec<(Listener, Vec<u8>, u64)> = (self.osc.listeners_in(doc, now))
             .filter(|l| (self.osc).may_receive_updates(doc, l.peer, mirror.access()))
+            .filter(|l| !self.osc.is_output_off(l.peer))
             .map(|l| (l, Vec::new(), 0))
             .collect();
         if listeners.is_empty() {
@@ -3587,6 +3598,11 @@ impl OscServer {
     /// Tells the listeners which Override Controls switches are off.
     pub fn publish_overrides(&self, off: u16) {
         self.config.overrides_off.store(off, Ordering::SeqCst);
+    }
+
+    /// This computer's addresses, kept up to date.
+    pub(crate) fn own_addresses(&self) -> Arc<OwnAddresses> {
+        Arc::clone(&self.config.own_addresses)
     }
 
     /// Whether anyone listens to events, and what was left out for them.
