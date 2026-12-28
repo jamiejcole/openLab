@@ -471,6 +471,22 @@ pub fn starts(actions: &[Action]) -> Vec<(CueId, SampleTime)> {
         .collect()
 }
 
+/// The cues that operators' GOs are told to have started, and whether among the auditions. Each is told
+/// before anything else of its cue.
+pub fn gone(actions: &[Action]) -> Vec<(CueId, bool)> {
+    let told = |(at, a): (usize, &Action)| match a {
+        Action::Went { cue, audition, .. } => {
+            assert!(
+                (actions[..at].iter())
+                    .all(|a| !matches!(a, Action::StateChanged { cue: c, .. } if c == cue))
+            );
+            Some((*cue, *audition))
+        }
+        _ => None,
+    };
+    actions.iter().enumerate().filter_map(told).collect()
+}
+
 pub fn voice_starts(actions: &[Action]) -> Vec<(CueId, SampleTime)> {
     actions
         .iter()

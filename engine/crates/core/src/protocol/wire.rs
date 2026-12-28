@@ -1024,7 +1024,8 @@ impl RuntimeChange {
             Action::Warning(warning) => Self::Warning {
                 warning: WireWarning::from_engine(warning, rate),
             },
-            Action::LoadVoice { .. }
+            Action::Went { .. }
+            | Action::LoadVoice { .. }
             | Action::LoadVoiceAt { .. }
             | Action::SeekVoice { .. }
             | Action::RelocateVoice { .. }

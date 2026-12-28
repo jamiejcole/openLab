@@ -5425,7 +5425,12 @@ fn auditions_beside_the_show(case: &Case) -> Check {
                 let did = l.beside(Input::AuditionGo { list })?;
                 let did: Vec<Action> = (done_for_the_show(did).into_iter())
                     .filter(|a| {
-                        !matches!(a, Action::PlayheadChanged { .. } | Action::GoIgnored { .. })
+                        !matches!(
+                            a,
+                            Action::PlayheadChanged { .. }
+                                | Action::GoIgnored { .. }
+                                | Action::Went { audition: true, .. }
+                        )
                     })
                     .collect();
                 prop_assert!(did.is_empty(), "GO did {:?} for the show", did);

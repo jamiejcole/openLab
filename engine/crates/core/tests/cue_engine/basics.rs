@@ -480,6 +480,56 @@ fn go_on_a_broken_cue_warns_and_moves_on() {
     assert_eq!(rig.playhead(), Some(id(2)));
 }
 
+#[test]
+fn a_go_is_told_only_when_it_starts_something() {
+    let absent = |mut c: Cue| {
+        (c.armed, c.skip_if_disarmed) = (false, true);
+        c
+    };
+    let g = cue(10, group(vec![sound(11)]));
+    let mut rig = Rig::new(vec![
+        timed(sound(1), 0.0, 0.0, AC),
+        sound(2),
+        g,
+        absent(sound(3)),
+        memo(4),
+    ]);
+    rig.ws.settings.min_go_interval = 0.5;
+    // The cue the GO is for; not what comes of it.
+    assert_eq!(gone(&rig.go(0)), [(id(1), false)]);
+    assert!(gone(&rig.go(100)).is_empty(), "too soon after the last");
+    assert_eq!(gone(&rig.go(1000)), [(id(10), false)]);
+    // Nothing else is one, whoever starts the cue.
+    rig.at(1500, Input::HardStopAll);
+    assert!(gone(&rig.start(1600, 1)).is_empty());
+    // On a cue that plays, and with it paused.
+    rig.set_playhead(1700, 1);
+    assert!(gone(&rig.go(2000)).is_empty(), "it runs already");
+    rig.pause(2100, 1);
+    rig.set_playhead(2200, 1);
+    assert_eq!(gone(&rig.go(3000)), [(id(1), false)], "it went on");
+    // On a cue that is as if not there the playhead only moves on.
+    rig.set_playhead(3100, 3);
+    assert!(gone(&rig.go(4000)).is_empty());
+    assert_eq!(gone(&rig.go(5000)), [(id(4), false)]);
+    assert!(gone(&rig.go(6000)).is_empty(), "nothing stands by");
+}
+
+/// A listener counts on both.
+#[test]
+fn a_cue_with_no_length_tells_that_it_started_and_that_it_ended() {
+    let mut rig = Rig::new(vec![memo(1)]);
+    let go = rig.go(100);
+    assert_eq!(
+        changes(&go, 1),
+        [
+            (CueState::PreWaiting, 100),
+            (CueState::Running, 100),
+            (CueState::Idle, 100)
+        ]
+    );
+}
+
 fn double_go_rig() -> Rig {
     let mut rig = Rig::new(vec![memo(1), memo(2), memo(3)]);
     rig.ws.settings.min_go_interval = 0.5;

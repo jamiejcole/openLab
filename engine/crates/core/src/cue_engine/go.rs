@@ -8,7 +8,7 @@ use crate::model::{CueId, CueListId, Workspace};
 
 use super::audition::Route;
 use super::playhead::{self, Playhead};
-use super::types::{Action, EngineWarning, GoIgnoredReason, HeadPut, HeadSeen};
+use super::types::{Action, CueState, EngineWarning, GoIgnoredReason, HeadPut, HeadSeen};
 use super::{Ctx, CueEngine};
 
 impl CueEngine {
@@ -22,8 +22,25 @@ impl CueEngine {
         if self.double_go(list, cx) {
             return ignored(GoIgnoredReason::DoubleGo, cx);
         }
-        if let Err(reason) = self.go_on(list, cx.now, route, cx) {
-            return ignored(reason, cx);
+        let (told, started) = (cx.out.len(), self.started.len());
+        let paused = (self.playhead(list)).filter(|cue| self.state(*cue) == CueState::Paused);
+        match self.go_on(list, cx.now, route, cx) {
+            Err(reason) => return ignored(reason, cx),
+            Ok(Some(cue)) if route == Route::Show => {
+                let resumed = paused == Some(cue) && self.state(cue) != CueState::Paused;
+                if resumed || self.started.len() > started {
+                    let went = Action::Went {
+                        list,
+                        cue,
+                        audition: false,
+                    };
+                    // Before what it did, however that is told.
+                    cx.out.insert(told.min(cx.out.len()), went);
+                }
+            }
+            // Its cue starts once this engine is done with the call (`run_auditions`).
+            Ok(Some(cue)) => self.audition_go = Some((list, cue)),
+            Ok(None) => {}
         }
         self.last_go = Some(self.pressed(cx));
         let pressed = self.last_go;

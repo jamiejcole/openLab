@@ -268,6 +268,8 @@ pub struct CueEngine {
     side: Option<audition::Side>,
     /// The cue an audition's GO starts in the call under way.
     begun: Option<CueId>,
+    /// The operator's GO that start is of, until it is known what came of it.
+    audition_go: Option<(CueListId, CueId)>,
     /// The cues this engine has started in the call under way, and the Fade cues whose action it
     /// has: what a cue's audition gives way to, also when the run is over at once.
     started: Vec<CueId>,
@@ -405,6 +407,7 @@ impl CueEngine {
             auditions: None,
             side: None,
             begun: None,
+            audition_go: None,
             started: Vec::new(),
             faded: Vec::new(),
         }

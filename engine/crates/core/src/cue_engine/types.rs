@@ -879,6 +879,14 @@ pub struct StopFade {
 /// device samples from the start of the cue's action (the trim in point is the binary's job).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// An operator's GO on `list` started (or resumed) `cue`, among the auditions if `audition`. Not
+    /// told of a GO that started nothing, nor of a cue or trigger that starts what stands by there.
+    /// Comes before what it did.
+    Went {
+        list: CueListId,
+        cue: CueId,
+        audition: bool,
+    },
     /// Send the Network cue's message to its destination, on sample `at` (it is not sample
     /// accurate: the binary sends when the action enters the lookahead window, or at once if it
     /// is late, and never from the audio thread). Only a cue that is armed and has no problems
