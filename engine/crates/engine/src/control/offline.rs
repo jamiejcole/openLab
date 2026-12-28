@@ -28,7 +28,7 @@ use openlab_core::{Hotkey, SampleTime, Workspace};
 use super::watch::{WatchAnswer, WatchBatch};
 use super::{
     Backend, Control, ControlConfig, ControlError, DocId, DocSource, FinalWrites, Flow, Inbox,
-    OUTBOUND_CAPACITY, OutboundRx, Outgoing, outbound_channel, reply_channel,
+    OUTBOUND_CAPACITY, OutboundRx, Outgoing, Sent, outbound_channel, reply_channel,
 };
 
 /// How long the driver waits for a disk worker or a probe before giving up on a block (and
@@ -753,7 +753,9 @@ impl OfflineShow {
 
     /// Messages broadcast since the last call, with the doc each is about.
     pub fn take_outbound_tagged(&mut self) -> Vec<Outgoing> {
-        std::iter::from_fn(|| self.outbound.try_recv().ok()).collect()
+        std::iter::from_fn(|| self.outbound.try_recv().ok())
+            .filter_map(Sent::news)
+            .collect()
     }
 
     /// The inbox, for messages from outside (as the network layer would send them).

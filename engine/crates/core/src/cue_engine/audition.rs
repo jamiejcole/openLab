@@ -367,7 +367,26 @@ impl CueEngine {
         self.share(&mut side);
         (side.how, side.spent) = (self.how, self.spent);
         (side.pressed, side.guest) = (self.pressed, self.guest);
-        heard.extend(side.run(ws, input, now));
+        let paused = |side: &Self, cue| side.state(cue) == CueState::Paused;
+        let of_go = |is: &dyn Fn(CueId) -> bool| self.audition_go.is_some_and(|(_, cue)| is(cue));
+        let was_paused = of_go(&|cue| paused(&side, cue));
+        let was_active = of_go(&|cue| side.state(cue).is_active());
+        let did = side.run(ws, input, now);
+        if let Some((list, cue)) = self.audition_go {
+            // One that ran already may have gone on to its next child.
+            let started = side.started.contains(&cue) || was_active && !side.started.is_empty();
+            if started || was_paused && !paused(&side, cue) {
+                heard.push(Action::Went {
+                    list,
+                    cue,
+                    audition: true,
+                });
+                self.audition_go = None;
+            } else if self.begun.is_none() && !side.short {
+                self.audition_go = None;
+            }
+        }
+        heard.extend(did);
         self.spent = side.spent;
         self.share(&mut side);
         // What it armed or disarmed counts for the GOs it asks for.
@@ -898,6 +917,7 @@ impl CueEngine {
                 | Action::PreviewChanged { .. }
                 | Action::PreviewFading { .. }
                 | Action::TailChanged { .. }
+                | Action::Went { .. }
                 | Action::Warning(_) => out.push(action),
                 Action::PlayheadChanged { .. }
                 | Action::GoIgnored { .. }

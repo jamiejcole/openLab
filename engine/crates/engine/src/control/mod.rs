@@ -109,7 +109,7 @@ pub use docs::{
 };
 pub use inbox::{
     Inbox, OUTBOUND_CAPACITY, OscJudged, OscLogTicket, OutboundRx, OutboundTx, Outgoing,
-    ProbeAnswer, ReplyRx, ReplyTx, outbound_channel, reply_channel,
+    ProbeAnswer, ReplyRx, ReplyTx, Sent, outbound_channel, reply_channel,
 };
 pub use inspect::DocView;
 pub use media::{PROBE_WORKERS, ProbeClock};
@@ -128,7 +128,7 @@ use device_events::playable_device;
 use devices::{Device, OutputKey};
 use docs::{DocFile, Docs};
 use inbox::Outbound;
-pub(crate) use inbox::reply;
+pub(crate) use inbox::{is_half_full, reply};
 use media::{MediaCatalog, ProbePool};
 use model::DocModel;
 use netout::NetOut;

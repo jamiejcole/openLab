@@ -15,6 +15,8 @@ use openlab_audio::{MediaError, Preloaded, Probed, Waveform, WaveformError, Wave
 use openlab_core::protocol::{ClientMessage, LogLevel, ServerMessage, Timing};
 use tokio::sync::mpsc::{self, error::TrySendError};
 
+use crate::osc::events::ShowEvent;
+
 /// One [`Inbox::OscReceived`] waiting in the inbox: counted from when the OSC task takes it until
 /// the control thread is done with it (or the inbox is dropped), so a peer flooding the OSC port
 /// cannot queue show-log work without bound while the control thread is behind.
@@ -287,6 +289,41 @@ impl Outgoing {
     }
 }
 
+/// What the outbound channel carries, in the order it was made.
+#[derive(Clone, Debug)]
+pub enum Sent {
+    News(Outgoing),
+    /// For the OSC remotes that listen; no client of the engine's is told.
+    Event {
+        doc: super::DocId,
+        event: ShowEvent,
+    },
+}
+
+impl Sent {
+    /// The doc it is about; `None`: the engine.
+    pub fn doc(&self) -> Option<super::DocId> {
+        match self {
+            Self::News(out) => out.doc,
+            Self::Event { doc, .. } => Some(*doc),
+        }
+    }
+
+    /// What every client is told; `None`: an event.
+    pub fn news(self) -> Option<Outgoing> {
+        match self {
+            Self::News(out) => Some(out),
+            Self::Event { .. } => None,
+        }
+    }
+}
+
+impl From<Outgoing> for Sent {
+    fn from(out: Outgoing) -> Self {
+        Self::News(out)
+    }
+}
+
 /// Messages for every client. Bounded, so a stalled network thread cannot grow the engine's
 /// memory. Meters and progress are dropped first (once the channel is half full: the next ones
 /// replace them anyway). Sequenced messages (`runtime`, `model_changed`) that do not fit are
@@ -313,12 +350,18 @@ pub fn reply_channel() -> (ReplyTx, ReplyRx) {
 }
 
 /// The control loop's side of the broadcast channel.
-pub type OutboundTx = mpsc::Sender<Outgoing>;
-pub type OutboundRx = mpsc::Receiver<Outgoing>;
+pub type OutboundTx = mpsc::Sender<Sent>;
+pub type OutboundRx = mpsc::Receiver<Sent>;
 
 /// The broadcast channel, holding `capacity` messages (at least one).
 pub fn outbound_channel(capacity: usize) -> (OutboundTx, OutboundRx) {
     mpsc::channel(capacity.max(1))
+}
+
+/// Whether at least half of the room for broadcasts is taken.
+pub(crate) fn is_half_full(tx: &OutboundTx) -> bool {
+    let max = tx.max_capacity();
+    max.saturating_sub(tx.capacity()) * 2 >= max
 }
 
 impl Outbound {
@@ -355,15 +398,23 @@ impl Outbound {
         doc: Option<super::DocId>,
         message: ServerMessage,
     ) -> Result<(), ServerMessage> {
-        let max = self.tx.max_capacity();
-        let queued = max.saturating_sub(self.tx.capacity());
-        if queued * 2 >= max {
+        if is_half_full(&self.tx) {
             return Err(message);
         }
-        match self.tx.try_send(Outgoing { doc, message }) {
-            Ok(()) | Err(TrySendError::Closed(_)) => Ok(()),
-            Err(TrySendError::Full(m)) => Err(m.message),
+        match self.tx.try_send(Outgoing { doc, message }.into()) {
+            Err(TrySendError::Full(Sent::News(m))) => Err(m.message),
+            Ok(()) | Err(_) => Ok(()),
         }
+    }
+
+    /// An event for the OSC remotes that listen: dropped, as meters are, while the channel is half
+    /// full, so no number of them takes the place of a sequenced message. `false`: it was.
+    pub fn event(&self, doc: super::DocId, event: ShowEvent) -> bool {
+        !is_half_full(&self.tx)
+            && !matches!(
+                self.tx.try_send(Sent::Event { doc, event }),
+                Err(TrySendError::Full(_))
+            )
     }
 
     /// A state message about `doc`; `false` if it did not fit and must be sent again later.
@@ -377,7 +428,7 @@ impl Outbound {
     }
 
     fn offer(&mut self, message: Outgoing) -> Result<(), ()> {
-        match self.tx.try_send(message) {
+        match self.tx.try_send(message.into()) {
             // Nobody listens (no network layer yet): nothing to lose.
             Ok(()) | Err(TrySendError::Closed(_)) => Ok(()),
             Err(TrySendError::Full(_)) => Err(()),

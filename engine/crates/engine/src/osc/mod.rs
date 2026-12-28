@@ -8,6 +8,7 @@
 mod codec;
 mod dedupe;
 mod dispatch;
+pub mod events;
 #[doc(hidden)]
 pub mod fuzz;
 mod input_off;
@@ -44,9 +45,10 @@ pub use pattern::{
     has_pattern_chars,
 };
 pub use session::{
-    Budget, Budgets, ConnectResult, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW, LOCKOUT, Lockouts,
+    Budget, Budgets, ConnectResult, EVENT_BURST, EVENT_RESERVE, EVENT_RESERVE_BYTES,
+    EVENTS_PER_SEC, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW, LOCKOUT, Listener, Lockouts,
     MAX_BAD_PASSCODES, MAX_KNOWN_IPS, MAX_PEERS, OPEN_REPLY_BURST_BYTES, OPEN_REPLY_BYTES_PER_SEC,
-    Peer, REPLY_BURST_BYTES, REPLY_BYTES_PER_SEC, Sessions, UDP_IDLE,
+    Pace, Peer, REPLY_BURST_BYTES, REPLY_BYTES_PER_SEC, Sessions, UDP_IDLE,
 };
 pub use text::{MAX_TEXT_ARGS, MAX_TEXT_STRING_BYTES, TextError, parse_text};
 
@@ -292,6 +294,8 @@ pub struct Osc {
     /// Per doc, the capture wait that already took its message: the copy says a wait is on
     /// until the engine's answer comes back, and a second message must not fill it again.
     captured: HashMap<DocId, u64>,
+    /// Somebody sent `/listen` or `/ignore` since [`Osc::take_listening_changed`].
+    listening_changed: bool,
     heavy: HeavyQueries,
     /// Oldest first; at most [`MAX_QUERIES_WAITING`].
     queries: VecDeque<WaitingQuery>,
@@ -354,6 +358,7 @@ impl Osc {
             input: None,
             held_back: input_off::Warned::default(),
             captured: HashMap::new(),
+            listening_changed: false,
             heavy: HeavyQueries::Answered,
             queries: VecDeque::new(),
         }
@@ -544,6 +549,28 @@ impl Osc {
             .get(&doc)
             .map(|s| s.update_subscribers(now))
             .unwrap_or_default()
+    }
+
+    /// Whether anyone began or ceased to listen since the last call.
+    pub fn take_listening_changed(&mut self) -> bool {
+        std::mem::take(&mut self.listening_changed)
+    }
+
+    /// The peers that listen to events of `doc` ([`Sessions::listeners`]).
+    pub fn listeners_in(&self, doc: DocId, now: Duration) -> impl Iterator<Item = Listener> + '_ {
+        (self.docs.get(&doc).into_iter()).flat_map(move |sessions| sessions.listeners(now))
+    }
+
+    /// The peers that listen to events of any doc; one that listens to several comes as often.
+    pub fn listeners(&self, now: Duration) -> impl Iterator<Item = Peer> + '_ {
+        (self.docs.values()).flat_map(move |sessions| sessions.listeners(now).map(|l| l.peer))
+    }
+
+    /// Keeps what a round of events of `doc` left of a listener's messages.
+    pub fn note_told(&mut self, doc: DocId, listener: &Listener) {
+        if let Some(sessions) = self.docs.get_mut(&doc) {
+            sessions.note_told(listener);
+        }
     }
 
     /// How many addresses are remembered as having connected to `doc` (at most
@@ -1253,6 +1280,15 @@ impl Osc {
             self.push_reply(&ask, &Reply::denied(), out);
             return false;
         }
+        if let Address::Listen { on, to } = parsed.address {
+            self.listening_changed = true;
+            // Answered only when it fails, as `/updates`.
+            if !args.is_empty() || !self.sessions(doc).set_listening(peer, now, on, to) {
+                self.stats.rejected += 1;
+                self.push_reply(&ask, &Reply::error(), out);
+            }
+            return false;
+        }
         if is_heavy_query(&parsed.address, args) {
             match self.heavy {
                 HeavyQueries::Answered => {}
@@ -1434,6 +1470,29 @@ impl Osc {
             self.stats.updates_dropped += 1;
         }
         allowed
+    }
+
+    /// As [`Osc::update_allowed`], for the messages of one event, all or none: `lens` are their
+    /// encoded lengths. One that is not `urgent` leaves [`EVENT_RESERVE_BYTES`] for those that are.
+    /// The caller counts what is refused.
+    pub fn event_allowed(
+        &mut self,
+        doc: DocId,
+        peer: Peer,
+        now: Duration,
+        lens: impl Iterator<Item = usize>,
+        passcode_set: bool,
+        urgent: bool,
+    ) -> bool {
+        if matches!(peer, Peer::Tcp { .. }) || (passcode_set && self.is_connected_in(doc, peer)) {
+            return true;
+        }
+        let cost = lens.fold(0u64, |all, len| {
+            all.saturating_add(u64::try_from(len).unwrap_or(u64::MAX))
+                .saturating_add(UDP_HEADER_BYTES)
+        });
+        let keep = if urgent { 0 } else { EVENT_RESERVE_BYTES };
+        (self.budgets).spend_but_keep(peer.ip(), Budget::Open, now, cost, keep)
     }
 
     /// Queues a reply unless a cap says no: at most [`MAX_REPLIES_PER_CALL`] per datagram or

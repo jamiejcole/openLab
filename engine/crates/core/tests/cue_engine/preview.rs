@@ -509,6 +509,7 @@ fn reaches_house(action: &Action) -> bool {
             | Action::PreviewChanged { .. }
             | Action::PreviewFading { .. }
             | Action::PlayheadChanged { .. }
+            | Action::Went { .. }
             | Action::Warning(_)
     )
 }
@@ -541,6 +542,25 @@ const LEAVES: Option<StopFade> = Some(StopFade {
     frames: 50,
     curve: FadeCurve::Linear,
 });
+
+#[test]
+fn an_audition_go_is_told_as_one_and_only_when_it_starts_something() {
+    let mut rig = stage_and_phones(vec![sound(1), sound(2), sound(3)]);
+    assert_eq!(gone(&rig.audition_go(100)), [(id(1), true)]);
+    // It plays in the show, so nothing auditions; and that is not told of a later start.
+    rig.start(200, 2);
+    assert!(gone(&rig.audition_go(300)).is_empty());
+    assert!(gone(&rig.audition(400, 2)).is_empty());
+    assert!(gone(&rig.audition(500, 3)).is_empty());
+    rig.at(600, Input::HardStopAll);
+    assert_eq!(gone(&rig.audition_go(700)), [(id(3), true)]);
+    // One that is paused goes on.
+    rig.pause(800, 3);
+    rig.set_playhead(900, 3);
+    assert_eq!(gone(&rig.audition_go(1000)), [(id(3), true)]);
+    rig.set_playhead(1100, 1);
+    assert_eq!(gone(&rig.go(1200)), [(id(1), false)]);
+}
 
 #[test]
 fn an_audition_stays_one_through_its_whole_chain() {

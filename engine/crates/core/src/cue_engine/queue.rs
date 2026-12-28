@@ -218,6 +218,7 @@ fn is_command(action: &Action) -> bool {
         Action::StateChanged { .. }
         | Action::TailChanged { .. }
         | Action::PlayheadChanged { .. }
+        | Action::Went { .. }
         | Action::GoIgnored { .. }
         | Action::GoProtection { .. }
         | Action::SetArmed { .. }

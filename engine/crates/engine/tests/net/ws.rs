@@ -67,14 +67,15 @@ struct Out(OutboundTx);
 
 impl Out {
     fn try_send(&self, m: ServerMessage) -> Result<(), TrySendError<ServerMessage>> {
-        self.0.try_send(Outgoing::doc(DOC, m)).map_err(|e| match e {
-            TrySendError::Full(o) => TrySendError::Full(o.message),
-            TrySendError::Closed(o) => TrySendError::Closed(o.message),
+        let sent = m.clone();
+        (self.0.try_send(Outgoing::doc(DOC, sent).into())).map_err(|e| match e {
+            TrySendError::Full(_) => TrySendError::Full(m),
+            TrySendError::Closed(_) => TrySendError::Closed(m),
         })
     }
 
     fn blocking_send(&self, m: ServerMessage) -> Result<(), ()> {
-        self.0.blocking_send(Outgoing::doc(DOC, m)).map_err(|_| ())
+        (self.0.blocking_send(Outgoing::doc(DOC, m).into())).map_err(|_| ())
     }
 }
 

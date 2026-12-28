@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Per-peer OSC state: whether the peer has given the passcode (`/connect`) and whether it wants
-//! updates (`/updates 1`), plus the guards around them: failed-passcode tracking per remote IP
-//! and for all peers together, and a per-IP budget of reply bytes. Pure logic: the caller passes
+//! updates (`/updates 1`) or events (`/listen`), plus the guards around them: failed-passcode
+//! tracking per remote IP and for all peers together, and a per-IP budget of reply bytes. Pure logic: the caller passes
 //! the time (a monotonic `Duration`).
 //!
 //! A peer only gets a session by succeeding at `/connect` or by subscribing, so stray traffic
@@ -14,6 +14,8 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use openlab_core::{OscAccess, OscRights};
+
+use super::events::Listening;
 
 /// Who sent a message. A UDP peer is its IP address (the source port changes per sender
 /// socket, and replies go to port 53001 unless the peer set another with `/udpReplyPort`); a TCP peer is the connection, with the
@@ -75,6 +77,15 @@ pub const REPLY_BYTES_PER_SEC: u64 = 8 * 1024;
 pub const OPEN_REPLY_BURST_BYTES: u64 = 256 * 1024;
 pub const OPEN_REPLY_BYTES_PER_SEC: u64 = 64 * 1024;
 
+/// Messages of events one listener may be sent a second, and at once after a quiet time.
+pub const EVENTS_PER_SEC: u64 = 200;
+pub const EVENT_BURST: u64 = 1000;
+/// What of [`EVENT_BURST`] only a GO or what is done to the whole show may use, so that no burst of
+/// starts keeps those from a listener.
+pub const EVENT_RESERVE: u64 = 100;
+/// The same for the bytes of [`Budget::Open`]: other events leave this much of it.
+pub const EVENT_RESERVE_BYTES: u64 = 8 * 1024;
+
 /// Which reply budget a UDP source is held to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Budget {
@@ -113,10 +124,68 @@ struct Session {
     /// nothing: the peer has the No Passcode rights already.
     rights: Option<OscRights>,
     updates: bool,
+    /// The events it asked for with `/listen`.
+    listening: Listening,
+    pace: Pace,
     /// Where `/udpReplyPort` sent this UDP peer's replies and updates; `None`: the server default.
     /// Lives in the session, so it goes with it (idle expiry, `clear`).
     reply_port: Option<u16>,
     last_seen: Duration,
+}
+
+impl Session {
+    /// Nothing is left of what its peer asked for.
+    fn is_bare(&self) -> bool {
+        self.rights.is_none()
+            && self.reply_port.is_none()
+            && !self.updates
+            && self.listening.is_empty()
+    }
+}
+
+/// How many messages of events a listener may still be sent now.
+#[derive(Clone, Copy, Debug)]
+pub struct Pace {
+    left: u64,
+    updated: Duration,
+}
+
+impl Pace {
+    pub fn full(now: Duration, burst: u64) -> Self {
+        Self {
+            left: burst,
+            updated: now,
+        }
+    }
+
+    /// Fills up by the time since it was last asked, `rate` a second to at most `burst`.
+    pub fn refill(&mut self, now: Duration, burst: u64, rate: u64) {
+        let left = refilled(self.left, self.updated, now, burst, rate);
+        // The part of a message the time makes is kept for the next time.
+        if left != self.left || left == burst {
+            self.updated = now;
+        }
+        self.left = left;
+    }
+
+    /// Takes the `n` messages of one event, all or none: `urgent` ones from all that is left, others
+    /// but for what is kept back for those.
+    pub fn take(&mut self, n: u64, urgent: bool) -> bool {
+        let kept = if urgent { 0 } else { EVENT_RESERVE };
+        let goes = self.left >= n.saturating_add(kept);
+        if goes {
+            self.left -= n;
+        }
+        goes
+    }
+}
+
+/// A peer that listens to a doc, for one round of events.
+#[derive(Clone, Copy, Debug)]
+pub struct Listener {
+    pub peer: Peer,
+    pub listening: Listening,
+    pub pace: Pace,
 }
 
 #[derive(Debug, Default)]
@@ -374,7 +443,7 @@ impl Sessions {
             if let Some(session) = self.peers.get_mut(&peer) {
                 session.updates = false;
                 session.last_seen = now;
-                if session.rights.is_none() && session.reply_port.is_none() {
+                if session.is_bare() {
                     self.peers.remove(&peer);
                 }
             }
@@ -388,6 +457,51 @@ impl Sessions {
             session.last_seen = now;
         }
         true
+    }
+
+    /// `/listen` (`on`) and `/ignore`. Returns false if the peer could not be given state (table full).
+    pub fn set_listening(&mut self, peer: Peer, now: Duration, on: bool, to: Listening) -> bool {
+        if on && !self.ensure(peer, now) {
+            return false;
+        }
+        if let Some(session) = self.peers.get_mut(&peer) {
+            session.listening = match on {
+                true => session.listening.with(to),
+                false => session.listening.without(to),
+            };
+            session.last_seen = now;
+            if session.is_bare() {
+                self.peers.remove(&peer);
+            }
+        }
+        true
+    }
+
+    /// The peers that listen to something, in no particular order, each with what it may be sent now.
+    /// A UDP peer silent for [`UDP_IDLE`] is not one.
+    pub fn listeners(&self, now: Duration) -> impl Iterator<Item = Listener> + '_ {
+        (self.peers.iter())
+            .filter(move |(peer, session)| {
+                !session.listening.is_empty()
+                    && (matches!(peer, Peer::Tcp { .. })
+                        || now.saturating_sub(session.last_seen) < UDP_IDLE)
+            })
+            .map(move |(peer, session)| {
+                let mut pace = session.pace;
+                pace.refill(now, EVENT_BURST, EVENTS_PER_SEC);
+                Listener {
+                    peer: *peer,
+                    listening: session.listening,
+                    pace,
+                }
+            })
+    }
+
+    /// Keeps what a round of events left of a listener's messages.
+    pub fn note_told(&mut self, listener: &Listener) {
+        if let Some(session) = self.peers.get_mut(&listener.peer) {
+            session.pace = listener.pace;
+        }
     }
 
     /// `/udpReplyPort`: replies and updates to the UDP peer go to `port` from now on, until its
@@ -487,6 +601,8 @@ impl Sessions {
             Session {
                 rights: None,
                 updates: false,
+                listening: Listening::default(),
+                pace: Pace::full(now, EVENT_BURST),
                 reply_port: None,
                 last_seen: now,
             },
@@ -521,6 +637,18 @@ impl Budgets {
         now: Duration,
         bytes: u64,
     ) -> bool {
+        self.spend_but_keep(ip, kind, now, bytes, 0)
+    }
+
+    /// As [`Budgets::spend_reply_bytes`], but false too if less than `keep` would be left.
+    pub fn spend_but_keep(
+        &mut self,
+        ip: IpAddr,
+        kind: Budget,
+        now: Duration,
+        bytes: u64,
+        keep: u64,
+    ) -> bool {
         let (burst, rate) = kind.limits();
         let key = (ip, kind);
         if !self.budgets.contains_key(&key) && self.budgets.len() >= MAX_TRACKED_IPS {
@@ -542,7 +670,7 @@ impl Budgets {
         });
         let available = refilled(bucket.tokens, bucket.updated, now, burst, rate);
         bucket.updated = now;
-        if available >= bytes {
+        if available >= bytes.saturating_add(keep) {
             bucket.tokens = available - bytes;
             true
         } else {

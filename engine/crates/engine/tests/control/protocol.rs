@@ -645,6 +645,7 @@ fn the_runner_answers_and_shuts_down() {
     // The playhead report of the GO went out.
     assert!(
         std::iter::from_fn(|| out.try_recv().ok())
+            .filter_map(|sent| sent.news())
             .any(|m| matches!(m.message, ServerMessage::Runtime { .. }))
     );
 }

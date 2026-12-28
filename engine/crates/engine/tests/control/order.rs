@@ -469,8 +469,10 @@ fn run(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> Ran {
         while let Ok(m) = replies.try_recv() {
             answers.0.extend(answer(&m));
         }
-        while let Ok(news) = out.try_recv() {
-            movers.extend(moves_of(&news.message));
+        while let Ok(sent) = out.try_recv() {
+            if let Some(news) = sent.news() {
+                movers.extend(moves_of(&news.message));
+            }
         }
         if how == Behind {
             c.set_call_work(1);

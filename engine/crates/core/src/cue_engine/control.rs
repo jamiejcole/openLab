@@ -281,14 +281,14 @@ impl CueEngine {
     /// playhead must not move past a cue that never started.
     ///
     /// `route`: an audition's GO moves this playhead as any GO does, and its cue starts among the
-    /// auditions.
+    /// auditions. Returns the cue it was for; `None`: that is skipped, and only the playhead moved.
     pub(super) fn go_on(
         &mut self,
         list: CueListId,
         at: SampleTime,
         route: Route,
         cx: &mut Ctx,
-    ) -> Result<(), GoIgnoredReason> {
+    ) -> Result<Option<CueId>, GoIgnoredReason> {
         let ws = cx.ws;
         let Some(cues) = ws.cue_lists.iter().find(|l| l.id == list).map(|l| &l.cues) else {
             return Err(GoIgnoredReason::UnknownList);
@@ -331,7 +331,7 @@ impl CueEngine {
             if route == Route::Show {
                 self.auto_load_at_playhead(list, cx);
             }
-            return Ok(());
+            return Ok(None);
         }
         let cut = match route {
             Route::Show => self.is_cut(cue, cx),
@@ -368,7 +368,7 @@ impl CueEngine {
         if route == Route::Show {
             self.auto_load_at_playhead(list, cx);
         }
-        Ok(())
+        Ok(Some(cue.id))
     }
 
     /// Brings the list's playhead up to date with `cues`; returns whether it moved. Only after

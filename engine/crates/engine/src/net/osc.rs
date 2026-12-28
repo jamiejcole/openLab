@@ -24,7 +24,7 @@ use openlab_core::protocol::{
     ClientMessage, DocId, ErrorCode, LogLevel, Outcome, Request, RequestId, ServerMessage,
     TransportAction, WorkspaceInfo,
 };
-use openlab_core::{OscAccess, WorkspaceId, may_only_stop};
+use openlab_core::{CueId, OscAccess, WorkspaceId, may_only_stop};
 use rosc::{OscMessage, OscType};
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -39,13 +39,16 @@ use super::own_addresses::{OwnAddresses, OwnCopy};
 use super::refusals::Refusals;
 use crate::control::ahead::{CALLED_OFF, CalledOff, NOT_ALLOWED, StopCounts, called_off};
 use crate::control::hush::stops_all;
-use crate::control::{Inbox, OscJudged, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
+use crate::control::{
+    Inbox, OscJudged, OscLogTicket, OutboundRx, Outgoing, ReplyRx, ReplyTx, Sent, reply_channel,
+};
 use crate::diag::health::Throttle;
+use crate::osc::events::{CueEvent, Facts, Happened, Listening, ShowEvent, is_urgent, messages};
 use crate::osc::{
-    Asking, DocShow, HeavyQueries, Here, INPUT_OFF, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT,
-    Osc, OscInput, OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo,
-    SlipDecoder, Turn, decode_packet, encode_message, holds_a_stop, named_workspaces, parse_text,
-    slip_encode, stops_everything, upper,
+    Asking, DocShow, HeavyQueries, Here, INPUT_OFF, Listener, MAX_PACKET_BYTES, OSC_PORT,
+    OSC_REPLY_PORT, Osc, OscInput, OscShow, OscStats, Outcome as OscOutcome, OverrideSwitch, Pace,
+    Peer, ServerInfo, SlipDecoder, Turn, decode_packet, encode_message, holds_a_stop,
+    named_workspaces, parse_text, slip_encode, stops_everything, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -71,6 +74,10 @@ const EVICT_QUEUE: usize = 8;
 /// 10 s apart, 8 to 10 of them), and its connection closed, so it does not hold its slot.
 const TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(30);
 const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// Messages of events that are not urgent sent to all listeners together, a second and at once after a
+/// quiet time: some tens of milliseconds of sending, which is what input waits for at most.
+const ALL_EVENTS_PER_SEC: u64 = 2000;
+const ALL_EVENT_BURST: u64 = 4000;
 /// Broadcasts waiting for the actor; more marks the copy lagged and it is rebuilt. The actor
 /// holds as many again for docs whose copy is not ready (`MAX_HELD_BROADCASTS`), so a lag is
 /// certain only past twice this. Public so a test can overflow both whatever their size.
@@ -156,7 +163,7 @@ pub struct OscConfig {
     /// A TCP connection that has sent nothing for this long, and has not asked for updates, may
     /// be closed to make room when the table is full (a peer that vanished without a FIN or
     /// RST would otherwise hold its slot for good). Connections that are subscribed to
-    /// updates are never closed for this.
+    /// updates, or listen to events, are never closed for this.
     pub tcp_idle_evict: Duration,
     /// Input (not replies) that waited longer than this for the actor, because the copy of the
     /// workspace was not ready or the actor was behind, is dropped and counted: a console
@@ -168,6 +175,8 @@ pub struct OscConfig {
     /// The Override Controls switches that are off, as the control loop publishes them
     /// ([`crate::osc::OverrideSwitch::bit`]); every listener made from this config shares it.
     pub overrides_off: Arc<AtomicU16>,
+    /// The peers of every listener that ask for events.
+    pub listeners: Arc<Listeners>,
     /// Until when double-GO protection takes no GO, as the control loop publishes it.
     pub go_windows: Arc<GoWindows>,
     /// This computer's addresses, which [`OscServer::start`] keeps up to date.
@@ -214,6 +223,7 @@ impl Default for OscConfig {
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
             overrides_off: Arc::default(),
+            listeners: Arc::default(),
             go_windows: Arc::default(),
             own_addresses: Arc::default(),
             stops: Arc::default(),
@@ -226,6 +236,45 @@ impl Default for OscConfig {
             text_port: None,
             serve_osc: true,
         }
+    }
+}
+
+/// Whether any peer listens to events, for the control loop to know without asking; and how many
+/// events never reached the listeners' side.
+#[derive(Debug, Default)]
+pub struct Listeners {
+    peers: AtomicUsize,
+    left_out: AtomicU64,
+}
+
+impl Listeners {
+    pub fn any(&self) -> bool {
+        self.peers.load(Ordering::Acquire) > 0
+    }
+
+    pub fn leave_out(&self, events: u64) {
+        self.left_out.fetch_add(events, Ordering::Relaxed);
+    }
+}
+
+/// One listener's part of [`Listeners::peers`], taken back when it goes.
+struct Counted {
+    all: Arc<Listeners>,
+    peers: usize,
+}
+
+impl Counted {
+    fn set(&mut self, peers: usize) {
+        // Added first, so that nobody sees none in between.
+        self.all.peers.fetch_add(peers, Ordering::AcqRel);
+        self.all.peers.fetch_sub(self.peers, Ordering::AcqRel);
+        self.peers = peers;
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.set(0);
     }
 }
 
@@ -288,6 +337,8 @@ pub struct OscListenerStats {
     /// Received messages left out of the show log while a workspace logs OSC input: the
     /// control thread had [`MAX_OSC_LOG_BATCHES_WAITING`] batches still to take.
     pub received_not_logged: u64,
+    /// Messages of events that were not sent to a peer that listens: it had had as many as it may.
+    pub events_left_out: u64,
     /// Open TCP connections.
     pub tcp_connections: usize,
     /// Bytes of replies and updates queued for TCP connections and not yet written.
@@ -435,6 +486,7 @@ pub fn start(
     let tap = Tap {
         progress: progress.clone(),
         tx: tap_tx,
+        listeners: Arc::clone(&config.listeners),
         lagged: lagged.clone(),
         wake: wake.clone(),
     };
@@ -491,6 +543,13 @@ pub fn start(
     let actor = Actor {
         osc,
         docs: Vec::new(),
+        listeners: Counted {
+            all: Arc::clone(&config.listeners),
+            peers: 0,
+        },
+        events_pace: Pace::full(Duration::ZERO, ALL_EVENT_BURST),
+        events_told: 0,
+        left_out: Throttle::default(),
         listed: false,
         pending_total: pending_total.clone(),
         shared: shared.clone(),
@@ -1263,7 +1322,7 @@ struct Queues {
     /// Close an idle connection to make room: of this host (at its cap), or of any (`None`:
     /// the table is full).
     evict: mpsc::Receiver<Option<IpAddr>>,
-    tap: mpsc::Receiver<Outgoing>,
+    tap: OutboundRx,
     replies: ReplyRx,
 }
 
@@ -1275,6 +1334,8 @@ struct DocCopy {
     /// Its id and name in the last list of open docs that named it: what `/workspace/{id}` may
     /// call it before its first snapshot is in.
     listed_as: Option<(WorkspaceId, String)>,
+    /// The cues GOs have started whose change of state is still to come.
+    gone: Vec<CueId>,
 }
 
 impl DocCopy {
@@ -1448,6 +1509,12 @@ struct Actor {
     /// and while no doc is open: an un-prefixed message then errors, nothing answers from a
     /// closed doc's copy.
     docs: Vec<DocCopy>,
+    listeners: Counted,
+    /// What all listeners together may still be sent of events that are not urgent.
+    events_pace: Pace,
+    /// The [`OscListenerStats::events_left_out`] the log has been told of.
+    events_told: u64,
+    left_out: Throttle,
     /// The first list of open docs has been heard.
     listed: bool,
     /// How far the cues of each doc are.
@@ -1485,7 +1552,7 @@ struct Actor {
     /// answered.
     closing: HashSet<u64>,
     /// Broadcasts for a doc whose copy is not ready (or the list, while ours is out), in order.
-    held_tap: VecDeque<Outgoing>,
+    held_tap: VecDeque<Sent>,
     /// A request of ours was answered since held work was last looked at.
     release_due: bool,
     /// Input that came while broadcasts waited, with when it was: taken behind them.
@@ -1702,6 +1769,8 @@ impl Actor {
         if let Some(count) = self.called_off.due(now_ms) {
             self.say_called_off(count);
         }
+        self.count_listeners();
+        self.tell_left_out(now_ms);
         let mut now = self.listener;
         now.udp_dropped = self.shared.udp_dropped.load(Ordering::Relaxed);
         now.osc = *self.osc.stats();
@@ -1713,6 +1782,28 @@ impl Actor {
             });
         }
         self.reported = problems;
+    }
+
+    /// Has the control loop know whether anyone listens.
+    fn count_listeners(&mut self) {
+        let peers = self.osc.listeners(self.now()).count();
+        self.listeners.set(peers);
+    }
+
+    /// Tells the log how many messages listeners were not sent, at most once a minute.
+    fn tell_left_out(&mut self, now_ms: i64) {
+        let lost = self.listeners.all.left_out.swap(0, Ordering::Relaxed);
+        self.listener.events_left_out = self.listener.events_left_out.saturating_add(lost);
+        let new = (self.listener.events_left_out).saturating_sub(self.events_told);
+        self.events_told = self.listener.events_left_out;
+        if let Some(count) = self.left_out.hit(now_ms, new) {
+            let _ = self.post(Inbox::Log {
+                level: LogLevel::Warn,
+                message: format!(
+                    "{count} OSC messages of events were not sent to remotes that listen: too many at once"
+                ),
+            });
+        }
     }
 
     /// An answer on our reply channel. `false`: the control loop is gone.
@@ -1818,6 +1909,7 @@ impl Actor {
                 doc,
                 mirror: None,
                 listed_as,
+                gone: Vec::new(),
             },
         );
     }
@@ -1881,8 +1973,14 @@ impl Actor {
     }
 
     /// `false`: the control loop is gone.
-    fn broadcast(&mut self, out: Outgoing) -> bool {
-        let Outgoing { doc, message } = out;
+    fn broadcast(&mut self, sent: Sent) -> bool {
+        let Outgoing { doc, message } = match sent {
+            Sent::News(out) => out,
+            Sent::Event { doc, event } => {
+                self.show_event(doc, event);
+                return true;
+            }
+        };
         let Some(doc) = doc else {
             // The list: a doc we do not know has opened. A list read here may be older than
             // what we know (our own list request's answer can overtake it), so it never removes
@@ -1926,11 +2024,25 @@ impl Actor {
             }
             return true;
         }
+        let listened = self.listeners.peers > 0;
         // A doc we do not know yet: its snapshot, when its list arrives, holds this.
-        let Some(mirror) = self.copy_mut(doc).and_then(|d| d.mirror.as_mut()) else {
+        let Some(copy) = self.copy_mut(doc) else {
+            return true;
+        };
+        let gone = match &message {
+            ServerMessage::Runtime { .. } => std::mem::take(&mut copy.gone),
+            _ => Vec::new(),
+        };
+        let Some(mirror) = copy.mirror.as_mut() else {
             return true;
         };
         let access = mirror.access().clone();
+        let events = match &message {
+            ServerMessage::Runtime { seq, changes } if listened => {
+                mirror.events(*seq, changes, gone)
+            }
+            _ => Vec::new(),
+        };
         let applied = match &message {
             ServerMessage::ModelChanged {
                 revision,
@@ -1956,6 +2068,7 @@ impl Actor {
         match applied {
             Applied::Stale => true,
             Applied::Updates(updates) => {
+                self.tell_events(doc, &events);
                 self.fan_out(doc, &updates);
                 true
             }
@@ -2386,8 +2499,9 @@ impl Actor {
 
     /// A broadcast from the tap: applied now, or held, behind any held before it for the same
     /// doc, while that doc's copy is not ready. `false`: the control loop is gone.
-    fn take_broadcast(&mut self, out: Outgoing) -> bool {
-        if self.tap_waits(out.doc) || self.held_tap.iter().any(|h| h.doc == out.doc) {
+    fn take_broadcast(&mut self, out: Sent) -> bool {
+        let doc = out.doc();
+        if self.tap_waits(doc) || self.held_tap.iter().any(|h| h.doc() == doc) {
             self.held_tap.push_back(out);
             return true;
         }
@@ -2404,9 +2518,10 @@ impl Actor {
         let mut kept = VecDeque::new();
         let mut blocked: Vec<Option<DocId>> = Vec::new();
         while let Some(out) = self.held_tap.pop_front() {
-            if blocked.contains(&out.doc) || self.tap_waits(out.doc) {
-                if !blocked.contains(&out.doc) {
-                    blocked.push(out.doc);
+            let doc = out.doc();
+            if blocked.contains(&doc) || self.tap_waits(doc) {
+                if !blocked.contains(&doc) {
+                    blocked.push(doc);
                 }
                 kept.push_back(out);
             } else if !self.broadcast(out) {
@@ -2692,7 +2807,7 @@ impl Actor {
     }
 
     /// Closes the connection that has been silent longest, if it has been silent for
-    /// `tcp_idle_evict` and is not subscribed to updates, to make room for a new one. A
+    /// `tcp_idle_evict` and asked neither for updates nor events, to make room for a new one. A
     /// connection that completed `/connect` to a doc with a passcode is never closed this way:
     /// it is a console that was let in, and a stranger's connections must not be able to push
     /// it out (the cost: a console that vanished without closing holds its slot until a write
@@ -2704,6 +2819,7 @@ impl Actor {
             .osc
             .update_subscribers(self.now())
             .into_iter()
+            .chain(self.osc.listeners(self.now()))
             .filter_map(|p| match p {
                 Peer::Tcp { conn, .. } => Some(conn),
                 Peer::Udp(_) => None,
@@ -2760,6 +2876,10 @@ impl Actor {
             replies,
             captured,
         } = outcome;
+        // Before the inputs: what they do is told to a peer that has just asked to be told.
+        if self.osc.take_listening_changed() {
+            self.count_listeners();
+        }
         // Before the inputs, so the show log reads message, then what it did. One inbox entry
         // per datagram or read; the control loop applies the per-source limit.
         if !received.is_empty() || received_more > 0 {
@@ -2958,7 +3078,10 @@ impl Actor {
                         .is_ok()
                 }
             }
-            Peer::Tcp { conn, .. } => return self.queue_tcp(conn, slip_encode(&bytes)),
+            Peer::Tcp { conn, .. } => {
+                self.queue_tcp(conn, slip_encode(&bytes));
+                return;
+            }
         };
         if !sent {
             self.listener.send_failed += 1;
@@ -2967,7 +3090,7 @@ impl Actor {
 
     /// Queues already framed bytes for a TCP connection, unless it or all connections together
     /// hold too much unwritten data already (counted as `send_failed`).
-    fn queue_tcp(&mut self, conn: u64, framed: Vec<u8>) {
+    fn queue_tcp(&mut self, conn: u64, framed: Vec<u8>) -> bool {
         let len = framed.len();
         let queued = self.tcp.get(&conn).is_some_and(|c| {
             let over = c.pending.load(Ordering::Relaxed).saturating_add(len)
@@ -2992,6 +3115,7 @@ impl Actor {
         if !queued {
             self.listener.send_failed += 1;
         }
+        queued
     }
 
     /// Tells every peer subscribed to `doc` what changed in it (NET-05).
@@ -3039,6 +3163,118 @@ impl Actor {
         }
         self.publish();
     }
+}
+
+impl Actor {
+    /// What the control loop tells of `doc` for those who listen.
+    fn show_event(&mut self, doc: DocId, event: ShowEvent) {
+        let event = match event {
+            ShowEvent::Whole(whole) => Happened::Whole(whole),
+            ShowEvent::Went { cue, audition } => {
+                if let Some(copy) = self.copy_mut(doc) {
+                    copy.gone.push(cue);
+                }
+                let event = match audition {
+                    true => CueEvent::AuditionGo,
+                    false => CueEvent::Go,
+                };
+                Happened::Cue(event, Some(cue))
+            }
+        };
+        self.tell_events(doc, &[event]);
+    }
+
+    /// Sends `events` of `doc` to the peers that listen to them and may view it. Each has a number of
+    /// messages it may be sent, and all together have one: a burst must not keep this task from the
+    /// input behind it. An event that does not fit is left out whole and counted.
+    fn tell_events(&mut self, doc: DocId, events: &[Happened]) {
+        if events.is_empty() {
+            return;
+        }
+        let now = self.now();
+        let mirror = self.docs.iter().find(|d| d.doc == doc);
+        let Some(mirror) = mirror.and_then(|d| d.mirror.as_ref()) else {
+            return;
+        };
+        // Judged now, as for updates.
+        let mut listeners: Vec<(Listener, Vec<u8>, u64)> = (self.osc.listeners_in(doc, now))
+            .filter(|l| (self.osc).may_receive_updates(doc, l.peer, mirror.access()))
+            .map(|l| (l, Vec::new(), 0))
+            .collect();
+        if listeners.is_empty() {
+            return;
+        }
+        (self.events_pace).refill(now, ALL_EVENT_BURST, ALL_EVENTS_PER_SEC);
+        let passcode_set = mirror.access().requires_passcode();
+        let mut datagrams: Vec<(Peer, Vec<u8>)> = Vec::new();
+        let mut left_out = 0;
+        for event in events {
+            let of_event = Listening::of(*event);
+            let urgent = is_urgent(*event);
+            let mut messages = None;
+            for (listener, framed, queued) in &mut listeners {
+                let wanted = listener.listening.both(of_event);
+                let count = wanted.count();
+                if count == 0 {
+                    continue;
+                }
+                let before = (listener.pace, self.events_pace);
+                if !listener.pace.take(count, urgent)
+                    || !(urgent || self.events_pace.take(count, true))
+                {
+                    (listener.pace, self.events_pace) = before;
+                    left_out += count;
+                    continue;
+                }
+                let messages = messages.get_or_insert_with(|| {
+                    let facts = match event {
+                        Happened::Cue(_, cue) => mirror.facts(*cue),
+                        Happened::Whole(_) => Facts::default(),
+                    };
+                    encoded(*event, &facts)
+                });
+                let asked = (messages.iter())
+                    .filter(|(part, _)| !wanted.both(*part).is_empty())
+                    .map(|(_, bytes)| bytes);
+                let lens = asked.clone().map(Vec::len);
+                let peer = listener.peer;
+                if !(self.osc).event_allowed(doc, peer, now, lens, passcode_set, urgent) {
+                    (listener.pace, self.events_pace) = before;
+                    left_out += count;
+                    continue;
+                }
+                match peer {
+                    // One entry of its queue for all of them, or a burst would fill it.
+                    Peer::Tcp { .. } => {
+                        asked.for_each(|bytes| framed.extend_from_slice(&slip_encode(bytes)));
+                        *queued += count;
+                    }
+                    Peer::Udp(_) => datagrams.extend(asked.map(|bytes| (peer, bytes.clone()))),
+                }
+            }
+        }
+        for (listener, framed, queued) in listeners {
+            self.osc.note_told(doc, &listener);
+            if let Peer::Tcp { conn, .. } = listener.peer
+                && !framed.is_empty()
+                && !self.queue_tcp(conn, framed)
+            {
+                left_out += queued;
+            }
+        }
+        for (peer, bytes) in datagrams {
+            self.send(peer, bytes);
+        }
+        self.listener.events_left_out = self.listener.events_left_out.saturating_add(left_out);
+        self.publish();
+    }
+}
+
+/// The messages of `event` as they are sent, each with what a peer must listen to for it.
+fn encoded(event: Happened, facts: &Facts) -> Vec<(Listening, Vec<u8>)> {
+    (messages(event, facts).into_iter())
+        .filter_map(|(part, message)| Some((part, encode_message(&message).ok()?)))
+        .collect()
 }
 
 /// The copies as the dispatcher reads them, in open order. A doc with no copy yet is left out:
@@ -3252,6 +3488,11 @@ impl OscServer {
     /// Tells the listeners which Override Controls switches are off.
     pub fn publish_overrides(&self, off: u16) {
         self.config.overrides_off.store(off, Ordering::SeqCst);
+    }
+
+    /// Whether anyone listens to events, and what was left out for them.
+    pub(crate) fn listeners(&self) -> &Listeners {
+        &self.config.listeners
     }
 
     /// Tells them how long double-GO protection of `doc` goes on; `None`: it is over.

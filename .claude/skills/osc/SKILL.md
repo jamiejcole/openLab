@@ -133,7 +133,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/auditionMonitors`, `/auditionMonitors/toggle`, `/toggleAuditionMonitors` | as above | `request set_audition_windows { open, every }`; reads true when every stage's `audition_window` is (`video_outputs`, kept in the mirror). Edit or Control, the last Edit alone (`is_allowed`; Q1975). `/update/.../auditionMonitors`. No video output: refused with a `warning` |
 | `/cue/{number}/auditionGo` | none | `go_from` with `audition`; in a group or cart `start` with `audition`; a list named so: its `go` (Q1976) |
 | `/cue/{number}/auditionPreview`; `/isAuditioning`, `/isChildAuditioning` | none | `preview` with `audition`; read only, from the snapshot's and `runtime`'s `auditioning` (a group, list or cart for the second, at any depth, else `error`) |
-| `/listen/auditionGo...`, `/ignore/auditionGo...` | any | refused with a `warning`: show control broadcast is not built (`Address::Unsupported`; Q1977) |
+| `/listen`, `/ignore`, each with an event and a detail after it | none | `Address::Listen`: the peer is told of these events from now on, or no more (`references/events.md`). No reply; an argument or an unknown event is `error` |
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
 | `/cue/{number}/preWait`, `/postWait` | one number, 0 to 86400 (a day) | `command set_cue_property`. A Wait cue's post-wait is its duration: read as the duration, and core writes the duration (Q350) |
@@ -216,7 +216,7 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 
 | Right | Allows |
 |---|---|
-| View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), `/thump`, writing `notes`, `/udpReplyPort`. A peer without View has the strict reply budget and the 4 KiB frame limit |
+| View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), `/thump`, writing `notes`, `/udpReplyPort`, `/listen` and `/ignore`. A peer without View has the strict reply budget and the 4 KiB frame limit |
 | Edit | `/alwaysAudition` and the audition windows; writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
 | Control | a custom address (Controls, OSC page), the audition GO and preview addresses, setting `/auditionMonitors`, `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
 
@@ -253,6 +253,7 @@ Only the last message per peer is remembered and a dropped repeat does not renew
 ## References
 - `references/input-off.md`: read when touching the network input switches, a new address (is it heard with input off?), or what counts as this computer.
 - `references/updates-and-queries.md`: read when touching `/updates`, `/udpReplyPort`, update messages, reply JSON, queries or cue objects.
+- `references/events.md`: read when touching `/listen`, `/ignore`, what an event is told of, its limits, or `Action::Went`.
 - `references/listener-limits.md`: read when touching sockets, the task, TCP/UDP caps, byte budgets, held input, counters, or reviewing OSC for flood, reflection or hang risk.
 - `references/network-cue.md`: read when touching Network cue sending, `control/netout/`, network patches, look-ups or the output override.
 - Skill `engine-ws-server` for the hub tap the OSC copy is fed from; `docs/protocol.md` for the WebSocket messages OSC reuses.

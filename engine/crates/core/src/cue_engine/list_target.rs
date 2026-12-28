@@ -443,12 +443,12 @@ impl CueEngine {
             (Err(_), Some(by)) => {
                 return self.note_act(by, list.id, ListActCame::NothingStandingBy);
             }
-            (Ok(()), None) => {
+            (Ok(_), None) => {
                 if let Some(playhead) = self.playheads.get_mut(&list.id) {
                     playhead.last_go = Some(pressed);
                 }
             }
-            (Ok(()), Some(by)) => {
+            (Ok(_), Some(by)) => {
                 if let Some(came) = stood {
                     self.note_act(by, list.id, came);
                 }
@@ -508,7 +508,7 @@ impl CueEngine {
                 let Some(cue) = self.begun.take().filter(|_| went.is_ok()) else {
                     match went {
                         // The playhead stood on a skipped cue and has moved on, as on any GO.
-                        Ok(()) => {
+                        Ok(_) => {
                             if let Some(came) = stood {
                                 self.note_act(by, list, came);
                             }
