@@ -2028,6 +2028,67 @@ fn a_save_as_elsewhere_hands_its_new_files_to_the_watch_the_wake_after_the_answe
     assert_eq!(r.s.control().watched_files(), 1);
 }
 
+/// Saves asked again and again while the first is written, with nothing edited since, are that one: one
+/// write, and an answer each. One after an edit, or with Show Mode switched, is a write of its own.
+#[test]
+fn saves_of_what_is_being_written_already_are_that_save() {
+    let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&writes);
+    let (release_tx, release) = mpsc::channel::<()>();
+    let release = Mutex::new(release);
+    let hook = SaveHook(Arc::new(move |kind: JobKind| {
+        if kind == JobKind::Save {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = release.lock().unwrap().recv();
+        }
+    }));
+    let mut r = rig_with(memo_ws("one", &[1]), None, Some(hook));
+    release_tx.send(()).unwrap();
+    let path = r.env.show_path();
+    ok_result(&request(
+        &mut r.s,
+        Request::SaveAs {
+            path: path.to_string_lossy().into_owned(),
+        },
+    ));
+    let mut asked = Vec::new();
+    let mut ask = |r: &mut Rig, what: Request, times: usize| {
+        for _ in 0..times {
+            let (to, replies) = reply_channel();
+            let id = r.s.request_id();
+            r.s.control_mut().handle(Inbox::Client {
+                message: ClientMessage::Request {
+                    id,
+                    request: what.clone(),
+                },
+                reply: to,
+            });
+            asked.push(replies);
+        }
+    };
+    rename(&mut r.s, 1, "edited");
+    ask(&mut r, Request::Save, 20);
+    for _ in 0..40 {
+        release_tx.send(()).unwrap();
+    }
+    r.s.settle_docs();
+    let written = || writes.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(written(), 2, "the Save As and one save");
+    ask(&mut r, Request::SetShowMode { on: true }, 1);
+    ask(&mut r, Request::Save, 1);
+    ask(&mut r, Request::SetShowMode { on: false }, 1);
+    ask(&mut r, Request::Save, 1);
+    r.s.settle_docs();
+    for replies in &mut asked {
+        let answers: Vec<ServerMessage> = std::iter::from_fn(|| replies.try_recv().ok()).collect();
+        assert_eq!(answers.len(), 1);
+        ok_result(&answers);
+    }
+    let saved = load_show(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(!saved.workspace.show_mode);
+    assert_eq!(saved.workspace.find_cue(id(1)).unwrap().name, "edited");
+}
+
 /// Two Saves As into two other folders asked one after the other, before either is answered:
 /// the first is taken up as the writer thread prepared it; the second was prepared from the doc
 /// in its first folder, so it is worked out again from the doc as the first left it. The

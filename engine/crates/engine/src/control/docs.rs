@@ -604,6 +604,8 @@ struct PendingSave {
     key: Key,
     rx: Receiver<Result<SaveReport, PersistError>>,
     revision: u64,
+    /// The one thing saved that raises no revision.
+    show_mode: bool,
     path: PathBuf,
     /// A Save As into another folder, prepared on the writer thread ([`prepare_move`]).
     moved: Option<MoveStart>,
@@ -2030,6 +2032,18 @@ impl DocCx<'_> {
         let moved = self.doc.show_path.as_deref() != Some(path.as_path())
             && new_dir.is_some()
             && new_dir != old_dir;
+        // The very workspace is on its way to that file: this save is that one.
+        let same = |s: &&mut PendingSave| {
+            s.revision == self.doc.revision
+                && s.show_mode == self.doc.show_mode
+                && s.moved.is_none()
+                && s.path == path
+        };
+        if !moved && let Some(under_way) = self.doc.file.saves.iter_mut().find(same) {
+            under_way.waiters.push((id, to.clone()));
+            return;
+        }
+        let show_mode = self.doc.show_mode;
         let copy = self.doc.saved_workspace();
         // Re-spelling 2,000 references and indexing their files for the new folder would take
         // the control thread several audio blocks: the writer thread does it on the copy.
@@ -2062,6 +2076,7 @@ impl DocCx<'_> {
             key,
             rx,
             revision: self.doc.revision,
+            show_mode,
             path,
             moved,
             waiters: vec![(id, to.clone())],
@@ -3973,6 +3988,7 @@ mod tests {
                     key: Key::default(),
                     rx,
                     revision,
+                    show_mode: false,
                     path: PathBuf::from("/s.openlab"),
                     moved: None,
                     waiters: vec![(RequestId(revision), to.clone())],
