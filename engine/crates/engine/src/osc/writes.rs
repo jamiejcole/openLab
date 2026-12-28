@@ -446,7 +446,29 @@ pub fn stepped(
     if let CueField::Level(_) | CueField::SliderLevel(_) = field {
         return level_stepped(ws.settings.limits(), now, by);
     }
-    Some(tidy(now + by)).filter(|to| to.is_finite())
+    let to = Some(tidy(now + by)).filter(|to| to.is_finite())?;
+    (field != CueField::Duration || by == 0.0 || lasts(&cue.kind, to)).then_some(to)
+}
+
+/// Whether a step may give a cue of `kind` the duration `to`. None at all is "until stopped" for a Mic or
+/// Timecode cue, which a step down must never come to. A Timecode cue's is kept in whole frames of the day:
+/// the step has to reach another one, and not be held at the last.
+fn lasts(kind: &CueKind, to: f64) -> bool {
+    match kind {
+        CueKind::Mic { .. } => to > 0.0,
+        CueKind::Timecode {
+            rate,
+            start_frame,
+            end_frame,
+            ..
+        } => rate.end_for(*start_frame, to).is_some_and(|end| {
+            let held = rate.seconds_between(*start_frame, end);
+            end > *start_frame
+                && Some(end) != *end_frame
+                && (held - to).abs() * rate.real_fps() < 0.75
+        }),
+        _ => true,
+    }
 }
 
 /// A level `by` dB on. Silence is as far down as there is: a step up from it counts from the lowest level

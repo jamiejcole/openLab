@@ -2605,6 +2605,60 @@ async fn osc_steps_end_at_silence_and_do_not_creep() {
     show.finish();
 }
 
+/// A Mic or Timecode cue with no duration runs until stopped, so no step ends there: the sound would never
+/// end. A Timecode cue's is judged in the frames it is kept in, within the day.
+#[tokio::test]
+async fn an_osc_step_of_a_duration_never_makes_it_endless() {
+    let mut ws = with_passcodes(lasting_workspace());
+    let patch = ws.patches[0].id;
+    let cues = &mut ws.cue_lists[0].cues;
+    let mic = CueKind::Mic {
+        input_patch: None,
+        channels: 1,
+        first_channel: 1,
+        duration: 2.0,
+        patch: None,
+        levels: Box::new(cues[0].kind.levels().unwrap().clone()),
+        effects: Default::default(),
+    };
+    let rate = openlab_core::TimecodeRate::Fps25;
+    let timecode = |start_frame| CueKind::Timecode {
+        patch,
+        channel: 1,
+        rate,
+        start_frame,
+        end_frame: Some(start_frame + 25),
+    };
+    cues.push(cue(4, mic));
+    cues.push(cue(5, timecode(0)));
+    cues.push(cue(6, timecode(rate.max_frame() - 100)));
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    joins(&mut remote, "4444").await;
+    let from = app.changed.len();
+    // One second of 25 frames: less 0.99 s there is no whole frame left, and 0.01 s more is none.
+    for (n, step, stays) in [
+        (4, "-/2", 2.0),
+        (4, "-/2.5", 2.0),
+        (5, "-/1", 1.0),
+        (5, "-/0.99", 1.0),
+        (5, "+/0.01", 1.0),
+        (6, "+/60", 1.0),
+    ] {
+        let addr = format!("/cue/{n}/duration");
+        let reply = remote.ask(&format!("{addr}/{step}"), vec![]).await;
+        assert_eq!(reply["status"], "error", "{addr} {step}: {reply}");
+        assert_eq!(remote.ask(&addr, vec![]).await["data"], stays, "{step}");
+    }
+    let taken = [(4, "-/1.5", 0.5), (5, "-/0.96", 0.04), (6, "+/3", 4.0)];
+    for (made, (n, step, to)) in taken.into_iter().enumerate() {
+        let addr = format!("/cue/{n}/duration");
+        remote.command(&format!("{addr}/{step}"), vec![]).await;
+        edits(&mut app, from + made + 1).await;
+        assert_eq!(remote.ask(&addr, vec![]).await["data"], to, "{step}");
+    }
+    show.finish();
+}
+
 // What a remote that listens is told of
 
 /// A cue in a list of its own that nothing plays, for [`Osc::told`].

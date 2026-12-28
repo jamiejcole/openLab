@@ -182,7 +182,7 @@ Not implemented: Fade cues' levels, slices, `/live` (a Load cue's time has no ad
 
 ### Steps (`/+`, `/-`)
 - `CueField::takes_steps` is the list of fields (Q2186); a new writable number, time or level goes there, a list of choices in `choices` too.
-- **One path:** a step becomes the plain write of what it comes to, so no limit is written a second time. Two plain writes hold a value at a limit instead of refusing it: the rate (`step` compares with `rate_arg`) and a level (`level_stepped`, by `LevelLimits::apply`).
+- **One path:** a step becomes the plain write of what it comes to, so no limit is written a second time. Plain writes that hold a value at a limit instead of refusing it: the rate (`step` compares with `rate_arg`), a level (`level_stepped`, by `LevelLimits::apply`) and a Timecode cue's duration (`lasts`, which also keeps a step from making a duration endless).
 - **Never worked out on the OSC side's copy**, which may be behind: `Here` carries the cue's id and the step. So a limit is told late (`tell_refused`), with no reason; what no cue takes is refused at once, with one.
 - A value read for a step is the one a read gives (`writes::value`, `action_length`, shared with the copy), rounded to nine decimals (`tidy`); a 32-bit float step is read as the decimal it was typed as.
 - `/cue/{list}/playhead/+` is a cue numbered `+`. The repeat filter drops an equal step like any message (Q2188).

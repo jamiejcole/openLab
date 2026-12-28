@@ -469,7 +469,10 @@ id, `selected`, `active`, or a pattern, whose cues each move from their own valu
 - **Silence is the end of a level.** A step down to the workspace's lowest level or past it is silence, and one down from
   silence is an `error`. A step up from silence counts from that lowest level: with the usual -60 dB, `+ 3` gives -57.
 - `endTime` of a cue that plays to the end of its file counts from there. `playCount` of a cue that loops for ever, and
-  `duration` of a Mic or Timecode cue that runs until stopped, have no number to count from: `error`.
+  `duration` of a Mic or Timecode cue that runs until stopped, have no number to count from: `error`. A step of
+  such a `duration` down to nothing is one too, as the cue would then run until stopped.
+- A Timecode cue's `duration` is kept in whole frames: a step lands on the nearest, and one too small to reach another
+  is an `error`.
 - **The same step twice within 100 ms counts once**, as any [repeat](#things-to-know). For a fast knob send steps of
   different sizes, or fewer and larger ones.
 
