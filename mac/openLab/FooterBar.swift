@@ -434,7 +434,7 @@ final class FooterBar: NSView {
     func show(status: SystemStatus?, connected: Bool) {
         let midi = status?.midiOverrides ?? MidiOverrides()
         let network = status?.networkOutput ?? NetworkOutputOverrides()
-        let output = network.sendsNothing || status?.timecodeOutputDisabled == true || midi.anyOutputDisabled
+        let output = status?.timecodeOutputDisabled == true || midi.anyOutputDisabled
         // An input override has its own words: the show's MIDI or timecode does nothing.
         let timecodeInput = status?.timecodeInputDisabled == true
         let input = status.map { NetworkInputOverrides($0) } ?? NetworkInputOverrides()

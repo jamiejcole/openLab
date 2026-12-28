@@ -312,7 +312,10 @@ final class FooterWarningsTests: XCTestCase {
             try? await rig.advance(1)
             return !footer.alarmButton.isHidden && rig.store.status?.timecodeInputDisabled == true
         }
-        let others = [loc("footer.override"), loc("footer.overrideInput"), loc("footer.overrideTimecodeInput")]
+        let others = [
+            loc("footer.override"), loc("outputOff.short.both"), loc("footer.overrideInput"),
+            loc("footer.overrideTimecodeInput"),
+        ]
         let every = loc("inputOff.long.both") + "\n" + others.joined(separator: " · ")
         for audition in [nil, "Always audition · audio: show outputs"] {
             for mode in [false, true] {

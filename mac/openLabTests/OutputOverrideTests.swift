@@ -205,7 +205,7 @@ final class OutputOverrideTests: XCTestCase {
 
     /// Flow `network_output_off_by_kind`, what the app shows: output to other devices off leaves a cue to this
     /// computer unmarked and sending; the other way round it has the mark; the footer names the kind, and with
-    /// both off says that output is off.
+    /// both off says that all of it is off.
     func testNetworkOutputOffByKind() async throws {
         let wc = try await openNetworkShow("Demo")
         keyDoc = app.windows.first { $0.value === wc }?.key
@@ -236,7 +236,7 @@ final class OutputOverrideTests: XCTestCase {
         await click(panel.externalOutputSwitch, nil)
         await click(panel.localOutputSwitch, loc("outputOff.short.local"))
         await assertEventually("the mark") { self.overrideShown(wc) }
-        await click(panel.externalOutputSwitch, loc("footer.override"))
+        await click(panel.externalOutputSwitch, loc("outputOff.short.both"))
         XCTAssertTrue(overrideShown(wc))
         await click(panel.localOutputSwitch, loc("outputOff.short.external"))
         await assertEventually("the mark goes") { self.overrideCleared(wc) }

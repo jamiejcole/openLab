@@ -255,10 +255,10 @@ struct NetworkOutputOverrides: Hashable, Sendable, Codable {
     /// Nothing is sent, wherever it goes.
     var sendsNothing: Bool { externalDisabled && localDisabled }
 
-    /// A few words when one kind is off; nil: none is, or both are (the footer's general words).
+    /// A few words on what is off; nil: nothing.
     var phrase: String? {
-        guard externalDisabled != localDisabled else { return nil }
-        return loc("outputOff.short.\(externalDisabled ? "external" : "local")")
+        guard externalDisabled || localDisabled else { return nil }
+        return loc("outputOff.short.\(sendsNothing ? "both" : externalDisabled ? "external" : "local")")
     }
 }
 

@@ -15145,6 +15145,7 @@ fn a_lost_devices_alarm_is_whole_in_the_least_footer_with_every_override_on() {
         strings::EXTERNAL_INPUT_OFF,
         strings::LOCAL_INPUT_OFF,
         strings::FOOTER_OUTPUT_OVERRIDE,
+        strings::ALL_OUTPUT_OFF,
         strings::FOOTER_INPUT_OVERRIDE,
         strings::FOOTER_TIMECODE_INPUT_OVERRIDE,
     ]

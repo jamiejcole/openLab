@@ -3772,7 +3772,7 @@ fn output_overrides_stop_network_cues_sending_until_switched_back() {
     assert!(!s.shows(strings::EXTERNAL_OUTPUT_OFF));
     // Both, and timecode too.
     switch(&mut s, words::OVERRIDE_EXTERNAL_OUTPUT, (true, true, false));
-    s.until("the footer", |s| s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
+    s.until("the footer", |s| s.shows(strings::ALL_OUTPUT_OFF));
     switch(&mut s, words::OVERRIDE_TIMECODE, (true, true, true));
     assert!(held(&s, network) && held(&s, timecode));
     assert_eq!(marked(&s), 2);

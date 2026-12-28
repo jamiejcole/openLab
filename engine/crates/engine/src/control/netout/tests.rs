@@ -330,11 +330,19 @@ fn a_message_goes_to_no_address_whose_kind_is_off() {
     let here = SocketAddr::from((Ipv4Addr::LOCALHOST, 9000));
     let named = patch(1, "desk.local");
     net.sync(std::slice::from_ref(&named), 0);
-    resolve_ok(&mut net, 1, vec![here, a(1)], 0);
     let off = |external_disabled, local_disabled| NetworkOutputOverrides {
         external_disabled,
         local_disabled,
     };
+    let own = OwnCopy::default();
+    // The mark of a cue sent to a name: of neither kind until the name is found, then of its own.
+    assert!(!net.held_back(&named, off(true, false), &own));
+    assert!(!net.held_back(&named, off(false, true), &own));
+    let before = net.changes();
+    resolve_ok(&mut net, 1, vec![here, a(1)], 0);
+    assert!(net.changes() > before, "the marks are looked at again");
+    assert!(!net.held_back(&named, off(true, false), &own));
+    assert!(net.held_back(&named, off(false, true), &own));
     let held = |rx: &crossbeam_channel::Receiver<Inbox>| {
         rx.try_iter()
             .filter_map(|m| match m {
@@ -355,7 +363,6 @@ fn a_message_goes_to_no_address_whose_kind_is_off() {
     for (n, host) in [(2, "255.255.255.255"), (3, "239.1.2.3"), (4, "[fe80::1]")] {
         send_one(&mut net, &patch(n, host));
         assert_eq!((sent(&rec).len(), held(&rx)), (1, vec![false]), "{host}");
-        let own = OwnCopy::default();
         assert!(net.held_back(&patch(n, host), off(true, false), &own));
         assert!(!net.held_back(&patch(n, host), off(false, true), &own));
     }

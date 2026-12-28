@@ -1069,7 +1069,7 @@ pub const OVERRIDE_IN: &str = "In";
 pub const OVERRIDE_OUT: &str = "Out";
 pub const OVERRIDES_OF_NETWORK: &str = "Network";
 pub const OVERRIDES_OF_TIMECODE: &str = "Timecode";
-pub const OVERRIDES_NOTE: &str = "For every open workspace. Output off: cues run but send nothing, and OSC remotes get no answers. Input off: what comes in does nothing, but an OSC stop of everything still stops the show.";
+pub const OVERRIDES_NOTE: &str = "For every open workspace. Output off: cues run but send nothing there, and OSC remotes there get no answers. Input off: what comes in does nothing, but an OSC stop of everything still stops the show.";
 pub const CAPTURE_HEARS_NOTHING: &str =
     "Capture cannot hear anything: all OSC is off in Output Overrides.";
 
