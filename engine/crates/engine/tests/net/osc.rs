@@ -25,7 +25,7 @@ use openlab_audio::Mixer;
 use openlab_core::protocol::DocId;
 use openlab_core::protocol::{
     ClientMessage, DocumentState, OkBody, Outcome, Request, RequestId, RuntimeChange,
-    ServerMessage, Snapshot, TransportAction, Upsert, WireCueState,
+    ServerMessage, Snapshot, TransportAction, Upsert, WireCueState, WireWarning,
 };
 use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
@@ -1994,6 +1994,8 @@ struct RealLoop {
     sent: std::sync::atomic::AtomicU64,
     /// The offline device: the show's clock moves only when this renders.
     mixer: Mutex<Mixer>,
+    /// The clock that times edits over OSC: it stands still but for this.
+    stall: show::ProbeTime,
 }
 
 type Hold = (tokio::sync::oneshot::Sender<()>, Receiver<()>);
@@ -2055,6 +2057,8 @@ impl RealLoop {
         // As the engine does: the control loop opens the workspaces' own ports.
         config.osc = server.osc_server();
         config.stage_host = stage;
+        let stall = show::ProbeTime::new();
+        config.stall_clock = stall.clock();
         let control = Control::new(
             ws.clone(),
             ctl,
@@ -2088,13 +2092,15 @@ impl RealLoop {
             hold,
             sent: Default::default(),
             mixer: Mutex::new(mixer),
+            stall,
         }
     }
 
-    /// Has the device render `frames`.
-    fn render(&self, frames: usize) {
+    /// Has the device render `frames`; what the first output gives.
+    fn render(&self, frames: usize) -> Vec<f32> {
         let mut out = vec![0.0; frames * 2];
         self.mixer.lock().unwrap().process(&mut out, frames);
+        out.into_iter().step_by(2).collect()
     }
 
     /// Has the control loop stand still until what this returns is dropped: what comes meanwhile waits
@@ -7648,5 +7654,544 @@ async fn an_override_read_or_toggle_sees_the_set_sent_before_it() {
         .await;
         assert_eq!(override_reads(&real, "mscOutputEnabled").await, want);
     }
+    real.stop();
+}
+
+// ---- The words that edit a workspace, save it and switch Show Mode
+
+/// The show once all that was sent before is done.
+async fn settled(real: &RealLoop) -> Snapshot {
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    real.snapshot().await
+}
+
+/// Sends `addr` and returns its answer.
+async fn answer(real: &RealLoop, addr: &str, args: Vec<OscType>) -> Value {
+    real.send(msg(addr, args)).await;
+    body(&real.recv_at(&format!("/reply{addr}")).await)
+}
+
+fn string(text: impl ToString) -> OscType {
+    OscType::String(text.to_string())
+}
+
+/// The cues of the first list, each with what is in it.
+fn laid_out(seen: &Snapshot) -> Vec<(openlab_core::CueId, Vec<openlab_core::CueId>)> {
+    let ids = |cues: &[openlab_core::Cue]| cues.iter().map(|c| c.id).collect();
+    (seen.workspace.cue_lists[0].cues.iter())
+        .map(|c| (c.id, ids(c.children())))
+        .collect()
+}
+
+fn numbered(n: u128, kind: CueKind) -> openlab_core::Cue {
+    let mut cue = cue(n, kind);
+    cue.number = Some(n.to_string());
+    cue
+}
+
+/// Cue 1 plays a file for long, cue 2 is a group, cue 3 a memo.
+fn a_sound_a_group_and_a_memo() -> Workspace {
+    let mut ws = test_workspace();
+    let mut sound = show::audio(1, &show::wav(&show::dc(480_000, 0.5)), 0);
+    sound.number = Some("1".into());
+    let group = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![],
+    };
+    ws.cue_lists[0].cues = vec![sound, numbered(2, group), numbered(3, CueKind::Memo)];
+    ws
+}
+
+/// Saves the show as `dir`/show.openlab.
+async fn save_as(real: &RealLoop, dir: &std::path::Path) -> std::path::PathBuf {
+    let path = dir.join("show.openlab");
+    let request = Request::SaveAs {
+        path: path.to_string_lossy().into_owned(),
+    };
+    real.ask(request).await;
+    path
+}
+
+/// Starts cue 1 and has the device render until it sounds.
+async fn sounds(real: &RealLoop) {
+    guard("cue 1 to sound", async {
+        while settled(real).await.cue_states.is_empty() {
+            real.send(msg("/cue/1/start", vec![])).await;
+        }
+        while !real.render(64).last().is_some_and(|x| *x > 0.4) {
+            settled(real).await;
+        }
+    })
+    .await;
+}
+
+fn warnings_of(app: &Ws) -> Vec<(String, String)> {
+    (show::warnings(&app.seen).into_iter())
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, message, .. } if code.starts_with("osc_") => {
+                Some((code, message))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Flow: in Edit Mode, a saved show. A new Audio cue after a named one, moved into a group, given another
+/// number, and another cue deleted: each is seen as made and is one step, which undo takes back, the app's
+/// undo too. Redo brings one back.
+#[tokio::test]
+async fn osc_edits_make_one_undo_step_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = RealLoop::start_in(a_sound_a_group_and_a_memo(), Some(dir.path())).await;
+    save_as(&real, dir.path()).await;
+    let start = settled(&real).await;
+    assert!(!start.document.dirty);
+
+    let made = answer(&real, "/new", vec![string("Audio"), string(id(1))]).await;
+    assert_eq!(made["status"], json!("ok"));
+    let new = made["data"].as_str().unwrap().to_owned();
+    // A remote names it as soon as it is told of it.
+    let kind = answer(&real, &format!("/cue_id/{new}/type"), vec![]).await;
+    assert_eq!(kind["data"], json!("Audio"));
+    let added = settled(&real).await;
+    let new_id = added.workspace.cue_lists[0].cues[1].id;
+    assert_eq!(new_id.to_string().to_uppercase(), new);
+    let group = |inside| (id(2), inside);
+    let memo = (id(3), vec![]);
+    let with_new = vec![
+        (id(1), vec![]),
+        (new_id, vec![]),
+        group(vec![]),
+        memo.clone(),
+    ];
+    assert_eq!(laid_out(&added), with_new);
+    assert_eq!(added.playheads[0].cue, Some(new_id), "it is selected");
+    let number = added.workspace.find_cue(new_id).unwrap().number.clone();
+    assert!(number.is_some(), "it gets a number, as the app's do");
+    assert!(added.document.dirty, "the unsaved mark is on");
+
+    let moved = answer(
+        &real,
+        &format!("/move/{new}"),
+        vec![OscType::Int(0), string(id(2))],
+    )
+    .await;
+    let into = json!([{ "parent_cue_id": id(2).to_string().to_uppercase(), "index": 0 }]);
+    assert_eq!((&moved["status"], &moved["data"]), (&json!("ok"), &into));
+    let in_group = vec![(id(1), vec![]), group(vec![new_id]), memo.clone()];
+    assert_eq!(laid_out(&settled(&real).await), in_group);
+
+    real.send(msg("/playhead/3", vec![])).await;
+    let numbers = vec![OscType::Int(10), OscType::Float(5.0), string("A")];
+    real.send(msg("/renumber", numbers)).await;
+    let third = |seen: &Snapshot| seen.workspace.find_cue(id(3)).unwrap().number.clone();
+    assert_eq!(third(&settled(&real).await).as_deref(), Some("A10"));
+
+    real.send(msg("/delete/1", vec![])).await;
+    let without = vec![group(vec![new_id]), memo.clone()];
+    assert_eq!(laid_out(&settled(&real).await), without);
+
+    let undo = async || {
+        real.send(msg("/undo", vec![])).await;
+        settled(&real).await
+    };
+    let seen = undo().await;
+    assert_eq!(laid_out(&seen), in_group);
+    assert_eq!(third(&seen).as_deref(), Some("A10"));
+    assert_eq!(third(&undo().await).as_deref(), Some("3"));
+    let seen = undo().await;
+    assert_eq!(laid_out(&seen), with_new);
+    let seen = undo().await;
+    assert_eq!(seen.workspace, start.workspace);
+    assert!(!seen.document.can_undo);
+
+    real.send(msg("/redo", vec![])).await;
+    assert_eq!(laid_out(&settled(&real).await), with_new);
+    // The app's Undo is the same history.
+    real.edit(None).await;
+    assert_eq!(settled(&real).await.workspace, start.workspace);
+    real.stop();
+}
+
+/// Flow: a cue plays and the show has changes. The file has them by the time the answer comes, the unsaved
+/// mark goes and the sound goes on. A show never saved, and one whose folder is gone: an error, and
+/// nothing is written.
+#[tokio::test]
+async fn osc_saves_the_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = RealLoop::start_in(a_sound_a_group_and_a_memo(), Some(dir.path())).await;
+    let folder = dir.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let refused = answer(&real, "/save", vec![]).await;
+    assert_eq!(refused["status"], json!("error"));
+    assert!(refused["warning"].as_str().unwrap().contains("no file yet"));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+    let path = save_as(&real, &folder).await;
+    real.send(msg("/cue/3/name", vec![string("Curtain")])).await;
+    assert!(settled(&real).await.document.dirty);
+    sounds(&real).await;
+    real.send(msg("/save", vec![])).await;
+    for _ in 0..40 {
+        let heard = real.render(64);
+        assert!(heard.iter().all(|x| *x > 0.4), "the sound faltered");
+        tokio::task::yield_now().await;
+    }
+    let saved = body(&real.recv_at("/reply/save").await);
+    assert_eq!(saved["status"], json!("ok"));
+    assert_eq!(saved.get("data"), None);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let written = openlab_core::load_show(&text).unwrap().workspace;
+    assert_eq!(written.find_cue(id(3)).unwrap().name, "Curtain");
+    let seen = settled(&real).await;
+    assert!(!seen.document.dirty);
+    assert!(!seen.cue_states.is_empty(), "the cue plays on");
+    assert!(real.render(64).iter().all(|x| *x > 0.4));
+
+    real.send(msg("/cue/3/name", vec![string("Lost")])).await;
+    std::fs::remove_dir_all(&folder).unwrap();
+    let failed = answer(&real, "/save", vec![]).await;
+    assert_eq!(failed["status"], json!("error"));
+    assert!(failed["warning"].is_string());
+    assert!(settled(&real).await.document.dirty);
+    real.stop();
+}
+
+/// Flow: in Show Mode a cue plays, and a remote with every right sends a delete of it, an undo, a new cue
+/// and new numbers: an error each, nothing changes, and one warning tells of all. Once it has left Show
+/// Mode, of which a warning names it, the delete is made and the cue stops.
+#[tokio::test]
+async fn osc_cannot_restructure_in_show_mode() {
+    let mut ws = a_sound_a_group_and_a_memo();
+    ws.settings.osc_access = single_passcode("show");
+    let real = RealLoop::start(ws).await;
+    let joined = answer(&real, "/connect", vec![string("show")]).await;
+    assert_eq!(joined["data"], json!("ok:view|edit|control"));
+    let server = real.server.as_ref().unwrap();
+    let (mut app, _) = Ws::connect_to(server.port(), server.token(), DOC).await;
+    real.send(msg("/cue/3/name", vec![string("Curtain")])).await;
+    sounds(&real).await;
+    real.ask(Request::SetShowMode { on: true }).await;
+    let before = settled(&real).await;
+    let show_mode = answer(&real, "/showMode", vec![]).await;
+    assert_eq!(show_mode["data"], json!(true));
+
+    for (addr, args) in [
+        ("/delete/1", vec![]),
+        ("/undo", vec![]),
+        ("/new", vec![string("audio")]),
+        ("/renumber", vec![OscType::Int(5), OscType::Int(1)]),
+    ] {
+        let refused = answer(&real, addr, args).await;
+        assert_eq!(refused["status"], json!("error"), "{addr}");
+        let why = refused["warning"].as_str().unwrap();
+        assert!(why.contains("Show Mode"), "{addr}: {why}");
+    }
+    let seen = settled(&real).await;
+    assert_eq!(seen.workspace, before.workspace);
+    assert_eq!(seen.cue_states, before.cue_states);
+    assert!(real.render(64).iter().all(|x| *x > 0.4));
+
+    real.send(msg("/showMode", vec![OscType::Int(0)])).await;
+    real.send(msg("/delete/1", vec![])).await;
+    let seen = settled(&real).await;
+    assert!(!seen.document.show_mode);
+    assert!(seen.workspace.find_cue(id(1)).is_none());
+    assert!(seen.cue_states.is_empty());
+    guard("the sound to end", async {
+        while real.render(64).iter().any(|x| *x != 0.0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    app.wait("the cue's end", |app| {
+        app.seen.iter().any(
+            |m| matches!(m, ServerMessage::ModelChanged { deletes, .. } if !deletes.is_empty()),
+        )
+    })
+    .await;
+    let told = warnings_of(&app);
+    let codes: Vec<&str> = told.iter().map(|(code, _)| code.as_str()).collect();
+    assert_eq!(codes, ["osc_edit_in_show_mode", "osc_left_show_mode"]);
+    assert!(told.iter().all(|(_, text)| text.contains("127.0.0.1")));
+    real.stop();
+}
+
+/// Show Mode is entered and left over OSC though a capture of an address waits, which ends.
+#[tokio::test]
+async fn osc_show_mode_ends_a_capture_that_waits() {
+    let real = RealLoop::start(test_workspace()).await;
+    real.ask(Request::SetOscCapture { on: true }).await;
+    assert!(settled(&real).await.document.osc_capture.is_some());
+    real.send(msg("/showMode", vec![OscType::Int(1)])).await;
+    let seen = settled(&real).await.document;
+    assert_eq!((seen.show_mode, seen.osc_capture), (true, None));
+    real.send(msg("/toggleEditShowMode", vec![])).await;
+    assert!(!settled(&real).await.document.show_mode);
+    real.stop();
+}
+
+/// What cannot be done is an error and changes nothing.
+#[tokio::test]
+async fn osc_edits_with_wrong_arguments_or_places_change_nothing() {
+    let real = RealLoop::start(a_sound_a_group_and_a_memo()).await;
+    let before = settled(&real).await;
+    let group = id(2).to_string();
+    let move_group = format!("/move/{group}");
+    let nobody = id(99).to_string();
+    let int = OscType::Int;
+    for (addr, args) in [
+        ("/new", vec![]),
+        ("/new", vec![int(1)]),
+        ("/new", vec![string("camera")]),
+        ("/new", vec![string("audio"), string("1")]),
+        ("/new", vec![string("audio"), string(&nobody)]),
+        ("/new", vec![string("audio"), string(id(1)), int(1), int(1)]),
+        (
+            "/new",
+            vec![string("audio"), string(id(1)), int(-1), int(1)],
+        ),
+        ("/new", vec![string("list"), string(id(1))]),
+        ("/new/audio", vec![]),
+        (&move_group, vec![]),
+        (&move_group, vec![int(-1)]),
+        (&move_group, vec![OscType::Float(0.5)]),
+        (&move_group, vec![OscType::Float(f32::NAN)]),
+        (&move_group, vec![int(99)]),
+        (&move_group, vec![int(0), string(&group)]),
+        (&move_group, vec![int(0), string(id(3))]),
+        (&format!("/move/{nobody}"), vec![int(0)]),
+        ("/move/2", vec![int(0)]),
+        ("/move/*", vec![int(0)]),
+        ("/delete/*", vec![]),
+        ("/delete/99", vec![]),
+        ("/delete/active", vec![]),
+        ("/delete/1", vec![int(1)]),
+        ("/delete_id/1", vec![]),
+        (&format!("/delete_id/{nobody}"), vec![]),
+        // The only list.
+        (
+            &format!("/delete_id/{}", list_id().to_string().to_uppercase()),
+            vec![],
+        ),
+        ("/renumber", vec![]),
+        ("/renumber", vec![int(1)]),
+        ("/renumber", vec![int(1), int(0)]),
+        (
+            "/renumber",
+            vec![int(1), int(1), string("a"), string("b"), int(1)],
+        ),
+        ("/undo", vec![int(1)]),
+        ("/undo/1", vec![]),
+        ("/save", vec![string("x")]),
+        ("/showMode", vec![int(2)]),
+        ("/toggleEditShowMode", vec![int(1)]),
+    ] {
+        let refused = answer(&real, addr, args.clone()).await;
+        assert_eq!(refused["status"], json!("error"), "{addr} {args:?}");
+    }
+    let seen = settled(&real).await;
+    assert_eq!(seen.workspace, before.workspace);
+    assert!(!seen.document.can_undo && !seen.document.show_mode);
+    // With nothing to undo or redo they do nothing, as in the app.
+    real.send(msg("/undo", vec![])).await;
+    real.send(msg("/redo", vec![])).await;
+    assert_eq!(settled(&real).await.workspace, before.workspace);
+    real.stop();
+}
+
+/// Of the rights Edit alone changes the show or its mode, and View reads the mode.
+#[tokio::test]
+async fn osc_edits_need_the_edit_right() {
+    let (view, control) = (rights(true, false, false), rights(true, false, true));
+    for (right, reads) in [(view, true), (control, true), (OscRights::NONE, false)] {
+        let mut ws = a_sound_a_group_and_a_memo();
+        ws.settings.osc_access.no_passcode = right;
+        let real = RealLoop::start(ws).await;
+        let before = real.snapshot().await;
+        for (addr, args) in [
+            ("/new", vec![string("memo")]),
+            ("/delete/selected", vec![]),
+            ("/delete/active", vec![]),
+            ("/renumber", vec![OscType::Int(1), OscType::Int(1)]),
+            ("/undo", vec![]),
+            ("/redo", vec![]),
+            ("/save", vec![]),
+            ("/showMode", vec![OscType::Int(1)]),
+            ("/toggleEditShowMode", vec![]),
+        ] {
+            let refused = answer(&real, addr, args).await;
+            assert_eq!(refused["status"], json!("denied"), "{addr} {right:?}");
+        }
+        let read = answer(&real, "/showMode", vec![]).await;
+        let want = if reads { "ok" } else { "denied" };
+        assert_eq!(read["status"], json!(want), "{right:?}");
+        let seen = real.snapshot().await;
+        assert_eq!(seen.workspace, before.workspace);
+        assert!(!seen.document.show_mode);
+        real.stop();
+    }
+}
+
+/// `/delete/active` takes away all that runs or is paused, in one step; a group takes what is in it along.
+#[tokio::test]
+async fn osc_deletes_every_active_cue_in_one_step() {
+    let lasts = || CueKind::Wait { duration: 600.0 };
+    let mut ws = test_workspace();
+    let group = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![numbered(5, lasts()), numbered(6, lasts())],
+    };
+    ws.cue_lists[0].cues = vec![
+        numbered(1, lasts()),
+        numbered(2, lasts()),
+        numbered(3, lasts()),
+        numbered(4, group),
+    ];
+    let real = RealLoop::start(ws).await;
+    let before = settled(&real).await;
+    for addr in [
+        "/cue/1/start",
+        "/cue/2/start",
+        "/cue/2/pause",
+        "/cue/4/start",
+    ] {
+        real.send(msg(addr, vec![])).await;
+    }
+    real.send(msg("/delete/active", vec![])).await;
+    let seen = settled(&real).await;
+    assert_eq!(laid_out(&seen), [(id(3), vec![])]);
+    assert!(seen.cue_states.is_empty());
+    real.send(msg("/undo", vec![])).await;
+    assert_eq!(settled(&real).await.workspace, before.workspace);
+    real.stop();
+}
+
+/// A new cue goes to the end of a list named, onto a tile of a cart named, into the selected group, else
+/// after the selected cue; a new list and cart go last. A list is deleted by its id alone.
+#[tokio::test]
+async fn osc_makes_new_cues_lists_and_carts_where_they_belong() {
+    let real = RealLoop::start(a_sound_a_group_and_a_memo()).await;
+    let make = async |args: Vec<OscType>| {
+        let made = answer(&real, "/new", args).await;
+        assert_eq!(made["status"], json!("ok"), "{made}");
+        let text = made["data"].as_str().unwrap().to_owned();
+        (
+            openlab_core::CueId(uuid::Uuid::parse_str(&text).unwrap()),
+            text,
+        )
+    };
+    let (last, _) = make(vec![string("memo"), string(list_id())]).await;
+    real.send(msg("/playhead/1", vec![])).await;
+    // What it can act on is what it is made after: it is aimed at it.
+    let (stop, _) = make(vec![string("Stop")]).await;
+    real.send(msg("/playhead/2", vec![])).await;
+    let (inside, _) = make(vec![string("goto")]).await;
+    let seen = settled(&real).await;
+    let want = [
+        (id(1), vec![]),
+        (stop, vec![]),
+        (id(2), vec![inside]),
+        (id(3), vec![]),
+        (last, vec![]),
+    ];
+    assert_eq!(laid_out(&seen), want);
+    let stops = &seen.workspace.find_cue(stop).unwrap().kind;
+    assert!(matches!(stops, CueKind::Stop { target } if *target == Some(id(1))));
+
+    // A Network cue brings the patch it needs, in its own step.
+    make(vec![string("network")]).await;
+    let seen = settled(&real).await;
+    assert_eq!(seen.workspace.network_patches.len(), 1);
+    real.send(msg("/undo", vec![])).await;
+    assert!(settled(&real).await.workspace.network_patches.is_empty());
+
+    let (list, list_text) = make(vec![string("cue list")]).await;
+    let (cart, cart_text) = make(vec![string("Cart")]).await;
+    let tile = vec![
+        string("memo"),
+        string(&cart_text),
+        OscType::Int(2),
+        OscType::Int(3),
+    ];
+    let (on_tile, _) = make(tile.clone()).await;
+    let taken = answer(&real, "/new", tile).await;
+    assert_eq!(taken["status"], json!("error"));
+    let off = vec![
+        string("memo"),
+        string(&cart_text),
+        OscType::Int(200),
+        OscType::Int(3),
+    ];
+    assert_eq!(answer(&real, "/new", off).await["status"], json!("error"));
+    let seen = settled(&real).await;
+    let lists: Vec<_> = seen.workspace.cue_lists.iter().map(|l| l.id.0).collect();
+    assert_eq!(lists, [list_id().0, list.0, cart.0]);
+    assert_eq!(seen.active_list.unwrap_or(list_id()), list_id());
+    let tile = seen.workspace.find_cue(on_tile).unwrap().cart_position;
+    let at = openlab_core::CartPosition { row: 2, column: 3 };
+    assert_eq!(tile, Some(at));
+
+    let numbered = openlab_core::Command::SetCueListNumber {
+        id: openlab_core::CueListId(list.0),
+        number: Some("50".into()),
+    };
+    real.edit(Some(numbered)).await;
+    let refused = answer(&real, "/delete/50", vec![]).await;
+    assert_eq!(refused["status"], json!("error"), "a number names a cue");
+    real.send(msg(&format!("/delete_id/{list_text}"), vec![]))
+        .await;
+    let lists = settled(&real).await.workspace.cue_lists;
+    assert_eq!(
+        lists.iter().map(|l| l.id.0).collect::<Vec<_>>(),
+        [list_id().0, cart.0]
+    );
+    real.stop();
+}
+
+/// Edits that take the show's time are refused past a share of it, and a GO and the way into Show Mode
+/// are not.
+#[tokio::test]
+async fn a_flood_of_osc_edits_leaves_time_for_a_go() {
+    let real = nine_lasting().await;
+    // Each takes 60 ms.
+    real.stall.step_ms.store(60, SeqCst);
+    let held = real.hold().await;
+    for _ in 0..20 {
+        real.send(msg("/new", vec![string("memo")])).await;
+    }
+    real.all_sent_on().await;
+    drop(held);
+    let mut refused = 0;
+    for _ in 0..20 {
+        let made = body(&real.recv_at("/reply/new").await);
+        refused += usize::from(made["status"] == json!("error"));
+    }
+    assert!((5..20).contains(&refused), "{refused} of 20 were refused");
+    real.send(msg("/cue/9/start", vec![])).await;
+    real.send(msg("/showMode", vec![OscType::Int(1)])).await;
+    assert_eq!(runs(&real).await.0, [id(9)]);
+    assert!(real.snapshot().await.document.show_mode);
+    real.ask(Request::SetShowMode { on: false }).await;
+    real.stall.step_ms.store(0, SeqCst);
+    real.stall.advance(Duration::from_secs(10));
+    let made = answer(&real, "/new", vec![string("memo")]).await;
+    assert_eq!(made["status"], json!("ok"), "it has rested");
+    real.stop();
+}
+
+/// A delete takes no cue from the GO before it, and one of a stopped cue comes after its stop.
+#[tokio::test]
+async fn osc_edits_keep_their_place_in_the_line() {
+    let real = nine_lasting().await;
+    let held = real.hold().await;
+    for addr in ["/playhead/1", "/go", "/cue/1/stop", "/delete/1", "/go"] {
+        real.send(msg(addr, vec![])).await;
+    }
+    real.all_sent_on().await;
+    drop(held);
+    let (running, next) = runs(&real).await;
+    assert_eq!((running, next), (vec![id(2)], Some(id(3))));
     real.stop();
 }

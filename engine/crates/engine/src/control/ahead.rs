@@ -105,7 +105,9 @@ impl Line {
             },
             Inbox::Midi(_) => asked != Asked::Selected,
             Inbox::OscHere { here, .. } => {
-                here.only_stops() || asked == Asked::Id || asked == Asked::Number && !here.writes()
+                here.only_stops()
+                    || !here.restructures()
+                        && (asked == Asked::Id || asked == Asked::Number && !here.writes())
             }
             Inbox::Trigger { .. }
             | Inbox::OscReceived { .. }

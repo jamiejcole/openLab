@@ -133,6 +133,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/auditionMonitors`, `/auditionMonitors/toggle`, `/toggleAuditionMonitors` | as above | `request set_audition_windows { open, every }`; reads true when every stage's `audition_window` is (`video_outputs`, kept in the mirror). Edit or Control, the last Edit alone (`is_allowed`; Q1975). `/update/.../auditionMonitors`. No video output: refused with a `warning` |
 | `/cue/{number}/auditionGo` | none | `go_from` with `audition`; in a group or cart `start` with `audition`; a list named so: its `go` (Q1976) |
 | `/cue/{number}/auditionPreview`; `/isAuditioning`, `/isChildAuditioning` | none | `preview` with `audition`; read only, from the snapshot's and `runtime`'s `auditioning` (a group, list or cart for the second, at any depth, else `error`) |
+| `/new`, `/move/{id}`, `/delete/{number}`, `/delete/selected`, `/delete/active`, `/delete_id/{id}`, `/renumber`, `/undo`, `/redo`, `/save`, `/showMode`, `/toggleEditShowMode` | see `references/editing.md` | `Address::Show(ShowWord)`: always worked out by the control loop (`Control::osc_word`) as the message an app sends; no pattern |
 | `/listen`, `/ignore`, each with an event and a detail after it | none | `Address::Listen`: the peer is told of these events from now on, or no more (`references/events.md`). No reply; an argument or an unknown event is `error` |
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
@@ -169,7 +170,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/active/{verb}` | as the verb | every running cue: a read answers per cue, a write or action reaches each (Q359) |
 | any other address | none | `error` (`unknown_address`). A cue has no OSC address of its own (QLab 5 starts a cue by number or id); an `osc` key in an older show's triggers is ignored |
 
-Not implemented: Fade cues' levels, slices, `/live`, `+` and `-` forms (a Load cue's time has no address, as in QLab: Q354), `/new`, `/save`, other QLab application and workspace queries.
+Not implemented: Fade cues' levels, slices, `/live`, `+` and `-` forms (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
 
 - A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, at once; an edit the engine refuses later gets its `error` then (`tell_refused`).
 - A refused change to a cue's property is counted (`writes_refused`) and named in the 10 s problems warning; refused reads are not, as a remote polls words openLab lacks.
@@ -216,8 +217,8 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 
 | Right | Allows |
 |---|---|
-| View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), `/thump`, writing `notes`, `/udpReplyPort`, `/listen` and `/ignore`. A peer without View has the strict reply budget and the 4 KiB frame limit |
-| Edit | `/alwaysAudition` and the audition windows; writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
+| View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), `/showMode` without argument, `/thump`, writing `notes`, `/udpReplyPort`, `/listen` and `/ignore`. A peer without View has the strict reply budget and the 4 KiB frame limit |
+| Edit | the addresses that edit, save and switch Show Mode (`references/editing.md`); `/alwaysAudition` and the audition windows; writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
 | Control | a custom address (Controls, OSC page), the audition GO and preview addresses, setting `/auditionMonitors`, `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
 
 - An address nothing answers to is classed with transport and needs Control: a peer without it gets `denied`, any other peer `error`.
@@ -248,11 +249,13 @@ Only the last message per peer is remembered and a dropped repeat does not renew
 - `/version` is openLab's version. Cue `type` names other than Audio, Group, Cue List are ours (not measured; assumed).
 - Cue lists answer patterns only for `name`, `number`, `uniqueID` (and a cart for `cartRows`, `cartColumns`).
 - An out-of-range `duration` is refused whole; QLab sets 0 and answers `error` for a negative one, and 0 without a reply for a string (Q353). `/duration` of a Group is `error` (Q356). A Load cue's time has no address, as in QLab (Q354).
-- No `/new`, `/save` or other application/workspace queries.
+- `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo` and `/redo` are refused in Show Mode (Q2173).
+- No other application/workspace queries.
 
 ## References
 - `references/input-off.md`: read when touching the network input switches, a new address (is it heard with input off?), or what counts as this computer.
 - `references/updates-and-queries.md`: read when touching `/updates`, `/udpReplyPort`, update messages, reply JSON, queries or cue objects.
+- `references/editing.md`: read when touching `/new`, `/move`, `/delete`, `/renumber`, `/undo`, `/redo`, `/save` or the Show Mode addresses (`osc/words.rs`, `control/osc_words.rs`).
 - `references/events.md`: read when touching `/listen`, `/ignore`, what an event is told of, its limits, or `Action::Went`.
 - `references/listener-limits.md`: read when touching sockets, the task, TCP/UDP caps, byte budgets, held input, counters, or reviewing OSC for flood, reflection or hang risk.
 - `references/network-cue.md`: read when touching Network cue sending, `control/netout/`, network patches, look-ups or the output override.

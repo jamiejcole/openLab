@@ -1295,6 +1295,10 @@ impl OscShow for MirrorShow<'_> {
         self.0.document.live_fade_preview
     }
 
+    fn show_mode(&self) -> bool {
+        self.0.document.show_mode
+    }
+
     fn always_audition(&self) -> bool {
         self.0.document.always_audition
     }

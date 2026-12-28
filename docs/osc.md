@@ -69,7 +69,7 @@ passcode and the rights it gives:
 | Right | Lets a remote |
 |---|---|
 | View | read cue properties and the cue lists, receive updates and [events](#events), edit cue notes, set its reply port |
-| Edit | change cue names, numbers, waits, durations, armed and flagged, flip a cue's switches, move the selection, and switch always audition |
+| Edit | change cue names, numbers, waits, durations, armed and flagged, flip a cue's switches, move the selection, switch always audition, add, move, delete and number cues, undo, save, and switch Show Mode |
 | Control | GO, stop, pause, panic, reset, move the playhead, change the current cue list, switch live fade preview, and start, stop or load single cues |
 
 Edit and Control need View. The **No Passcode** row says what a remote may do before it sends a
@@ -215,6 +215,34 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | `/select_id/{id}` | none | Edit or Control | the same as `/playheadID/{id}` |
 | `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
 | `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
+
+### Editing and saving the workspace
+
+Each message that changes something is one step of undo on the show computer. A mistake (a wrong argument, no such
+cue, a place that does not exist) gets an `error` and changes nothing. None of these addresses takes a pattern.
+
+| Address | Arguments | Right | Does |
+|---|---|---|---|
+| `/new` | a type; then, if you like, the unique id of a cue, list or cart, and for a cart a row and a column from 1 | Edit | makes a cue of that type from the workspace's template for it, with a number as in the app, and replies its unique id. Types: `audio`, `mic`, `video`, `text`, `timecode`, `network`, `midi`, `fade`, `group`, `start`, `stop`, `pause`, `load`, `reset`, `devamp`, `goto`, `target`, `arm`, `disarm`, `wait`, `memo`, and `cue list` and `cart`. It goes after the cue you name, or at the end of the list or cart; with no id, after the cue at the playhead, or into it when that is a group. The playhead goes to it. A new list or cart comes after the list you name or after the last, and the current list stays |
+| `/move/{id}` | a place from 0, then, if you like, the unique id of a group, list or cart | Edit | moves the cue to that place where it is, or into the group, list or cart. Replies `[{"parent_cue_id": ..., "index": ...}]` |
+| `/delete/{number}` | none | Edit | deletes the cue with that number, with all that is in it. It stops if it plays. A cue list goes only by its id |
+| `/delete/selected` | none | Edit | deletes the cue at the active list's **playhead**. Rows highlighted in the app are not asked about: a remote's selection is the playhead |
+| `/delete/active` | none | Edit | deletes every cue that runs or is paused, as one step of undo. An `error` when none does |
+| `/delete_id/{id}` | none | Edit | deletes the cue, cue list or cart with that unique id |
+| `/renumber` | first number, step above 0, then, if you like, a prefix and a suffix | Edit | numbers the cue at the active list's playhead |
+| `/undo` | none | Edit | takes back the **newest** edit made on the show computer, whoever made it: a remote or the operator in the app |
+| `/redo` | none | Edit | makes the edit taken back last again |
+| `/save` | none | Edit | saves the workspace to its file; the reply comes once the file is written. A workspace never saved has no file: `error`; save it in the app first |
+| `/showMode` | none to read, or 1 or true / 0 or false to set | View to read, Edit to set | Show Mode. A read replies `true` or `false`; a set has no reply |
+| `/toggleEditShowMode` | none | Edit | switches between Edit Mode and Show Mode. No reply |
+
+- **In Show Mode the cues stay as they are.** `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo` and
+  `/redo` get an `error`, and Warnings names the sender. `/save`, `/showMode` and `/toggleEditShowMode` work.
+- A remote may turn Show Mode off; Warnings then names it. Give **Edit** only to remotes that may do so.
+- What is half typed in the app as a remote turns Show Mode on is stored first. Notes that cannot be stored are kept
+  in a file, other text is named in the footer.
+- Edits and saves that come faster than the show can take them get an `error` with a `warning` that says so, so
+  that a GO never waits long for them: send them again. At most 256 wait at a time.
 
 ### Auditions
 
@@ -624,7 +652,7 @@ argument, or a name that is none of these, is an `error`.
 
 ## Where openLab differs from QLab 5
 
-- **Only what is listed here is answered.** The levels of a Fade cue, slices, `/new`, `/save`, most workspace
+- **Only what is listed here is answered.** The levels of a Fade cue, slices, most workspace
   settings and many queries of QLab 5 are not there yet. The words under a cue that are left out are
   [below](#cue-words-of-qlab-5-that-are-left-out).
 - A value out of range is refused whole with an `error` and changes nothing. QLab 5 sets a
@@ -633,6 +661,9 @@ argument, or a name that is none of these, is an `error`.
 - `/panicInTime` takes at most 60 seconds, as the workspace's panic time does; QLab 5 takes any.
 - `/go/{number}` and `/go` with a number take no cue list's number: `/cue/{number}/start` starts a list.
 - `/currentCueList` cannot make a cart the active list.
+- In Show Mode a remote cannot add, delete, move or number cues, or undo; QLab 5 lets it.
+- `/delete/selected` and `/renumber` act on the cue at the playhead, not on the rows highlighted in the app.
+- `/new` makes no Light, Camera, Script or MIDI File cue: `error`.
 - Wrong passcodes are counted per IP address and across all workspaces, and over TCP as over
   UDP; QLab 5 counts them per connection.
 - Updates are sent once (QLab 5 sends each twice). `/updates 1` after a lapse subscribes again.

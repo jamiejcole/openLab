@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use super::events::Listening;
 use super::pattern::{CuePattern, PatternError, has_pattern_chars};
+use super::words::{Doomed, ShowWord};
 use crate::control::ahead::CalledOff;
 
 /// Longest address accepted.
@@ -139,6 +140,10 @@ pub trait OscShow {
     fn visit_targets(&self, _visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {}
     /// Whether the workspace's live fade preview is on (what `/liveFadePreview` reads).
     fn live_fade_preview(&self) -> bool {
+        false
+    }
+    /// Whether the workspace is in Show Mode (what `/showMode` reads).
+    fn show_mode(&self) -> bool {
         false
     }
     /// Whether the workspace's always audition is on (what `/alwaysAudition` reads).
@@ -468,7 +473,7 @@ pub enum OscInput {
     ActiveList(CueListId),
 }
 
-/// A message that acts on the active list, or on the cue at its playhead.
+/// A message that acts on the active list, or on the cue at its playhead, or edits the show ([`ShowWord`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Here {
     pub address: Address,
@@ -504,8 +509,23 @@ impl Here {
             Address::Control(action) => {
                 !matches!(action, PanicAll | PauseAll | ResumeAll | ResetAll)
             }
+            // In Show Mode or not, never-saved or not: the show as it is in the message's turn says.
+            Address::Show(word) => !word.is_read(args),
             _ => false,
         }
+    }
+
+    /// The address that edits, saves or switches the show, if it is one.
+    pub fn word(&self) -> Option<&ShowWord> {
+        match &self.address {
+            Address::Show(word) => Some(word),
+            _ => None,
+        }
+    }
+
+    /// Whether it may take a cue out of the show or its group, or give one another number.
+    pub(crate) fn restructures(&self) -> bool {
+        self.word().is_some_and(ShowWord::restructures)
     }
 
     /// Whether it stops the cue it is for.
@@ -569,7 +589,8 @@ impl Here {
                 verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Reset,
                 ..
             }
-            | Address::ActiveList { .. } => None,
+            | Address::ActiveList { .. }
+            | Address::Show(_) => None,
             Address::Playhead(_)
             | Address::Select(_)
             | Address::ListPlayhead { .. }
@@ -971,6 +992,8 @@ pub enum Address {
         target: PlayheadTarget,
     },
     Query(Query),
+    /// An edit of the show, a save or a switch of its mode.
+    Show(ShowWord),
     /// Not in the API (answered with an error). Holds the address without any `/workspace/{id}`
     /// prefix.
     Other(String),
@@ -1082,6 +1105,17 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
         ["select_id", id] => cue_uuid(id).map_or(Address::Unsupported(NO_ID), |id| {
             Address::Select(PlayheadTarget::Id(CueId(id)))
         }),
+        ["move", id] => cue_uuid(id).map_or(Address::Unsupported(NO_ID), |id| {
+            Address::Show(ShowWord::Move(CueId(id)))
+        }),
+        ["delete", what] => Address::Show(ShowWord::Delete(match *what {
+            "selected" => Doomed::Selected,
+            "active" => Doomed::Active,
+            number => Doomed::Number(number.to_owned()),
+        })),
+        ["delete_id", id] => cue_uuid(id).map_or(Address::Unsupported(NO_ID), |id| {
+            Address::Show(ShowWord::Delete(Doomed::Id(CueId(id))))
+        }),
         ["currentCueListID", id] => Address::ActiveList {
             by_id: true,
             to: Some((*id).to_owned()),
@@ -1132,7 +1166,7 @@ fn cue_address(cue: CueRef, rest: &[&str]) -> Option<Address> {
 const NO_ID: &str = "not a cue id";
 
 /// A cue id as QLab writes it: the hyphenated form in upper case (a lower-case one is not found).
-fn cue_uuid(text: &str) -> Option<Uuid> {
+pub(super) fn cue_uuid(text: &str) -> Option<Uuid> {
     Uuid::parse_str(text)
         .ok()
         .filter(|uuid| upper(uuid) == text)
@@ -1240,6 +1274,16 @@ pub const WORDS: &[(&str, Address)] = &[
     ("pause", Address::PauseAll),
     ("resume", Address::ResumeAll),
     ("reset", Address::ResetAll),
+    ("new", Address::Show(ShowWord::New)),
+    ("renumber", Address::Show(ShowWord::Renumber)),
+    ("undo", Address::Show(ShowWord::Undo)),
+    ("redo", Address::Show(ShowWord::Redo)),
+    ("save", Address::Show(ShowWord::Save)),
+    ("showMode", Address::Show(ShowWord::ShowMode)),
+    (
+        "toggleEditShowMode",
+        Address::Show(ShowWord::ToggleShowMode),
+    ),
     ("liveFadePreview", Address::LiveFadePreview),
     ("toggleLiveFadePreview", Address::ToggleLiveFadePreview),
     ("auditionGo", Address::AuditionGo(None)),
@@ -1272,7 +1316,7 @@ pub const WORDS: &[(&str, Address)] = &[
     ),
 ];
 
-/// The addresses of more than one part, by first part and part count: `/playhead/{target}`,
+/// The addresses of more than one part, by first part and part count: `/playhead/{target}`, `/move/{id}`,
 /// `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`. `parse_rest` answers no
 /// other but a verb of several words, so a new shape is added here, where the reference test sees it.
 pub const SHAPES: &[(&str, usize)] = OSC_DICTIONARY_SHAPES;
@@ -1422,7 +1466,7 @@ fn verb_of(parts: &[&str]) -> Option<Verb> {
 ///
 /// - View: every read, `/thump`, `/udpReplyPort`, `/listen`, `/ignore`, and writing a cue's `notes`.
 /// - Edit: writing any other cue property (name, number, pre-wait, post-wait, duration, armed,
-///   flagged), `/toggle` included, and `/select`.
+///   flagged), `/toggle` included, `/select`, and what edits, saves or switches the show ([`ShowWord`]).
 /// - Control: transport (`/go`, `/stop`, `/hardStop`, `/panic`, `/panicInTime`, `/pause`, `/resume`,
 ///   `/reset`, the cue verbs `start` ... `auditionPreview`), every move of a playhead or to another
 ///   active list, and an address nothing answers to (a peer
@@ -1445,6 +1489,8 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         | Address::Unsupported(_) => OscRight::View,
         Address::ActiveList { to: None, .. } if args.is_empty() => OscRight::View,
         Address::Select(_) => OscRight::Edit,
+        Address::Show(word) if word.is_read(args) => OscRight::View,
+        Address::Show(_) => OscRight::Edit,
         // A read is a read; setting it is a Control action (it is a view option, not an edit).
         Address::LiveFadePreview if args.is_empty() => OscRight::View,
         Address::LiveFadePreview | Address::ToggleLiveFadePreview => OscRight::Control,
@@ -1558,6 +1604,11 @@ impl Reply {
 
     pub fn ok(data: Value) -> Self {
         Self::new(STATUS_OK, Some(data))
+    }
+
+    /// Done, with nothing to say of it.
+    pub fn done() -> Self {
+        Self::new(STATUS_OK, None)
     }
 
     pub fn error() -> Self {
@@ -1781,7 +1832,15 @@ pub fn resolve(
     budget: &mut u64,
 ) -> Resolved {
     let address = &parsed.address;
-    if !show.knows_place() && Here::is(address, args) {
+    if let Address::Show(word) = address {
+        if word.is_read(args) {
+            return Resolved::reply(Reply::ok(json!(show.show_mode())));
+        }
+        if let Err(why) = word.wanted(args) {
+            return Resolved::refused(why);
+        }
+    }
+    if Here::is(address, args) && (!show.knows_place() || matches!(address, Address::Show(_))) {
         let here = Here {
             address: address.clone(),
             args: args.to_vec(),
@@ -1831,6 +1890,8 @@ pub fn resolve(
         Address::ToggleAuditionMonitors { .. } => audition_monitors(show, args, true),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
         Address::Query(query) => query_reply(show, *query),
+        // Read or sent on above.
+        Address::Show(_) => Resolved::error(),
         Address::ListPlayhead { list, target } => move_list_playhead(show, list, target),
         Address::Cue {
             cue: list @ (CueRef::Number(_) | CueRef::Id(_)),
@@ -2971,7 +3032,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
     })
 }
 
-fn string_arg(arg: &OscType) -> Option<String> {
+pub(super) fn string_arg(arg: &OscType) -> Option<String> {
     match arg {
         OscType::String(s) => Some(s.clone()),
         _ => None,
@@ -2979,7 +3040,7 @@ fn string_arg(arg: &OscType) -> Option<String> {
 }
 
 /// A cue number: text, or a number as its text.
-fn cue_number_arg(arg: &OscType) -> Option<String> {
+pub(super) fn cue_number_arg(arg: &OscType) -> Option<String> {
     Some(match arg {
         OscType::String(s) => s.clone(),
         OscType::Int(i) => i.to_string(),
@@ -2990,7 +3051,7 @@ fn cue_number_arg(arg: &OscType) -> Option<String> {
 }
 
 /// A finite number from any numeric argument.
-fn number_arg(arg: &OscType) -> Option<f64> {
+pub(super) fn number_arg(arg: &OscType) -> Option<f64> {
     let value = match arg {
         OscType::Int(i) => f64::from(*i),
         OscType::Float(f) => f64::from(*f),
@@ -3030,7 +3091,7 @@ fn level_arg(arg: &OscType) -> Option<f64> {
 }
 
 /// 0/1 as an integer, or an OSC boolean.
-fn flag_arg(arg: &OscType) -> Option<bool> {
+pub(super) fn flag_arg(arg: &OscType) -> Option<bool> {
     match arg {
         OscType::Bool(b) => Some(*b),
         OscType::Int(0) => Some(false),

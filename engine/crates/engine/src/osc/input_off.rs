@@ -20,33 +20,56 @@ pub const WARN_EVERY: Duration = Duration::from_secs(60);
 /// Senders told of by their address within [`WARN_EVERY`]; more share one line.
 pub const WARNED_SENDERS: usize = 32;
 
-/// Who was told of in the log, and when.
-#[derive(Debug, Default)]
-pub(super) struct Warned {
-    senders: Vec<(IpAddr, Duration)>,
+/// Who was told of, and when.
+#[derive(Debug)]
+pub(crate) struct Warned<K> {
+    senders: Vec<(K, Duration)>,
     others: Option<Duration>,
 }
 
-impl Warned {
-    /// The line for a message held back from `ip` at `now`, if one is due.
-    fn line(&mut self, ip: IpAddr, now: Duration, from: &str) -> Option<String> {
+/// How a sender is told of now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tell {
+    ByName,
+    /// With all those past the most that are named.
+    AsOneOfMore,
+}
+
+impl<K> Default for Warned<K> {
+    fn default() -> Self {
+        Self {
+            senders: Vec::new(),
+            others: None,
+        }
+    }
+}
+
+impl<K: PartialEq> Warned<K> {
+    /// Whether `sender` is told of at `now`: not within [`WARN_EVERY`] of the last time.
+    pub(crate) fn due(&mut self, sender: K, now: Duration) -> Option<Tell> {
         let fresh = |at: Duration| now.saturating_sub(at) < WARN_EVERY;
         self.senders.retain(|(_, at)| fresh(*at));
-        if self.senders.iter().any(|(sender, _)| *sender == ip) {
+        if self.senders.iter().any(|(known, _)| *known == sender) {
             return None;
         }
         if self.senders.len() < WARNED_SENDERS {
-            self.senders.push((ip, now));
-            return Some(format!(
-                "OSC from {ip} was held back: network input from {from} is off"
-            ));
+            self.senders.push((sender, now));
+            return Some(Tell::ByName);
         }
         if self.others.is_some_and(fresh) {
             return None;
         }
         self.others = Some(now);
-        Some("OSC from more senders was held back: network input is off".to_owned())
+        Some(Tell::AsOneOfMore)
     }
+}
+
+/// The line for a message held back from `ip` at `now`, if one is due.
+fn line(warned: &mut Warned<IpAddr>, ip: IpAddr, now: Duration, from: &str) -> Option<String> {
+    Some(match warned.due(ip, now)? {
+        Tell::ByName => format!("OSC from {ip} was held back: network input from {from} is off"),
+        Tell::AsOneOfMore => "OSC from more senders was held back: network input is off".to_owned(),
+    })
 }
 
 impl Osc {
@@ -111,7 +134,7 @@ impl Osc {
             _ => "other devices",
         };
         out.warnings
-            .extend(self.held_back.line(peer.ip(), now, from));
+            .extend(line(&mut self.held_back, peer.ip(), now, from));
         let ask = self.app_asked(peer, now, asked, path, docs);
         self.push_reply(&ask, &Reply::error_for(INPUT_OFF).scoped(Scope::App), out);
     }
@@ -127,9 +150,9 @@ mod tests {
     fn a_flood_of_senders_makes_a_bounded_number_of_lines() {
         let mut warned = Warned::default();
         let ip = |n: u32| IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + n));
-        let lines = |warned: &mut Warned, at: u64| {
+        let lines = |warned: &mut Warned<IpAddr>, at: u64| {
             (0..5000)
-                .filter_map(|n| warned.line(ip(n), Duration::from_secs(at), "other devices"))
+                .filter_map(|n| line(warned, ip(n), Duration::from_secs(at), "other devices"))
                 .count()
         };
         assert_eq!(lines(&mut warned, 0), WARNED_SENDERS + 1);

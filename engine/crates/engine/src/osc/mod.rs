@@ -15,6 +15,7 @@ mod input_off;
 mod pattern;
 mod session;
 mod text;
+mod words;
 pub(crate) mod writes;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -40,6 +41,7 @@ pub use dispatch::{
     panic_time, parse_address, reply_message, resolve, upper,
 };
 pub use input_off::{INPUT_OFF, WARN_EVERY, WARNED_SENDERS};
+pub(crate) use input_off::{Tell, Warned};
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,
     has_pattern_chars,
@@ -51,6 +53,7 @@ pub use session::{
     Pace, Peer, REPLY_BURST_BYTES, REPLY_BYTES_PER_SEC, Sessions, UDP_IDLE,
 };
 pub use text::{MAX_TEXT_ARGS, MAX_TEXT_STRING_BYTES, TextError, parse_text};
+pub use words::{Beside, Doomed, NewItem, ShowWord, Wanted};
 
 /// The UDP port QLab listens on, and so do we (UDP and TCP).
 pub const OSC_PORT: u16 = 53000;
@@ -290,7 +293,7 @@ pub struct Osc {
     /// The input switch the messages being handled come under; `None`: none.
     input: Option<OverrideSwitch>,
     /// Who was told of in the log for sending while input was off.
-    held_back: input_off::Warned,
+    held_back: input_off::Warned<std::net::IpAddr>,
     /// Per doc, the capture wait that already took its message: the copy says a wait is on
     /// until the engine's answer comes back, and a second message must not fill it again.
     captured: HashMap<DocId, u64>,
@@ -774,6 +777,22 @@ impl Osc {
         self.late_reply(peer, now, doc, (asked, path), &reply)
     }
 
+    /// The answer to a message of `peer`'s for `doc` the control loop has done; `data` null: nothing to say.
+    pub fn done(
+        &mut self,
+        peer: Peer,
+        now: Duration,
+        doc: DocShow<'_>,
+        (asked, path): &Asking,
+        data: &serde_json::Value,
+    ) -> Vec<OscMessage> {
+        let reply = match data {
+            serde_json::Value::Null => Reply::done(),
+            data => Reply::ok(data.clone()),
+        };
+        self.late_reply(peer, now, doc, (asked, path), &reply)
+    }
+
     /// The answer to a message of `peer`'s for `doc` it may not send any more.
     pub fn denied(
         &mut self,
@@ -1249,7 +1268,11 @@ impl Osc {
         // Capture takes the next message whatever the peer's rights (a device that cannot send
         // `/connect` is what it is for), and only fills the field: it does nothing else here. What is
         // heard with input off is there to act.
+        // A switch of the mode is never an address of the user's, and a show that begins must not wait.
+        let switches = matches!(&parsed.address, Address::Show(word)
+            if word.switches_mode() && !word.is_read(&message.args));
         if !self.is_input_off()
+            && !switches
             && let Some(capture) = show.osc_capture()
             && self.captured.get(&doc) != Some(&capture)
         {

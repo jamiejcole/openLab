@@ -1944,6 +1944,7 @@ fn osc(address: &str, list: Option<CueListId>) -> Inbox {
         here: Box::new(here),
         input: openlab_engine::osc::OverrideSwitch::NetworkExternalInput,
         source: "a test".into(),
+        answer: Default::default(),
         reply,
     }
 }

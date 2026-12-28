@@ -28,8 +28,15 @@ impl Standing<'_, '_> {
     }
 }
 
-fn runs(state: CueState, include_paused: bool) -> bool {
+pub(super) fn runs(state: CueState, include_paused: bool) -> bool {
     writes::is_running(Some(state.into())) || include_paused && state == CueState::Paused
+}
+
+/// The name the show log and OSC call the workspace by.
+pub(super) fn shown_name(cx: &DocCx<'_>) -> String {
+    let path = cx.doc.show_path.as_ref().map(|p| p.to_string_lossy());
+    let name = &cx.doc.model.ws().name;
+    openlab_core::workspace_shown_name(name, path.as_deref())
 }
 
 impl OscShow for Standing<'_, '_> {
@@ -38,9 +45,7 @@ impl OscShow for Standing<'_, '_> {
     }
 
     fn workspace_name(&self) -> Cow<'_, str> {
-        let path = self.0.doc.show_path.as_ref().map(|p| p.to_string_lossy());
-        let name = &self.0.doc.model.ws().name;
-        openlab_core::workspace_shown_name(name, path.as_deref()).into()
+        shown_name(self.0).into()
     }
 
     fn access(&self) -> &OscAccess {
