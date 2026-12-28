@@ -35,14 +35,18 @@ use crossbeam_channel::{Receiver, Sender};
 use futures_util::{SinkExt, StreamExt};
 use openlab_audio::{Mixer, OfflineRenderer};
 use openlab_core::protocol::{
-    ClientMessage, Delete, DocId, ErrorCode, LogEntry, LogKind, LogLevel, Outcome,
-    PROTOCOL_VERSION, Request, RequestId, ResultData, RuntimeChange, ServerMessage, Snapshot,
-    TransportAction, Upsert, WireBrokenReason, WireCueState, decode_server, encode_client,
+    ClientMessage, Delete, DocId, ErrorCode, LogEntry, LogKind, LogLevel, NetworkOutputOverrides,
+    Outcome, PROTOCOL_VERSION, Request, RequestId, ResultData, RuntimeChange, ServerMessage,
+    Snapshot, TransportAction, Upsert, WireBrokenReason, WireCueState, WireWarning, decode_server,
+    encode_client,
 };
-use openlab_core::{Command, CueId, CueKind, CueListId, CueProperty, Position, Workspace};
+use openlab_core::{
+    Command, CueId, CueKind, CueListId, CueProperty, NetworkPatch, NetworkPatchId, Position,
+    Workspace,
+};
 use openlab_engine::control::{
-    Backend, Control, ControlConfig, Flow, Inbox, OUTBOUND_CAPACITY, outbound_channel,
-    reply_channel,
+    Backend, Control, ControlConfig, Destination, Flow, Inbox, NetTransport, OUTBOUND_CAPACITY,
+    SystemTransport, Transport, outbound_channel, reply_channel,
 };
 use openlab_engine::net::{OscConfig, ServerConfig, WsServer};
 use openlab_engine::osc::{
@@ -377,6 +381,7 @@ impl Ws {
                 live_fade_preview: false,
                 osc_capture: None,
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
             states: HashMap::new(),
             playhead: None,
@@ -1051,6 +1056,23 @@ impl Osc {
             .collect()
     }
 
+    /// Sends the override word `addr`, which is answered whatever is off: its answer, and the
+    /// addresses of all that came before it.
+    async fn before(&mut self, addr: &str) -> (Value, Vec<String>) {
+        self.send(addr, vec![]).await;
+        let mut heard = Vec::new();
+        loop {
+            let m = self.recv().await;
+            if m.addr == format!("/reply{addr}") {
+                let [OscType::String(s)] = m.args.as_slice() else {
+                    panic!("{m:?}")
+                };
+                return (serde_json::from_str(s).unwrap(), heard);
+            }
+            heard.push(m.addr);
+        }
+    }
+
     /// Sends a message and reads until its reply, returning the reply's JSON.
     async fn ask(&mut self, addr: &str, args: Vec<OscType>) -> Value {
         self.send(addr, args).await;
@@ -1552,6 +1574,248 @@ async fn input_is_on_after_a_restart() {
     ws.wait("on in the status", |ws| status_says_off(ws) == Some(false))
         .await;
     end(engine);
+}
+
+async fn switch_output(app: &mut Ws, external: bool, local: bool) {
+    let off = NetworkOutputOverrides {
+        external_disabled: !external,
+        local_disabled: !local,
+    };
+    let off = Request::SetOutputOverrides {
+        network_disabled: off.is_all(),
+        network: Some(off),
+        timecode_disabled: false,
+        midi: Default::default(),
+    };
+    ok_call(app, |id| request(id, off)).await;
+}
+
+/// The system's network, but for a device at an address no computer has, which hears on `device`,
+/// and a name nobody can look up.
+struct WithDevice {
+    system: SystemTransport,
+    device: SocketAddr,
+}
+
+const DEVICE: &str = "192.0.2.7";
+const NOBODY: &str = "nobody.invalid";
+
+impl Transport for WithDevice {
+    fn send(&self, to: &Destination, found: &[SocketAddr], packet: &[u8]) -> Result<(), String> {
+        let mut to = to.clone();
+        match to.host.as_str() {
+            DEVICE => {
+                to.host = self.device.ip().to_string();
+                to.port = self.device.port();
+                self.system.send(&to, &[], packet)
+            }
+            NOBODY => Err("no such host".into()),
+            _ => self.system.send(&to, found, packet),
+        }
+    }
+
+    fn resolve(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+        if host == NOBODY {
+            return Err("no such host".into());
+        }
+        self.system.resolve(host, port)
+    }
+}
+
+/// The cues whose message the app was warned about since `from`.
+fn send_failures(app: &Ws, from: usize) -> Vec<Option<CueId>> {
+    (app.seen[from..].iter())
+        .filter_map(|m| match m {
+            ServerMessage::Runtime { changes, .. } => Some(changes),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|c| match c {
+            RuntimeChange::Warning {
+                warning: WireWarning::Notice { code, cue, .. },
+            } if code == "network_send_failed" => Some(*cue),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The patches the workspace says are held back.
+fn told_held(app: &Ws) -> Vec<NetworkPatchId> {
+    let last = app.seen.iter().rev().find_map(|m| match m {
+        ServerMessage::Document { document } => Some(document.network_held_back.clone()),
+        _ => None,
+    });
+    last.unwrap_or_default()
+}
+
+/// H8.
+#[tokio::test]
+async fn network_output_off_by_kind() {
+    let here = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let there = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    for sock in [&here, &there] {
+        sock.set_read_timeout(Some(GUARD)).unwrap();
+    }
+    let patch_id = |n: u128| NetworkPatchId(uuid::Uuid::from_u128(900 + n));
+    let patch = |n: u128, host: &str, port: u16| NetworkPatch {
+        id: patch_id(n),
+        name: format!("Patch {n}"),
+        host: host.into(),
+        port,
+        protocol: openlab_core::NetworkProtocol::Udp,
+        interface: None,
+        message: Default::default(),
+    };
+    let sends = |n: u128| {
+        let mut cue = cue(
+            n,
+            CueKind::Network {
+                destination: patch_id(n),
+                address: format!("/from/{n}"),
+                args: vec![],
+                send: Default::default(),
+            },
+        );
+        cue.continue_mode = openlab_core::ContinueMode::AutoFollow;
+        cue
+    };
+    let long = wav(&dc(16_000, 0.25));
+    let mut ws = workspace(vec![sends(1), sends(2), sends(3), audio(4, &long, 0)]);
+    ws.network_patches = vec![
+        patch(1, "127.0.0.1", here.local_addr().unwrap().port()),
+        patch(2, DEVICE, 9),
+        patch(3, NOBODY, 9),
+    ];
+    let transport = WithDevice {
+        system: SystemTransport::default(),
+        device: there.local_addr().unwrap(),
+    };
+    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let osc = osc_on(sock.local_addr().unwrap().port());
+    let show = Show::start_tuned(&ws, Some(osc), |c| {
+        c.net = NetTransport(std::sync::Arc::new(transport));
+    });
+    let (mut app, _) = Ws::connect(&show).await;
+    let mut remote = Osc::udp(sock, &show, &ws);
+
+    // Both on; one kind off, then the other; both off.
+    for (external, local) in [(true, true), (false, true), (true, false), (false, false)] {
+        let what = format!("other devices {external}, this computer {local}");
+        switch_output(&mut app, external, local).await;
+        show.advance(256);
+        let mut held = Vec::new();
+        held.extend((!local).then(|| patch_id(1)));
+        held.extend((!external).then(|| patch_id(2)));
+        held.extend((!external && !local).then(|| patch_id(3)));
+        app.wait(&format!("the marks: {what}"), |app| told_held(app) == held)
+            .await;
+        if local {
+            // The remote is on this computer: it is answered.
+            for (n, held) in [(1, !local), (2, !external), (3, false)] {
+                let marked = remote.ask(&format!("/cue/{n}/isOverridden"), vec![]).await;
+                assert_eq!(marked["data"], held, "{n}: {what}");
+            }
+        }
+        let from = app.seen.len();
+        app.transport(TransportAction::SetPlayhead {
+            list: list_id(),
+            cue: Some(id(1)),
+        })
+        .await;
+        app.transport(go()).await;
+        show.advance(4 * BLOCK);
+        assert_eq!(
+            runs(&show).await,
+            [id(4)],
+            "all three completed and followed on: {what}"
+        );
+        // The workers are done with all three.
+        let not_sent = |e: &LogEntry| e.message.ends_with("not sent");
+        if external || local {
+            app.wait("the usual warning", |app| {
+                send_failures(app, from) == [Some(id(3))]
+            })
+            .await;
+        }
+        for (on, sock, n) in [(local, &here, 1), (external, &there, 2)] {
+            let mut buf = [0; 64];
+            if on {
+                let len = sock.recv(&mut buf).expect("the message arrives");
+                let got = decode_packet(&buf[..len]).unwrap();
+                assert_eq!(got[0].addr, format!("/from/{n}"), "{what}");
+            } else if external || local {
+                guard("the log to say so", async {
+                    while !(log_rows(&mut app, not_sent).await.iter())
+                        .any(|row| row.contains(&format!("cue {n}")))
+                    {
+                        show.advance(256);
+                    }
+                })
+                .await;
+            }
+        }
+        for sock in [&here, &there] {
+            sock.set_nonblocking(true).unwrap();
+            assert!(sock.recv(&mut [0; 64]).is_err(), "nothing more: {what}");
+            sock.set_nonblocking(false).unwrap();
+        }
+        app.transport(TransportAction::HardStopAll).await;
+        show.advance(1000);
+    }
+    show.finish();
+}
+
+/// With output to a remote off by its kind it gets no reply, no update and no event, but the answer
+/// to an override word; what it sends still acts, and what it missed does not come later.
+#[tokio::test]
+async fn a_remote_whose_output_is_off_hears_only_the_override_words() {
+    const EXTERNAL: &str = "/overrides/networkExternalOutputEnabled";
+    let (show, mut app, mut remote) = with_a_remote(with_mark(lasting_workspace())).await;
+    remote.subscribe().await;
+    remote.command("/listen", vec![]).await;
+
+    // The other kind off: it is told everything.
+    switch_output(&mut app, true, false).await;
+    remote.command("/go", vec![]).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["go 1", "playhead 2"]);
+    assert!(remote.updated(1) && remote.playhead_on(2));
+
+    switch_output(&mut app, false, true).await;
+    let (off, _) = remote.before(EXTERNAL).await;
+    assert_eq!(off["data"], false);
+    remote.updates.clear();
+    remote.send("/go", vec![]).await;
+    remote.send("/cue/1/name", vec![]).await;
+    remote.send("/cueLists", vec![]).await;
+    remote.send("/cue/99/start", vec![]).await;
+    let (off, heard) = remote.before(EXTERNAL).await;
+    assert_eq!((&off["data"], heard), (&Value::Bool(false), vec![]));
+    show.advance(1000);
+    app.wait("cue 2 running", |app| {
+        app.state(2) == Some(WireCueState::Running)
+    })
+    .await;
+    app.command(rename(1, "missed")).await;
+    caught_up(&mut app, &show).await;
+    let (_, heard) = remote.before(EXTERNAL).await;
+    assert_eq!(heard, Vec::<String>::new());
+
+    // It switches output on again itself, and is told only what happens from then on.
+    remote.send(EXTERNAL, vec![OscType::Int(1)]).await;
+    let (on, heard) = remote.before(EXTERNAL).await;
+    assert_eq!((&on["data"], heard), (&Value::Bool(true), vec![]));
+    show.advance(0);
+    assert_eq!(remote.told_in_short(&mut app).await, Vec::<String>::new());
+    assert!(!remote.updated(1) && !remote.updated(2));
+    assert_eq!(remote.name_of(1).await, "missed", "the session goes on");
+    remote.send("/go", vec![]).await;
+    show.advance(1000);
+    let told = remote.told_in_short(&mut app).await;
+    assert_eq!(told, ["go 3", "playhead "]);
+    assert!(remote.updated(3));
+    show.finish();
 }
 
 /// A remote that sends without end while its input is off fills no log and holds nothing up: the app's GO sounds

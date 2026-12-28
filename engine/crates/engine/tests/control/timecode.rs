@@ -357,6 +357,7 @@ fn overrides(s: &mut OfflineShow, network: bool, timecode: bool) {
         request: openlab_core::protocol::Request::SetOutputOverrides {
             midi: Default::default(),
             network_disabled: network,
+            network: None,
             timecode_disabled: timecode,
         },
     });

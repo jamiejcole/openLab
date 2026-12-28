@@ -503,6 +503,8 @@ struct DocumentState: Hashable, Sendable, Decodable {
     var midiCapture: UInt64?
     /// The engine holds the workspace's always audition on (`set_always_audition`); absent means false.
     var alwaysAudition: Bool
+    /// The network patches whose cues send nothing now, as an output override holds back where they go.
+    var networkHeldBack: Set<ModelID>
     enum CodingKeys: String, CodingKey {
         case path, dirty
         case canUndo = "can_undo"
@@ -514,6 +516,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         case oscCapture = "osc_capture"
         case midiCapture = "midi_capture"
         case alwaysAudition = "always_audition"
+        case networkHeldBack = "network_held_back"
     }
 
     init(from decoder: Decoder) throws {
@@ -529,6 +532,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         oscCapture = try c.decodeIfPresent(UInt64.self, forKey: .oscCapture)
         midiCapture = try c.decodeIfPresent(UInt64.self, forKey: .midiCapture)
         alwaysAudition = try c.decodeIfPresent(Bool.self, forKey: .alwaysAudition) ?? false
+        networkHeldBack = try c.decodeIfPresent(Set<ModelID>.self, forKey: .networkHeldBack) ?? []
     }
 }
 

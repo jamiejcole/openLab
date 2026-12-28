@@ -107,7 +107,11 @@ impl NetOut {
         let inbox = self.inbox.clone();
         let dest = to.clone();
         let outstanding = Arc::clone(&self.outstanding);
-        let disabled = Arc::clone(&self.disabled);
+        let gate = Gate {
+            switches: Arc::clone(&self.switches),
+            own: Arc::clone(&self.own),
+            copy: OwnCopy::default(),
+        };
         let resolved = Arc::clone(&cache);
         let pending = Arc::new(AtomicUsize::new(0));
         let busy = Arc::clone(&pending);
@@ -115,6 +119,7 @@ impl NetOut {
         thread::Builder::new()
             .name("openlab-net-send".into())
             .spawn(move || {
+                let mut gate = gate;
                 // Ends when the control thread drops the link (a destination that changed, or
                 // shutdown), after sending what is queued.
                 let failed = |cue, raw, reason, from_transport| {
@@ -150,17 +155,31 @@ impl NetOut {
                         pending: &busy,
                         outstanding: &outstanding,
                     };
-                    let outcome = if disabled.load(Ordering::SeqCst) {
+                    let outcome = if gate.switches.off().is_all() {
                         Ok(())
                     } else if transport.now_ms().saturating_sub(job.queued_ms) > MAX_MESSAGE_AGE_MS
                     {
                         Err(("destination too late".to_owned(), false))
                     } else {
                         let found = crate::lock(&resolved).clone();
-                        let sent = if job.raw {
-                            transport.send_raw(&dest, &found, &job.packet)
-                        } else {
-                            transport.send(&dest, &found, &job.packet)
+                        let sent = match gate.pass(&*transport, &dest, found) {
+                            Ok(Passed::To(found)) if job.raw => {
+                                transport.send_raw(&dest, &found, &job.packet)
+                            }
+                            Ok(Passed::To(found)) => transport.send(&dest, &found, &job.packet),
+                            Ok(Passed::HeldBack { local }) => {
+                                let _ = inbox.send(Inbox::Net(
+                                    doc,
+                                    NetAnswer::HeldBack {
+                                        cue: job.cue,
+                                        destination: dest.clone(),
+                                        local,
+                                        raw: job.raw,
+                                    },
+                                ));
+                                Ok(())
+                            }
+                            Err(e) => Err(e),
                         };
                         sent.map_err(|e| (e, true))
                     };
@@ -187,6 +206,59 @@ impl NetOut {
             cache,
             pending,
         })
+    }
+}
+
+/// What a worker asks, before it sends, whether output to the address is on.
+struct Gate {
+    switches: Arc<OutputSwitches>,
+    own: Arc<OwnAddresses>,
+    copy: OwnCopy,
+}
+
+enum Passed {
+    /// To be sent to these (none: the transport finds them).
+    To(Vec<SocketAddr>),
+    HeldBack {
+        local: bool,
+    },
+}
+
+impl Gate {
+    /// Where a message to `to` may go, of the addresses `found` for it. With all output on: there,
+    /// as they are. Else a name not looked up yet is looked up here, on the worker, and the switches
+    /// are read after that. An address that is off ends the list, so that no message goes to a
+    /// later one it would not have reached.
+    fn pass(
+        &mut self,
+        transport: &dyn Transport,
+        to: &Destination,
+        found: Vec<SocketAddr>,
+    ) -> Result<Passed, String> {
+        if self.switches.off() == NetworkOutputOverrides::default() {
+            return Ok(Passed::To(found));
+        }
+        let found = match literal(&to.host) {
+            Some(ip) => vec![SocketAddr::new(ip, to.port)],
+            None if found.is_empty() => transport.resolve(&to.host, to.port)?,
+            None => found,
+        };
+        let mut found = prefer_ipv4(&found);
+        let Some(first) = found.first().copied() else {
+            return Err("the host has no address".to_owned());
+        };
+        self.copy.follow(&self.own);
+        let off = self.switches.off();
+        let on = (found.iter())
+            .take_while(|a| !is_held_back(off, &self.copy, a.ip()))
+            .count();
+        if on == 0 {
+            return Ok(Passed::HeldBack {
+                local: self.copy.holds(first.ip()),
+            });
+        }
+        found.truncate(on);
+        Ok(Passed::To(found))
     }
 }
 

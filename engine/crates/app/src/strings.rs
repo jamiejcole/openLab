@@ -293,6 +293,10 @@ pub fn audition_kind(row: openlab_core::AuditionRow) -> &'static str {
 }
 
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
+/// Network output that is off, by where it goes.
+pub const EXTERNAL_OUTPUT_OFF: &str = "Network output to other devices off";
+pub const LOCAL_OUTPUT_OFF: &str = "Network output to this computer off";
+pub const ALL_OUTPUT_OFF: &str = "All network output off";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
 pub const FOOTER_TIMECODE_INPUT_OVERRIDE: &str = "Timecode input override on";
 pub const EXTERNAL_INPUT_OFF: &str = "Outside OSC off";

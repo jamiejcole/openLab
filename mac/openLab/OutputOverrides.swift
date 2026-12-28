@@ -5,16 +5,18 @@ import AppKit
 /// The Override Controls panel (PB-10; QLab 5 manual p. 162, UI map `window.override-controls`): one small
 /// floating panel for every workspace, with MIDI's six switches (voice messages, MSC and SysEx, each in and
 /// out: an input switch off ignores that kind from every device, an output switch off has MIDI cues of that
-/// kind run and send nothing), the network's (OSC from other devices and from this computer is heard; Network
-/// cues send) and timecode's (incoming timecode starts cues; Timecode cues send their LTC), inputs at the left
+/// kind run and send nothing), the network's (OSC from other devices and from this computer is heard; what
+/// goes to each is sent) and timecode's (incoming timecode starts cues; Timecode cues send their LTC), inputs at the left
 /// and outputs at the right. Each switch shows the engine's own state, never a state the app holds: a click
 /// sends the request and the next `status` redraws the box. The panel never becomes key
 /// on its own, so GO and Esc keep working in the workspace window behind it, and it is never modal.
 @MainActor
 final class OutputOverridesPanel: NSObject {
     private(set) var panel: NSPanel?
-    /// The switch: checked means network output is on.
-    let networkSwitch = NSButton(checkboxWithTitle: loc("overrides.network"), target: nil, action: nil)
+    /// Checked means what goes to other devices over the network is sent, and to this computer.
+    let externalOutputSwitch = NSButton(
+        checkboxWithTitle: loc("overrides.externalOutput"), target: nil, action: nil)
+    let localOutputSwitch = NSButton(checkboxWithTitle: loc("overrides.localOutput"), target: nil, action: nil)
     /// Checked means OSC (plain text too) from other devices is heard, and from this computer.
     let externalInputSwitch = NSButton(
         checkboxWithTitle: loc("overrides.externalInput"), target: nil, action: nil)
@@ -30,8 +32,8 @@ final class OutputOverridesPanel: NSObject {
             ($0, NSButton(checkboxWithTitle: loc($0.titleKey), target: nil, action: nil))
         })
     let note = NSTextField(wrappingLabelWithString: loc("overrides.note"))
-    /// The user flipped a switch: the new `network_disabled`, `timecode_disabled` and MIDI overrides.
-    var onChange: ((Bool, Bool, MidiOverrides) -> Void)?
+    /// The user flipped a switch: the new network output, `timecode_disabled` and MIDI overrides.
+    var onChange: ((NetworkOutputOverrides, Bool, MidiOverrides) -> Void)?
 
     /// The user flipped the timecode input switch: the new `disabled`. A request of its own.
     var onTimecodeInputChange: ((Bool) -> Void)?
@@ -43,10 +45,15 @@ final class OutputOverridesPanel: NSObject {
 
     override init() {
         super.init()
-        networkSwitch.target = self
-        networkSwitch.action = #selector(switched)
-        networkSwitch.setAX(AX.overrideNetwork, label: loc("overrides.network"))
-        networkSwitch.state = .on
+        for (button, id, key) in [
+            (externalOutputSwitch, AX.overrideNetwork, "overrides.externalOutput"),
+            (localOutputSwitch, AX.overrideLocalOutput, "overrides.localOutput"),
+        ] {
+            button.target = self
+            button.action = #selector(switched)
+            button.setAX(id, label: loc(key))
+            button.state = .on
+        }
         timecodeSwitch.target = self
         timecodeSwitch.action = #selector(switched)
         timecodeSwitch.setAX(AX.overrideTimecode, label: loc("overrides.timecode"))
@@ -87,7 +94,7 @@ final class OutputOverridesPanel: NSObject {
     /// Draws the engine's state. nil: no workspace is open, so the engine's state cannot be seen
     /// and the switch is not offered.
     func sync(
-        networkDisabled: Bool?, timecodeDisabled: Bool?, midi: MidiOverrides? = nil,
+        networkOutput: NetworkOutputOverrides?, timecodeDisabled: Bool?, midi: MidiOverrides? = nil,
         timecodeInputDisabled: Bool? = nil, networkInput: NetworkInputOverrides? = nil
     ) {
         externalInputSwitch.isEnabled = networkInput != nil
@@ -100,11 +107,13 @@ final class OutputOverridesPanel: NSObject {
             button.isEnabled = midi != nil
             button.state = midi.map { key.isDisabled(in: $0) } == true ? .off : .on
         }
-        networkSwitch.isEnabled = networkDisabled != nil
-        networkSwitch.state = networkDisabled == true ? .off : .on
+        externalOutputSwitch.isEnabled = networkOutput != nil
+        externalOutputSwitch.state = networkOutput?.externalDisabled == true ? .off : .on
+        localOutputSwitch.isEnabled = networkOutput != nil
+        localOutputSwitch.state = networkOutput?.localDisabled == true ? .off : .on
         timecodeSwitch.isEnabled = timecodeDisabled != nil
         timecodeSwitch.state = timecodeDisabled == true ? .off : .on
-        note.stringValue = loc(networkDisabled == nil ? "overrides.noWorkspace" : "overrides.note")
+        note.stringValue = loc(networkOutput == nil ? "overrides.noWorkspace" : "overrides.note")
     }
 
     /// The MIDI overrides the switches show.
@@ -115,7 +124,9 @@ final class OutputOverridesPanel: NSObject {
     }
 
     @objc private func switched() {
-        onChange?(networkSwitch.state == .off, timecodeSwitch.state == .off, midiShown)
+        let network = NetworkOutputOverrides(
+            externalDisabled: externalOutputSwitch.state == .off, localDisabled: localOutputSwitch.state == .off)
+        onChange?(network, timecodeSwitch.state == .off, midiShown)
     }
 
     @objc private func timecodeInputSwitched() {
@@ -156,7 +167,10 @@ final class OutputOverridesPanel: NSObject {
         grid.rowSpacing = 6
         grid.columnSpacing = 18
         for section in [
-            [[header("overrides.section.network")], [externalInputSwitch, networkSwitch], [localInputSwitch]],
+            [
+                [header("overrides.section.network")], [externalInputSwitch, externalOutputSwitch],
+                [localInputSwitch, localOutputSwitch],
+            ],
             [[header("overrides.section.timecode")], [timecodeInputSwitch, timecodeSwitch]],
         ] {
             let line = NSBox()
@@ -215,6 +229,36 @@ struct NetworkInputOverrides: Equatable {
     var sentence: String? {
         guard let kind = kinds.first else { return nil }
         return loc("inputOff.long.\(hearsNothing ? "both" : kind)")
+    }
+}
+
+/// Which network output the engine holds back, by where it goes; shared by every open workspace.
+struct NetworkOutputOverrides: Hashable, Sendable, Codable {
+    var externalDisabled = false
+    var localDisabled = false
+    enum CodingKeys: String, CodingKey {
+        case externalDisabled = "external_disabled"
+        case localDisabled = "local_disabled"
+    }
+
+    init(externalDisabled: Bool = false, localDisabled: Bool = false) {
+        self.externalDisabled = externalDisabled
+        self.localDisabled = localDisabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        externalDisabled = try c.decodeIfPresent(Bool.self, forKey: .externalDisabled) ?? false
+        localDisabled = try c.decodeIfPresent(Bool.self, forKey: .localDisabled) ?? false
+    }
+
+    /// Nothing is sent, wherever it goes.
+    var sendsNothing: Bool { externalDisabled && localDisabled }
+
+    /// A few words on what is off; nil: nothing.
+    var phrase: String? {
+        guard externalDisabled || localDisabled else { return nil }
+        return loc("outputOff.short.\(sendsNothing ? "both" : externalDisabled ? "external" : "local")")
     }
 }
 

@@ -947,8 +947,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
     /// The newest show-log record's `seq`; above the last `log_entry` received means a push was
     /// lost. 0 when absent (an engine from before the field).
     let logSeq: UInt64
-    /// PB-10: the network output override is on, so Network cues send nothing.
-    let networkOutputDisabled: Bool
+    /// PB-10: the network output overrides on: Network cues send nothing to that kind of address.
+    let networkOutput: NetworkOutputOverrides
     /// The timecode output override is on: Timecode cues run but send no LTC.
     let timecodeOutputDisabled: Bool
     /// The timecode input override is on: incoming LTC and MTC act on nothing.
@@ -966,6 +966,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         case logDropped = "log_dropped"
         case logSeq = "log_seq"
         case networkOutputDisabled = "network_output_disabled"
+        case networkExternalOutputDisabled = "network_external_output_disabled"
+        case networkLocalOutputDisabled = "network_local_output_disabled"
         case timecodeOutputDisabled = "timecode_output_disabled"
         case timecodeInputDisabled = "timecode_input_disabled"
         case networkExternalInputDisabled = "network_external_input_disabled"
@@ -983,7 +985,11 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         outputs = try c.decodeIfPresent([OutputStatus].self, forKey: .outputs) ?? []
         logDropped = try c.decode(UInt64.self, forKey: .logDropped)
         logSeq = try c.decodeIfPresent(UInt64.self, forKey: .logSeq) ?? 0
-        networkOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
+        // The first alone is what an engine with one switch sends: both kinds.
+        let both = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
+        let external = try c.decodeIfPresent(Bool.self, forKey: .networkExternalOutputDisabled) ?? false
+        let local = try c.decodeIfPresent(Bool.self, forKey: .networkLocalOutputDisabled) ?? false
+        networkOutput = NetworkOutputOverrides(externalDisabled: both || external, localDisabled: both || local)
         timecodeOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeOutputDisabled) ?? false
         timecodeInputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeInputDisabled) ?? false
         networkExternalInputDisabled =

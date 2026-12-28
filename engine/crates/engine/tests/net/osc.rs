@@ -198,6 +198,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             live_fade_preview: false,
             osc_capture: None,
             always_audition: false,
+            network_held_back: Vec::new(),
         },
         workspace: ws.clone(),
         cue_states: vec![],
@@ -3722,6 +3723,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
             live_fade_preview: false,
             osc_capture: None,
             always_audition: false,
+            network_held_back: Vec::new(),
         },
     };
     // Same path: nothing to do. Another path: the workspace may be another one.
@@ -4676,6 +4678,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
                 live_fade_preview: false,
                 osc_capture: None,
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
         })
         .await
@@ -7421,7 +7424,7 @@ async fn until(met: impl AsyncFn() -> bool) {
 // ---- Override Controls over OSC (PB-10)
 
 /// The switches: the word that reads and sets each, and the word that flips it.
-const OVERRIDE_WORDS: [(&str, &str); 11] = [
+const OVERRIDE_WORDS: [(&str, &str); 12] = [
     ("midiInputEnabled", "toggleMidiInput"),
     ("midiOutputEnabled", "toggleMidiOutput"),
     ("mscInputEnabled", "toggleMscInput"),
@@ -7436,6 +7439,7 @@ const OVERRIDE_WORDS: [(&str, &str); 11] = [
     ("timecodeOutputEnabled", "toggleTimecodeOutput"),
     ("networkExternalInputEnabled", "toggleNetworkExternalInput"),
     ("networkLocalInputEnabled", "toggleNetworkLocalInput"),
+    ("networkLocalOutputEnabled", "toggleNetworkLocalOutput"),
 ];
 
 /// What `/overrides/{word}` reads in the first workspace to answer.
@@ -7542,6 +7546,7 @@ async fn each_override_switch_is_read_set_and_flipped_over_osc() {
     override_becomes(&real, "timecodeInputEnabled", false).await;
     real.ask(Request::SetOutputOverrides {
         network_disabled: true,
+        network: None,
         timecode_disabled: false,
         midi: Default::default(),
     })

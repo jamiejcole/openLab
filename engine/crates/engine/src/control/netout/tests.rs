@@ -22,6 +22,11 @@ fn patch(n: u128, host: &str) -> NetworkPatch {
     }
 }
 
+const ALL_OFF: NetworkOutputOverrides = NetworkOutputOverrides {
+    external_disabled: true,
+    local_disabled: true,
+};
+
 struct Fake;
 impl Transport for Fake {
     fn send(&self, _: &Destination, _: &[SocketAddr], _: &[u8]) -> Result<(), String> {
@@ -317,6 +322,55 @@ fn resolve_ok(net: &mut NetOut, n: u128, addrs: Vec<SocketAddr>, now: SampleTime
     )
 }
 
+/// A name with addresses of both kinds: the first one decides, and one that is off is never what a
+/// message falls back on. Broadcast and multicast are other devices.
+#[test]
+fn a_message_goes_to_no_address_whose_kind_is_off() {
+    let (mut net, rx, rec) = out_rec();
+    let here = SocketAddr::from((Ipv4Addr::LOCALHOST, 9000));
+    let named = patch(1, "desk.local");
+    net.sync(std::slice::from_ref(&named), 0);
+    let off = |external_disabled, local_disabled| NetworkOutputOverrides {
+        external_disabled,
+        local_disabled,
+    };
+    let own = OwnCopy::default();
+    // The mark of a cue sent to a name: of neither kind until the name is found, then of its own.
+    assert!(!net.held_back(&named, off(true, false), &own));
+    assert!(!net.held_back(&named, off(false, true), &own));
+    let before = net.changes();
+    resolve_ok(&mut net, 1, vec![here, a(1)], 0);
+    assert!(net.changes() > before, "the marks are looked at again");
+    assert!(!net.held_back(&named, off(true, false), &own));
+    assert!(net.held_back(&named, off(false, true), &own));
+    let held = |rx: &crossbeam_channel::Receiver<Inbox>| {
+        rx.try_iter()
+            .filter_map(|m| match m {
+                Inbox::Net(_, NetAnswer::HeldBack { local, .. }) => Some(local),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    net.switches.set(off(true, false));
+    send_one(&mut net, &named);
+    assert_eq!(sent(&rec), [vec![here]]);
+    assert!(held(&rx).is_empty());
+    net.switches.set(off(false, true));
+    send_one(&mut net, &named);
+    assert_eq!((sent(&rec).len(), held(&rx)), (1, vec![true]));
+
+    net.switches.set(off(true, false));
+    for (n, host) in [(2, "255.255.255.255"), (3, "239.1.2.3"), (4, "[fe80::1]")] {
+        send_one(&mut net, &patch(n, host));
+        assert_eq!((sent(&rec).len(), held(&rx)), (1, vec![false]), "{host}");
+        assert!(net.held_back(&patch(n, host), off(true, false), &own));
+        assert!(!net.held_back(&patch(n, host), off(false, true), &own));
+    }
+    net.switches.set(off(false, false));
+    send_one(&mut net, &named);
+    assert_eq!(sent(&rec).last(), Some(&vec![here, a(1)]), "as ever");
+}
+
 /// Waits (bounded, no sleeping) until every queued message has been handled.
 fn drained(net: &NetOut) {
     crate::spin::spin_until("workers never drained", || {
@@ -564,7 +618,7 @@ impl Transport for Hang {
 fn two_docs_share_the_look_up_bound() {
     let hang = Arc::new(Hang::default());
     let alive = LookupThreads::default();
-    let disabled = Arc::new(AtomicBool::new(false));
+    let switches = Arc::<OutputSwitches>::default();
     let (tx, rx) = crossbeam_channel::unbounded();
     let make = |doc| {
         NetOut::shared(
@@ -572,7 +626,8 @@ fn two_docs_share_the_look_up_bound() {
             tx.clone(),
             1000,
             DocId(doc),
-            Arc::clone(&disabled),
+            Arc::clone(&switches),
+            Arc::default(),
             alive.clone(),
         )
     };
@@ -591,8 +646,8 @@ fn two_docs_share_the_look_up_bound() {
         "only the engine's slots left"
     );
     assert_eq!(alive.alive(), MAX_LOOKUPS);
-    // The override is one flag: turned on through one doc, the other sends nothing.
-    a.disabled.store(true, Ordering::SeqCst);
+    // The switches are every doc's.
+    switches.set(ALL_OFF);
     assert!(b.disabled());
     hang.release();
     // Each answer is tagged with the doc that asked; a slot is free once its doc took it,
@@ -625,7 +680,8 @@ fn two_docs_share_the_look_up_bound() {
         tx.clone(),
         1000,
         DocId(2),
-        Arc::clone(&disabled),
+        Arc::clone(&switches),
+        Arc::default(),
         alive.clone(),
     );
     c.sync(&[patch(99, "late.local")], 0);
@@ -653,7 +709,7 @@ fn at_most_max_lookups_run_at_once() {
 #[test]
 fn disabled_output_sends_nothing() {
     let (mut net, _rx) = out();
-    net.set_disabled(true);
+    net.switches.set(ALL_OFF);
     assert!(net.disabled());
     let o = net.send(&patch(1, "10.0.0.1"), CueId(Uuid::nil()), vec![1]);
     assert_eq!(o, SendOutcome::Suppressed);

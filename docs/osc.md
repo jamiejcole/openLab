@@ -279,6 +279,18 @@ These are still heard, with the right they always need:
 
 Anything else in the same bundle is held back. Updates a client has asked for go on being sent.
 
+`networkExternalOutput` and `networkLocalOutput` are what openLab sends over the network: to other devices (a
+broadcast or multicast address too), and to this computer. While one is off, Network cues run, complete and
+continue, but nothing is sent to an address of that kind. **It holds for remotes too**, by where the remote is:
+
+- it gets no replies, no [updates](#updates) and no [events](#events). What it sends still acts, if input is on
+  (a `/connect` too, unanswered);
+- the answers to the addresses below are always sent, so a remote can see that output is off and turn it on
+  again;
+- its connection, `/updates` and `/listen` stay as they were, and what it missed is not sent later. **Once output
+  is on again it should ask for all it shows again** (`/cueLists`, `/runningCues`, `/cue/playhead/number`), as
+  after an update for `__root__`.
+
 | Address | Arguments | Right | Does |
 |---|---|---|---|
 | `/overrides/midiInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MIDI voice messages received |
@@ -293,8 +305,10 @@ Anything else in the same bundle is held back. Updates a client has asked for go
 | `/overrides/toggleSysexInput` | none | Control | flips SysEx received |
 | `/overrides/sysexOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | SysEx sent |
 | `/overrides/toggleSysexOutput` | none | Control | flips SysEx sent |
-| `/overrides/networkExternalOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | what Network cues send, to this computer too |
-| `/overrides/toggleNetworkExternalOutput` | none | Control | flips what Network cues send, to this computer too |
+| `/overrides/networkExternalOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | what openLab sends to other devices: Network cues, replies, updates, events |
+| `/overrides/toggleNetworkExternalOutput` | none | Control | flips what openLab sends to other devices |
+| `/overrides/networkLocalOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the same to this computer |
+| `/overrides/toggleNetworkLocalOutput` | none | Control | flips what openLab sends to this computer |
 | `/overrides/networkExternalInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | OSC and plain text received from other devices |
 | `/overrides/toggleNetworkExternalInput` | none | Control | flips OSC and plain text received from other devices |
 | `/overrides/networkLocalInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | OSC and plain text received from this computer |
@@ -449,7 +463,7 @@ What a cue is and does, for a remote that shows it. All are read only:
 | `/cue/{number}/postWaitElapsed` | seconds | how long the post-wait has run; 0 when it is not running |
 | `/cue/{number}/percentPostWaitElapsed` | 0 to 1 | that as a share of the whole post-wait |
 | `/cue/{number}/isActionRunning` | true or false | true while the action itself runs: not in a wait, not paused |
-| `/cue/{number}/isOverridden` | true or false | true while a switch of the Override Controls window holds back what the cue sends (Network, MIDI and Timecode cues) |
+| `/cue/{number}/isOverridden` | true or false | true while a switch of the Override Controls window holds back what the cue sends (Network, MIDI and Timecode cues). A Network cue whose host name has not been found yet: only when output to other devices and to this computer are both off |
 | `/cue/{number}/isTailingOut` | true or false | true while the cue's audio effects still sound after it |
 | `/cue/{number}/isNextInPlaylist` | true or false | true for the cue its playlist group plays next |
 | `/cue/{number}/isChildFlagged` | true or false | whether a cue inside it is flagged, at any depth. Groups, cue lists and carts only |
@@ -552,7 +566,8 @@ what it shows. Updates carry no values themselves (`{ws}` is the workspace id):
 
 Updates go only to a remote with View. Over UDP they stop after 60 seconds of silence from the
 remote (see [Connecting](#passcodes-and-rights)); a remote that falls behind loses updates and
-should ask again when it sees `__root__`.
+should ask again when it sees `__root__`. None are sent while [network output](#override-controls) to it is off:
+ask again once it is on.
 
 ## Events
 
@@ -631,7 +646,7 @@ argument, or a name that is none of these, is an `error`.
   over TCP with the connection. It also ends when the workspace is closed, and for every remote when a
   passcode is removed or changed, or the No Passcode rights are: connect and listen again. Adding a passcode
   ends nothing. A workspace opened later is listened to only when asked again.
-- Without View nothing is sent; that is judged for each event.
+- Without View nothing is sent, nor while [network output](#override-controls) to the remote is off; that is judged for each event.
 - However slow or many the remotes are, a GO is never held up for them.
 
 ## Things to know

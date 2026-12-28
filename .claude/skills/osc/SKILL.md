@@ -258,5 +258,5 @@ Only the last message per peer is remembered and a dropped repeat does not renew
 - `references/editing.md`: read when touching `/new`, `/move`, `/delete`, `/renumber`, `/undo`, `/redo`, `/save` or the Show Mode addresses (`osc/words.rs`, `control/osc_words.rs`).
 - `references/events.md`: read when touching `/listen`, `/ignore`, what an event is told of, its limits, or `Action::Went`.
 - `references/listener-limits.md`: read when touching sockets, the task, TCP/UDP caps, byte budgets, held input, counters, or reviewing OSC for flood, reflection or hang risk.
-- `references/network-cue.md`: read when touching Network cue sending, `control/netout/`, network patches, look-ups or the output override.
+- `references/network-cue.md`: read when touching Network cue sending, `control/netout/`, network patches, look-ups or the output overrides (replies, updates and events obey them too).
 - Skill `engine-ws-server` for the hub tap the OSC copy is fed from; `docs/protocol.md` for the WebSocket messages OSC reuses.

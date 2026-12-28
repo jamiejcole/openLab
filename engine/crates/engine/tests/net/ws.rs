@@ -120,6 +120,7 @@ fn snapshot(revision: u64) -> Snapshot {
             live_fade_preview: false,
             osc_capture: None,
             always_audition: false,
+            network_held_back: Vec::new(),
         },
         workspace: workspace(vec![]),
         cue_states: vec![],

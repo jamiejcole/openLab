@@ -6,7 +6,7 @@
 
 use eframe::egui::{self, Sense, Ui, UiBuilder};
 use openlab_core::MidiOverrides;
-use openlab_core::protocol::Request;
+use openlab_core::protocol::{NetworkOutputOverrides, Request};
 
 use super::controls::{self, Size};
 use super::settings::{self, Form, NetworkInput};
@@ -30,7 +30,7 @@ const HEADING: f32 = 11.0;
 #[derive(Clone, Copy, PartialEq)]
 struct Switches {
     input: NetworkInput,
-    network_off: bool,
+    network: NetworkOutputOverrides,
     timecode_in_off: bool,
     timecode_off: bool,
     midi: MidiOverrides,
@@ -43,7 +43,7 @@ struct Switches {
 pub(super) struct Asked {
     input: Option<NetworkInput>,
     timecode_in_off: Option<bool>,
-    outputs: Option<(bool, bool, MidiOverrides)>,
+    outputs: Option<(NetworkOutputOverrides, bool, MidiOverrides)>,
     unanswered: usize,
     /// The statuses that had come when the last answer did: the next one says what was done.
     answered_at: u64,
@@ -55,11 +55,11 @@ impl Asked {
         if self.unanswered == 0 && self.answered_at != statuses {
             self.release();
         }
-        let (network_off, timecode_off, midi) =
-            (self.outputs).unwrap_or((engine.network_off, engine.timecode_off, engine.midi));
+        let (network, timecode_off, midi) =
+            (self.outputs).unwrap_or((engine.network, engine.timecode_off, engine.midi));
         Switches {
             input: self.input.unwrap_or(engine.input),
-            network_off,
+            network,
             timecode_in_off: self.timecode_in_off.unwrap_or(engine.timecode_in_off),
             timecode_off,
             midi,
@@ -109,7 +109,7 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     let status = view.doc.store.status.as_ref();
     let engine = Switches {
         input: NetworkInput::of(&view.doc.store),
-        network_off: status.is_some_and(|s| s.network_output_disabled),
+        network: status.map(|s| s.network_output()).unwrap_or_default(),
         timecode_in_off: status.is_some_and(|s| s.timecode_input_disabled),
         timecode_off: status.is_some_and(|s| s.timecode_output_disabled),
         midi: status.map(|s| s.midi_overrides).unwrap_or_default(),
@@ -147,13 +147,14 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
         ask(view, Request::SetTimecodeInputOverride { disabled });
     }
     // The engine sets the rest with each request, so what is sent is all that the window shows.
-    let outputs = |s: &Switches| (s.network_off, s.timecode_off, s.midi);
+    let outputs = |s: &Switches| (s.network, s.timecode_off, s.midi);
     if outputs(&asked) != outputs(&shown) {
         view.win.settings.overrides_asked.outputs = Some(outputs(&asked));
         ask(
             view,
             Request::SetOutputOverrides {
-                network_disabled: asked.network_off,
+                network_disabled: asked.network.is_all(),
+                network: Some(asked.network),
                 timecode_disabled: asked.timecode_off,
                 midi: asked.midi,
             },
@@ -207,7 +208,7 @@ fn switches(ui: &mut Ui, s: &mut Switches) {
             (&mut m.sysex_output_disabled, words::OVERRIDE_SYSEX_OUT),
         ),
     ] {
-        row(ui, &mut form, second, input, Some(output));
+        row(ui, &mut form, second, input, output);
     }
     section(ui, &mut form, inside.width());
     let h = heading(ui, &mut form, 0.0, words::OVERRIDES_OF_NETWORK);
@@ -217,14 +218,17 @@ fn switches(ui: &mut Ui, s: &mut Switches) {
         &mut form,
         second,
         (&mut s.input.external_off, words::OVERRIDE_EXTERNAL_INPUT),
-        Some((&mut s.network_off, words::OVERRIDE_NETWORK)),
+        (
+            &mut s.network.external_disabled,
+            words::OVERRIDE_EXTERNAL_OUTPUT,
+        ),
     );
     row(
         ui,
         &mut form,
         second,
         (&mut s.input.local_off, words::OVERRIDE_LOCAL_INPUT),
-        None,
+        (&mut s.network.local_disabled, words::OVERRIDE_LOCAL_OUTPUT),
     );
     section(ui, &mut form, inside.width());
     let h = heading(ui, &mut form, 0.0, words::OVERRIDES_OF_TIMECODE);
@@ -234,7 +238,7 @@ fn switches(ui: &mut Ui, s: &mut Switches) {
         &mut form,
         second,
         (&mut s.timecode_in_off, words::OVERRIDE_TIMECODE_INPUT),
-        Some((&mut s.timecode_off, words::OVERRIDE_TIMECODE)),
+        (&mut s.timecode_off, words::OVERRIDE_TIMECODE),
     );
     form.y += 2.0;
     form.note(ui, words::OVERRIDES_NOTE, inside.width(), 0.0);
@@ -253,11 +257,10 @@ fn row(
     form: &mut Form,
     second: f32,
     input: (&mut bool, &str),
-    output: Option<(&mut bool, &str)>,
+    output: (&mut bool, &str),
 ) {
     let height = Size::Regular.line();
-    for (x, switch) in [(0.0, Some(input)), (second, output)] {
-        let Some((off, name)) = switch else { continue };
+    for (x, (off, name)) in [(0.0, input), (second, output)] {
         let width = settings::check_width(ui, name);
         let mut cell = form.cell(ui, x, width, height);
         let mut on = !*off;
@@ -282,7 +285,7 @@ mod tests {
     fn a_click_is_shown_until_a_status_after_its_answer_or_a_refusal() {
         let engine = Switches {
             input: NetworkInput::default(),
-            network_off: false,
+            network: NetworkOutputOverrides::default(),
             timecode_in_off: false,
             timecode_off: false,
             midi: MidiOverrides::default(),

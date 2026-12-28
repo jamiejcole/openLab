@@ -1059,7 +1059,8 @@ pub fn relinked(done: usize, left: usize) -> String {
 
 // Overrides and copying media
 pub const OVERRIDES_TITLE: &str = "Output Overrides";
-pub const OVERRIDE_NETWORK: &str = "Network output";
+pub const OVERRIDE_EXTERNAL_OUTPUT: &str = "Output to other devices";
+pub const OVERRIDE_LOCAL_OUTPUT: &str = "Output to this computer";
 pub const OVERRIDE_TIMECODE: &str = "Timecode output";
 pub const OVERRIDE_TIMECODE_INPUT: &str = "Timecode input";
 pub const OVERRIDE_EXTERNAL_INPUT: &str = "OSC from other devices";
@@ -1068,7 +1069,7 @@ pub const OVERRIDE_IN: &str = "In";
 pub const OVERRIDE_OUT: &str = "Out";
 pub const OVERRIDES_OF_NETWORK: &str = "Network";
 pub const OVERRIDES_OF_TIMECODE: &str = "Timecode";
-pub const OVERRIDES_NOTE: &str = "For every open workspace. Output off: cues run but send nothing. Input off: what comes in does nothing, but an OSC stop of everything still stops the show.";
+pub const OVERRIDES_NOTE: &str = "For every open workspace. Output off: cues run but send nothing there, and OSC remotes there get no answers. Input off: what comes in does nothing, but an OSC stop of everything still stops the show.";
 pub const CAPTURE_HEARS_NOTHING: &str =
     "Capture cannot hear anything: all OSC is off in Output Overrides.";
 

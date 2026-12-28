@@ -35,9 +35,8 @@ extension AppController {
     private func ours(_ store: WorkspaceStore) -> SystemStatus? { store.isRemote ? nil : store.status }
 
     /// The engine's override state as the stores last heard it; nil with no status to go by.
-    var networkOutputDisabled: Bool? {
-        let flags = session.orderedStores.compactMap { ours($0.store)?.networkOutputDisabled }
-        return flags.isEmpty ? nil : flags.contains(true)
+    var networkOutputOverrides: NetworkOutputOverrides? {
+        session.orderedStores.compactMap { ours($0.store)?.networkOutput }.first
     }
 
     var timecodeOutputDisabled: Bool? {
@@ -62,7 +61,7 @@ extension AppController {
 
     func syncOverridePanel() {
         overrides.sync(
-            networkDisabled: networkOutputDisabled, timecodeDisabled: timecodeOutputDisabled, midi: midiOverrides,
+            networkOutput: networkOutputOverrides, timecodeDisabled: timecodeOutputDisabled, midi: midiOverrides,
             timecodeInputDisabled: timecodeInputDisabled, networkInput: networkInputOverrides)
     }
 
@@ -86,9 +85,11 @@ extension AppController {
 
     /// The panel sends every value it shows (the engine sets them all with each request), so a click on
     /// one switch leaves the others as they are.
-    func setOutputOverrides(network: Bool, timecode: Bool, midi: MidiOverrides = MidiOverrides()) async {
+    func setOutputOverrides(
+        network: NetworkOutputOverrides, timecode: Bool, midi: MidiOverrides = MidiOverrides()
+    ) async {
         if case .failure(let e) = await session.setOutputOverrides(
-            networkDisabled: network, timecodeDisabled: timecode, midi: midi)
+            network: network, timecodeDisabled: timecode, midi: midi)
         {
             beep()
             for (_, store) in session.orderedStores { log(e, on: store) }
@@ -100,14 +101,14 @@ extension AppController {
 
 /// What the override panel draws from one workspace's `status`.
 struct OverrideState: Equatable {
-    var network: Bool?
+    var network: NetworkOutputOverrides?
     var timecode: Bool?
     var midi: MidiOverrides?
     var timecodeInput: Bool?
     var networkInput: NetworkInputOverrides?
 
     init(status: SystemStatus?) {
-        network = status?.networkOutputDisabled
+        network = status?.networkOutput
         timecode = status?.timecodeOutputDisabled
         midi = status?.midiOverrides
         timecodeInput = status?.timecodeInputDisabled

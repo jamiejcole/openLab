@@ -308,6 +308,7 @@ fn two_docs_are_isolated_and_the_app_connection_follows_the_list() {
             Request::SetOutputOverrides {
                 midi: Default::default(),
                 network_disabled: true,
+                network: None,
                 timecode_disabled: false,
             },
         );

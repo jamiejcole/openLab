@@ -35,19 +35,24 @@
 //! If hung look-ups fill every slot, [`NetOut::take_limit_note`] says so once; sends to the
 //! names waiting for a slot resolve the name themselves. The bound is
 //! the engine's: each doc has its own `NetOut` (and send threads), but they count their live
-//! look-up threads together ([`LookupThreads`]), and the PB-10 override is one flag for every
+//! look-up threads together ([`LookupThreads`]), and the PB-10 switches are the same for every
 //! doc.
+//!
+//! With output off to one kind of destination, this computer or other devices, the worker decides:
+//! only there is the address known, and only then the switches as they are as it sends. What the
+//! control thread knows of the addresses is for a cue's mark ([`NetOut::held_back`]).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io::Write;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Sender, TrySendError, bounded};
+use openlab_core::protocol::NetworkOutputOverrides;
 use openlab_core::{
     CueId, HostKind, NetworkPatch, NetworkPatchId, NetworkProtocol, OscArg, SampleTime,
     check_endpoint,
@@ -55,6 +60,7 @@ use openlab_core::{
 use rosc::{OscMessage, OscType};
 
 use super::{DocId, Inbox};
+use crate::net::{OwnAddresses, OwnCopy};
 use crate::osc::{encode_message, slip_encode};
 
 /// Messages queued for one destination; one more is refused, and told. One GO may
@@ -96,6 +102,14 @@ pub enum NetAnswer {
         /// It was a text or hex message, sent once, not one of an OSC cue that may repeat.
         raw: bool,
     },
+    /// Network output to where a message goes is off: it was not sent.
+    HeldBack {
+        cue: CueId,
+        destination: Destination,
+        /// It goes to this computer, not to another device.
+        local: bool,
+        raw: bool,
+    },
     /// A host look-up finished.
     Lookup {
         patch: NetworkPatchId,
@@ -109,10 +123,48 @@ pub enum NetAnswer {
 pub enum SendOutcome {
     /// Queued for its destination's worker.
     Queued,
-    /// Network output is disabled (PB-10): nothing was sent.
+    /// All network output is disabled (PB-10): nothing was sent.
     Suppressed,
     /// Refused here; the reason is for the log.
     Refused(String),
+}
+
+/// The network output switches (PB-10), one for every doc and send thread. Both are in one number,
+/// so a change of the two is seen whole.
+#[derive(Debug, Default)]
+pub struct OutputSwitches(AtomicU8);
+
+impl OutputSwitches {
+    const EXTERNAL: u8 = 1;
+    const LOCAL: u8 = 2;
+
+    pub fn set(&self, off: NetworkOutputOverrides) {
+        let external = if off.external_disabled {
+            Self::EXTERNAL
+        } else {
+            0
+        };
+        let local = if off.local_disabled { Self::LOCAL } else { 0 };
+        self.0.store(external | local, Ordering::SeqCst);
+    }
+
+    /// Which are off.
+    pub fn off(&self) -> NetworkOutputOverrides {
+        let bits = self.0.load(Ordering::SeqCst);
+        NetworkOutputOverrides {
+            external_disabled: bits & Self::EXTERNAL != 0,
+            local_disabled: bits & Self::LOCAL != 0,
+        }
+    }
+}
+
+/// Whether output to `ip` is off, by `off` and what `own` says is this computer.
+fn is_held_back(off: NetworkOutputOverrides, own: &OwnCopy, ip: std::net::IpAddr) -> bool {
+    if own.holds(ip) {
+        off.local_disabled
+    } else {
+        off.external_disabled
+    }
 }
 
 struct Job {
@@ -214,8 +266,11 @@ pub struct NetOut {
     transport: Arc<dyn Transport>,
     inbox: Sender<Inbox>,
     rate: u64,
-    /// Shared with the workers, so turning the override on also stops what is queued.
-    disabled: Arc<AtomicBool>,
+    /// Shared with the workers, so turning output off also stops what is queued.
+    switches: Arc<OutputSwitches>,
+    own: Arc<OwnAddresses>,
+    /// Raised by whatever may change what [`NetOut::held_back`] says of a patch.
+    changes: u64,
     links: HashMap<NetworkPatchId, Link>,
     /// Senders that were dropped from `links` while a message was queued or being sent (their
     /// worker may be stuck in a resolver or a connect). They keep counting against
@@ -267,19 +322,21 @@ impl NetOut {
             inbox,
             sample_rate,
             DocId(0),
-            Arc::new(AtomicBool::new(false)),
+            Arc::default(),
+            Arc::default(),
             LookupThreads::default(),
         )
     }
 
-    /// Doc `doc`'s network output, under the engine's PB-10 override `disabled` and look-up
-    /// bound `alive`.
+    /// Doc `doc`'s network output, under the engine's PB-10 `switches`, by which addresses are
+    /// this computer's `own`, and look-up bound `alive`.
     pub fn shared(
         transport: NetTransport,
         inbox: Sender<Inbox>,
         sample_rate: u32,
         doc: DocId,
-        disabled: Arc<AtomicBool>,
+        switches: Arc<OutputSwitches>,
+        own: Arc<OwnAddresses>,
         alive: LookupThreads,
     ) -> Self {
         Self {
@@ -287,7 +344,9 @@ impl NetOut {
             transport: transport.0,
             inbox,
             rate: u64::from(sample_rate.max(1)),
-            disabled,
+            switches,
+            own,
+            changes: 0,
             links: HashMap::new(),
             retiring: Vec::new(),
             lookups: HashMap::new(),
@@ -334,14 +393,31 @@ impl NetOut {
 
     /// PB-10: whether Network cues send nothing. Runtime state of the engine, never saved.
     pub fn disabled(&self) -> bool {
-        self.disabled.load(Ordering::SeqCst)
+        self.switches.off().is_all()
     }
 
-    /// Turning it on also stops messages already queued: their workers check it before they
-    /// send. (The engine sets its shared flag; this is for unit tests of one.)
-    #[cfg(test)]
-    pub fn set_disabled(&mut self, disabled: bool) {
-        self.disabled.store(disabled, Ordering::SeqCst);
+    /// Changes whenever [`Self::held_back`] may say something else of a patch.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Whether `off` holds back what is sent to `patch`, as far as its address is known here: an IP
+    /// address, or a name that was looked up. The first address counts, as it is the one a message
+    /// goes to. A name not looked up yet is held back only with all output off.
+    pub fn held_back(
+        &self,
+        patch: &NetworkPatch,
+        off: NetworkOutputOverrides,
+        own: &OwnCopy,
+    ) -> bool {
+        if off.is_all() {
+            return true;
+        }
+        let ip = literal(&patch.host).or_else(|| {
+            let known = self.lookups.get(&patch.id)?;
+            Some(first_address(&known.known)?.ip())
+        });
+        ip.is_some_and(|ip| is_held_back(off, own, ip))
     }
 
     /// True once each time every look-up slot was found taken by hung look-ups (the caller

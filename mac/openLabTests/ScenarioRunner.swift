@@ -1793,7 +1793,9 @@ final class ScenarioRunner {
                 app.overrides.onChange = { [unowned self] network, timecode, midi in
                     Task {
                         await self.engine?.request(
-                            .setOutputOverrides(networkDisabled: network, timecodeDisabled: timecode, midi: midi))
+                            .setOutputOverrides(
+                                networkDisabled: network.sendsNothing, network: network, timecodeDisabled: timecode,
+                                midi: midi))
                     }
                 }
                 app.overrides.onTimecodeInputChange = { [unowned self] disabled in
@@ -1803,7 +1805,7 @@ final class ScenarioRunner {
                     guard let status else { return }
                     MainActor.assumeIsolated {
                         self.app.overrides.sync(
-                            networkDisabled: status.networkOutputDisabled,
+                            networkOutput: status.networkOutput,
                             timecodeDisabled: status.timecodeOutputDisabled, midi: status.midiOverrides,
                             timecodeInputDisabled: status.timecodeInputDisabled,
                             networkInput: NetworkInputOverrides(status))

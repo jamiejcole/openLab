@@ -471,15 +471,17 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         if line.isHeld != held { line.isHeld = held }
     }
 
-    /// Engine-wide: with `networkDisabled`, Network cues run but send nothing (PB-10); `midi` the MIDI
-    /// input and output overrides. Every value is set by each request.
+    /// Engine-wide: Network cues run but send nothing to the kinds of address `network` has off (PB-10); `midi`
+    /// the MIDI input and output overrides. Every value is set by each request.
     func setOutputOverrides(
-        networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides()
+        network: NetworkOutputOverrides, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides()
     ) async -> Result<OkBody, EngineError> {
         await appClient.send {
             .request(
                 id: $0,
-                .setOutputOverrides(networkDisabled: networkDisabled, timecodeDisabled: timecodeDisabled, midi: midi))
+                .setOutputOverrides(
+                    networkDisabled: network.sendsNothing, network: network, timecodeDisabled: timecodeDisabled,
+                    midi: midi))
         }
     }
 

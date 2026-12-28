@@ -3683,14 +3683,15 @@ fn a_second_override_switch_keeps_the_first() {
     for name in [
         words::OVERRIDE_EXTERNAL_INPUT,
         words::OVERRIDE_LOCAL_INPUT,
-        words::OVERRIDE_NETWORK,
+        words::OVERRIDE_EXTERNAL_OUTPUT,
+        words::OVERRIDE_LOCAL_OUTPUT,
         words::OVERRIDE_TIMECODE,
     ] {
         s.click(name);
     }
     drop(paused);
     s.settle();
-    s.until("all four are off", |s| {
+    s.until("all are off", |s| {
         s.advance(0.3);
         let outputs = s.store().status.as_ref().is_some_and(|status| {
             status.network_output_disabled && status.timecode_output_disabled
@@ -3729,10 +3730,14 @@ fn output_overrides_stop_network_cues_sending_until_switched_back() {
     assert!(!s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
     s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
     let status = |s: &Screen| {
-        s.store()
-            .status
-            .as_ref()
-            .map(|st| (st.network_output_disabled, st.timecode_output_disabled))
+        s.store().status.as_ref().map(|st| {
+            let network = st.network_output();
+            (
+                network.external_disabled,
+                network.local_disabled,
+                st.timecode_output_disabled,
+            )
+        })
     };
     let switch = |s: &mut Screen, name: &str, want| {
         s.overrides_known();
@@ -3744,21 +3749,40 @@ fn output_overrides_stop_network_cues_sending_until_switched_back() {
             status(s) == Some(want)
         });
     };
-    // Network held back: its row is marked and said so, and the footer says an override is on.
-    switch(&mut s, words::OVERRIDE_NETWORK, (true, false));
-    assert!(held(&s, network) && !held(&s, timecode));
-    assert_eq!(marked(&s), 1);
-    assert!(s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
-    // Timecode too.
-    switch(&mut s, words::OVERRIDE_TIMECODE, (true, true));
+    // Output to other devices off: the footer names it, and the cue, which sends to this computer,
+    // goes on.
+    switch(
+        &mut s,
+        words::OVERRIDE_EXTERNAL_OUTPUT,
+        (true, false, false),
+    );
+    s.until("the footer", |s| s.shows(strings::EXTERNAL_OUTPUT_OFF));
+    assert!(!held(&s, network));
+    assert_eq!(marked(&s), 0);
+    // The other way round: its row is marked and said so.
+    switch(
+        &mut s,
+        words::OVERRIDE_EXTERNAL_OUTPUT,
+        (false, false, false),
+    );
+    switch(&mut s, words::OVERRIDE_LOCAL_OUTPUT, (false, true, false));
+    s.until("the mark", |s| held(s, network) && marked(s) == 1);
+    assert!(!held(&s, timecode));
+    assert!(s.shows(strings::LOCAL_OUTPUT_OFF));
+    assert!(!s.shows(strings::EXTERNAL_OUTPUT_OFF));
+    // Both, and timecode too.
+    switch(&mut s, words::OVERRIDE_EXTERNAL_OUTPUT, (true, true, false));
+    s.until("the footer", |s| s.shows(strings::ALL_OUTPUT_OFF));
+    switch(&mut s, words::OVERRIDE_TIMECODE, (true, true, true));
     assert!(held(&s, network) && held(&s, timecode));
     assert_eq!(marked(&s), 2);
     // Network back on: only the Timecode cue stays marked, and the footer still says so.
-    switch(&mut s, words::OVERRIDE_NETWORK, (false, true));
-    assert!(!held(&s, network) && held(&s, timecode));
-    assert_eq!(marked(&s), 1);
+    switch(&mut s, words::OVERRIDE_EXTERNAL_OUTPUT, (false, true, true));
+    switch(&mut s, words::OVERRIDE_LOCAL_OUTPUT, (false, false, true));
+    s.until("the mark goes", |s| !held(s, network) && marked(s) == 1);
+    assert!(held(&s, timecode));
     assert!(s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
-    switch(&mut s, words::OVERRIDE_TIMECODE, (false, false));
+    switch(&mut s, words::OVERRIDE_TIMECODE, (false, false, false));
     assert_eq!(marked(&s), 0);
     assert!(!s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
 }

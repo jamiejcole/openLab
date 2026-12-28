@@ -141,6 +141,7 @@ enum AX {
     static let deviceAlarm = "device-alarm"
     static let overridePanel = "override-panel"
     static let overrideNetwork = "override-network"
+    static let overrideLocalOutput = "override-local-output"
     static let overrideNote = "override-note"
     static let overrideTimecode = "override-timecode"
     static let overrideTimecodeInput = "override-timecode-input"

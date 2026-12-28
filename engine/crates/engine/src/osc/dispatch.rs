@@ -385,27 +385,30 @@ pub enum OverrideSwitch {
     MscOutput,
     SysexInput,
     SysexOutput,
-    NetworkOutput,
+    /// What goes to other devices ([`Self::NetworkLocalOutput`]: to this computer).
+    NetworkExternalOutput,
     TimecodeInput,
     TimecodeOutput,
     /// OSC and plain text from other devices, and from this computer.
     NetworkExternalInput,
     NetworkLocalInput,
+    NetworkLocalOutput,
 }
 
 impl OverrideSwitch {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::MidiInput,
         Self::MidiOutput,
         Self::MscInput,
         Self::MscOutput,
         Self::SysexInput,
         Self::SysexOutput,
-        Self::NetworkOutput,
+        Self::NetworkExternalOutput,
         Self::TimecodeInput,
         Self::TimecodeOutput,
         Self::NetworkExternalInput,
         Self::NetworkLocalInput,
+        Self::NetworkLocalOutput,
     ];
 
     /// The input switch a sender comes under: `own`, one at an address of this computer.
@@ -414,6 +417,16 @@ impl OverrideSwitch {
             Self::NetworkLocalInput
         } else {
             Self::NetworkExternalInput
+        }
+    }
+
+    /// The output switch what is sent to a remote comes under: `own`, one at an address of this
+    /// computer.
+    pub fn of_receiver(own: bool) -> Self {
+        if own {
+            Self::NetworkLocalOutput
+        } else {
+            Self::NetworkExternalOutput
         }
     }
 
@@ -426,10 +439,11 @@ impl OverrideSwitch {
             Self::MscOutput => ("mscOutputEnabled", "toggleMscOutput"),
             Self::SysexInput => ("sysexInputEnabled", "toggleSysexInput"),
             Self::SysexOutput => ("sysexOutputEnabled", "toggleSysexOutput"),
-            Self::NetworkOutput => (
+            Self::NetworkExternalOutput => (
                 "networkExternalOutputEnabled",
                 "toggleNetworkExternalOutput",
             ),
+            Self::NetworkLocalOutput => ("networkLocalOutputEnabled", "toggleNetworkLocalOutput"),
             Self::TimecodeInput => ("timecodeInputEnabled", "toggleTimecodeInput"),
             Self::TimecodeOutput => ("timecodeOutputEnabled", "toggleTimecodeOutput"),
             Self::NetworkExternalInput => {

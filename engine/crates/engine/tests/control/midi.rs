@@ -109,6 +109,7 @@ fn overrides(s: &mut OfflineShow, midi: MidiOverrides) {
         s,
         Request::SetOutputOverrides {
             network_disabled: false,
+            network: None,
             timecode_disabled: false,
             midi,
         },

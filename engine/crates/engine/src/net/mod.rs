@@ -30,6 +30,7 @@ pub use osc::{
 };
 pub(crate) use osc_mirror::access_in_force;
 pub use own_addresses::OwnAddresses;
+pub(crate) use own_addresses::OwnCopy;
 pub use relaunch::{AppProcess, ProcessNameFn, Relaunch, RelaunchFn};
 pub use stopping::Stopping;
 pub use token::{constant_time_eq, generate_token};

@@ -119,6 +119,41 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertFalse(status.networkLocalInputDisabled, "absent means on")
     }
 
+    func testTheNetworkOutputOverridesByKindDecodeFromTheirFixtures() throws {
+        func network(_ fixture: String) throws -> (Bool, NetworkOutputOverrides?)? {
+            guard
+                case .request(_, .setOutputOverrides(let disabled, let network, _, _)) = try JSONDecoder().decode(
+                    ClientMessage.self, from: Data(try Fixtures.text("client", fixture).utf8))
+            else { return nil }
+            return (disabled, network)
+        }
+        let byKind = try XCTUnwrap(network("request_set_output_overrides_by_kind"))
+        XCTAssertFalse(byKind.0)
+        XCTAssertEqual(byKind.1, NetworkOutputOverrides(externalDisabled: true))
+        let older = try XCTUnwrap(network("request_set_output_overrides"))
+        XCTAssertTrue(older.0)
+        XCTAssertNil(older.1)
+
+        func status(_ text: String) throws -> SystemStatus? {
+            guard case .status(let s) = try JSONDecoder().decode(ServerMessage.self, from: Data(text.utf8)) else {
+                return nil
+            }
+            return s
+        }
+        let one = try Fixtures.text("server", "status")
+        XCTAssertEqual(try status(one)?.networkOutput, NetworkOutputOverrides(localDisabled: true))
+        let olderEngine = one.replacingOccurrences(of: "\"network_local_output_disabled\": true,", with: "")
+            .replacingOccurrences(
+                of: "\"network_output_disabled\": false", with: "\"network_output_disabled\": true")
+        XCTAssertEqual(try status(olderEngine)?.networkOutput.sendsNothing, true, "one switch is both kinds")
+
+        guard
+            case .document(let document) = try JSONDecoder().decode(
+                ServerMessage.self, from: Data(try Fixtures.text("server", "document_network_held_back").utf8))
+        else { return XCTFail("document") }
+        XCTAssertEqual(document.networkHeldBack, ["00000000-0000-0000-0000-00000000001e"])
+    }
+
     func testOutputDeviceAndPatchMappingMessagesDecodeFromTheirFixtures() throws {
         guard
             case .request(_, .setOutputDevice(let device)) = try JSONDecoder().decode(

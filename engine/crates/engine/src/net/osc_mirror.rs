@@ -331,8 +331,14 @@ impl Mirror {
 
     /// Whether an Override Controls switch holds back what the cue sends.
     fn is_overridden(&self, cue: &Cue) -> bool {
+        let off = (self.live.as_ref()).map_or(0, |live| live.overrides_off.load(Ordering::SeqCst));
         let switch = match &cue.kind {
-            CueKind::Network { .. } => OverrideSwitch::NetworkOutput,
+            CueKind::Network { destination, .. } => {
+                let both = OverrideSwitch::NetworkExternalOutput.bit()
+                    | OverrideSwitch::NetworkLocalOutput.bit();
+                // With one kind off the engine says which destinations are of it.
+                return off & both == both || self.document.network_held_back.contains(destination);
+            }
             CueKind::Timecode { .. } => OverrideSwitch::TimecodeOutput,
             CueKind::Midi { message, .. } => match message.message_type {
                 MidiMessageType::Voice => OverrideSwitch::MidiOutput,
@@ -341,7 +347,6 @@ impl Mirror {
             },
             _ => return false,
         };
-        let off = (self.live.as_ref()).map_or(0, |live| live.overrides_off.load(Ordering::SeqCst));
         off & switch.bit() != 0
     }
 
@@ -1595,6 +1600,7 @@ mod tests {
                 live_fade_preview: false,
                 osc_capture: None,
                 always_audition: false,
+                network_held_back: Vec::new(),
             },
             workspace,
             cue_states: vec![],
@@ -1920,6 +1926,7 @@ mod tests {
             live_fade_preview: false,
             osc_capture: None,
             always_audition: false,
+            network_held_back: Vec::new(),
         };
         assert_eq!(m.document(&doc(None, true)), Applied::Updates(vec![]));
         assert_eq!(m.document(&doc(Some("/a"), false)), Applied::Resync);

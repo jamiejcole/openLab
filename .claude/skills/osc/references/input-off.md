@@ -9,7 +9,7 @@ Two engine-wide switches, `set_network_input_overrides` and `/overrides/network{
 - The app's link, guests, MIDI, timecode and hotkeys never pass here.
 
 ## Who is this computer
-- By the sender's address only (`OwnCopy::holds`): loopback, or one of the computer's own, IPv4 in IPv6 included.
+- By the sender's address only (`OwnCopy::holds`): loopback, or one of the computer's own, IPv4 in IPv6 included. The output switches use the same for where a message goes (`references/network-cue.md`).
 - `OwnAddresses` reads the system's list (`if-addrs`) every second on a thread of its own, since the call can block; each listener keeps a copy, renewed at the next message after a change. A read that fails keeps the last list. A message from an address the computer has had for less than a second may still count as another device's.
 
 ## In the control loop

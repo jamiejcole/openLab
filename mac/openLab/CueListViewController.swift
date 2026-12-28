@@ -665,8 +665,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     var highlightLoaded = false
     /// Internal so a test can detach it and deliver changes in a chosen order.
     var sub: AnyCancellable?
-    /// The engine's network output override (PB-10): Network cues show a red circle while it is on.
-    private(set) var networkOutputDisabled = false
+    /// The engine's network output overrides (PB-10): Network cues show a red circle while both are on, and
+    /// with one on those to the patches the engine names.
+    private(set) var networkOutput = NetworkOutputOverrides()
+    private(set) var networkHeldBack: Set<ModelID> = []
+    private var heldBackSub: AnyCancellable?
     /// The timecode output override: Timecode cues show the same mark.
     private(set) var timecodeOutputDisabled = false
     /// The MIDI output overrides: a MIDI cue of a held-back kind shows the same mark.
@@ -727,17 +730,29 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             .removeDuplicates().sink { [weak self] state in
                 MainActor.assumeIsolated {
                     self?.outputOverrideChanged(
-                        network: state.network ?? false, timecode: state.timecode ?? false,
+                        network: state.network ?? NetworkOutputOverrides(), timecode: state.timecode ?? false,
                         midi: state.midi ?? MidiOverrides())
+                }
+            }
+        heldBackSub = store.$document
+            .map { $0?.networkHeldBack ?? [] }
+            .removeDuplicates().sink { [weak self] patches in
+                MainActor.assumeIsolated {
+                    self?.networkHeldBack = patches
+                    self?.refreshOverrideMarks()
                 }
             }
         rebuild()
     }
 
-    private func outputOverrideChanged(network disabled: Bool, timecode: Bool, midi: MidiOverrides) {
-        networkOutputDisabled = disabled
+    private func outputOverrideChanged(network: NetworkOutputOverrides, timecode: Bool, midi: MidiOverrides) {
+        networkOutput = network
         timecodeOutputDisabled = timecode
         midiOverrides = midi
+        refreshOverrideMarks()
+    }
+
+    private func refreshOverrideMarks() {
         let affected = Set(
             nodes.values.filter { ["network", "timecode", "midi"].contains($0.cue.kindType) }.map(\.id))
         if !affected.isEmpty { refresh(affected, columns: ["status"]) }
@@ -2866,7 +2881,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Whether an output override holds back what `cue` sends.
     func isHeldBack(_ cue: Cue) -> Bool {
         switch cue.kindType {
-        case "network": return networkOutputDisabled
+        case "network":
+            let patch = cue.raw["kind"]?["destination"]?.stringValue.map { ModelID($0) }
+            return networkOutput.sendsNothing || patch.map(networkHeldBack.contains) == true
         case "timecode": return timecodeOutputDisabled
         case "midi":
             return midiOverrides.holdsBack(messageType: cue.raw["kind"]?["message_type"]?.stringValue ?? "voice")

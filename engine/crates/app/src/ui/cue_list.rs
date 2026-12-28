@@ -761,7 +761,11 @@ pub fn held_back(store: &Store, cue: &Cue) -> bool {
         return false;
     };
     match &cue.kind {
-        CueKind::Network { .. } => status.network_output_disabled,
+        // With one kind of network output off, the engine says which destinations are of it.
+        CueKind::Network { destination, .. } => {
+            status.network_output().is_all()
+                || store.document.network_held_back.contains(destination)
+        }
         CueKind::Timecode { .. } => status.timecode_output_disabled,
         CueKind::Midi { message, .. } => {
             status.midi_overrides.output_disabled(message.message_type)
