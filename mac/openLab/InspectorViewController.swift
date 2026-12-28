@@ -1682,6 +1682,33 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// answered. False when an edit was invalid or refused: the caller (Save, Close, Quit) must not go on.
     func commitPendingEdits() async -> Bool {
         let before = refusals
+        let ok = commitTyped()
+        await answered()
+        return ok && refusals == before
+    }
+
+    /// As `commitPendingEdits`, where the lock cannot wait for the answers (Show Mode came on from outside):
+    /// all is sent before this returns. `refused` is given the words that were not taken, once that is known;
+    /// notes have a notice of their own.
+    func commitBeforeLock(refused: @escaping @MainActor ([String]) -> Void) {
+        let before = refusals
+        var typed = dirty.filter { $0 != .notes }.compactMap { field($0)?.stringValue }
+        if let box = view.window?.firstResponder as? NSText, box !== notesView, box.isEditable,
+            box.isDescendant(of: view), !typed.contains(box.string)
+        {
+            typed.append(box.string)
+        }
+        let ok = commitTyped()
+        guard !typed.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await answered()
+            if !ok || refusals != before { refused(typed) }
+        }
+    }
+
+    /// Sends whatever is typed. False when some of it was invalid; the engine's answers are still to come.
+    private func commitTyped() -> Bool {
         // First: a box still open when `commit` has sent its text sends it again as its typing ends, since the
         // model does not hold the first yet.
         commitTypingInPlace()
@@ -1693,8 +1720,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         for p in [fadeGeometry.path, networkFade.path] { ok = p.commitTyping() && ok }
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
         effectWindows.commitTypingInPlace()
-        await answered()
-        return ok && refusals == before
+        return ok
     }
 
     /// Returns once every edit sent so far is answered, those of the effects too.

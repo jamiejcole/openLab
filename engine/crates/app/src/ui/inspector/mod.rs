@@ -483,6 +483,8 @@ pub struct State {
     pub list_page: list::Page,
     /// What is typed in one of that list's fields.
     list_draft: Option<list::Draft>,
+    /// The words of `list_draft` are not the list's.
+    list_typed: bool,
     /// A save or close waits for what is typed in a list's field: it ends as it is next drawn.
     list_end_asked: bool,
     /// What the I/O tab's output-format line reads from: this machine's devices and where each
@@ -713,6 +715,24 @@ pub(super) fn take_notes(state: &mut State) -> Option<String> {
     let draft = state.draft.take_if(|d| d.notes)?;
     let words = draft.text.words();
     (words.text != draft.shown.text).then(|| words.text.clone())
+}
+
+/// The words typed and not sent, notes left out, as they have a place of their own. `list`: only those of a
+/// list's own field, which nothing but its drawing can send; they are let go of.
+pub(super) fn half_typed(window: &mut super::window::Window, list: bool) -> Vec<String> {
+    let state = &mut window.inspector;
+    if list {
+        let draft = state.list_draft.take().filter(|_| state.list_typed);
+        return draft.map(|d| d.text).into_iter().collect();
+    }
+    let draft = state.draft.as_ref().filter(|d| !d.notes);
+    let words = draft.map(|d| (&d.text.words().text, &d.shown.text));
+    let cell = window.editing.as_ref().map(|c| (&c.text, &c.shown));
+    let typed = words
+        .into_iter()
+        .chain(cell)
+        .filter(|(now, was)| now != was);
+    typed.map(|(now, _)| now.clone()).collect()
 }
 
 /// Sends what is being typed now, before something that needs it: a save, a close.

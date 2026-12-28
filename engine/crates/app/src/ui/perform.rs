@@ -1236,6 +1236,41 @@ impl App {
         refusals(self) > before
     }
 
+    /// Show Mode has come on by the engine's word (a remote's OSC), not by the operator here: what is typed
+    /// is sent, as the app's own switch sends it. The mode is on by now and is not held up: words refused
+    /// are named in the footer and the log, and notes go to their file.
+    pub(super) fn send_typed_before_show_mode(&mut self, ctx: &Context) {
+        let came = |app: &Self, w: &super::window::Window| {
+            let on = |d: &&Doc| d.show_mode() && !d.is_remote();
+            !w.show_mode_seen() && app.client.doc(w.key).filter(on).is_some()
+        };
+        let keys: Vec<_> = (self.windows.iter())
+            .filter(|w| came(self, w))
+            .map(|w| w.key)
+            .collect();
+        for key in keys {
+            let Some(window) = self.window_mut(key) else {
+                continue;
+            };
+            let typed = inspector::half_typed(window, false);
+            let mut lost = inspector::half_typed(window, true);
+            self.set_sending_typed(key, true);
+            if self.finish_typing(ctx, key) {
+                lost.extend(typed);
+            }
+            self.set_sending_typed(key, false);
+            if !lost.is_empty() {
+                self.say(key, strings::typed_not_saved(&lost));
+            }
+        }
+    }
+
+    fn set_sending_typed(&mut self, key: DocKey, on: bool) {
+        if let Some(doc) = self.client.doc_mut(key) {
+            doc.sending_typed = on;
+        }
+    }
+
     /// Does something with a workspace's window as its drawing would, and carries out what it asks.
     fn viewed(&mut self, ctx: &Context, key: DocKey, act: impl FnOnce(&mut View<'_>)) {
         let mut out = Vec::new();

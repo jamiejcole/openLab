@@ -181,6 +181,8 @@ pub struct Doc {
     pub notices: VecDeque<String>,
     /// How many there have been: a window shows each as it comes.
     pub notice_count: u64,
+    /// What was typed before Show Mode came on is being sent: its lock does not hold that back.
+    pub(crate) sending_typed: bool,
     /// How many edits the engine refused or never answered, those a caller looks after left out.
     pub edits_refused: u64,
     /// As `edits_refused`, for the settings' edits a caller looks after.
@@ -253,6 +255,7 @@ impl Doc {
             refused: None,
             refused_for: None,
             refusal_over: false,
+            sending_typed: false,
             refused_count: 0,
             follows_here: None,
             closing: false,
@@ -746,7 +749,7 @@ impl Client {
     /// Show Mode's lock on a show of ours. Another computer's is judged by its rights as anything
     /// is sent ([`Client::ask_doc`]).
     fn locked(&mut self, doc: DocKey, report: Report) -> bool {
-        let locks = |d: &&mut Doc| d.show_mode() && !d.is_remote();
+        let locks = |d: &&mut Doc| d.show_mode() && !d.is_remote() && !d.sending_typed;
         let Some(doc) = self.doc_mut(doc).filter(locks) else {
             return false;
         };
@@ -1390,6 +1393,7 @@ impl Client {
                     refused: None,
                     refused_for: None,
                     refusal_over: false,
+                    sending_typed: false,
                     refused_count: 0,
                     follows_here: None,
                     closing: false,

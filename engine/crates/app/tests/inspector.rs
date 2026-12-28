@@ -6935,18 +6935,8 @@ fn x5_a_consoles_target_shows_in_the_cell() {
     assert_eq!(target_cell(&s, 1), strings::NO_TARGET);
 }
 
-/// Input from this computer is off: a remote's GO here does nothing and is answered so. It turns input on
-/// itself: the footer's red words go at once, and its GO plays.
-#[test]
-fn a_remote_can_turn_input_on_again() {
-    use std::io::{Read as _, Write as _};
-    let dir = tempfile::tempdir().unwrap();
-    let mut launch = common::launch(dir.path());
-    launch.arguments.push("--virtual-osc".into());
-    let mut s = Screen::starting(launch, Look::default(), dir);
-    s.click(strings::LAUNCH_NEW);
-    s.until("the window", |s| !s.h.state().windows().is_empty());
-    s.add_waits(&[30.0]);
+/// A console connected to the show's own OSC port, with every right.
+fn listening(s: &mut Screen) -> std::net::TcpStream {
     let port = {
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         free.local_addr().unwrap().port()
@@ -6963,9 +6953,25 @@ fn a_remote_can_turn_input_on_again() {
         console = std::net::TcpStream::connect(("127.0.0.1", port)).ok();
         console.is_some()
     });
-    let mut console = console.unwrap();
+    let console = console.unwrap();
     let limit = std::time::Duration::from_secs(20);
     console.set_read_timeout(Some(limit)).unwrap();
+    console
+}
+
+/// Input from this computer is off: a remote's GO here does nothing and is answered so. It turns input on
+/// itself: the footer's red words go at once, and its GO plays.
+#[test]
+fn a_remote_can_turn_input_on_again() {
+    use std::io::{Read as _, Write as _};
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    let mut console = listening(&mut s);
     let packet = |address: &str| [&[0xC0], &osc(address, None)[..], &[0xC0]].concat();
 
     s.request(openlab_core::protocol::Request::SetNetworkInputOverrides {
@@ -7164,4 +7170,91 @@ fn a_target_emptied_is_cleared_though_it_reads_empty_by_then() {
         s.settle();
         assert_eq!(aimed_at(&s, 1), None, "in the cell: {in_cell}");
     }
+}
+
+/// Show Mode set by a remote over OSC while a cue's notes are half typed, in the least window: the inspector
+/// goes and comes back, and the notes hold what was typed. What cannot be stored is kept or named.
+#[test]
+fn osc_show_mode_keeps_typed_text() {
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    let mut console = listening(&mut s);
+    s.h.set_size(MIN_SIZE);
+    s.frame();
+    s.frame();
+    let id = s.window().rows.all()[0].cue;
+    let mut switch = |s: &mut Screen, on: bool| {
+        let message = if on {
+            let mut packet = b"/showMode\0\0\0,i\0\0".to_vec();
+            packet.extend(1_i32.to_be_bytes());
+            packet
+        } else {
+            osc("/toggleEditShowMode", None)
+        };
+        let packet = [&[0xC0], &message[..], &[0xC0]].concat();
+        console.write_all(&packet).unwrap();
+        s.until("the mode", |s| s.store().document.show_mode == on);
+        s.settle();
+    };
+    let first = s.row(&s.row_names()[0]).center();
+    let notes = |s: &mut Screen, text: &str| {
+        s.click_at(first, PLAIN);
+        s.settle();
+        s.key(PLAIN, Key::O);
+        s.settle();
+        s.key(Modifiers::COMMAND, Key::A);
+        // In one piece: the long one is laid out once.
+        s.h.event(egui::Event::Text(text.into()));
+        s.frame();
+    };
+    let stored = |s: &Screen| s.store().cue(id).unwrap().notes.clone();
+
+    notes(&mut s, "Wait for the soprano");
+    assert_eq!(stored(&s), "", "half typed");
+    switch(&mut s, true);
+    s.until("the notes are in the show", |s| {
+        stored(s) == "Wait for the soprano"
+    });
+    assert!(
+        !s.shows(strings::tab(openlab_app::ui::inspector::Tab::Basics)),
+        "the inspector goes"
+    );
+    switch(&mut s, false);
+    assert!(
+        s.shows(strings::tab(openlab_app::ui::inspector::Tab::Basics)),
+        "and comes back"
+    );
+    assert_eq!(field(&s, strings::NOTES), "Wait for the soprano");
+
+    // Too long for the engine: they go to the notes file, which the footer names.
+    let long = "x".repeat(64 * 1024 + 1);
+    notes(&mut s, &long);
+    switch(&mut s, true);
+    let file = s.dir.path().join("openLab").join("unsaved-notes.txt");
+    s.until("they are kept", |_| {
+        std::fs::read_to_string(&file).is_ok_and(|kept| kept.contains(&long))
+    });
+    s.settle();
+    assert!(s.shows("unsaved-notes.txt"), "{:?}", s.drawn());
+    switch(&mut s, false);
+    assert_eq!(stored(&s), "Wait for the soprano");
+
+    // A time that is none: the footer has the words.
+    if s.shows(strings::NOTES_COPY) {
+        s.click(strings::NOTES_COPY);
+    }
+    s.click_at(first, PLAIN);
+    s.settle();
+    s.key(PLAIN, Key::E);
+    s.settle();
+    s.type_text("abc");
+    s.frame();
+    switch(&mut s, true);
+    assert!(s.shows("\u{201c}abc\u{201d}"), "{:?}", s.drawn());
 }

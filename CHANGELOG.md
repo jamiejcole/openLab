@@ -32,6 +32,12 @@ format may change between releases, and openLab is not yet meant for production 
 - An OSC remote can ask to be told of what happens: `/listen` for every GO, cue start and stop, playhead move and
   whole-show pause, resume, panic, stop and reset, or only some of them, with QLab 5's addresses; `/ignore` ends it
   (`docs/osc.md`). A custom address called `/listen` or `/ignore`, or one of those after them, is removed as above.
+- An OSC remote can edit and save the workspace: `/new`, `/move`, `/delete`, `/delete_id`, `/renumber`, `/undo`,
+  `/redo` and `/save`, and read and switch Show Mode with `/showMode` and `/toggleEditShowMode` (`docs/osc.md`). All need
+  the Edit right, and in Show Mode the cues stay as they are. What is half typed in the app as a remote turns Show
+  Mode on is stored first. **A custom address of a show called one of these (a
+  button that sends `/save` or `/undo` for GO, say) is removed when the show opens**, and the Warnings page names the
+  address and its action: give that action another one in Workspace Settings.
 - On Windows the computer and display stay awake in Show Mode and while cues play, and the engine starts the app
   again if it ends unexpectedly during a show.
 

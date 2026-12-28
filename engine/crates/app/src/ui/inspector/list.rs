@@ -72,7 +72,7 @@ fn title(page: Page) -> &'static str {
 #[derive(Clone, Debug)]
 pub struct Draft {
     id: Id,
-    text: String,
+    pub(super) text: String,
 }
 
 /// Draws the list's inspector in `whole`: the strip, then its tab.
@@ -273,6 +273,7 @@ fn field(
         info
     });
     if response.has_focus() || response.changed() {
+        view.win.inspector.list_typed = text != now;
         view.win.inspector.list_draft = Some(Draft {
             id,
             text: text.clone(),

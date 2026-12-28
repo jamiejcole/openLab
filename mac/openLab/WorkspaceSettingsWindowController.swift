@@ -790,6 +790,13 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         return false
     }
 
+    /// Show Mode comes on from outside: what is typed on a page it locks is sent before it does. What is typed
+    /// in the window's own fields stays typed, as in any running show.
+    func commitLockedPages() {
+        if let field = fieldWithCaret, !(field is SettingsField) { endTyping() }
+        templatesPane.inspector.effectWindows.commitTyping()
+    }
+
     /// Commits a start-cue number still being typed. What a close or quit asks depends on it, so it is
     /// taken before they look; other typed settings wait until nothing has cancelled the close or quit.
     func commitStartCueEdits() async -> Bool {

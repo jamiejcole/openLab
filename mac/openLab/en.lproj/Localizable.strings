@@ -1312,6 +1312,7 @@
 
 "window.main.title.list" = "%@ — %@";
 "window.main.title.showMode" = "%@ (Show Mode)";
+"showMode.typed.refused" = "Show Mode came on before this could be saved: %@";
 "showMode.error.engine" = "Show Mode may not be fully on: the Mac might go to sleep until openLab reconnects. It tries again by itself.";
 "alert.closeShowMode.title" = "Close “%@” while it is in Show Mode?";
 "alert.closeShowMode.message" = "Show Mode protects a live show from stray changes. Closing the workspace ends it.";
@@ -2643,6 +2644,8 @@
 "settings.collab.portFailed" = "Nobody can join: port %1$@ cannot be used (%2$@). Restart this Mac if it stays so.";
 "settings.collab.problem" = "There is a problem with joining: %@";
 "settings.collab.unsupported" = "Sharing is not available until openLab has been quit and opened again.";
+"warning.notice.osc_edit_in_show_mode" = "A remote asked to change cues over OSC. Show Mode kept them as they are.";
+"warning.notice.osc_left_show_mode" = "A remote turned Show Mode off over OSC, so the cues can be changed again.";
 "warning.notice.undo_left_out" = "Part of that undo or redo was left out, as somebody else has changed or used the same things since.";
 
 /* Audio effects: the tab, the window of one effect, a Fade cue's tab */

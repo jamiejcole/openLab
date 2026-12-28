@@ -12893,7 +12893,7 @@ fn the_notice_of_lost_notes_waits_under_the_save_question() {
     assert!(s.shows(strings::NOTES_NOT_SAVED), "gone with the question");
 }
 
-/// Notes whose file cannot be written in Show Mode are held: the footer says so, the file is tried
+/// Notes refused as Show Mode comes on, whose file cannot be written, are held: the footer says so, the file is tried
 /// again until it takes them, and out of Show Mode they have their notice.
 #[test]
 fn notes_no_file_takes_in_show_mode_are_held_said_and_written_once_it_can_be() {
@@ -12902,7 +12902,11 @@ fn notes_no_file_takes_in_show_mode_are_held_said_and_written_once_it_can_be() {
     // A folder in the file's place.
     let file = s.dir.path().join("openLab").join("unsaved-notes.txt");
     std::fs::create_dir_all(&file).unwrap();
-    notes_being_typed(&mut s, "Wait for the soprano");
+    // More than a cue holds, so the engine refuses them.
+    let text = format!("Wait for the soprano{}", "x".repeat(64 * 1024));
+    notes_being_typed(&mut s, "");
+    s.h.event(egui::Event::Text(text));
+    s.frame();
     let key = s.window().key;
     let show_mode = |s: &mut Screen, on: bool| {
         let client = &mut s.h.state_mut().client;
@@ -12911,8 +12915,6 @@ fn notes_no_file_takes_in_show_mode_are_held_said_and_written_once_it_can_be() {
         s.settle();
     };
     show_mode(&mut s, true);
-    s.key(NONE, Key::Tab);
-    s.settle();
     assert!(s.shows("openLab holds them"), "{:?}", s.drawn());
     assert!(!s.shows(strings::NOTES_COPY), "no notice in Show Mode");
     let later = |s: &mut Screen| {

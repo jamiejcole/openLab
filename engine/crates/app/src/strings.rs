@@ -1726,6 +1726,18 @@ pub const DISMISS: &str = "Dismiss";
 pub const NOTES_NOT_SAVED: &str = "Notes not saved";
 pub const NOTES_COPY: &str = "Copy Text";
 pub const NOTES_CUE_GONE: &str = "The cue these notes were typed for was deleted.";
+
+/// Words typed as Show Mode came on from outside, which nothing could store.
+pub fn typed_not_saved(words: &[String]) -> String {
+    let words: Vec<_> = (words.iter())
+        .map(|w| format!("\u{201c}{w}\u{201d}"))
+        .collect();
+    format!(
+        "Show Mode came on before this could be saved: {}",
+        words.join(", ")
+    )
+}
+
 pub const NOTES_WORKSPACE_GONE: &str = "The workspace these notes were typed in has closed.";
 
 pub fn notes_refused(cue: &str, why: &str) -> String {

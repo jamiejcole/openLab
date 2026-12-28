@@ -3873,6 +3873,92 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(wc.store.model?.cueLists.first { $0.id == list }?.number, "41")
     }
 
+    /// Show Mode set by a remote over OSC while a cue's notes are half typed, in the least window: the inspector
+    /// goes and comes back, and the notes hold what was typed. What cannot be stored is kept and named.
+    func testOscShowModeKeepsTypedText() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let store = wc.store
+        wc.window?.setContentSize(NSSize(width: 800, height: 500))
+        guard case .success = await store.send(command: .setOscRights(nil, .all)) else { return XCTFail("rights") }
+        let console = try XCTUnwrap(OscTcpClient(port: try await store.listenOnOwnOscPort()))
+        wc.cueList.select([intro])
+        wc.inspector.setSelection([intro])
+        XCTAssertTrue(wc.isVisible(.inspector))
+        let notes = wc.inspector.notesView
+        func type(_ text: String) throws {
+            XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(notes))
+            notes.insertText(
+                text, replacementRange: NSRange(location: 0, length: (notes.string as NSString).length))
+        }
+        func stored() -> String? { store.model?.cue(intro)?.raw["notes"]?.stringValue }
+
+        try type("Wait for the soprano")
+        console.send("/showMode", int: 1)
+        await assertEventually("Show Mode") { wc.isShowMode }
+        XCTAssertFalse(wc.isVisible(.inspector), "the inspector goes")
+        await assertEventually("the notes are in the show") { stored() == "Wait for the soprano" }
+        XCTAssertNil(wc.window?.attachedSheet)
+        console.send("/toggleEditShowMode")
+        await assertEventually("Edit Mode") { !wc.isShowMode }
+        XCTAssertTrue(wc.isVisible(.inspector), "and comes back")
+        XCTAssertEqual(notes.string, "Wait for the soprano")
+
+        // Notes the engine refuses go to the notes file, and the footer names it.
+        let tooLong = String(repeating: "x", count: 64 * 1024 + 1)
+        try type(tooLong)
+        console.send("/showMode", int: 1)
+        await assertEventually("Show Mode") { wc.isShowMode }
+        let file = NotesKeeper.folder.appendingPathComponent(NotesKeeper.fileName)
+        await assertEventually("the notes are kept") {
+            (try? String(contentsOf: file))?.contains(tooLong) == true
+        }
+        await assertEventually("and it is said") {
+            store.logEntries.contains { $0.message.contains(NotesKeeper.fileName) }
+        }
+        XCTAssertTrue(NotesNoticePanel.open.isEmpty, "nothing is raised over the show")
+        console.send("/toggleEditShowMode")
+        await assertEventually("Edit Mode") { !wc.isShowMode }
+        XCTAssertEqual(stored(), "Wait for the soprano")
+
+        // A time that is none is not stored either: the footer and the log have the words.
+        try typeText("abc", over: wc.inspector.preWaitField)
+        console.send("/showMode", int: 1)
+        await assertEventually("Show Mode") { wc.isShowMode }
+        let said = String(format: loc("showMode.typed.refused"), "\u{201C}abc\u{201D}")
+        await assertEventually("the words are said") { store.logEntries.contains { $0.message == said } }
+    }
+
+    /// A name open in the cue list and notes typed beside GO as Show Mode comes on over OSC are in the show.
+    func testOscShowModeKeepsACellAndTheNotesBesideGo() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let store = wc.store
+        guard case .success = await store.send(command: .setOscRights(nil, .all)) else { return XCTFail("rights") }
+        let console = try XCTUnwrap(OscTcpClient(port: try await store.listenOnOwnOscPort()))
+        let standing = try XCTUnwrap(wc.standingByCue)
+        let notes = wc.masthead.notesView
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(notes))
+        notes.insertText("Lights first", replacementRange: NSRange(location: 0, length: 0))
+        let typed = notes.string
+        console.send("/showMode", int: 1)
+        await assertEventually("the notes are in the show") {
+            store.model?.cue(standing)?.raw["notes"]?.stringValue == typed
+        }
+        XCTAssertTrue(wc.isShowMode)
+        console.send("/toggleEditShowMode")
+        await assertEventually("Edit Mode") { !wc.isShowMode }
+
+        XCTAssertTrue(wc.cueList.beginCellEdit(intro, column: "name"))
+        try XCTUnwrap(wc.cueList.cellEditor.currentEditor() as? NSTextView)
+            .insertText("Thunder", replacementRange: NSRange(location: 0, length: 0))
+        let name = wc.cueList.cellEditor.stringValue
+        XCTAssertTrue(name.contains("Thunder"))
+        console.send("/showMode", int: 1)
+        await assertEventually("the name is in the show") {
+            store.model?.cue(self.intro)?.raw["name"]?.stringValue == name
+        }
+        XCTAssertTrue(wc.isShowMode)
+    }
+
     /// A box on each settings page that is a pane of its own, the text typed there, and what the show then
     /// holds. A text the page refuses comes last.
     private func panePages(_ sc: WorkspaceSettingsWindowController) async throws -> [(
