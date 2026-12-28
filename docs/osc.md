@@ -599,8 +599,9 @@ argument, or a name that is none of these, is an `error`.
   (256 KiB at once, then 64 KiB a second). Events other than a GO and what is done to the whole show leave the
   last 8 KiB of it. An event that does not fit is left out in all its forms, and counted with the others.
 - Over UDP it ends after 60 seconds of silence from the remote (send something, `/listen` again for example),
-  over TCP with the connection. It also ends when the workspace is closed, and for every remote when anything in
-  the workspace's table of passcodes and rights is changed: connect and listen again. A workspace opened later is listened to only when asked again.
+  over TCP with the connection. It also ends when the workspace is closed, and for every remote when a
+  passcode is removed or changed, or the No Passcode rights are: connect and listen again. Adding a passcode
+  ends nothing. A workspace opened later is listened to only when asked again.
 - Without View nothing is sent; that is judged for each event.
 - However slow or many the remotes are, a GO is never held up for them.
 

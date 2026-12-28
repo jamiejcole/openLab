@@ -19,7 +19,7 @@ A remote that asks is told of GOs, starts, stops, playhead moves and what is don
 - All listeners of one port together: 2000 a second, 4000 saved, not counting GOs and the whole show, so the task is never kept from its input by a burst.
 - The byte budget of updates applies on top (`event_allowed`): a whole event or nothing, and `EVENT_RESERVE_BYTES` kept for GOs and the whole show; replies and updates may still use those. A TCP peer gets one queue entry for each round, or a burst would fill its queue.
 - What is left out, by a full TCP queue too, is counted (`events_left_out`) and logged at most once a minute.
-- Listening is a bit set in the peer's session of one doc, so it goes with the session: 60 s of UDP silence, the TCP connection, a closed doc, any edit of the access table (it ends every session of the doc). A listening TCP peer is not evicted for being idle; one that no longer reads is closed by the write timeout.
+- Listening is a bit set in the peer's session of one doc, so it goes with the session: 60 s of UDP silence, the TCP connection, a closed doc, a passcode row removed or changed, or the No Passcode rights (each ends every session of the doc; a row added ends none). A listening TCP peer is not evicted for being idle; one that no longer reads is closed by the write timeout.
 
 ## Tests
 `tests/net/session.rs`, from `a_listener_is_told_of_a_go` on. `Osc::told` renames a cue and reads until the remote sees it, so every event before it is in.
