@@ -595,9 +595,12 @@ argument, or a name that is none of these, is an `error`.
   those. All remotes together are sent 2000 starts, stops and playhead moves a second. What is
   over is left out, and the show log says how many, at most once a minute. Each form is a message:
   a remote that listens only to what it shows gets five times as many events.
+- A UDP remote that has not connected with a passcode also shares a budget of bytes with its replies and updates
+  (256 KiB at once, then 64 KiB a second). Events other than a GO and what is done to the whole show leave the
+  last 8 KiB of it. An event that does not fit is left out in all its forms, and counted with the others.
 - Over UDP it ends after 60 seconds of silence from the remote (send something, `/listen` again for example),
-  over TCP with the connection. It also ends when the workspace is closed and when the passcode the remote
-  connected with is changed or removed. A workspace opened later is listened to only when asked again.
+  over TCP with the connection. It also ends when the workspace is closed, and for every remote when anything in
+  the workspace's table of passcodes and rights is changed: connect and listen again. A workspace opened later is listened to only when asked again.
 - Without View nothing is sent; that is judged for each event.
 - However slow or many the remotes are, a GO is never held up for them.
 

@@ -83,6 +83,8 @@ pub const EVENT_BURST: u64 = 1000;
 /// What of [`EVENT_BURST`] only a GO or what is done to the whole show may use, so that no burst of
 /// starts keeps those from a listener.
 pub const EVENT_RESERVE: u64 = 100;
+/// The same for the bytes of [`Budget::Open`]: other events leave this much of it.
+pub const EVENT_RESERVE_BYTES: u64 = 8 * 1024;
 
 /// Which reply budget a UDP source is held to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -635,6 +637,18 @@ impl Budgets {
         now: Duration,
         bytes: u64,
     ) -> bool {
+        self.spend_but_keep(ip, kind, now, bytes, 0)
+    }
+
+    /// As [`Budgets::spend_reply_bytes`], but false too if less than `keep` would be left.
+    pub fn spend_but_keep(
+        &mut self,
+        ip: IpAddr,
+        kind: Budget,
+        now: Duration,
+        bytes: u64,
+        keep: u64,
+    ) -> bool {
         let (burst, rate) = kind.limits();
         let key = (ip, kind);
         if !self.budgets.contains_key(&key) && self.budgets.len() >= MAX_TRACKED_IPS {
@@ -656,7 +670,7 @@ impl Budgets {
         });
         let available = refilled(bucket.tokens, bucket.updated, now, burst, rate);
         bucket.updated = now;
-        if available >= bytes {
+        if available >= bytes.saturating_add(keep) {
             bucket.tokens = available - bytes;
             true
         } else {

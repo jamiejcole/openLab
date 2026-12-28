@@ -2643,6 +2643,55 @@ async fn a_dead_listener_never_holds_a_go() {
     assert_eq!(shows[0], shows[1], "no cue later, no sound broken");
 }
 
+/// A remote without a passcode that has read nearly all it may be sent for now: a burst of starts
+/// gives it whole events only, and the GO after it still comes, whole.
+#[tokio::test]
+async fn an_event_that_is_too_long_for_now_is_left_out_whole() {
+    const STARTS: usize = 120;
+    let children = (0..STARTS as u128)
+        .map(|n| {
+            let mut child = cue(1000 + n, CueKind::Wait { duration: 600.0 });
+            child.name = "n".repeat(1000);
+            child
+        })
+        .collect();
+    let group = CueKind::Group {
+        mode: openlab_core::GroupMode::Timeline,
+        children,
+    };
+    let mut ws = with_mark(workspace(vec![
+        cue(1, group),
+        cue(2, CueKind::Wait { duration: 600.0 }),
+        cue(3, CueKind::Memo),
+    ]));
+    ws.cue_lists[0].cues[2].notes = "x".repeat(60_000);
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    for _ in 0..4 {
+        remote.ask("/cue/3/notes", vec![]).await;
+    }
+    remote.command("/listen", vec![]).await;
+    app.transport(go()).await;
+    show.advance(1000);
+    app.transport(go()).await;
+    show.advance(1000);
+    let told = remote.told(&mut app).await;
+    let forms = |event: &str| {
+        ["", "/number", "/name", "/uniqueID", "/type"].map(|part| {
+            let form = format!("{event}{part}|");
+            told.iter().filter(|t| t.starts_with(&form)).count()
+        })
+    };
+    assert_eq!(forms("go"), [2; 5], "both GOs, whole");
+    let starts = forms("cue/start");
+    assert_eq!(starts, [starts[0]; 5], "all of a start or nothing");
+    assert!(starts[0] < STARTS, "{starts:?}");
+    let stats = show.server.osc_stats().unwrap();
+    assert!(stats.events_left_out >= 5 * (STARTS - starts[0]) as u64);
+    assert_eq!(stats.events_left_out % 5, 0);
+    assert_eq!(stats.osc.updates_dropped, 0);
+    show.finish();
+}
+
 #[tokio::test]
 async fn listening_needs_view_and_ends_with_the_show() {
     let mut ws = with_passcodes(with_mark(lasting_workspace()));

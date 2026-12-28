@@ -3078,7 +3078,10 @@ impl Actor {
                         .is_ok()
                 }
             }
-            Peer::Tcp { conn, .. } => return self.queue_tcp(conn, slip_encode(&bytes)),
+            Peer::Tcp { conn, .. } => {
+                self.queue_tcp(conn, slip_encode(&bytes));
+                return;
+            }
         };
         if !sent {
             self.listener.send_failed += 1;
@@ -3087,7 +3090,7 @@ impl Actor {
 
     /// Queues already framed bytes for a TCP connection, unless it or all connections together
     /// hold too much unwritten data already (counted as `send_failed`).
-    fn queue_tcp(&mut self, conn: u64, framed: Vec<u8>) {
+    fn queue_tcp(&mut self, conn: u64, framed: Vec<u8>) -> bool {
         let len = framed.len();
         let queued = self.tcp.get(&conn).is_some_and(|c| {
             let over = c.pending.load(Ordering::Relaxed).saturating_add(len)
@@ -3112,6 +3115,7 @@ impl Actor {
         if !queued {
             self.listener.send_failed += 1;
         }
+        queued
     }
 
     /// Tells every peer subscribed to `doc` what changed in it (NET-05).
@@ -3193,9 +3197,9 @@ impl Actor {
             return;
         };
         // Judged now, as for updates.
-        let mut listeners: Vec<(Listener, Vec<u8>)> = (self.osc.listeners_in(doc, now))
+        let mut listeners: Vec<(Listener, Vec<u8>, u64)> = (self.osc.listeners_in(doc, now))
             .filter(|l| (self.osc).may_receive_updates(doc, l.peer, mirror.access()))
-            .map(|l| (l, Vec::new()))
+            .map(|l| (l, Vec::new(), 0))
             .collect();
         if listeners.is_empty() {
             return;
@@ -3208,19 +3212,17 @@ impl Actor {
             let of_event = Listening::of(*event);
             let urgent = is_urgent(*event);
             let mut messages = None;
-            for (listener, framed) in &mut listeners {
+            for (listener, framed, queued) in &mut listeners {
                 let wanted = listener.listening.both(of_event);
                 let count = wanted.count();
                 if count == 0 {
                     continue;
                 }
-                let before = listener.pace;
-                let mut goes = listener.pace.take(count, urgent);
-                if goes && !urgent && !self.events_pace.take(count, true) {
-                    listener.pace = before;
-                    goes = false;
-                }
-                if !goes {
+                let before = (listener.pace, self.events_pace);
+                if !listener.pace.take(count, urgent)
+                    || !(urgent || self.events_pace.take(count, true))
+                {
+                    (listener.pace, self.events_pace) = before;
                     left_out += count;
                     continue;
                 }
@@ -3231,32 +3233,33 @@ impl Actor {
                     };
                     encoded(*event, &facts)
                 });
-                for (part, bytes) in messages.iter() {
-                    if wanted.both(*part).is_empty() {
-                        continue;
+                let asked = (messages.iter())
+                    .filter(|(part, _)| !wanted.both(*part).is_empty())
+                    .map(|(_, bytes)| bytes);
+                let lens = asked.clone().map(Vec::len);
+                let peer = listener.peer;
+                if !(self.osc).event_allowed(doc, peer, now, lens, passcode_set, urgent) {
+                    (listener.pace, self.events_pace) = before;
+                    left_out += count;
+                    continue;
+                }
+                match peer {
+                    // One entry of its queue for all of them, or a burst would fill it.
+                    Peer::Tcp { .. } => {
+                        asked.for_each(|bytes| framed.extend_from_slice(&slip_encode(bytes)));
+                        *queued += count;
                     }
-                    match listener.peer {
-                        // One entry of its queue for all of them, or a burst would fill it.
-                        Peer::Tcp { .. } => framed.extend_from_slice(&slip_encode(bytes)),
-                        Peer::Udp(_) => {
-                            let len = bytes.len();
-                            if self
-                                .osc
-                                .update_allowed(doc, listener.peer, now, len, passcode_set)
-                            {
-                                datagrams.push((listener.peer, bytes.clone()));
-                            }
-                        }
-                    }
+                    Peer::Udp(_) => datagrams.extend(asked.map(|bytes| (peer, bytes.clone()))),
                 }
             }
         }
-        for (listener, framed) in listeners {
+        for (listener, framed, queued) in listeners {
             self.osc.note_told(doc, &listener);
             if let Peer::Tcp { conn, .. } = listener.peer
                 && !framed.is_empty()
+                && !self.queue_tcp(conn, framed)
             {
-                self.queue_tcp(conn, framed);
+                left_out += queued;
             }
         }
         for (peer, bytes) in datagrams {
