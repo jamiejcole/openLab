@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Live values: a level or a value of its picture set on a cue as it plays, kept nowhere but in its run
-//! (`Input::SetLive`), as an OSC remote rides a fader without editing the show. It is held as a level no
+//! Live values: a level, its rate or a value of its picture set on a cue as it plays, kept nowhere but in its
+//! run (`Input::SetLive`), as an OSC remote rides a fader without editing the show. It is held as a level no
 //! Fade owns, over the edit ramp: a pause and a loop keep it, a later Fade starts from it, an edit of
-//! the same saved value takes it over, and the run's end is its end.
+//! the same saved value takes it over, and the run's end is its end. A rate has no ramp: the binary follows
+//! it as it does an edit of the saved one (`Action::SetSpeed`).
 //!
 //! A cue that is loaded, or in its pre-wait, has no voice to move yet. Its values wait with it, and the
-//! voice starts at them on its first sample, so nothing is heard to step. One at rest keeps nothing.
+//! voice starts at them on its first sample, so nothing is heard to step. A stream is made for one rate, so
+//! the binary makes the cue's again at the one that waits ([`CueEngine::live_rate`]). One at rest keeps
+//! nothing.
 //!
 //! The live fade preview (`preview_fade.rs`) holds its values the same way ([`hold`]).
 
@@ -15,12 +18,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::cue::{Cue, CueKind, LevelLimits, MAX_CHANNELS};
 use crate::fade_curve::RampCurve;
 use crate::model::{CueId, Workspace};
+use crate::playback_rate::{MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE};
 use crate::video_geometry::{PictureParam, Turn};
 
 use super::level::{self, Level, LevelParam};
 use super::run::{Run, Slot, Voice};
 use super::time::SampleTime;
-use super::types::Action;
+use super::types::{Action, RunId};
 use super::{Ctx, CueEngine};
 
 /// The values that wait for a cue's voice to start, by what they are of.
@@ -47,12 +51,13 @@ fn saved(cue: &CueKind, param: LevelParam, outputs: usize) -> Option<f32> {
         {
             param.picture().map(|p| p.of(geometry) as f32)
         }
+        kind if param == LevelParam::Rate => kind.playback_rate().map(|r| r as f32),
         kind => level::model_gain(kind.levels()?, param, outputs),
     }
 }
 
-/// `value` as a live value of `param`: a level, given in dB, as a gain within the workspace's limits, one of
-/// the picture within its own. `None`: it is none.
+/// `value` as a live value of `param`: a level, given in dB, as a gain within the workspace's limits, a rate
+/// or one of the picture within its own. `None`: it is none.
 fn within(param: LevelParam, value: f64, limits: LevelLimits) -> Option<f32> {
     if !value.is_finite() {
         return None;
@@ -61,8 +66,18 @@ fn within(param: LevelParam, value: f64, limits: LevelLimits) -> Option<f32> {
         // Only a turn a Fade makes: a picture has no angle of its own.
         LevelParam::Picture(PictureParam::Rotation) => None,
         LevelParam::Picture(p) => Some(p.clamp(value) as f32),
+        // As for a saved one: none stands still or runs backwards.
+        LevelParam::Rate => {
+            (value > 0.0).then(|| value.clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE) as f32)
+        }
         _ => (param.is_gain()).then(|| level::db_to_gain(limits.apply(value))),
     }
+}
+
+/// `value` as the decimal number it was set as: 1.1, not the 1.10000002 it widens to. Whoever asks for a live
+/// rate gets the same one.
+fn decimal(value: f32) -> f64 {
+    (value.to_string().parse()).unwrap_or_else(|_| f64::from(value))
 }
 
 /// What of a playing cue a [`hold`] needs.
@@ -117,7 +132,8 @@ pub(super) fn hold(
         (None, None) => saved(&p.cue.kind, param, p.outputs).unwrap_or(0.0),
     };
     let owner = was.and_then(|l| l.owner);
-    let frames = if p.at <= p.first { 0 } else { p.frames };
+    let rate = param == LevelParam::Rate;
+    let frames = if rate || p.at <= p.first { 0 } else { p.frames };
     let level = Level {
         owner: None,
         cause: None,
@@ -129,16 +145,28 @@ pub(super) fn hold(
         turn,
         path: None,
     };
-    let ramp = Action::Ramp {
-        cue: p.cue.id,
-        run: p.run.run,
-        at: p.at,
-        param,
-        gain: to,
-        frames,
-        curve: RampCurve::LINEAR,
+    let (cue, run, at) = (p.cue.id, p.run.run, p.at);
+    let action = if rate {
+        Action::SetSpeed {
+            cue,
+            run,
+            at,
+            rate: Some(decimal(to)),
+            keep_pitch: (p.cue.kind.playback()).is_some_and(|own| own.keep_pitch),
+        }
+    } else {
+        let ramp = Action::Ramp {
+            cue,
+            run,
+            at,
+            param,
+            gain: to,
+            frames,
+            curve: RampCurve::LINEAR,
+        };
+        level::with_shape(ramp, &level, from)
     };
-    cx.out.push(level::with_shape(ramp, &level, from));
+    cx.out.push(action);
     p.run.levels.insert(param, level);
     if param.picture().is_some()
         && p.run.geometry.is_none()
@@ -169,8 +197,12 @@ impl CueEngine {
             return;
         }
         if let Some(waiting) = self.slots.get_mut(&cue).and_then(waiting_of) {
+            let rated = values.iter().any(|(param, ..)| *param == LevelParam::Rate);
             for (param, to, saved) in values {
                 waiting.insert(param, WaitingValue { to, saved });
+            }
+            if rated {
+                self.load_ahead(model, cx);
             }
             return;
         }
@@ -193,6 +225,50 @@ impl CueEngine {
         }
         self.report(cue, before, at, cx);
         self.complete_fades_now(&ended, cx);
+    }
+
+    /// A cue in its pre-wait has no voice before its action starts, and what stands by for the start is at
+    /// the saved rate. With a live rate waiting it is loaded, as a load to time leaves it, so that one at
+    /// that rate is ready by then.
+    fn load_ahead(&mut self, model: &Cue, cx: &mut Ctx) {
+        if !self.is_armed(model) || !model.kind.has_media() {
+            return;
+        }
+        let Some(Slot::Active(run)) = self.slots.get_mut(&model.id) else {
+            return;
+        };
+        if run.voice != Voice::None {
+            return;
+        }
+        let (cue, id) = (model.id, run.run);
+        cx.out.push(match run.seek {
+            Some(position) => Action::LoadVoiceAt {
+                cue,
+                run: id,
+                position,
+            },
+            None => Action::LoadVoice {
+                cue,
+                run: id,
+                offset: run.action_offset,
+            },
+        });
+        run.voice = Voice::Loaded;
+    }
+
+    /// The rate run `run` of `cue` was set to live, while it holds: what a voice made for the run plays at
+    /// instead of its cue's rate. `None` once a Fade moves the rate, and for a preview, which has none.
+    pub fn live_rate(&self, cue: CueId, run: RunId) -> Option<f64> {
+        let rate = &LevelParam::Rate;
+        let to = match self.holder(run).slots.get(&cue)? {
+            Slot::Loaded(loaded) if loaded.run == run => loaded.live().get(rate)?.to,
+            Slot::Active(r) if r.run == run => match r.waiting.get(rate) {
+                Some(waits) => waits.to,
+                None => (r.levels.get(rate)).filter(|l| l.cause.is_none())?.to,
+            },
+            _ => return None,
+        };
+        Some(decimal(to))
     }
 
     /// The action of `model`'s run has started: its voice does with the values that waited for it, but for

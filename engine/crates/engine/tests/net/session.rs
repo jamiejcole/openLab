@@ -1889,6 +1889,41 @@ async fn joins(remote: &mut Osc, code: &str) {
     assert_eq!(joined["status"], "ok", "{joined}");
 }
 
+/// A live rate is refused, read, stepped and kept out of the show as a live level is. One past the limits goes
+/// to the limit, as a saved one does; what no saved rate may be is an error.
+#[tokio::test]
+async fn an_osc_live_rate_takes_the_rights_of_a_live_level_and_the_limits_of_a_rate() {
+    let (show, mut app, mut remote) = with_a_remote(with_passcodes(lasting_workspace())).await;
+    let saved = show.engine_snapshot().await;
+    let from = app.changed.len();
+    app.transport(go()).await;
+    let live = "/cue/1/rate/live";
+    let refused = remote.ask(live, db(2.0)).await;
+    assert_eq!(refused["status"], "denied", "View alone: {refused}");
+    assert_eq!(remote.ask(live, vec![]).await["data"], 1.0);
+    joins(&mut remote, "3333").await;
+    for (addr, args, now) in [
+        (live, db(1.5), 1.5),
+        ("/cue/1/rate/+/live", db(0.25), 1.75),
+        ("/cue/1/rate/-/0.65/live", vec![], 1.1),
+        (live, db(1000.0), 33.0),
+        ("/cue/1/rate/-/100/live", vec![], 0.03),
+        (live, db(0.75), 0.75),
+    ] {
+        remote.send(addr, args).await;
+        let told = remote.ask(live, vec![]).await;
+        assert_eq!(told["data"], now, "{addr}");
+    }
+    assert_eq!(remote.ask("/cue/1/rate", vec![]).await["data"], 1.0);
+    for bad in [db(0.0), db(-1.0), vec![text("fast")], db(f32::NAN)] {
+        let reply = remote.ask(live, bad).await;
+        assert_eq!(reply["status"], "error", "{reply}");
+    }
+    assert_eq!(remote.ask(live, vec![]).await["data"], 0.75);
+    is_unedited(&app, &show, &saved, from).await;
+    show.finish();
+}
+
 /// Every move of a playhead the app was told of since `from`: the list, the cue, and whether that is
 /// the list its window shows now.
 fn moves(app: &Ws, from: usize) -> Vec<(CueListId, Option<CueId>, bool)> {

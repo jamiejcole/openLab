@@ -119,6 +119,8 @@ pub struct Env<'a> {
     /// The doc the voices belong to: new ids are recorded as its, and patch slots are its.
     pub doc: super::DocId,
     pub ws: &'a Workspace,
+    /// What the runs of `ws` were set to for the moment.
+    pub engine: &'a CueEngine,
     pub media: &'a MediaCatalog,
     pub streamer: &'a mut DiskStreamer,
     pub patches: &'a Patches,
@@ -218,6 +220,9 @@ pub struct VoiceRec {
     /// another device or a seek, the voice's it moves from): a move or a seek reads it again,
     /// not its cue's file.
     source: Option<Arc<Source>>,
+    /// Loaded: its stream made again at the rate its run was set to live, filling beside the one
+    /// it has ([`Voices::follow_live_rates`]).
+    again: Option<Box<Made>>,
     /// Made by a seek of a voice whose cue was pointed at another file since it started: it
     /// plays that file with that voice's plan (`planned`), not the cue's trims and slices,
     /// which are the new file's from its next start.
@@ -456,6 +461,8 @@ struct Reads {
     kept: Option<Box<Planned>>,
     /// The speed its run plays at.
     speed: Option<Speed>,
+    /// The run it is for: with no `speed` yet, one it was set to live counts.
+    run: Option<RunId>,
     /// Gliding: its rate along the frames it plays, and the fades its stream then makes.
     line: Option<Arc<RateLine>>,
     fades: Option<Fades>,
@@ -811,6 +818,7 @@ impl VoiceRec {
             own: self.source.clone().or_else(|| self.ahead()),
             kept: self.planned.clone().filter(|_| self.keeps_plan),
             speed: self.speed,
+            run: Some(self.run),
             line: self.line.clone(),
             fades: self.fades.as_deref().copied(),
             outlet: self.outlet,
@@ -1040,6 +1048,7 @@ impl Voices {
                     )
                 })
                 .count()
+            + self.recs.values().filter(|r| r.again.is_some()).count()
             + self.primes.len()
     }
 
@@ -1112,6 +1121,7 @@ mod chains;
 mod end_time;
 mod events;
 mod hush;
+mod live_rate;
 mod priming;
 mod queries;
 mod rate;
@@ -1391,6 +1401,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         levelled: 0,
         file: None,
         shown: 0,
+        again: None,
         moved: false,
         replaces: None,
         retired: false,

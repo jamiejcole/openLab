@@ -1463,3 +1463,33 @@ fn an_audition_and_its_preview_follow_an_edit_of_the_rate() {
         assert!(!heard(&s, [0, 1]), "in the house");
     }
 }
+
+/// A live rate reaches a cue that auditions as it does one in the show, playing and in its pre-wait.
+#[test]
+fn a_live_rate_reaches_an_audition() {
+    let path = wav(&ramp(20 * RATE as usize));
+    let mut waits = audio(2, &path, 1);
+    waits.pre_wait = 0.5;
+    let mut s = rig(vec![audio(1, &path, 0), waits]);
+    let live = |s: &mut OfflineShow, n: u128| {
+        let address = format!("/cue/{n}/rate/live");
+        crate::video_effects::remote(s.control_mut(), &address, &[2.0]);
+        let told = crate::video_effects::remote(s.control_mut(), &address, &[]);
+        assert_eq!(told, Some(json!(2.0)));
+    };
+    audition(&mut s, 1);
+    s.run(1_000);
+    let went = s.now() as usize;
+    audition(&mut s, 2);
+    s.run(1_000);
+    live(&mut s, 1);
+    live(&mut s, 2);
+    s.run(6_000);
+    let one = s.channel(2);
+    assert!((crate::playback_rate::speed_at(&one, one.len() - 100) - 2.0).abs() < 0.02);
+    let two = s.channel(3);
+    let at = first_nonzero(&two).unwrap();
+    assert!(at.abs_diff(went + 4_000) <= 2, "at {at}, asked at {went}");
+    crate::playback_rate::plays_at(&two, at + 40, two.len(), 80.0, 2.0);
+    assert!(!heard(&s, [0, 1]), "not in the house");
+}

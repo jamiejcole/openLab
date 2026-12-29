@@ -544,6 +544,9 @@ impl Voices {
                 } => Some(&p.stream.handle),
                 _ => None,
             })
+            .chain(
+                (self.recs.values()).filter_map(|r| Some(&r.again.as_ref()?.ready.stream.handle)),
+            )
             .chain(self.primes.values().map(|p| &p.ready.stream.handle))
     }
 }

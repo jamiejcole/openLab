@@ -961,6 +961,7 @@ impl CueField {
                 | Self::Levels
                 | Self::SliderLevel(_)
                 | Self::SliderLevels
+                | Self::Rate
                 | Self::Opacity
                 | Self::Translation
                 | Self::TranslationX
@@ -1580,6 +1581,7 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Live(CueField::Levels),
     Verb::Live(CueField::SliderLevel(None)),
     Verb::Live(CueField::SliderLevels),
+    Verb::Live(CueField::Rate),
     Verb::Live(CueField::Opacity),
     Verb::Live(CueField::Translation),
     Verb::Live(CueField::TranslationX),
@@ -3070,7 +3072,8 @@ fn live(show: &dyn OscShow, cue: CueId, field: CueField, args: &[OscType], out: 
     }
 }
 
-/// What a live write of `field` sets. Any finite number does: one past a limit goes to it.
+/// What a live write of `field` sets. Any finite number does: one past a limit goes to it. A rate is one of
+/// those a saved one may be written as.
 fn live_values(field: CueField, args: &[OscType]) -> Option<Vec<(LevelParam, f64)>> {
     let params = super::writes::live_params(field)?;
     if args.len() != params.len() {
@@ -3082,7 +3085,10 @@ fn live_values(field: CueField, args: &[OscType]) -> Option<Vec<(LevelParam, f64
         } else {
             None
         };
-        let value = silence.or_else(|| number_arg(arg).filter(|v| v.is_finite()))?;
+        let value = silence.or_else(|| match param {
+            LevelParam::Rate => rate_arg(arg),
+            _ => number_arg(arg),
+        })?;
         Some((param, value))
     };
     params.into_iter().zip(args).map(value).collect()

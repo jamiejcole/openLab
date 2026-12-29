@@ -65,7 +65,7 @@ impl Voices {
     /// move or a seek goes on in the file its voice plays, whatever the cue names now), else
     /// the cue's; planned from `reads.kept` if given (the plan that file has played with since the
     /// cue was relinked), else from the cue's trims and slices; at speed `reads.speed` if
-    /// given (the one its run started at), else the plan's.
+    /// given (the one its run started at), else the one its run was set to live, else the plan's.
     pub(super) fn prepare(
         &self,
         cue: CueId,
@@ -85,7 +85,8 @@ impl Voices {
             Some(p) => p.spec(),
             None => plan_spec(&c.kind).ok_or(PrepError::Failed)?,
         };
-        if let Some(speed) = reads.speed {
+        let live = || env.live_speed(cue, reads.run?);
+        if let Some(speed) = reads.speed.or_else(live) {
             spec.speed = speed;
         }
         let speed = spec.speed;

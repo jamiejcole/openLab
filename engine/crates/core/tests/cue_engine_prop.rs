@@ -5511,7 +5511,10 @@ fn auditions_beside_the_show(case: &Case) -> Check {
             }
             34 => Input::SetLive {
                 cue,
-                values: vec![(LevelParam::Master, -f64::from(s.b % 20))],
+                values: match s.a % 2 {
+                    0 => vec![(LevelParam::Master, -f64::from(s.b % 20))],
+                    _ => vec![(LevelParam::Rate, 0.5 + f64::from(s.b % 4))],
+                },
             },
             _ => Input::Start { cue },
         };

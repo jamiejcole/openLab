@@ -55,7 +55,7 @@ QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset
 - `broken.rs`: a Fade whose only ticked thing is its rate is not `NothingToFade` when its target is an Audio or a Video cue (one with no sound too: its picture has a rate) or missing.
 
 - **An edit of the cue's rate or pitch switch** (`follow_playback_edits`, with the level edits) sends the runs that play it, playing or paused, and its previews `Action::SetSpeed { at, rate, keep_pitch }` (`rate` `None`: only the pitch was switched).
-  - A rate edit takes the rate from a Fade as a level edit does (`complete_fades_now`, no stop of the target); a pitch switch leaves it. Loaded and pre-waiting cues have nothing to be sent: they start as the model is.
+  - A rate edit takes the rate from a Fade as a level edit does (`complete_fades_now`, no stop of the target); a pitch switch leaves it. Loaded and pre-waiting cues have nothing to be sent: they start as the model is, or at a live rate.
   - The binary moves the voice with `PlanEdited`; a preview's is answered too (`replace_preview`).
 
 ### Effects (AUD-16, VID-10)
@@ -116,10 +116,14 @@ An edit of an Audio cue's levels (master, output levels and mutes, crosspoints a
 - Not previewed: relative Fades, Fades of a group or a list, paths, a running Fade, a target that is not playing, switching the preview on, a new Fade cue. Work: one comparison per Fade cue, only on a model change with the preview on.
 
 ## Live values (`live_values.rs`, `Input::SetLive`)
-- A level or a picture value (opacity, position, scale; no turn) set for the run alone, as a remote rides a fader: no edit, the model keeps what it has. It is held as the live fade preview holds its values (`hold`, shared): a ramp of `EDIT_RAMP_SECONDS` kept in `Run::levels` with no owner, so a pause and a loop keep it, an edit of the same saved level takes it over and the run's end is its end.
+- A level, a rate or a picture value (opacity, position, scale; no turn) set for the run alone, as a remote rides a fader: no edit, the model keeps what it has. It is held as the live fade preview holds its values (`hold`, shared): a ramp of `EDIT_RAMP_SECONDS` kept in `Run::levels` with no owner, so a pause and a loop keep it, an edit of the same saved level takes it over and the run's end is its end.
 - **A Fade that moves the level ends at once**, as for an edit (`complete_fades_now`: its auto-follow fires, its other levels stay where they are, it does not stop its target). The preview does not do this. A paused Fade only loses the level.
 - **Before the voice starts** (loaded, or in the pre-wait) the values wait in the slot (`Aim::live`, `Run::waiting`) and the voice starts at them on its first sample, with 0 frames (`start_live`). Loaded again, to another time too, the cue keeps them. An edit of the saved level drops the one that waits (`follow_waiting_edits`, `keep_unedited`); narrowed workspace limits only hold it.
-- A cue at rest keeps nothing. A muted level, and one the cue has not, takes none. A level past the workspace limits goes to the limit, a picture value to the end of its range. No live rate: a loaded voice is planned at its cue's rate, and `SetSpeed` moves one that plays only `MOVE_LEAD` after its start, so a start would be heard at the saved rate first.
+- A cue at rest keeps nothing. A muted level, and one the cue has not, takes none. A level past the workspace limits goes to the limit, a picture value to the end of its range.
+- **A live rate** (`LevelParam::Rate`) goes out as an edit of the saved one does, `Action::SetSpeed` with no ramp, held to `MIN_PLAYBACK_RATE`..`MAX_PLAYBACK_RATE`; 0, a negative or no number sets nothing. An edit of the cue's pitch switch leaves it.
+  - A stream is made for one rate, so the binary asks `CueEngine::live_rate(cue, run)` for every voice and picture it makes for a run, and makes a loaded cue's again. `None` once a Fade moves the rate or has (`Level::cause`), and for a preview.
+  - Set in a pre-wait on a cue with no voice yet, it loads one (`load_ahead`: `LoadVoice`, or `LoadVoiceAt` after a seek), which a stop then unloads.
+  - `start_live` sends it after the `StartVoice` too, for a voice the binary could not make again in time.
 - An audition takes it as it takes a level edit (`split`): a cue that auditions gets it there, and in the show too if it plays there. A preview takes neither.
 - `CueEngine::live_values` tells what a cue has that is not the model's. One on its way over the edit ramp counts as there, so a step counted from it does not start midway; one a Fade moves, or moved until it was taken over, is told as heard.
 

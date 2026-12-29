@@ -356,7 +356,8 @@ fn edited_plan(o: &VoiceRec, env: &Env<'_>) -> Option<Planned> {
 }
 
 /// Whether `r` is loaded, not started, and its stream made at another speed than its cue now
-/// has (of the file its cue still names).
+/// has (of the file its cue still names). At a live rate it is made again beside the one it has
+/// ([`Voices::follow_live_rates`]).
 fn loaded_at_old_speed(r: &VoiceRec, env: &Env<'_>) -> bool {
     let Phase::Waiting {
         prepared: Some(p),
@@ -368,6 +369,7 @@ fn loaded_at_old_speed(r: &VoiceRec, env: &Env<'_>) -> bool {
     };
     let now = cue_of(env, r.cue).and_then(|c| plan_spec(&c.kind));
     r.speed.is_none()
+        && env.live_speed(r.cue, r.run).is_none()
         && now.is_some_and(|s| s.speed != p.speed)
         && cue_media(env, r.cue).as_deref() == r.media.as_deref()
 }
@@ -452,7 +454,7 @@ impl Voices {
     /// Prepares the stream of waiting record `id` again from its cue's plan now, in place of
     /// the one it has. One that cannot be made (the open-stream limit, nothing to play from its
     /// point) leaves the one it has: a cue is never broken by an edit it cannot follow.
-    fn prepare_again(&mut self, id: VoiceId, env: &mut Env<'_>) {
+    pub(super) fn prepare_again(&mut self, id: VoiceId, env: &mut Env<'_>) {
         let Some(r) = self.recs.get(&id) else {
             return;
         };
@@ -468,6 +470,7 @@ impl Voices {
         {
             *prepared = Some(made.ready);
             r.shown = made.shown;
+            r.again = None;
         }
     }
 

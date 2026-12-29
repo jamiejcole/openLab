@@ -223,12 +223,17 @@ impl Voices {
     ) {
         self.release(run);
         let id = env.ids.next(env.doc);
+        // At a live rate what stands by is not what it is to play, but a start that comes before
+        // that is ready can go on it.
+        let live = file.is_none() && env.live_speed(cue, run).is_some();
+        let prepared = live.then(|| self.take_prime(cue, offset, env)).flatten();
+        let ready = prepared.is_some();
         let rack = self.spares.remove(&cue);
         self.insert(
             id,
             VoiceRec {
                 phase: Phase::Waiting {
-                    prepared: None,
+                    prepared,
                     start: None,
                     paused: false,
                     queue: Vec::new(),
@@ -244,7 +249,7 @@ impl Voices {
         );
         self.rack_up(id, env);
         // A load at a point of the file (a seek) waits its turn in a burst (`advance_seek`).
-        if file.is_some() && !self.seek_gate_open(cue, env.now) {
+        if ready || file.is_some() && !self.seek_gate_open(cue, env.now) {
             return;
         }
         self.prepare_loaded(id, env, fx);
@@ -258,6 +263,7 @@ impl Voices {
         let (cue, run) = (r.cue, r.run);
         let from = r.plan_of();
         let reads = Reads {
+            run: Some(run),
             outlet: r.outlet,
             ..Reads::default()
         };
@@ -759,6 +765,7 @@ impl Voices {
         for id in waiting {
             self.advance_seek(id, env, fx);
         }
+        self.follow_live_rates(env);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -904,6 +911,18 @@ impl Voices {
         {
             *prepared = None;
             r.source = r.source.take().or(ahead);
+        }
+        if (self.recs.get(&id)).is_some_and(|r| {
+            matches!(
+                r.phase,
+                Phase::Waiting {
+                    start: Some(_),
+                    paused: false,
+                    ..
+                }
+            )
+        }) {
+            self.settle_live_rate(id, env);
         }
         let Some(r) = self.recs.get(&id) else { return };
         let (cue, run, offset) = (r.cue, r.run, r.offset);

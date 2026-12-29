@@ -13,7 +13,7 @@
 //! The sound is the clock: a voice the disk starved plays on late by what it missed, and its
 //! picture is moved back by as much, so the two stay together.
 
-use openlab_audio::{CommandKind, Fade, MediaInfo};
+use openlab_audio::{CommandKind, Fade, MediaInfo, Speed};
 use openlab_core::stage_link::FileId;
 use openlab_core::{Action, CueId, CueKind, CueState, Input, PatchId, RunId, SampleTime};
 
@@ -169,6 +169,17 @@ impl DocCx<'_> {
         took
     }
 
+    /// The speed the sound of run `run` of Video cue `cue`, about to start, starts at if the run
+    /// was set to a live rate. `None`: it was not, or has no sound ready.
+    pub(super) fn sound_start_speed(&mut self, cue: CueId, run: RunId) -> Option<Speed> {
+        self.doc.model.engine().live_rate(cue, run)?;
+        let mut speed = None;
+        self.on_sound(run, &mut Effects::default(), |voices, env, _| {
+            speed = voices.start_speed(run, env);
+        });
+        speed
+    }
+
     /// Whether the movie that run `run` of Video cue `cue` plays has sound: the one its picture
     /// was loaded from, whatever is in its place now.
     pub(super) fn run_has_sound(&self, cue: CueId, run: RunId) -> bool {
@@ -227,6 +238,7 @@ impl DocCx<'_> {
         let mut env = Env {
             doc: self.doc.id,
             ws: self.doc.model.ws(),
+            engine: self.doc.model.engine(),
             media: &self.doc.media,
             streamer: &mut self.eng.streamer,
             patches: &self.eng.patches,

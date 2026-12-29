@@ -51,6 +51,7 @@ impl DocCx<'_> {
         let mut env = Env {
             doc: self.doc.id,
             ws: self.doc.model.ws(),
+            engine: self.doc.model.engine(),
             media: &self.doc.media,
             streamer: &mut self.eng.streamer,
             patches: &self.eng.patches,

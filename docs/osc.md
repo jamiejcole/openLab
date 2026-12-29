@@ -490,6 +490,7 @@ nothing to undo, and it works in Show Mode. Setting needs the **Control** right 
 | `/cue/{number}/sliderLevel/{column}/live` | dB | the same, with the column in the address |
 | `/cue/{number}/levels/live` | read only | every level, in lists as `levels` gives them |
 | `/cue/{number}/sliderLevels/live` | read only | the main row as one list |
+| `/cue/{number}/rate/live` | number above 0 | the playback rate, of an Audio or Video cue; a Video cue's picture and sound stay together. Limits and errors as for `rate` |
 | `/cue/{number}/opacity/live` | 0 to 1 | of a Video or Text cue, as the rows after it |
 | `/cue/{number}/translation/live` | x and y, pixels | Reads `[x, y]` |
 | `/cue/{number}/translation/x/live` | pixels | x alone; y stays |
@@ -500,15 +501,20 @@ nothing to undo, and it works in Show Mode. Setting needs the **Control** right 
 | `/cue/{number}/{field}/+/live` | the step; Control | a [step](#steps) from what is heard or seen: `/cue/5/level/0/0/+/live 3`. Not of a pair. Likewise `/-/live` |
 | `/cue/{number}/{field}/+/{step}/live` | none; Control | the same, with the step in the address. Likewise `/-/{step}/live` |
 
-- **A cue that plays or is paused** follows at once, over a few milliseconds, and keeps the live value through pauses
+- **A cue that plays or is paused** follows at once, over a few milliseconds (a rate about a tenth of a second
+  later, with no jump in the file), and keeps the live value through pauses
   and loops until it ends or is stopped. Its next start is as saved.
-- **A cue that is loaded or in its pre-wait** starts at the live value.
+- **A cue that is loaded or in its pre-wait** starts at the live value. A rate is read ahead for it first: started before
+  that is done, it is on time at the rate it had, from the place in its file that it was loaded to, and goes over to the
+  live one as soon as it can.
+- **A live rate and the times**: what is left, the end and what follows the cue go by the live rate, as after an edit
+  of the saved one. Switching `preservePitch` leaves it.
 - **A cue at rest** keeps nothing: the message succeeds, and a read gives the saved value.
 - **A Fade cue that is moving the same value ends** there and then, without stopping its target. One that starts later
   moves on from the live value.
 - **An edit of the same value** in the app or by a remote takes over from the live one; an edit of another does not.
 - **A limit holds the value**, for a step too: past the workspace's volume limits a level stays at the limit, and an
-  opacity over 1 is 1. That differs from an edit by a step, which is refused there.
+  opacity over 1 is 1; a rate stays between 0.03 and 33. That differs from an edit by a step, which is refused there.
 - A muted output or crosspoint stays muted.
 - `/live` comes last: `/cue/5/level/0/0/live/+` is an `error`. Of these words `valuesForKeys` knows only
   `colorName/live`.
@@ -758,8 +764,8 @@ argument, or a name that is none of these, is an `error`.
 - `/version` is openLab's version. Cue `type` names other than Audio, Group and Cue List are
   openLab's.
 - **A level is moved alone**, whatever it is ganged with, and an output is named by its number, not its name.
-- [Live values](#live-values) are there for levels, opacity, translation and scale, not for `rate` or the other
-  words. A live value read from a cue at rest is the saved one; QLab 5 goes on giving the last live one.
+- [Live values](#live-values) are there for levels, rate, opacity, translation and scale, not for the other
+  words. QLab 5 takes any number as a live rate; here it has the limits of `rate`. A live value read from a cue at rest is the saved one; QLab 5 goes on giving the last live one.
 - A cue has no OSC trigger address of its own; start it by number or id.
 - `defaultName` knows no name for a cue that acts on another (a Fade, a Stop): the app names those after
   their target, in the computer's language.

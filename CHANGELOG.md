@@ -35,7 +35,7 @@ format may change between releases, and openLab is not yet meant for production 
 - An OSC remote can move a cue's number, time or level by a step from what it is now: `/cue/5/level/0/0/+/3`, or
   `/cue/5/preWait/- 0.5`; a list of choices goes round (`docs/osc.md`, Steps). A custom address called like one of these
   is removed as above.
-- An OSC remote can ride a cue's levels, opacity, translation and scale without editing the show: with `/live` last, as
+- An OSC remote can ride a cue's levels, playback rate, opacity, translation and scale without editing the show: with `/live` last, as
   in `/cue/5/level/0/0/live -12` or `/cue/5/level/0/0/+/live 3`, the cue that plays follows at once, nothing is saved
   or undone, and its next start is as saved. It needs only the Control right and works in Show Mode; a read gives what
   is heard or seen (`docs/osc.md`, Live values). A custom address called like one of these is removed as above.

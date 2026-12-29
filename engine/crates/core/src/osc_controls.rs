@@ -114,7 +114,7 @@ pub const OSC_DICTIONARY_DEEP_CUE_WORDS: &[&str] = &[
 
 /// The words after `/cue/{number}/` of what has a value of the moment, which `/live` last reads and sets, but
 /// for the [`OSC_DICTIONARY_DEEP_CUE_WORDS`].
-pub const OSC_DICTIONARY_LIVE_CUE_WORDS: &[&str] = &["levels", "sliderLevels", "opacity"];
+pub const OSC_DICTIONARY_LIVE_CUE_WORDS: &[&str] = &["levels", "sliderLevels", "rate", "opacity"];
 
 /// The words after `/cue/{number}/` that are a switch, which `/toggle` after them flips.
 pub const OSC_DICTIONARY_SWITCHES: &[&str] = &[
@@ -477,6 +477,7 @@ mod tests {
                 "/cue_id/x/opacity/+/0.1/live",
                 OscAddressProblem::Dictionary,
             ),
+            ("/cue/1/rate/-/live", OscAddressProblem::Dictionary),
             ("/workspace/x/go", OscAddressProblem::Dictionary),
         ] {
             assert_eq!(osc_address_problem(bad), Some(problem), "{bad:?}");

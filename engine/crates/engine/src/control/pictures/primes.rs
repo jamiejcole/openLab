@@ -360,7 +360,7 @@ impl DocCx<'_> {
         (near.iter().copied())
             .filter(|cue| !self.has_picture(*cue) && !held(*cue))
             .find_map(|cue| {
-                let (load, Plays { file, .. }) = self.picture_load(cue, 0).ok()?;
+                let (load, Plays { file, .. }) = self.picture_load(cue, None, 0).ok()?;
                 let barred = prime_key(&load)
                     .is_some_and(|key| self.eng.pictures.primes.unprimed.contains(&key));
                 let opens = !barred && self.may_open(&load, file.as_ref()).is_ok();
@@ -394,7 +394,7 @@ impl DocCx<'_> {
             if busy {
                 continue;
             }
-            let Ok((load, Plays { file, .. })) = self.picture_load(cue, 0) else {
+            let Ok((load, Plays { file, .. })) = self.picture_load(cue, None, 0) else {
                 continue;
             };
             let refused = prime_key(&load).is_some_and(|key| {
