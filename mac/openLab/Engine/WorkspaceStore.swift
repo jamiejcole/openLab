@@ -1452,7 +1452,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var goMoved = false
         for change in changes {
             switch change {
-            case .cueState(let cue, let state, let reason, let rings):
+            case .cueState(let cue, let state, let reason, let rings, _):
                 cueStates[cue] = CueRunState(state: state, reason: reason)
                 cues.insert(cue)
                 if rings == true {

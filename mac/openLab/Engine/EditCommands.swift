@@ -55,6 +55,8 @@ enum CueProperty: Hashable, Sendable {
     /// Group cues only: core's `GroupMode` (`type`: timeline, start_first_and_enter,
     /// start_first_and_go_to_next, playlist, start_random; `loop`/`shuffle` for a playlist only).
     case groupMode(type: String, loop: Bool, shuffle: Bool)
+    /// Group cues only, whatever their mode: how a playlist blends its children.
+    case crossfade(PlaylistCrossfade)
     /// Wait and Fade cues only: the action's length in seconds (0 to 24 h), without resending the
     /// whole kind.
     case duration(Double)
@@ -109,9 +111,68 @@ enum CueProperty: Hashable, Sendable {
                 mode["shuffle"] = .bool(shuffle)
             }
             return p("group_mode", .object(mode))
+        case .crossfade(let v): return p("crossfade", v.json)
         case .duration(let v): return p("duration", .double(v))
         case .loadToTime(let v): return p("load_to_time", .double(v))
         }
+    }
+}
+
+/// Core's `PlaylistCrossfade`, stored beside a group's mode (a group without the key has the default).
+struct PlaylistCrossfade: Hashable, Sendable, Codable {
+    struct Point: Hashable, Sendable, Codable {
+        var t: Double
+        var v: Double
+    }
+
+    /// Core's `CurveShape`.
+    struct Shape: Hashable, Sendable, Codable {
+        var type = "s_curve"
+        var parameter = 1.0
+        var points: [Point] = []
+    }
+
+    /// One side: its curve, and where in the crossfade's time it begins and ends (parts of it).
+    struct Side: Hashable, Sendable, Codable {
+        var shape = Shape()
+        var start = 0.0
+        var end = 1.0
+    }
+
+    var on = false
+    var duration = 3.0
+    var fadeOut = Side()
+    var fadeIn = Side()
+
+    enum CodingKeys: String, CodingKey {
+        case on, duration
+        case fadeOut = "fade_out"
+        case fadeIn = "fade_in"
+    }
+}
+
+extension PlaylistCrossfade {
+    /// A group's `crossfade` key as the engine sends it, whole; absent: the default.
+    init(json: JSONValue?) {
+        let decoded = json.flatMap { value in
+            (try? JSONEncoder().encode(value)).flatMap { try? JSONDecoder().decode(Self.self, from: $0) }
+        }
+        self = decoded ?? Self()
+    }
+
+    var json: JSONValue {
+        func side(_ s: Side) -> JSONValue {
+            .object([
+                "shape": .object([
+                    "type": .string(s.shape.type), "parameter": .double(s.shape.parameter),
+                    "points": .array(s.shape.points.map { .object(["t": .double($0.t), "v": .double($0.v)]) }),
+                ]),
+                "start": .double(s.start), "end": .double(s.end),
+            ])
+        }
+        return .object([
+            "on": .bool(on), "duration": .double(duration), "fade_out": side(fadeOut), "fade_in": side(fadeIn),
+        ])
     }
 }
 

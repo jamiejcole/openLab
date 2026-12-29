@@ -94,7 +94,8 @@ enum WireBrokenReason: String, Hashable, Sendable, Codable, CaseIterable {
 
 enum RuntimeChange: Sendable, Decodable {
     /// `tailing`: the cue's effects still sound after it ended, whatever its state is now (absent: false).
-    case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool)
+    /// `crossfade`: `out` while the cue falls in its playlist's crossfade (absent: nil).
+    case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool, crossfade: String? = nil)
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
@@ -126,7 +127,8 @@ enum RuntimeChange: Sendable, Decodable {
             self = .cueState(
                 cue: try c.decode(ModelID.self, forKey: "cue"), state: try c.decode(WireCueState.self, forKey: "state"),
                 reason: reason.flatMap(WireBrokenReason.init(rawValue:)),
-                tailing: try c.decodeIfPresent(Bool.self, forKey: "tailing") ?? false)
+                tailing: try c.decodeIfPresent(Bool.self, forKey: "tailing") ?? false,
+                crossfade: try c.decodeIfPresent(String.self, forKey: "crossfade"))
         case "problems":
             self = .problems(
                 cue: try c.decode(ModelID.self, forKey: "cue"),
@@ -213,10 +215,11 @@ struct CueStateEntry: Sendable, Decodable {
     let reason: WireBrokenReason?
     /// As in the `cue_state` runtime change (absent: nil, false).
     let tailing: Bool?
+    let crossfade: String?
 }
 
 extension CueStateEntry {
-    private enum CodingKeys: String, CodingKey { case cue, state, reason, tailing }
+    private enum CodingKeys: String, CodingKey { case cue, state, reason, tailing, crossfade }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -224,6 +227,7 @@ extension CueStateEntry {
         state = try c.decode(WireCueState.self, forKey: .state)
         reason = (try c.decodeIfPresent(String.self, forKey: .reason)).flatMap(WireBrokenReason.init(rawValue:))
         tailing = try c.decodeIfPresent(Bool.self, forKey: .tailing)
+        crossfade = try c.decodeIfPresent(String.self, forKey: .crossfade)
     }
 }
 
