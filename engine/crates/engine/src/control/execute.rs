@@ -349,6 +349,9 @@ impl DocCx<'_> {
                 if matches!(action, Action::PlayheadChanged { .. }) {
                     self.doc.primes_dirty = true;
                 }
+                if !*picture {
+                    self.doc.voices.follow_cross(action, now, floor);
+                }
                 match (picture, group) {
                     (false, Some(group)) if *held => {
                         self.doc
@@ -380,6 +383,7 @@ impl DocCx<'_> {
         self.end_pictures(actions);
         self.end_sounds(actions, &mut fx);
         self.end_sequence(&mut fx);
+        self.doc.voices.end_crosses(self.doc.model.engine());
         for action in actions {
             match action {
                 Action::SetArmed { cue, armed: value } => {

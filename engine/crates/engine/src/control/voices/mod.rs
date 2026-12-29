@@ -930,6 +930,8 @@ pub struct Voices {
     starts_hushed: bool,
     /// See [`Voices::hush_starts_of`].
     starts_covered: VecDeque<(hush::Until, Arc<hush::Cover>)>,
+    /// What a playlist's crossfade does to its cues' runs, by run (`playlist.rs`).
+    crosses: HashMap<RunId, playlist::Cross>,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1122,6 +1124,7 @@ mod end_time;
 mod events;
 mod hush;
 mod live_rate;
+mod playlist;
 mod priming;
 mod queries;
 mod rate;
@@ -1636,6 +1639,14 @@ pub fn mixer_shape(s: &RampShape) -> Option<FadeShape> {
         side(&s.rising)?,
         side(&s.falling)?,
     ))
+}
+
+/// The curve and the shape a [`Queued::Ramp`] has for `curve`.
+fn on_curve(curve: &RampCurve) -> (Curve, Option<Arc<RampShape>>) {
+    match curve {
+        RampCurve::Standard(c) => (to_curve(*c), None),
+        RampCurve::Shaped(s) => (Curve::Linear, Some(s.clone())),
+    }
 }
 
 pub fn to_curve(c: FadeCurve) -> Curve {

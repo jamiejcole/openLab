@@ -1899,6 +1899,7 @@ impl DocCx<'_> {
             | Action::SetEffects { cue, .. }
             | Action::SwitchEffect { cue, .. }
             | Action::DuckVoice { cue, .. }
+            | Action::CrossVoice { cue, .. }
             | Action::DevampVoice { cue, .. } => *cue,
             _ => return false,
         };
@@ -2041,6 +2042,9 @@ impl DocCx<'_> {
     pub(super) fn picture_action(&mut self, action: &Action, fx: &mut Effects) {
         let rate = self.eng.rate.get();
         let doc = self.doc.id;
+        // Kept for its sound though that has no voice yet.
+        let (now, floor) = (self.now(), self.stop_floor());
+        self.doc.voices.follow_cross(action, now, floor);
         match *action {
             // A Video cue's preview plays through the stage as its run does, from its start;
             // its run id is the preview's own, so it is no show run and ends on its own length

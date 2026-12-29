@@ -45,6 +45,7 @@ fn sound_run(action: &Action) -> Option<(CueId, RunId)> {
         | Action::SetEffects { cue, run, .. }
         | Action::SwitchEffect { cue, run, .. }
         | Action::DuckVoice { cue, run, .. }
+        | Action::CrossVoice { cue, run, .. }
         | Action::DevampVoice { cue, run, .. } => Some((*cue, *run)),
         _ => None,
     }

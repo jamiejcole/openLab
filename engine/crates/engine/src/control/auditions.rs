@@ -179,6 +179,7 @@ impl DocCx<'_> {
         for place in Place::AUDITIONS {
             self.turned(place).end_sequence(&mut fx);
         }
+        self.doc.auditions.end_crosses(self.doc.model.engine());
         self.eng.auditions.insert(doc, self.audition_count());
         let mut feedback = self.after_auditions(fx, now);
         feedback.append(&mut refused);
@@ -578,6 +579,7 @@ fn voice_run(action: &Action) -> Option<(CueId, RunId)> {
         | Action::Ramp { cue, run, .. }
         | Action::Picture { cue, run, .. }
         | Action::DuckVoice { cue, run, .. }
+        | Action::CrossVoice { cue, run, .. }
         | Action::SetEffects { cue, run, .. }
         | Action::SwitchEffect { cue, run, .. }
         | Action::DevampVoice { cue, run, .. }

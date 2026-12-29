@@ -15,7 +15,9 @@ impl Voices {
         {
             return self.stop(run, (at, None, false), env.floor, fx);
         }
-        if let Action::Ramp { cue, .. } | Action::DuckVoice { cue, .. } = *action
+        if let Action::Ramp { cue, .. }
+        | Action::DuckVoice { cue, .. }
+        | Action::CrossVoice { cue, .. } = *action
             && is_timecode(env, cue)
         {
             return;
@@ -112,10 +114,7 @@ impl Voices {
                 let Some(target) = target(param) else {
                     return;
                 };
-                let (curve, shape) = match curve {
-                    RampCurve::Standard(c) => (to_curve(*c), None),
-                    RampCurve::Shaped(s) => (Curve::Linear, Some(s.clone())),
-                };
+                let (curve, shape) = on_curve(curve);
                 let cmd = Queued::Ramp {
                     target,
                     gain,
@@ -157,6 +156,7 @@ impl Voices {
                 };
                 self.command(run, at, cmd, fx);
             }
+            Action::CrossVoice { run, at, side, .. } => self.cross(run, side, at, env, fx),
             Action::DevampVoice { run, at, stop, .. } => {
                 if self.devamp_gliding(run, at, stop, env, fx) {
                     return;
@@ -184,6 +184,7 @@ impl Voices {
         } else {
             outputs.audio
         };
+        self.follow_cross(action, env.now, env.floor);
         self.going_to(outlet, |voices| voices.apply(action, env, fx));
     }
 
@@ -1227,6 +1228,13 @@ impl Voices {
                 for (t, q) in queue {
                     fx.commands.push((t, queued(id, q)));
                 }
+                // What its run's playlist does to it, where the clock is: a start that was late does not
+                // begin its rise late, and a voice that takes over goes on with it.
+                if let Some(cross) = self.crosses.get_mut(&run) {
+                    let given = cross.given_at_start(at);
+                    let given = given.into_iter().map(|(t, q)| (t, queued(id, q)));
+                    fx.commands.extend(given);
+                }
                 // The engine owns the end of a finite action (`ActionLength`): it is the
                 // action's length counted from the start the engine dated, so a start held up
                 // by its probe counts the delay in.
@@ -1700,6 +1708,9 @@ impl Voices {
         // A seek still waiting: the voice it was to replace fades out (as a pause declicks);
         // the moved voice waits for the resume.
         self.fade_replaced(id, date, true, floor, fx);
+        if let Some(cross) = self.crosses.get_mut(&run) {
+            cross.pause(date);
+        }
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
@@ -1763,6 +1774,9 @@ impl Voices {
             Phase::Playing => at.max(r.began()),
             _ => at,
         };
+        if let Some(cross) = self.crosses.get_mut(&run) {
+            cross.later(at.saturating_sub(env.soonest(asked)));
+        }
         r.resumed_at = Some(at);
         r.frozen = None;
         // A move to another device resumed takes no answer of its old voice from now on: the
