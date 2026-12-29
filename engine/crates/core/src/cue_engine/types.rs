@@ -887,6 +887,25 @@ pub struct StopFade {
     pub curve: FadeCurve,
 }
 
+/// Which of the two gains of a playlist's crossfade an [`Action::CrossVoice`] moves. They multiply:
+/// a cue can rise and fall at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CrossSide {
+    /// Up over the crossfade from the cue's start.
+    Rise,
+    /// Down over the crossfade before the cue's end, or as it is left for another.
+    Fall,
+}
+
+/// Where an [`Action::CrossVoice`] takes its gain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CrossTo {
+    Silence,
+    Full,
+    /// Where it is on the action's sample, held there: a rise cut short.
+    Here,
+}
+
 /// What the engine binary must do. Voice actions concern audio cues only; `offset` is in
 /// device samples from the start of the cue's action (the trim in point is the binary's job).
 #[derive(Clone, Debug, PartialEq)]
@@ -1098,6 +1117,24 @@ pub enum Action {
         gain: f32,
         frames: SampleTime,
         cap: f32,
+    },
+    /// Move one of the two gains a playlist's crossfade has on the run's voice or picture (`side`,
+    /// both full until the first of these) to `to`, from where it is on sample `at`, over `frames`
+    /// along `curve`, even in amplitude; `frames` 0 is the de-zipper, or at once on the voice's
+    /// start sample. They multiply all else there is: no level, fade, duck or stop is touched.
+    ///
+    /// For a run that has started, or on its start sample after its `StartVoice`. From then on the
+    /// binary keeps both gains with the run: they stand still in a pause and go on with every
+    /// voice that takes the run over, so nothing is sent again for a resume, a seek, a move or a
+    /// change of rate or slices. A voice that starts late joins them where the clock is.
+    CrossVoice {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        side: CrossSide,
+        to: CrossTo,
+        frames: SampleTime,
+        curve: RampCurve,
     },
     /// The effects of the run's cue were edited while it plays: one was added, removed or moved.
     /// Its sound or its picture (`list`) goes through `effects` in that order from sample `at`

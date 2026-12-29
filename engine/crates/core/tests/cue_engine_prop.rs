@@ -2110,6 +2110,7 @@ impl Run {
                 | Action::PauseVoice { run, at, .. }
                 | Action::Ramp { run, at, .. }
                 | Action::DuckVoice { run, at, .. }
+                | Action::CrossVoice { run, at, .. }
                 | Action::DevampVoice { run, at, .. }
                 | Action::PreviewStart { run, at, .. }
                 | Action::PreviewStop { run, at, .. } => Some((*run, *run, *at)),

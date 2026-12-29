@@ -1057,6 +1057,7 @@ impl RuntimeChange {
             | Action::SwitchEffect { .. }
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
+            | Action::CrossVoice { .. }
             | Action::SetArmed { .. }
             | Action::SetListArmed { .. }
             | Action::PreviewStart { .. }

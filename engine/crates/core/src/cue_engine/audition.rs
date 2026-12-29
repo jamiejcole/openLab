@@ -901,6 +901,7 @@ impl CueEngine {
                 | Action::Ramp { cue, run, .. }
                 | Action::Picture { cue, run, .. }
                 | Action::DuckVoice { cue, run, .. }
+                | Action::CrossVoice { cue, run, .. }
                 | Action::SetEffects { cue, run, .. }
                 | Action::SwitchEffect { cue, run, .. }
                 | Action::DevampVoice { cue, run, .. }
