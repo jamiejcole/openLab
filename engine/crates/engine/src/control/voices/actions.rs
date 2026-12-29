@@ -1230,7 +1230,8 @@ impl Voices {
                 }
                 // What its run's playlist does to it, where the clock is: a start that was late does not
                 // begin its rise late, and a voice that takes over goes on with it.
-                if let Some(cross) = self.crosses.get_mut(&run) {
+                let cross = self.crosses.get_mut(&run);
+                if let Some(cross) = cross.filter(|_| !is_timecode(env, cue)) {
                     let given = cross.given_at_start(at);
                     let given = given.into_iter().map(|(t, q)| (t, queued(id, q)));
                     fx.commands.extend(given);

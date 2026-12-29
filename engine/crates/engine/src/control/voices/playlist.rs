@@ -662,6 +662,38 @@ mod tests {
         rig.hears(at, fall + X - 64, |t| up(at)(t) * down(t));
     }
 
+    /// A Timecode cue's signal is never turned down, not by its playlist either: damaged timecode.
+    #[test]
+    fn a_timecode_cue_neither_rises_nor_falls() {
+        let mut rig = Rig::new(|_| ());
+        let patch = rig.s.control().workspace().patches[0].id;
+        let mut cx = rig.s.control_mut().cx_of(DocId(0)).unwrap();
+        let mut edit = cx.doc.model.edit();
+        edit.cue_lists[0].cues[0].kind = CueKind::Timecode {
+            patch,
+            channel: 1,
+            rate: openlab_core::TimecodeRate::Fps25,
+            start_frame: 0,
+            end_frame: None,
+        };
+        drop(edit);
+        rig.s.run(640);
+        let at = rig.start();
+        let (cue, run, offset) = (cue(), rig.run_now(), 0);
+        rig.execute(&[Action::UnloadVoice { cue, run }]);
+        rig.rise(at, FadeCurve::Linear);
+        rig.execute(&[Action::StartVoice {
+            cue,
+            run,
+            at,
+            offset,
+        }]);
+        rig.s.run(1280);
+        let heard = rig.s.channel(0)[at as usize + 64..at as usize + 640].to_vec();
+        let peak = heard.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.05, "{peak}");
+    }
+
     /// An auditioned run has the gains it is told of, on its own voice.
     #[test]
     fn an_audition_has_its_own_rise() {
