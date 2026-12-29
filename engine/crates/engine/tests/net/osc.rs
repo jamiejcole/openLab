@@ -8186,6 +8186,57 @@ async fn a_flood_of_osc_edits_leaves_time_for_a_go() {
     real.stop();
 }
 
+/// A fader's flood of live values keeps neither a GO nor a stop waiting for long, edits nothing and lists
+/// nothing; reads of them past a share of the show's time are refused.
+#[tokio::test]
+async fn a_flood_of_live_values_leaves_time_for_a_go() {
+    let mut ws = test_workspace();
+    let sound = show::audio(1, &show::wav(&show::dc(480_000, 0.5)), 0);
+    ws.cue_lists[0].cues = vec![sound, cue(9, CueKind::Wait { duration: 600.0 })];
+    for (cue, number) in ws.cue_lists[0].cues.iter_mut().zip(["1", "9"]) {
+        cue.number = Some(number.into());
+    }
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/version", vec![])).await;
+    real.recv_at("/reply/version").await;
+    real.send(msg("/cue/1/start", vec![])).await;
+    assert_eq!(runs(&real).await.0, [id(1)]);
+    let before = real.snapshot().await;
+    let held = real.hold().await;
+    for n in 0..500 {
+        let to = vec![OscType::Float(-(n % 40) as f32)];
+        real.send(msg("/cue/1/level/0/0/live", to)).await;
+        real.send(msg("/cue/1/level/0/0/-/0.5/live", vec![])).await;
+    }
+    real.send(msg("/cue/9/start", vec![])).await;
+    real.send(msg("/cue/1/stop", vec![])).await;
+    real.all_sent_on().await;
+    drop(held);
+    assert_eq!(runs(&real).await.0, [id(9)]);
+    let after = real.snapshot().await;
+    assert_eq!(after.revision, before.revision);
+    assert!(!after.document.dirty && !after.document.can_undo);
+
+    // Each takes 60 ms.
+    real.stall.step_ms.store(60, SeqCst);
+    let held = real.hold().await;
+    for _ in 0..20 {
+        real.send(msg("/cue/1/levels/live", vec![])).await;
+    }
+    real.all_sent_on().await;
+    drop(held);
+    let mut refused = 0;
+    for _ in 0..20 {
+        let told = body(&real.recv_at("/reply/cue/1/levels/live").await);
+        refused += usize::from(told["status"] == json!("error"));
+    }
+    assert!((5..20).contains(&refused), "{refused} of 20 were refused");
+    // They take nothing from the edits' share.
+    let made = answer(&real, "/new", vec![string("memo")]).await;
+    assert_eq!(made["status"], json!("ok"));
+    real.stop();
+}
+
 /// A delete takes no cue from the GO before it, and one of a stopped cue comes after its stop.
 #[tokio::test]
 async fn osc_edits_keep_their_place_in_the_line() {

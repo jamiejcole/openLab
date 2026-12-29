@@ -112,6 +112,10 @@ pub const OSC_DICTIONARY_DEEP_CUE_WORDS: &[&str] = &[
     "playbackPositionID",
 ];
 
+/// The words after `/cue/{number}/` of what has a value of the moment, which `/live` last reads and sets, but
+/// for the [`OSC_DICTIONARY_DEEP_CUE_WORDS`].
+pub const OSC_DICTIONARY_LIVE_CUE_WORDS: &[&str] = &["levels", "sliderLevels"];
+
 /// The words after `/cue/{number}/` that are a switch, which `/toggle` after them flips.
 pub const OSC_DICTIONARY_SWITCHES: &[&str] = &[
     "armed",
@@ -386,6 +390,11 @@ pub fn osc_address_problem(address: &str) -> Option<OscAddressProblem> {
         ["cue" | "cue_id", _, word, "toggle"] if OSC_DICTIONARY_SWITCHES.contains(word) => true,
         // A step up or down, with how far as the last part or not.
         ["cue" | "cue_id", _, _, "+" | "-"] | ["cue" | "cue_id", _, _, "+" | "-", _] => true,
+        ["cue" | "cue_id", _, word, "live"] | ["cue" | "cue_id", _, word, "+" | "-", _, "live"]
+            if OSC_DICTIONARY_LIVE_CUE_WORDS.contains(word) =>
+        {
+            true
+        }
         ["cue" | "cue_id", _, word, _, ..] => OSC_DICTIONARY_DEEP_CUE_WORDS.contains(word),
         [head, ..] => OSC_DICTIONARY_SHAPES.contains(&(*head, parts.len())),
         [] => false,
@@ -425,6 +434,7 @@ mod tests {
             "/cue/1/flagged/on",
             "/cue/1/name/toggle",
             "/btn/+",
+            "/cue/1/name/live",
         ] {
             assert_eq!(osc_address_problem(good), None, "{good}");
         }
@@ -461,6 +471,8 @@ mod tests {
             ("/cue/1/preWait/+", OscAddressProblem::Dictionary),
             ("/cue_id/x/rate/-/0.5", OscAddressProblem::Dictionary),
             ("/cue/1/level/0/1/+/2", OscAddressProblem::Dictionary),
+            ("/cue/1/level/0/1/live", OscAddressProblem::Dictionary),
+            ("/cue/1/levels/live", OscAddressProblem::Dictionary),
             ("/workspace/x/go", OscAddressProblem::Dictionary),
         ] {
             assert_eq!(osc_address_problem(bad), Some(problem), "{bad:?}");

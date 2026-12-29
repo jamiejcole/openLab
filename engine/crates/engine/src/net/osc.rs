@@ -1419,7 +1419,7 @@ fn has_room_kept(input: &OscInput) -> bool {
 /// them waits for each. As many as queries may wait.
 const MAX_WORDS_WAITING: usize = crate::osc::MAX_QUERIES_WAITING;
 /// What the sender of one more is told.
-const TOO_MANY_WORDS: &str = "too many edits and saves are waiting: send it again";
+const TOO_MANY_WORDS: &str = "too many edits, saves and reads are waiting: send it again";
 
 /// Most inputs waiting here whose stops of cues are heard already: the control loop looks each cue up.
 const MAX_HUSHED_HERE: usize = 64;
@@ -1583,7 +1583,7 @@ struct Actor {
     hushed_here: Arc<AtomicUsize>,
     /// Who waits for the answer, for what may be called off: to be told if it was.
     inflight: HashMap<RequestId, Option<Asker>>,
-    /// Those of them that are edits and saves ([`crate::osc::ShowWord`]).
+    /// Those of them that are edits and saves ([`crate::osc::ShowWord`]), or read a live value.
     words: HashSet<RequestId>,
     /// Those done and not answered yet, in order.
     done: VecDeque<Done>,
@@ -1604,7 +1604,8 @@ struct Asker {
     peer: Peer,
     doc: DocId,
     asked: Asking,
-    /// For an edit, a save or a switch of the show: it is told why one was refused too.
+    /// For an edit, a save or a switch of the show, and a read of a live value: it is told why one was
+    /// refused too.
     word: Option<OscAnswer>,
 }
 
@@ -3059,13 +3060,13 @@ impl Actor {
             self.listener.inputs_dropped += 1;
             return;
         }
-        let word = match &input {
-            OscInput::Here(here) => here.word(),
-            _ => None,
+        let (word, asks) = match &input {
+            OscInput::Here(here) => (here.word(), here.asks_live()),
+            _ => (None, false),
         };
         // A switch to Show Mode is not what a flood of edits may keep out.
-        let counted = word.is_some_and(|word| !word.switches_mode());
-        let answer = word.map(|_| OscAnswer::default());
+        let counted = asks || word.is_some_and(|word| !word.switches_mode());
+        let answer = (asks || word.is_some()).then(OscAnswer::default);
         if counted && self.words.len() + self.done.len() >= MAX_WORDS_WAITING {
             self.listener.inputs_dropped += 1;
             if self.answered {

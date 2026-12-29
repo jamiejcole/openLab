@@ -2448,17 +2448,8 @@ async fn osc_relative_writes_count_from_now() {
     }
     joins(&mut remote, "4444").await;
 
-    let sounds = |show: &Show, db: f64| {
-        show.advance(4_800);
-        let peak = f64::from(show.advance(1_000).peak);
-        let want = 0.25 * 10f64.powf(db / 20.0);
-        assert!(
-            (peak - want).abs() < want * 0.02,
-            "{db} dB: {peak}, not {want}"
-        );
-    };
     app.transport(go()).await;
-    sounds(&show, -10.0);
+    sounds_at(&show, -10.0);
     let from = app.changed.len();
     let both = [
         ("/cue/1/level/0/0/+", step),
@@ -2467,10 +2458,10 @@ async fn osc_relative_writes_count_from_now() {
     bundle(&mut remote, &both).await;
     edits(&mut app, from + 2).await;
     assert_eq!(main_level(&app, 1), -13.0);
-    sounds(&show, -13.0);
+    sounds_at(&show, -13.0);
     let past = remote.ask("/cue/1/level/0/0/+/25.5", vec![]).await;
     assert_eq!(past["status"], "error", "{past}");
-    sounds(&show, -13.0);
+    sounds_at(&show, -13.0);
     let same = remote.ask("/cue/1/level/0/0", vec![]).await;
     assert_eq!(same["data"], -13.0);
     edits(&mut app, from + 2).await;
@@ -2504,6 +2495,290 @@ async fn osc_relative_writes_count_from_now() {
     remote.command("/undo", vec![]).await;
     edits(&mut app, from + 12).await;
     assert_eq!(inspected(&app, 2).pre_wait, 1.5);
+    show.finish();
+}
+
+/// The sound now, once the edit ramp is over, is of a cue at `db`.
+fn sounds_at(show: &Show, db: f64) {
+    show.advance(4_800);
+    let peak = f64::from(show.advance(1_000).peak);
+    let want = 0.25 * 10f64.powf(db / 20.0);
+    assert!(
+        (peak - want).abs() < want * 0.02 + 1e-6,
+        "{db} dB: {peak}, not {want}"
+    );
+}
+
+/// The inspector's edit of the main level of cue `n`.
+async fn edit_main_level(app: &mut Ws, show: &Show, n: u128, db: f64) {
+    let ws = show.engine_snapshot().await.workspace;
+    let mut levels = ws.find_cue(id(n)).unwrap().kind.levels().unwrap().clone();
+    levels.master_db = db;
+    let mut value = serde_json::Map::new();
+    value.insert("levels".into(), serde_json::to_value(levels).unwrap());
+    let property = openlab_core::CueProperty::KindFields { value };
+    let edited = app
+        .command(Command::SetCueProperty {
+            id: id(n),
+            property,
+        })
+        .await;
+    assert!(matches!(edited, Outcome::Ok(_)), "{edited:?}");
+}
+
+fn plays(show: &Snapshot, n: u128) -> bool {
+    let state = show.cue_states.iter().find(|s| s.cue == id(n));
+    state.is_some_and(|s| s.state != openlab_core::protocol::WireCueState::Idle)
+}
+
+fn db(value: f32) -> Vec<OscType> {
+    vec![OscType::Float(value)]
+}
+
+/// The show as the engine has it: nothing to save, nothing to undo, `revision` the last edit.
+async fn is_unedited(app: &Ws, show: &Show, before: &Snapshot, from: usize) {
+    let now = show.engine_snapshot().await;
+    assert_eq!(now.revision, before.revision);
+    assert_eq!(now.workspace, before.workspace);
+    assert!(!now.document.dirty && !now.document.can_undo);
+    assert_eq!(app.changed.len(), from);
+}
+
+#[tokio::test]
+async fn osc_live_level_leaves_the_show_alone() {
+    let (show, mut app, mut remote) = with_a_remote(with_passcodes(lasting_workspace())).await;
+    let saved = show.engine_snapshot().await;
+    assert!(!saved.document.dirty && saved.document.show_mode);
+    let from = app.changed.len();
+    app.transport(go()).await;
+    sounds_at(&show, 0.0);
+
+    let live = "/cue/1/level/0/0/live";
+    let refused = remote.ask(live, db(-12.0)).await;
+    assert_eq!(refused["status"], "denied", "View alone: {refused}");
+    assert_eq!(remote.ask(live, vec![]).await["data"], 0.0);
+    sounds_at(&show, 0.0);
+
+    joins(&mut remote, "3333").await;
+    remote.send(live, db(-12.0)).await;
+    let now = remote.ask(live, vec![]).await;
+    assert_eq!(now["data"], -12.0, "{now}");
+    assert_eq!(remote.ask("/cue/1/level/0/0", vec![]).await["data"], 0.0);
+    let edit = remote.ask("/cue/1/level/0/0", db(-12.0)).await;
+    assert_eq!(edit["status"], "denied", "{edit}");
+    sounds_at(&show, -12.0);
+    is_unedited(&app, &show, &saved, from).await;
+
+    // Round its loop of two seconds, and through a pause, in which another is set.
+    show.advance(20_000);
+    sounds_at(&show, -12.0);
+    app.transport(TransportAction::Pause { cue: id(1) }).await;
+    show.advance(4_800);
+    assert_eq!(show.advance(4_800).peak, 0.0);
+    remote
+        .send(
+            "/cue/1/sliderLevel/live",
+            vec![OscType::Int(0), OscType::Int(-20)],
+        )
+        .await;
+    let row = remote.ask("/cue/1/sliderLevels/live", vec![]).await;
+    assert_eq!(row["data"][0], -20.0, "{row}");
+    app.transport(TransportAction::Resume { cue: id(1) }).await;
+    sounds_at(&show, -20.0);
+
+    // Each cue of a pattern answers for itself: the second is at rest, so what is set there is gone.
+    remote.send("/cue/2/level/0/0/live", db(-30.0)).await;
+    remote
+        .send("/cue/[12]/level/live", vec![OscType::Int(0); 2])
+        .await;
+    let mut told = HashMap::new();
+    while told.len() < 2 {
+        let m = remote.recv().await;
+
+        let [OscType::String(said)] = m.args.as_slice() else {
+            continue;
+        };
+        if m.addr == "/reply/cue/[12]/level/live" {
+            let said: Value = serde_json::from_str(said).unwrap();
+            let address = said["address"].as_str().unwrap();
+            told.insert(
+                address.split("/cue/").nth(1).unwrap().to_owned(),
+                said["data"].clone(),
+            );
+        }
+    }
+    let of = |n: u32| told.get(&format!("{n}/level/live")).cloned();
+    assert_eq!(
+        (of(1), of(2)),
+        (Some((-20.0).into()), Some(0.0.into())),
+        "{told:?}"
+    );
+    let all = remote.ask("/cue/1/levels/live", vec![]).await;
+    assert_eq!(all["data"][0][0], -20.0, "{all}");
+    for (addr, args) in [
+        ("/cue/1/level/0/0/live", vec![text("loud")]),
+        ("/cue/1/level/0/0/live", vec![OscType::Double(f64::NAN)]),
+        ("/cue/1/level/0/250/live", db(-3.0)),
+        ("/cue/1/levels/live", db(-3.0)),
+        ("/cue/1/level/0/0/live/+", db(-3.0)),
+        ("/cue/1/name/live", vec![]),
+        ("/cue/99/level/0/0/live", db(-3.0)),
+    ] {
+        let reply = remote.ask(addr, args).await;
+        assert_eq!(reply["status"], "error", "{addr}: {reply}");
+    }
+    sounds_at(&show, -20.0);
+    is_unedited(&app, &show, &saved, from).await;
+
+    let stop = TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    };
+    app.transport(stop).await;
+    show.advance(4_800);
+    assert_eq!(remote.ask(live, vec![]).await["data"], 0.0);
+    for n in [1, 2] {
+        let start = TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        };
+        app.transport(start).await;
+        sounds_at(&show, 0.0);
+        app.transport(TransportAction::HardStop { cue: id(n) })
+            .await;
+    }
+    is_unedited(&app, &show, &saved, from).await;
+    show.finish();
+}
+
+#[tokio::test]
+async fn osc_live_level_takes_over_a_fade() {
+    let mut ws = with_passcodes(lasting_workspace());
+    let mut fade = fade_of(1, 2.0);
+    if let CueKind::Fade {
+        stop_target_when_done,
+        ..
+    } = &mut fade
+    {
+        *stop_target_when_done = true;
+    }
+    ws.cue_lists[0].cues.push(cue(4, fade));
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    joins(&mut remote, "3333").await;
+    app.transport(go()).await;
+    sounds_at(&show, 0.0);
+    let start = TransportAction::Start {
+        cue: id(4),
+        audition: false,
+    };
+    app.transport(start).await;
+    show.advance(4_000);
+    let states = show.engine_snapshot().await.cue_states;
+    assert_eq!(states.len(), 2, "{states:?}");
+    remote.send("/cue/1/level/0/0/live", db(-10.0)).await;
+    let now = remote.ask("/cue/1/level/0/0/live", vec![]).await;
+    assert_eq!(now["data"], -10.0);
+    sounds_at(&show, -10.0);
+    let snapshot = show.engine_snapshot().await;
+    assert!(!plays(&snapshot, 4) && plays(&snapshot, 1), "the Fade ends");
+    // Past the end the Fade had.
+    show.advance(24_000);
+    sounds_at(&show, -10.0);
+
+    let show_mode = Request::SetShowMode { on: false };
+    ok_call(&mut app, |id| request(id, show_mode)).await;
+    edit_main_level(&mut app, &show, 1, -20.0).await;
+    sounds_at(&show, -20.0);
+    let now = remote.ask("/cue/1/level/0/0/live", vec![]).await;
+    assert_eq!(now["data"], -20.0);
+    show.finish();
+}
+
+#[tokio::test]
+async fn osc_live_level_on_a_loaded_cue_is_heard_at_its_start() {
+    let (show, mut app, mut remote) = with_a_remote(with_passcodes(lasting_workspace())).await;
+    joins(&mut remote, "3333").await;
+    let load = TransportAction::Load {
+        cue: id(1),
+        at: 0.0,
+    };
+    app.transport(load).await;
+    show.advance(4_800);
+    for n in [1, 2] {
+        remote
+            .send(&format!("/cue/{n}/level/0/0/live"), db(-20.0))
+            .await;
+    }
+    let told = remote.ask("/cue/1/level/0/0/live", vec![]).await;
+    assert_eq!(told["data"], -20.0);
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+    app.transport(start(1)).await;
+    let first = show.advance(4_800).peak;
+    assert!(
+        (0.0245..0.0256).contains(&first),
+        "nothing louder than -20 dB from its first sample: {first}"
+    );
+    sounds_at(&show, -20.0);
+    app.transport(TransportAction::HardStop { cue: id(1) })
+        .await;
+    show.advance(4_800);
+    app.transport(start(2)).await;
+    sounds_at(&show, 0.0);
+    show.finish();
+}
+
+#[tokio::test]
+async fn osc_live_steps_count_from_what_is_heard() {
+    let mut ws = with_passcodes(lasting_workspace());
+    ws.settings.output_max_db = 6.0;
+    let mut fade = fade_of(1, 0.1);
+    if let CueKind::Fade { levels, .. } = &mut fade {
+        levels.master_db = Some(-20.0);
+    }
+    ws.cue_lists[0].cues.push(cue(4, fade));
+    let (show, mut app, mut remote) = with_a_remote(ws).await;
+    let saved = show.engine_snapshot().await;
+    let from = app.changed.len();
+    joins(&mut remote, "3333").await;
+    app.transport(go()).await;
+    show.advance(4_800);
+    let start = TransportAction::Start {
+        cue: id(4),
+        audition: false,
+    };
+    app.transport(start).await;
+    show.advance(4_800);
+    sounds_at(&show, -20.0);
+    let both = [
+        ("/cue/1/level/0/0/+/live", db(3.0)),
+        ("/cue/1/level/0/0/+/5/live", vec![]),
+    ];
+    bundle(&mut remote, &both).await;
+    let heard =
+        async |remote: &mut Osc| remote.ask("/cue/1/level/0/0/live", vec![]).await["data"].clone();
+    assert_eq!(heard(&mut remote).await, -12.0);
+    sounds_at(&show, -12.0);
+    for (step, to) in [
+        ("+/100", 6.0),
+        ("+/1", 6.0),
+        ("-/0.1", 5.9),
+        ("-/1000", -120.0),
+        ("-/1", -120.0),
+        ("+/3", -57.0),
+        ("+/57", 0.0),
+    ] {
+        let addr = format!("/cue/1/level/0/0/{step}/live");
+        remote.send(&addr, vec![]).await;
+        assert_eq!(heard(&mut remote).await, to, "{step}");
+        sounds_at(&show, to);
+    }
+    let bad = remote.ask("/cue/1/level/0/0/+/live", vec![]).await;
+    assert_eq!(bad["status"], "error", "{bad}");
+    assert_eq!(remote.ask("/cue/1/level/0/0", vec![]).await["data"], 0.0);
+    is_unedited(&app, &show, &saved, from).await;
     show.finish();
 }
 

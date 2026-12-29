@@ -47,13 +47,13 @@ pub(super) struct Work {
 
 impl Work {
     /// Whether there is time for one more at `now`.
-    fn has_time(&mut self, now: Instant) -> bool {
+    pub(super) fn has_time(&mut self, now: Instant) -> bool {
         let rested = (self.at.replace(now)).map_or(Duration::ZERO, |at| now.duration_since(at));
         self.took = self.took.saturating_sub(rested / REST);
         self.took < WORK_AT_ONCE
     }
 
-    fn took(&mut self, began: Instant, now: Instant) {
+    pub(super) fn took(&mut self, began: Instant, now: Instant) {
         self.took = self.took.saturating_add(now.duration_since(began));
         self.at = Some(now);
     }

@@ -4163,6 +4163,13 @@ fn classified() -> Vec<(OscMessage, OscRight)> {
         (msg("/cue/1/preWait/+", vec![]), Edit),
         (msg("/cue/1/preWait/+", vec![OscType::Int(1)]), Edit),
         (msg("/cue/*/level/0/1/-/2", vec![]), Edit),
+        (msg("/cue/1/level/0/1/live", vec![]), View),
+        (msg("/cue/1/level/live", vec![OscType::Int(0); 2]), View),
+        (msg("/cue/1/level/0/1/live", vec![OscType::Int(1)]), Control),
+        (
+            msg("/cue/1/level/0/1/+/live", vec![OscType::Int(1)]),
+            Control,
+        ),
         // Control: transport and the playhead.
         (msg("/go", vec![]), Control),
         (msg("/go", vec![s("1")]), Control),
@@ -6089,6 +6096,62 @@ fn a_level_is_read_with_view_and_set_with_edit_however_it_is_named() {
     ] {
         let parsed = parse_address(addr).map(|p| p.address);
         assert!(!matches!(parsed, Some(Address::Cue { .. })), "{addr}");
+    }
+}
+
+/// `/live` last reads and sets for the moment what has such a value, whatever it is set to, and only the control
+/// loop does either: the OSC side says at once what the cue has not.
+#[test]
+fn a_live_value_is_the_control_loops_and_no_command() {
+    let mut show = Show::open();
+    let place = CueField::Level(Some((0, 1)));
+    show.props.insert((CUE_1, place.name()), json!(-3.0));
+    let mut osc = quiet_osc();
+    let live = |db: f64| OscInput::Live {
+        cue: CUE_1,
+        values: vec![(openlab_core::LevelParam::Output(0), db)],
+    };
+    for (addr, args, db) in [
+        ("/cue/1/level/0/1/live", vec![OscType::Int(-7)], -7.0),
+        (
+            "/cue/1/level/live",
+            [0, 1, 900].map(OscType::Int).to_vec(),
+            900.0,
+        ),
+        ("/cue/1/sliderLevel/1/live", vec![s("-inf")], -120.0),
+    ] {
+        if addr.contains("slider") {
+            show.props.insert((CUE_1, "sliderLevel"), json!(-3.0));
+        }
+        assert_eq!(one_input(&mut osc, &show, addr, args), live(db), "{addr}");
+    }
+    show.behind = true;
+    for (addr, args, asks) in [
+        ("/cue/1/level/0/1/live", vec![], true),
+        (
+            "/cue/1/level/live",
+            vec![OscType::Int(0), OscType::Int(1)],
+            true,
+        ),
+        ("/cue/1/level/0/1/live", vec![OscType::Int(-7)], false),
+        ("/cue/1/level/0/1/+/2/live", vec![], false),
+    ] {
+        let there = one_input(&mut osc, &show, addr, args);
+        assert!(
+            matches!(&there, OscInput::Here(here) if here.asks_live() == asks),
+            "{addr}: {there:?}"
+        );
+    }
+    for (addr, args) in [
+        ("/cue/2.5/level/0/1/live", vec![OscType::Int(-7)]),
+        ("/cue/1/level/0/1/live/+", vec![OscType::Int(1)]),
+        ("/cue/1/preWait/live", vec![]),
+        ("/cue/1/preWait/+/live", vec![OscType::Int(1)]),
+        ("/cue/1/level/0/1/live", vec![OscType::Float(f32::INFINITY)]),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(out.inputs.is_empty(), "{addr}: {out:?}");
+        assert_eq!(reply_json(&out.replies[0])["status"], "error", "{addr}");
     }
 }
 

@@ -149,7 +149,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/fileTarget` | a path | `set_cue_property` `media` (`set_file`): whole, `~/`, or from the show's folder (refused before a first save). Network names (`//host`, `\\host`) are refused: opening one would show the host who is signed in (Q2066) |
 | `/cue/{number}/level`, `/level/{in}/{out}`, `/sliderLevel`, `/sliderLevel/{out}` | place, then dB or `"-inf"` | Audio, Video, Mic. `CueField::Level(Some(place))`: `select` takes the arguments that name the place, and `path` puts it back in a pattern's replies. See the invariant below on `worked_out` (Q2063, Q2064) |
 | `/cue/{number}/levels`, `/sliderLevels` | read only | rows for the channels of the file or Mic, or as far as a level is set |
-| `/cue/{number}/rate` | number above 0 | Audio and Video cues only (`error` for others): `kind_fields` `rate`, held at 0.03 to 33 here; 0, a negative or no number is `error`. `rate/live` is not built |
+| `/cue/{number}/rate` | number above 0 | Audio and Video cues only (`error` for others): `kind_fields` `rate`, held at 0.03 to 33 here; 0, a negative or no number is `error`. A cue that plays follows at once |
 | `/cue/{number}/preservePitch` | flag 0/1 or boolean | Audio and Video cues only: `kind_fields` `preserve_pitch` |
 | `/cue/{number}/cartPosition` | read only | `[row, column]` of `cue.cart_position`, `[0, 0]` when none (QLab 5 manual pp. 458-461). The `/row` and `/column` selectors are 4-part addresses `OSC_DICTIONARY_SHAPES` does not hold, so they are not built |
 | `/cue_id/{list}/cartRows`, `/cartColumns` | read only | `OscShow::cart_grid`; a cue, or a list that is not a cart, has none: `error` when named by id, skipped by a pattern (`list_verb`). `/cue_id/{id}` and `/cue/{number}` name a list when no cue has that id or number (`cue_message`, `OscShow::list_by_number`); a list named so that answers nothing is `error` (pp. 478-481) |
@@ -171,7 +171,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/active/{verb}` | as the verb | every running cue: a read answers per cue, a write or action reaches each (Q359) |
 | any other address | none | `error` (`unknown_address`). A cue has no OSC address of its own (QLab 5 starts a cue by number or id); an `osc` key in an older show's triggers is ignored |
 
-Not implemented: Fade cues' levels, slices, `/live` (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
+Not implemented: Fade cues' levels, slices, `/live` of anything but levels (a Load cue's time has no address, as in QLab: Q354), other QLab application and workspace queries.
 
 - A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, at once; an edit the engine refuses later gets its `error` then (`tell_refused`).
 - A refused change to a cue's property is counted (`writes_refused`) and named in the 10 s problems warning; refused reads are not, as a remote polls words openLab lacks.
@@ -179,6 +179,15 @@ Not implemented: Fade cues' levels, slices, `/live` (a Load cue's time has no ad
 - A pattern's read stops at the target where what it wrote passes `MAX_REPLY_BYTES_PER_CALL`, or past `MAX_VALUES` words asked for, known or not (counted `matches_capped`; the list of words is read once for a message): the rest would be built only to be thrown away, and a GO behind it would wait.
 - The addresses are the `WORDS`, `CUE_VERBS` and `SHAPES` tables in `osc/dispatch.rs` (`parse_rest` answers no longer address outside `SHAPES` but a verb of several words). Each needs its own table row (first cell the address) in `docs/osc.md`, the user reference: test `every_address_osc_answers_is_in_the_user_reference` fails otherwise, and for a shape without rows in its list; a change to that page runs the engine job.
 - Update `docs/osc.md` with any address or user-visible OSC behaviour change.
+
+### Live values (`/live` last)
+- `Verb::Live(field)` and `Verb::Step { live: true }`; `CueField::is_live` lists the fields. `verb_of` takes the last part off first, so `/live/+` is unknown; `colorName/live` is a plain read of its own.
+- **Only the control loop knows them**: reads and writes go there as `Here` with the cue's id, one for each cue of a pattern. The copy only says whether the cue has the value (`OscShow::live_value`). `Standing` answers from `CueEngine::live_values` over the saved value.
+- **A write is `Input::SetLive`** (skill `cue-engine`, `fade-levels.md`), never a `Command`: no history, unsaved mark or broadcast. Show Mode allows it. What the cue engine has no run for, it drops: `ok`.
+- Any finite number is taken and held at the limit (`writes::live_stepped`, and the cue engine again).
+- **Rights:** a write needs Control and not Edit; a read View or Control (`is_allowed`).
+- **A read is answered as an edit is** (`OscAnswer`, `tell_done`): one of `MAX_WORDS_WAITING`, and at most 100 ms of them at once (`Engine::osc_reads`, a `Work` apart from the edits' so that a View peer refuses nobody's save). Past either: `error` with a reason. Each cue of a pattern answers under its own address (`own_path`).
+- **A flood of writes** is held as any OSC input: `max_inflight` unanswered, `MAX_WAIT` of work a wake, with stops of everything ahead. No two are joined: each is a map entry and one ramp.
 
 ### Steps (`/+`, `/-`)
 - `CueField::takes_steps` is the list of fields (Q2186); a new writable number, time or level goes there, a list of choices in `choices` too.
@@ -227,7 +236,7 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 |---|---|
 | View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), `/showMode` without argument, `/thump`, writing `notes`, `/udpReplyPort`, `/listen` and `/ignore`. A peer without View has the strict reply budget and the 4 KiB frame limit |
 | Edit | the addresses that edit, save and switch Show Mode (`references/editing.md`); `/alwaysAudition` and the audition windows; writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
-| Control | a custom address (Controls, OSC page), the audition GO and preview addresses, setting `/auditionMonitors`, `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
+| Control | a live value set or stepped (`/live`; read with View or Control), a custom address (Controls, OSC page), the audition GO and preview addresses, setting `/auditionMonitors`, `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
 
 - An address nothing answers to is classed with transport and needs Control: a peer without it gets `denied`, any other peer `error`.
 - Edit or Control without View are cleared on load (warning) and ignored by the access check, so a broken table never grants more than it says.

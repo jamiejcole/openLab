@@ -791,7 +791,7 @@ impl Osc {
             matches!(
                 parsed.address,
                 Address::Cue {
-                    verb: Verb::Field(_) | Verb::Toggle(_) | Verb::Step { .. },
+                    verb: Verb::Field(_) | Verb::Live(_) | Verb::Toggle(_) | Verb::Step { .. },
                     ..
                 }
             )
@@ -1371,13 +1371,14 @@ impl Osc {
             self.stats.matches_capped += 1;
         }
         for input in resolved.inputs {
+            let own = dispatch::own_path(show, &parsed.address, &input);
             if out.inputs.len() >= MAX_INPUTS_PER_CALL {
                 self.stats.inputs_capped += 1;
             } else {
                 out.inputs.push(input);
                 out.input_docs.push(doc);
                 out.input_asked
-                    .push((ask.asked.to_owned(), ask.path.to_owned()));
+                    .push((ask.asked.to_owned(), own.unwrap_or(ask.path.to_owned())));
             }
         }
         let writes = matches!(&parsed.address, Address::Cue { verb, .. } if verb.writes(args));

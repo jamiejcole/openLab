@@ -92,12 +92,13 @@ impl Control {
                 id,
                 here,
                 source,
+                answer,
                 reply: to,
                 ..
             } => match self.cx_of(doc) {
                 Some(mut cx) => {
                     cx.eng.by_console = true;
-                    cx.osc_here(id, *here, source, &to);
+                    cx.osc_here(id, *here, source, &answer, &to);
                     cx.eng.by_console = false;
                 }
                 None => fail(&to, id, ErrorCode::NoWorkspace, "it is not open"),
