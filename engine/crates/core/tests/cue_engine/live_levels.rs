@@ -903,7 +903,9 @@ fn an_edit_of_an_effect_a_fade_moves_takes_it_over_and_ends_the_fade() {
 
 /// The speeds sent, less their run: when, to what rate (`None`: only the pitch switched) and
 /// whether the pitch is kept.
-fn speeds(actions: &[Action]) -> Vec<(CueId, SampleTime, Option<f64>, bool)> {
+type Sent = (CueId, SampleTime, Option<f64>, bool);
+
+fn speeds(actions: &[Action]) -> Vec<Sent> {
     (actions.iter())
         .filter_map(|a| match a {
             Action::SetSpeed {
@@ -918,21 +920,23 @@ fn speeds(actions: &[Action]) -> Vec<(CueId, SampleTime, Option<f64>, bool)> {
         .collect()
 }
 
+/// The rate and the pitch switch of cue 1 edited, and what is sent.
+fn set_speed(rig: &mut Rig, now: SampleTime, to: f64, keep: bool) -> Vec<Sent> {
+    let CueKind::Audio {
+        rate,
+        preserve_pitch,
+        ..
+    } = &mut rig.find_mut(1).kind
+    else {
+        panic!("not audio");
+    };
+    (*rate, *preserve_pitch) = (to, keep);
+    speeds(&rig.tick(now))
+}
+
 #[test]
 fn a_rate_or_pitch_edit_is_sent_once_to_the_cue_that_plays() {
-    let set = |rig: &mut Rig, now, to, keep| {
-        let cue = find_mut(&mut rig.ws.cue_lists[0].cues, id(1)).unwrap();
-        let CueKind::Audio {
-            rate,
-            preserve_pitch,
-            ..
-        } = &mut cue.kind
-        else {
-            panic!("not audio");
-        };
-        (*rate, *preserve_pitch) = (to, keep);
-        speeds(&rig.tick(now))
-    };
+    let set = set_speed;
     let mut rig = Rig::new(vec![sound(1), sound(2)]);
     assert!(set(&mut rig, 0, 1.5, false).is_empty(), "nothing plays");
     rig.start(10, 1);
@@ -1108,4 +1112,126 @@ fn a_live_level_keeps_to_the_limits_and_mutes() {
         ..at_once(400, M, -2.0)
     };
     assert_eq!(ramps(&rig.start(400, 2)), vec![two]);
+}
+
+const RATE_OF: LevelParam = LevelParam::Rate;
+
+/// A live rate goes as an edit of the saved one does, not as a ramp, within the limits of a saved one. A pause
+/// and an edit of the pitch leave it, an edit of the saved rate takes it over; the next start has none.
+#[test]
+fn a_live_rate_holds_until_the_saved_one_is_edited() {
+    let mut rig = Rig::new(vec![sound(1)]);
+    let run = |rig: &Rig| rig.engine.run_of(id(1)).unwrap();
+    rig.start(0, 1);
+    let first = run(&rig);
+    assert_eq!(rig.engine.live_rate(id(1), first), None);
+    let sent = |now, rate| vec![(id(1), now, Some(rate), false)];
+    for (now, set, to) in [(100, 1.1, 1.1), (110, 1000.0, 33.0), (120, 1e-9, 0.03)] {
+        let out = rig.live(now, 1, &[(RATE_OF, set)]);
+        assert_eq!(speeds(&out), sent(now, to));
+        assert_eq!(ramps(&out), vec![]);
+        assert_eq!(rig.live_now(now, 1, RATE_OF), Some(to as f32));
+        assert_eq!(rig.engine.live_rate(id(1), first), Some(to));
+    }
+    for none in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(speeds(&rig.live(130, 1, &[(RATE_OF, none)])), vec![]);
+    }
+    rig.pause(200, 1);
+    assert_eq!(speeds(&rig.live(210, 1, &[(RATE_OF, 1.5)])), sent(210, 1.5));
+    rig.resume(300, 1);
+    let pitch = set_speed(&mut rig, 310, 1.0, true);
+    assert_eq!(pitch, vec![(id(1), 310, None, true)]);
+    assert_eq!(rig.live_now(310, 1, RATE_OF), Some(1.5));
+    let out = rig.live(320, 1, &[(RATE_OF, 1.75)]);
+    assert_eq!(speeds(&out), vec![(id(1), 320, Some(1.75), true)]);
+    let edited = set_speed(&mut rig, 400, 2.0, true);
+    assert_eq!(edited, vec![(id(1), 400, Some(2.0), true)]);
+    assert_eq!(rig.live_now(400, 1, RATE_OF), None);
+    rig.live(500, 1, &[(RATE_OF, 3.0)]);
+    rig.stop(600, 1);
+    assert_eq!(speeds(&rig.live(700, 1, &[(RATE_OF, 3.0)])), vec![]);
+    assert_eq!(speeds(&rig.start(800, 1)), vec![]);
+    assert_eq!(rig.engine.live_rate(id(1), run(&rig)), None);
+}
+
+/// A Fade that moves the rate ends as for a level. One that starts later goes on from the live rate, and what
+/// it leaves is no live one.
+#[test]
+fn a_live_rate_ends_the_fade_that_moves_it() {
+    let mut fade = fade_master(2, 1, 1.0, 0.0);
+    if let CueKind::Fade { levels, rate, .. } = &mut fade.kind {
+        levels.master_db = None;
+        **rate = FadeRate { on: true, to: 3.0 };
+    }
+    let mut rig = Rig::new(vec![sound(1), fade]);
+    rig.start(0, 1);
+    let run = rig.engine.run_of(id(1)).unwrap();
+    rig.start(100, 2);
+    let out = rig.live(600, 1, &[(RATE_OF, 0.5)]);
+    assert_eq!(speeds(&out), vec![(id(1), 600, Some(0.5), false)]);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.level(1, RATE_OF, 1100), Some(0.5));
+    rig.start(2000, 2);
+    assert_eq!(rig.level(1, RATE_OF, 2500), Some(1.75));
+    assert_eq!(rig.engine.live_rate(id(1), run), None);
+    rig.tick(3100);
+    assert_eq!(rig.level(1, RATE_OF, 3100), Some(3.0));
+    assert_eq!(rig.engine.live_rate(id(1), run), None);
+}
+
+/// One that waits has a voice to make ready: it is told of before the start, one in its pre-wait loaded for
+/// it, once. It is sent after the start, for the voice that could not be made in time.
+#[test]
+fn a_live_rate_waits_for_the_start_with_a_voice_loaded() {
+    let wait = |n| timed(sound(n), 0.5, 0.0, ContinueMode::DoNotContinue);
+    let mut disarmed = wait(4);
+    disarmed.armed = false;
+    let mut rig = Rig::new(vec![sound(1), wait(2), wait(3), disarmed]);
+    let load = |n, time| Input::Load { cue: id(n), time };
+    let loads = |out: &[Action]| {
+        let load = |a: &&Action| matches!(a, Action::LoadVoice { .. });
+        out.iter().filter(load).cloned().collect::<Vec<_>>()
+    };
+    rig.at(0, load(1, 0.0));
+    for n in 2..=4 {
+        rig.start(0, n);
+    }
+    let run = |rig: &Rig, n| rig.engine.run_of(id(n)).unwrap();
+    assert_eq!(loads(&rig.live(100, 1, &[(RATE_OF, 2.0)])), vec![]);
+    assert_eq!(rig.engine.live_rate(id(1), run(&rig, 1)), Some(2.0));
+    let two = Action::LoadVoice {
+        cue: id(2),
+        run: run(&rig, 2),
+        offset: 0,
+    };
+    assert_eq!(loads(&rig.live(100, 2, &[(RATE_OF, 1.5)])), vec![two]);
+    assert_eq!(loads(&rig.live(110, 2, &[(RATE_OF, 2.0)])), vec![]);
+    assert_eq!(loads(&rig.live(110, 3, &[(M, -20.0)])), vec![], "no rate");
+    assert_eq!(loads(&rig.live(110, 4, &[(RATE_OF, 2.0)])), vec![]);
+    let started = rig.start(200, 1);
+    assert_eq!(speeds(&started), vec![(id(1), 200, Some(2.0), false)]);
+    assert_eq!(speeds(&rig.tick(499)), vec![]);
+    let out = rig.tick(500);
+    assert_eq!(speeds(&out), vec![(id(2), 500, Some(2.0), false)]);
+    let start = |a: &Action| matches!(a, Action::StartVoice { .. });
+    let speed = |a: &Action| matches!(a, Action::SetSpeed { .. });
+    assert!(out.iter().position(start) < out.iter().position(speed));
+    assert_eq!(rig.engine.live_rate(id(2), run(&rig, 2)), Some(2.0));
+
+    // Loaded again it keeps it; an edit of the saved rate takes it over; stopped in its pre-wait, the voice
+    // made ready goes.
+    rig.stop(600, 1);
+    rig.at(700, load(1, 0.0));
+    rig.live(700, 1, &[(RATE_OF, 2.0)]);
+    rig.at(710, load(1, 0.0));
+    assert_eq!(rig.engine.live_rate(id(1), run(&rig, 1)), Some(2.0));
+    set_speed(&mut rig, 720, 1.25, false);
+    assert_eq!(rig.engine.live_rate(id(1), run(&rig, 1)), None);
+    assert_eq!(speeds(&rig.start(730, 1)), vec![]);
+    rig.stop(800, 3);
+    rig.start(900, 3);
+    rig.live(910, 3, &[(RATE_OF, 2.0)]);
+    let stopped = rig.stop(920, 3);
+    let unload = |a: &Action| matches!(a, Action::UnloadVoice { .. });
+    assert!(stopped.iter().any(unload), "{stopped:?}");
 }
