@@ -667,7 +667,7 @@ mod tests {
     fn a_timecode_cue_neither_rises_nor_falls() {
         let mut rig = Rig::new(|_| ());
         let patch = rig.s.control().workspace().patches[0].id;
-        let mut cx = rig.s.control_mut().cx_of(DocId(0)).unwrap();
+        let cx = rig.s.control_mut().cx_of(DocId(0)).unwrap();
         let mut edit = cx.doc.model.edit();
         edit.cue_lists[0].cues[0].kind = CueKind::Timecode {
             patch,
