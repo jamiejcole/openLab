@@ -397,12 +397,9 @@ impl Osc {
     }
 
     /// Answers the oldest waiting query from the docs as they are now, with the rights its peer
-    /// has now: the peer and the replies to it. `None`: none waits, or what it asked is gone.
-    pub fn answer_query(
-        &mut self,
-        now: Duration,
-        docs: &[DocShow<'_>],
-    ) -> Option<(Peer, Vec<OscMessage>)> {
+    /// has now: the peer, the replies to it, and for a value of the moment the inputs that read it.
+    /// `None`: none waits, or what it asked is gone.
+    pub fn answer_query(&mut self, now: Duration, docs: &[DocShow<'_>]) -> Option<(Peer, Outcome)> {
         let query = self.queries.pop_front()?;
         let show = docs.iter().find(|d| d.doc == query.doc)?.show;
         if show.workspace_id() != query.workspace {
@@ -429,7 +426,7 @@ impl Osc {
             let WaitingQuery { parsed, args, .. } = &query;
             self.answer(query.doc, show, parsed, args, &ask, &mut out);
         }
-        Some((query.peer, out.replies))
+        Some((query.peer, out))
     }
 
     /// Puts a heavy query in line, or refuses it if its host or all of them have too many there.

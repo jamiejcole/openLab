@@ -2031,8 +2031,7 @@ pub fn is_heavy_query(address: &Address, args: &[OscType]) -> bool {
                         | CueField::ValuesForKeysWithArguments
                 )
             );
-            // Of a value of the moment only the asking is done here.
-            let many = matches!(cue, CueRef::Pattern(_) | CueRef::Active) && !verb.is_live();
+            let many = matches!(cue, CueRef::Pattern(_) | CueRef::Active);
             // What it holds while it waits is bounded: one too long is refused at once.
             (many || one_is_heavy) && verb.reads(args) && is_short(args)
         }

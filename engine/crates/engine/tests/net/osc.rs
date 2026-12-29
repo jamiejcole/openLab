@@ -8203,13 +8203,28 @@ async fn a_flood_of_live_values_leaves_time_for_a_go() {
     assert_eq!(runs(&real).await.0, [id(1)]);
     let before = real.snapshot().await;
     let held = real.hold().await;
+    // In one stream, so that no datagram of it is lost.
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let mut flood = Vec::new();
     for n in 0..500 {
         let to = vec![OscType::Float(-(n % 40) as f32)];
-        real.send(msg("/cue/1/level/0/0/live", to)).await;
-        real.send(msg("/cue/1/level/0/0/-/0.5/live", vec![])).await;
+        for m in [
+            msg("/cue/1/level/0/0/live", to),
+            msg("/cue/1/level/0/0/-/0.5/live", vec![]),
+        ] {
+            flood.extend(slip_encode(&encode_message(&m).unwrap()));
+        }
     }
-    real.send(msg("/cue/9/start", vec![])).await;
-    real.send(msg("/cue/1/stop", vec![])).await;
+    for addr in ["/cue/9/start", "/cue/1/stop"] {
+        flood.extend(slip_encode(&encode_message(&msg(addr, vec![])).unwrap()));
+    }
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &flood)
+        .await
+        .unwrap();
+    real.sent.fetch_add(2 * 500 + 2, SeqCst);
     real.all_sent_on().await;
     drop(held);
     assert_eq!(runs(&real).await.0, [id(9)]);
@@ -8234,6 +8249,47 @@ async fn a_flood_of_live_values_leaves_time_for_a_go() {
     // They take nothing from the edits' share.
     let made = answer(&real, "/new", vec![string("memo")]).await;
     assert_eq!(made["status"], json!("ok"));
+    real.stop();
+}
+
+/// Reads of live values without end leave the edits and saves of others their room.
+#[tokio::test]
+async fn live_reads_that_wait_refuse_nobodys_edit() {
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues = (1..=300)
+        .map(|n| {
+            let mut cue = show::audio(n, &show::wav(&show::dc(480, 0.5)), 0);
+            cue.number = Some(n.to_string());
+            cue
+        })
+        .collect();
+    let real = RealLoop::start(ws).await;
+    // Once it answers for a cue, the OSC side has the show.
+    real.send(msg("/cue/1/number", vec![])).await;
+    real.recv_at("/reply/cue/1/number").await;
+    let held = real.hold().await;
+    real.send(msg("/cue/*/level/0/0/live", vec![])).await;
+    // The first that finds no room is told so, and the rest of the pattern is not tried.
+    let asked = "/reply/cue/*/level/0/0/live";
+    let refused = body(&real.recv_at(asked).await);
+    assert_eq!(refused["status"], json!("error"));
+    let cue = refused["address"].as_str().unwrap();
+    assert!(cue.ends_with("/cue/257/level/0/0/live"), "{cue}");
+    real.send(msg("/new", vec![string("memo")])).await;
+    real.all_sent_on().await;
+    drop(held);
+    let mut read = 0;
+    loop {
+        let reply = real.recv().await;
+        if reply.addr == "/reply/new" {
+            assert_eq!(body(&reply)["status"], json!("ok"));
+            break;
+        }
+        assert_eq!(reply.addr, asked);
+        assert_eq!(body(&reply)["status"], json!("ok"));
+        read += 1;
+    }
+    assert!((1..=256).contains(&read), "{read}");
     real.stop();
 }
 

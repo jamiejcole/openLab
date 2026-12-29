@@ -512,8 +512,9 @@ nothing to undo, and it works in Show Mode. Setting needs the **Control** right 
 - A muted output or crosspoint stays muted.
 - `/live` comes last: `/cue/5/level/0/0/live/+` is an `error`. Of these words `valuesForKeys` knows only
   `colorName/live`.
-- Reads of live values are answered in turn with everything else that is sent to the show. Hundreds at once, or lists of
-  every level asked for without a pause, may be answered with an `error` that says to ask again.
+- Reads of live values are answered in turn with everything else that is sent to the show, and those of a pattern only
+  when nothing else waits. Of a pattern over more than 256 cues the first 256 answer, then one `error` says to ask
+  again. Lists of every level asked for without a pause may be answered so too.
 
 What a cue is and does, for a remote that shows it. All are read only:
 

@@ -2862,13 +2862,15 @@ fn a_go_is_taken_however_many_heavy_queries_wait() {
         show: &show,
     }];
     for i in 0..room {
-        let (peer, replies) = osc.answer_query(T0, &docs).unwrap();
+        let (peer, out) = osc.answer_query(T0, &docs).unwrap();
+        let replies = out.replies;
         assert_eq!(peer, greedy, "in the order they came");
         let addr = heavy[i % heavy.len()];
         assert!(replies.iter().all(|r| r.addr == format!("/reply{addr}")));
         assert!(!replies.is_empty() && replies.iter().any(|r| reply_json(r)["status"] == "ok"));
     }
-    let (peer, replies) = osc.answer_query(T0, &docs).unwrap();
+    let (peer, out) = osc.answer_query(T0, &docs).unwrap();
+    let replies = out.replies;
     assert_eq!((peer, replies.len()), (console, 1));
     assert_eq!(reply_json(&replies[0])["data"][0]["type"], "Cue List");
     assert!(!osc.has_queries());
@@ -2878,7 +2880,8 @@ fn a_go_is_taken_however_many_heavy_queries_wait() {
     assert!(ask(&mut osc, "/cueLists").is_empty());
     let late = T0 + MAX_QUERY_WAIT;
     assert!(!osc.query_overdue(late - Duration::from_millis(1)) && osc.query_overdue(late));
-    let (_, replies) = osc.answer_query(late, &docs).unwrap();
+    let (_, out) = osc.answer_query(late, &docs).unwrap();
+    let replies = out.replies;
     assert_eq!(reply_json(&replies[0])["status"], "error");
     assert_eq!(show.built.get(), built);
 
@@ -2912,7 +2915,8 @@ fn a_waiting_query_answers_nobody_who_may_no_longer_ask() {
     send(&mut osc, &show, udp(), T0, &connect);
     assert!(send(&mut osc, &show, udp(), T0, &query).replies.is_empty());
     osc.end_sessions();
-    let (_, replies) = osc.answer_query(T0, &docs).unwrap();
+    let (_, out) = osc.answer_query(T0, &docs).unwrap();
+    let replies = out.replies;
     assert_eq!(reply_json(&replies[0])["status"], "denied");
     assert_eq!(show.built.get(), 0);
     send(&mut osc, &show, tcp_peer(1), T0, &connect);
@@ -5974,7 +5978,8 @@ fn a_waiting_values_for_keys_keeps_what_it_asked() {
     osc.set_heavy_queries(HeavyQueries::Waiting);
     let ask = msg("/cue/1/valuesForKeys", vec![s(r#"["name"]"#)]);
     assert!(send(&mut osc, &show, udp(), T0, &ask).replies.is_empty());
-    let (_, replies) = osc.answer_query(T0, &docs).unwrap();
+    let (_, out) = osc.answer_query(T0, &docs).unwrap();
+    let replies = out.replies;
     assert_eq!(reply_json(&replies[0])["data"], json!({"name": "Opening"}));
     // One too long to keep is refused at once.
     let long = msg(
@@ -5984,6 +5989,31 @@ fn a_waiting_values_for_keys_keeps_what_it_asked() {
     let refused = send(&mut osc, &show, udp(), T0, &long);
     assert_eq!(reply_json(&refused.replies[0])["status"], json!("error"));
     assert!(osc.answer_query(T0, &docs).is_none());
+}
+
+/// Reads of what many cues have now wait as any read of many does, so that a GO is not behind them.
+#[test]
+fn a_pattern_of_live_values_waits_until_no_input_does() {
+    let mut show = Show::open();
+    show.behind = true;
+    let main = CueField::Level(Some((0, 0)));
+    show.props.insert((CUE_1, main.name()), json!(-3.0));
+    let docs = [DocShow {
+        doc: SINGLE_DOC,
+        show: &show,
+    }];
+    let mut osc = quiet_osc();
+    osc.set_heavy_queries(HeavyQueries::Waiting);
+    let ask = msg("/cue/*/level/0/0/live", vec![]);
+    let asked = send(&mut osc, &show, udp(), T0, &ask);
+    assert!(asked.inputs.is_empty() && asked.replies.is_empty());
+    let (peer, out) = osc.answer_query(T0, &docs).unwrap();
+    assert_eq!(peer, udp());
+    assert!(!out.inputs.is_empty(), "each cue's is asked for then");
+    // A write is no question, and goes on at once.
+    let set = msg("/cue/*/level/0/0/live", vec![OscType::Int(-3)]);
+    assert!(!send(&mut osc, &show, udp(), T0, &set).inputs.is_empty());
+    assert!(!osc.has_queries());
 }
 
 /// A pattern whose cues hold much stops where the answers would only be thrown away.

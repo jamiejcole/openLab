@@ -186,7 +186,8 @@ Not implemented: Fade cues' levels, slices, `/live` of anything but levels, opac
 - **A write is `Input::SetLive`** (skill `cue-engine`, `fade-levels.md`), never a `Command`: no history, unsaved mark or broadcast. Show Mode allows it. What the cue engine has no run for, it drops: `ok`.
 - Any finite number is taken and held at the limit (`writes::live_stepped`, and the cue engine again).
 - **Rights:** a write needs Control and not Edit; a read View or Control (`is_allowed`).
-- **A read is answered as an edit is** (`OscAnswer`, `tell_done`): one of `MAX_WORDS_WAITING`, and at most 100 ms of them at once (`Engine::osc_reads`, a `Work` apart from the edits' so that a View peer refuses nobody's save). Past either: `error` with a reason. Each cue of a pattern answers under its own address (`own_path`).
+- **A read is answered as an edit is** (`OscAnswer`, `tell_done`): at most `MAX_WORDS_WAITING` of them unanswered (`reads`) and 100 ms of them at once (`Engine::osc_reads`), both apart from the edits' so that a View peer refuses nobody's save. Past either: `error` with a reason. Each cue of a pattern answers under its own address (`own_path`).
+- **A pattern's read is a heavy query**: it is sent on only when no input waits, or a few a second would keep a GO out for good, and it stops at the first cue there is no room for.
 - **A flood of writes** is held as any OSC input: `max_inflight` unanswered, `MAX_WAIT` of work a wake, with stops of everything ahead. No two are joined: each is a map entry and one ramp.
 
 ### Steps (`/+`, `/-`)
