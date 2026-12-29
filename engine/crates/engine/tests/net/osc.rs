@@ -8252,6 +8252,52 @@ async fn a_flood_of_live_values_leaves_time_for_a_go() {
     real.stop();
 }
 
+/// A script that ends its side at once also gets what only the control loop answers.
+#[tokio::test]
+async fn a_client_that_half_closes_gets_the_control_loops_answers() {
+    let mut ws = test_workspace();
+    let mut sound = show::audio(1, &show::wav(&show::dc(480, 0.5)), 0);
+    sound.number = Some("1".into());
+    ws.cue_lists[0].cues = vec![sound];
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/cue/1/number", vec![])).await;
+    real.recv_at("/reply/cue/1/number").await;
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let mut asked = Vec::new();
+    for (addr, args) in [
+        ("/cue/1/level/0/0/live", vec![]),
+        ("/new", vec![string("memo")]),
+        ("/cue/*/level/0/0/live", vec![]),
+    ] {
+        asked.extend(slip_encode(&encode_message(&msg(addr, args)).unwrap()));
+    }
+    let held = real.hold().await;
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &asked)
+        .await
+        .unwrap();
+    tokio::io::AsyncWriteExt::shutdown(&mut stream)
+        .await
+        .unwrap();
+    real.sent.fetch_add(3, SeqCst);
+    real.all_sent_on().await;
+    drop(held);
+    let mut told = Vec::new();
+    guard(
+        "the connection to end",
+        tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut told),
+    )
+    .await
+    .unwrap();
+    let told = String::from_utf8_lossy(&told);
+    for addr in ["/cue/1/level/0/0/live", "/new", "/cue/*/level/0/0/live"] {
+        assert!(told.contains(&format!("/reply{addr}")), "{addr}: {told}");
+    }
+    real.stop();
+}
+
 /// Reads of live values without end leave the edits and saves of others their room.
 #[tokio::test]
 async fn live_reads_that_wait_refuse_nobodys_edit() {

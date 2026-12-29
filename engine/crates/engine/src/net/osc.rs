@@ -1855,6 +1855,7 @@ impl Actor {
                 self.words.remove(&id);
                 let asks = self.reads.remove(&id);
                 let waited = self.inflight.remove(&id).flatten();
+                let asker = waited.as_ref().map(|waited| waited.peer);
                 if let Some(Asker {
                     peer,
                     doc,
@@ -1884,6 +1885,9 @@ impl Actor {
                             self.tell_refused(peer, doc, &asked, known);
                         }
                     }
+                }
+                if let Some(peer) = asker {
+                    self.end_if_closing(peer);
                 }
                 self.overrides_waiting.retain(|w| w.0 != id);
                 let held = self.held.take();
@@ -2627,12 +2631,24 @@ impl Actor {
         self.publish();
     }
 
-    /// Forgets TCP connection `conn`, whose peer has ended its side, unless a query of its waits
-    /// for an answer: then once it has it.
+    /// After an answer to `peer`: ends its connection if it was only kept for that.
+    fn end_if_closing(&mut self, peer: Peer) {
+        if let Peer::Tcp { conn, .. } = peer
+            && self.closing.contains(&conn)
+        {
+            self.close_if_answered(conn);
+        }
+    }
+
+    /// Forgets TCP connection `conn`, whose peer has ended its side, unless a query, an edit or a read of a
+    /// live value of its waits for its answer: then once it has it. A GO has none when it goes well.
     fn close_if_answered(&mut self, conn: u64) {
         let waits = self.tcp.get(&conn).is_some_and(|c| {
-            let ip = c.ip;
-            self.osc.has_queries_of(Peer::Tcp { conn, ip })
+            let peer = Peer::Tcp { conn, ip: c.ip };
+            self.osc.has_queries_of(peer)
+                || self.done.iter().any(|done| done.peer == peer)
+                || (self.inflight.values().flatten())
+                    .any(|asker| asker.word.is_some() && asker.peer == peer)
         });
         if waits {
             self.closing.insert(conn);
@@ -2766,6 +2782,7 @@ impl Actor {
                 let replies = (self.osc).done(done.peer, now, show, &done.asked, &done.data);
                 self.send_replies(done.peer, &replies);
             }
+            self.end_if_closing(done.peer);
         }
     }
 
