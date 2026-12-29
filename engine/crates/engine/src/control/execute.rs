@@ -346,7 +346,10 @@ impl DocCx<'_> {
                     }
                     changes.push(change);
                 }
-                if matches!(action, Action::PlayheadChanged { .. }) {
+                if matches!(
+                    action,
+                    Action::PlayheadChanged { .. } | Action::PlaylistNextChanged { .. }
+                ) {
                     self.doc.primes_dirty = true;
                 }
                 if !*picture {

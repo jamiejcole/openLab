@@ -1847,6 +1847,54 @@ fn a_cue_playing_from_a_preload_keeps_playing_when_the_preload_is_released() {
     );
 }
 
+/// The child a running playlist plays next has its stream ready, as the playlist goes from one to
+/// the next, ahead of the hotkeys; never in place of the cue at the playhead.
+#[test]
+fn a_running_playlist_plays_each_next_child_from_its_prime() {
+    for pool in [1, 2] {
+        let path = wav(&dc(4000, 0.5));
+        let mut hotkey = audio(20, &path, 0);
+        hotkey.triggers.hotkey = Some(openlab_core::Hotkey {
+            key: "a".into(),
+            modifiers: Default::default(),
+        });
+        let playlist = CueKind::Group {
+            crossfade: Default::default(),
+            mode: GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            children: (11..=13).map(|n| audio(n, &path, 0)).collect(),
+        };
+        let ws = workspace(vec![audio(1, &path, 0), hotkey, cue(10, playlist)]);
+        let mut c = config(&ws);
+        (c.prime_cues, c.max_primes) = (1, pool);
+        let mut s = show_with(ws, c);
+        s.run(640);
+        let ready = |s: &OfflineShow| {
+            let mut ids = s.control().primed();
+            ids.sort_unstable();
+            ids
+        };
+        let with = |n| {
+            if pool == 1 {
+                vec![id(1)]
+            } else {
+                vec![id(1), id(n)]
+            }
+        };
+        assert_eq!(ready(&s), with(20));
+        start(&mut s, 10);
+        s.run(640);
+        assert_eq!(ready(&s), with(12));
+        let hits = s.control().prime_hits();
+        s.run(4000);
+        let taken = if pool == 1 { 0 } else { 1 };
+        assert_eq!(s.control().prime_hits(), hits + taken, "cue 12 used it");
+        assert_eq!(ready(&s), with(13));
+    }
+}
+
 #[test]
 fn a_cue_primed_from_disk_is_primed_again_from_memory_when_its_preload_lands() {
     // Regression: a preload answer did not dirty the primes, so a stream primed from the file

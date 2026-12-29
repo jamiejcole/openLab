@@ -202,8 +202,9 @@ impl DocCx<'_> {
 }
 
 /// The cues to keep primed: from each list's playhead the next `per_list` cues (any kind; the
-/// audio ones count), the targets of those cues, then every cue whose hotkey trigger is on, then
-/// every cue of every cart. Disarmed and running cues are left out (a start of a running cue
+/// audio ones count), the targets of those cues, then the next child of every playlist that runs
+/// ([`Wanted::add_playlists`]), then every cue whose hotkey trigger is on, then every cue of every
+/// cart. Disarmed and running cues are left out (a start of a running cue
 /// makes a new voice anyway).
 ///
 /// Reads the playhead window and the targets through the cue index, so they cost the cues
@@ -240,6 +241,7 @@ fn prime_set(
             }
         }
     }
+    wanted.add_playlists(engine, |id| index.locate(ws, id));
     wanted.add_triggered(ws, engine);
     wanted.add_carts(ws, engine);
     wanted.list
@@ -273,6 +275,7 @@ fn prime_set_walk(ws: &Workspace, engine: &CueEngine, per_list: usize) -> Vec<Cu
             }
         }
     }
+    wanted.add_playlists(engine, |id| ws.find_cue(id));
     wanted.add_triggered(ws, engine);
     wanted.add_carts(ws, engine);
     wanted.list
@@ -354,6 +357,25 @@ impl Wanted {
         }
     }
 
+    /// The child each running playlist starts next, by itself or as it is told to go on: no playhead
+    /// need be near it. After the playheads' cues and what those start, which the pool's cap then never
+    /// cuts for it. Of a playlist in it the next child, of another group all.
+    fn add_playlists<'a>(&mut self, engine: &CueEngine, cue: impl Fn(CueId) -> Option<&'a Cue>) {
+        let running = engine.playlist_marks();
+        for (_, next) in running.filter(|(group, _)| engine.run_of(*group).is_some()) {
+            let mut child = cue(next);
+            while let Some(inner) = child.and_then(|c| engine.next_in_playlist(c.id)) {
+                child = cue(inner);
+            }
+            for c in child
+                .into_iter()
+                .flat_map(|c| descendants(std::slice::from_ref(c)))
+            {
+                self.add(c, engine);
+            }
+        }
+    }
+
     fn add_triggered(&mut self, ws: &Workspace, engine: &CueEngine) {
         for c in ws.cues() {
             if c.triggers.active_hotkey().is_some() {
@@ -379,6 +401,11 @@ mod tests {
     use super::*;
     use openlab_core::{
         CueListId, EngineConfig, GroupMode, Hotkey, Input, MediaRef, Modifiers, load_show,
+    };
+
+    const PLAYLIST: GroupMode = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
     };
 
     struct Rng(u64);
@@ -417,7 +444,10 @@ mod tests {
                     let children = tree(rng, template, next, inner);
                     c.kind = CueKind::Group {
                         crossfade: Default::default(),
-                        mode: GroupMode::Timeline,
+                        mode: match rng.below(2) {
+                            0 => GroupMode::Timeline,
+                            _ => PLAYLIST,
+                        },
                         children,
                     };
                 }
@@ -562,6 +592,60 @@ mod tests {
         let ids = |ks: &[u128]| ks.iter().map(|k| cue_id(*k)).collect::<Vec<_>>();
         assert_eq!(got, ids(&[3, 11, 12, 13, 6]));
         assert_eq!(got, prime_set_walk(&ws, &engine, 3));
+    }
+
+    /// A running playlist's next child is kept ready, after the cue at the playhead and before the
+    /// hotkeys: of a playlist in it that one's next, of another group what is in it. Not that of a
+    /// playlist that does not run.
+    #[test]
+    fn prime_set_has_the_next_child_of_a_running_playlist_before_the_hotkeys() {
+        let (mut ws, template) = example();
+        let n = |k: u128| audio(&template, k);
+        let group = |k: u128, mode, children| {
+            let mut c = n(k);
+            c.kind = CueKind::Group {
+                crossfade: Default::default(),
+                mode,
+                children,
+            };
+            c
+        };
+        let mut hotkey = n(30);
+        hotkey.triggers.hotkey = Some(Hotkey {
+            key: "a".into(),
+            modifiers: Modifiers::default(),
+        });
+        ws.cue_lists[0].cues = vec![
+            n(1),
+            hotkey,
+            group(2, PLAYLIST, vec![n(3), n(4), n(5)]),
+            group(
+                6,
+                PLAYLIST,
+                vec![n(7), group(8, PLAYLIST, vec![n(9), n(10)])],
+            ),
+            group(
+                11,
+                PLAYLIST,
+                vec![n(12), group(13, GroupMode::Timeline, vec![n(14), n(15)])],
+            ),
+            group(16, PLAYLIST, vec![n(17), n(18)]),
+        ];
+        let mut engine = CueEngine::new(EngineConfig::new(1000, 5, 1).unwrap());
+        let _ = engine.handle(&ws, Input::Tick, 0);
+        for k in [2, 6, 11] {
+            let _ = engine.handle(&ws, Input::Start { cue: cue_id(k) }, 0);
+        }
+        let head = Input::SetPlayhead {
+            list: ws.cue_lists[0].id,
+            cue: Some(cue_id(1)),
+        };
+        let _ = engine.handle(&ws, head, 0);
+        let index = CueIndex::build(&ws);
+        let got = prime_set(&ws, &engine, &index, 1, sounds);
+        let ids = |ks: &[u128]| ks.iter().map(|k| cue_id(*k)).collect::<Vec<_>>();
+        assert_eq!(got, ids(&[1, 4, 9, 14, 15, 30]));
+        assert_eq!(got, prime_set_walk(&ws, &engine, 1));
     }
 
     /// A cart's cues come after the playheads' windows and the hotkey cues, the disarmed and
