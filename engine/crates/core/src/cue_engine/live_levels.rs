@@ -397,7 +397,7 @@ impl CueEngine {
     /// its end (its auto-follow fires), except that the levels it is still moving are held where
     /// they are, as for a Fade whose duration was shortened to now, and its "stop target when
     /// done" does not apply: an operator nudging a fader during a fade-out must not cut the sound.
-    fn complete_fades_now(&mut self, fades: &BTreeSet<(CueId, u64)>, cx: &mut Ctx) {
+    pub(super) fn complete_fades_now(&mut self, fades: &BTreeSet<(CueId, u64)>, cx: &mut Ctx) {
         let mut any = false;
         for (cue, seq) in fades {
             if let Some(Slot::Active(run)) = self.slots.get_mut(cue)

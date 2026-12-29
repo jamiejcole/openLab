@@ -55,7 +55,7 @@ impl CueEngine {
             self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }
         let before = self.state(cue);
-        let (run, split, voice, seek) = match self.slots.get(&cue) {
+        let (run, split, voice, seek, waiting) = match self.slots.get(&cue) {
             Some(Slot::Broken(_) | Slot::Lost(_)) => {
                 return cx.warn(EngineWarning::CueBroken { cue });
             }
@@ -85,10 +85,12 @@ impl CueEngine {
                     Voice::None
                 },
                 loaded.seek,
+                loaded.live().clone(),
             ),
             None => {
                 let pre_wait = cx.secs(model.pre_wait, &self.config);
-                (self.new_run(), (pre_wait, 0, pre_wait), Voice::None, None)
+                let split = (pre_wait, 0, pre_wait);
+                (self.new_run(), split, Voice::None, None, Default::default())
             }
         };
         let (pre_wait_left, action_offset, pre_wait_total) = split;
@@ -113,6 +115,7 @@ impl CueEngine {
         new.seek = seek;
         new.pre_wait_total = pre_wait_total;
         new.voice = voice;
+        new.waiting = waiting;
         new.started = at;
         new.started_in = self.parent_of(cx.ws, cue);
         // A statically broken cue does not start, but keeps its timing as a disarmed cue does,
@@ -443,8 +446,15 @@ impl CueEngine {
             Some(Slot::Loaded(_)) | None => {}
         }
         let before = self.state(cue);
+        let mut aim = None;
         if let Some(old) = self.slots.remove(&cue) {
             release(cue, &old, false, cx);
+            // Loaded again, to another time as well, it keeps its live values.
+            if let Slot::Loaded(old) = old
+                && !old.live().is_empty()
+            {
+                aim = old.aim;
+            }
         }
         self.take_route(cue, Voice::None, route);
         let run = self.new_run();
@@ -473,7 +483,7 @@ impl CueEngine {
                 pre_wait_total: pre_wait,
                 voice,
                 seek: None,
-                aim: None,
+                aim,
             }),
         );
         self.loaded_now.push(cue);

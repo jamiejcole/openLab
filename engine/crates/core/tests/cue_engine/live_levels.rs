@@ -944,3 +944,168 @@ fn a_rate_or_pitch_edit_is_sent_once_to_the_cue_that_plays() {
     let sent = set(&mut rig, 200, 2.0, true);
     assert_eq!(sent, vec![(id(1), 200, None, true)], "the pitch alone");
 }
+
+// Live values: levels set for the run alone.
+
+impl Rig {
+    fn live(&mut self, now: SampleTime, n: u128, values: &[(LevelParam, f64)]) -> Vec<Action> {
+        let (cue, values) = (id(n), values.to_vec());
+        self.at(now, Input::SetLive { cue, values })
+    }
+
+    /// What a remote reads of `param` in linear gain; `None`: the model's.
+    fn live_now(&self, now: SampleTime, n: u128, param: LevelParam) -> Option<f32> {
+        let values = self.engine.live_values(id(n), now);
+        values.iter().find(|(p, _)| *p == param).map(|(_, v)| *v)
+    }
+}
+
+/// On the sample the voice starts: nothing is heard to move.
+fn at_once(at: SampleTime, param: LevelParam, db: f64) -> R {
+    R {
+        frames: 0,
+        ..edit(at, param, db)
+    }
+}
+
+/// It goes over the edit ramp, holds through a pause (one set while paused too), counts as there at once
+/// for a step, and ends with the run.
+#[test]
+fn a_live_level_holds_until_the_run_ends() {
+    let mut rig = Rig::new(vec![sound(1)]);
+    rig.start(0, 1);
+    let out = rig.live(100, 1, &[(M, -20.0)]);
+    assert_eq!(ramps(&out), vec![edit(100, M, -20.0)]);
+    assert_eq!(rig.live_now(100, 1, M), Some(db_to_gain(-20.0)));
+    rig.pause(200, 1);
+    assert_eq!(ramps(&rig.live(300, 1, &[(O0, -6.0)])).len(), 1);
+    rig.resume(400, 1);
+    assert_eq!(rig.level(1, M, 500), Some(db_to_gain(-20.0)));
+    assert_eq!(rig.level(1, O0, 500), Some(db_to_gain(-6.0)));
+    rig.stop(600, 1);
+    assert_eq!(ramps(&rig.live(700, 1, &[(M, -20.0)])), vec![], "at rest");
+    assert_eq!(rig.live_now(700, 1, M), None);
+    assert_eq!(ramps(&rig.start(800, 1)), vec![]);
+    assert_eq!(rig.level(1, M, 900), None);
+}
+
+/// A Fade that moves the level is taken over as by an edit: it ends (its auto-follow fires), its other
+/// level stays where it was and it stops no target. A paused one only loses the level.
+#[test]
+fn a_live_level_ends_the_fade_that_moves_it() {
+    let mut rig = Rig::new(two_level_fade(true));
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.tick(599);
+    let halfway = rig.level(1, O0, 600).unwrap();
+    let out = rig.live(600, 1, &[(M, -3.0)]);
+    let held = R {
+        gain: halfway,
+        ..at_once(600, O0, 0.0)
+    };
+    assert_eq!(ramps(&out), vec![edit(600, M, -3.0), held]);
+    assert_eq!(changes(&out, 2), vec![(CueState::Idle, 600)]);
+    assert_eq!(changes(&out, 3)[0], (CueState::PreWaiting, 600));
+    let later = rig.tick(2000);
+    assert!(voice_stops(&later).is_empty(), "{later:?}");
+    assert_eq!(rig.level(1, M, 2000), Some(db_to_gain(-3.0)));
+    let edited = rig.edit(2100, 1, |l| l.master_db = -9.0);
+    assert_eq!(ramps(&edited), vec![edit(2100, M, -9.0)]);
+
+    let mut rig = Rig::new(two_level_fade(true));
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.pause(600, 2);
+    rig.live(700, 1, &[(M, -3.0)]);
+    assert_eq!(rig.state(2), CueState::Paused);
+    let moved = ramps(&rig.resume(800, 2));
+    assert!(moved.iter().all(|r| r.param == O0), "{moved:?}");
+}
+
+/// One that is loaded, loaded again to another time or in its pre-wait starts at its live level with its
+/// first sample; an edit of that level takes it over, one of another leaves it.
+#[test]
+fn a_cue_that_waits_starts_at_its_live_level() {
+    let wait = timed(sound(2), 0.5, 0.0, ContinueMode::DoNotContinue);
+    let mut rig = Rig::new(vec![sound(1), wait, sound(3)]);
+    let load = |n, time| Input::Load { cue: id(n), time };
+    rig.at(0, load(1, 0.0));
+    rig.at(0, load(3, 0.0));
+    rig.start(0, 2);
+    for n in 1..=3 {
+        assert_eq!(ramps(&rig.live(100, n, &[(M, -20.0), (O0, -6.0)])), vec![]);
+        assert_eq!(rig.live_now(100, n, M), Some(db_to_gain(-20.0)));
+    }
+    rig.at(200, load(1, 1.0));
+    rig.edit(300, 1, |l| l.outputs[0].db = -8.0);
+    // Edited and put back is edited.
+    rig.edit(300, 3, |l| l.master_db = -1.0);
+    rig.edit(310, 3, |l| l.master_db = 0.0);
+    let one = rig.start(400, 1);
+    let start = |a: &Action| matches!(a, Action::StartVoice { .. });
+    let ramp = |a: &Action| matches!(a, Action::Ramp { .. });
+    assert!(one.iter().position(start) < one.iter().position(ramp));
+    assert_eq!(ramps(&one), vec![at_once(400, M, -20.0)]);
+    let two = ramps(&rig.tick(500));
+    assert_eq!(two.len(), 2);
+    assert!(two.iter().all(|r| r.at == 500 && r.frames == 0), "{two:?}");
+    let three = ramps(&rig.start(600, 3));
+    assert!(three.len() == 1 && three[0].param == O0, "{three:?}");
+    // Unloaded, it is at rest again.
+    rig.stop(700, 1);
+    rig.at(800, load(1, 0.0));
+    rig.live(810, 1, &[(M, -20.0)]);
+    rig.at(820, Input::Reset { cue: id(1) });
+    assert_eq!(ramps(&rig.start(900, 1)), vec![]);
+}
+
+/// Levels go no further than the workspace's limits, also those narrowed while the cue waits; a mute
+/// stays, and what the cue has not, or is no number, does nothing.
+#[test]
+fn a_live_level_keeps_to_the_limits_and_mutes() {
+    let mut rig = Rig::new(vec![sound(1), sound(2)]);
+    rig.at(
+        0,
+        Input::Load {
+            cue: id(2),
+            time: 0.0,
+        },
+    );
+    rig.live(0, 2, &[(M, 0.0)]);
+    rig.start(0, 1);
+    rig.ws.settings.output_max_db = -2.0;
+    rig.ws.settings.output_min_db = -50.0;
+    for n in [1, 2] {
+        let CueKind::Audio { levels, .. } = &mut rig.find_mut(n).kind else {
+            panic!("not audio");
+        };
+        levels.master_db = -2.0;
+        levels.outputs[1].mute = true;
+    }
+    rig.tick(50);
+    assert_eq!(
+        ramps(&rig.live(100, 1, &[(M, 40.0)])),
+        vec![edit(100, M, -2.0)]
+    );
+    let silent = ramps(&rig.live(200, 1, &[(M, -55.0)]));
+    assert_eq!(silent[0].gain, 0.0);
+    let nothing = [
+        (LevelParam::Output(1), -6.0),
+        (LevelParam::Output(9), -6.0),
+        (
+            LevelParam::Crosspoint {
+                input: 0,
+                output: 9,
+            },
+            -6.0,
+        ),
+        (LevelParam::Trim, -6.0),
+        (M, f64::NAN),
+    ];
+    assert_eq!(ramps(&rig.live(300, 1, &nothing)), vec![]);
+    let two = R {
+        cue: id(2),
+        ..at_once(400, M, -2.0)
+    };
+    assert_eq!(ramps(&rig.start(400, 2)), vec![two]);
+}

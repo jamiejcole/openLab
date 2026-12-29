@@ -18,15 +18,15 @@
 use std::collections::BTreeMap;
 
 use crate::cue::{Cue, CueKind, FadeLevels, FadeMode};
-use crate::fade_curve::RampCurve;
 use crate::fade_path::FadePath;
 use crate::model::{CueId, Workspace};
 use crate::network_send::NetworkFadeType;
 use crate::network_text::NetworkMessage;
 use crate::video_geometry::{FadeGeometry, Pair};
 
-use super::level::{self, Level, LevelParam};
-use super::run::{Slot, Voice};
+use super::level::{self, LevelParam};
+use super::live_values::{Playing, hold, sounding};
+use super::run::Slot;
 use super::time::SampleTime;
 use super::types::Action;
 use super::{Ctx, CueEngine};
@@ -238,99 +238,39 @@ impl CueEngine {
             return;
         }
         let limits = ws.settings.limits();
-        let rate = self.config.sample_rate().get();
-        let frames = level::edit_frames(rate);
-        let before = self.state(target);
-        let Some(Slot::Active(run)) = self.slots.get_mut(&target) else {
-            return;
-        };
-        let Voice::Started {
-            at: started, first, ..
-        } = run.voice
-        else {
-            return;
-        };
-        if run.broken.is_some() {
-            return;
-        }
-        let at = run.commit(cx.now.max(started));
-        let base = cue.kind.levels();
         let outputs = level::cue_outputs(ws, &cue.kind);
+        let frames = level::edit_frames(self.config.sample_rate().get());
+        let before = self.state(target);
+        let Some((run, at, first)) = sounding(self.slots.get_mut(&target), cx.now) else {
+            return;
+        };
+        let mut playing = Playing {
+            run,
+            cue,
+            outputs,
+            at,
+            first,
+            frames,
+        };
+        // A Fade that moves one of the values runs on without it: nobody took the level itself over.
         for (param, gain) in
             level::fade_targets(&fade.levels, &cue.kind, outputs, Some(limits), true)
         {
-            let from = run
-                .levels
-                .get(&param)
-                .map(|l| l.value(at))
-                .or_else(|| base.and_then(|b| level::model_gain(b, param, outputs)))
-                .unwrap_or(0.0);
-            let ramp = if at <= first { 0 } else { frames };
-            let (heard_frames, heard_curve) =
-                level::heard(at, ramp, &RampCurve::LINEAR, first, rate);
-            cx.out.push(Action::Ramp {
-                cue: target,
-                run: run.run,
-                at,
-                param,
-                gain,
-                frames: ramp,
-                curve: RampCurve::LINEAR,
-            });
-            run.levels.insert(
-                param,
-                Level {
-                    owner: None,
-                    cause: None,
-                    from,
-                    to: gain,
-                    start: at,
-                    frames: heard_frames,
-                    curve: heard_curve,
-                    turn: None,
-                    path: None,
-                },
-            );
+            hold(&mut playing, param, gain, None, cx);
         }
         if let CueKind::Video { geometry, .. } | CueKind::Text { geometry, .. } = &cue.kind {
+            let path = FadePath::default();
             let moves = super::fade::picture_moves(
-                run,
+                playing.run,
                 geometry,
                 &fade.picture,
-                &FadePath::default(),
+                &path,
                 false,
                 (at, 0),
             );
-            // Nothing has been seen yet on the voice's own first sample: at once, as a level's.
-            let ramp = if at <= first { 0 } else { frames };
             for m in moves {
                 let param = LevelParam::Picture(m.param);
-                let (from, to) = (m.from as f32, m.to as f32);
-                let level = Level {
-                    owner: None,
-                    cause: None,
-                    from,
-                    to,
-                    start: at,
-                    frames: ramp,
-                    curve: RampCurve::LINEAR,
-                    turn: m.turn,
-                    path: None,
-                };
-                let ramp = Action::Ramp {
-                    cue: target,
-                    run: run.run,
-                    at,
-                    param,
-                    gain: to,
-                    frames: ramp,
-                    curve: RampCurve::LINEAR,
-                };
-                cx.out.push(level::with_shape(ramp, &level, from));
-                run.levels.insert(param, level);
-                if run.geometry.is_none() {
-                    run.geometry = Some(*geometry);
-                }
+                hold(&mut playing, param, m.to as f32, m.turn, cx);
             }
         }
         self.report(target, before, at, cx);

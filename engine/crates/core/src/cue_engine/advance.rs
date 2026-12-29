@@ -354,6 +354,7 @@ impl CueEngine {
         // A cue skipped for static problems follows as a disarmed one does (QLab 5: GO on a
         // broken auto-follow cue starts the next cue); one that broke at run time does not.
         run.follow = !failed && continue_mode == ContinueMode::AutoFollow;
+        self.start_live(model, cx);
         self.settle(cue, at, cx);
         self.report(cue, before, at, cx);
         // On its action start (after the pre-wait), as the duck does (QLab 5, manual p. 130); a
