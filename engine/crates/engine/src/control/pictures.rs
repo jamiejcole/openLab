@@ -1698,7 +1698,8 @@ fn seconds(samples: SampleTime, rate: u32) -> f64 {
 
 impl DocCx<'_> {
     /// What `cue` plays, if it is a Video cue whose file has been probed and plays.
-    fn plays(&self, cue: CueId) -> Result<Plays, Refused> {
+    /// `run`: for a run of it, at the rate that one was set to live.
+    fn plays(&self, cue: CueId, run: Option<RunId>) -> Result<Plays, Refused> {
         // A Text cue has no file to probe: the stage host draws its text. One that cannot be a
         // picture (its size is beyond any stage) is the cue's own problem and never gets here.
         if let Some(CueKind::Text {
@@ -1735,11 +1736,16 @@ impl DocCx<'_> {
                 Some(_) => Refused::Failed("its file cannot be played"),
             });
         };
-        self.plays_file(cue, ready)
+        self.plays_file(cue, run, ready)
     }
 
-    /// What `cue`, a Video cue on a stage, plays of the file `ready`.
-    fn plays_file(&self, cue: CueId, ready: &Arc<PictureReady>) -> Result<Plays, Refused> {
+    /// What `cue`, a Video cue on a stage, plays of the file `ready`; `run` as for [`Self::plays`].
+    fn plays_file(
+        &self,
+        cue: CueId,
+        run: Option<RunId>,
+        ready: &Arc<PictureReady>,
+    ) -> Result<Plays, Refused> {
         let (
             Some(CueKind::Video {
                 duration,
@@ -1759,6 +1765,11 @@ impl DocCx<'_> {
             .ok_or(Refused::Failed("its file's path is not valid Unicode"))?
             .to_owned();
         let file = Some(Arc::clone(ready));
+        let live = run.and_then(|run| self.doc.model.engine().live_rate(cue, run));
+        let movie_timing = VideoTiming {
+            rate: live.unwrap_or(timing.rate),
+            ..(**timing).clone()
+        };
         Ok(match ready.report {
             ProbeReport::Video { duration: d, .. } => Plays {
                 path,
@@ -1773,7 +1784,7 @@ impl DocCx<'_> {
                         || picture_info(d, self.eng.rate),
                         |(_, t)| t.ready.probed.info,
                     ),
-                    (**timing).clone(),
+                    movie_timing,
                 )),
                 text: None,
             },
@@ -1802,9 +1813,11 @@ impl DocCx<'_> {
     /// What picture `id` of `cue` plays on: of the file it was loaded from, which it holds open,
     /// whatever has become of that file at its path since. A Text cue's has none.
     fn run_plays(&self, id: u64, cue: CueId) -> Result<Plays, Refused> {
-        match self.eng.pictures.live.get(&id).map(|l| &l.file) {
-            Some(Some(file)) => self.plays_file(cue, file),
-            _ => self.plays(cue),
+        let live = self.eng.pictures.live.get(&id);
+        let run = live.map(|l| l.run);
+        match live.map(|l| &l.file) {
+            Some(Some(file)) => self.plays_file(cue, run, file),
+            _ => self.plays(cue, run),
         }
     }
 
@@ -2399,7 +2412,7 @@ impl DocCx<'_> {
         let up = (self.side_run_of(cue)).and_then(|run| self.eng.pictures.find(self.doc.id, run));
         let plays = match up {
             Some(id) => self.run_plays(id, cue),
-            None => self.plays(cue),
+            None => self.plays(cue, None),
         };
         let (info, timing) = plays.ok()?.movie?;
         let (top, _) = movie_table(&info, &timing, self.eng.rate).ok()?;
@@ -2576,6 +2589,7 @@ impl DocCx<'_> {
         let on = on.max(at);
         let late = offset.saturating_add(on - at).saturating_sub(from);
         self.play_picture(cue, run, on, from, late, true, fx);
+        self.take_live_rate(cue, run, fx);
         if late > 0 {
             fx.notices.push((
                 "cold_start",
@@ -2599,6 +2613,22 @@ impl DocCx<'_> {
         {
             self.glide_picture(run, ask, true, fx);
         }
+    }
+
+    /// A run just started takes up the rate it was set to live, if its sound had no stream at that
+    /// rate to start on.
+    fn take_live_rate(&mut self, cue: CueId, run: RunId, fx: &mut Effects) {
+        let own = self.cue(cue).and_then(|c| c.kind.playback());
+        let live = self.doc.model.engine().live_rate(cue, run);
+        let (Some(rate), Some(own)) = (live, own) else {
+            return;
+        };
+        let edit = SpeedEdit {
+            rate: Some(rate),
+            keep: own.keep_pitch,
+            after: self.now(),
+        };
+        self.edit_picture_speed(run, edit, fx);
     }
 
     /// Loads the sound of a run loaded, or waiting for its picture's open, so its stream fills
@@ -2886,9 +2916,14 @@ impl DocCx<'_> {
     }
 
     /// What `cue`'s picture loads `offset` into its action (picture id 0), and what it plays (its
-    /// path and text gone into the load).
-    fn picture_load(&self, cue: CueId, offset: SampleTime) -> Result<(ToStage, Plays), Refused> {
-        let mut plays = self.plays(cue)?;
+    /// path and text gone into the load); `run` as for [`Self::plays`].
+    fn picture_load(
+        &self,
+        cue: CueId,
+        run: Option<RunId>,
+        offset: SampleTime,
+    ) -> Result<(ToStage, Plays), Refused> {
+        let mut plays = self.plays(cue, run)?;
         let rate = self.eng.rate.get();
         // A movie opens on the frame its plan is at there (inside its trims and loops).
         let at_file = match &plays.movie {
@@ -2918,7 +2953,7 @@ impl DocCx<'_> {
     /// as one of a file never probed does.
     fn load_picture(&mut self, cue: CueId, run: RunId, offset: SampleTime) -> Result<(), Refused> {
         if self.file_changing(cue) {
-            let (load, Plays { file, .. }) = self.picture_load(cue, offset)?;
+            let (load, Plays { file, .. }) = self.picture_load(cue, Some(run), offset)?;
             if !self.stands_by(cue, offset, &load, file.as_ref()) {
                 return Err(Refused::Pending);
             }
@@ -2967,7 +3002,7 @@ impl DocCx<'_> {
                 still,
                 ..
             },
-        ) = self.picture_load(cue, offset)?;
+        ) = self.picture_load(cue, Some(run), offset)?;
         self.may_open(&load, file.as_ref())?;
         let primed = self.take_picture_prime(cue, &load, file.as_ref());
         let (id, opened, shows) = match &primed {
@@ -3144,7 +3179,7 @@ impl DocCx<'_> {
         let open =
             l.opened && (self.sound_info(cue).is_none() || self.doc.voices.loaded_open(l.run));
         (open || !self.file_changing(cue))
-            && matches!(self.plays(cue), Ok(p)
+            && matches!(self.plays(cue, None), Ok(p)
                 if same_file(l.file.as_ref(), p.file.as_ref()) && p.text == *text)
     }
 
@@ -3171,7 +3206,7 @@ impl DocCx<'_> {
         let Some(id) = self.eng.pictures.find(doc, run) else {
             return;
         };
-        let plays = match self.run_plays(id, cue) {
+        let mut plays = match self.run_plays(id, cue) {
             Ok(p) => p,
             // Nothing waits for a probe here: a run goes by the file it holds, a text has none.
             Err(Refused::Pending) => {
@@ -3179,6 +3214,13 @@ impl DocCx<'_> {
             }
             Err(Refused::Failed(why)) => return self.picture_refused(cue, run, why, fresh, fx),
         };
+        // As its sound starts, which may not have a stream at a live rate yet (`play_from` then
+        // takes both to it).
+        if let (true, Some((_, timing))) = (fresh, &mut plays.movie)
+            && let Some(speed) = self.sound_start_speed(cue, run)
+        {
+            (timing.rate, timing.preserve_pitch) = (speed.rate(), speed.preserve_pitch());
+        }
         let action = seconds(offset, rate).min(openlab_core::MAX_TIME);
         // A still keeps its start's delay for a resume, as a movie's plan does: its own time
         // runs that far behind the action's.
