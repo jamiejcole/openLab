@@ -1019,9 +1019,9 @@ fn a_playlists_rise_and_fall_follow_their_curves_and_multiply_without_allocating
     no_alloc(|| r.render_into(&mut out, &[64, 333, 1024, 7]));
     assert_eq!(out[0], 0.0);
     let s = |t: f64| Curve::SCurve.shape(t);
-    for k in 1000..=3000 {
+    for (k, x) in out.iter().enumerate().skip(1000).take(2001) {
         let want = 0.5 * s(k as f64 / 2000.0) * (1.0 - s((k as f64 - 1000.0) / 2000.0));
-        assert!((f64::from(out[k]) - want).abs() < 2e-6, "{k}: {}", out[k]);
+        assert!((f64::from(*x) - want).abs() < 2e-6, "{k}: {x}");
     }
     assert!((out[1000] - 0.25).abs() < 1e-6, "half way: {}", out[1000]);
     assert!(out[3000..].iter().all(|x| *x == 0.0));
